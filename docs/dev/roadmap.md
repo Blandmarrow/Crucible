@@ -31,21 +31,22 @@ restates its stages.
    linking the record that holds the full text.
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-11-19, M12 phase 3 done)
+## Next session (updated 2026-12-05, frontend and models hubs merged in)
 
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done.
 
-1. **Phase 3 is complete** once PR #194, the trials and wrap-up, merges into `feat/analyst`
-   after its Opus review and checks. Qwen 3.8 27B called a tool live and passed all four
-   trial conversations (`docs/dev/analyst/trials.md`).
+1. **Phase 3 is complete**: PR #194, the trials and wrap-up, merged into `feat/analyst`.
+   Qwen 3.8 27B called a tool live and passed all four trial conversations
+   (`docs/dev/analyst/trials.md`).
 2. **Re-run the Gemini 2.5 Flash trials** when its free tier has quota again (it passed the
    probe; every conversation then got a 429), and record the row.
 3. **Next is phase 4, actions behind confirmation**
    ([§ Phase 4](analyst-plan/README.md#phase-4--actions-behind-confirmation)): plan it in
    PRs as phase 3 was, each Opus-reviewed.
-4. CLAUDE.md sits at exactly its 6,500-word budget: an addition there needs a split first
-   (the `doc-maintenance` skill).
+4. **CLAUDE.md has room for phase 4's invariant**: 6,395 of 6,500 words here, after the
+   frontend and models hubs (PR #196, merged in on 2026-12-05). Past those
+   ~105 words, the next addition needs a split or a budget decision (`docs/dev/pending-splits.md`).
 5. Merge `main` into `feat/analyst` regularly; migrations only on a throwaway database.
    The previous block is in
    [roadmap-archive/handoff-2026-11-19.md](roadmap-archive/handoff-2026-11-19.md).

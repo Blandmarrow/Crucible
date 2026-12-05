@@ -30,10 +30,12 @@ re-chosen.
       docs/dev/label-consumers.md and the frontend to docs/dev/labels-ui.md, as three
       flat siblings rather than a hub (since 2026-11-15 behind a hub, as
       `docs/dev/labels/consumers.md` and `docs/dev/labels/ui.md`).
-- [x] `docs/dev/ml-models.md` (2026-10-29): both recorded seams plus a third. LaMa joined
-      `docs/dev/image-processing-models.md`; eviction, unloads, leases and releasing moved
-      to `docs/dev/model-residency.md`; the ID registry and per-model loader notes moved to
-      `docs/dev/model-registry.md`. Three flat siblings, no hub.
+- [x] docs/dev/ml-models.md, now `docs/dev/models/lifecycle.md` (2026-10-29): both recorded
+      seams plus a third. LaMa joined `docs/dev/image-processing-models.md`; eviction, unloads,
+      leases and releasing moved to model-residency.md (now `docs/dev/models/residency.md`); the
+      ID registry and per-model loader notes moved to model-registry.md (now
+      `docs/dev/models/registry.md`). Three flat siblings, no hub, until the models hub of
+      2026-12-05.
 - [x] `docs/dev/captioning.md` (2026-10-29): the recorded provider seam plus the picker.
       Providers moved to `docs/dev/llm-providers.md` and the model picker to
       docs/dev/caption-model-picker.md; the job half stays at ~2,480 (71%) as one

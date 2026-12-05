@@ -57,7 +57,7 @@ The cap is 8 because the big files flatten past it (6.6× against 5.6× for twic
 
 The `GalleryPage` toolbar also carries an **"Import folder" button** (next to Rescan/Upload) that opens the shared `ImportFolderModal` for the current dataset, so folder import is reachable without returning to `DatasetsPage`. See `docs/dev/dataset-operations.md` for `ImportFolderModal` and the in-app `DirPickerModal` Browse button.
 
-**An import's outcome toasts come from `TopBar`, for every entry point** (GPT-030): the summary on completion (`utils/importToast.ts`), "Import failed: `<server error>`" on failure, and a cancel notice. The modal only says "Import submitted", because a folder that turns out not to exist, or a drive without room, fails in the worker after the modal has closed. Before, that failure showed nothing but the old "Import started". See `docs/dev/job-invalidation.md` § Job completion → cache invalidation.
+**An import's outcome toasts come from `TopBar`, for every entry point** (GPT-030): the summary on completion (`utils/importToast.ts`), "Import failed: `<server error>`" on failure, and a cancel notice. The modal only says "Import submitted", because a folder that turns out not to exist, or a drive without room, fails in the worker after the modal has closed. Before, that failure showed nothing but the old "Import started". See `docs/dev/frontend/invalidation.md` § Job completion → cache invalidation.
 
 ## Dropping a caption file onto an image
 

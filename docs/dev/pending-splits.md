@@ -14,14 +14,14 @@ of the next session that would append to that file.
 Nothing here is ever a reason to compress prose to get back under budget. See the
 `doc-maintenance` skill, § Splitting an oversized doc.
 
-**Before the next split that adds a Map row:** CLAUDE.md is at ~98% of its budget (6,392
-words on `feat/analyst`, 6,301 on `main`, 2026-11-18, after the detection and file-browser
-hubs), and the room is spoken for:
-M12 phase 2 adds a key invariant on `feat/analyst`. A split *inside* a hubbed family adds a
-row to its hub instead. Past that, the next hub candidates are the model rows (`ml-models`,
-`model-residency`, `model-registry`: three) and the frontend rows (`frontend-core`,
-`frontend-constants`, `frontend-jobs`, `job-invalidation`: four), then pairs such as export
-and statistics, or a budget decision. Re-measure each queued seam before executing it,
+**Before the next split that adds a Map row:** CLAUDE.md is at ~98% of its budget on
+`feat/analyst` (6,395 words; 6,199 on `main`, 2026-12-05, after the frontend and models
+hubs), and the room is spoken for: M12 phase 4 is expected to add a key invariant on
+`feat/analyst`, which already carries phase 2's. A split *inside* a hubbed family adds a row to its hub instead. Past that, the
+next hub candidates are pairs rather than families: styling and menus-popovers, persistence
+and app-stored-data, export and export-licensing, statistics and statistics-panels. A pair
+saves little, since a hub row costs about as much as one of the rows it replaces, so the
+next real choice is a budget decision. Re-measure each queued seam before executing it,
 and check both halves land under 60% of budget: two of the five seams split on 2026-11-12
 had to be re-cut on execution.
 
@@ -56,6 +56,23 @@ ground while sitting *below* that 60% floor — so it would read as already-spli
 staleness sweep while still recording the seam.
 
 ## Queue
+
+CLAUDE.md → the frontend and models hubs was executed on 2026-12-05 on
+`docs/hub-frontend-models`, the user's choice over a budget raise, to make room for M12
+phase 4. Both families were the candidates recorded above, and both **held as recorded**.
+Seven Map rows became two and CLAUDE.md went from 6,304 to 6,199 words on `main`. The
+bodies moved word for word into `docs/dev/frontend/` (`core.md`, `constants.md`, `jobs.md`,
+`invalidation.md`) and `docs/dev/models/` (`lifecycle.md`, `residency.md`, `registry.md`),
+under new hubs at `docs/dev/frontend.md` and `docs/dev/models.md`, and both folders went
+into `SPLIT_INDEXES`. No hub took an old path, so every stale reference was a check FAIL
+rather than a silent pointer to the hub. A script did the repoint, recomputing relative
+links from each file's new folder; history lines keep the old name unquoted with a pointer.
+The Opus review caught what the script could not: two postmortem lines quoting what the
+old file *said* (history, so the old name stays), a hub row claiming every
+`frontend/src/constants/` module when six have owners elsewhere, two code paths in the
+models hub that named the wrong file, and three Map keywords whose loss sent a task to
+another row first. Those keywords were fixed with pointers from the rows that now win
+(captioning, `backend-infrastructure.md`, `workspace.md`) rather than words in CLAUDE.md.
 
 CLAUDE.md → the detection and file-browser hubs was executed on 2026-11-18 on
 `docs/hub-detection-file-browser` (PR #182), the user's choice over a budget raise, to make room for
@@ -163,8 +180,9 @@ the ~950 recorded, so the other measurement sections went with it into
 outcome bullet joined them in `docs/dev/image-edit-job.md`. The unrecorded seams:
 run-loop.md → `docs/dev/comfyui/run-gate.md` + `docs/dev/comfyui/run-budgets.md` (the seed
 check went with the budgets, not the gate); provenance → `docs/dev/provenance-api.md` and
-`docs/licenses.md`; frontend-core → `docs/dev/frontend-constants.md`; frontend-jobs →
-`docs/dev/job-invalidation.md` (moving invalidation out beat moving reporting out, which
+`docs/licenses.md`; frontend-core → frontend-constants.md (now
+`docs/dev/frontend/constants.md`); frontend-jobs → job-invalidation.md (now
+`docs/dev/frontend/invalidation.md`) (moving invalidation out beat moving reporting out, which
 only reached 62%); environment-setup → `docs/dev/server-start.md` (remainder accepted at
 64%); the video hub → `docs/dev/video/storage.md`; and datasets-page, which first gained
 `##` headings, → `docs/dev/dataset-operations.md`. `MAX_CLAUDE_WORDS` went to 6,500 for the

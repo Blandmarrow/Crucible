@@ -57,7 +57,7 @@ length of a real run and never showed in a test. CI has no GPU.
 work stays on the default pool. `services/image_edit_job.py`'s `EditSpec` gains a
 `gpu` flag, since its callable is opaque to static analysis.
 `backend/tests/test_gpu_executor_guard.py` fails CI on a GPU call sent to the
-default pool (`docs/dev/ml-models.md` § One GPU thread); `test_gpu_executor.py`
+default pool (`docs/dev/models/lifecycle.md` § One GPU thread); `test_gpu_executor.py`
 pins the one-thread behaviour. Branch `fix/gpu-single-thread`.
 
 ### Status & date

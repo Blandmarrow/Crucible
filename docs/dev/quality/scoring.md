@@ -4,7 +4,7 @@ This file covers the per-image measurement half of quality: the quality scorers 
 
 Several subjects that used to share this title now have their own files in this folder, all routed from the hub, `docs/dev/quality.md`. `docs/dev/quality/scoring-job.md` covers how the scoring job runs. `docs/dev/quality/aesthetic-model.md` covers the choice between `aesthetic_score`'s two producers and the `aesthetic_model` marker that keeps a mixed column safe. `docs/dev/quality/scores-stale.md` covers the `scores_stale` bit that qualifies every score documented here — one writer, one clear predicate, three rendered surfaces. `docs/dev/quality/duplicate-detection.md` and `docs/dev/quality/duplicate-resolution.md` cover pHash duplicate grouping and what the user does with the groups. `docs/dev/quality/style-similarity.md` and `docs/dev/quality/style-match.md` cover the CLIP/DINOv2 style-similarity flow — including the `StyleSimilarityRun` descriptor and `GET /quality/style-similarity/{dataset_id}`, which exist because `style_similarity_score` is the one score column whose *scale* depends on which mode wrote it, so unlike everything documented here it cannot be read on its own.
 
-The scorers are loaded and evicted through the shared model manager — see `docs/dev/ml-models.md`, and `docs/dev/model-residency.md` for eviction and leases.
+The scorers are loaded and evicted through the shared model manager — see `docs/dev/models/lifecycle.md`, and `docs/dev/models/residency.md` for eviction and leases.
 
 ## The scorers and their columns
 

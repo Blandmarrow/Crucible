@@ -176,6 +176,8 @@ SPLIT_INDEXES = {
     "docs/dev/detection": "docs/dev/detection.md",
     "docs/dev/file-browser": "docs/dev/file-browser.md",
     "docs/dev/analyst": "docs/dev/analyst.md",
+    "docs/dev/frontend": "docs/dev/frontend.md",
+    "docs/dev/models": "docs/dev/models.md",
 }
 
 # docs/dev/*.md files that are not topic files and need no Documentation Map row

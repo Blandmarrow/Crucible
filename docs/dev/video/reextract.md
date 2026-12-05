@@ -78,7 +78,7 @@ wrapper verbatim, including its three load-bearing details — see
    with an epilogue of this shape report that count — `batch_lut`, `batch_upscale`,
    `crop_upscale` and `crop_to_detection` as well — and `TopBar` turns it into a warning
    naming the repair; see
-   `docs/dev/frontend-jobs.md` § The stale-thumbnail warning, and the ordering rule behind it.
+   `docs/dev/frontend/jobs.md` § The stale-thumbnail warning, and the ordering rule behind it.
 
 Steps 6 and 7 used to be the other way round, with the thumbnail between them. That is
 PM-013: `generate_thumbnail` catches nothing, so an unwritable `thumbnails/` raised out of
@@ -123,7 +123,7 @@ gone unreadable mid-job; frames already rewritten stay, and the job ends `failed
 breaker can tell a decode fault from a refusal — see § The extension change. The loop keeps
 each failed frame's reason through `job_outcome.note_failure` and writes `failed_count` and
 `failure_summary` beside the counts, which `ReextractFramesForm` appends to its warning
-(`docs/dev/frontend-jobs.md` § The partial-failure line on the Logs page). **`is_fault` is
+(`docs/dev/frontend/jobs.md` § The partial-failure line on the Logs page). **`is_fault` is
 a prediction that the next frame will fail the same way, not a severity or readability
 claim**: it belongs to a condition that will still hold a millisecond later. `False` is for a
 refusal specific to *this* frame — including the first check `_rewrite` makes, before the

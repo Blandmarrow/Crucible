@@ -163,7 +163,7 @@ about +0.015 AUC higher on both drawn-art sets.
 The change is far from rounding noise, so the fix clears the old vectors and watermark results
 and re-labels the old LAION scores `laion_gelu`
 ([decision 17](../decisions/17-clip-quickgelu-fix.md)). Every CLIP build, scripts included, now
-goes through `aesthetic_scorer.build_clip_vit_l14` (`docs/dev/ml-models.md` § One CLIP
+goes through `aesthetic_scorer.build_clip_vit_l14` (`docs/dev/models/lifecycle.md` § One CLIP
 builder).
 
 Style results measured before the fix (the tables above and `style_gate.py`'s report) used the

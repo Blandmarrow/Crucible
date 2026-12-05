@@ -9,7 +9,7 @@ re-attach) is in `docs/dev/video/extract-ui.md`, and the endpoints that receive 
 controls produce — `clamp_crop`, the trim semantics, the batch-wide write — are in
 `docs/dev/video/extract.md`. `frontend/src/utils/duration.ts::formatDuration(ms)`, which
 `TrimBar` labels its handles with, is in `docs/dev/video/ui.md`. `NumberField`'s one-line
-entry in the shared-component index is in `docs/dev/frontend-core.md`; the full contract is
+entry in the shared-component index is in `docs/dev/frontend/core.md`; the full contract is
 here.
 
 ## CropOverlay

@@ -4,7 +4,7 @@
 [../roadmap.md](../roadmap.md); why it is a milestone of its own, and what it will not
 build, is [decision 14](../decisions/14-job-throughput-is-its-own-milestone.md). When a
 stage lands, move its durable rationale into the topic file that owns the code
-(`docs/dev/ml-models.md`, `docs/dev/quality/scoring.md`, `docs/dev/quality/scoring-job.md`, `docs/dev/captioning/jobs.md`,
+(`docs/dev/models/lifecycle.md`, `docs/dev/quality/scoring.md`, `docs/dev/quality/scoring-job.md`, `docs/dev/captioning/jobs.md`,
 `docs/dev/image-import.md`) and delete the stage from here. Delete the folder when
 everything is done or dropped. M10 landed on 2026-11-12 with T6 parked
 ([roadmap-archive/m10-job-throughput.md](../roadmap-archive/m10-job-throughput.md)), so
@@ -22,7 +22,7 @@ is dropped if the gain is not there.
 
 PM-035 put every model load and inference call on one dedicated thread, because each
 thread that runs CUDA math keeps its own cuBLAS and cuDNN handles for life, and the default
-pool's threads stranded about 3 GB of VRAM (`docs/dev/ml-models.md` § One GPU thread).
+pool's threads stranded about 3 GB of VRAM (`docs/dev/models/lifecycle.md` § One GPU thread).
 
 **No stage of this plan moves a GPU call off that thread, or adds a second GPU thread.**
 Only CPU work moves, onto the default pool, which the rule already allows: the comment in
@@ -141,7 +141,7 @@ met on both cards and on real data.
 PM-035's follow-up. A first-run model download happens inside a loader, and loaders run on
 the GPU thread, so the download holds up every other GPU call until it ends. Fetch the
 weights on the default pool first, then load on the GPU thread
-(`docs/dev/model-registry.md` and `docs/dev/image-processing-models.md` list where each
+(`docs/dev/models/registry.md` and `docs/dev/image-processing-models.md` list where each
 model's weights are cached).
 
 **Parked on 2026-11-12, by the user's call.** It costs a stall once per model per machine,

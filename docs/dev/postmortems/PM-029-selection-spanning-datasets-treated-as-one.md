@@ -62,7 +62,7 @@ no prompt to ask the question.
 - `1627ed8`: `batch_move_subfolder` answers 400 for a request spanning datasets. The
   toolbar sends one request per dataset. `backend/tests/test_move_subfolder_mixed_datasets_http.py`.
 - The filter-to-one-dataset actions still skip other datasets' ids silently, and their
-  counts undercount. This is recorded in `docs/dev/frontend-core.md`. It is not data loss,
+  counts undercount. This is recorded in `docs/dev/frontend/core.md`. It is not data loss,
   so it is left as is.
 
 ### Status & date

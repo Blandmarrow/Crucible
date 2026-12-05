@@ -48,7 +48,7 @@ from backend.ml.chat_stream import ChatStreamError, stream_chat
 from backend.models import Chat, ChatMessage, ChatToolCall, Dataset, LlmUsage, OpenAIProvider
 from backend.schemas.chat import BudgetOut, ChatMessageOut, ToolCallOut
 from backend.schemas.openai_provider import provider_is_billed
-from backend.services import analyst_tools, health_service, llm_limiter, note_proposals
+from backend.services import analyst_actions, analyst_tools, health_service, llm_limiter, note_proposals
 from backend.services.analyst_context import CHARS_PER_TOKEN, build_context, render_tool_result
 from backend.services.threshold_service import get_thresholds
 
@@ -641,6 +641,11 @@ async def _finish(
                 except Exception:  # noqa: BLE001 — a reply without its proposals still stands
                     logger.warning("Could not read the note proposals of chat %s", run.chat_id, exc_info=True)
                     msg.proposals.clear()
+                try:
+                    await analyst_actions.store(s, msg, run.dataset_id)
+                except Exception:  # noqa: BLE001 — a reply without its actions still stands
+                    logger.warning("Could not read the actions of chat %s", run.chat_id, exc_info=True)
+                    msg.actions.clear()
             await s.commit()
             payload = ChatMessageOut.model_validate(msg).model_dump(mode="json")
     run.final = ("error" if status == "error" else "done", payload)

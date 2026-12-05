@@ -38,6 +38,9 @@ NON_COOPERATIVE_GRACE: dict[str, float] = {
     "create_branch": 120.0,
     "restore_snapshot": 120.0,
     "checkout_branch": 120.0,
+    # Its snapshot runs first and commits once; the action it then runs queues a job of
+    # its own rather than waiting for one.
+    "analyst_action": 120.0,
 }
 
 

@@ -1,0 +1,608 @@
+"""Analyst actions (M12 phase 4): the `crucible-actions` block at the end of a reply,
+parsed into actions the user confirms one by one. Every confirmed action takes a
+snapshot first, so a bad one is a restore away. See docs/dev/analyst/actions.md.
+
+The model names an action and a finding, nothing else: never a path, a filter or SQL
+(decision 21). The action's scope is the finding's own `filter_spec`, and the action
+calls the service the UI's own route calls, never a parallel path.
+
+The block is written by a model that may be small, so parsing is forgiving about form
+(case, list markers, a colon, `[[finding:id]]` around the id) and strict about meaning:
+an unknown action or finding, or a finding the action does not take, is dropped.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from datetime import datetime
+
+from fastapi import HTTPException
+from sqlalchemy import func, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from backend.models import BackgroundJob, Chat, ChatAction, ChatMessage, Image
+from backend.schemas.chat import ActionConfirm, ChoiceOptionOut, ChoiceOut
+from backend.schemas.health import Finding
+from backend.services import health_service
+from backend.services.dataset_busy import busy, ensure_not_busy
+
+logger = logging.getLogger(__name__)
+
+JOB_TYPE = "analyst_action"
+
+# The block: the fence's info string, then everything to a closing fence at the start of
+# a line, or the end (a reply that never closed it). Shaped as `note_proposals.BLOCK_RE`.
+BLOCK_RE = re.compile(
+    r"```[ \t]*crucible-actions[ \t]*\r?\n(.*?)(?:^[ \t]*```|\Z)",
+    re.DOTALL | re.IGNORECASE | re.MULTILINE,
+)
+_LIST_MARKER = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+")
+# `[[finding:id]]`, `finding:id` or a bare id; the id as `health_service` writes them.
+_FINDING = r"(?:\[\[\s*finding\s*:\s*(?P<a>[a-z0-9_]+)\s*\]\]|finding\s*:\s*(?P<b>[a-z0-9_]+)|(?P<c>[a-z0-9_]+))"
+
+# One reply proposes a few actions, not a plan of work.
+MAX_ACTIONS = 5
+
+VERSIONING_OFF_MSG = "Versioning is off. Every analyst action takes a snapshot first; turn versioning on in Settings."
+CHANGED_MSG = "This suggestion has changed since; reload the chat."
+
+
+# --- The registry ----------------------------------------------------------------------
+
+
+@dataclass
+class Outcome:
+    """What an action's `execute` did. `status` follows the counts, not only exceptions
+    (PM-023): `partial` when some images failed or were in use."""
+    status: str  # done | partial | failed, or stale when nothing was left to act on
+    result: dict = field(default_factory=dict)
+    error: str | None = None
+
+
+@dataclass(frozen=True)
+class Action:
+    """One action the analyst can propose. A closed registry, like
+    `analyst_tools.TOOLS`: an action not in it is dropped by the parser and refused by
+    confirm.
+
+    - `findings`: the finding ids it takes; its scope is the finding's `filter_spec`.
+    - `prompt`: Crucible's words for the model, what the action does.
+    - `title(finding_id, n)`: the card's heading.
+    - `scope_count` / `scope_ids`: the images it would act on now, counted by the
+      action itself and never by `finding.count` (a duplicates finding counts groups).
+    - `choices`: what the card asks the user to pick, from options the server gives.
+    - `detail`: action-specific facts for the card (which checks a score runs).
+    - `execute`: runs it on ids already resolved after the snapshot, with the choice.
+    """
+    name: str
+    findings: frozenset[str]
+    prompt: str
+    title: Callable[[str, int], str]
+    execute: Callable[..., Awaitable[Outcome]]
+    choices: Callable[[AsyncSession, str, Finding], Awaitable[list[ChoiceOut]]] | None = None
+    detail: Callable[[AsyncSession, str, Finding], Awaitable[dict]] | None = None
+    scope_count: Callable[[AsyncSession, str, Finding], Awaitable[int]] | None = None
+    scope_ids: Callable[[AsyncSession, str, Finding], Awaitable[list[str]]] | None = None
+
+    async def count(self, db: AsyncSession, dataset_id: str, f: Finding) -> int:
+        return await (self.scope_count or _filter_count)(db, dataset_id, f)
+
+    async def ids(self, db: AsyncSession, dataset_id: str, f: Finding) -> list[str]:
+        return await (self.scope_ids or _filter_ids)(db, dataset_id, f)
+
+    async def choices_for(self, db: AsyncSession, dataset_id: str, f: Finding) -> list[ChoiceOut]:
+        return await self.choices(db, dataset_id, f) if self.choices else []
+
+    async def detail_for(self, db: AsyncSession, dataset_id: str, f: Finding) -> dict:
+        return await self.detail(db, dataset_id, f) if self.detail else {}
+
+
+# --- Scope -------------------------------------------------------------------------------
+# The filter builder lives in the images router and is imported late, as
+# `analyst_tools._sample_captions` does: nothing moves out of `images.py` (decision 21's
+# amendment of 2026-11-19).
+
+
+def _params(dataset_id: str, f: Finding):
+    from backend.schemas.image import ImageIdsParams
+
+    return ImageIdsParams(dataset_id=dataset_id, **f.filter_spec.model_dump(exclude_none=True))
+
+
+def _filtered(query, dataset_id: str, f: Finding):
+    from backend.routers.images import _apply_image_filters
+
+    return _apply_image_filters(query, _params(dataset_id, f))
+
+
+async def _filter_count(db: AsyncSession, dataset_id: str, f: Finding) -> int:
+    return int(await db.scalar(_filtered(select(func.count(Image.id)), dataset_id, f)) or 0)
+
+
+async def _filter_ids(db: AsyncSession, dataset_id: str, f: Finding) -> list[str]:
+    from backend.routers.images import _ordered_ids_query
+
+    return list((await db.execute(_ordered_ids_query(_params(dataset_id, f)))).scalars().all())
+
+
+def _cap() -> int:
+    from backend.routers.images import SELECT_ALL_ID_CAP
+
+    return SELECT_ALL_ID_CAP
+
+
+def _plural(n: int, word: str) -> str:
+    return f"{n} {word}{'' if n == 1 else 's'}"
+
+
+# --- score -------------------------------------------------------------------------------
+
+# The Score images picker's names (`frontend/src/constants/aestheticModels.ts`), in its
+# order. The server gives the options, so the card cannot offer a model the job refuses.
+AESTHETIC_OPTIONS = (
+    ("laion", "LAION (CLIP ViT-L/14)"),
+    ("v2_5", "Aesthetic Predictor V2.5 (SigLIP)"),
+)
+# The check names the score job's own label uses, in the job's order.
+_CHECK_ORDER = ("technical", "aesthetic", "watermark", "nsfw")
+
+
+async def _score_checks(db: AsyncSession, dataset_id: str, f: Finding) -> list[str]:
+    """The checks a score action runs for `f` (the user's ruling of 2026-12-05).
+
+    An unscored finding runs the check that fills it. Stale scores run every check that
+    wrote a score the scope holds, since an image loses its stale mark only when every
+    score it holds is measured again in one job (`docs/dev/quality/scores-stale.md`
+    § The clear predicate); with none held, the technical check alone, since any
+    measurement clears an image with no scores."""
+    if f.id == "unscored_aesthetic":
+        return ["aesthetic"]
+    if f.id == "unscored_technical":
+        return ["technical"]
+    from backend.routers.quality import _TECHNICAL_SCORE_COLUMNS
+
+    technical = func.coalesce(*(getattr(Image, c) for c in sorted(_TECHNICAL_SCORE_COLUMNS)))
+    row = (await db.execute(_filtered(select(
+        func.count(technical), func.count(Image.aesthetic_score),
+        func.count(Image.watermark_score), func.count(Image.nsfw_score),
+    ), dataset_id, f))).one()
+    held = {"technical": row[0], "aesthetic": row[1], "watermark": row[2], "nsfw": row[3]}
+    checks = [c for c in _CHECK_ORDER if held[c]]
+    return checks or ["technical"]
+
+
+async def _aesthetic_split(db: AsyncSession, dataset_id: str, f: Finding) -> dict[str, int]:
+    """How many images in the scope each aesthetic model scored, largest first."""
+    rows = (await db.execute(_filtered(
+        select(Image.aesthetic_model, func.count(Image.id)).where(Image.aesthetic_score.isnot(None)),
+        dataset_id, f,
+    ).group_by(Image.aesthetic_model))).all()
+    return dict(sorted(((m or "unknown", int(n)) for m, n in rows), key=lambda kv: (-kv[1], kv[0])))
+
+
+async def _score_choices(db: AsyncSession, dataset_id: str, f: Finding) -> list[ChoiceOut]:
+    if "aesthetic" not in await _score_checks(db, dataset_id, f):
+        return []
+    valid = [v for v, _ in AESTHETIC_OPTIONS]
+    default = note = None
+    if f.id == "stale_scores":
+        # Pre-select the model most of the scope already used (the user's ruling of
+        # 2026-12-05). A marker no picker offers (`laion_gelu`) is shown, never chosen.
+        split = await _aesthetic_split(db, dataset_id, f)
+        default = next((m for m in split if m in valid), None)
+        if split:
+            note = "Scored now with " + ", ".join(f"{n} {m}" for m, n in split.items()) + "."
+    return [ChoiceOut(
+        key="aesthetic_model", label="Aesthetic model",
+        options=[ChoiceOptionOut(value=v, label=label) for v, label in AESTHETIC_OPTIONS],
+        default=default, note=note,
+    )]
+
+
+async def _score_detail(db: AsyncSession, dataset_id: str, f: Finding) -> dict:
+    return {"checks": await _score_checks(db, dataset_id, f)}
+
+
+async def _score_execute(
+    db: AsyncSession, dataset_id: str, f: Finding, ids: list[str], choice: dict, *, action_id: int,
+) -> Outcome:
+    """Queue the score job the Quality page's Score images button queues, on exactly
+    `ids`. The queue has one worker, so this never waits for it: the action is done when
+    the job is queued, and the card follows the job."""
+    from backend.routers.quality import ScoreRequest, start_score_job
+
+    checks = await _score_checks(db, dataset_id, f)
+    model = choice.get("aesthetic_model")
+    if "aesthetic" in checks and model is None:
+        # The scope gained aesthetic scores between confirm and the run, so the card
+        # asked for no model. The pre-selection rule decides, or nothing runs.
+        model = next((c.default for c in await _score_choices(db, dataset_id, f) if c.default), None)
+        if model is None:
+            return Outcome("failed", error="The images changed after you confirmed, and an aesthetic model "
+                                           "is now needed. Nothing was scored; ask again.")
+    body = ScoreRequest(
+        dataset_id=dataset_id, image_ids=ids,
+        run_technical="technical" in checks, run_aesthetic="aesthetic" in checks,
+        aesthetic_model=model or "laion",
+        run_watermark="watermark" in checks, run_nsfw="nsfw" in checks,
+    )
+    res = await start_score_job(db, body, label_prefix="Analyst: ", extra_config={"analyst_action_id": action_id})
+    return Outcome("done", result={"images": len(ids), "checks": checks, "score_job_id": res.get("job_id"),
+                                   "aesthetic_model": model if "aesthetic" in checks else None})
+
+
+def _score_title(finding_id: str, n: int) -> str:
+    if finding_id == "stale_scores":
+        return f"Re-score {_plural(n, 'image')} with stale scores"
+    kind = "aesthetic" if finding_id == "unscored_aesthetic" else "technical"
+    return f"Score {_plural(n, 'image')} with no {kind} score"
+
+
+ACTIONS: dict[str, Action] = {a.name: a for a in (
+    Action(
+        name="score",
+        findings=frozenset({"unscored_aesthetic", "unscored_technical", "stale_scores"}),
+        prompt="measure the scores the images lack, or measure stale scores again",
+        title=_score_title,
+        execute=_score_execute,
+        choices=_score_choices,
+        detail=_score_detail,
+    ),
+)}
+
+
+def offered() -> list[str]:
+    """The actions a system prompt offers, by name."""
+    return list(ACTIONS)
+
+
+def prompt_section() -> str:
+    """The system prompt's action section, from the registry: added only when the
+    `numbers` category is on, since without it the model saw no findings to act on."""
+    lines = [
+        "You can also suggest an action that Crucible runs on a finding's images. End your "
+        "reply with one block like this, one action and one finding id per line:",
+        "",
+        "```crucible-actions",
+        f"{next(iter(ACTIONS))} {sorted(next(iter(ACTIONS.values())).findings)[0]}",
+        "```",
+        "",
+        "The actions, and the findings each one takes:",
+    ]
+    for a in ACTIONS.values():
+        lines.append(f"- {a.name}: {a.prompt}. Findings: {', '.join(sorted(a.findings))}.")
+    lines += [
+        "",
+        f"At most {MAX_ACTIONS} per reply. The user confirms each one, and Crucible takes a snapshot "
+        "first so it can be undone. Suggest an action only when the user wants that finding fixed.",
+    ]
+    return "\n".join(lines)
+
+
+# --- The parser --------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ParsedAction:
+    action: str
+    finding_id: str
+
+
+def _line_re() -> re.Pattern:
+    # An action's `_` also matches a space or a hyphen ("move to rejects"); the name ends
+    # at a word boundary, and a colon or spaces separate it from the finding.
+    names = "|".join(n.replace("_", "[ _-]+") for n in sorted(ACTIONS, key=len, reverse=True))
+    return re.compile(rf"^(?P<action>{names})\b\s*(?::\s*|\s+){_FINDING}\s*\.?$", re.IGNORECASE)
+
+
+def parse(text: str) -> list[ParsedAction]:
+    """Every well-formed line of every `crucible-actions` block, in order, once each,
+    at most `MAX_ACTIONS`. Whether the action takes the finding is `store`'s check."""
+    line_re = _line_re()
+    out: list[ParsedAction] = []
+    for block in BLOCK_RE.findall(text):
+        for raw in block.splitlines():
+            line = _LIST_MARKER.sub("", raw).strip()
+            m = line_re.match(line) if line else None
+            if not m:
+                continue
+            action = re.sub(r"[ _-]+", "_", m.group("action").lower())
+            fid = (m.group("a") or m.group("b") or m.group("c")).lower()
+            p = ParsedAction(action, fid)
+            if p not in out:
+                out.append(p)
+            if len(out) >= MAX_ACTIONS:
+                return out
+    return out
+
+
+async def _active(db: AsyncSession, dataset_id: str) -> dict[str, Finding]:
+    """The dataset's active findings that select images, by id. A dismissed finding is
+    left out: the user has said it is fine as it is."""
+    report = await health_service.get_health(db, dataset_id, write_back=False)
+    return {f.id: f for f in (report.findings if report else []) if f.filter_spec is not None}
+
+
+async def store(db: AsyncSession, msg: ChatMessage, dataset_id: str) -> None:
+    """Parse a finished reply's block into its pending actions. Kept only when the
+    prompt offered the action, the action takes the finding, and the finding was in the
+    reply's own `findings_summary` (what its context showed) and is still active.
+    Does not commit: the caller stores them with the reply."""
+    offered_now = set(((msg.context_manifest or {}).get("actions_offered")) or [])
+    if not offered_now or msg.findings_summary is None:
+        return
+    parsed = parse(msg.content or "")
+    if not parsed:
+        return
+    seen = {s.get("id") for s in msg.findings_summary if isinstance(s, dict)}
+    active = await _active(db, dataset_id)
+    seq = 0
+    for p in parsed:
+        action = ACTIONS.get(p.action)
+        f = active.get(p.finding_id)
+        if action is None or p.action not in offered_now or p.finding_id not in action.findings:
+            continue
+        if p.finding_id not in seen or f is None:
+            continue
+        n = await action.count(db, dataset_id, f)
+        msg.actions.append(ChatAction(seq=seq, action=p.action, finding_id=p.finding_id, count_at_proposal=n))
+        seq += 1
+
+
+# --- Preview, confirm, reject, undo ------------------------------------------------------
+
+
+async def _claim(db: AsyncSession, a: ChatAction, from_status: str, to_status: str) -> None:
+    """Move the action's status with a conditional UPDATE, as `note_proposals._claim`
+    does: two requests at once (a double click, two panes) are serialised by SQLite's
+    write lock, and the second finds the status already moved and gets a 409."""
+    res = await db.execute(
+        update(ChatAction)
+        .where(ChatAction.id == a.id, ChatAction.status == from_status)
+        .values(status=to_status, updated_at=datetime.utcnow())
+        .execution_options(synchronize_session=False)
+    )
+    if res.rowcount != 1:
+        await db.rollback()
+        raise HTTPException(409, CHANGED_MSG)
+    a.status = to_status
+
+
+async def _versioning_mode(db: AsyncSession) -> str:
+    from backend.services.threshold_service import get_thresholds
+
+    return (await get_thresholds(db)).versioning_mode
+
+
+async def preview(db: AsyncSession, chat: Chat, a: ChatAction) -> dict:
+    """What confirming would do now, for the card. Changes nothing."""
+    from backend.schemas.chat import ActionOut
+
+    action = ACTIONS.get(a.action)
+    mode = await _versioning_mode(db)
+    f = (await _active(db, chat.dataset_id)).get(a.finding_id) if action else None
+    base = {"action": ActionOut.model_validate(a), "versioning_mode": mode}
+    if action is None or f is None:
+        return {**base, "title": a.action, "count": 0, "stale": True,
+                "refusals": ["The finding is gone since this reply, so there is nothing to do."]}
+    n = await action.count(db, chat.dataset_id, f)
+    refusals = []
+    if mode == "off":
+        refusals.append(VERSIONING_OFF_MSG)
+    try:
+        ensure_not_busy(chat.dataset_id)
+    except HTTPException as e:
+        refusals.append(e.detail)
+    if n > _cap():
+        refusals.append(f"{n} images is more than one action can take ({_cap()}).")
+    if n == 0:
+        refusals.append("No images match any more, so there is nothing to do.")
+    return {
+        **base,
+        "title": action.title(f.id, n),
+        "count": n,
+        "filter_spec": f.filter_spec.model_dump(exclude_none=True),
+        "choices": await action.choices_for(db, chat.dataset_id, f),
+        "detail": await action.detail_for(db, chat.dataset_id, f),
+        "refusals": refusals,
+    }
+
+
+def _check_choice(choices: list[ChoiceOut], given: dict[str, str]) -> dict[str, str]:
+    """The choice to store: every key the card asked for, each value one the server
+    offered, a missing one filled from its default. Anything else is a 422."""
+    keys = {c.key for c in choices}
+    extra = set(given) - keys
+    if extra:
+        raise HTTPException(422, f"This action takes no choice named {', '.join(sorted(extra))}.")
+    out: dict[str, str] = {}
+    for c in choices:
+        value = given.get(c.key, c.default)
+        if value is None:
+            raise HTTPException(422, f"Pick a value for {c.label}.")
+        if value not in {o.value for o in c.options}:
+            raise HTTPException(422, f"{value!r} is not one of the choices for {c.label}.")
+        out[c.key] = value
+    return out
+
+
+async def _mark_stale(db: AsyncSession, action_id: int) -> None:
+    await db.execute(
+        update(ChatAction).where(ChatAction.id == action_id, ChatAction.status == "pending")
+        .values(status="stale", updated_at=datetime.utcnow())
+        .execution_options(synchronize_session=False)
+    )
+    await db.commit()
+
+
+async def confirm(db: AsyncSession, chat: Chat, a: ChatAction, body: ActionConfirm) -> ChatAction:
+    """Run a pending action, in the plan's order: check the choice, refuse when
+    versioning is off or the dataset is busy, recount, claim the row, queue the job.
+    Every refusal leaves the row `pending`, but a finding gone since makes it `stale`."""
+    from backend.workers.job_queue import job_queue
+
+    if a.status != "pending":
+        raise HTTPException(409, CHANGED_MSG)
+    action = ACTIONS.get(a.action)
+    f = (await _active(db, chat.dataset_id)).get(a.finding_id) if action else None
+    if action is None or f is None:
+        await _mark_stale(db, a.id)
+        raise HTTPException(409, "The finding is gone since this reply; this suggestion is out of date.")
+    choice = _check_choice(await action.choices_for(db, chat.dataset_id, f), body.choice)
+    if await _versioning_mode(db) == "off":
+        raise HTTPException(409, VERSIONING_OFF_MSG)
+    ensure_not_busy(chat.dataset_id)
+    n = await action.count(db, chat.dataset_id, f)
+    if n == 0:
+        await _mark_stale(db, a.id)
+        raise HTTPException(409, "No images match any more, so there is nothing to do.")
+    if n > _cap():
+        raise HTTPException(409, f"{n} images is more than one action can take ({_cap()}).")
+    if n != body.expected_count:
+        raise HTTPException(409, f"The images changed since the card was shown: {n} now, not "
+                                 f"{body.expected_count}. Check them and confirm again.")
+    await _claim(db, a, "pending", "running")
+    a.choice = choice or None
+    title = action.title(f.id, n)
+    job = BackgroundJob(
+        job_type=JOB_TYPE, label=f"Analyst: {title}"[:200], dataset_id=chat.dataset_id, total_items=n,
+        config={"action_id": a.id, "chat_id": chat.id, "action": a.action, "finding_id": a.finding_id,
+                "choice": choice},
+    )
+    db.add(job)
+    await db.flush()
+    a.job_id = job.id
+    await db.commit()
+    await job_queue.enqueue(job, _job(a.id, title))
+    return a
+
+
+async def reject(db: AsyncSession, a: ChatAction) -> ChatAction:
+    await _claim(db, a, "pending", "rejected")
+    await db.commit()
+    return a
+
+
+async def undo(db: AsyncSession, a: ChatAction) -> ChatAction:
+    """Back to pending, from rejected only. A run action has no undo here: its snapshot
+    on the Versions page is the undo."""
+    if a.status != "rejected":
+        raise HTTPException(409, "Only a rejected action can go back to pending. "
+                                 "Restore the action's snapshot on the Versions page to undo one that ran.")
+    await _claim(db, a, "rejected", "pending")
+    await db.commit()
+    return a
+
+
+# --- The job -----------------------------------------------------------------------------
+
+
+async def _end(action_id: int, status: str, *, result: dict | None = None, error: str | None = None) -> None:
+    """Record the action's outcome from a fresh session, whatever the job's session
+    went through."""
+    from backend.database import AsyncSessionLocal
+
+    async with AsyncSessionLocal() as s:
+        values: dict = {"status": status, "updated_at": datetime.utcnow()}
+        if result is not None:
+            values["result"] = result
+        if error is not None:
+            values["error"] = error[:500]
+        await s.execute(update(ChatAction).where(ChatAction.id == action_id).values(**values))
+        await s.commit()
+
+
+def _job(action_id: int, title: str):
+    """The `analyst_action` job: inside `busy`, the snapshot and then the ids, so the
+    scope is what the snapshot saw; then, with `busy` released (it is not reentrant),
+    the action, through a service that checks `busy` for itself.
+
+    A failure before the action ran (a snapshot with a hole, a locked file) fails it
+    with nothing done. A refusal from the action (a restore that started in the gap)
+    fails it with the snapshot kept. The job fails with it, so the job list agrees.
+    The outcome is written by `_end` once the job's own session has closed."""
+
+    async def _run(job_id: str) -> None:
+        try:
+            outcome = await _attempt(action_id, title, job_id)
+        except (HTTPException, _Refused) as e:
+            message = str(e.detail) if isinstance(e, HTTPException) else str(e)
+            await _end(action_id, "failed", error=message)
+            raise RuntimeError(message) from e
+        except BaseException as e:
+            # Shielded: a forced stop must still leave the row saying so, rather than
+            # `running` until the next startup's sweep.
+            await asyncio.shield(_end(action_id, "failed", error=str(e) or type(e).__name__))
+            raise
+        if outcome is None:
+            return  # the chat was deleted while the job waited
+        await _end(action_id, outcome.status, result=outcome.result, error=outcome.error)
+        if outcome.status == "failed":
+            raise RuntimeError(outcome.error or "The action failed.")
+
+    return _run
+
+
+async def _attempt(action_id: int, title: str, job_id: str) -> Outcome | None:
+    """The job's work in one session. Returns the outcome to record, None when the chat
+    is gone, or raises a refusal (`_Refused`, `HTTPException`)."""
+    from backend.database import AsyncSessionLocal
+    from backend.services import version_service
+
+    async with AsyncSessionLocal() as s:
+        a = await s.get(ChatAction, action_id)
+        msg = await s.get(ChatMessage, a.message_id) if a is not None else None
+        chat = await s.get(Chat, msg.chat_id) if msg is not None else None
+        if chat is None:
+            return None
+        dataset_id, choice = chat.dataset_id, dict(a.choice or {})
+        action = ACTIONS[a.action]
+        if await _versioning_mode(s) == "off":
+            raise _Refused("Versioning was turned off before the action ran. Nothing was done.")
+        f = (await _active(s, dataset_id)).get(a.finding_id)
+        if f is None:
+            return Outcome("stale", error="The finding was gone by the time the action ran. Nothing was done.")
+        async with busy(dataset_id, "analyst action"):
+            try:
+                version = await version_service.create_snapshot(
+                    s, dataset_id, name=None,
+                    description=f"Taken by the analyst before: {title}.",
+                    job_id=job_id, source="analyst_action", require_complete=True,
+                )
+            except version_service.SnapshotIncomplete as e:
+                raise _Refused(f"The snapshot could not save every file ({e}). Nothing was done.") from e
+            a.version_id = version.id
+            await s.commit()
+            ids = await action.ids(s, dataset_id, f)
+        if not ids:
+            return Outcome("stale", error="No images matched by the time the action ran. Nothing was done.")
+        if len(ids) > _cap():
+            raise _Refused(f"{len(ids)} images is more than one action can take ({_cap()}). Nothing was done.")
+        # A restore or another versioning job that began in the gap: refused, with the
+        # snapshot kept.
+        ensure_not_busy(dataset_id)
+        return await action.execute(s, dataset_id, f, ids, choice, action_id=action_id)
+
+
+class _Refused(Exception):
+    """A refusal inside the job: the action fails with this message, nothing done."""
+
+
+async def mark_interrupted() -> int:
+    """At startup: an action left `running` by a crash or a forced stop becomes
+    `failed`. Its job did not survive the restart, and the queue has no other way
+    to say so. A snapshot it took is kept and still linked."""
+    from backend.database import AsyncSessionLocal
+
+    async with AsyncSessionLocal() as s:
+        res = await s.execute(
+            update(ChatAction).where(ChatAction.status == "running").values(
+                status="failed", updated_at=datetime.utcnow(),
+                error="Crucible stopped before this action finished. Check its snapshot on the Versions page.",
+            )
+        )
+        await s.commit()
+        return res.rowcount or 0

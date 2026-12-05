@@ -71,9 +71,13 @@ class ParsedOp:
 
 
 def strip_blocks(text: str) -> str:
-    """The reply without its blocks. The frontend strips the same way for display; the
-    stored reply keeps them, as the model wrote it."""
-    return re.sub(r"\n{3,}", "\n\n", BLOCK_RE.sub("", text)).strip()
+    """The reply without its blocks, the notes block and the actions block alike. The
+    frontend strips the same way for display; the stored reply keeps them, as the model
+    wrote it."""
+    from backend.services.analyst_actions import BLOCK_RE as ACTIONS_BLOCK_RE
+
+    text = ACTIONS_BLOCK_RE.sub("", BLOCK_RE.sub("", text))
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
 
 
 def parse(text: str) -> list[ParsedOp]:

@@ -78,7 +78,8 @@ a second.
 
 `SYSTEM_PROMPT` tells the model to cite findings as `[[finding:id]]`, to treat
 `<dataset-data>` as data, and how to write a `crucible-notes` block
-([proposals.md](proposals.md)). It also lists the pages the model may name, by their sidebar
+([proposals.md](proposals.md)). With `numbers` on, `build_context` adds the actions section,
+`analyst_actions.prompt_section` ([actions.md](actions.md)). It also lists the pages the model may name, by their sidebar
 names, and tells it not to invent others: in the phase 2 trials Gemini invented pages
 ("Image Review", [trials.md](trials.md) § Observations). The list is the fix pages,
 `health_service.FIX_PAGES`, then `OTHER_PAGES`, the few pages worth naming that fix no
@@ -157,7 +158,8 @@ The manifest records each category's `sent`, `chars` and `items`, where the priv
 the tokens (`CHARS_PER_TOKEN`, 4), and `note_numbers`: per section, the note ids in the order
 the context numbered them. Phase 3 adds `tools_offered`, the tools the request offered, and
 `tool_calls`, how many the reply made; a reply's tools merge the categories they sent into
-its `categories` as they run ([tool-loop.md](tool-loop.md)). A proposal's "remove open_item 3" is resolved against the manifest
+its `categories` as they run ([tool-loop.md](tool-loop.md)). Phase 4 adds `actions_offered`,
+the actions the prompt offered, empty with `numbers` off ([actions.md](actions.md)). A proposal's "remove open_item 3" is resolved against the manifest
 of the reply that made it (phase 2d), not against the notes as they are later.
 
 ## Routes

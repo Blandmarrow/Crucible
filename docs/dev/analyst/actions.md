@@ -1,0 +1,165 @@
+# Actions
+
+Phase 4 of the analyst (M12): a reply can end with a `crucible-actions` block, and each line
+becomes an action on one finding's images that runs only when the user confirms it, and
+always after a snapshot. This file covers the block and its parser, which actions are kept,
+the `chat_actions` table, the registry, preview, confirm, reject and undo, the
+`analyst_action` job and the startup sweep. The design and the user's rulings are in
+[../analyst-plan/README.md](../analyst-plan/README.md) § Phase 4; the notes block this one is
+modelled on is [proposals.md](proposals.md); the context that lists the findings is
+[chat.md](chat.md); the family hub is [../analyst.md](../analyst.md).
+
+4a built the backend with one action, `score`. The card, `move_to_rejects`,
+`delete_duplicate_copies` and `caption_uncaptioned` follow in 4b to 4d.
+
+## Where things live
+
+- `backend/services/analyst_actions.py`: the parser, `ACTIONS`, `prompt_section`, `store`,
+  `preview`, `confirm`, `reject`, `undo`, the job (`_job`) and `mark_interrupted`.
+- `backend/models/chat.py::ChatAction`, migration `e3a7c5d1f9b2`.
+- `backend/routers/chats.py`: `GET /chats/{id}/actions/{aid}/preview`,
+  `POST …/confirm` with `{expected_count, choice}`, and `POST …/reject` and `…/undo`.
+- `backend/schemas/chat.py`: `ActionOut` (on every `ChatMessageOut` as `actions`),
+  `ActionPreviewOut`, `ChoiceOut`, `ActionConfirm`, and the manifest's `actions_offered`.
+
+## The block
+
+`prompt_section` writes the format from the registry, so the prompt can never offer an
+action the parser does not know: one action and one finding id per line, at most
+`MAX_ACTIONS` (5).
+
+```text
+score stale_scores
+```
+
+**The model names an action and a finding, nothing else**: never a path, a filter or SQL. An
+action's scope is the finding's own `filter_spec` (the user's ruling 3). The parser is
+forgiving about form and strict about meaning, as the notes parser is:
+
+- **Forgiving**: case, a list marker, a colon after the action, and the finding written
+  bare, as `finding:id`, or as `[[finding:id]]` (a model that has just cited findings
+  that way writes them that way here too). An action's `_` also matches a space or a
+  hyphen, so "move to rejects" reads as `move_to_rejects`.
+- **Strict**: an unknown action, extra words after the finding, or a line with no finding
+  is dropped. A repeated line is kept once.
+
+`backend/tests/fake_llm.py`'s `actions` and `actions-malformed` presets are the corpus: two
+good lines in two forms, and five lines that must all come to nothing.
+
+## Which actions are kept
+
+`chat_runner._finish` calls `analyst_actions.store` beside `note_proposals.store`, each in its
+own `try`, only for a reply that ended `complete` with no `error_kind`: a cut-off reply may
+hold half a block. A parsed line is stored as a pending action only when all of these hold:
+
+- the reply's prompt offered the action (`context_manifest.actions_offered`);
+- the action takes the finding (`Action.findings`);
+- **the finding is in the reply's own `findings_summary`**, what its context showed. The
+  column is NULL when the `numbers` category is off, and then the prompt leaves the action
+  section out and `actions_offered` is empty, so nothing is stored;
+- the finding is still active and selects images: a dismissed finding is one the user has
+  said is fine as it is.
+
+`count_at_proposal` is the action's own count of its scope then, never `finding.count`: a
+duplicates finding counts groups, and its action deletes copies.
+
+**The stored reply keeps its block**; `note_proposals.strip_blocks` removes both fences for
+the backend's own use. The frontend does not hide the actions block until 4b.
+
+## The registry
+
+`ACTIONS` is closed, like `analyst_tools.TOOLS`. An `Action` holds the findings it takes, its
+words for the prompt, its card title, and five functions: `scope_count` and `scope_ids`
+(default: the finding's filter, through `routers/images.py::_apply_image_filters` and
+`_ordered_ids_query`, imported late as the captions tool does), `choices`, `detail` and
+`execute`. **`execute` calls the service the UI's own route calls**, never a parallel path.
+
+### `score`
+
+It takes `unscored_aesthetic`, `unscored_technical` and `stale_scores`, and queues
+`quality.py::start_score_job` with the ids, labelled "Analyst: …" and tagged
+`analyst_action_id` in the job's config. The action is `done` once the score job is queued:
+the queue has one worker, so it never waits, and `result.score_job_id` is what the card
+follows.
+
+- **The checks follow the finding.** `unscored_aesthetic` runs the aesthetic check,
+  `unscored_technical` the technical one. `stale_scores` runs **every check that wrote a
+  score the scope holds** (the user's ruling 4): an image loses its stale mark only when every
+  score it holds is measured again in one job (`docs/dev/quality/scores-stale.md` § The clear
+  predicate), and the job's defaults run only aesthetic and technical. A scope holding no
+  scores runs the technical check alone, since any measurement clears it. `detail.checks`
+  names them for the card.
+- **The aesthetic model is a card choice** whenever the aesthetic check runs, since there is
+  no server-side default (`docs/dev/quality/aesthetic-model.md`). For `stale_scores` it
+  pre-selects the model most of the scope already used, and the choice's `note` gives the
+  split (the user's ruling 5). A marker no picker offers (`laion_gelu`) is shown in the split
+  but never pre-selected. An unscored scope pre-selects nothing.
+
+## Preview, confirm, reject and undo
+
+**Preview** answers what confirming would do now: the title, the count, the finding's
+`filter_spec` for "Show images", the choices, the detail, the versioning mode, and the
+refusals. It changes nothing; a finding gone since reads `stale: true`.
+
+**Confirm** runs in the plan's order. Every refusal leaves the row `pending`, except the
+two that make it `stale`:
+
+1. A finding gone since (fixed, dismissed, no longer computed) makes the row `stale`, 409.
+2. The choice: every key the card asked for, each value one the server offered, a missing
+   one filled from its default; anything else is a 422.
+3. Versioning off is a 409 (`VERSIONING_OFF_MSG`); so is a busy dataset
+   (`ensure_not_busy`).
+4. The recount: none left makes the row `stale`; over `SELECT_ALL_ID_CAP` is refused, never
+   cut short; **a count other than `expected_count` is a 409** naming both, so the user never
+   confirms a number that is no longer true.
+5. **The claim**, `pending` to `running` with a conditional `UPDATE`, as
+   `note_proposals._claim` does. The row is the idempotency key: a double click or a second
+   pane gets the 409, and the action runs once.
+6. An `analyst_action` job is created, its id stored on the row, and enqueued.
+
+**Reject** marks a pending action `rejected`. **Undo** puts a rejected one back to pending,
+and nothing else: an action that ran has no undo in the chat, because its snapshot on the
+Versions page is the undo.
+
+## The job
+
+`_job` builds the `analyst_action` job's coroutine. In order:
+
+1. The chat gone (deleted while the job waited) ends it quietly. Versioning turned off
+   since, or the finding gone, ends the action with nothing done.
+2. **Inside `busy(dataset, "analyst action")`**: the snapshot
+   (`create_snapshot(..., source="analyst_action", require_complete=True)`), its id stored
+   on the row and committed, then the ids. The scope is therefore what the snapshot saw. A
+   snapshot with a hole (`SnapshotIncomplete`, a locked file under PM-021 included) fails
+   the action with nothing done.
+3. `busy` is released, since it is not reentrant, and the job checks it again: a restore
+   that started in the gap is a refusal, and so is any `HTTPException` from the action. Both
+   fail the action with the snapshot kept.
+4. `execute` runs. **The status follows its counts, not only exceptions** (PM-023): `done`,
+   `partial` or `failed`.
+
+`_attempt` does the work in one session and returns the outcome; `_run` writes it with
+`_end`, from a fresh session, once that one has closed. A failed action fails its job too, so
+the job list agrees with the card; a forced stop is caught as `BaseException` and recorded
+under `asyncio.shield`. `analyst_action` is in `NON_COOPERATIVE_GRACE` (the snapshot commits
+once at its end), and **it is not retryable**: it is absent from `job_retry._HANDLERS`,
+since a retry would run an action without its card. The snapshot's own progress events go
+out on this job's id.
+
+**The startup sweep**: `main.py` calls `analyst_actions.mark_interrupted` beside the chat
+sweep. An action left `running` by a crash becomes `failed`, pointing at its snapshot, since
+its job did not survive the restart.
+
+## Tests
+
+`backend/tests/test_chat_actions.py`: the parser (forgiving forms, the malformed corpus, a
+repeated line, other fences, the count cap); `strip_blocks` on both fences; an actions reply
+storing pending actions, with the prompt section and `actions_offered`; nothing offered or
+stored with `numbers` off; only active findings the reply saw kept; a cut-off reply proposing
+nothing; confirm taking the snapshot before the score job is asked for; a double confirm
+running once; every refusal leaving the action pending, and a finding gone since making it
+stale; a finding fixed while the job waits ending it stale with no snapshot; a failed
+snapshot running nothing; a refusal from the action keeping the snapshot;
+the checks and the pre-selected model per finding; not retryable; the startup sweep; and a
+chat deleted while its job waits. The score job itself is replaced by a recorder there,
+since a real one would load models.

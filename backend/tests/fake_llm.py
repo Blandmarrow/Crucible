@@ -34,7 +34,8 @@ What it models:
   order. Otherwise a marker in the **last user message** picks a preset (`PRESETS`),
   so a browser spec chooses one through the prompt text alone: `[[fake:refusal]]`,
   `[[fake:empty]]`, `[[fake:length]]`, `[[fake:notes]]`, `[[fake:notes-malformed]]`,
-  `[[fake:tool]]`, `[[fake:no-usage]]`, `[[fake:slow]]`, `[[fake:stall]]`,
+  `[[fake:actions]]`, `[[fake:actions-malformed]]`, `[[fake:tool]]`, `[[fake:no-usage]]`,
+  `[[fake:slow]]`, `[[fake:stall]]`,
   `[[fake:429]]`, `[[fake:500]]`, `[[fake:401]]`. No marker gives `FAKE_REPLY`. An
   unknown marker is a 400 naming it, so a typo fails loudly.
 - **Slow and stalled replies, plain or streamed.** `Reply.chunk_delay` spaces a
@@ -96,6 +97,24 @@ NOTES_MALFORMED_TEXT = (
     "???\n"
     "add\n"
 )  # misspelt op, a word for a number, junk, an op with no text, and no closing fence
+
+ACTIONS_TEXT = (
+    "Nothing here has been scored yet, so scoring comes first.\n\n"
+    "```crucible-actions\n"
+    "score unscored_technical\n"
+    "- Score: [[finding:unscored_aesthetic]]\n"
+    "```\n"
+)
+ACTIONS_MALFORMED_TEXT = (
+    "I would fix these.\n\n"
+    "```crucible-actions\n"
+    "rescore unscored_technical\n"
+    "score blurry\n"
+    "score unscored_everything\n"
+    "score unscored_technical please\n"
+    "score\n"
+)  # an unknown action, a finding score does not take, an unknown finding, extra words,
+# no finding, and no closing fence: nothing in it becomes an action
 
 _MARKER_RE = re.compile(r"\[\[fake:([a-z0-9-]+)\]\]")
 _MODELS_PATHS = ("/models", "/v1/models")
@@ -188,6 +207,8 @@ PRESETS: dict[str, Callable[[dict], Reply]] = {
     "length": lambda _b: Reply(text=LENGTH_TEXT, finish_reason="length"),
     "notes": lambda _b: Reply(text=NOTES_TEXT),
     "notes-malformed": lambda _b: Reply(text=NOTES_MALFORMED_TEXT),
+    "actions": lambda _b: Reply(text=ACTIONS_TEXT),
+    "actions-malformed": lambda _b: Reply(text=ACTIONS_MALFORMED_TEXT),
     "tool": _first_tool,
     "no-usage": lambda _b: Reply(usage=False),
     "slow": lambda _b: Reply(text=FAKE_REPLY + " It arrives slowly, a few characters at a time.",

@@ -204,7 +204,10 @@ Waits on the issue's reporter. M11 itself is archived:
 
 - [ ] Remove the `minimatch` override in `frontend/package.json` (PR #111, for
   GHSA-g3hv-75wg-m249) once `eslint` and `typescript-eslint` depend on `minimatch ^11`
-  themselves. Check with `npm view eslint dependencies.minimatch`.
+  themselves. Check with `npm view eslint dependencies.minimatch`. **Unblocked** (checked
+  2026-12-05): their latest releases ask for `^11.0.5` and `^11.0.1`, but the installed
+  `eslint` 10.7.0 and `typescript-eslint` 8.64.0 still ask for `^10`, so upgrade both
+  first. PR #195 raised the override to `^11.0.10` for GHSA-cf2h-pxjq-68xw meanwhile.
 
 ## Later
 

@@ -2,11 +2,11 @@
 
 This file covers what every model shares on its way in: the `model_manager` singleton and how it loads, the ambient `HF_TOKEN` every hub loader relies on, the EXIF-consistent `open_rgb` rule for inference, caption target-resolution preprocessing, startup config validation, TorchDynamo, the `backend/ml/device.py` abstraction, and the single GPU thread every load and inference runs on (`run_on_gpu`).
 
-Its siblings: `docs/dev/model-residency.md` covers what keeps a model resident and how its weights leave — eviction, the unload paths, leases and `_release_to_cpu` — and `docs/dev/model-registry.md` covers the model IDs themselves and each model's loader quirks. The subsystems that consume these models have their own files: `docs/dev/detection.md` (object detection), the Quality family that `docs/dev/quality.md` routes to (quality scorers and flags, duplicate detection, style similarity), and `docs/dev/image-processing-models.md` for the pipelines that rewrite pixels — upscaling, LUT grading and LaMa inpainting.
+Its siblings: `docs/dev/models/residency.md` covers what keeps a model resident and how its weights leave — eviction, the unload paths, leases and `_release_to_cpu` — and `docs/dev/models/registry.md` covers the model IDs themselves and each model's loader quirks. The subsystems that consume these models have their own files: `docs/dev/detection.md` (object detection), the Quality family that `docs/dev/quality.md` routes to (quality scorers and flags, duplicate detection, style similarity), and `docs/dev/image-processing-models.md` for the pipelines that rewrite pixels — upscaling, LUT grading and LaMa inpainting.
 
 ### ML model management
 
-`ml/model_manager.py` is a singleton that tracks loaded models and their VRAM usage. Before loading a model it calls `_evict_lru(needed_mb)` to free space. Each model_id gets its own `asyncio.Lock`, which serializes **loading and unloading** of that id — not inference; what keeps a model resident while something is using it is a lease (`docs/dev/model-residency.md` § Leases). Loads and inference run off the event loop on the single GPU thread (§ One GPU thread, below). Ollama models are not tracked — Ollama manages its own VRAM.
+`ml/model_manager.py` is a singleton that tracks loaded models and their VRAM usage. Before loading a model it calls `_evict_lru(needed_mb)` to free space. Each model_id gets its own `asyncio.Lock`, which serializes **loading and unloading** of that id — not inference; what keeps a model resident while something is using it is a lease (`docs/dev/models/residency.md` § Leases). Loads and inference run off the event loop on the single GPU thread (§ One GPU thread, below). Ollama models are not tracked — Ollama manages its own VRAM.
 
 After a successful load, `_registry[model_id]["vram_mb"]` is updated with the measured GPU delta so eviction decisions reflect reality.
 
@@ -61,7 +61,7 @@ quietly writing wrong vectors. Its `quick_gelu=False` switch rebuilds the old mo
 is built outside the builder, the builder passes `force_quick_gelu`, and no other caller asks
 for the old build. The build itself is checked only by hand, since CI has no torch. What the
 fix changed, and how the stored values were cleared or re-labelled, is in
-[decision 17](decisions/17-clip-quickgelu-fix.md).
+[decision 17](../decisions/17-clip-quickgelu-fix.md).
 
 ### Timing a GPU path
 

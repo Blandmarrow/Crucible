@@ -26,7 +26,7 @@ guard, as with `utils.record_in_place`. Prefer that to a file split wherever bot
 
 B1–B4 are fixed on `fix/m8-stage1-bugs`, each with a test that failed first. What stays true now
 lives in the topic files: `docs/dev/image-edit-job.md` (the gate, chunking,
-stats refresh and the detail page's outcome read), `docs/dev/frontend-jobs.md` (upscale and LUT
+stats refresh and the detail page's outcome read), `docs/dev/frontend/jobs.md` (upscale and LUT
 in the `failed_count` convention, `backend/job_outcome.py`), `docs/dev/shared-utilities.md` (the
 gate-only rule and the rename exemption), `docs/dev/detection/inpaint.md` and CLAUDE.md § Key invariants.
 
@@ -47,7 +47,7 @@ and no e2e journey can run an upscale. What stays true lives in the files named 
    inpaint already did. A refusal is a stale tile, not a failed edit. CLAUDE.md § Key
    invariants, `utils.contained_path`'s docstring.
 2. **The `failure_summary` claim corrected**, not the code: captioning's cause-based headline
-   says more than a file list would. `docs/dev/frontend-jobs.md`.
+   says more than a file list would. `docs/dev/frontend/jobs.md`.
 3. **Chunked:** detection crop's and the detection run's request-time lookups, and the batch
    resize and crop jobs' id loads. Every loop over a client's list now dedupes it first, which
    one `IN` used to do for free (`utils.chunked`'s docstring). The rest of the class is item 9.
@@ -64,7 +64,7 @@ failed first. What stays true lives in the files named beside them:
 8. **Every in-place edit job keeps a refusal's reason**: detection crop, batch resize and crop,
    inpaint and re-extraction write `failed_count` and `failure_summary`, through
    `job_outcome.note_failure`, and the three forms with a UI toast it.
-   `docs/dev/frontend-jobs.md` § The partial-failure line on the Logs page.
+   `docs/dev/frontend/jobs.md` § The partial-failure line on the Logs page.
 9. **Every client id list is chunked or capped** before it reaches an `IN`, except batch move
    and copy to another dataset, which wait for M4. `_apply_bulk_filters` answers 422 above
    `SELECT_ALL_ID_CAP` instead of chunking. `docs/dev/shared-utilities.md` (`chunked`),

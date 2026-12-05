@@ -5,7 +5,7 @@ the live `Failed:` message is the only place the reason appeared, and it is gone
 on reload. Both now write `failed_count` and `failure_summary` beside their
 counts, the convention restore and captioning use: the detail page reads the
 summary into its error toast, and the Logs page keys its amber line on
-`failed_count` (`docs/dev/frontend-jobs.md`).
+`failed_count` (`docs/dev/frontend/jobs.md`).
 
 Follow-up 8 brought batch resize and crop, detection crop, inpaint and video
 re-extraction into the same convention; re-extraction's tests are in

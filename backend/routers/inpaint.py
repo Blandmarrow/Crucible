@@ -153,7 +153,7 @@ def _build_mask_png(
     running this on the event loop freezes the whole server — every request, the
     SSE progress stream included — for its duration. `export_service`'s
     `_write_mask` goes through `run_in_executor` for exactly this reason, and
-    `docs/dev/ml-models.md` states the rule for every inference path.
+    `docs/dev/models/lifecycle.md` states the rule for every inference path.
 
     `rasterize_detections`, never `compose_loss_mask`: the latter's empty-include
     case returns full white, which here would repaint the entire image. This one

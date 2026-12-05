@@ -1,6 +1,6 @@
 """Every ML inference path opens through `ml/image_utils.py`, EXIF-transposed.
 
-CLAUDE.md states this as an invariant and `docs/dev/ml-models.md` restates it,
+CLAUDE.md states this as an invariant and `docs/dev/models/lifecycle.md` restates it,
 but for a long time it held only where someone remembered it: `aesthetic_scorer`
 (four sites), `dino_scorer` (two) and `nsfw_scorer` (one) all used a bare
 `Image.open(...).convert("RGB")` with no transpose. Nothing broke, because the

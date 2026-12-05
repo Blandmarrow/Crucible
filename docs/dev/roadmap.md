@@ -31,17 +31,18 @@ restates its stages.
    linking the record that holds the full text.
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-11-18, detection and file-browser hubs)
+## Next session (updated 2026-12-05, frontend and models hubs)
 
 1. **#130 Compare landed** in five PRs, #168 to #172 (see Now), and the detail page's
    Compare menu (With selection, With neighbours) followed in PR #173; the tray is under
    Later. All of it shipped as v1.5.0. M11 now holds #129, design first, and #48, waiting
    on its reporter.
-2. **CLAUDE.md has room again** (6,301 of 6,500): after captioning and labels (PR #177),
-   detection and the file browser went behind hubs too, `docs/dev/detection.md` and
-   `docs/dev/file-browser.md`, on `docs/hub-detection-file-browser`, PR #182 (2026-11-18). The
-   95 words freed are for M12 phase 2's key invariant (everything the LLM sees goes through
-   `build_context`), which lands on `feat/analyst`.
+2. **CLAUDE.md has room again** (6,199 of 6,500): after detection and the file browser
+   (PR #182), the frontend plumbing and the shared model docs went behind hubs too,
+   `docs/dev/frontend.md` and `docs/dev/models.md`, on `docs/hub-frontend-models`
+   PR #196 (2026-12-05). The 105 words freed are for M12 phase 4's key invariant (every analyst
+   action snapshots first and calls the UI's own services), which lands on `feat/analyst`.
+   Merge `main` into `feat/analyst` next; its analyst docs name the old paths.
 3. M4 stays held, with its merge checklist under Waiting. The closed items of the
    previous blocks are in
    [roadmap-archive/handoff-2026-11-15.md](roadmap-archive/handoff-2026-11-15.md) and

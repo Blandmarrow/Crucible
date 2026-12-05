@@ -230,7 +230,7 @@ fixed what it found, under four rulings by the user that day:
 3. **The selection is pruned to the rows on show**, whatever hid them
    (`docs/dev/comfyui/page.md`).
 4. **One app-wide guard**, `FileDropGuard`, stops a desktop file dropped outside a drop zone
-   from opening in the tab (`docs/dev/frontend-core.md`).
+   from opening in the tab (`docs/dev/frontend/core.md`).
 
 It also:
 - refused a folder or category move that would write a path over 512 characters;

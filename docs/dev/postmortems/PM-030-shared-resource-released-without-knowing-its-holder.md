@@ -27,7 +27,7 @@ Each release path acted on a resource with no record of who was using it:
 
 - **Models.** `ModelEntry.in_use` was a bool that only tag consolidation set and only LRU
   eviction read. `unload` and `evict_all` ignored it, and the per-model `asyncio.Lock`
-  that `docs/dev/ml-models.md` said "serializes inference" was held only while loading.
+  that ml-models.md (now `docs/dev/models/lifecycle.md`) said "serializes inference" was held only while loading.
   So a job's hold on its model existed only in the job's local variables, invisible to the
   route that freed it.
 - **Grounding DINO.** It lived in a module global beside the registry rather than in the

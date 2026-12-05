@@ -1,6 +1,6 @@
 # Frontend persistence: storage keys, blobs & the persistent page state pattern
 
-This file covers everything the frontend stores in `localStorage`/`sessionStorage`: the key registry in `frontend/src/constants/storage.ts`, the `loadPersisted`/`useDebouncedPersist` helpers, the three persistence shapes that exist and why two of them are deliberately off the hook, and the workflow/filters split every configurable page follows. The stores that read these keys live in `docs/dev/frontend-core.md` (§ Frontend state). User-written data that follows the install rather than the browser is on the server instead: see `docs/dev/app-stored-data.md`.
+This file covers everything the frontend stores in `localStorage`/`sessionStorage`: the key registry in `frontend/src/constants/storage.ts`, the `loadPersisted`/`useDebouncedPersist` helpers, the three persistence shapes that exist and why two of them are deliberately off the hook, and the workflow/filters split every configurable page follows. The stores that read these keys live in `docs/dev/frontend/core.md` (§ Frontend state). User-written data that follows the install rather than the browser is on the server instead: see `docs/dev/app-stored-data.md`.
 
 ### `constants/storage.ts` — the key registry
 

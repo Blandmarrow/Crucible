@@ -49,12 +49,12 @@ not a see-also, and says which part of the code it owns.
 | `frontend/src/components/gallery/GalleryCheckbox.tsx` | `docs/dev/gallery/selection.md` |
 | `frontend/src/components/gallery/MoveSubfolderModal.tsx` | `docs/dev/gallery/subfolder-rename.md` |
 | `frontend/src/components/gallery/SubfolderRowDnd.tsx`, `frontend/src/components/gallery/DropZone.tsx` | `docs/dev/gallery/drag-drop.md` |
-| `frontend/src/components/gallery/SelectionToolbar.tsx` | outside this family: `docs/dev/frontend-core.md` § Frontend state; + `docs/dev/gallery/compare.md` for the Compare button |
+| `frontend/src/components/gallery/SelectionToolbar.tsx` | outside this family: `docs/dev/frontend/core.md` § Frontend state; + `docs/dev/gallery/compare.md` for the Compare button |
 | `frontend/src/constants/galleryOptions.ts` | `docs/dev/gallery/filters.md` for `SORT_OPTIONS` (append only) and `MISSING_LICENSE`; + `docs/dev/gallery/drag-drop.md` for the droppable and draggable id helpers |
-| `frontend/src/store/selectionStore.ts` | `docs/dev/frontend-core.md` § Frontend state; + `docs/dev/gallery/selection.md` for the additive bulk-select rule and `clearDataset` |
+| `frontend/src/store/selectionStore.ts` | `docs/dev/frontend/core.md` § Frontend state; + `docs/dev/gallery/selection.md` for the additive bulk-select rule and `clearDataset` |
 | `frontend/src/hooks/usePaneDatasetId.ts` (`usePaneGallerySubfolder`) | `docs/dev/panes-routing.md`; + `docs/dev/gallery/subfolders.md` for why a deep link seeds `seenSubfolder` as an arrival |
 | `frontend/src/utils/galleryNav.ts`, `frontend/src/pages/ImageDetailPage.tsx` (the arrows) | `docs/dev/gallery/nav.md` |
-| `frontend/e2e/gallery-select-all.spec.ts` | `docs/dev/gallery/selection.md`; + `docs/dev/frontend-core.md` § Frontend state for the sticky `SelectionToolbar` regression |
+| `frontend/e2e/gallery-select-all.spec.ts` | `docs/dev/gallery/selection.md`; + `docs/dev/frontend/core.md` § Frontend state for the sticky `SelectionToolbar` regression |
 | `frontend/e2e/gallery-subfolders.spec.ts` | `docs/dev/gallery/subfolder-rename.md`; + `docs/dev/gallery/drag-drop.md` for why the drag is verified by hand |
 | `frontend/e2e/gallery-restore.spec.ts` | `docs/dev/gallery/state.md`; + `docs/dev/gallery/subfolders.md` for the expand/collapse round trips |
 | `frontend/e2e/gallery-nav-filters.spec.ts` | `docs/dev/gallery/nav.md` |

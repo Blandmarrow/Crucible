@@ -87,9 +87,11 @@ async def _action(env, aid: int) -> ChatAction:
         return await db.get(ChatAction, aid)
 
 
-def _record_score_jobs(monkeypatch, *, raise_with: Exception | None = None) -> list:
+def _record_score_jobs(monkeypatch, *, raise_with: Exception | None = None,
+                       job_id: str | None = "recorded-score-job") -> list:
     """Replace `start_score_job` with a recorder. Each call records its request and
-    the analyst snapshots that existed at that moment."""
+    the analyst snapshots that existed at that moment, and answers `job_id` (None is
+    the real function's "nothing in scope")."""
     from backend.routers import quality
 
     calls: list = []
@@ -100,7 +102,7 @@ def _record_score_jobs(monkeypatch, *, raise_with: Exception | None = None) -> l
         calls.append({"body": body, "kwargs": kwargs, "versions": list(versions)})
         if raise_with is not None:
             raise raise_with
-        return {"job_id": None, "message": "recorded"}
+        return {"job_id": job_id, "message": "recorded"}
 
     monkeypatch.setattr(quality, "start_score_job", fake)
     return calls
@@ -202,6 +204,16 @@ def test_a_cut_off_reply_proposes_nothing(fake_llm, tmp_path):
 
 def test_confirm_takes_a_snapshot_then_queues_the_score_job(fake_llm, tmp_path, monkeypatch):
     calls = _record_score_jobs(monkeypatch)
+    # A spy around the real snapshot: the action must ask for a complete one, marked
+    # as the analyst's.
+    snapshots: list = []
+    real_snapshot = version_service.create_snapshot
+
+    async def spy(*args, **kwargs):
+        snapshots.append(kwargs)
+        return await real_snapshot(*args, **kwargs)
+
+    monkeypatch.setattr(version_service, "create_snapshot", spy)
 
     async def scenario():
         async with api_env(tmp_path) as env:
@@ -237,6 +249,9 @@ def test_confirm_takes_a_snapshot_then_queues_the_score_job(fake_llm, tmp_path, 
                 version = await db.get(DatasetVersion, a.version_id)
             assert body.image_ids == list(img_ids)
             assert version.source == "analyst_action"
+            (snap,) = snapshots
+            assert (snap["require_complete"], snap["source"]) == (True, "analyst_action")
+            assert a.result["score_job_id"] == "recorded-score-job"
 
             # Done is final: no second run, no undo of a run action.
             assert (await _confirm(env, chat_id, technical["id"], 1)).status_code == 409
@@ -559,5 +574,111 @@ def test_a_finding_fixed_while_the_job_waits_ends_it_stale(fake_llm, tmp_path, m
             a = await _action(env, aesthetic["id"])
             assert a.status == "stale" and a.version_id is None and "Nothing was done" in a.error
             assert calls == []
+
+    run(scenario())
+
+
+async def _hold_worker(env) -> asyncio.Event:
+    """Queue a job that holds the single worker until the returned event is set, so the
+    next job waits in the queue."""
+    from backend.workers.job_queue import job_queue
+
+    gate = asyncio.Event()
+    blocker = BackgroundJob(job_type="test_block", label="hold")
+    async with env.Session() as db:
+        db.add(blocker)
+        await db.commit()
+
+    async def _hold(job_id):
+        await gate.wait()
+
+    await job_queue.enqueue(blocker, _hold)
+    return gate
+
+
+def test_cancelling_a_queued_action_settles_it(fake_llm, tmp_path, monkeypatch):
+    calls = _record_score_jobs(monkeypatch)
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            _ds, _prov, chat_id = await _setup(env)
+            await _versioning(env, "auto")
+            technical, _ = await _actions_reply(env, chat_id)
+            gate = await _hold_worker(env)
+            r = await _confirm(env, chat_id, technical["id"], 1)
+            job_id = r.json()["job_id"]
+            assert (await env.client.delete(f"{API}/jobs/{job_id}")).status_code == 204
+            # Settled at once, not when the worker reaches the job.
+            a = await _action(env, technical["id"])
+            assert a.status == "failed" and "cancelled before it ran" in a.error
+            gate.set()
+            job = await wait_for_job(env, job_id)
+            assert job["status"] == "cancelled"
+            assert (await _action(env, technical["id"])).status == "failed" and calls == []
+
+    run(scenario())
+
+
+def test_versioning_turned_off_while_the_job_waits_runs_nothing(fake_llm, tmp_path, monkeypatch):
+    calls = _record_score_jobs(monkeypatch)
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            _ds, _prov, chat_id = await _setup(env)
+            await _versioning(env, "auto")
+            technical, _ = await _actions_reply(env, chat_id)
+            gate = await _hold_worker(env)
+            r = await _confirm(env, chat_id, technical["id"], 1)
+            await _versioning(env, "off")
+            gate.set()
+            job = await wait_for_job(env, r.json()["job_id"])
+            assert job["status"] == "failed"
+            a = await _action(env, technical["id"])
+            assert a.status == "failed" and a.version_id is None and "turned off" in a.error
+            assert calls == []
+
+    run(scenario())
+
+
+def test_checks_that_changed_since_the_card_are_not_run(fake_llm, tmp_path, monkeypatch):
+    calls = _record_score_jobs(monkeypatch)
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds, _prov, chat_id = await _setup(env)
+            await _versioning(env, "auto")
+            await _set_scores(env, ds["id"], [{"scores_stale": True, "blur_score": 1.0}])
+            fake_llm.replies.append(Reply(text="```crucible-actions\nscore stale_scores\n```"))
+            _r, events = await _send(env, chat_id, "Fix it")
+            (stale,) = events[-1][1]["actions"]
+            assert (await _preview(env, chat_id, stale["id"]))["detail"] == {"checks": ["technical"]}
+            gate = await _hold_worker(env)
+            r = await _confirm(env, chat_id, stale["id"], 1)
+            # A watermark score arrives before the job's turn: the card never listed it.
+            await _set_scores(env, ds["id"], [{"watermark_score": 0.2}])
+            gate.set()
+            job = await wait_for_job(env, r.json()["job_id"])
+            assert job["status"] == "failed"
+            a = await _action(env, stale["id"])
+            assert a.status == "failed" and a.version_id is not None
+            assert "technical, watermark" in a.error and "Nothing was scored" in a.error
+            assert calls == []
+
+    run(scenario())
+
+
+def test_a_score_job_that_queues_nothing_ends_the_action_stale(fake_llm, tmp_path, monkeypatch):
+    _record_score_jobs(monkeypatch, job_id=None)
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            _ds, _prov, chat_id = await _setup(env)
+            await _versioning(env, "auto")
+            technical, _ = await _actions_reply(env, chat_id)
+            r = await _confirm(env, chat_id, technical["id"], 1)
+            job = await wait_for_job(env, r.json()["job_id"])
+            assert job["status"] == "completed"
+            a = await _action(env, technical["id"])
+            assert a.status == "stale" and a.version_id is not None
 
     run(scenario())

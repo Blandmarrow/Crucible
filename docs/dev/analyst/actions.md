@@ -15,7 +15,9 @@ modelled on is [proposals.md](proposals.md); the context that lists the findings
 ## Where things live
 
 - `backend/services/analyst_actions.py`: the parser, `ACTIONS`, `prompt_section`, `store`,
-  `preview`, `confirm`, `reject`, `undo`, the job (`_job`) and `mark_interrupted`.
+  `preview`, `confirm`, `reject`, `undo`, the job (`_job`, `_attempt`), `settle_after_job`
+  and `mark_interrupted`. The cancel route in `backend/routers/jobs.py` and
+  `JobQueue._after_terminal` call `settle_after_job`.
 - `backend/models/chat.py::ChatAction`, migration `e3a7c5d1f9b2`.
 - `backend/routers/chats.py`: `GET /chats/{id}/actions/{aid}/preview`,
   `POST …/confirm` with `{expected_count, choice}`, and `POST …/reject` and `…/undo`.
@@ -80,7 +82,8 @@ It takes `unscored_aesthetic`, `unscored_technical` and `stale_scores`, and queu
 `quality.py::start_score_job` with the ids, labelled "Analyst: …" and tagged
 `analyst_action_id` in the job's config. The action is `done` once the score job is queued:
 the queue has one worker, so it never waits, and `result.score_job_id` is what the card
-follows.
+follows. A score job that finds none of the ids left (deleted since the snapshot) queues
+nothing, and the action ends `stale`.
 
 - **The checks follow the finding.** `unscored_aesthetic` runs the aesthetic check,
   `unscored_technical` the technical one. `stale_scores` runs **every check that wrote a
@@ -94,6 +97,11 @@ follows.
   pre-selects the model most of the scope already used, and the choice's `note` gives the
   split (the user's ruling 5). A marker no picker offers (`laion_gelu`) is shown in the split
   but never pre-selected. An unscored scope pre-selects nothing.
+- **The job runs only the checks the card listed.** Confirm pins the action's `detail` in
+  the job's config, and `execute` receives it as `confirmed`. The checks are worked out
+  again on the scope the snapshot saw; if they differ (the images gained a watermark score,
+  or an aesthetic score when the card asked for no model), the action fails with nothing
+  scored, since each check loads a model and the user agreed to a list.
 
 ## Preview, confirm, reject and undo
 
@@ -115,7 +123,8 @@ two that make it `stale`:
 5. **The claim**, `pending` to `running` with a conditional `UPDATE`, as
    `note_proposals._claim` does. The row is the idempotency key: a double click or a second
    pane gets the 409, and the action runs once.
-6. An `analyst_action` job is created, its id stored on the row, and enqueued.
+6. An `analyst_action` job is created with the choice and the `detail` the card showed in
+   its config, its id stored on the row, and enqueued.
 
 **Reject** marks a pending action `rejected`. **Undo** puts a rejected one back to pending,
 and nothing else: an action that ran has no undo in the chat, because its snapshot on the
@@ -132,16 +141,23 @@ Versions page is the undo.
    on the row and committed, then the ids. The scope is therefore what the snapshot saw. A
    snapshot with a hole (`SnapshotIncomplete`, a locked file under PM-021 included) fails
    the action with nothing done.
-3. `busy` is released, since it is not reentrant, and the job checks it again: a restore
-   that started in the gap is a refusal, and so is any `HTTPException` from the action. Both
-   fail the action with the snapshot kept.
+3. `busy` is released, since it is not reentrant and the service an action calls may check
+   it. Nothing can take it in between: every other holder is a job on the same single
+   worker. An `HTTPException` from the service fails the action with the snapshot kept.
 4. `execute` runs. **The status follows its counts, not only exceptions** (PM-023): `done`,
    `partial` or `failed`.
 
 `_attempt` does the work in one session and returns the outcome; `_run` writes it with
 `_end`, from a fresh session, once that one has closed. A failed action fails its job too, so
 the job list agrees with the card; a forced stop is caught as `BaseException` and recorded
-under `asyncio.shield`. `analyst_action` is in `NON_COOPERATIVE_GRACE` (the snapshot commits
+under `asyncio.shield`, with `STOPPED_MSG` rather than an empty `CancelledError`.
+
+**A job that ends without an outcome is settled by `settle_after_job`**: a job cancelled
+while it waits in the queue is skipped by the worker, so `_run` never runs and the row would
+read `running` until a restart. The cancel route's queued branch settles it at once, and the
+queue's `_after_terminal` hook settles any `analyst_action` job whose action is still
+`running` when the job ends (a failure before or while writing the outcome). Both turn only
+a `running` row `failed`, so an action that recorded its own outcome is left alone. `analyst_action` is in `NON_COOPERATIVE_GRACE` (the snapshot commits
 once at its end), and **it is not retryable**: it is absent from `job_retry._HANDLERS`,
 since a retry would run an action without its card. The snapshot's own progress events go
 out on this job's id.
@@ -159,7 +175,9 @@ stored with `numbers` off; only active findings the reply saw kept; a cut-off re
 nothing; confirm taking the snapshot before the score job is asked for; a double confirm
 running once; every refusal leaving the action pending, and a finding gone since making it
 stale; a finding fixed while the job waits ending it stale with no snapshot; a failed
-snapshot running nothing; a refusal from the action keeping the snapshot;
-the checks and the pre-selected model per finding; not retryable; the startup sweep; and a
-chat deleted while its job waits. The score job itself is replaced by a recorder there,
+snapshot running nothing, and the snapshot asked for complete and marked as the analyst's;
+a refusal from the action keeping the snapshot; the checks and the pre-selected model per
+finding; checks that changed since the card refused; a score job that queues nothing ending
+the action stale; a queued action cancelled, and versioning turned off while it waits; not
+retryable; the startup sweep; and a chat deleted while its job waits. The score job itself is replaced by a recorder there,
 since a real one would load models.

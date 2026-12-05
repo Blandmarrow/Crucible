@@ -48,6 +48,7 @@ MAX_ACTIONS = 5
 
 VERSIONING_OFF_MSG = "Versioning is off. Every analyst action takes a snapshot first; turn versioning on in Settings."
 CHANGED_MSG = "This suggestion has changed since; reload the chat."
+STOPPED_MSG = "The action was stopped before it finished. Check its snapshot on the Versions page."
 
 
 # --- The registry ----------------------------------------------------------------------
@@ -75,7 +76,9 @@ class Action:
       action itself and never by `finding.count` (a duplicates finding counts groups).
     - `choices`: what the card asks the user to pick, from options the server gives.
     - `detail`: action-specific facts for the card (which checks a score runs).
-    - `execute`: runs it on ids already resolved after the snapshot, with the choice.
+    - `execute`: runs it on ids already resolved after the snapshot, with the choice
+      and the `detail` the user confirmed. When what it would do now differs from that
+      detail (a check the card did not list), it refuses rather than run it.
     """
     name: str
     findings: frozenset[str]
@@ -207,22 +210,24 @@ async def _score_detail(db: AsyncSession, dataset_id: str, f: Finding) -> dict:
 
 
 async def _score_execute(
-    db: AsyncSession, dataset_id: str, f: Finding, ids: list[str], choice: dict, *, action_id: int,
+    db: AsyncSession, dataset_id: str, f: Finding, ids: list[str], choice: dict, *,
+    action_id: int, confirmed: dict,
 ) -> Outcome:
     """Queue the score job the Quality page's Score images button queues, on exactly
-    `ids`. The queue has one worker, so this never waits for it: the action is done when
-    the job is queued, and the card follows the job."""
+    `ids`, running the checks the card listed. The queue has one worker, so this never
+    waits for it: the action is done when the job is queued, and the card follows the job.
+
+    The checks are worked out again here, on the scope the snapshot saw. If they differ
+    from the ones confirmed (the images gained a watermark score, or an aesthetic score
+    when the card asked for no model), nothing runs: each check loads a model, and the
+    user agreed to a list (the user's rulings 2 and 4)."""
     from backend.routers.quality import ScoreRequest, start_score_job
 
     checks = await _score_checks(db, dataset_id, f)
     model = choice.get("aesthetic_model")
-    if "aesthetic" in checks and model is None:
-        # The scope gained aesthetic scores between confirm and the run, so the card
-        # asked for no model. The pre-selection rule decides, or nothing runs.
-        model = next((c.default for c in await _score_choices(db, dataset_id, f) if c.default), None)
-        if model is None:
-            return Outcome("failed", error="The images changed after you confirmed, and an aesthetic model "
-                                           "is now needed. Nothing was scored; ask again.")
+    if checks != confirmed.get("checks") or ("aesthetic" in checks and model is None):
+        return Outcome("failed", error="The images changed after you confirmed, so scoring them now needs "
+                                       f"other checks ({', '.join(checks)}). Nothing was scored; ask again.")
     body = ScoreRequest(
         dataset_id=dataset_id, image_ids=ids,
         run_technical="technical" in checks, run_aesthetic="aesthetic" in checks,
@@ -230,6 +235,9 @@ async def _score_execute(
         run_watermark="watermark" in checks, run_nsfw="nsfw" in checks,
     )
     res = await start_score_job(db, body, label_prefix="Analyst: ", extra_config={"analyst_action_id": action_id})
+    if res.get("job_id") is None:
+        # None of the ids was left: deleted since the snapshot.
+        return Outcome("stale", error="None of the images was left to score by the time the action ran.")
     return Outcome("done", result={"images": len(ids), "checks": checks, "score_job_id": res.get("job_id"),
                                    "aesthetic_model": model if "aesthetic" in checks else None})
 
@@ -464,13 +472,15 @@ async def confirm(db: AsyncSession, chat: Chat, a: ChatAction, body: ActionConfi
     if n != body.expected_count:
         raise HTTPException(409, f"The images changed since the card was shown: {n} now, not "
                                  f"{body.expected_count}. Check them and confirm again.")
+    # What the card showed, pinned in the job: the job refuses to run anything else.
+    detail = await action.detail_for(db, chat.dataset_id, f)
     await _claim(db, a, "pending", "running")
     a.choice = choice or None
     title = action.title(f.id, n)
     job = BackgroundJob(
         job_type=JOB_TYPE, label=f"Analyst: {title}"[:200], dataset_id=chat.dataset_id, total_items=n,
         config={"action_id": a.id, "chat_id": chat.id, "action": a.action, "finding_id": a.finding_id,
-                "choice": choice},
+                "choice": choice, "detail": detail},
     )
     db.add(job)
     await db.flush()
@@ -521,9 +531,10 @@ def _job(action_id: int, title: str):
     the action, through a service that checks `busy` for itself.
 
     A failure before the action ran (a snapshot with a hole, a locked file) fails it
-    with nothing done. A refusal from the action (a restore that started in the gap)
+    with nothing done. A refusal from the service the action calls (an `HTTPException`)
     fails it with the snapshot kept. The job fails with it, so the job list agrees.
-    The outcome is written by `_end` once the job's own session has closed."""
+    The outcome is written by `_end` once the job's own session has closed; a job that
+    ends without one (cancelled while queued) is settled by `settle_after_job`."""
 
     async def _run(job_id: str) -> None:
         try:
@@ -535,7 +546,8 @@ def _job(action_id: int, title: str):
         except BaseException as e:
             # Shielded: a forced stop must still leave the row saying so, rather than
             # `running` until the next startup's sweep.
-            await asyncio.shield(_end(action_id, "failed", error=str(e) or type(e).__name__))
+            message = STOPPED_MSG if isinstance(e, asyncio.CancelledError) else (str(e) or type(e).__name__)
+            await asyncio.shield(_end(action_id, "failed", error=message))
             raise
         if outcome is None:
             return  # the chat was deleted while the job waited
@@ -559,6 +571,8 @@ async def _attempt(action_id: int, title: str, job_id: str) -> Outcome | None:
         if chat is None:
             return None
         dataset_id, choice = chat.dataset_id, dict(a.choice or {})
+        job = await s.get(BackgroundJob, job_id)
+        confirmed = dict(((job.config or {}) if job is not None else {}).get("detail") or {})
         action = ACTIONS[a.action]
         if await _versioning_mode(s) == "off":
             raise _Refused("Versioning was turned off before the action ran. Nothing was done.")
@@ -581,10 +595,31 @@ async def _attempt(action_id: int, title: str, job_id: str) -> Outcome | None:
             return Outcome("stale", error="No images matched by the time the action ran. Nothing was done.")
         if len(ids) > _cap():
             raise _Refused(f"{len(ids)} images is more than one action can take ({_cap()}). Nothing was done.")
-        # A restore or another versioning job that began in the gap: refused, with the
-        # snapshot kept.
-        ensure_not_busy(dataset_id)
-        return await action.execute(s, dataset_id, f, ids, choice, action_id=action_id)
+        # `busy` is released before the action: it is not reentrant, and the service the
+        # action calls may check it. Every other holder is a job on this same worker, so
+        # nothing can take it in between.
+        return await action.execute(s, dataset_id, f, ids, choice, action_id=action_id, confirmed=confirmed)
+
+
+async def settle_after_job(job_id: str, job_status: str, job_error: str | None = None) -> int:
+    """Settle an action whose `analyst_action` job ended without recording an outcome:
+    cancelled while it waited in the queue (the worker then never calls the job), or a
+    job that failed before or while writing one. Called by the cancel route and by the
+    queue's post-terminal hook; a no-op for an action that recorded its own outcome."""
+    from backend.database import AsyncSessionLocal
+
+    if job_status == "cancelled":
+        error = "The action was cancelled before it ran. Nothing was done."
+    else:
+        error = f"The action's job ended without recording what it did ({job_error or job_status}). " \
+                "Check its snapshot on the Versions page."
+    async with AsyncSessionLocal() as s:
+        res = await s.execute(
+            update(ChatAction).where(ChatAction.job_id == job_id, ChatAction.status == "running")
+            .values(status="failed", error=error[:500], updated_at=datetime.utcnow())
+        )
+        await s.commit()
+        return res.rowcount or 0
 
 
 class _Refused(Exception):

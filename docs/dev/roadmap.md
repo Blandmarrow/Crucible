@@ -40,7 +40,7 @@ restates its stages.
 2. **CLAUDE.md has room again** (6,199 of 6,500): after detection and the file browser
    (PR #182), the frontend plumbing and the shared model docs went behind hubs too,
    `docs/dev/frontend.md` and `docs/dev/models.md`, on `docs/hub-frontend-models`
-   (2026-12-05). The 105 words freed are for M12 phase 4's key invariant (every analyst
+   PR #196 (2026-12-05). The 105 words freed are for M12 phase 4's key invariant (every analyst
    action snapshots first and calls the UI's own services), which lands on `feat/analyst`.
    Merge `main` into `feat/analyst` next; its analyst docs name the old paths.
 3. M4 stays held, with its merge checklist under Waiting. The closed items of the

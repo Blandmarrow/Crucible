@@ -38,6 +38,9 @@ NON_COOPERATIVE_GRACE: dict[str, float] = {
     "create_branch": 120.0,
     "restore_snapshot": 120.0,
     "checkout_branch": 120.0,
+    # Its snapshot runs first and commits once; the action it then runs queues a job of
+    # its own rather than waiting for one.
+    "analyst_action": 120.0,
 }
 
 
@@ -412,7 +415,21 @@ class JobQueue:
         stopping — the run is left `running`, and the next startup's
         `reconcile_interrupted_runs` sets it `paused`. `job.config` is the one the
         start function built, which is where `run_id` was written.
+
+        An analyst action whose job ended without recording an outcome (cancelled
+        while queued, or failed before writing one) is settled here too, so its row
+        does not read `running` until the next startup's sweep.
         """
+        if job.job_type == "analyst_action" and not self._stopping:
+            try:
+                from backend.services import analyst_actions
+
+                async with AsyncSessionLocal() as db:
+                    row = await db.get(BackgroundJob, job.id)
+                    status, error = (row.status, row.error_msg) if row is not None else ("failed", None)
+                await analyst_actions.settle_after_job(job.id, status, error)
+            except Exception:
+                logger.exception("Could not settle the analyst action of job %s", job.id)
         run_id = (job.config or {}).get("run_id")
         if not run_id or self._stopping:
             return

@@ -55,6 +55,71 @@ class ProposalOut(BaseModel):
     model_config = {"from_attributes": True}
 
 
+ActionStatus = Literal["pending", "rejected", "running", "done", "partial", "failed", "stale"]
+
+
+class ActionOut(BaseModel):
+    """One action a reply proposed (docs/dev/analyst/actions.md)."""
+
+    id: int
+    seq: int
+    action: str
+    finding_id: str
+    count_at_proposal: int
+    choice: dict | None = None
+    status: ActionStatus
+    job_id: str | None = None
+    version_id: str | None = None
+    result: dict | None = None
+    error: str | None = None
+
+    model_config = {"from_attributes": True}
+
+
+class ChoiceOptionOut(BaseModel):
+    value: str
+    label: str
+
+
+class ChoiceOut(BaseModel):
+    """A choice the card asks the user for, from options the server gives, never the
+    model. Confirm refuses a value outside `options`."""
+
+    key: str
+    label: str
+    options: list[ChoiceOptionOut]
+    # Pre-selected, or None to make the user pick.
+    default: str | None = None
+    # Crucible's own words under the choice (a stale scope's model split).
+    note: str | None = None
+
+
+class ActionPreviewOut(BaseModel):
+    """What confirming would do now: the card's count, choices and refusals. Read-only:
+    the row is not changed by a preview."""
+
+    action: ActionOut
+    title: str
+    # The scope as it is now, by the action's own count.
+    count: int
+    # The images, for "Show images"; the finding's own filter.
+    filter_spec: dict | None = None
+    choices: list[ChoiceOut] = Field(default_factory=list)
+    # Action-specific facts for the card, e.g. `{"checks": ["technical", "aesthetic"]}`.
+    detail: dict = Field(default_factory=dict)
+    versioning_mode: str
+    # Why Confirm would be refused now; empty when it would go ahead.
+    refusals: list[str] = Field(default_factory=list)
+    # The finding has gone since the reply (fixed, dismissed or no longer computed).
+    stale: bool = False
+
+
+class ActionConfirm(BaseModel):
+    # The count the card showed: a scope that changed since is refused, not run.
+    expected_count: int = Field(..., ge=0)
+    choice: dict[str, str] = Field(default_factory=dict)
+
+
 class ToolCallOut(BaseModel):
     """One tool call a reply made and exactly what its result sent (phase 3d)."""
     id: int
@@ -86,6 +151,7 @@ class ChatMessageOut(BaseModel):
     related_findings: list | None = None
     proposals: list[ProposalOut] = Field(default_factory=list)
     tool_calls: list[ToolCallOut] = Field(default_factory=list)
+    actions: list[ActionOut] = Field(default_factory=list)
     created_at: UtcDatetime
 
     model_config = {"from_attributes": True}
@@ -151,6 +217,9 @@ class ContextManifest(BaseModel):
     # The tools offered with this context (phase 3), by name; empty when the chat's model
     # has not passed the tool-call probe or its privacy offers none.
     tools_offered: list[str] = Field(default_factory=list)
+    # The actions the system prompt offered (phase 4), by name; empty when `numbers` is
+    # off, since the model then saw no findings to act on.
+    actions_offered: list[str] = Field(default_factory=list)
     # The tool calls the reply made, counted when it is stored. Each one's categories are
     # merged into `categories`, so the history rule sees what a tool sent.
     tool_calls: int = 0

@@ -34,6 +34,7 @@ CHAT_ROLES = ("user", "assistant")
 MESSAGE_STATUSES = ("complete", "partial", "cancelled", "error")
 PROPOSAL_OPS = ("add", "edit", "remove")
 PROPOSAL_STATUSES = ("pending", "accepted", "rejected", "stale")
+ACTION_STATUSES = ("pending", "rejected", "running", "done", "partial", "failed", "stale")
 
 
 class Chat(Base):
@@ -104,6 +105,11 @@ class ChatMessage(Base):
         "ChatToolCall", order_by="ChatToolCall.id", lazy="selectin",
         cascade="all, delete-orphan", passive_deletes=True,
     )
+    # The actions the reply proposed (phase 4), loaded with it for the same reason.
+    actions: Mapped[list["ChatAction"]] = relationship(
+        "ChatAction", order_by="ChatAction.seq", lazy="selectin",
+        cascade="all, delete-orphan", passive_deletes=True,
+    )
 
     __table_args__ = (UniqueConstraint("chat_id", "seq", name="uq_chat_messages_chat_seq"),)
 
@@ -166,6 +172,46 @@ class ChatProposal(Base):
     # Once accepted: the item it added or changed, and an edit's or removal's text before.
     applied_item_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     applied_before: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False
+    )
+
+
+class ChatAction(Base):
+    """One action a reply proposed in its `crucible-actions` block, run only once the
+    user confirms it, and always after a snapshot (docs/dev/analyst/actions.md).
+
+    The row is the idempotency key: confirming claims it `pending` to `running` with a
+    conditional update, so a double click runs it once. `count_at_proposal` is the
+    scope's size when the reply was stored, from the action's own count and never the
+    finding's (a duplicates finding counts groups). `choice` is what the user picked on
+    the card, from a list the server gave. `job_id` is the `analyst_action` job;
+    `result` holds what it did, including the id of a job it queued in turn.
+    """
+
+    __tablename__ = "chat_actions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    message_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("chat_messages.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    # Order within the reply's block.
+    seq: Mapped[int] = mapped_column(Integer, nullable=False)
+    action: Mapped[str] = mapped_column(String(32), nullable=False)
+    finding_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    count_at_proposal: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    choice: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending", server_default="pending")
+    # Pruned jobs and snapshots leave the action's record standing.
+    job_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("background_jobs.id", ondelete="SET NULL"), nullable=True
+    )
+    version_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("dataset_versions.id", ondelete="SET NULL"), nullable=True
+    )
+    result: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
+    error: Mapped[str | None] = mapped_column(String(500), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False

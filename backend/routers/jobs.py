@@ -99,6 +99,12 @@ async def cancel_job(job_id: str, db: AsyncSession = Depends(get_db)):
         # report a different outcome.
         job.status = "cancelled"
         await db.commit()
+        if job.job_type == "analyst_action":
+            # Its action reads `running` from confirm on; the worker will skip the job
+            # and never run the code that would end it.
+            from backend.services import analyst_actions
+
+            await analyst_actions.settle_after_job(job_id, "cancelled")
         run_id = (job.config or {}).get("run_id")
         if run_id:
             # An automated run's child, cancelled before it started: step the run now.

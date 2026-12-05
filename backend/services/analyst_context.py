@@ -694,7 +694,14 @@ async def build_context(db: AsyncSession, chat: Chat, *, draft: str = "") -> Con
         blocks.append(f"## Data from the dataset\n{DATA_OPEN}\n{data_text}\n{DATA_CLOSE}")
     if not blocks:
         blocks.append("Nothing about the dataset is shared with you in this chat; the user can change that.")
+    # Actions (phase 4) act on findings, so they are offered only when the model is
+    # shown the findings. Imported here, as analyst_tools is.
+    from backend.services import analyst_actions
+
+    actions = analyst_actions.offered() if privacy["numbers"] else []
     prompt = SYSTEM_PROMPT + ("\n\n" + TOOLS_PROMPT if tools else "")
+    if actions:
+        prompt += "\n\n" + analyst_actions.prompt_section()
     system = prompt + "\n\n# Context\n\n" + "\n\n".join(blocks)
 
     history, kept, dropped, withheld = _history(history_rows, HISTORY_MAX_CHARS, privacy)
@@ -723,6 +730,7 @@ async def build_context(db: AsyncSession, chat: Chat, *, draft: str = "") -> Con
         estimated_tokens=math.ceil(total_chars / CHARS_PER_TOKEN),
         note_numbers=note_numbers,
         tools_offered=[t["function"]["name"] for t in tools],
+        actions_offered=actions,
     )
     return ContextBuild(
         messages=messages,

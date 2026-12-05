@@ -11,8 +11,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sse_starlette.sse import EventSourceResponse
 
 from backend.database import get_db
-from backend.models import Chat, ChatMessage, ChatProposal, Dataset, OpenAIProvider
+from backend.models import Chat, ChatAction, ChatMessage, ChatProposal, Dataset, OpenAIProvider
 from backend.schemas.chat import (
+    ActionConfirm,
+    ActionOut,
+    ActionPreviewOut,
     ChatCreate,
     ChatDetail,
     ChatMessageOut,
@@ -23,7 +26,7 @@ from backend.schemas.chat import (
     ProposalOut,
     SendRequest,
 )
-from backend.services import chat_runner, note_proposals
+from backend.services import analyst_actions, chat_runner, note_proposals
 from backend.services.analyst_context import build_context
 
 router = APIRouter(tags=["chats"])
@@ -233,3 +236,41 @@ async def cancel_message(chat_id: str, message_id: int, db: AsyncSession = Depen
     await chat_runner.cancel(message_id)
     db.expire_all()
     return ChatMessageOut.model_validate(await _get_message(db, chat_id, message_id))
+
+
+async def _get_action(db: AsyncSession, chat: Chat, action_id: int) -> ChatAction:
+    a = await db.get(ChatAction, action_id)
+    msg = await db.get(ChatMessage, a.message_id) if a is not None else None
+    if a is None or msg is None or msg.chat_id != chat.id:
+        raise HTTPException(404, "Action not found")
+    return a
+
+
+@router.get("/chats/{chat_id}/actions/{action_id}/preview", response_model=ActionPreviewOut)
+async def preview_action(chat_id: str, action_id: int, db: AsyncSession = Depends(get_db)):
+    """What confirming an action would do now: its count, choices and refusals. Changes
+    nothing. See docs/dev/analyst/actions.md."""
+    chat = await _get_chat(db, chat_id)
+    a = await _get_action(db, chat, action_id)
+    return ActionPreviewOut(**await analyst_actions.preview(db, chat, a))
+
+
+@router.post("/chats/{chat_id}/actions/{action_id}/confirm", response_model=ActionOut)
+async def confirm_action(chat_id: str, action_id: int, body: ActionConfirm, db: AsyncSession = Depends(get_db)):
+    """Run an action the user confirmed: a snapshot first, then the action, in an
+    `analyst_action` job. Refused (409) when versioning is off, the dataset is busy, or
+    the images changed since the card's count."""
+    chat = await _get_chat(db, chat_id)
+    a = await _get_action(db, chat, action_id)
+    return ActionOut.model_validate(await analyst_actions.confirm(db, chat, a, body))
+
+
+@router.post("/chats/{chat_id}/actions/{action_id}/{verb}", response_model=ActionOut)
+async def act_on_action(
+    chat_id: str, action_id: int, verb: Literal["reject", "undo"], db: AsyncSession = Depends(get_db),
+):
+    """Reject a pending action, or put a rejected one back to pending."""
+    chat = await _get_chat(db, chat_id)
+    a = await _get_action(db, chat, action_id)
+    a = await (analyst_actions.reject(db, a) if verb == "reject" else analyst_actions.undo(db, a))
+    return ActionOut.model_validate(a)

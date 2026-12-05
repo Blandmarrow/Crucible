@@ -151,9 +151,10 @@ async def _reconcile_interrupted_runs() -> None:
 
 
 async def _sweep_interrupted_chats() -> None:
-    """Turn analyst replies a crash left `partial` into `error: interrupted`. Never fatal
-    to startup (services/chat_runner.py)."""
-    from backend.services import chat_runner
+    """Turn analyst replies a crash left `partial` into `error: interrupted`, and actions
+    it left `running` into `failed`. Never fatal to startup (services/chat_runner.py,
+    services/analyst_actions.py)."""
+    from backend.services import analyst_actions, chat_runner
 
     try:
         n = await chat_runner.mark_interrupted()
@@ -161,6 +162,12 @@ async def _sweep_interrupted_chats() -> None:
             logging.getLogger(__name__).info("Marked %d interrupted analyst replies", n)
     except Exception:
         logging.getLogger(__name__).exception("Analyst chat sweep failed")
+    try:
+        n = await analyst_actions.mark_interrupted()
+        if n:
+            logging.getLogger(__name__).info("Marked %d interrupted analyst actions", n)
+    except Exception:
+        logging.getLogger(__name__).exception("Analyst action sweep failed")
 
 
 async def _stop_chats() -> None:

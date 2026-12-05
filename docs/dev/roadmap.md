@@ -31,22 +31,23 @@ restates its stages.
    linking the record that holds the full text.
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-05, M12 phase 4 planned)
+## Next session (updated 2026-12-05, 4a in review)
 
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done.
 
-1. **Phase 4 is planned** in PR #197: the user's three rulings, the design and five PRs, 4a to 4e
-   ([§ Phase 4](analyst-plan/README.md#phase-4--actions-behind-confirmation)).
-2. **Start 4a**, the backend with the `score` action only, on a branch off `feat/analyst`;
-   Opus-review it before it merges back.
+1. **4a is in PR #198** into `feat/analyst`, Opus-reviewed with its fixes in
+   (`docs/dev/analyst/actions.md`). Merge it once CI is green and the user agrees.
+2. **Then 4b**, the confirm card, the user docs and the e2e journey
+   ([§ Phase 4](analyst-plan/README.md#phase-4--actions-behind-confirmation)). Until it
+   lands, the chat shows a reply's `crucible-actions` block as plain text.
 3. **Re-run the Gemini 2.5 Flash trials** when its free tier has quota again (it passed the
    probe; every conversation then got a 429), and record the row.
 4. **CLAUDE.md has room for phase 4's invariant**: 6,395 of 6,500 words here, after the
    frontend and models hubs (PR #196, merged in on 2026-12-05). Past those
    ~105 words, the next addition needs a split or a budget decision (`docs/dev/pending-splits.md`).
 5. Merge `main` into `feat/analyst` regularly; migrations only on a throwaway database.
-   The previous block is in
+   The previous blocks are in
    [roadmap-archive/handoff-2026-12-05.md](roadmap-archive/handoff-2026-12-05.md).
 
 ## Now
@@ -92,8 +93,8 @@ Plan: [analyst-plan/README.md](analyst-plan/README.md). Gate: every phase below 
 - [ ] Phase 4: actions behind confirmation, each taking a snapshot first
   ([§ Phase 4](analyst-plan/README.md#phase-4--actions-behind-confirmation)), planned on
   2026-12-05 in five PRs:
-  - [ ] 4a, the backend with the `score` action only (record: a new `actions.md` in
-    `docs/dev/analyst/`).
+  - [x] 4a, the backend with the `score` action only (record: `docs/dev/analyst/actions.md`;
+    rulings 4 and 5 on stale scores): PR #198 into `feat/analyst`, 2026-12-05.
   - [ ] 4b, the confirm card, the user docs and the e2e journey.
   - [ ] 4c, `move_to_rejects` and `delete_duplicate_copies`.
   - [ ] 4d, `caption_uncaptioned`, the first card choice of a captioning model.
@@ -363,6 +364,6 @@ Each line links the record that holds the full text.
 - **Handoff notes, 19 November 2026**: the Next session block of 2026-11-18 (phase 1 done),
   closed when phase 2 started with PR #183. Record:
   [roadmap-archive/handoff-2026-11-19.md](roadmap-archive/handoff-2026-11-19.md).
-- **Handoff notes, 5 December 2026**: the Next session block of 2026-12-05 (phase 3 done),
-  closed when phase 4 was planned. Record:
+- **Handoff notes, 5 December 2026**: the Next session blocks of 2026-12-05, closed when
+  phase 4 was planned and when 4a went to review. Record:
   [roadmap-archive/handoff-2026-12-05.md](roadmap-archive/handoff-2026-12-05.md).

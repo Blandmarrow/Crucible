@@ -61,6 +61,150 @@ ruling, decision 21). Everything lives on `feat/analyst`:
   it does to the UI's routes.
 - An idempotency key per action, so a double click does not run it twice.
 
+Planned on 2026-12-05 in six steps: a docs PR, then five PRs (4a to 4e), each a branch off
+`feat/analyst` and Opus-reviewed before it merges back. A review agent checked the design
+below against the code before it was written down.
+
+### The user's rulings (2026-12-05)
+
+1. **Four actions**: `score` (`unscored_aesthetic`, `unscored_technical`, `stale_scores`),
+   `move_to_rejects` (`blurry`, `noisy`, `uniform`, `watermarked`, `nsfw`, `ai_artifacts`),
+   `delete_duplicate_copies` (`duplicates`) and `caption_uncaptioned` (`uncaptioned`).
+2. **A card may ask the user for a choice from a list the server gives**, never from the
+   model; confirm checks the choice against the list. Two cards need one: the captioning
+   model, and the aesthetic model (`laion` or `v2_5`), which has no server-side default
+   setting (`docs/dev/quality/aesthetic-model.md`).
+3. **An action's scope is a finding id only**: the finding's own `filter_spec`, which is
+   tested to select exactly its count. A `FilterSpec` parameter waits until an action needs
+   a scope no finding gives. This narrows the first bullet above; 4e records it in
+   decision 21.
+
+### The protocol: a `crucible-actions` block, not a tool
+
+A fenced block like `crucible-notes` (`docs/dev/analyst/proposals.md`), one action per line:
+`move_to_rejects blurry`. A block works for every model, where a tool works only for one that
+passed the probe, and a proposal is a final output the model never reads back. The parser is
+forgiving about form (case, list markers, `[[finding:id]]` around the id) and strict about
+meaning: an unknown action or finding, or a finding the action does not take, is dropped. At
+most 5 per reply.
+
+**The finding must be in the reply's own `ChatMessage.findings_summary`**, what that context
+showed. The column is NULL when the `numbers` privacy category is off, and then the model saw
+no findings: the system prompt leaves out the action section and no action is stored.
+
+### Storage and the registry
+
+- **A `chat_actions` table**, not columns on `chat_proposals`, whose fields are note-shaped:
+  `message_id` (cascades with the reply), `seq`, `action`, `finding_id`,
+  `count_at_proposal`, `choice` (JSON), `status`, `job_id`, `version_id`, `result` (JSON),
+  `error`. The statuses: `pending`, `rejected`, `running`, `done`, `partial`, `failed`,
+  `stale`.
+- **`analyst_actions.py`** in `backend/services/`, a closed registry like `analyst_tools.TOOLS`.
+  Each action has the findings it takes, a title, `choices`, `scope` and `scope_count`,
+  `preview` and `execute`.
+- **Counts come from `scope_count`, never `finding.count`.** `duplicates` counts groups and
+  the action deletes copies.
+- Ids are resolved through `routers/images.py::_ordered_ids_query`, imported late as the
+  captions tool does: nothing moves out of `images.py` (decision 21's amendment). A scope
+  over `SELECT_ALL_ID_CAP` is refused, never cut short.
+
+Each action calls the route or service the UI uses, and each needs something of its own:
+
+| Action | Calls | Also |
+|---|---|---|
+| `score` | `quality.py::start_score_job` with the ids | every `run_*` flag set for the finding, since the defaults run both; the card says a technical score re-scans duplicates |
+| `move_to_rejects` | `image_move.move_to_subfolder` into `rejects`, `rename_on_move=False` | images already in `rejects/` left out of the scope; `refresh_stats` after, which the service does not call |
+| `delete_duplicate_copies` | `images.py::bulk_delete_filtered` with the ids, `quality_flags=["is_duplicate"]`, `include_flagged=True` | refused unless every copy's `duplicate_of` root is still in the dataset ("re-scan first"); the card says "N copies in G groups" |
+| `caption_uncaptioned` | `captioning.py::start_caption_job`, `overwrite=False`, the model from the card | never an empty id list, which means the whole dataset; the card says when the model is a remote or paid provider |
+
+### Confirming, and the job
+
+**`POST /chats/{id}/actions/{aid}/confirm` with `{expected_count, choice}`** runs in this
+order:
+
+1. It checks the choice.
+2. It refuses when versioning is off or `ensure_not_busy` raises; the row stays `pending`.
+3. It recounts, and answers 409 "changed since" when the count is not the one the card
+   showed. A finding gone since turns the row `stale`.
+4. It **claims** the row, `pending` to `running`, with the conditional update
+   `note_proposals._claim` uses. The row is the idempotency key: a double click or a second
+   pane gets the 409.
+5. It creates an `analyst_action` job and enqueues it.
+
+**The job** first, inside `busy(dataset, "analyst action")`, takes the snapshot
+(`create_snapshot(..., source="analyst_action", require_complete=True)`) and resolves the ids,
+so the scope is what the snapshot saw. A failure there, a locked file included (PM-021),
+fails the action with nothing done. It then releases `busy`, which is not reentrant, and the
+services the actions call check it themselves. Then it runs the action:
+
+- A 409 from the action, a restore that started in the gap, fails it with the snapshot kept.
+- **The status follows the counts, not only exceptions** (PM-023): `done`, `partial` when
+  some files failed or were in use, or `failed`.
+- `score` and `caption_uncaptioned` enqueue their own job and record its id. The queue has
+  one worker, so the action never waits on it.
+
+A snapshot in manual mode re-reads every file, since the object store saves the bytes once
+but not the reads; the card says a large dataset waits on that.
+
+**There is no undo in the chat.** The card links the snapshot on the Versions page, and a
+restore is the undo. A rejected action can go back to `pending`. `analyst_action` is not
+retryable, since a retry would skip the card.
+
+### The PRs
+
+1. **4a, the backend with `score` only.**
+   - The table and its migration.
+   - The parser, and `store` called from `chat_runner._finish` beside
+     `note_proposals.store`, each in its own `try`.
+   - The registry with `score`.
+   - The routes: `preview`, `confirm`, `reject`, and `undo` from rejected only.
+   - `ActionOut` on the message.
+   - The job.
+   - The prompt's action section.
+   - `strip_blocks` for both fences.
+   - `fake_llm.py` presets `actions` and `actions-malformed`.
+   - Tests in `test_chat_actions.py`, covering:
+     - the parser;
+     - only findings the reply saw, and none with `numbers` off;
+     - every refusal;
+     - a double confirm running once;
+     - the snapshot coming before the score job;
+     - a failed snapshot running nothing;
+     - the run flags per finding;
+     - not retryable;
+     - a cut-off reply proposing nothing.
+   - Record: a new `actions.md` in `docs/dev/analyst/`.
+2. **4b, the card.**
+   - `ActionCard.tsx` beside `ProposalList.tsx`, showing the count, "Show images" through
+     `FilteredImagesModal`, the choice, the refusals, Confirm and Reject, the job's progress,
+     and the outcome with the snapshot link.
+   - Both fences hidden while a reply streams.
+   - `analyst_action` added to `IMAGE_MODIFYING_JOB_TYPES`.
+   - An "Analyst action" badge in `VersionsPage`'s `SOURCE_BADGE`.
+   - The user docs, in `docs/analyst-chat.md`.
+   - `chat-actions.spec.ts` in `frontend/e2e/`: confirmed with versioning on, and refused with it off.
+3. **4c, the two file actions.**
+   - `move_to_rejects` and `delete_duplicate_copies`.
+   - Tests:
+     - a restore brings the deleted files back;
+     - the missing-root refusal;
+     - `rejects/` left out of the count;
+     - files in use reported as `partial`;
+     - a scope over the cap refused.
+4. **4d, `caption_uncaptioned`.**
+   - The model list from `captioning.list_models`, and a model outside it refused with a 422.
+   - The remote-provider note on the card.
+   - Tests: never an empty id list, and existing captions left alone.
+5. **4e, the trials and wrap-up.**
+   - An actions conversation in `scripts/analyst_trials.py`, run live.
+   - The rulings as a decision 21 amendment.
+   - A CLAUDE.md key invariant in the ~105 words left: an action runs only from a confirmed
+     `chat_actions` row, with a snapshot first.
+   - This section moved out of the plan.
+
+4c and 4d also run once in the real app on a throwaway instance: confirm an action, see the
+snapshot and then the change, and restore the snapshot.
+
 ## Phase 5 — Caption–image agreement (measure first)
 
 Whether a caption describes its image. Measured on one of the owner's real datasets before

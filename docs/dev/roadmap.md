@@ -31,25 +31,23 @@ restates its stages.
    linking the record that holds the full text.
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-05, frontend and models hubs merged in)
+## Next session (updated 2026-12-05, M12 phase 4 planned)
 
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done.
 
-1. **Phase 3 is complete**: PR #194, the trials and wrap-up, merged into `feat/analyst`.
-   Qwen 3.8 27B called a tool live and passed all four trial conversations
-   (`docs/dev/analyst/trials.md`).
-2. **Re-run the Gemini 2.5 Flash trials** when its free tier has quota again (it passed the
+1. **Phase 4 is planned** in PR #197: the user's three rulings, the design and five PRs, 4a to 4e
+   ([§ Phase 4](analyst-plan/README.md#phase-4--actions-behind-confirmation)).
+2. **Start 4a**, the backend with the `score` action only, on a branch off `feat/analyst`;
+   Opus-review it before it merges back.
+3. **Re-run the Gemini 2.5 Flash trials** when its free tier has quota again (it passed the
    probe; every conversation then got a 429), and record the row.
-3. **Next is phase 4, actions behind confirmation**
-   ([§ Phase 4](analyst-plan/README.md#phase-4--actions-behind-confirmation)): plan it in
-   PRs as phase 3 was, each Opus-reviewed.
 4. **CLAUDE.md has room for phase 4's invariant**: 6,395 of 6,500 words here, after the
    frontend and models hubs (PR #196, merged in on 2026-12-05). Past those
    ~105 words, the next addition needs a split or a budget decision (`docs/dev/pending-splits.md`).
 5. Merge `main` into `feat/analyst` regularly; migrations only on a throwaway database.
    The previous block is in
-   [roadmap-archive/handoff-2026-11-19.md](roadmap-archive/handoff-2026-11-19.md).
+   [roadmap-archive/handoff-2026-12-05.md](roadmap-archive/handoff-2026-12-05.md).
 
 ## Now
 
@@ -92,7 +90,14 @@ Plan: [analyst-plan/README.md](analyst-plan/README.md). Gate: every phase below 
   `docs/dev/analyst/tools.md`, `tool-registry.md`, `tool-loop.md`; rulings: decision 21's
   amendment of 2026-11-19), in six PRs, #189 to #194, into `feat/analyst`, 2026-11-19.
 - [ ] Phase 4: actions behind confirmation, each taking a snapshot first
-  ([§ Phase 4](analyst-plan/README.md#phase-4--actions-behind-confirmation)).
+  ([§ Phase 4](analyst-plan/README.md#phase-4--actions-behind-confirmation)), planned on
+  2026-12-05 in five PRs:
+  - [ ] 4a, the backend with the `score` action only (record: a new `actions.md` in
+    `docs/dev/analyst/`).
+  - [ ] 4b, the confirm card, the user docs and the e2e journey.
+  - [ ] 4c, `move_to_rejects` and `delete_duplicate_copies`.
+  - [ ] 4d, `caption_uncaptioned`, the first card choice of a captioning model.
+  - [ ] 4e, the trials, the decision 21 amendment and the CLAUDE.md invariant.
 - [ ] Phase 5: measure caption–image agreement, then build what measures well
   ([§ Phase 5](analyst-plan/README.md#phase-5--captionimage-agreement-measure-first)).
 - [ ] The final PR from `feat/analyst` to `main`, with the user docs complete.
@@ -358,3 +363,6 @@ Each line links the record that holds the full text.
 - **Handoff notes, 19 November 2026**: the Next session block of 2026-11-18 (phase 1 done),
   closed when phase 2 started with PR #183. Record:
   [roadmap-archive/handoff-2026-11-19.md](roadmap-archive/handoff-2026-11-19.md).
+- **Handoff notes, 5 December 2026**: the Next session block of 2026-12-05 (phase 3 done),
+  closed when phase 4 was planned. Record:
+  [roadmap-archive/handoff-2026-12-05.md](roadmap-archive/handoff-2026-12-05.md).

@@ -79,6 +79,21 @@ below against the code before it was written down.
    a scope no finding gives. This narrows the first bullet above; 4e records it in
    decision 21.
 
+Two more, on 2026-12-05 before 4a began. Both are about `stale_scores`; 4e records them in
+decision 21 with the three above.
+
+4. **Re-scoring stale images runs every check their scores came from.** A stale image loses
+   its mark only when every score it holds is measured again in one job
+   (`docs/dev/quality/scores-stale.md` § The clear predicate), and the score job's defaults
+   run only aesthetic and technical. So the action reads which scores the scope holds and
+   turns on each check that wrote one (watermark and NSFW included); with none held, the
+   technical check alone, since any measurement clears an image with no scores. The card
+   lists the checks, since each one loads a model.
+5. **The aesthetic model starts on the one most of the scope already used.** One job runs
+   one model, and a stale scope can mix `laion` and `v2_5`. The card shows the split and
+   pre-selects the larger side; the user can change it. An unscored scope has nothing to
+   match, so its card pre-selects nothing.
+
 ### The protocol: a `crucible-actions` block, not a tool
 
 A fenced block like `crucible-notes` (`docs/dev/analyst/proposals.md`), one action per line:

@@ -157,7 +157,7 @@ An Opus review agent checked the diff of each of stages 2–5.
 
 ## Docs, in the stage that changes the behaviour
 
-- **`docs/dev/`:** `app-stored-data.md`, `persistence.md`, `frontend-core.md`, `datasets-page.md`, `settings.md`,
+- **`docs/dev/`:** `app-stored-data.md`, `persistence.md`, frontend-core.md (now `docs/dev/frontend/core.md`), `datasets-page.md`, `settings.md`,
   `comfy-prompts.md`, `comfyui.md`, `database.md`, and the CLAUDE.md Documentation Map's word
   counts. Add a map row for any new topic file.
 - **User-facing:** `docs/captioning.md`, `docs/comfyui.md`, `docs/datasets.md`,

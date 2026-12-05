@@ -90,7 +90,7 @@ Guarded by:
 - `frontend/e2e/jobs-reconcile.spec.ts`
 
 The mechanism is in `docs/dev/backend-infrastructure.md` § Shutdown: stopping the job queue,
-and the client half in `docs/dev/frontend-jobs.md` § Reconciling from the durable rows.
+and the client half in `docs/dev/frontend/jobs.md` § Reconciling from the durable rows.
 
 ### Status & date
 

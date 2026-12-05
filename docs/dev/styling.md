@@ -1,6 +1,6 @@
 # Styling: the Tailwind/CSS design system, the brand mark & shared dialogs
 
-This file covers the frontend's visual layer plus the shared dialog layer: CSS custom-property tokens, the reusable component classes in `@layer components`, the `CrucibleMark` brand mark and its export/drift constraints, `ConfirmDialog`, and the `useModalBehavior` hook every modal spreads. The non-modal overlays (`ContextMenu`, `usePopover`, `MenuButton`, `LabelPicker`) live in `docs/dev/menus-popovers.md`. Component and state conventions live in `docs/dev/frontend-core.md`.
+This file covers the frontend's visual layer plus the shared dialog layer: CSS custom-property tokens, the reusable component classes in `@layer components`, the `CrucibleMark` brand mark and its export/drift constraints, `ConfirmDialog`, and the `useModalBehavior` hook every modal spreads. The non-modal overlays (`ContextMenu`, `usePopover`, `MenuButton`, `LabelPicker`) live in `docs/dev/menus-popovers.md`. Component and state conventions live in `docs/dev/frontend/core.md`.
 
 ### Design tokens and component classes
 

@@ -2,7 +2,7 @@
  *
  * This is a transcription of the designer's exports in docs/images/ — keep the
  * two in step; `python scripts/check_mark.py` diffs them. The cm-keep and
- * cm-drop animation keyframes live in index.css. See docs/dev/frontend-core.md. */
+ * cm-drop animation keyframes live in index.css. See docs/dev/styling.md. */
 
 // The cells forming the C. The rest are the unresolved grid: dropped by the
 // animation, drawn faint when static.

@@ -3,7 +3,7 @@
 A per-item loop that swallows a failure still returns, so `job_queue` marks the
 row `completed` and the live `Failed:` progress message is gone on reload. What
 survives is `result_data`: `failed_count` (which the Logs page keys its amber
-line on, see `docs/dev/frontend-jobs.md`) and the one-line `failure_summary`
+line on, see `docs/dev/frontend/jobs.md`) and the one-line `failure_summary`
 built here. Restore, checkout, upscale, LUT, inpaint, detection crop, batch
 resize and crop, and video re-extraction write it.
 """

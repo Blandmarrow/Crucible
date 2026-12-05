@@ -15,7 +15,7 @@ own closed loose ends went to
 - **GPU work on one thread (PM-035):** merged on 2026-11-09 as PR #131; the branch is deleted. Every
   load and inference call now goes through `device.run_on_gpu`, guarded in CI. Before it,
   a long scoring run left ~3 GB of VRAM on the card after every model had unloaded
-  ([ml-models.md](../ml-models.md) § One GPU thread). Production on both machines needs a pull and a
+  ([models/lifecycle.md](../models/lifecycle.md) § One GPU thread). Production on both machines needs a pull and a
   restart to drop what the old process holds. Its follow-up (a first-run model download
   inside a loader holds up every other GPU call) is now a stage of M10 in the roadmap.
 - **Copy from plan (2026-11-09):** pushed straight to `main` at the user's request, no PR.

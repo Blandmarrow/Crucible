@@ -10,7 +10,7 @@ whichever row the query happened to return first.
 
 A subfolder is a per-dataset label, so a mixed request has no single meaning. The
 route now answers 400 before touching anything, and the toolbar sends one request
-per dataset (see `docs/dev/frontend-core.md`).
+per dataset (see `docs/dev/frontend/core.md`).
 """
 from pathlib import Path
 

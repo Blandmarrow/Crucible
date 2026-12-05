@@ -793,7 +793,7 @@ Stage 6b still measures both.
 - **The live gallery refetch.** `TopBar` invalidates `["images", datasetId]` each time a
   caption, ComfyUI or extract job's `done` count advances, so a job over N images refetches
   the open gallery page up to N times, payload and all. Throttle it (one refetch per few
-  seconds, plus one at the end). `docs/dev/job-invalidation.md` owns the pattern.
+  seconds, plus one at the end). `docs/dev/frontend/invalidation.md` owns the pattern.
 - **`ImageCard` re-renders.** Each card calls `useSelectionStore()` with no selector and
   is not wrapped in `React.memo`, so one selection change re-renders all 100 to 200 tiles.
   Give the card a per-id selector and memoize it. The grid is not windowed; leave that
@@ -824,7 +824,7 @@ parked.
 - **The serve routes** select the one path they serve. The thumbnail route's on-demand
   branch still loads the entity.
 - **The live refetch** is throttled per dataset to one per 2 s, with the terminal branch
-  taking what is pending: `docs/dev/job-invalidation.md`.
+  taking what is pending: `docs/dev/frontend/invalidation.md`.
 - **`ImageCard`** is memoized with a per-card selector, and `handleSelect` reads the page
   through a ref: `docs/dev/gallery/selection.md`.
 

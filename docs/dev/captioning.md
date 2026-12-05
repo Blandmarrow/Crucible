@@ -7,7 +7,7 @@ the helpers edit only the unsaved draft. This file is the
 family's entry point: the tables below route from a code path to whichever file in
 `docs/dev/captioning/` owns it. The `openai_compat:` provider rows and their client are
 `docs/dev/llm-providers.md`; where a model's `kind` is declared, and the WD14 tagger's own cache,
-are `docs/dev/model-registry.md`; caption sidecars and the tokenizer are indexed in
+are `docs/dev/models/registry.md`; caption sidecars and the tokenizer are indexed in
 `docs/dev/shared-utilities.md`; caption bulk edit is `docs/dev/bulk-ops.md`; the rest of the
 detail page is `docs/dev/image-detail.md`.
 
@@ -35,7 +35,7 @@ not a see-also, and says which part of the code it owns.
 | `backend/utils.py` (`InOrderCalls`) | `docs/dev/captioning/jobs.md` § Requests in flight |
 | `backend/ml/openai_compat_captioner.py` | `docs/dev/llm-providers.md`; + `docs/dev/captioning/failures.md` for timeouts, HTTP 429 and empty replies |
 | `backend/ml/ollama_captioner.py` | `docs/dev/captioning/failures.md` § Ollama timeout |
-| `backend/ml/wd14_tagger.py` | `docs/dev/captioning/model-picker.md` for `_VARIANTS`' descriptions; + `docs/dev/model-registry.md` for its cache |
+| `backend/ml/wd14_tagger.py` | `docs/dev/captioning/model-picker.md` for `_VARIANTS`' descriptions; + `docs/dev/models/registry.md` for its cache |
 | `backend/routers/images.py` (`similar-captions`), `backend/services/similar_captions_service.py` | `docs/dev/captioning/editor.md` § Other captions panel |
 | `backend/services/booru_service.py` (`check_tags`) | `docs/dev/captioning/editor.md` § Check tags; + `docs/dev/workspace.md` for the router and the Danbooru client |
 | `backend/routers/dictionary.py`, `backend/services/dictionary_service.py` | `docs/dev/captioning/dictionary.md` |
@@ -46,6 +46,7 @@ not a see-also, and says which part of the code it owns.
 |---|---|
 | `frontend/src/pages/CaptioningPage.tsx` | `docs/dev/captioning/jobs.md` for the scope rules and the progress panel; + `docs/dev/captioning/model-picker.md` for its picker |
 | `frontend/src/constants/captionModels.ts` | `docs/dev/captioning/model-picker.md`; + `docs/dev/captioning/jobs.md` for `withPreviousCaption`; + `docs/dev/captioning/editor.md` for `buildFixPrompt` |
+| `frontend/src/constants/captionStyles.ts` (the caption style table) | `docs/dev/frontend/constants.md` § `constants/captionStyles.ts` |
 | `frontend/src/pages/ImageDetailPage.tsx` (its caption panel) | `docs/dev/captioning/editor.md`; + `docs/dev/captioning/model-picker.md` for the AI section's picker |
 | `frontend/src/components/caption/OtherCaptionsPanel.tsx`, `CheckTagsPanel.tsx`, `SynonymCard.tsx` | `docs/dev/captioning/editor.md`, the section named after the component |
 | `frontend/src/utils/captionTags.ts`, `frontend/src/utils/captionWords.ts` | `docs/dev/captioning/editor.md`; + `docs/dev/captioning/dictionary.md` for the word limits `selectedWord` shares with the lookup |

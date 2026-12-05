@@ -8,7 +8,7 @@ sets, the stored-path gate, chunked lookups and stats refresh, the counts the jo
 `result_data`, and how `ImageDetailPage` reads that outcome. The models themselves, the
 `spandrel` scan, the `.cube`/`.3dl` parsers and LaMa are `docs/dev/image-processing-models.md`;
 the shared helpers it calls are indexed in `docs/dev/shared-utilities.md`; what a finished job
-invalidates on the frontend is `docs/dev/job-invalidation.md`.
+invalidates on the frontend is `docs/dev/frontend/invalidation.md`.
 
 ## The loop
 
@@ -36,7 +36,7 @@ invalidates on the frontend is `docs/dev/job-invalidation.md`.
 
 ## The run's outcome
 
-**The run reports what it did.** `batch_upscale` writes `result_data = {processed, skipped, missing, failed, thumbnails_stale, failed_count, failure_summary}` — `skipped` seeded with the rows that vanished between enqueue and run, which `missing` also holds on its own so `ImageDetailPage` can tell a deleted image from the replace-mode name collision when a one-image run did nothing, and committed above `raise_if_cancelled` so a cancelled run keeps its counts. Without it both `continue` branches were invisible and a run that failed on 40 of 50 images still toasted a flat "Upscaling complete". `failed_count` mirrors `failed` and `failure_summary` names up to three files and the first error, built by `backend/job_outcome.py`: the job still ends `completed`, so these two are the only record of *why* once the live `Failed:` message is gone (`docs/dev/frontend-jobs.md` § The partial-failure line on the Logs page). `thumbnails_stale` is the epilogue's own failure, in either mode: the image is committed and serves, but the gallery tile is the old one (or, for a copy, missing). `TopBar` owns the warning and the repair pointer for all four such jobs — see `docs/dev/frontend-jobs.md` § The stale-thumbnail warning.
+**The run reports what it did.** `batch_upscale` writes `result_data = {processed, skipped, missing, failed, thumbnails_stale, failed_count, failure_summary}` — `skipped` seeded with the rows that vanished between enqueue and run, which `missing` also holds on its own so `ImageDetailPage` can tell a deleted image from the replace-mode name collision when a one-image run did nothing, and committed above `raise_if_cancelled` so a cancelled run keeps its counts. Without it both `continue` branches were invisible and a run that failed on 40 of 50 images still toasted a flat "Upscaling complete". `failed_count` mirrors `failed` and `failure_summary` names up to three files and the first error, built by `backend/job_outcome.py`: the job still ends `completed`, so these two are the only record of *why* once the live `Failed:` message is gone (`docs/dev/frontend/jobs.md` § The partial-failure line on the Logs page). `thumbnails_stale` is the epilogue's own failure, in either mode: the image is committed and serves, but the gallery tile is the old one (or, for a copy, missing). `TopBar` owns the warning and the repair pointer for all four such jobs — see `docs/dev/frontend/jobs.md` § The stale-thumbnail warning.
 
 `batch_lut` carries the same `result_data` as its upscale twin, `failed_count` and `failure_summary` included, with the same seeding and the same placement above `raise_if_cancelled`, and the same path gate, chunked lookups and stats refresh (§ The stored path is a gate, below).
 

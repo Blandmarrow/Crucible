@@ -4,8 +4,8 @@ Detection finds boxes and masks in an image and stores them as `Detection` rows,
 jobs later consume: one crops an image down to what was found, the other paints it out.
 This file is the family's entry point: the tables below route from a code path to whichever
 file in `docs/dev/detection/` owns it. Detection models are registered and VRAM-managed like
-every other model — `docs/dev/model-registry.md` for their entries,
-`docs/dev/model-residency.md` for eviction and leases, `docs/dev/ml-models.md` for loading.
+every other model — `docs/dev/models/registry.md` for their entries,
+`docs/dev/models/residency.md` for eviction and leases, `docs/dev/models/lifecycle.md` for loading.
 The detection remap every replace-mode crop runs is `docs/dev/bulk-image-jobs.md`, the
 LaMa model the paint job calls is `docs/dev/image-processing-models.md` § LaMa inpainting,
 and the snapshot mirror of detections is `docs/dev/versioning/mirrors.md`. The user doc is

@@ -5,9 +5,9 @@ the `useJobSSE`/`useAllJobsSSE` hooks that feed `jobStore`, reconciling from the
 after an SSE gap, how a running or pending job is labelled in the UI, and how a finished job
 reports trouble: the partial-failure line on the Logs page and the stale-thumbnail warning.
 Which caches a finished job must invalidate, and the watcher patterns that do it, are in
-`docs/dev/job-invalidation.md`. The server half (job queue, SSE broadcaster, cancellation,
+`docs/dev/frontend/invalidation.md`. The server half (job queue, SSE broadcaster, cancellation,
 stale-job cleanup) is in `docs/dev/backend-infrastructure.md`; the stores themselves and the
-rest of the shared frontend conventions are in `docs/dev/frontend-core.md`; storage keys are in
+rest of the shared frontend conventions are in `docs/dev/frontend/core.md`; storage keys are in
 `docs/dev/persistence.md`.
 
 ## The SSE hooks
@@ -24,7 +24,7 @@ The SSE stream has no replay (`docs/dev/backend-infrastructure.md` § SSE progre
 - **`reconcileJobs()`** is coalesced to one call in flight and at most one queued. It fetches the watched ids (non-terminal or optimistic entries) by `?ids=` without seeding, then `?status=pending,running` with seeding. Errors are swallowed, and ids the server does not know are left as they are.
 - **`adoptJob(id)`** is `jobsApi.get` + `applyDurable(seed: true)`, for a job the user just submitted. If it already finished in an SSE gap, its terminal status still lands.
 
-**Two properties make this safe, and both are load-bearing.** First, only ids the store already watches, plus rows active *right now*, are ever touched, so a job that finished before this page load is never synthesized and never toasts. Second, every synthesized event goes through `updateJob`, the same path SSE uses, so `TopBar`'s `processedJobsRef` dedups a terminal status that arrives from both (`docs/dev/job-invalidation.md`). `frontend/e2e/jobs-reconcile.spec.ts` pins the gap and the exactly-once toast.
+**Two properties make this safe, and both are load-bearing.** First, only ids the store already watches, plus rows active *right now*, are ever touched, so a job that finished before this page load is never synthesized and never toasts. Second, every synthesized event goes through `updateJob`, the same path SSE uses, so `TopBar`'s `processedJobsRef` dedups a terminal status that arrives from both (`docs/dev/frontend/invalidation.md`). `frontend/e2e/jobs-reconcile.spec.ts` pins the gap and the exactly-once toast.
 
 ## Job labels
 
@@ -71,7 +71,7 @@ not in the forms that start these jobs (`LutForm`, `UpscaleForm`, `InpaintForm`,
 `ReextractFramesForm`, `RestoreConfirmModal`, `BranchSelector`), because
 `TopBar` is always mounted — a 400-frame re-extraction is exactly the job you walk away
 from — and because it already watches every terminal job deduped by `processedJobsRef`
-(`docs/dev/job-invalidation.md` § Job completion → cache invalidation).
+(`docs/dev/frontend/invalidation.md` § Job completion → cache invalidation).
 Those forms keep their own outcome toasts and are deliberately silent about the count;
 the warning stacks beside the outcome, as `ReextractFramesForm` already does with its
 `note` toast. The repair it points at is **Bulk Edit → Thumbnails**
@@ -101,7 +101,7 @@ is the guard: a spy snapshots the row from a fresh session at the moment the eve
 
 **`regenerate_thumbnails` invalidates `["images", dataset_id]` and the singular `["image"]`,
 and is deliberately *not* in `IMAGE_MODIFYING_JOB_TYPES`**
-(`docs/dev/job-invalidation.md`) — it changes no count, size or
+(`docs/dev/frontend/invalidation.md`) — it changes no count, size or
 score, so the four stats queries would all come back identical. The image queries do have to
 refetch, though, and for a reason worth stating: the tiles are cache-busted by
 `imagesApi.thumbnailUrlVersioned`'s `?v=${Date.parse(updatedAt)}`, so what must refetch is

@@ -3,7 +3,7 @@
 `prefetch.run_prefetched` runs each GPU scorer's `prepare_*` half on asyncio's
 default pool, whose threads never exit. A CUDA call there would build a set of
 CUDA handles on that thread and keep it for the life of the server, which is the
-leak PM-035 fixed (`docs/dev/ml-models.md` § One GPU thread). The executor guard
+leak PM-035 fixed (`docs/dev/models/lifecycle.md` § One GPU thread). The executor guard
 (`test_gpu_executor_guard.py`) exempts `run_prefetched` by name and cannot see
 which callable it is handed, so this file checks the other side, structurally:
 

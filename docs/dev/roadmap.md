@@ -36,7 +36,7 @@ restates its stages.
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done.
 
-1. **Phase 4 is planned**: the user's three rulings, the design and five PRs, 4a to 4e
+1. **Phase 4 is planned** in PR #197: the user's three rulings, the design and five PRs, 4a to 4e
    ([§ Phase 4](analyst-plan/README.md#phase-4--actions-behind-confirmation)).
 2. **Start 4a**, the backend with the `score` action only, on a branch off `feat/analyst`;
    Opus-review it before it merges back.

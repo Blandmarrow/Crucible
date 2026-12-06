@@ -36,10 +36,9 @@ restates its stages.
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done.
 
-1. **4e is on `feat/analyst-4e`**: the trials, the decision 21 amendment, the CLAUDE.md
+1. **4e is in PR #202** into `feat/analyst`: the trials, the decision 21 amendment, the CLAUDE.md
    invariant, the plan's Phase 4 bullet, the `actions.md` split and the bare-action parser
-   rule. Opus-review it, open the PR into `feat/analyst`, and merge once CI is green and the
-   user agrees.
+   rule. Opus-reviewed with its fixes in; merge once CI is green and the user agrees.
 2. **Then phase 5**, caption–image agreement, measure first
    ([§ Phase 5](analyst-plan/README.md#phase-5--captionimage-agreement-measure-first)). Plan
    it before building: which of the owner's datasets to measure on, and the licences of
@@ -105,7 +104,7 @@ Plan: [analyst-plan/README.md](analyst-plan/README.md). Gate: every phase below 
     `feat/analyst`, 2026-12-06.
   - [x] 4e, the trials with two action conversations, the decision 21 amendment, the
     CLAUDE.md invariant, the `actions.md` split, and an action named alone read as its one
-    finding (record: `docs/dev/analyst/trials.md`): on `feat/analyst-4e`, 2026-12-06.
+    finding (record: `docs/dev/analyst/trials.md`): PR #202 into `feat/analyst`, 2026-12-06.
 - [ ] Phase 5: measure caption–image agreement, then build what measures well
   ([§ Phase 5](analyst-plan/README.md#phase-5--captionimage-agreement-measure-first)).
 - [ ] The final PR from `feat/analyst` to `main`, with the user docs complete.

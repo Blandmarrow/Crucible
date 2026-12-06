@@ -2,7 +2,7 @@
 setup with ruling 10's overrides, the model a card choice from the server's list (ruling
 11), started on the saved model (ruling 12), and a warning for a remote or billed provider
 (ruling 13). The rulings are in docs/dev/analyst-plan/README.md § Phase 4; the record is
-docs/dev/analyst/actions.md.
+docs/dev/analyst/action-kinds.md.
 
 The caption job runs for real against the fake LLM, which answers the provider's vision
 call as it answers the chat.

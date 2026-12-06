@@ -2,7 +2,7 @@
 `delete_duplicate_copies`, each confirmed from a card and run behind a snapshot, and the
 health report's flag findings leaving out `rejects/`. The user's rulings 6 to 9 of
 2026-12-06 are in docs/dev/analyst-plan/README.md § Phase 4; the record is
-docs/dev/analyst/actions.md.
+docs/dev/analyst/action-kinds.md.
 """
 from datetime import datetime, timedelta
 from pathlib import Path

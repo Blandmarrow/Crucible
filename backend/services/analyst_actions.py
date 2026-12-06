@@ -723,7 +723,8 @@ def prompt_section() -> str:
     `numbers` category is on, since without it the model saw no findings to act on."""
     lines = [
         "You can also suggest an action that Crucible runs on a finding's images. End your "
-        "reply with one block like this, one action and one finding id per line:",
+        "reply with one block like this, one action and one finding id per line, the id "
+        "written even when the action takes only one finding:",
         "",
         "```crucible-actions",
         f"{next(iter(ACTIONS))} {sorted(next(iter(ACTIONS.values())).findings)[0]}",
@@ -750,26 +751,47 @@ class ParsedAction:
     finding_id: str
 
 
+def _names() -> str:
+    # An action's `_` also matches a space or a hyphen ("move to rejects").
+    return "|".join(n.replace("_", "[ _-]+") for n in sorted(ACTIONS, key=len, reverse=True))
+
+
 def _line_re() -> re.Pattern:
-    # An action's `_` also matches a space or a hyphen ("move to rejects"); the name ends
-    # at a word boundary, and a colon or spaces separate it from the finding.
-    names = "|".join(n.replace("_", "[ _-]+") for n in sorted(ACTIONS, key=len, reverse=True))
-    return re.compile(rf"^(?P<action>{names})\b\s*(?::\s*|\s+){_FINDING}\s*\.?$", re.IGNORECASE)
+    # The name ends at a word boundary, and a colon or spaces separate it from the finding.
+    return re.compile(rf"^(?P<action>{_names()})\b\s*(?::\s*|\s+){_FINDING}\s*\.?$", re.IGNORECASE)
+
+
+def _bare_re() -> re.Pattern:
+    # An action named alone, as a model writes one that takes a single finding (Gemini 2.5
+    # Flash in the 4e trials wrote `caption_uncaptioned`).
+    return re.compile(rf"^(?P<action>{_names()})\s*:?\s*\.?$", re.IGNORECASE)
 
 
 def parse(text: str) -> list[ParsedAction]:
     """Every well-formed line of every `crucible-actions` block, in order, once each,
-    at most `MAX_ACTIONS`. Whether the action takes the finding is `store`'s check."""
-    line_re = _line_re()
+    at most `MAX_ACTIONS`. Whether the action takes the finding is `store`'s check.
+
+    An action named with no finding is read as its one finding when it takes exactly one
+    (`caption_uncaptioned` as `uncaptioned`); one that takes several is dropped, since
+    which finding is meant would be a guess."""
+    line_re, bare_re = _line_re(), _bare_re()
     out: list[ParsedAction] = []
     for block in BLOCK_RE.findall(text):
         for raw in block.splitlines():
             line = _LIST_MARKER.sub("", raw).strip()
-            m = line_re.match(line) if line else None
-            if not m:
+            if not line:
                 continue
-            action = re.sub(r"[ _-]+", "_", m.group("action").lower())
-            fid = (m.group("a") or m.group("b") or m.group("c")).lower()
+            if m := line_re.match(line):
+                action = re.sub(r"[ _-]+", "_", m.group("action").lower())
+                fid = (m.group("a") or m.group("b") or m.group("c")).lower()
+            elif m := bare_re.match(line):
+                action = re.sub(r"[ _-]+", "_", m.group("action").lower())
+                only = ACTIONS[action].findings
+                if len(only) != 1:
+                    continue
+                (fid,) = only
+            else:
+                continue
             p = ParsedAction(action, fid)
             if p not in out:
                 out.append(p)

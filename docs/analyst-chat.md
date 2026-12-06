@@ -67,14 +67,19 @@ analyst only ever suggests.
 
 ## Which model to use
 
-The analyst has been tried on two models, with three fixed conversations: ranking what to
-fix, recording a decision, and removing an open item. Both passed all three:
+The analyst has been tried on two models, with six fixed conversations: ranking what to
+fix, recording a decision, removing an open item, looking up the captions behind a finding,
+and suggesting two actions (captioning the uncaptioned images, and scoring the unscored
+ones). Both passed all six:
 
 - **Gemini 2.5 Flash**, a hosted model, through its OpenAI-compatible address.
 - **Qwen 3.8 27B**, a local model in LM Studio.
 
-Qwen 3.8 27B was also tried on a fourth conversation that asks it to look up the captions
-behind a finding, and passed: it looked them up and described them correctly.
+A model sometimes suggests an action you did not ask for. Nothing runs until you confirm it,
+so Reject it and carry on.
+
+If you run a local model in LM Studio, load it with a context of about 32,000 tokens. A much
+larger context can overflow the graphics card's memory and make every reply far slower.
 
 Smaller local models have not been tried yet. A model that reasons before it answers
 needs a generous Max tokens; both above ran at 16,000.

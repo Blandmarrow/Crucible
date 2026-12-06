@@ -51,6 +51,22 @@ def test_the_parser_drops_what_it_cannot_read_and_caps_the_count():
     assert len(parse(many)) == MAX_ACTIONS
 
 
+def test_the_parser_reads_a_bare_action_as_its_one_finding():
+    # Gemini 2.5 Flash wrote `caption_uncaptioned` alone in the 4e trials. An action that
+    # takes one finding has nothing to guess; one that takes several is still dropped.
+    text = (
+        "```crucible-actions\n"
+        "caption_uncaptioned\n"
+        "- Delete duplicate copies.\n"
+        "score\n"
+        "move_to_rejects:\n"
+        "caption_uncaptioned uncaptioned\n"  # the same action again: kept once
+        "```"
+    )
+    got = [(p.action, p.finding_id) for p in parse(text)]
+    assert got == [("caption_uncaptioned", "uncaptioned"), ("delete_duplicate_copies", "duplicates")]
+
+
 def test_strip_blocks_removes_both_fences():
     text = "Agreed.\n\n```crucible-notes\nadd decision: x\n```\n\n" + ACTIONS_TEXT
     assert "crucible" not in strip_blocks(text)

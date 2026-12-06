@@ -262,6 +262,12 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
 )}
 
 
+def action_title(name: str, finding_id: str, n: int) -> str:
+    """An action's card heading; an action no longer in the registry reads as its name."""
+    action = ACTIONS.get(name)
+    return action.title(finding_id, n) if action else name
+
+
 def offered() -> list[str]:
     """The actions a system prompt offers, by name."""
     return list(ACTIONS)
@@ -394,7 +400,7 @@ async def preview(db: AsyncSession, chat: Chat, a: ChatAction) -> dict:
     f = (await _active(db, chat.dataset_id)).get(a.finding_id) if action else None
     base = {"action": ActionOut.model_validate(a), "versioning_mode": mode}
     if action is None or f is None:
-        return {**base, "title": a.action, "count": 0, "stale": True,
+        return {**base, "title": action_title(a.action, a.finding_id, a.count_at_proposal), "count": 0, "stale": True,
                 "refusals": ["The finding is gone since this reply, so there is nothing to do."]}
     n = await action.count(db, chat.dataset_id, f)
     refusals = []
@@ -474,6 +480,9 @@ async def confirm(db: AsyncSession, chat: Chat, a: ChatAction, body: ActionConfi
                                  f"{body.expected_count}. Check them and confirm again.")
     # What the card showed, pinned in the job: the job refuses to run anything else.
     detail = await action.detail_for(db, chat.dataset_id, f)
+    if body.detail is not None and body.detail != detail:
+        raise HTTPException(409, "What this action would run has changed since the card was shown. "
+                                 "Check it and confirm again.")
     await _claim(db, a, "pending", "running")
     a.choice = choice or None
     title = action.title(f.id, n)

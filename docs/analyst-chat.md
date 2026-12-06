@@ -2,8 +2,8 @@
 
 The **Analyst** page is a chat about one dataset with an AI model you choose. The model
 reads the dataset's findings, your goal and your notes, explains what matters most for
-what you are making, and suggests what to do. It only advises: it changes nothing in the
-dataset. The findings and notes it reads are on the Health page, described in
+what you are making, and suggests what to do. It never changes the dataset itself: a
+[suggested action](#suggested-actions) runs only when you confirm it, after a snapshot. The findings and notes it reads are on the Health page, described in
 [Dataset Analyst: Health and Notes](analyst.md).
 
 The chat needs an LLM provider: a local server such as LM Studio, or a hosted API. Add one
@@ -123,6 +123,36 @@ that dismisses a health finding says that removing it brings the finding back.
 
 If the analyst agrees to something but suggests no notes, **Ask it to note this**, under the
 latest reply, asks it to write them. Deleting a chat keeps the notes it added.
+
+## Suggested actions
+
+The analyst can also suggest an action for a finding. For now there is one: **score** the
+images that have no technical or aesthetic score, or whose scores are out of date because the
+images were edited since. Each suggestion shows under the reply as a card, such as "Score 40
+images with no technical score".
+
+**Nothing runs until you confirm.** The card shows:
+
+- how many images it would act on now, and **Show images** to see them;
+- which checks it runs (each loads a model). A technical score also re-checks duplicates
+  across the whole dataset;
+- a choice, when one is needed. An aesthetic score asks which model to use. For
+  out-of-date scores it starts on the model most of those images used before;
+- why it cannot run now, if it cannot: versioning is off, the dataset is busy, or the images
+  have changed.
+
+**Every action takes a snapshot first**, so versioning must be on
+([Settings → Versioning](settings.md#versioning)). **Confirm** takes the snapshot and then
+starts the scoring job, and the card follows both. When it is done, the card names the
+snapshot and links to the Versions page. To undo an action, restore that snapshot there
+([Versioning](versioning.md)); the chat has no undo of its own. The snapshot shows on the
+Versions page as **Analyst action**.
+
+If the images changed since the card was shown, Confirm is refused and the card shows the
+new count; check them and confirm again. A suggestion whose finding has gone since (fixed,
+dismissed, or no longer found) shows as out of date. **Reject** sets a suggestion aside, and
+**Undo** brings a rejected one back. A suggestion on an older reply can still be confirmed,
+since the count is checked again first.
 
 ## When a reply goes wrong
 

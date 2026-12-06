@@ -1,7 +1,7 @@
 """Analyst chats (M12 phase 2). See docs/dev/analyst/chat.md."""
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, computed_field, field_validator
 
 from backend.schemas import UtcDatetime
 
@@ -75,6 +75,16 @@ class ActionOut(BaseModel):
 
     model_config = {"from_attributes": True}
 
+    @computed_field
+    @property
+    def title(self) -> str:
+        """The card's heading at the count the reply proposed, so a card that is not
+        pending needs no preview to name itself. The preview's own `title` uses the
+        count as it is now."""
+        from backend.services.analyst_actions import action_title
+
+        return action_title(self.action, self.finding_id, self.count_at_proposal)
+
 
 class ChoiceOptionOut(BaseModel):
     value: str
@@ -118,6 +128,9 @@ class ActionConfirm(BaseModel):
     # The count the card showed: a scope that changed since is refused, not run.
     expected_count: int = Field(..., ge=0)
     choice: dict[str, str] = Field(default_factory=dict)
+    # The `detail` the card showed (the checks a score runs). Confirm refuses when it has
+    # changed since, so a check the card did not list never runs. The card always sends it.
+    detail: dict | None = None
 
 
 class ToolCallOut(BaseModel):

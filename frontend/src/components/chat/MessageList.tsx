@@ -1,10 +1,11 @@
 import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
-import { stripNoteBlocks, type ChatMessage } from "../../api/chats";
+import { stripBlocks, type ChatMessage } from "../../api/chats";
 import type { NoteItem } from "../../api/notes";
-import type { Finding } from "../../api/health";
+import type { Finding, FilterSpec } from "../../api/health";
 import type { ChatStream } from "../../store/chatStore";
 import FindingCard from "../health/FindingCard";
 import ChatMarkdown from "./ChatMarkdown";
+import ActionList from "./ActionList";
 import ProposalList from "./ProposalList";
 import ToolCalls from "./ToolCalls";
 
@@ -48,7 +49,7 @@ function mergeRows(messages: ChatMessage[], stream: ChatStream | undefined): Row
   return rows;
 }
 
-export default function MessageList({ chatId, datasetId, messages, stream, findings, liveNotes, onAskForNotes, onShowFinding, onOpenGallery, onFix }: {
+export default function MessageList({ chatId, datasetId, messages, stream, findings, liveNotes, onAskForNotes, onShowFinding, onShowImages, onOpenGallery, onFix }: {
   chatId: string;
   datasetId: string;
   messages: ChatMessage[];
@@ -58,6 +59,8 @@ export default function MessageList({ chatId, datasetId, messages, stream, findi
   /** Absent while a send is not possible. */
   onAskForNotes?: () => void;
   onShowFinding: (f: Finding) => void;
+  /** An action card's "Show images": its scope as it is now. */
+  onShowImages: (title: string, spec: FilterSpec) => void;
   onOpenGallery: (f: Finding) => void;
   onFix: (f: Finding) => void;
 }) {
@@ -104,6 +107,7 @@ export default function MessageList({ chatId, datasetId, messages, stream, findi
             findings={findings}
             stripOpen={r.key === lastReply}
             onShowFinding={onShowFinding}
+            onShowImages={onShowImages}
             onOpenGallery={onOpenGallery}
             onFix={onFix}
           />
@@ -113,7 +117,7 @@ export default function MessageList({ chatId, datasetId, messages, stream, findi
   );
 }
 
-function Reply({ chatId, datasetId, liveNotes, onAskForNotes, row, stream, findings, stripOpen, onShowFinding, onOpenGallery, onFix }: {
+function Reply({ chatId, datasetId, liveNotes, onAskForNotes, row, stream, findings, stripOpen, onShowFinding, onShowImages, onOpenGallery, onFix }: {
   chatId: string;
   datasetId: string;
   liveNotes: Map<string, NoteItem> | null;
@@ -123,6 +127,7 @@ function Reply({ chatId, datasetId, liveNotes, onAskForNotes, row, stream, findi
   findings: Map<string, Finding>;
   stripOpen: boolean;
   onShowFinding: (f: Finding) => void;
+  onShowImages: (title: string, spec: FilterSpec) => void;
   onOpenGallery: (f: Finding) => void;
   onFix: (f: Finding) => void;
 }) {
@@ -130,9 +135,11 @@ function Reply({ chatId, datasetId, liveNotes, onAskForNotes, row, stream, findi
   const writing = row.live || (!stream && m?.status === "partial");
   // Ids the current report no longer knows are left out, not shown as dead cards.
   const related = (m?.related_findings ?? []).map((id) => findings.get(id)).filter((f): f is Finding => !!f);
-  // The block is shown as the proposals below it, never as text: even mid-stream.
-  const text = stripNoteBlocks(row.content, writing);
+  // The blocks are shown as the proposals and action cards below, never as text: even
+  // mid-stream.
+  const text = stripBlocks(row.content, writing);
   const proposals = m?.proposals ?? [];
+  const actions = m?.actions ?? [];
   // The stream's calls while it is the live copy; the stored ones after.
   const toolCalls = stream ? (stream.toolCalls.length || !m ? stream.toolCalls : m.tool_calls ?? []) : m?.tool_calls ?? [];
   const running = stream && stream.phase !== "ended" ? stream.running : [];
@@ -149,14 +156,15 @@ function Reply({ chatId, datasetId, liveNotes, onAskForNotes, row, stream, findi
       ) : null}
       {writing && text && <span className="chat-cursor" aria-hidden />}
 
-      {!writing && !text && row.content && proposals.length === 0 && (
+      {!writing && !text && row.content && proposals.length === 0 && actions.length === 0 && (
         <span style={{ color: "var(--fg-mute)", fontSize: 12.5 }}>
-          The reply held only suggested notes, and none of them could be read.
+          The reply held only suggestions, and none of them could be read.
         </span>
       )}
       {!writing && m && <Ending message={m} />}
 
       {!writing && <ProposalList chatId={chatId} datasetId={datasetId} proposals={proposals} liveNotes={liveNotes} />}
+      {!writing && <ActionList chatId={chatId} datasetId={datasetId} actions={actions} onShowImages={onShowImages} />}
       {!writing && onAskForNotes && m?.status === "complete" && proposals.length === 0 && (
         <button className="btn sm ghost" style={{ marginTop: 8 }} onClick={onAskForNotes} title="Ask the analyst to write what you agreed as suggested notes">
           Ask it to note this

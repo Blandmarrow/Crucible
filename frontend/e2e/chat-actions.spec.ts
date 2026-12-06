@@ -1,0 +1,122 @@
+import { test, expect, type APIRequestContext } from '@playwright/test'
+import { createDatasetViaApi, uploadViaApi } from './helpers'
+
+// Action cards in the analyst chat (M12 phase 4b), against the fake LLM's `actions`
+// reply: `score unscored_technical` and `score unscored_aesthetic`. Confirmed with
+// versioning on, an action takes a snapshot, queues its score job and shows both; with
+// versioning off, the card says why and Confirm stays off. See
+// docs/dev/analyst/actions.md § The card.
+//
+// The score job itself needs torch, which the e2e runner does not have, so it may fail
+// here: the journey checks the card *reports* the job's end, whichever it is. The
+// scoring is covered in backend/tests/test_chat_actions.py with the job recorded.
+
+const LLM = `http://127.0.0.1:${process.env.E2E_LLM_PORT ?? '8197'}`
+
+/** Run `body` with the app-wide versioning mode set, and put the old one back after:
+ *  the setting is shared by every spec on this backend. */
+async function withVersioning(request: APIRequestContext, mode: string, body: () => Promise<void>) {
+  const before = (await (await request.get('/api/v1/settings/thresholds')).json()).versioning_mode as string
+  const set = await request.patch('/api/v1/settings/thresholds', { data: { versioning_mode: mode } })
+  expect(set.status(), await set.text()).toBe(200)
+  try {
+    await body()
+  } finally {
+    await request.patch('/api/v1/settings/thresholds', { data: { versioning_mode: before } })
+  }
+}
+
+async function chatWithActions(request: APIRequestContext, name: string) {
+  const r = await request.post('/api/v1/providers/', {
+    data: { name, base_url: `${LLM}/v1`, default_model: 'fake-chat' },
+  })
+  expect(r.status(), await r.text()).toBeLessThan(300)
+  const providerId: string = (await r.json()).id
+  const ds = await createDatasetViaApi(request, name)
+  await uploadViaApi(request, ds.id, 'a1.png')
+  const created = await request.post(`/api/v1/datasets/${ds.id}/chats`, { data: { provider_id: providerId } })
+  expect(created.status(), await created.text()).toBe(201)
+  return { providerId, datasetId: ds.id as string }
+}
+
+test('analyst chat: a confirmed action takes a snapshot, then scores', async ({ page, request }) => {
+  const name = `e2e-chat-actions-${Date.now()}`
+  await withVersioning(request, 'manual', async () => {
+    const { providerId, datasetId } = await chatWithActions(request, name)
+    try {
+      await page.goto(`/datasets/${datasetId}/chat`)
+      const box = page.getByLabel('Message')
+      await box.fill('[[fake:actions]] What should I fix?')
+      await box.press('Enter')
+      const reply = page.getByTestId('chat-reply').last()
+      await expect(reply).toHaveAttribute('data-status', 'complete')
+      // The block shows as two cards, never as text.
+      await expect(reply).not.toContainText('crucible-actions')
+      const cards = reply.getByTestId('action-card')
+      await expect(cards).toHaveCount(2)
+      const technical = cards.nth(0)
+      const aesthetic = cards.nth(1)
+      await expect(technical).toContainText('Score 1 image with no technical score')
+      await expect(technical.getByTestId('action-checks')).toContainText('technical check')
+
+      // "Show images" opens the scope as it is now.
+      await technical.getByRole('button', { name: 'Show images' }).click()
+      await expect(page.getByRole('heading', { name: 'Score 1 image with no technical score' })).toBeVisible()
+      await expect(page.getByRole('img', { name: 'a1.png' })).toBeVisible()
+      // The modal's close button, not the image's delete button (also "×").
+      await page.locator('button.icon-btn', { hasText: '×' }).click()
+      await expect(page.getByRole('img', { name: 'a1.png' })).toHaveCount(0)
+
+      // An unscored scope pre-selects no aesthetic model: Confirm waits for a pick.
+      const confirmAesthetic = aesthetic.getByRole('button', { name: 'Confirm' })
+      await expect(confirmAesthetic).toBeDisabled()
+      await aesthetic.getByRole('combobox').selectOption('v2_5')
+      await expect(confirmAesthetic).toBeEnabled()
+      // Rejected and brought back, it is pending again; rejected, it stays so.
+      await aesthetic.getByRole('button', { name: 'Reject' }).click()
+      await expect(aesthetic).toHaveAttribute('data-status', 'rejected')
+      await aesthetic.getByRole('button', { name: 'Undo' }).click()
+      await expect(aesthetic).toHaveAttribute('data-status', 'pending')
+      await aesthetic.getByRole('button', { name: 'Reject' }).click()
+      await expect(aesthetic).toHaveAttribute('data-status', 'rejected')
+
+      // Confirmed: the snapshot first, then the score job, whose end the card follows.
+      await technical.getByRole('button', { name: 'Confirm' }).click()
+      await expect(technical).toHaveAttribute('data-status', 'done', { timeout: 30_000 })
+      await expect(technical.getByTestId('action-snapshot')).toContainText('Snapshot taken')
+      await expect(technical.getByTestId('action-score-job')).toHaveAttribute('data-status', /^(completed|failed)$/, { timeout: 30_000 })
+      // Run once: a confirmed card offers no second Confirm.
+      await expect(technical.getByRole('button', { name: 'Confirm' })).toHaveCount(0)
+
+      // The snapshot is on the Versions page, marked as the analyst's.
+      await technical.getByRole('button', { name: 'Versions' }).click()
+      await expect(page.getByText('Analyst action', { exact: true })).toBeVisible()
+      await expect(page.getByText('Taken by the analyst before: Score 1 image with no technical score.')).toBeVisible()
+    } finally {
+      await request.delete(`/api/v1/providers/${providerId}`)
+    }
+  })
+})
+
+test('analyst chat: with versioning off, an action is refused before it runs', async ({ page, request }) => {
+  const name = `e2e-chat-actions-off-${Date.now()}`
+  await withVersioning(request, 'off', async () => {
+    const { providerId, datasetId } = await chatWithActions(request, name)
+    try {
+      await page.goto(`/datasets/${datasetId}/chat`)
+      const box = page.getByLabel('Message')
+      await box.fill('[[fake:actions]] What should I fix?')
+      await box.press('Enter')
+      const reply = page.getByTestId('chat-reply').last()
+      await expect(reply).toHaveAttribute('data-status', 'complete')
+      const technical = reply.getByTestId('action-card').first()
+      await expect(technical.getByTestId('action-refusal')).toContainText('Versioning is off')
+      await expect(technical.getByRole('button', { name: 'Confirm' })).toBeDisabled()
+      await expect(technical).toHaveAttribute('data-status', 'pending')
+      const versions = await (await request.get(`/api/v1/datasets/${datasetId}/versions`)).json()
+      expect(versions).toHaveLength(0)
+    } finally {
+      await request.delete(`/api/v1/providers/${providerId}`)
+    }
+  })
+})

@@ -18,7 +18,7 @@ through are `docs/dev/image-filters.md`; the Stats cache and index pin the repor
 | [chat.md](analyst/chat.md) | The chat (phase 2): the `chats`, `chat_messages` and `llm_usage` tables, the token budget settings, privacy defaults and overrides, `build_context` and its categories, the preview route |
 | [sending.md](analyst/sending.md) | Sending a message: the order of a send, the streamed call and its two time limits, usage before the reply, the SSE events and resume, budgets, cancel and the sweeps, the provider limit shared with captioning |
 | [proposals.md](analyst/proposals.md) | Note proposals: the `crucible-notes` block and its parser, numbers resolved through the reply's manifest, `chat_proposals`, accept, reject and undo, the notes' chat columns, the suggestion cards and "Ask it to note this" |
-| [actions.md](analyst/actions.md) | Actions (phase 4): the `crucible-actions` block and its parser, which actions are kept, `chat_actions`, the registry and `score`, preview and confirm's refusals, the `analyst_action` job behind its snapshot, the startup sweep |
+| [actions.md](analyst/actions.md) | Actions (phase 4): the `crucible-actions` block and its parser, which actions are kept, `chat_actions`, the registry and `score`, preview and confirm's refusals, the `analyst_action` job behind its snapshot, the startup sweep, the confirm card (`ActionList`) and what refreshes it |
 | [trials.md](analyst/trials.md) | The model trials: `scripts/analyst_trials.py`, its three conversations and what passes, the results per model, what the trials showed |
 | [tools.md](analyst/tools.md) | Tool calls (phase 3): the stream's `tools` and `ToolCallBuffer`, the per-model tool-call probe, `tools_probe` and `tools_ok`, when a verdict is stored and when it is cleared |
 | [tool-registry.md](analyst/tool-registry.md) | The tools (phase 3c): `ContextItem` and `render_tool_result`, the tools' privacy filter; the registry, `offered`, `tool_specs` and `run_tool`; each tool and what it sends; adding a tool |
@@ -39,7 +39,7 @@ through are `docs/dev/image-filters.md`; the Stats cache and index pin the repor
 | `backend/services/chat_runner.py`, `backend/ml/chat_stream.py`, `backend/services/llm_limiter.py` | `docs/dev/analyst/sending.md`; + `docs/dev/captioning/jobs.md` for the caption side of the limiter; + `docs/dev/analyst/tool-loop.md` for the tool loop in `_execute` |
 | `backend/models/chat.py` (`ChatToolCall`), `TOOLS_PROMPT` and `tools_offered` in `build_context` | `docs/dev/analyst/tool-loop.md` |
 | `backend/services/note_proposals.py`, `backend/models/chat.py` (`ChatProposal`), `frontend/src/components/chat/ProposalList.tsx` | `docs/dev/analyst/proposals.md` |
-| `backend/services/analyst_actions.py`, `backend/models/chat.py` (`ChatAction`), the action routes in `backend/routers/chats.py`, `actions_offered` in `build_context` | `docs/dev/analyst/actions.md` |
+| `backend/services/analyst_actions.py`, `backend/models/chat.py` (`ChatAction`), the action routes in `backend/routers/chats.py`, `actions_offered` in `build_context`, `frontend/src/components/chat/ActionList.tsx` | `docs/dev/analyst/actions.md` |
 | `scripts/analyst_trials.py` | `docs/dev/analyst/trials.md` |
 | `backend/services/analyst_tools.py`, `render_tool_result` and `ContextItem` in `backend/services/analyst_context.py` | `docs/dev/analyst/tool-registry.md` |
 | `backend/services/tool_probe.py`, `POST /providers/{id}/probe-tools`, `openai_providers.tools_probe`, the tool calls in `backend/ml/chat_stream.py` | `docs/dev/analyst/tools.md` |

@@ -8,7 +8,7 @@ import { currentPaneView, usePaneStore } from "../store/paneStore";
 import { useDebouncedValue } from "../hooks/useDebouncedValue";
 import { ASK_FOR_NOTES, chatKey, chatPreviewKey, chatsApi, chatsKey, type Chat, type ChatUpdate, type Privacy } from "../api/chats";
 import { APP_NOTES_KEY, datasetNotesKey, notesApi } from "../api/notes";
-import { filterSpecParams, type Finding } from "../api/health";
+import { filterSpecParams, type FilterSpec } from "../api/health";
 import { providersApi, type ProviderOut } from "../api/providers";
 import { apiErrorDetail } from "../utils/apiError";
 import { forgetStream, resumeReply, sendMessage, stopReply, unforgetStream, useChatStore } from "../store/chatStore";
@@ -145,7 +145,8 @@ function ChatView({ chat, datasetId, providers, onDeleted }: {
   const [draft, setDraft] = useState("");
   const [showContext, setShowContext] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [showing, setShowing] = useState<Finding | null>(null);
+  // A finding's images, or an action card's scope as it is now.
+  const [showing, setShowing] = useState<{ title: string; filter_spec: FilterSpec | null } | null>(null);
 
   const { data: detail } = useQuery({ queryKey: chatKey(chat.id), queryFn: () => chatsApi.get(chat.id) });
   const { data: report } = useHealthReport(datasetId);
@@ -270,6 +271,7 @@ function ChatView({ chat, datasetId, providers, onDeleted }: {
         stream={stream}
         findings={findings}
         onShowFinding={setShowing}
+        onShowImages={(title, filter_spec) => setShowing({ title, filter_spec })}
         onOpenGallery={openInGallery}
         onFix={openFix}
       />

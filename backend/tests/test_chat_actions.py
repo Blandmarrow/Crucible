@@ -137,9 +137,14 @@ def test_an_actions_reply_stores_pending_actions(fake_llm, tmp_path):
             assert [(a["action"], a["finding_id"], a["status"], a["count_at_proposal"]) for a in actions] == [
                 ("score", "unscored_technical", "pending", 1), ("score", "unscored_aesthetic", "pending", 1),
             ]
+            # Each names itself at its proposed count, so a card needs no preview to.
+            assert [a["title"] for a in actions] == [
+                "Score 1 image with no technical score", "Score 1 image with no aesthetic score",
+            ]
             # The chat's detail carries them too.
             detail = (await env.client.get(f"{API}/chats/{chat_id}")).json()
             assert len(detail["messages"][-1]["actions"]) == 2
+            assert detail["messages"][-1]["actions"][0]["title"] == actions[0]["title"]
 
             assert await _actions_reply(env, chat_id, "[[fake:actions-malformed]]") == []
 
@@ -252,6 +257,14 @@ def test_confirm_takes_a_snapshot_then_queues_the_score_job(fake_llm, tmp_path, 
             (snap,) = snapshots
             assert (snap["require_complete"], snap["source"]) == (True, "analyst_action")
             assert a.result["score_job_id"] == "recorded-score-job"
+            # The Versions page can read it, alone and in the list: a source its schema
+            # did not know made both answer 500.
+            r = await env.client.get(f"{API}/datasets/{ds['id']}/versions/{a.version_id}")
+            assert r.status_code == 200, r.text
+            assert r.json()["source"] == "analyst_action"
+            r = await env.client.get(f"{API}/datasets/{ds['id']}/versions")
+            assert r.status_code == 200, r.text
+            assert [v["id"] for v in r.json()] == [a.version_id]
 
             # Done is final: no second run, no undo of a run action.
             assert (await _confirm(env, chat_id, technical["id"], 1)).status_code == 409
@@ -663,6 +676,37 @@ def test_checks_that_changed_since_the_card_are_not_run(fake_llm, tmp_path, monk
             assert a.status == "failed" and a.version_id is not None
             assert "technical, watermark" in a.error and "Nothing was scored" in a.error
             assert calls == []
+
+    run(scenario())
+
+
+def test_confirm_refuses_checks_that_changed_since_the_card(fake_llm, tmp_path, monkeypatch):
+    calls = _record_score_jobs(monkeypatch)
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds, _prov, chat_id = await _setup(env)
+            await _versioning(env, "auto")
+            await _set_scores(env, ds["id"], [{"scores_stale": True, "blur_score": 1.0}])
+            fake_llm.replies.append(Reply(text="```crucible-actions\nscore stale_scores\n```"))
+            _r, events = await _send(env, chat_id, "Fix it")
+            (stale,) = events[-1][1]["actions"]
+            shown = (await _preview(env, chat_id, stale["id"]))["detail"]
+            assert shown == {"checks": ["technical"]}
+            # An aesthetic score arrives after the card was shown; the count is unchanged,
+            # so only the detail the card sends can catch it.
+            await _set_scores(env, ds["id"], [{"aesthetic_score": 5.0, "aesthetic_model": "laion"}])
+            r = await env.client.post(f"{API}/chats/{chat_id}/actions/{stale['id']}/confirm",
+                                      json={"expected_count": 1, "choice": {}, "detail": shown})
+            assert r.status_code == 409 and "changed since the card" in r.json()["detail"]
+            assert (await _action(env, stale["id"])).status == "pending"
+            assert calls == []
+            # With the card's new detail it runs.
+            fresh = (await _preview(env, chat_id, stale["id"]))["detail"]
+            assert fresh == {"checks": ["technical", "aesthetic"]}
+            r = await env.client.post(f"{API}/chats/{chat_id}/actions/{stale['id']}/confirm",
+                                      json={"expected_count": 1, "choice": {}, "detail": fresh})
+            assert r.status_code == 200, r.text
 
     run(scenario())
 

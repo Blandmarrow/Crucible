@@ -13,7 +13,7 @@ numbers them is [chat.md](chat.md); the page that shows the suggestions is
 - `backend/models/chat.py::ChatProposal`, migration `8f55ae96965a`.
 - `backend/routers/chats.py::act_on_proposal`: `POST /chats/{id}/proposals/{pid}/{action}`,
   where the action is `accept`, `reject` or `undo`, answering the `ProposalOut`.
-- `frontend/src/components/chat/ProposalList.tsx`, and `stripNoteBlocks` and `ASK_FOR_NOTES`
+- `frontend/src/components/chat/ProposalList.tsx`, and `stripBlocks` and `ASK_FOR_NOTES`
   in `frontend/src/api/chats.ts`.
 
 ## The block
@@ -67,7 +67,7 @@ commit as the reply. A failure while parsing is logged and leaves the reply with
 proposals rather than failing the store.
 
 **The stored reply keeps its block**, as the model wrote it, and the history sends it back
-that way. Only the display hides it: `stripNoteBlocks` in the frontend removes closed and
+that way. Only the display hides it: `stripBlocks` in the frontend (which hides the actions block too) removes closed and
 unclosed blocks alike, and while a reply is being written it also hides a last line that
 starts a fence and has not yet reached its newline ("```crucible-no"), so a block does not
 flash as text while it streams. A reply whose block held nothing readable, and no other

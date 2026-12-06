@@ -1,0 +1,332 @@
+import { useEffect, useId, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import toast from "react-hot-toast";
+import { actionPreviewKey, chatKey, chatsApi, type Action, type ActionChoice, type ActionPreview } from "../../api/chats";
+import type { FilterSpec } from "../../api/health";
+import { jobsApi } from "../../api/jobs";
+import { versioningApi } from "../../api/versioning";
+import { TERMINAL_JOB_STATUSES } from "../../constants/jobs";
+import { usePaneNavigate } from "../../hooks/usePaneNavigate";
+import { useJobStore } from "../../store/jobStore";
+import { apiErrorDetail } from "../../utils/apiError";
+
+/** What a finished card says, by status. */
+const ENDED: Partial<Record<Action["status"], string>> = {
+  partial: "Done in part.",
+  failed: "Failed.",
+  stale: "Out of date: nothing was done.",
+};
+
+/** A reply's proposed actions, each a card that runs nothing until the user confirms,
+ *  and then only after a snapshot. See docs/dev/analyst/actions.md § The card. */
+export default function ActionList({ chatId, datasetId, actions, onShowImages }: {
+  chatId: string;
+  datasetId: string;
+  actions: Action[];
+  onShowImages: (title: string, spec: FilterSpec) => void;
+}) {
+  if (!actions.length) return null;
+  return (
+    <section aria-label="Suggested actions" style={{ marginTop: 10 }}>
+      <div style={{ fontSize: 12, color: "var(--fg-mute)", marginBottom: 6 }}>
+        Suggested actions. Nothing runs until you confirm, and each takes a snapshot first.
+      </div>
+      <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: 6 }}>
+        {actions.map((a) => (
+          <ActionCard key={a.id} chatId={chatId} datasetId={datasetId} action={a} onShowImages={onShowImages} />
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function ActionCard({ chatId, datasetId, action: a, onShowImages }: {
+  chatId: string;
+  datasetId: string;
+  action: Action;
+  onShowImages: (title: string, spec: FilterSpec) => void;
+}) {
+  const qc = useQueryClient();
+  const pending = a.status === "pending";
+  // Only a pending card asks what confirming would do now; the others say what happened.
+  // TopBar refreshes it whenever a job on any dataset ends, since a job ending can lift a
+  // refusal ("busy") or change the checks.
+  const { data: preview, error: previewError } = useQuery({
+    queryKey: actionPreviewKey(chatId, a.id),
+    queryFn: () => chatsApi.actionPreview(chatId, a.id),
+    enabled: pending,
+    retry: false,
+  });
+  const [picked, setPicked] = useState<Record<string, string>>({});
+  // Several cards repeat the same buttons: each names its own action to a screen reader.
+  const titleId = useId();
+
+  const refresh = () => Promise.all([
+    qc.invalidateQueries({ queryKey: chatKey(chatId) }),
+    qc.invalidateQueries({ queryKey: actionPreviewKey(chatId, a.id) }),
+  ]);
+  const confirm = useMutation({
+    mutationFn: (p: ActionPreview) =>
+      // The detail too: the server refuses checks that changed since the card showed them.
+      chatsApi.confirmAction(chatId, a.id, { expected_count: p.count, choice: resolveChoice(p.choices, picked), detail: p.detail }),
+    onSettled: refresh,
+    // A count that changed since is refused: the refreshed preview shows the new one.
+    onError: (err) => toast.error(apiErrorDetail(err, "Could not run the action")),
+  });
+  const act = useMutation({
+    mutationFn: (verb: "reject" | "undo") => chatsApi.actOnAction(chatId, a.id, verb),
+    onSettled: refresh,
+    onError: (err) => toast.error(apiErrorDetail(err, "Could not change the suggestion")),
+  });
+  const busy = confirm.isPending || act.isPending;
+
+  const stale = a.status === "stale" || (pending && !!preview?.stale);
+  const title = pending && preview && !preview.stale ? preview.title : a.title;
+  const muted = a.status === "rejected" || stale;
+
+  return (
+    <li
+      className="card"
+      data-testid="action-card"
+      data-status={stale ? "stale" : a.status}
+      style={{ padding: "8px 12px", display: "flex", flexDirection: "column", gap: 6, fontSize: 12.5, opacity: muted ? 0.7 : 1 }}
+    >
+      <div style={{ display: "flex", gap: 10, alignItems: "flex-start" }}>
+        <strong id={titleId} style={{ flex: 1, minWidth: 0, overflowWrap: "anywhere" }}>{title}</strong>
+        {pending && preview?.filter_spec && !preview.stale && (
+          <button className="btn sm ghost" aria-describedby={titleId} onClick={() => onShowImages(preview.title, preview.filter_spec!)}>
+            Show images
+          </button>
+        )}
+      </div>
+
+      {pending && (
+        previewError ? (
+          <div role="status" style={{ color: "var(--bad)" }}>{apiErrorDetail(previewError, "Could not check this action")}</div>
+        ) : !preview ? (
+          <div style={{ color: "var(--fg-mute)" }}>Checking…</div>
+        ) : preview.stale ? (
+          <div style={{ color: "var(--warn)" }}>Out of date: {preview.refusals[0] ?? "the finding is gone since this reply."}</div>
+        ) : (
+          <PendingBody
+            preview={preview}
+            picked={picked}
+            onPick={(key, value) => setPicked((p) => ({ ...p, [key]: value }))}
+          />
+        )
+      )}
+
+      {a.status === "running" && <RunningLine chatId={chatId} jobId={a.job_id} />}
+      {(a.status === "done" || a.status === "partial" || a.status === "failed" || a.status === "stale") && (
+        <Outcome datasetId={datasetId} action={a} />
+      )}
+
+      <div style={{ display: "flex", gap: 6, alignItems: "center", justifyContent: "flex-end" }}>
+        {pending && !stale && (
+          <button
+            className="btn sm primary"
+            aria-describedby={titleId}
+            disabled={busy || !preview || preview.refusals.length > 0 || !choiceComplete(preview.choices, picked)}
+            onClick={() => preview && confirm.mutate(preview)}
+          >
+            Confirm
+          </button>
+        )}
+        {pending && (
+          <button className="btn sm ghost" aria-describedby={titleId} disabled={busy} onClick={() => act.mutate("reject")}>Reject</button>
+        )}
+        {a.status === "rejected" && (
+          <>
+            <span style={{ fontSize: 12, color: "var(--fg-dim)" }}>Rejected</span>
+            <button className="btn sm ghost" aria-describedby={titleId} disabled={busy} onClick={() => act.mutate("undo")}>Undo</button>
+          </>
+        )}
+      </div>
+    </li>
+  );
+}
+
+/** A pending card's facts: the checks, the choices, the snapshot, and why Confirm is
+ *  off when it is. */
+function PendingBody({ preview: p, picked, onPick }: {
+  preview: ActionPreview;
+  picked: Record<string, string>;
+  onPick: (key: string, value: string) => void;
+}) {
+  const checks = Array.isArray(p.detail.checks) ? (p.detail.checks as string[]) : [];
+  return (
+    <>
+      {checks.length > 0 && (
+        <div style={{ color: "var(--fg-mute)" }} data-testid="action-checks">
+          Runs the {joinWords(checks)} check{checks.length === 1 ? "" : "s"}; each loads a model.
+          {checks.includes("technical") && " A technical score also re-checks duplicates across the whole dataset."}
+        </div>
+      )}
+      {p.choices.map((c) => (
+        <label key={c.key} style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+          <span style={{ color: "var(--fg-mute)" }}>{c.label}</span>
+          <select
+            className="select"
+            value={choiceValue(c, picked) ?? ""}
+            onChange={(e) => onPick(c.key, e.target.value)}
+            style={{ maxWidth: 320 }}
+          >
+            {choiceValue(c, picked) === null && <option value="" disabled>Pick one</option>}
+            {c.options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+          </select>
+          {c.note && <span style={{ fontSize: 11.5, color: "var(--fg-mute)" }}>{c.note}</span>}
+        </label>
+      ))}
+      {p.versioning_mode === "manual" && (
+        <div style={{ fontSize: 11.5, color: "var(--fg-mute)" }}>
+          The snapshot reads every file first, so a large dataset waits on it.
+        </div>
+      )}
+      {p.refusals.map((r) => (
+        <div key={r} style={{ color: "var(--warn)" }} data-testid="action-refusal">{r}</div>
+      ))}
+    </>
+  );
+}
+
+/** The action's own job: the snapshot, then handing the work on. */
+function RunningLine({ chatId, jobId }: { chatId: string; jobId: string | null }) {
+  const qc = useQueryClient();
+  const live = useJobStore((s) => (jobId ? s.activeJobs.get(jobId) : undefined));
+  const ended = !!live && TERMINAL_JOB_STATUSES.has(live.status);
+  // The job has ended but the row still reads running: a queued job the user cancelled
+  // (the cancel route settles the row, while the job's real terminal event waits for the
+  // worker), or an outcome settled just after the event TopBar refetched on. Read the
+  // row again.
+  useEffect(() => {
+    if (!ended) return;
+    const timers = [1000, 4000].map((ms) =>
+      setTimeout(() => void qc.invalidateQueries({ queryKey: chatKey(chatId) }), ms));
+    return () => timers.forEach(clearTimeout);
+  }, [ended, qc, chatId]);
+  const percent = live?.status === "running" && live.total > 0 ? ` ${Math.round(live.percent)}%` : "";
+  return (
+    <div style={{ color: "var(--fg-mute)" }} data-testid="action-running">
+      {ended ? "Finishing…" : live?.status === "pending" ? "Waiting for the job queue…" : `Taking a snapshot…${percent}`}
+    </div>
+  );
+}
+
+/** How a confirmed action ended: its snapshot, then what it handed on, or why it failed. */
+function Outcome({ datasetId, action: a }: { datasetId: string; action: Action }) {
+  const scoreJobId = typeof a.result?.score_job_id === "string" ? a.result.score_job_id : null;
+  return (
+    <>
+      {a.version_id && <SnapshotLine datasetId={datasetId} versionId={a.version_id} />}
+      {a.status === "done" && scoreJobId && <ScoreJobLine jobId={scoreJobId} />}
+      {a.status !== "done" && (
+        <div role="status" style={{ color: a.status === "failed" ? "var(--bad)" : "var(--warn)" }} data-testid="action-outcome">
+          {a.error || ENDED[a.status]}
+        </div>
+      )}
+    </>
+  );
+}
+
+/** The snapshot the action took first, with the way to it: a restore is the undo. */
+function SnapshotLine({ datasetId, versionId }: { datasetId: string; versionId: string }) {
+  const { go } = usePaneNavigate();
+  const { data: version, error } = useQuery({
+    queryKey: ["version", datasetId, versionId],
+    queryFn: () => versioningApi.getVersion(datasetId, versionId),
+    retry: false,
+  });
+  // Only a 404 means the snapshot is gone; any other error says nothing about it.
+  const deleted = httpStatus(error) === 404;
+  return (
+    <div style={{ display: "flex", gap: 8, alignItems: "center", color: "var(--fg-mute)" }} data-testid="action-snapshot">
+      <span style={{ flex: 1, minWidth: 0 }}>
+        {deleted
+          ? "Its snapshot has been deleted since."
+          : `Snapshot taken${version ? `: ${version.name || new Date(version.created_at).toLocaleString()}` : ""}. Restore it to undo.`}
+      </span>
+      {!deleted && (
+        <button className="btn sm ghost" onClick={() => go(`/datasets/${datasetId}/versions`, { page: "versions", datasetId })}>
+          Versions
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** The score job the action queued: the action is done once it is queued, so the card
+ *  follows this job to say whether the scoring itself worked. */
+function ScoreJobLine({ jobId }: { jobId: string }) {
+  const live = useJobStore((s) => s.activeJobs.get(jobId));
+  const { data: job, error, refetch } = useQuery({
+    queryKey: ["job", jobId],
+    queryFn: () => jobsApi.get(jobId),
+    retry: false,
+    // The global job stream carries the live progress; this is the durable row, read
+    // again once the stream says the job ended, and polled slowly in case it never does.
+    // An error stops the polling: finished jobs are swept after 30 days, and an old chat
+    // would otherwise ask for a row that is gone every 5 s.
+    refetchInterval: (q) =>
+      q.state.status === "error" || (q.state.data && TERMINAL_JOB_STATUSES.has(q.state.data.status)) ? false : 5000,
+  });
+  const liveEnded = !!live && TERMINAL_JOB_STATUSES.has(live.status);
+  useEffect(() => {
+    if (liveEnded) void refetch();
+  }, [liveEnded, refetch]);
+
+  const status = job && TERMINAL_JOB_STATUSES.has(job.status) ? job.status : live?.status ?? job?.status;
+  let text: string;
+  let color = "var(--fg-mute)";
+  if (!live && httpStatus(error) === 404) {
+    text = "The scoring job's record has been cleared since.";
+  } else if (!live && error) {
+    text = apiErrorDetail(error, "Could not read the scoring job.");
+  } else if (status === "completed") {
+    text = "Scoring finished.";
+    color = "var(--good)";
+  } else if (status === "failed") {
+    text = `Scoring failed: ${job?.error_msg || live?.message || "see Logs"}`;
+    color = "var(--bad)";
+  } else if (status === "cancelled") {
+    text = "Scoring was stopped. Scores already written are kept.";
+    color = "var(--warn)";
+  } else if (status === "running") {
+    text = `Scoring…${live && live.total > 0 ? ` ${live.done} of ${live.total}` : ""}`;
+  } else {
+    text = "Scoring is waiting for the job queue.";
+  }
+  return (
+    <div role="status" style={{ color }} data-testid="action-score-job" data-status={status ?? "pending"}>
+      {text}
+    </div>
+  );
+}
+
+/** The value a choice has now: the user's pick if it is still offered, else the default. */
+function choiceValue(c: ActionChoice, picked: Record<string, string>): string | null {
+  const mine = picked[c.key];
+  if (mine && c.options.some((o) => o.value === mine)) return mine;
+  return c.default;
+}
+
+function choiceComplete(choices: ActionChoice[], picked: Record<string, string>): boolean {
+  return choices.every((c) => choiceValue(c, picked) !== null);
+}
+
+function resolveChoice(choices: ActionChoice[], picked: Record<string, string>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const c of choices) {
+    const v = choiceValue(c, picked);
+    if (v !== null) out[c.key] = v;
+  }
+  return out;
+}
+
+/** An axios error's HTTP status, if it has one. */
+function httpStatus(err: unknown): number | undefined {
+  return (err as { response?: { status?: number } } | null)?.response?.status;
+}
+
+function joinWords(words: string[]): string {
+  return words.length <= 1 ? words.join("") : `${words.slice(0, -1).join(", ")} and ${words[words.length - 1]}`;
+}

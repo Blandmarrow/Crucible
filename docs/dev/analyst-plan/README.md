@@ -132,6 +132,12 @@ was. The shape so far:
   ([`caption-agreement.md`](../analyst/caption-agreement.md) § What 5b would need to know).
 - Possibly a second, fast check with FG-CLIP 2 for a caption that belongs to another image,
   with its own bar.
+- **Images leave Crucible for the first time in the analyst.** The chat never sends one
+  (`images` is a reserved privacy category, `docs/dev/analyst/chat.md`), but a VQAScore job
+  sends every image to a model, as captioning does, so the chat's privacy rule does not cover
+  it. Decide how the user controls that: which providers may receive images, whether a cloud
+  provider is allowed or only a local one, and how the job's start screen says so. Raised by
+  the user on 2026-12-07.
 - **A stored score is authored data for a snapshot**: mirrored and diffed on
   `VersionImageState` (CLAUDE.md § Key invariants), and stale once the caption or the pixels
   change.

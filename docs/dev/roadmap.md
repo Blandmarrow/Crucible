@@ -31,16 +31,17 @@ restates its stages.
    linking the record that holds the full text.
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-06, 4b in review)
+## Next session (updated 2026-12-06, 4c in PR #200)
 
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done.
 
-1. **4b is in PR #199** into `feat/analyst`, Opus-reviewed with its fixes in
-   (`docs/dev/analyst/actions.md` § The card). Merge it once CI is green and the user agrees.
-2. **Then 4c**, `move_to_rejects` and `delete_duplicate_copies`
-   ([§ Phase 4](analyst-plan/README.md#phase-4--actions-behind-confirmation)), with a run on
-   a throwaway instance: confirm, see the snapshot, restore it.
+1. **4c is PR #200** into `feat/analyst`, Opus-reviewed with its fixes in and run once on
+   a throwaway instance; the user agreed to merge it once CI passes. Its record is
+   `docs/dev/analyst/actions.md` § `move_to_rejects` and § `delete_duplicate_copies`.
+2. **Next is 4d**, `caption_uncaptioned`, the first card choice of a captioning model
+   ([§ Phase 4](analyst-plan/README.md#phase-4--actions-behind-confirmation)), and its own
+   throwaway-instance run.
 3. **Re-run the Gemini 2.5 Flash trials** when its free tier has quota again (it passed the
    probe; every conversation then got a 429), and record the row.
 4. **CLAUDE.md has room for phase 4's invariant**: 6,395 of 6,500 words here. Past those
@@ -97,7 +98,8 @@ Plan: [analyst-plan/README.md](analyst-plan/README.md). Gate: every phase below 
   - [x] 4b, the confirm card, the user docs and the e2e journey (record:
     `docs/dev/analyst/actions.md` § The card; three rulings of 2026-12-06 there): PR #199 into
     `feat/analyst`, 2026-12-06.
-  - [ ] 4c, `move_to_rejects` and `delete_duplicate_copies`.
+  - [x] 4c, `move_to_rejects` and `delete_duplicate_copies` (record: `docs/dev/analyst/actions.md`;
+    rulings 6 to 9 of 2026-12-06 in the plan): PR #200 into `feat/analyst`, 2026-12-06.
   - [ ] 4d, `caption_uncaptioned`, the first card choice of a captioning model.
   - [ ] 4e, the trials, the decision 21 amendment and the CLAUDE.md invariant.
 - [ ] Phase 5: measure caption–image agreement, then build what measures well

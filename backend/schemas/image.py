@@ -219,6 +219,9 @@ class ImageFilterParams(BaseModel):
     # True = only images whose scores predate an in-place pixel rewrite; False =
     # only fresh ones (see docs/dev/quality/scores-stale.md).
     scores_stale: bool | None = None
+    # True = only images filed under a `rejects` folder at any depth; False = leave them
+    # out. The health report's flag findings link through `false` (M12 4c).
+    in_rejects: bool | None = None
     format_filter: str | None = None
     score_filters: str | None = None
     subfolder: str | None = None

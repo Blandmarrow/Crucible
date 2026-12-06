@@ -13,6 +13,7 @@ an unknown action or finding, or a finding the action does not take, is dropped.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import re
 from collections.abc import Awaitable, Callable
@@ -28,6 +29,8 @@ from backend.schemas.chat import ActionConfirm, ChoiceOptionOut, ChoiceOut
 from backend.schemas.health import Finding
 from backend.services import health_service
 from backend.services.dataset_busy import busy, ensure_not_busy
+from backend.services.gate_flags import REJECTS_FOLDER
+from backend.utils import chunked, join_subfolder
 
 logger = logging.getLogger(__name__)
 
@@ -75,7 +78,11 @@ class Action:
     - `scope_count` / `scope_ids`: the images it would act on now, counted by the
       action itself and never by `finding.count` (a duplicates finding counts groups).
     - `choices`: what the card asks the user to pick, from options the server gives.
-    - `detail`: action-specific facts for the card (which checks a score runs).
+    - `detail`: action-specific facts for the card (which checks a score runs), and
+      `notes`, sentences the card shows as they are. Pinned at confirm: the job runs
+      only what the card showed.
+    - `refusals`: why the action cannot run now, beside the ones every action shares
+      (versioning off, a busy dataset, the cap). Each leaves the card pending.
     - `execute`: runs it on ids already resolved after the snapshot, with the choice
       and the `detail` the user confirmed. When what it would do now differs from that
       detail (a check the card did not list), it refuses rather than run it.
@@ -89,6 +96,7 @@ class Action:
     detail: Callable[[AsyncSession, str, Finding], Awaitable[dict]] | None = None
     scope_count: Callable[[AsyncSession, str, Finding], Awaitable[int]] | None = None
     scope_ids: Callable[[AsyncSession, str, Finding], Awaitable[list[str]]] | None = None
+    refusals: Callable[[AsyncSession, str, Finding], Awaitable[list[str]]] | None = None
 
     async def count(self, db: AsyncSession, dataset_id: str, f: Finding) -> int:
         return await (self.scope_count or _filter_count)(db, dataset_id, f)
@@ -101,6 +109,9 @@ class Action:
 
     async def detail_for(self, db: AsyncSession, dataset_id: str, f: Finding) -> dict:
         return await self.detail(db, dataset_id, f) if self.detail else {}
+
+    async def refusals_for(self, db: AsyncSession, dataset_id: str, f: Finding) -> list[str]:
+        return await self.refusals(db, dataset_id, f) if self.refusals else []
 
 
 # --- Scope -------------------------------------------------------------------------------
@@ -249,6 +260,287 @@ def _score_title(finding_id: str, n: int) -> str:
     return f"Score {_plural(n, 'image')} with no {kind} score"
 
 
+def _ids_key(*id_lists) -> str:
+    """A short fingerprint of exactly which images, for a `detail`: counts can stay the
+    same while the images change (a re-scan between confirm and the job regroups the
+    duplicates), and the job must act on the images the card's numbers were about."""
+    h = hashlib.sha256()
+    for ids in id_lists:
+        h.update(",".join(sorted(ids)).encode())
+        h.update(b"|")
+    return h.hexdigest()[:16]
+
+
+def _changed(verb: str) -> Outcome:
+    return Outcome("failed", error=f"The images changed after you confirmed, so this is no longer what the card "
+                                   f"showed. Nothing was {verb}; ask again.")
+
+
+# --- move_to_rejects -------------------------------------------------------------------
+# The user's rulings 7 and 8 of 2026-12-06: an image is filed under `rejects/<its own
+# folder>`, the shape the run gate files under, and flagged `gate_rejected` as the gate
+# flags its rejects, so an export and a folder's kept count leave it out. Subfolders are
+# database labels, so no file moves and nothing is deleted.
+
+# The card's words for each flag finding: (one, many).
+_REJECT_WORDS: dict[str, tuple[str, str]] = {
+    "blurry": ("blurry image", "blurry images"),
+    "noisy": ("noisy image", "noisy images"),
+    "uniform": ("near-uniform image", "near-uniform images"),
+    "watermarked": ("watermarked image", "watermarked images"),
+    "nsfw": ("image flagged NSFW", "images flagged NSFW"),
+    "ai_artifacts": ("image with AI artifacts", "images with AI artifacts"),
+}
+
+
+def _rejects_title(finding_id: str, n: int) -> str:
+    one, many = _REJECT_WORDS.get(finding_id, ("flagged image", "flagged images"))
+    return f"Move {n} {one if n == 1 else many} to rejects/"
+
+
+async def _rejects_folders(db: AsyncSession, dataset_id: str, f: Finding) -> dict[str, int]:
+    """Where the scope's images would be filed, with how many go to each."""
+    rows = (await db.execute(
+        _filtered(select(Image.subfolder, func.count(Image.id)), dataset_id, f).group_by(Image.subfolder)
+    )).all()
+    out: dict[str, int] = {}
+    for sub, n in rows:
+        target = join_subfolder(REJECTS_FOLDER, sub or "")
+        out[target] = out.get(target, 0) + int(n)
+    return dict(sorted(out.items()))
+
+
+async def _rejects_detail(db: AsyncSession, dataset_id: str, f: Finding) -> dict:
+    folders = await _rejects_folders(db, dataset_id, f)
+    shown = ", ".join(f"{t}/" for t in list(folders)[:3]) + (", …" if len(folders) > 3 else "")
+    where = (f"Files them in {shown}" if len(folders) <= 1
+             else f"Files them in {len(folders)} folders ({shown})")
+    return {
+        "folders": folders,
+        "ids_key": _ids_key(await _filter_ids(db, dataset_id, f)),
+        "notes": [f"{where}, so each image keeps its own folder inside {REJECTS_FOLDER}/, and flags them so an "
+                  "export and a folder's kept count leave them out. No file is moved or deleted."],
+    }
+
+
+async def _rejects_execute(
+    db: AsyncSession, dataset_id: str, f: Finding, ids: list[str], choice: dict, *,
+    action_id: int, confirmed: dict,
+) -> Outcome:
+    """Flag and file `ids` as the gate files its rejects (`run_gate.apply_gate`): every
+    move staged with `commit=False`, then one commit, so the action moves all of them or
+    none. `clear_gate_flags=False`, as the gate passes it: the flags just set are on
+    images still outside `rejects/` until the last move is staged."""
+    from backend.services.dataset_service import refresh_stats
+    from backend.services.image_move import move_to_subfolder
+
+    if await _rejects_detail(db, dataset_id, f) != confirmed:
+        return _changed("moved")
+    reason = health_service.FLAG_FINDING_KEYS[f.id]
+    by_target: dict[str, list[str]] = {}
+    for chunk in chunked(ids):
+        images = (await db.execute(
+            select(Image).where(Image.id.in_(chunk), Image.dataset_id == dataset_id)
+        )).scalars().all()
+        for img in images:
+            flags = dict(img.quality_flags or {})
+            reasons = [r for r in (flags.get("gate_reasons") or []) if r != reason] + [reason]
+            # Copied and reassigned: an in-place edit of a loaded JSON value is not seen
+            # as a change, and the UPDATE would be skipped (CLAUDE.md).
+            img.quality_flags = {**flags, "gate_rejected": True, "gate_reasons": reasons}
+            by_target.setdefault(join_subfolder(REJECTS_FOLDER, img.subfolder or ""), []).append(img.id)
+    moved = 0
+    for target, target_ids in sorted(by_target.items()):
+        res = await move_to_subfolder(db, target_ids, target, rename_on_move=False, commit=False,
+                                      clear_gate_flags=False)
+        moved += res["moved"]
+    await db.commit()
+    try:
+        # `move_to_subfolder` leaves the stats to its caller.
+        await refresh_stats(db, dataset_id)
+    except Exception:
+        logger.warning("analyst action %s: refreshing stats after the move failed", action_id, exc_info=True)
+    if not moved:
+        return Outcome("stale", error="None of the images was left to move by the time the action ran.")
+    return Outcome("done", result={
+        "moved": moved, "folders": sorted(by_target),
+        "summary": f"Moved {_plural(moved, 'image')} to {REJECTS_FOLDER}/ and flagged them.",
+    })
+
+
+# --- delete_duplicate_copies -----------------------------------------------------------
+# The user's ruling 6 of 2026-12-06: the survivor of each group is a card choice, Keep
+# best or Keep first, the Quality page's two bulk buttons, with their rules (QualityPage's
+# `bulkPlans` and `rankForKeepBest`): Keep best ranks by aesthetic score, unscored last,
+# and skips a group with nothing scored or scored by two models. The groups come from the
+# route the Quality page reads, and the delete goes through the route its buttons call.
+
+
+@dataclass
+class _DupPlan:
+    groups: int = 0
+    rootless: int = 0
+    first: tuple[list[str], list[str]] = ((), ())  # keep ids, delete ids
+    best: tuple[list[str], list[str]] = ((), ())
+    best_groups: int = 0
+    # Roots Keep best deletes, where a copy scored higher: the finding's filter (and so
+    # Show images) lists only the flagged copies, so the card says so.
+    best_roots_deleted: int = 0
+    skipped_unscored: int = 0
+    skipped_mixed: int = 0
+    same_source: int = 0
+    edited: int = 0
+
+
+def _rank_best(group: list[dict]) -> list[dict]:
+    """`QualityPage.rankForKeepBest`: score descending, unscored last in their order.
+    Stable, as the page's sort is."""
+    return sorted(group, key=lambda m: (m["aesthetic_score"] is None, -(m["aesthetic_score"] or 0.0)))
+
+
+async def _dup_plan(db: AsyncSession, dataset_id: str) -> _DupPlan:
+    from backend.routers.quality import get_duplicates
+
+    groups = (await get_duplicates(dataset_id, db))["groups"]
+    plan = _DupPlan(groups=len(groups))
+    first_keep, first_del, best_keep, best_del = [], [], [], []
+    for g in groups:
+        if not any(m["kept"] for m in g):
+            plan.rootless += 1
+        first_keep.append(g[0]["id"])
+        first_del += [m["id"] for m in g[1:]]
+        video = g[0]["source_video_id"]
+        if video and all(m["source_video_id"] == video for m in g):
+            plan.same_source += 1
+        if not any(m["aesthetic_score"] is not None for m in g):
+            plan.skipped_unscored += 1
+        elif len({m["aesthetic_model"] for m in g if m["aesthetic_model"]}) > 1:
+            plan.skipped_mixed += 1
+        else:
+            ranked = _rank_best(g)
+            best_keep.append(ranked[0]["id"])
+            best_del += [m["id"] for m in ranked[1:]]
+            plan.best_roots_deleted += sum(1 for m in ranked[1:] if m["kept"])
+            plan.best_groups += 1
+    plan.first = (first_keep, first_del)
+    plan.best = (best_keep, best_del)
+    members = first_keep + first_del
+    for chunk in chunked(members):
+        plan.edited += int(await db.scalar(
+            select(func.count(Image.id)).where(Image.id.in_(chunk), Image.scores_stale == True)  # noqa: E712
+        ) or 0)
+    return plan
+
+
+def _groups(n: int) -> str:
+    return _plural(n, "group")
+
+
+async def _dup_choices(db: AsyncSession, dataset_id: str, f: Finding) -> list[ChoiceOut]:
+    plan = await _dup_plan(db, dataset_id)
+    first = ChoiceOptionOut(value="first", label=f"Keep first: delete {_plural(len(plan.first[1]), 'image')} "
+                                                 f"in {_groups(plan.groups)}")
+    skipped = plan.skipped_unscored + plan.skipped_mixed
+    if not plan.best_groups:
+        return [ChoiceOut(
+            key="keep", label="Which image each group keeps", options=[first], default="first",
+            note="Keep best needs an aesthetic score from one model, and no group has one. "
+                 "Keep first keeps the image the scan saw first.",
+        )]
+    best = ChoiceOptionOut(value="best", label=f"Keep best: delete {_plural(len(plan.best[1]), 'image')} "
+                                               f"in {_groups(plan.best_groups)}"
+                                               + (f", skip {skipped}" if skipped else ""))
+    why = []
+    if plan.skipped_unscored:
+        why.append(f"{_groups(plan.skipped_unscored)} with nothing scored")
+    if plan.skipped_mixed:
+        why.append(f"{_groups(plan.skipped_mixed)} scored by two aesthetic models")
+    note = "Keep best keeps each group's highest aesthetic score"
+    note += f", and skips {' and '.join(why)}." if why else "."
+    note += " Keep first keeps the image the scan saw first."
+    return [ChoiceOut(key="keep", label="Which image each group keeps", options=[best, first],
+                      default="best", note=note)]
+
+
+async def _dup_detail(db: AsyncSession, dataset_id: str, f: Finding) -> dict:
+    plan = await _dup_plan(db, dataset_id)
+    notes = ["Deletes the image files. The snapshot keeps them, so a restore brings them back."]
+    if plan.same_source:
+        notes.append(f"{_groups(plan.same_source)} {'is' if plan.same_source == 1 else 'are'} frames of one "
+                     "video. Frames of a held shot can look alike without being duplicates; check with Show images.")
+    if plan.best_roots_deleted:
+        n = plan.best_roots_deleted
+        notes.append(f"Keep best also deletes {_plural(n, 'image')} the scan kept, where a copy scored higher; "
+                     "Show images lists the copies only.")
+    if plan.edited:
+        notes.append(f"{_plural(plan.edited, 'image')} in these groups {'was' if plan.edited == 1 else 'were'} "
+                     "edited after being scored, so the grouping may be out of date. The technical check on "
+                     "Score images scans for duplicates again.")
+    return {
+        "groups": plan.groups,
+        "keep_first": {"delete": len(plan.first[1]), "ids_key": _ids_key(*plan.first)},
+        "keep_best": {"delete": len(plan.best[1]), "groups": plan.best_groups,
+                      "skipped_unscored": plan.skipped_unscored, "skipped_mixed": plan.skipped_mixed,
+                      "ids_key": _ids_key(*plan.best)},
+        "notes": notes,
+    }
+
+
+def _rootless_msg(n: int) -> str:
+    return (f"{_groups(n)} lost the image the scan kept, so which copy to keep is unknown. Scan for duplicates "
+            "again first: run the technical check on Score images.")
+
+
+async def _dup_refusals(db: AsyncSession, dataset_id: str, f: Finding) -> list[str]:
+    plan = await _dup_plan(db, dataset_id)
+    return [_rootless_msg(plan.rootless)] if plan.rootless else []
+
+
+async def _dup_execute(
+    db: AsyncSession, dataset_id: str, f: Finding, ids: list[str], choice: dict, *,
+    action_id: int, confirmed: dict,
+) -> Outcome:
+    """Resolve every group through `quality.resolve_duplicates`, the route the Quality
+    page's Keep best and Keep first call, keeping one image per group. A file in use or
+    one that would not delete is kept, and so is its group (`resolve_duplicates`)."""
+    from backend.routers.quality import DuplicateResolve, resolve_duplicates
+
+    if await _dup_detail(db, dataset_id, f) != confirmed:
+        return _changed("deleted")
+    plan = await _dup_plan(db, dataset_id)
+    if plan.rootless:
+        return Outcome("failed", error=_rootless_msg(plan.rootless) + " Nothing was deleted.")
+    mode = choice.get("keep", "first")
+    keep, delete = plan.best if mode == "best" else plan.first
+    if not delete:
+        return Outcome("stale", error="No group was left to resolve by the time the action ran.")
+    res = await resolve_duplicates(DuplicateResolve(keep_ids=list(keep), delete_ids=list(delete)), db)
+    deleted, in_use, failed = int(res["deleted"]), int(res["in_use"]), int(res["failed"])
+    groups = plan.best_groups if mode == "best" else plan.groups
+    result = {"deleted": deleted, "in_use": in_use, "failed": failed, "keep": mode, "groups": groups,
+              "summary": f"Deleted {_plural(deleted, 'image')} in {_groups(groups)}, keeping the "
+                         f"{'best' if mode == 'best' else 'first'} of each."}
+    if deleted == len(delete):
+        return Outcome("done", result=result)
+    error = _dup_shortfall(len(delete), deleted, in_use, failed)
+    return Outcome("partial" if deleted else "failed", result=result, error=error)
+
+
+def _dup_shortfall(planned: int, deleted: int, in_use: int, failed: int) -> str:
+    """Why fewer were deleted than planned. `resolve_duplicates` keeps a file in use or
+    one that would not delete, and skips a row already gone without counting it."""
+    gone = max(planned - deleted - in_use - failed, 0)
+    bits = [b for n, b in ((in_use, f"{in_use} in use"), (failed, f"{failed} would not delete"),
+                           (gone, f"{gone} already gone")) if n]
+    head = f"Deleted {deleted} of {planned}." if deleted else "Nothing was deleted."
+    tail = " Those files are kept." if in_use or failed else ""
+    return f"{head} Not deleted: {', '.join(bits)}.{tail}"
+
+
+def _dup_title(finding_id: str, n: int) -> str:
+    return f"Delete duplicates, keeping one image per group ({n} {'copy' if n == 1 else 'copies'} found)"
+
+
 ACTIONS: dict[str, Action] = {a.name: a for a in (
     Action(
         name="score",
@@ -258,6 +550,26 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
         execute=_score_execute,
         choices=_score_choices,
         detail=_score_detail,
+    ),
+    Action(
+        name="move_to_rejects",
+        findings=frozenset(health_service.FLAG_FINDING_KEYS),
+        prompt="file the flagged images under rejects/, each keeping its folder there, and flag them so an "
+               "export leaves them out; nothing is deleted",
+        title=_rejects_title,
+        execute=_rejects_execute,
+        detail=_rejects_detail,
+    ),
+    Action(
+        name="delete_duplicate_copies",
+        findings=frozenset({"duplicates"}),
+        prompt="delete duplicates, keeping one image per group (the user picks the best-scored or the first); "
+               "the files are deleted, and the snapshot is the undo",
+        title=_dup_title,
+        execute=_dup_execute,
+        choices=_dup_choices,
+        detail=_dup_detail,
+        refusals=_dup_refusals,
     ),
 )}
 
@@ -414,6 +726,8 @@ async def preview(db: AsyncSession, chat: Chat, a: ChatAction) -> dict:
         refusals.append(f"{n} images is more than one action can take ({_cap()}).")
     if n == 0:
         refusals.append("No images match any more, so there is nothing to do.")
+    else:
+        refusals += await action.refusals_for(db, chat.dataset_id, f)
     return {
         **base,
         "title": action.title(f.id, n),
@@ -478,6 +792,9 @@ async def confirm(db: AsyncSession, chat: Chat, a: ChatAction, body: ActionConfi
     if n != body.expected_count:
         raise HTTPException(409, f"The images changed since the card was shown: {n} now, not "
                                  f"{body.expected_count}. Check them and confirm again.")
+    own = await action.refusals_for(db, chat.dataset_id, f)
+    if own:
+        raise HTTPException(409, own[0])
     # What the card showed, pinned in the job: the job refuses to run anything else.
     detail = await action.detail_for(db, chat.dataset_id, f)
     if body.detail is not None and body.detail != detail:

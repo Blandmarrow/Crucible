@@ -67,8 +67,8 @@ Videos are not checked; only images are.
 | Captions over 77 tokens | Warning | CLIP reads only the first 77 tokens and drops the rest |
 | Below the target resolution | Warning | the short side is under your target (or 1024) |
 | Rarely used aspect ratios | Note | 3 or more images sit in aspect-ratio buckets that each hold under 5% of the images |
-| Blurry, watermarked, AI artifacts | Warning | the image's quality flag is set |
-| Noisy, flat, NSFW | Note | the image's quality flag is set |
+| Blurry, watermarked, AI artifacts | Warning | the image's quality flag is set, and it is not in a `rejects` folder |
+| Noisy, flat, NSFW | Note | the image's quality flag is set, and it is not in a `rejects` folder |
 | Duplicate groups | Warning | a scoring run found near-identical images |
 | No aesthetic score, no technical scores | Note | the image has not been scored |
 | Scores older than the pixels | Warning | the image was edited in place after scoring ([details](reading-scores.md)) |
@@ -80,7 +80,8 @@ Videos are not checked; only images are.
 
 The quality flags use the thresholds in [Settings](settings.md), and each finding shows the
 threshold now set. A flag is written when an image is scored, so after you change a threshold
-the counts change only once you score again.
+the counts change only once you score again. Images filed in a `rejects` folder, at any depth,
+are left out of these six: once they are filed away, the finding has done its job.
 
 ## Dismissing a finding
 

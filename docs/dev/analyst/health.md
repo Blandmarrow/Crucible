@@ -48,7 +48,7 @@ Images only: videos are sources and get no findings. An empty dataset reports on
 | `long_captions` | warn | 77 tokens or more | `CLIP_TOKEN_LIMIT` (77) |
 | `low_resolution` | warn | short side under the target | `target_resolution`, else `DEFAULT_TARGET_SHORT_SIDE` (1024) |
 | `aspect_ratio_spread` | info | at least 3 images in buckets each under 5% of the images | `AR_SPARSE_BUCKET_FRACTION`, `AR_SPARSE_MIN_IMAGES` |
-| `blurry`, `noisy`, `uniform`, `watermarked`, `nsfw`, `ai_artifacts` | warn or info | the stored quality flag is set | the matching setting, reported in `numbers` |
+| `blurry`, `noisy`, `uniform`, `watermarked`, `nsfw`, `ai_artifacts` | warn or info | the stored quality flag is set, outside `rejects/` | the matching setting, reported in `numbers` |
 | `duplicates` | warn | a duplicate group exists | the duplicate setting, reported |
 | `unscored_aesthetic`, `unscored_technical` | info | no `aesthetic_score` / `blur_score` | — |
 | `stale_scores` | warn | `scores_stale` is set | — |
@@ -63,6 +63,13 @@ images were scored. Changing a threshold does not change their counts until a re
 finding reports the threshold now set, so the two can disagree for a while, and that is
 correct. `duplicates` counts distinct `duplicate_of` roots over flagged rows: a root is never
 flagged itself (`docs/dev/quality/duplicate-detection.md`).
+
+**The six flag findings leave out images filed under `rejects/`** (the user's ruling 9 of
+2026-12-06), so a finding drops once the analyst's `move_to_rejects`, the run gate or the user
+has filed its images away, and the analyst stops offering the same move. So they are counted
+in `_health_counts_stmt` (`flag_<id>`), not read from the Stats payload, which counts the whole
+dataset; and their `filter_spec` carries `in_rejects: false`, so it still selects exactly
+the count. `duplicates` keeps counting every group: ruling 9 named the flag findings only.
 
 **Counted to match the filter, not taken from the Stats payload.** `uncaptioned` and
 `no_license` have near relatives there, and both disagree with the filter a finding links

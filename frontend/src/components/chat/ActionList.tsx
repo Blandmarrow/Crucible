@@ -154,6 +154,9 @@ function PendingBody({ preview: p, picked, onPick }: {
   onPick: (key: string, value: string) => void;
 }) {
   const checks = Array.isArray(p.detail.checks) ? (p.detail.checks as string[]) : [];
+  // What the action does, in the server's words (where a reject goes, that files are
+  // deleted, frames of one video): shown as they are, so the card needs no case per action.
+  const notes = Array.isArray(p.detail.notes) ? (p.detail.notes as unknown[]).filter((n): n is string => typeof n === "string") : [];
   return (
     <>
       {checks.length > 0 && (
@@ -162,6 +165,9 @@ function PendingBody({ preview: p, picked, onPick }: {
           {checks.includes("technical") && " A technical score also re-checks duplicates across the whole dataset."}
         </div>
       )}
+      {notes.map((n) => (
+        <div key={n} style={{ color: "var(--fg-mute)" }} data-testid="action-note">{n}</div>
+      ))}
       {p.choices.map((c) => (
         <label key={c.key} style={{ display: "flex", flexDirection: "column", gap: 3 }}>
           <span style={{ color: "var(--fg-mute)" }}>{c.label}</span>
@@ -215,10 +221,15 @@ function RunningLine({ chatId, jobId }: { chatId: string; jobId: string | null }
 /** How a confirmed action ended: its snapshot, then what it handed on, or why it failed. */
 function Outcome({ datasetId, action: a }: { datasetId: string; action: Action }) {
   const scoreJobId = typeof a.result?.score_job_id === "string" ? a.result.score_job_id : null;
+  // What a file action did ("Moved 12 images to rejects/…"), in the server's words.
+  const summary = typeof a.result?.summary === "string" ? a.result.summary : null;
   return (
     <>
       {a.version_id && <SnapshotLine datasetId={datasetId} versionId={a.version_id} />}
       {a.status === "done" && scoreJobId && <ScoreJobLine jobId={scoreJobId} />}
+      {a.status === "done" && summary && (
+        <div role="status" style={{ color: "var(--good)" }} data-testid="action-summary">{summary}</div>
+      )}
       {a.status !== "done" && (
         <div role="status" style={{ color: a.status === "failed" ? "var(--bad)" : "var(--warn)" }} data-testid="action-outcome">
           {a.error || ENDED[a.status]}

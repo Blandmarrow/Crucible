@@ -66,7 +66,7 @@ from backend.services import similar_captions_service, version_service
 from backend.services.dataset_busy import ensure_not_busy
 from backend.services.detection_service import remap_detections_for_crop
 from backend.services.duplicate_service import carry_duplicate_flags, prune_orphaned_duplicate_flags
-from backend.services.gate_flags import clear_gate_flags_outside_rejects
+from backend.services.gate_flags import clear_gate_flags_outside_rejects, under_rejects
 from backend.services.image_move import move_to_subfolder
 from backend.services.image_delete import unlink_files_for_rows, unlink_image_files
 from backend.services.label_service import copy_labels, label_filter_clause, labels_by_image
@@ -277,6 +277,9 @@ def _apply_image_filters(q, f: ImageFilterParams):
 
     if f.scores_stale is not None:
         q = q.where(Image.scores_stale == f.scores_stale)
+
+    if f.in_rejects is not None:
+        q = q.where(under_rejects() if f.in_rejects else ~under_rejects())
 
     if f.format_filter:
         q = q.where(Image.format == f.format_filter)

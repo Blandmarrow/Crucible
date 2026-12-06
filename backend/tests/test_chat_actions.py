@@ -131,7 +131,7 @@ def test_an_actions_reply_stores_pending_actions(fake_llm, tmp_path):
             r = await env.client.post(f"{API}/chats/{chat_id}/preview-context", json={"draft": "hi"})
             body = r.json()
             assert "```crucible-actions" in body["messages"][0]["content"]
-            assert body["manifest"]["actions_offered"] == ["score"]
+            assert body["manifest"]["actions_offered"] == ["score", "move_to_rejects", "delete_duplicate_copies"]
 
             actions = await _actions_reply(env, chat_id)
             assert [(a["action"], a["finding_id"], a["status"], a["count_at_proposal"]) for a in actions] == [

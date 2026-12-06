@@ -19,6 +19,7 @@ export type FilterSpec = Partial<
     | "max_score_lt"
     | "scores_stale"
     | "license_missing"
+    | "in_rejects"
   >
 >;
 

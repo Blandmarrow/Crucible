@@ -18,6 +18,7 @@ from backend.services import health_service
 from backend.services.health_service import (
     CLIP_TOKEN_LIMIT,
     DEFAULT_TARGET_SHORT_SIDE,
+    FLAG_FINDING_KEYS,
     SMALL_DATASET,
     _aggregate_captions,
     _build_findings,
@@ -246,6 +247,8 @@ def test_videos_get_no_findings(tmp_path):
 def _counts(**kw):
     base = dict(below_target=0, min_short_side=None, stale=0, dup_groups=0,
                 short_captions=0, no_aesthetic=0, no_technical=0, uncaptioned=0, unlicensed=0)
+    # The flag findings' own counts, outside `rejects/` (`_health_counts_stmt`).
+    base.update({f"flag_{fid}": 0 for fid in FLAG_FINDING_KEYS})
     base.update(kw)
     return SimpleNamespace(**base)
 

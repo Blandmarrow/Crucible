@@ -85,15 +85,17 @@ numbers show decides whether a 5b is built at all, and the user rules on it then
 3. **VQAScore is probed before it is planned in.** It is measured only if the local server
    returns token probabilities (`logprobs`) for a vision model. It did, once a thinking
    model was given room to finish its thinking.
-4. **VQAScore's bar is read as a flag** (after 5a's run): its answers are yes or no, not a
-   score, so beside the three parts of the bar, which pass as written, the result is read as
-   how many of its flags are real mistakes and how many edits it catches.
+4. **VQAScore's result is also read as a flag** (after 5a's run): how many of its "no"
+   answers are real mistakes, beside how many edits it catches. This ruling was made on a
+   summary that said the bar's three parts passed as written; the Opus review found that
+   part 1 passes only if fifth-decimal differences count, so the reading of the score is
+   open again (§ 5a — done).
 
 ### 5a — done
 
-Measured on 2026-12-06; the record, with the harness, the pinned models, the numbers and the
-user's review, is [`caption-agreement.md`](../analyst/caption-agreement.md). Three things
-went differently from the plan above it:
+Measured on 2026-12-06; the record, with the harness, the pinned models, the bar, the
+numbers and the user's review, is [`caption-agreement.md`](../analyst/caption-agreement.md).
+Three things went differently from the plan as first written:
 
 - **The edit kinds were assigned in rotation**, since Gemini's own pick was mostly colour.
 - **VQAScore ran on whole captions only**, at the user's call to keep it short: the true and
@@ -103,23 +105,25 @@ went differently from the plan above it:
   parts.
 
 **The verdict.** No CLIP-type model clears the bar: they catch another image's caption, not
-one wrong detail (paired win 0.67 to 0.77). VQAScore with `qwen3.8-27b` thinking clears all
-three parts: paired win 0.86, 37 edits in the lowest 40, and six to eight of its 11 flags on
-true captions really wrong.
+one wrong detail (paired win 0.67 to 0.77). VQAScore with `qwen3.8-27b` thinking puts 37
+edits in the lowest 40, and six to eight of its 11 "no" answers on true captions were really
+wrong. Its paired win is 0.86 if the fifth-decimal differences between "yes" answers count,
+0.725 if yes against yes is a tie. **Open: the user rules which reading stands**, and, for
+the first, reads the four further captions the bar's "lowest 15" takes in.
 
-### 5b — waits on the user's ruling
+### 5b — waits on the user's rulings
 
 Planned in detail only once the user rules on 5a's numbers. The shape so far:
 
-- An optional job asking a local vision model about each caption, storing its verdict per
-  image, and a health finding, "captions that may not match their images", linking the
+- An optional job asking a local vision model about each caption, storing the log-odds of
+  yes per image (a yes/no verdict alone would lose the order the paired win rests on), and a health finding, "captions that may not match their images", linking the
   gallery.
 - What the measurement found it must handle: thinking models, a token cap with an "unsure"
   result, negations in captions, and an hour or more per dataset
   ([`caption-agreement.md`](../analyst/caption-agreement.md) § What 5b would need to know).
 - Possibly a second, fast check with FG-CLIP 2 for a caption that belongs to another image,
   with its own bar.
-- **A stored verdict is authored data for a snapshot**: mirrored and diffed on
+- **A stored score is authored data for a snapshot**: mirrored and diffed on
   `VersionImageState` (CLAUDE.md § Key invariants), and stale once the caption or the pixels
   change.
 - No CLAUDE.md invariant unless the job brings one, since CLAUDE.md has about 40 words left.

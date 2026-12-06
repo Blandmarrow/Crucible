@@ -5,8 +5,9 @@ that describes its image from one that does not, well enough to point at the wor
 captions in a dataset?** The plan, the rulings and the bar are in
 `docs/dev/analyst-plan/README.md` § Phase 5.
 
-Three steps, each resumable, all writing to a work folder **outside the repo** (it holds
-the dataset's captions and file paths, which never go in a tracked file):
+Three steps, all writing to a work folder **outside the repo** (it holds the dataset's
+captions and file paths, which never go in a tracked file). `build` and the ``vqa`` scoring
+save as they go and resume; the CLIP-type scorers take minutes and simply rerun:
 
     python -m backend.scripts.caption_agreement build  --dataset NAME --work DIR --provider NAME
     python -m backend.scripts.caption_agreement score  --work DIR --method clip
@@ -16,8 +17,8 @@ the dataset's captions and file paths, which never go in a tracked file):
 image's caption (``random``), with the caption of its nearest neighbour by stored DINO vector
 from a different shot (``near``), and, for a sample, with its caption after an LLM changed
 one visible detail (``edit``). `score` scores every pair two ways — the whole caption, cut
-at the model's limit, and each sentence alone — and caches every score, so a stopped run
-picks up where it left off. `report` turns the caches into the numbers the bar is set on.
+at the model's limit, and each sentence alone — and caches every score. `report` turns the
+caches into the numbers the bar is set on.
 
 Methods: ``clip`` (the app's own CLIP ViT-L/14, the baseline), ``longclip`` (needs
 ``--longclip-src``, the Long-CLIP repo's checkout, and ``--longclip-weights``),
@@ -102,6 +103,28 @@ def _shot_of(filename: str) -> str:
     return _SHOT_SUFFIX.sub("", Path(filename).stem)
 
 
+def random_partners(order: list[int], shots: list[str]) -> dict[int, int]:
+    """``random``: each image takes the caption of the next image in a shuffled order whose
+    shot differs from its own, since a frame of the same shot may be truly described by it.
+    No image keeps its own caption. If every image shares one shot, the next one is taken."""
+    n = len(order)
+    out = {}
+    for k, i in enumerate(order):
+        step = next((s for s in range(1, n) if shots[order[(k + s) % n]] != shots[i]), 1)
+        out[i] = order[(k + step) % n]
+    return out
+
+
+def near_partners(sims: np.ndarray, shots: list[str]) -> dict[int, int]:
+    """``near``: the nearest other image by cosine on the stored DINO CLS vector, from a
+    different shot where one exists, else the nearest other image at all."""
+    out = {}
+    for i in range(len(shots)):
+        ranked = [int(j) for j in np.argsort(-sims[i]) if j != i]
+        out[i] = next((j for j in ranked if shots[j] != shots[i]), ranked[0])
+    return out
+
+
 EDIT_KINDS = ("colour", "side", "count", "object", "clothing", "action")
 
 EDIT_PROMPT = """You help test whether an image-caption checker can catch small mistakes.
@@ -144,6 +167,9 @@ def cmd_build(args) -> None:
     work.mkdir(parents=True, exist_ok=True)
     set_path = work / "set.json"
     data = load_json(set_path, None)
+    if data is not None and (data["dataset"] != args.dataset or len(data["edit_targets"]) != args.edits):
+        print(f"note: {set_path} already holds a set for {data['dataset']!r} with "
+              f"{len(data['edit_targets'])} edit targets; it is resumed as it is, not rebuilt")
 
     if data is None:
         con = connect_ro(Path(args.db))
@@ -161,23 +187,15 @@ def cmd_build(args) -> None:
             sys.exit(f"only {len(rows)} captioned images with a DINO vector and a file on disk")
         images = [{"id": r[0], "filename": r[1], "path": r[2], "caption": r[3]} for r in rows]
         rng = random.Random(SEED)
-
-        # random: a derangement, so no image keeps its own caption
+        shots = [_shot_of(im["filename"]) for im in images]
         order = list(range(len(images)))
         rng.shuffle(order)
-        random_of = {order[i]: order[(i + 1) % len(order)] for i in range(len(order))}
+        random_of = random_partners(order, shots)
 
-        # near: nearest by cosine on the stored DINO CLS vector, from a different shot
         vecs = np.stack([np.frombuffer(r[4], dtype=np.float16).astype(np.float32) for r in rows])
         vecs /= np.linalg.norm(vecs, axis=1, keepdims=True)
         sims = vecs @ vecs.T
-        shots = [_shot_of(im["filename"]) for im in images]
-        near_of = {}
-        for i in range(len(images)):
-            for j in np.argsort(-sims[i]):
-                if j != i and shots[j] != shots[i]:
-                    near_of[i] = int(j)
-                    break
+        near_of = near_partners(sims, shots)
 
         pairs = []
         for i, im in enumerate(images):
@@ -215,6 +233,8 @@ def cmd_build(args) -> None:
                 items = []
             got = 0
             for it in items:
+                if not isinstance(it, dict):
+                    continue
                 i, before, after = it.get("id"), it.get("before", ""), it.get("after", "")
                 cap = by_id.get(i, {}).get("caption", "")
                 if i not in batch or not before or not after or before == after or cap.count(before) != 1:
@@ -437,6 +457,7 @@ def score_encoder(args, data: dict, cache_path: Path) -> None:
             cache["text_mean"][text_hash(t, sentence)] = float(mean_over_images[col_of[t]])
     cache["meta"] = {
         "method": args.method, "limit_tokens": enc.limit_tokens, "device": device,
+        "weights": args.fgclip2_path or args.longclip_weights,
         "load_s": round(load_s, 1), "image_s_per_image": round(image_s / len(images), 4),
         "text_s_per_text": round(text_s / n_texts, 5), "n_texts": n_texts,
         "peak_vram_gb": round(torch.cuda.max_memory_allocated() / 2**30, 2) if device == "cuda" else None,
@@ -477,7 +498,14 @@ def vqa_ask(client, model: str, url: str, text: str, thinking: bool) -> dict:
     secs = time.time() - t
     ch = r.choices[0]
     lp = (ch.logprobs.content if ch.logprobs else None) or []
-    tok = next((x for x in lp if x.token.strip().lower() in ("yes", "no")), None)
+    # A server that sends the thinking inline (not in a separate field, as LM Studio does)
+    # puts it before `</think>`; a yes or no in there is not the answer.
+    ends = [n for n, x in enumerate(lp) if "</think>" in x.token]
+    if ends:
+        lp = lp[ends[-1] + 1:]
+    # Cut off at the token cap: whatever came out is not an answer (counted as unsure).
+    tok = None if ch.finish_reason == "length" else next(
+        (x for x in lp if x.token.strip().lower() in ("yes", "no")), None)
     py = pn = 0.0
     if tok is not None:
         for c in tok.top_logprobs:
@@ -505,7 +533,8 @@ def score_vqa(args, data: dict, cache_path: Path) -> None:
         sys.exit("vqa needs --base-url and --model")
     client = OpenAI(base_url=args.base_url, api_key="no-key", timeout=900, max_retries=0)
     cache = load_json(cache_path, {"scores": {}, "raw": {}, "meta": {}})
-    cache["meta"] = {"method": args.method, "model": args.model, "thinking": args.thinking}
+    cache["meta"] = {"method": args.method, "model": args.model, "thinking": args.thinking,
+                     "image_side": args.image_side, "base_url": args.base_url}
     path_of = {im["id"]: im["path"] for im in data["images"]}
     edited = set(data["edits"])
 
@@ -553,7 +582,13 @@ def cmd_score(args) -> None:
     data = load_json(work / "set.json", None)
     if data is None:
         sys.exit("run build first")
-    name = args.method if args.method != "vqa" else f"vqa-{re.sub(r'[^A-Za-z0-9.-]+', '_', args.model or '')}"
+    # A cache holds one configuration: a different model, thinking switch or image size gets
+    # its own file rather than mixing answers into another run's.
+    name = args.method if args.method != "vqa" else (
+        f"vqa-{re.sub(r'[^A-Za-z0-9.-]+', '_', args.model or '')}"
+        f"-{'think' if args.thinking else 'nothink'}-{args.image_side}")
+    if args.method.startswith("fgclip2") and args.method.removeprefix("fgclip2-") not in (args.fgclip2_path or ""):
+        sys.exit(f"--fgclip2-path does not look like the {args.method} snapshot")
     cache_path = work / f"scores-{name}.json"
     if args.method == "vqa":
         score_vqa(args, data, cache_path)
@@ -654,6 +689,7 @@ def cmd_report(args) -> None:
              "|---|---|---|---|---|---|---|---|"]
     review = {}
     lines_flag: list[str] = []
+    by_id_caption = {im["id"]: im["caption"] for im in data["images"]}
     edit_kinds = sorted({e["kind"] for e in data["edits"].values()})
     by_kind = ["| Method | Scored as | " + " | ".join(edit_kinds) + " |",
                "|---|---|" + "---|" * len(edit_kinds)]
@@ -667,7 +703,9 @@ def cmd_report(args) -> None:
             by_kind.append(f"| {name} | {way} | " + " | ".join(
                 f"{statistics.mean(pk[k]):.2f} (n={len(pk[k])})" if pk.get(k) else "—" for k in edit_kinds) + " |")
             pl = ev["planted"]
-            low15, low5 = ((f"{pl['in_low15']} / {pl['edits']}", f"{pl['in_low5pct']} of {pl['low5_size']}")
+            low15, low5 = ((f"{pl['in_low15']} / {pl['edits']} (chance {15 * pl['edits'] / pl['pool']:.1f})",
+                            f"{pl['in_low5pct']} of {pl['low5_size']} "
+                            f"(chance {pl['low5_size'] * pl['edits'] / pl['pool']:.1f})")
                            if pl else ("—", "—"))
             lines.append(
                 f"| {name} | {way} | {_fmt(ev['auc_random'])} | {_fmt(ev['auc_near'])} | {_fmt(ev['auc_edit'])} "
@@ -680,17 +718,28 @@ def cmd_report(args) -> None:
             said_no = [im["id"] for im in data["images"]
                        if (v := pair_score(cache, im["id"], im["caption"], "whole")) is not None and v < 0.5]
             review[f"{name} · says no"] = said_no
-            lines_flag.append(f"- {name}: said no to {len(said_no)} of "
-                              f"{sum(1 for im in data['images'] if pair_score(cache, im['id'], im['caption'], 'whole') is not None)}"
-                              " true captions.")
+            n_true = sum(1 for im in data["images"]
+                         if pair_score(cache, im["id"], im["caption"], "whole") is not None)
+            lines_flag.append(f"- {name}: said no to {len(said_no)} of {n_true} true captions "
+                              "(the rest said yes, or ran out of tokens).")
+            # its paired win read as a flag: yes against yes is a tie, whatever the decimals say
+            flag = []
+            for i, e in data["edits"].items():
+                t = pair_score(cache, i, by_id_caption[i], "whole")
+                x = pair_score(cache, i, e["text"], "whole")
+                if t is not None and x is not None:
+                    ty, xy = t >= 0.5, x >= 0.5
+                    flag.append(1.0 if ty and not xy else 0.0 if xy and not ty else 0.5)
+            if flag:
+                lines_flag.append(f"- {name}: paired win read as a yes/no flag, ties counted half: "
+                                  f"{statistics.mean(flag):.3f} over {len(flag)} pairs.")
     if args.review:
         review = {k: v for k, v in review.items() if any(s in k for s in args.review)}
     n_edits = len(data["edits"])
     pool = len(data["images"])
-    chance15 = 15 * n_edits / pool if pool else 0
-    lines += ["", f"Chance: {chance15:.1f} edits in the lowest 15 and {0.05 * n_edits:.1f} in the lowest 5%. "
-              f"The bar: paired win ≥ 0.8, edits in the lowest 5% ≥ 3 × chance ({0.15 * n_edits:.0f}), "
-              "and the user finds at least half of the lowest 15 true captions really wrong.", "",
+    lines += ["", "Chance is worked out per row from the pool that row scored. The bar, set before the "
+              "run: paired win ≥ 0.8, edits in the lowest 5% ≥ 3 × chance, and the user finds at least "
+              "half of the lowest 15 true captions really wrong.", "",
               "Paired win by kind of edit (how often the true caption beats its own edit):", "",
               *by_kind, "", *lines_flag, ""]
     meta = ["| Method | Detail |", "|---|---|"]

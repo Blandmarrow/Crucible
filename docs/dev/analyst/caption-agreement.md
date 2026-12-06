@@ -11,7 +11,8 @@ and what they mean for 5b. The plan and its rulings are in
 
 `backend/scripts/caption_agreement.py` is an offline harness in the manner of `style_gate.py`
 (`docs/dev/quality/style-evaluation.md`). It reads the dev database through a `mode=ro`
-URI and never writes it. It runs in three resumable steps:
+URI and never writes it. It runs in three steps; `build` and the VQAScore scoring resume
+where they stopped:
 
 ```text
 python -m backend.scripts.caption_agreement build  --dataset NAME --work DIR --provider Gemini
@@ -60,53 +61,71 @@ the detail CLIP-type models handle best, so that first set was discarded. A hand
 showed clean one- or two-word changes ("right" to "left", "Three" to "Four"), with a few
 clumsy ones ("left half" to "three halves") that can only make a method look better.
 
+## The bar
+
+Set in the plan before the run, so the numbers could not move it: a method is worth building
+only if (1) its true caption beats its own edit at least 0.8 of the time, (2) at least three
+times chance of the edits land in the lowest 5% when hidden among the other true captions,
+and (3) the user finds at least half of its lowest 15 true captions really wrong.
+
 ## The results
 
-AUC is the chance a true pair outscores a wrong one. "Paired win" is how often an image's
-true caption beats its own edit. "Edits in the lowest 5%" hides the 100 edits among the 704
-other true captions and counts how many land in the lowest 40; chance is 5.
+AUC is the chance a true pair outscores a wrong one. "Paired win" is part 1. "Edits in the
+lowest 5%" is part 2: the 100 edits hidden among the other true captions (704, or 702 for
+VQAScore, whose two cut-off answers drop out), counting how many land in the lowest 40;
+chance is 5.
 
 | Method | AUC random | AUC near | Paired win | Edits in the lowest 5% |
 |---|---|---|---|---|
-| CLIP ViT-L/14 (the baseline, 77 tokens) | 0.978 | 0.836 | 0.67 | 5 |
-| Long-CLIP L (248 tokens) | 0.991 | 0.882 | 0.74 | 4 |
+| CLIP ViT-L/14 (the baseline, 77 tokens) | 0.981 | 0.836 | 0.67 | 5 |
+| Long-CLIP L (248 tokens) | 0.992 | 0.882 | 0.74 | 4 |
 | FG-CLIP 2 base (196 tokens) | 0.997 | 0.942 | 0.75 | 7 |
-| FG-CLIP 2 large (196 tokens) | 0.996 | 0.940 | 0.77 | 11 |
-| VQAScore, `qwen3.8-27b` thinking | — | — | **0.86** | **37** |
+| FG-CLIP 2 large (196 tokens) | 0.997 | 0.940 | 0.77 | 11 |
+| VQAScore, `qwen3.8-27b` thinking | — | — | **0.86** (0.725 as a flag) | **37** |
 
-The rows are whole-caption scores, each model's best. VQAScore was asked only about the true
-and edited captions, so it has no swap AUCs.
+The rows are whole-caption scores, each model's best by AUC and paired win. The one
+exception: Long-CLIP scored sentence by sentence put 11 edits in the lowest 5%, against 4
+whole. VQAScore was asked only about the true and edited captions, so it has no swap AUCs.
+The `random` pairs never take a caption from the same shot, as `near` never does: 75 of the
+first build's did, and were redrawn before these numbers.
 
 **The CLIP-type models fail the bar.** They tell a caption from another image's almost
 perfectly, but one wrong detail barely moves them, and the spread between images drowns what
-it does move. Scoring each sentence alone and keeping the lowest made every one of them worse
-(paired win 0.51 to 0.58). Left versus right is their blind spot: Long-CLIP preferred the
-wrong side (0.24).
+it does move. Scoring each sentence alone, keeping the lowest or the lowest against that
+sentence's mean over all images, cut every paired win to 0.51 to 0.58. Left versus right is
+their blind spot: Long-CLIP preferred the wrong side (0.24).
 
-**VQAScore clears all three parts of the bar.**
+**VQAScore passes part 2 outright; parts 1 and 3 turn on how its score is read.**
 
-- **Its answers are a flag, not a score.** Not one of 902 answers fell between 0.05 and
-  0.95. It said no outright to 45 of the 100 edits, and to 11 of 802 true captions. By kind
-  it caught colour 12 of 16, count 10 of 17, clothing 8 of 16, side 8 of 17, object 4 of 17
-  and action 3 of 17. The ranking numbers pass because the "no" answers sink together.
-- **The user read the 11 true captions it flagged** (2026-12-06). Six were really wrong:
-  two named the wrong character, which also added details that character has; one got an
-  action wrong, one a background, one the pose and state of a figure, one the hand. Two
-  describe things that are absent ("no visible architecture"), two are unclear (a colour in
-  dim light, a shirt against the uniform over it), and one is only vague. Six to eight of 11
-  clears "at least half".
+- **Its answers look like a flag.** Not one of 902 answers fell between 0.05 and 0.95. It
+  said no outright to 45 of the 100 edits, and to 11 of 802 true captions. By kind it caught
+  colour 12 of 16, count 10 of 17, clothing 8 of 16, side 8 of 17, object 4 of 17 and action
+  3 of 17.
+- **Part 1 passes only if the decimals count.** Every true caption got yes (0.99998 or
+  more). Of the 55 edits that also got yes, the true caption scored higher in 41, by a
+  difference in the fifth decimal place or smaller; 41 of 55 by chance has odds of about 1 in
+  5,500, so the difference is signal. Counted, paired win is 0.86. Read as yes or no, with
+  yes against yes a tie, it is 0.725, below the bar.
+- **Part 2 is robust**: 37 of the lowest 40 are edits, and even ordering the "no" answers
+  worst-case would leave 29.
+- **Part 3, the user's review** (2026-12-06), covered the 11 true captions it said no to. Six
+  were really wrong: two named the wrong character, which also added details that character
+  has; one got an action wrong, one a background, one the pose and state of a figure, one
+  the hand. Two describe things that are absent ("no visible architecture"), two are unclear
+  (a colour in dim light, a shirt against the uniform over it), and one is only vague. That is
+  six to eight of 11. The bar as written asks about the lowest 15, which adds four captions it
+  said yes to, by the same fifth-decimal margins.
 - **Speed:** a median of 2.7 s per question and 270 thinking tokens, under an hour for the
   dataset. Two questions never got an answer: the model thought until the 4,096-token cap,
   about 39 s each.
 
-**Reading the bar as a flag was the user's ruling** of 2026-12-06 (plan, ruling 4): the bar
-was written for a ranking, VQAScore gives yes or no, and its three parts still pass as
-written. Its plain reading is how many flags are real mistakes, beside how many edits it
-catches.
+**The verdict waits on the user's ruling** on how VQAScore's score is read: as the log-odds
+of yes, decimals and all, which passes parts 1 and 2 and needs the four further captions read
+for part 3; or as a yes/no flag, which fails part 1.
 
 ## What 5b would need to know
 
-- **Thinking models must be supported.** The owner mainly runs thinking Qwen models.
+- **Thinking models must be supported**: local models that think first (Qwen, for one) are common.
   LM Studio returns `logprobs` only for answer tokens, so a short `max_tokens` gives an empty
   answer and `null` probabilities; the harness gives 4,096 tokens and reads the first answer
   token that is yes or no. Gemma 4 turns thinking off with `reasoning_effort: "none"`;
@@ -116,6 +135,8 @@ catches.
   a flag the captioner earned, but it is a different finding from a wrong detail; ask
   differently, or report it apart.
 - **Word the finding as "may not match", not "wrong"**: one flag of 11 was only vague wording.
+- **Store the log-odds of yes, not a yes/no verdict**, if the decimals are ruled signal: a
+  verdict alone loses the order that part 1 rests on.
 - **FG-CLIP 2 could carry a second, fast check**: a caption that belongs to another image
   (AUC 0.94 against a similar image's caption), which a sidecar out of step after a rename
   would produce. It answers a different question and would need its own bar.

@@ -36,7 +36,7 @@ restates its stages.
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done.
 
-1. **5a is on `feat/analyst-5a`**, a PR into `feat/analyst`: the harness, its report and
+1. **5a is in PR #204** into `feat/analyst`: the harness, its report and
    the record, `docs/dev/analyst/caption-agreement.md`. No CLIP-type model cleared the bar;
    VQAScore with a thinking Qwen passed narrowly, its score read as written (the plan's
    ruling 5). The Opus review's fixes are in; merge once CI is green and the user agrees.
@@ -109,7 +109,7 @@ Plan: [analyst-plan/README.md](analyst-plan/README.md). Gate: every phase below 
   ([§ Phase 5](analyst-plan/README.md#phase-5--captionimage-agreement-measure-first);
   rulings of 2026-12-06 there), planned on 2026-12-06 in PR #203:
   - [x] 5a, the measurement, with no app code (record: `docs/dev/analyst/caption-agreement.md`;
-    ruling 4 in the plan): on `feat/analyst-5a`, 2026-12-06.
+    ruling 5 in the plan): PR #204 into `feat/analyst`, 2026-12-06.
   - [ ] 5b, a second measurement, then the job and the finding: VQAScore cleared 5a's bar
     narrowly (ruling 5).
 - [ ] The final PR from `feat/analyst` to `main`, with the user docs complete.

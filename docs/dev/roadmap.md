@@ -31,16 +31,17 @@ restates its stages.
    linking the record that holds the full text.
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-06, 4b in review)
+## Next session (updated 2026-12-06, 4c ruled on)
 
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done.
 
-1. **4b is in PR #199** into `feat/analyst`, Opus-reviewed with its fixes in
-   (`docs/dev/analyst/actions.md` § The card). Merge it once CI is green and the user agrees.
-2. **Then 4c**, `move_to_rejects` and `delete_duplicate_copies`
-   ([§ Phase 4](analyst-plan/README.md#phase-4--actions-behind-confirmation)), with a run on
-   a throwaway instance: confirm, see the snapshot, restore it.
+1. **4b is merged** (PR #199). Its record is `docs/dev/analyst/actions.md` § The card.
+2. **Next is 4c**, `move_to_rejects` and `delete_duplicate_copies`. The user ruled on its
+   open questions on 2026-12-06: rulings 6 to 9 in
+   [§ Phase 4](analyst-plan/README.md#phase-4--actions-behind-confirmation), with the
+   action table and the 4c list updated to match. Then run it on a throwaway instance:
+   confirm, see the snapshot, restore it.
 3. **Re-run the Gemini 2.5 Flash trials** when its free tier has quota again (it passed the
    probe; every conversation then got a 429), and record the row.
 4. **CLAUDE.md has room for phase 4's invariant**: 6,395 of 6,500 words here. Past those

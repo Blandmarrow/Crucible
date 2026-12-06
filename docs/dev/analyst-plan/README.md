@@ -94,6 +94,26 @@ decision 21 with the three above.
    pre-selects the larger side; the user can change it. An unscored scope has nothing to
    match, so its card pre-selects nothing.
 
+Four more, on 2026-12-06 before 4c began, about the two file actions. 4e records them in
+decision 21 with the five above.
+
+6. **The survivor of a duplicate group is a card choice**, *Keep best* or *Keep first*,
+   with *Keep best* pre-selected. These are the Quality page's two bulk buttons
+   (`docs/dev/quality/duplicate-resolution.md`), with their rules: *Keep best* skips a
+   group with nothing scored and never falls back to first, and the card says how many
+   groups it skips. *Keep first* keeps the scan's root, which is only the image the scan
+   saw first.
+7. **A reject keeps its folder under `rejects/`**: an image in `portraits/` goes to
+   `rejects/portraits/`, the shape the run gate files under (`run_gate.py`), so it can be
+   put back by hand.
+8. **A moved image is flagged `gate_rejected`**, with the finding as its `gate_reasons`, so
+   an export and a folder's kept count leave it out as they do the gate's rejects. The flag
+   clears itself when the image leaves `rejects/` (`gate_flags.py`).
+9. **The health report stops counting images under `rejects/` in its flag findings**
+   (blurry, noisy, uniform, watermarked, nsfw, ai_artifacts), so a finding drops once its
+   images are filed away and the analyst stops offering the same move. "Under" is the
+   gate's rule: any segment of the subfolder is `rejects`.
+
 ### The protocol: a `crucible-actions` block, not a tool
 
 A fenced block like `crucible-notes` (`docs/dev/analyst/proposals.md`), one action per line:
@@ -128,8 +148,8 @@ Each action calls the route or service the UI uses, and each needs something of 
 | Action | Calls | Also |
 |---|---|---|
 | `score` | `quality.py::start_score_job` with the ids | every `run_*` flag set for the finding, since the defaults run both; the card says a technical score re-scans duplicates |
-| `move_to_rejects` | `image_move.move_to_subfolder` into `rejects`, `rename_on_move=False` | images already in `rejects/` left out of the scope; `refresh_stats` after, which the service does not call |
-| `delete_duplicate_copies` | `images.py::bulk_delete_filtered` with the ids, `quality_flags=["is_duplicate"]`, `include_flagged=True` | refused unless every copy's `duplicate_of` root is still in the dataset ("re-scan first"); the card says "N copies in G groups" |
+| `move_to_rejects` | `image_move.move_to_subfolder` into `rejects/<its folder>` (ruling 7), `rename_on_move=False`, one call per source folder | images already under `rejects/` left out of the scope; `gate_rejected` set (ruling 8); `refresh_stats` after, which the service does not call |
+| `delete_duplicate_copies` | `quality.py::resolve_duplicates`, the route both of the Quality page's bulk buttons call, with each group's keep and delete ids (ruling 6) | refused unless every copy's `duplicate_of` root is still in the dataset, and refused when any image in a group is `scores_stale` (its fingerprint predates the edit): both "re-scan first"; the card says "N copies in G groups" and names groups whose frames share a source video, which the Quality page confirms separately |
 | `caption_uncaptioned` | `captioning.py::start_caption_job`, `overwrite=False`, the model from the card | never an empty id list, which means the whole dataset; the card says when the model is a remote or paid provider |
 
 ### Confirming, and the job
@@ -199,12 +219,18 @@ retryable, since a retry would skip the card.
    - The user docs, in `docs/analyst-chat.md`.
    - `chat-actions.spec.ts` in `frontend/e2e/`: confirmed with versioning on, and refused with it off.
 3. **4c, the two file actions.**
-   - `move_to_rejects` and `delete_duplicate_copies`.
+   - `move_to_rejects` and `delete_duplicate_copies`, with rulings 6 to 9.
+   - The health report's flag findings leaving out `rejects/` (ruling 9).
    - Tests:
      - a restore brings the deleted files back;
-     - the missing-root refusal;
-     - `rejects/` left out of the count;
-     - files in use reported as `partial`;
+     - the missing-root refusal, and the stale-fingerprint one;
+     - *Keep best* and *Keep first* each keeping the right image, and unscored groups
+       skipped by *Keep best*;
+     - `rejects/` left out of the count, the source folder kept under it, and
+       `gate_rejected` set;
+     - a flag finding no longer counting images under `rejects/`;
+     - files in use reported as `partial` (the delete only: a move rewrites a column and
+       cannot half-finish);
      - a scope over the cap refused.
 4. **4d, `caption_uncaptioned`.**
    - The model list from `captioning.list_models`, and a model outside it refused with a 422.

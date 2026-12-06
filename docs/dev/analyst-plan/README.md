@@ -149,7 +149,7 @@ Each action calls the route or service the UI uses, and each needs something of 
 |---|---|---|
 | `score` | `quality.py::start_score_job` with the ids | every `run_*` flag set for the finding, since the defaults run both; the card says a technical score re-scans duplicates |
 | `move_to_rejects` | `image_move.move_to_subfolder` into `rejects/<its folder>` (ruling 7), `rename_on_move=False`, one call per source folder | images already under `rejects/` left out of the scope; `gate_rejected` set (ruling 8); `refresh_stats` after, which the service does not call |
-| `delete_duplicate_copies` | `quality.py::resolve_duplicates`, the route both of the Quality page's bulk buttons call, with each group's keep and delete ids (ruling 6) | refused unless every copy's `duplicate_of` root is still in the dataset, and refused when any image in a group is `scores_stale` (its fingerprint predates the edit): both "re-scan first"; the card says "N copies in G groups" and names groups whose frames share a source video, which the Quality page confirms separately |
+| `delete_duplicate_copies` | `quality.py::resolve_duplicates`, the route both of the Quality page's bulk buttons call, with each group's keep and delete ids (ruling 6) | refused unless every copy's `duplicate_of` root is still in the dataset ("re-scan first"); the card warns about images in a group that are `scores_stale` (a warning, not a refusal: nothing records when a fingerprint was taken, and a re-scan can leave the bit set) and about groups whose frames share a source video, which the Quality page confirms separately |
 | `caption_uncaptioned` | `captioning.py::start_caption_job`, `overwrite=False`, the model from the card | never an empty id list, which means the whole dataset; the card says when the model is a remote or paid provider |
 
 ### Confirming, and the job
@@ -223,7 +223,7 @@ retryable, since a retry would skip the card.
    - The health report's flag findings leaving out `rejects/` (ruling 9).
    - Tests:
      - a restore brings the deleted files back;
-     - the missing-root refusal, and the stale-fingerprint one;
+     - the missing-root refusal, and the stale-fingerprint and same-video warnings;
      - *Keep best* and *Keep first* each keeping the right image, and unscored groups
        skipped by *Keep best*;
      - `rejects/` left out of the count, the source folder kept under it, and

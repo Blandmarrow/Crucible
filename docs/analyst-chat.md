@@ -126,10 +126,22 @@ latest reply, asks it to write them. Deleting a chat keeps the notes it added.
 
 ## Suggested actions
 
-The analyst can also suggest an action for a finding. For now there is one: **score** the
-images that have no technical or aesthetic score, or whose scores are out of date because the
-images were edited since. Each suggestion shows under the reply as a card, such as "Score 40
-images with no technical score".
+The analyst can also suggest an action for a finding. Each suggestion shows under the reply
+as a card, such as "Score 40 images with no technical score". There are three:
+
+- **Score** the images that have no technical or aesthetic score, or whose scores are out of
+  date because the images were edited since.
+- **Move to rejects** the images a quality flag found: blurry, noisy, flat, watermarked, NSFW
+  or with AI artifacts. Each goes into a `rejects` folder that keeps its own folder inside
+  (an image in `portraits` goes to `rejects/portraits`), and is flagged as a reject, so an
+  export and the folder's kept count leave it out, as they do the rejects of an
+  [automated run](comfyui.md). No file is moved or deleted. The health report stops counting
+  images in a `rejects` folder, so the finding goes once they are filed.
+- **Delete duplicates**, keeping one image in each duplicate group. The card asks which one:
+  **Keep best** keeps the highest aesthetic score, and skips a group with nothing scored or
+  scored by two different models; **Keep first** keeps the image the scan saw first. These
+  are the two buttons on [Score images](reading-scores.md). The files are deleted, and the
+  snapshot keeps them.
 
 **Nothing runs until you confirm.** The card shows:
 
@@ -137,13 +149,19 @@ images with no technical score".
 - which checks it runs (each loads a model). A technical score also re-checks duplicates
   across the whole dataset;
 - a choice, when one is needed. An aesthetic score asks which model to use. For
-  out-of-date scores it starts on the model most of those images used before;
-- why it cannot run now, if it cannot: versioning is off, the dataset is busy, or the images
-  have changed.
+  out-of-date scores it starts on the model most of those images used before. Deleting
+  duplicates asks which image each group keeps, and says how many each choice deletes;
+- what it does, and anything to check first: where rejects go, groups that are frames of one
+  video (a held shot can look alike without being a duplicate), or images edited since the
+  duplicates were found;
+- why it cannot run now, if it cannot: versioning is off, the dataset is busy, the images
+  have changed, or a duplicate group has lost the image the scan kept (score the technical
+  check again to find the groups afresh).
 
 **Every action takes a snapshot first**, so versioning must be on
 ([Settings → Versioning](settings.md#versioning)). **Confirm** takes the snapshot and then
-starts the scoring job, and the card follows both. When it is done, the card names the
+does the work: for a score, it starts the scoring job, and the card follows both. If some
+duplicate files are in use and cannot be deleted, they are kept and the card says how many. When it is done, the card names the
 snapshot and links to the Versions page. To undo an action, restore that snapshot there
 ([Versioning](versioning.md)); the chat has no undo of its own. The snapshot shows on the
 Versions page as **Analyst action**.

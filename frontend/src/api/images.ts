@@ -119,6 +119,8 @@ export interface ImageListParams {
   short_side_max?: number;
   /** true = only images whose scores predate an in-place pixel rewrite. */
   scores_stale?: boolean;
+  /** true = only images filed under a `rejects` folder at any depth; false = leave them out. */
+  in_rejects?: boolean;
   format_filter?: string;
   score_filters?: string;
   subfolder?: string;

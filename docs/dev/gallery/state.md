@@ -58,7 +58,7 @@ labels, search, detection label, score chips, subfolder, source video), because 
 promised exactly its images. Keys a toolbar control can show go into that control: `captioned`,
 `search`, `quality_flag` (always one of the select's flags, by the validator) and
 `license_missing: true`. The
-rest stay as `linkFilter`, one removable chip in the toolbar, **spread last into
+rest (`in_rejects: false`, which a flag finding's link carries, among them) stay as `linkFilter`, one removable chip in the toolbar, **spread last into
 `filterParams`**, so the grid, the count, select-all and the `writeNavContext` arrows describe
 the same set. Last, because a control's `undefined` would otherwise erase a link key; by
 construction they never overlap. **Reset filters** clears the chip too.

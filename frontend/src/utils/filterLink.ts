@@ -29,6 +29,7 @@ export const FILTER_SPEC_KINDS: Record<keyof FilterSpec, Kind> = {
   max_score_lt: "num",
   scores_stale: "bool",
   license_missing: "bool",
+  in_rejects: "bool",
 };
 
 /** `utils.ALLOWED_FLAG_KEYS` and `routers/images.py::_ALLOWED_SCORE_FIELDS`: a value

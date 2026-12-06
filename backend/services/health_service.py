@@ -38,6 +38,7 @@ from backend.schemas.health import (
     ResolvedFinding,
 )
 from backend.services import notes_service
+from backend.services.gate_flags import under_rejects
 from backend.services.dataset_service import (
     _image_validator,
     _stats_cache_get,
@@ -88,6 +89,10 @@ _FLAG_FINDINGS: tuple[tuple[str, str, str, str, str, str | None], ...] = (
     ("nsfw", "nsfw", "info", "Images flagged NSFW", "is_nsfw", "nsfw_threshold"),
     ("ai_artifacts", "ai_artifacts", "warn", "Images with AI artifacts", "has_ai_artifacts", None),
 )
+
+# The flag each flag finding reads, by finding id: the analyst's `move_to_rejects` takes
+# these findings (`analyst_actions.py`).
+FLAG_FINDING_KEYS: dict[str, str] = {fid: flag_key for _k, fid, _s, _t, flag_key, _set in _FLAG_FINDINGS}
 
 _SEVERITY_ORDER = {"error": 0, "warn": 1, "info": 2}
 
@@ -159,6 +164,13 @@ def _health_counts_stmt(
         func.coalesce(func.sum(case((Image.aesthetic_score.is_(None), 1), else_=0)), 0).label("no_aesthetic"),
         func.coalesce(func.sum(case((Image.blur_score.is_(None), 1), else_=0)), 0).label("no_technical"),
     ]
+    # The flag findings leave out images filed under `rejects/` (the user's ruling 9 of
+    # 2026-12-06): a finding drops once its images are filed away, so the analyst stops
+    # offering the same move. The same test `quality_flag` + `in_rejects=false` filter on.
+    outside = ~under_rejects()
+    for _k, fid, _s, _t, flag_key, _set in _FLAG_FINDINGS:
+        flagged = Image.quality_flags[flag_key].as_boolean() == True  # noqa: E712
+        cols.append(func.coalesce(func.sum(case((flagged & outside, 1), else_=0)), 0).label(f"flag_{fid}"))
     if style_fence is not None:
         cols.append(func.coalesce(
             func.sum(case((Image.style_similarity_score < style_fence, 1), else_=0)), 0
@@ -316,14 +328,15 @@ def _build_findings(
                      "buckets_used": len(ar)},
             fix=_fix("stats", "See the aspect ratios"))
 
-    # Quality flags, from the stored flags, which the thresholds below produced
+    # Quality flags, from the stored flags, which the thresholds below produced. Counted
+    # here rather than read from the Stats payload, which counts `rejects/` too.
     flags = stats.get("quality_flag_counts") or {}
-    for stats_key, fid, severity, title, flag_key, setting in _FLAG_FINDINGS:
-        n = int(flags.get(stats_key) or 0)
+    for _stats_key, fid, severity, title, flag_key, setting in _FLAG_FINDINGS:
+        n = int(getattr(counts, f"flag_{fid}") or 0)
         if n:
             numbers = {setting: getattr(thresholds, setting)} if setting else {}
             add(id=fid, severity=severity, title=title, count=n, numbers=numbers,
-                filter_spec=FilterSpec(quality_flag=flag_key),
+                filter_spec=FilterSpec(quality_flag=flag_key, in_rejects=False),
                 fix=_fix("quality", "Review on Score images"))
     if counts.dup_groups:
         add(id="duplicates", severity="warn", title="Duplicate groups",

@@ -354,6 +354,8 @@ _FILTER_SCHEMA = _object({
                      "description": "Images whose score_field is below this."},
     "scores_stale": {"type": "boolean", "description": "true: images whose scores predate an edit."},
     "license_missing": {"type": "boolean", "description": "true: images with no licence."},
+    "in_rejects": {"type": "boolean",
+                   "description": "true: only images filed under rejects/; false: leave them out."},
 })
 
 TOOLS: dict[str, Tool] = {t.name: t for t in (

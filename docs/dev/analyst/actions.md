@@ -9,8 +9,9 @@ the `chat_actions` table, the registry, preview, confirm, reject and undo, the
 modelled on is [proposals.md](proposals.md); the context that lists the findings is
 [chat.md](chat.md); the family hub is [../analyst.md](../analyst.md).
 
-4a built the backend with one action, `score`, and 4b the card. `move_to_rejects`,
-`delete_duplicate_copies` and `caption_uncaptioned` follow in 4c and 4d.
+4a built the backend with one action, `score`, and 4b the card. 4c added the two file
+actions, `move_to_rejects` and `delete_duplicate_copies`, under the user's rulings 6 to 9;
+`caption_uncaptioned` follows in 4d.
 
 ## Where things live
 
@@ -75,10 +76,20 @@ even mid-stream.
 ## The registry
 
 `ACTIONS` is closed, like `analyst_tools.TOOLS`. An `Action` holds the findings it takes, its
-words for the prompt, its card title, and five functions: `scope_count` and `scope_ids`
+words for the prompt, its card title, and six functions: `scope_count` and `scope_ids`
 (default: the finding's filter, through `routers/images.py::_apply_image_filters` and
-`_ordered_ids_query`, imported late as the captions tool does), `choices`, `detail` and
-`execute`. **`execute` calls the service the UI's own route calls**, never a parallel path.
+`_ordered_ids_query`, imported late as the captions tool does), `choices`, `detail`,
+`refusals` and `execute`. **`execute` calls the service the UI's own route calls**, never a
+parallel path.
+
+- **`detail`** is pinned: confirm compares it with the one the card sent, and `execute`
+  works it out again on the scope the snapshot saw and fails with nothing done when it
+  differs (`_changed`). Its `notes` are sentences the card shows as they are, so the card
+  needs no case per action. A file action's `detail` also carries `ids_key`, a fingerprint
+  of exactly which images (`_ids_key`): counts can stay the same while the images change,
+  as when a re-score between confirm and the job makes Keep best keep another image.
+- **`refusals`** are the action's own reasons it cannot run now, beside the shared ones.
+  Preview lists them, and confirm answers the first as a 409 with the row left pending.
 
 ### `score`
 
@@ -107,6 +118,51 @@ nothing, and the action ends `stale`.
   or an aesthetic score when the card asked for no model), the action fails with nothing
   scored, since each check loads a model and the user agreed to a list.
 
+### `move_to_rejects`
+
+It takes the six flag findings (`health_service.FLAG_FINDING_KEYS`). Their `filter_spec`
+carries `in_rejects: false`, so the default scope already leaves out what is filed
+(`docs/dev/analyst/health.md`). It files each image as the run gate files its rejects
+(`run_gate.apply_gate`): flagged `gate_rejected` with the finding's flag in its
+`gate_reasons` (ruling 8), so an export and a folder's kept count leave it out, and moved to
+`join_subfolder("rejects", its own folder)` (ruling 7). Every move is staged through
+`image_move.move_to_subfolder` with `commit=False` and `clear_gate_flags=False`, as the gate
+passes them, then one commit: all of them move or none. `refresh_stats` runs after, since the
+service leaves it to its caller. A subfolder is a database label, so no file moves and the
+action cannot end `partial`. `detail.folders` names where they go, with counts.
+
+### `delete_duplicate_copies`
+
+It takes `duplicates`. Its count is the flagged copies, never the finding's groups. The
+groups come from `quality.get_duplicates`, the Quality page's read, and the delete goes
+through `quality.resolve_duplicates`, the route both of its bulk buttons call, with each
+group's keep and delete ids. Ruling 6 makes the survivor a choice, `keep`:
+
+- **`best`**, pre-selected: `_rank_best` ports `QualityPage.rankForKeepBest` (aesthetic score
+  descending, unscored last, stable), and like the page's `bulkPlans` it skips a group with
+  nothing scored and one scored by two models. Offered only when some group can be ranked.
+- **`first`**: each group's root, the image the scan saw first.
+
+Each option's label carries its consequence ("Keep best: delete 2 images in 1 group, skip 2").
+**Keep best can delete a group's root**, where a copy scored higher, and the finding's filter
+(so "Show images") lists only the flagged copies; the title therefore says how many copies
+were found rather than how many go, and a note counts the roots Keep best would delete.
+
+- **A group that lost its root is refused** ("scan for duplicates again"): with two copies of
+  a deleted root left, deleting "the copies" would delete the whole group.
+- **Two warnings, not refusals**, in `detail.notes`: groups whose members are all frames of
+  one video (the Quality page confirms those separately), and images in the groups that are
+  `scores_stale`. That one is not a refusal because nothing records when a fingerprint was
+  taken, and a technical re-scan leaves `scores_stale` set on an image that also holds an
+  aesthetic score, so a refusal could never lift.
+- **The status follows the counts**: a file in use or one that would not delete is kept, with
+  its group, by `resolve_duplicates`; the action is then `partial`, or `failed` with nothing
+  deleted. `_dup_shortfall` words it, and counts a row gone before the delete, which
+  `resolve_duplicates` skips without counting.
+
+A finished file action's `result.summary` is a sentence the card shows ("Moved 12 images to
+rejects/ and flagged them.").
+
 ## Preview, confirm, reject and undo
 
 **Preview** answers what confirming would do now: the title, the count, the finding's
@@ -123,7 +179,7 @@ two that make it `stale`:
    (`ensure_not_busy`).
 4. The recount: none left makes the row `stale`; over `SELECT_ALL_ID_CAP` is refused, never
    cut short; **a count other than `expected_count` is a 409** naming both, so the user never
-   confirms a number that is no longer true. **So is a `detail` other than the one the card
+   confirms a number that is no longer true. Then the action's own `refusals`. **So is a `detail` other than the one the card
    sent** (the checks a score runs): a count can stay the same while the scope gains the
    score that turns on another check, and a check the card did not list never runs. The
    field is optional in the schema, and the card always sends it.
@@ -228,3 +284,12 @@ the action stale; a queued action cancelled, and versioning turned off while it 
 retryable; the startup sweep; a chat deleted while its job waits; and the analyst snapshot
 read back from the versions routes; and confirm refusing checks that changed since the card. The score job itself is replaced by a recorder there,
 since a real one would load models.
+
+`backend/tests/test_chat_file_actions.py` covers 4c: the flag findings leaving out `rejects/`
+(and `Rejects/`, which is not the gate's folder) while their filter still selects their count;
+a move filing, flagging and restoring; *Keep best* keeping the best-scored image and skipping
+the unscored and mixed-model groups, and a restore bringing the files back; *Keep first*;
+*Keep best* not offered with nothing scored, and keeping a root that scored highest; the
+rootless refusal; a file in use ending `partial`, and the shortfall's wording; the video and
+edit warnings; a scope over the cap refused; and, for each action, other images behind the
+same numbers at job time left alone.

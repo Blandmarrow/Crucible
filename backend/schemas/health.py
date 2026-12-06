@@ -31,6 +31,7 @@ class FilterSpec(BaseModel):
     max_score_lt: float | None = None
     scores_stale: bool | None = None
     license_missing: bool | None = None
+    in_rejects: bool | None = None
 
 
 class FindingFix(BaseModel):

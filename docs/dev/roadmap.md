@@ -31,24 +31,24 @@ restates its stages.
    linking the record that holds the full text.
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-06, 4d ruled on)
+## Next session (updated 2026-12-06, 4d merged)
 
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done.
 
-1. **4c is merged** (PR #200). Its record is `docs/dev/analyst/actions.md`
-   § `move_to_rejects` and § `delete_duplicate_copies`.
-2. **Next is 4d**, `caption_uncaptioned`, on `feat/analyst-4d`. The user ruled on its open
-   questions on 2026-12-06: rulings 10 to 13 in
-   [§ Phase 4](analyst-plan/README.md#phase-4--actions-behind-confirmation), with the
-   action table and the 4d list updated to match. Then run it on a throwaway instance:
-   confirm, see the snapshot, restore it.
-3. **Re-run the Gemini 2.5 Flash trials** when its free tier has quota again (it passed the
+1. **4d is merged** (PR #201), Opus-reviewed with its fixes in and run through two e2e
+   journeys. Its record is `docs/dev/analyst/actions.md` § `caption_uncaptioned`; the plan's
+   ruling 11 notes the one addition the build made.
+2. **Next is 4e**: the actions conversation in `scripts/analyst_trials.py`, run live; rulings
+   1 to 13 as a decision 21 amendment; the CLAUDE.md invariant; the Phase 4 section moved out
+   of the plan ([§ The PRs](analyst-plan/README.md#the-prs)).
+3. **`actions.md` is over budget** (3,770 words). Its seam is queued in
+   `docs/dev/pending-splits.md`: split it first if 4e appends to it.
+4. **Re-run the Gemini 2.5 Flash trials** when its free tier has quota again (it passed the
    probe; every conversation then got a 429), and record the row.
-4. **CLAUDE.md has room for phase 4's invariant**: 6,395 of 6,500 words here. Past those
-   ~105 words, the next addition needs a split or a budget decision (`docs/dev/pending-splits.md`).
-5. Merge `main` into `feat/analyst` regularly; migrations only on a throwaway database.
-   The previous blocks are in
+5. **CLAUDE.md has room for phase 4's invariant**: 6,395 of 6,500 words here. Merge `main`
+   into `feat/analyst` regularly; migrations only on a throwaway database. The previous
+   blocks are in
    [roadmap-archive/handoff-2026-12-06.md](roadmap-archive/handoff-2026-12-06.md).
 
 ## Now
@@ -101,8 +101,9 @@ Plan: [analyst-plan/README.md](analyst-plan/README.md). Gate: every phase below 
     `feat/analyst`, 2026-12-06.
   - [x] 4c, `move_to_rejects` and `delete_duplicate_copies` (record: `docs/dev/analyst/actions.md`;
     rulings 6 to 9 of 2026-12-06 in the plan): PR #200 into `feat/analyst`, 2026-12-06.
-  - [ ] 4d, `caption_uncaptioned`, the first card choice of a captioning model (rulings 10
-    to 13 of 2026-12-06 in the plan).
+  - [x] 4d, `caption_uncaptioned`, the first card choice of a captioning model (record:
+    `docs/dev/analyst/actions.md`; rulings 10 to 13 of 2026-12-06 in the plan): PR #201 into
+    `feat/analyst`, 2026-12-06.
   - [ ] 4e, the trials, the decision 21 amendment and the CLAUDE.md invariant.
 - [ ] Phase 5: measure caption–image agreement, then build what measures well
   ([§ Phase 5](analyst-plan/README.md#phase-5--captionimage-agreement-measure-first)).

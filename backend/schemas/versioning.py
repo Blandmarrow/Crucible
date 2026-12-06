@@ -35,7 +35,8 @@ class VersionOut(BaseModel):
     description: str
     image_count: int
     created_at: UtcDatetime
-    source: Literal["manual", "pre_restore", "branch_init"]
+    # `analyst_action`: taken before an analyst action the user confirmed (M12).
+    source: Literal["manual", "pre_restore", "branch_init", "analyst_action"]
     is_pinned: bool
 
     model_config = {"from_attributes": True}

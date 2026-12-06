@@ -150,7 +150,7 @@ Cheap to get wrong twice, so recorded explicitly.
   page, and `OpenAIProviderOut` returns only `api_key_masked` — never the plaintext.
 - **Nothing in Crucible auto-creates a snapshot.** `versioning_mode: "auto"` selects the
   copy-on-write *storage* strategy, not automatic snapshotting; `DatasetVersion.source` is
-  `Literal["manual", "pre_restore", "branch_init"]`. A rating session therefore cannot
+  `Literal["manual", "pre_restore", "branch_init", "analyst_action"]`, the last only after an analyst action the user confirmed (M12). A rating session therefore cannot
   flood the version list, and no "should ratings trigger snapshots" question arises.
 
 **Not verified — check before relying on it:**

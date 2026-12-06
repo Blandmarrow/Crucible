@@ -1,7 +1,7 @@
 """Analyst chats (M12 phase 2). See docs/dev/analyst/chat.md."""
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, computed_field, field_validator
 
 from backend.schemas import UtcDatetime
 
@@ -74,6 +74,16 @@ class ActionOut(BaseModel):
     error: str | None = None
 
     model_config = {"from_attributes": True}
+
+    @computed_field
+    @property
+    def title(self) -> str:
+        """The card's heading at the count the reply proposed, so a card that is not
+        pending needs no preview to name itself. The preview's own `title` uses the
+        count as it is now."""
+        from backend.services.analyst_actions import action_title
+
+        return action_title(self.action, self.finding_id, self.count_at_proposal)
 
 
 class ChoiceOptionOut(BaseModel):

@@ -4,13 +4,13 @@ Phase 4 of the analyst (M12): a reply can end with a `crucible-actions` block, a
 becomes an action on one finding's images that runs only when the user confirms it, and
 always after a snapshot. This file covers the block and its parser, which actions are kept,
 the `chat_actions` table, the registry, preview, confirm, reject and undo, the
-`analyst_action` job and the startup sweep. The design and the user's rulings are in
+`analyst_action` job and the startup sweep, and the card that confirms it. The design and the user's rulings are in
 [../analyst-plan/README.md](../analyst-plan/README.md) § Phase 4; the notes block this one is
 modelled on is [proposals.md](proposals.md); the context that lists the findings is
 [chat.md](chat.md); the family hub is [../analyst.md](../analyst.md).
 
-4a built the backend with one action, `score`. The card, `move_to_rejects`,
-`delete_duplicate_copies` and `caption_uncaptioned` follow in 4b to 4d.
+4a built the backend with one action, `score`, and 4b the card. `move_to_rejects`,
+`delete_duplicate_copies` and `caption_uncaptioned` follow in 4c and 4d.
 
 ## Where things live
 
@@ -21,7 +21,10 @@ modelled on is [proposals.md](proposals.md); the context that lists the findings
 - `backend/models/chat.py::ChatAction`, migration `e3a7c5d1f9b2`.
 - `backend/routers/chats.py`: `GET /chats/{id}/actions/{aid}/preview`,
   `POST …/confirm` with `{expected_count, choice}`, and `POST …/reject` and `…/undo`.
-- `backend/schemas/chat.py`: `ActionOut` (on every `ChatMessageOut` as `actions`),
+- `frontend/src/components/chat/ActionList.tsx`: the card; the types, calls and `stripBlocks`
+  are in `frontend/src/api/chats.ts`.
+- `backend/schemas/chat.py`: `ActionOut` (on every `ChatMessageOut` as `actions`, with a computed
+  `title` at `count_at_proposal`),
   `ActionPreviewOut`, `ChoiceOut`, `ActionConfirm`, and the manifest's `actions_offered`.
 
 ## The block
@@ -66,7 +69,8 @@ hold half a block. A parsed line is stored as a pending action only when all of 
 duplicates finding counts groups, and its action deletes copies.
 
 **The stored reply keeps its block**; `note_proposals.strip_blocks` removes both fences for
-the backend's own use. The frontend does not hide the actions block until 4b.
+the backend's own use, and the frontend's `stripBlocks` hides both from the displayed text,
+even mid-stream.
 
 ## The registry
 
@@ -166,6 +170,39 @@ out on this job's id.
 sweep. An action left `running` by a crash becomes `failed`, pointing at its snapshot, since
 its job did not survive the restart.
 
+## The card
+
+`ActionList` renders a reply's actions under its note proposals. A card's heading is
+`ActionOut.title`; only a **pending** card fetches the preview, which supplies the count as
+it is now, "Show images" (the finding's `filter_spec`, through ChatPage's
+`FilteredImagesModal`), the checks, the choices and the refusals. Confirm stays off while
+there is a refusal or a choice with no value, and sends the preview's count as
+`expected_count`; a 409 refreshes the preview, so a changed count shows before the user
+confirms again. Three rulings of 2026-12-06:
+
+- **A pending card on an older reply stays live.** Confirm recounts first, so its age is no
+  risk.
+- **The finished card links the Versions page**, not one version: it names the snapshot by
+  name or time (`GET …/versions/{id}`), and says so when the snapshot has been deleted since.
+- **The card follows the score job too.** The action is `done` once the job is queued, so
+  `result.score_job_id` is read from `jobStore` (live) and `GET /jobs/{id}` (durable,
+  re-read when the live status ends and polled every 5 s until it does), and the card says
+  whether the scoring finished, failed or was stopped.
+
+**What refreshes a card**: `TopBar`, when an `analyst_action` job ends, invalidates every
+`["chat"]` detail, the dataset's `["versions"]` and its `["branches"]`. The branches
+matter: a never-branched dataset's first snapshot creates `main`, and the sidebar's cached
+empty list otherwise left the Versions page saying "No snapshots yet". The job is also in
+`IMAGE_MODIFYING_JOB_TYPES`, for 4c's file actions. `VersionsPage`'s `SOURCE_BADGE`
+shows the snapshot as **Analyst action**; `VersionOut.source` lists `analyst_action`, and
+before 4b it did not, so a dataset with an analyst snapshot answered 500 for its whole
+version list.
+
+`frontend/e2e/chat-actions.spec.ts` drives the card against the fake LLM's `actions`
+reply: confirmed with versioning on, and refused with it off. The score job needs torch, which
+e2e lacks, so the journey accepts its ending `completed` or `failed` and checks only that
+the card reports it.
+
 ## Tests
 
 `backend/tests/test_chat_actions.py`: the parser (forgiving forms, the malformed corpus, a
@@ -179,5 +216,6 @@ snapshot running nothing, and the snapshot asked for complete and marked as the 
 a refusal from the action keeping the snapshot; the checks and the pre-selected model per
 finding; checks that changed since the card refused; a score job that queues nothing ending
 the action stale; a queued action cancelled, and versioning turned off while it waits; not
-retryable; the startup sweep; and a chat deleted while its job waits. The score job itself is replaced by a recorder there,
+retryable; the startup sweep; a chat deleted while its job waits; and the analyst snapshot
+read back from the versions routes. The score job itself is replaced by a recorder there,
 since a real one would load models.

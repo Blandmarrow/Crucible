@@ -1,5 +1,6 @@
 import client from "./client";
 import { apiErrorDetail } from "../utils/apiError";
+import type { FilterSpec } from "./health";
 
 /** What the analyst's context can carry, each behind its own toggle. `images` is
  *  reserved for a vision phase: the server refuses to turn it on. Mirrors
@@ -92,17 +93,68 @@ export const NOTE_SECTION_LABELS: Record<Proposal["section"], string> = {
   about_me: "About me",
 };
 
-/** A reply's `crucible-notes` blocks, closed or not, as
- *  `backend/services/note_proposals.py::BLOCK_RE`: hidden from the displayed text,
- *  which shows the parsed proposals instead. A closing fence counts only at the start
- *  of a line; the end of the text closes an unclosed block. */
-const NOTES_BLOCK = /```[ \t]*crucible-notes[ \t]*\r?\n[\s\S]*?(?:^[ \t]*```|(?![\s\S]))/gim;
+export type ActionStatus = "pending" | "rejected" | "running" | "done" | "partial" | "failed" | "stale";
+
+/** One action a reply proposed, run only when the user confirms it, and always after a
+ *  snapshot (docs/dev/analyst/actions.md). */
+export interface Action {
+  id: number;
+  seq: number;
+  action: string;
+  finding_id: string;
+  /** The heading at the count the reply proposed; a pending card's preview has the
+   *  count as it is now. */
+  title: string;
+  count_at_proposal: number;
+  choice: Record<string, string> | null;
+  status: ActionStatus;
+  /** The `analyst_action` job, once confirmed. */
+  job_id: string | null;
+  /** The snapshot it took first. */
+  version_id: string | null;
+  /** `score`: `{images, checks, score_job_id, aesthetic_model}`. */
+  result: Record<string, unknown> | null;
+  error: string | null;
+}
+
+/** A choice the card asks for, from options the server gives. */
+export interface ActionChoice {
+  key: string;
+  label: string;
+  options: { value: string; label: string }[];
+  /** Pre-selected, or null to make the user pick. */
+  default: string | null;
+  note: string | null;
+}
+
+/** What confirming would do now. Fetching it changes nothing. */
+export interface ActionPreview {
+  action: Action;
+  title: string;
+  count: number;
+  filter_spec: FilterSpec | null;
+  choices: ActionChoice[];
+  /** `score`: `{checks: string[]}`. */
+  detail: Record<string, unknown>;
+  versioning_mode: string;
+  /** Why Confirm would be refused now; empty when it would go ahead. */
+  refusals: string[];
+  /** The finding has gone since the reply. */
+  stale: boolean;
+}
+
+/** A reply's `crucible-notes` and `crucible-actions` blocks, closed or not, as
+ *  `backend/services/note_proposals.py::BLOCK_RE` and `analyst_actions.BLOCK_RE`:
+ *  hidden from the displayed text, which shows the parsed proposals and action cards
+ *  instead. A closing fence counts only at the start of a line; the end of the text
+ *  closes an unclosed block. */
+const BLOCKS = /```[ \t]*crucible-(?:notes|actions)[ \t]*\r?\n[\s\S]*?(?:^[ \t]*```|(?![\s\S]))/gim;
 /** A fence line still arriving at the end of a reply being written, such as
  *  "```crucible-no": hidden until its newline shows what it opens. */
 const PARTIAL_FENCE = /(^|\n)[ \t]*```[^\n]*$/;
-export function stripNoteBlocks(text: string, writing = false): string {
+export function stripBlocks(text: string, writing = false): string {
   const shown = writing ? text.replace(PARTIAL_FENCE, "$1") : text;
-  return shown.replace(NOTES_BLOCK, "").replace(/\n{3,}/g, "\n\n").trim();
+  return shown.replace(BLOCKS, "").replace(/\n{3,}/g, "\n\n").trim();
 }
 
 /** What "Ask it to note this" sends: a narrow follow-up for a model that agreed to
@@ -127,6 +179,8 @@ export interface ChatMessage {
   related_findings: string[] | null;
   /** The reply's note proposals; empty on a user message. */
   proposals: Proposal[];
+  /** The reply's proposed actions; empty on a user message. */
+  actions: Action[];
   /** The reply's tool calls, in order; empty when it made none. */
   tool_calls: ToolCall[];
   created_at: string;
@@ -165,6 +219,7 @@ export interface ChatUpdate {
 export const chatsKey = (datasetId: string) => ["chats", datasetId] as const;
 export const chatKey = (chatId: string) => ["chat", chatId] as const;
 export const chatPreviewKey = (chatId: string) => ["chat-preview", chatId] as const;
+export const actionPreviewKey = (chatId: string, actionId: number) => ["chat-action-preview", chatId, actionId] as const;
 
 export const chatsApi = {
   list: (datasetId: string) => client.get<Chat[]>(`/datasets/${datasetId}/chats`).then((r) => r.data),
@@ -177,6 +232,12 @@ export const chatsApi = {
     client.post<ContextPreview>(`/chats/${chatId}/preview-context`, { draft }, { signal }).then((r) => r.data),
   actOnProposal: (chatId: string, proposalId: number, action: "accept" | "reject" | "undo") =>
     client.post<Proposal>(`/chats/${chatId}/proposals/${proposalId}/${action}`).then((r) => r.data),
+  actionPreview: (chatId: string, actionId: number) =>
+    client.get<ActionPreview>(`/chats/${chatId}/actions/${actionId}/preview`).then((r) => r.data),
+  confirmAction: (chatId: string, actionId: number, body: { expected_count: number; choice: Record<string, string> }) =>
+    client.post<Action>(`/chats/${chatId}/actions/${actionId}/confirm`, body).then((r) => r.data),
+  actOnAction: (chatId: string, actionId: number, verb: "reject" | "undo") =>
+    client.post<Action>(`/chats/${chatId}/actions/${actionId}/${verb}`).then((r) => r.data),
   cancel: (chatId: string, messageId: number) =>
     client.post<ChatMessage>(`/chats/${chatId}/messages/${messageId}/cancel`).then((r) => r.data),
 };

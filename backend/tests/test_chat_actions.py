@@ -137,9 +137,14 @@ def test_an_actions_reply_stores_pending_actions(fake_llm, tmp_path):
             assert [(a["action"], a["finding_id"], a["status"], a["count_at_proposal"]) for a in actions] == [
                 ("score", "unscored_technical", "pending", 1), ("score", "unscored_aesthetic", "pending", 1),
             ]
+            # Each names itself at its proposed count, so a card needs no preview to.
+            assert [a["title"] for a in actions] == [
+                "Score 1 image with no technical score", "Score 1 image with no aesthetic score",
+            ]
             # The chat's detail carries them too.
             detail = (await env.client.get(f"{API}/chats/{chat_id}")).json()
             assert len(detail["messages"][-1]["actions"]) == 2
+            assert detail["messages"][-1]["actions"][0]["title"] == actions[0]["title"]
 
             assert await _actions_reply(env, chat_id, "[[fake:actions-malformed]]") == []
 
@@ -252,6 +257,14 @@ def test_confirm_takes_a_snapshot_then_queues_the_score_job(fake_llm, tmp_path, 
             (snap,) = snapshots
             assert (snap["require_complete"], snap["source"]) == (True, "analyst_action")
             assert a.result["score_job_id"] == "recorded-score-job"
+            # The Versions page can read it, alone and in the list: a source its schema
+            # did not know made both answer 500.
+            r = await env.client.get(f"{API}/datasets/{ds['id']}/versions/{a.version_id}")
+            assert r.status_code == 200, r.text
+            assert r.json()["source"] == "analyst_action"
+            r = await env.client.get(f"{API}/datasets/{ds['id']}/versions")
+            assert r.status_code == 200, r.text
+            assert [v["id"] for v in r.json()] == [a.version_id]
 
             # Done is final: no second run, no undo of a run action.
             assert (await _confirm(env, chat_id, technical["id"], 1)).status_code == 409

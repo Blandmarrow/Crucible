@@ -112,7 +112,8 @@ export interface Action {
   job_id: string | null;
   /** The snapshot it took first. */
   version_id: string | null;
-  /** `score`: `{images, checks, score_job_id, aesthetic_model}`. */
+  /** `score`: `{images, checks, score_job_id, aesthetic_model}`; `caption_uncaptioned`:
+   *  `{images, model, caption_job_id}`; the file actions add a `summary` sentence. */
   result: Record<string, unknown> | null;
   error: string | null;
 }
@@ -121,7 +122,9 @@ export interface Action {
 export interface ActionChoice {
   key: string;
   label: string;
-  options: { value: string; label: string }[];
+  /** `note` and `warning` are shown while the option is the one picked: the style a
+   *  captioning model will use, and a model that sends the images away or bills. */
+  options: { value: string; label: string; note?: string | null; warning?: string | null }[];
   /** Pre-selected, or null to make the user pick. */
   default: string | null;
   note: string | null;
@@ -134,7 +137,7 @@ export interface ActionPreview {
   count: number;
   filter_spec: FilterSpec | null;
   choices: ActionChoice[];
-  /** `score`: `{checks: string[]}`. */
+  /** `score`: `{checks: string[]}`; any action may add `notes: string[]`, shown as they are. */
   detail: Record<string, unknown>;
   versioning_mode: string;
   /** Why Confirm would be refused now; empty when it would go ahead. */

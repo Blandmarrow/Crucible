@@ -168,21 +168,33 @@ function PendingBody({ preview: p, picked, onPick }: {
       {notes.map((n) => (
         <div key={n} style={{ color: "var(--fg-mute)" }} data-testid="action-note">{n}</div>
       ))}
-      {p.choices.map((c) => (
-        <label key={c.key} style={{ display: "flex", flexDirection: "column", gap: 3 }}>
-          <span style={{ color: "var(--fg-mute)" }}>{c.label}</span>
-          <select
-            className="select"
-            value={choiceValue(c, picked) ?? ""}
-            onChange={(e) => onPick(c.key, e.target.value)}
-            style={{ maxWidth: 320 }}
-          >
-            {choiceValue(c, picked) === null && <option value="" disabled>Pick one</option>}
-            {c.options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-          </select>
-          {c.note && <span style={{ fontSize: 11.5, color: "var(--fg-mute)" }}>{c.note}</span>}
-        </label>
-      ))}
+      {p.choices.map((c) => {
+        const value = choiceValue(c, picked);
+        const option = c.options.find((o) => o.value === value);
+        return (
+          <label key={c.key} style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+            <span style={{ color: "var(--fg-mute)" }}>{c.label}</span>
+            <select
+              className="select"
+              value={value ?? ""}
+              onChange={(e) => onPick(c.key, e.target.value)}
+              style={{ maxWidth: 320 }}
+            >
+              {value === null && <option value="" disabled>Pick one</option>}
+              {c.options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+            </select>
+            {c.note && <span style={{ fontSize: 11.5, color: "var(--fg-mute)" }}>{c.note}</span>}
+            {/* What the picked option means: a captioning model's style, and whether it
+                sends the images off the machine or bills each call. */}
+            {option?.note && (
+              <span style={{ fontSize: 11.5, color: "var(--fg-mute)" }} data-testid="action-option-note">{option.note}</span>
+            )}
+            {option?.warning && (
+              <span style={{ fontSize: 11.5, color: "var(--warn)" }} data-testid="action-option-warning">{option.warning}</span>
+            )}
+          </label>
+        );
+      })}
       {p.versioning_mode === "manual" && (
         <div style={{ fontSize: 11.5, color: "var(--fg-mute)" }}>
           The snapshot reads every file first, so a large dataset waits on it.
@@ -221,12 +233,14 @@ function RunningLine({ chatId, jobId }: { chatId: string; jobId: string | null }
 /** How a confirmed action ended: its snapshot, then what it handed on, or why it failed. */
 function Outcome({ datasetId, action: a }: { datasetId: string; action: Action }) {
   const scoreJobId = typeof a.result?.score_job_id === "string" ? a.result.score_job_id : null;
+  const captionJobId = typeof a.result?.caption_job_id === "string" ? a.result.caption_job_id : null;
   // What a file action did ("Moved 12 images to rejects/…"), in the server's words.
   const summary = typeof a.result?.summary === "string" ? a.result.summary : null;
   return (
     <>
       {a.version_id && <SnapshotLine datasetId={datasetId} versionId={a.version_id} />}
-      {a.status === "done" && scoreJobId && <ScoreJobLine jobId={scoreJobId} />}
+      {a.status === "done" && scoreJobId && <HandedOnJobLine jobId={scoreJobId} words={SCORING} />}
+      {a.status === "done" && captionJobId && <HandedOnJobLine jobId={captionJobId} words={CAPTIONING} />}
       {a.status === "done" && summary && (
         <div role="status" style={{ color: "var(--good)" }} data-testid="action-summary">{summary}</div>
       )}
@@ -265,9 +279,28 @@ function SnapshotLine({ datasetId, versionId }: { datasetId: string; versionId: 
   );
 }
 
-/** The score job the action queued: the action is done once it is queued, so the card
- *  follows this job to say whether the scoring itself worked. */
-function ScoreJobLine({ jobId }: { jobId: string }) {
+/** How the card speaks of the job an action handed on. */
+interface JobWords {
+  noun: string; // "scoring job"
+  doing: string; // "Scoring"
+  finished: string;
+  stopped: string;
+  testId: string;
+}
+
+const SCORING: JobWords = {
+  noun: "scoring job", doing: "Scoring", finished: "Scoring finished.",
+  stopped: "Scoring was stopped. Scores already written are kept.", testId: "action-score-job",
+};
+
+const CAPTIONING: JobWords = {
+  noun: "captioning job", doing: "Captioning", finished: "Captioning finished.",
+  stopped: "Captioning was stopped. Captions already written are kept.", testId: "action-caption-job",
+};
+
+/** The job the action queued (a score or caption job): the action is done once it is
+ *  queued, so the card follows this job to say whether the work itself went through. */
+function HandedOnJobLine({ jobId, words }: { jobId: string; words: JobWords }) {
   const live = useJobStore((s) => s.activeJobs.get(jobId));
   const { data: job, error, refetch } = useQuery({
     queryKey: ["job", jobId],
@@ -289,28 +322,45 @@ function ScoreJobLine({ jobId }: { jobId: string }) {
   let text: string;
   let color = "var(--fg-mute)";
   if (!live && httpStatus(error) === 404) {
-    text = "The scoring job's record has been cleared since.";
+    text = `The ${words.noun}'s record has been cleared since.`;
   } else if (!live && error) {
-    text = apiErrorDetail(error, "Could not read the scoring job.");
+    text = apiErrorDetail(error, `Could not read the ${words.noun}.`);
+  } else if (status === "completed" && !(job && TERMINAL_JOB_STATUSES.has(job.status))) {
+    // The stream says it ended; its failure count is on the row, read again just now.
+    text = `${words.doing} finished; checking the result…`;
+  } else if (status === "completed" && failedItems(job) > 0) {
+    // A caption job ends `completed` even when images failed: they are counted in its
+    // result, and a provider that is down fails every one of them (PM-023).
+    const failed = failedItems(job);
+    const summary = typeof job?.result_data?.failure_summary === "string" ? ` ${job.result_data.failure_summary}` : "";
+    text = `${words.doing} finished, but ${failed} of ${job?.total_items ?? failed} failed.${summary}`;
+    color = job && failed >= job.total_items ? "var(--bad)" : "var(--warn)";
   } else if (status === "completed") {
-    text = "Scoring finished.";
+    text = words.finished;
     color = "var(--good)";
   } else if (status === "failed") {
-    text = `Scoring failed: ${job?.error_msg || live?.message || "see Logs"}`;
+    text = `${words.doing} failed: ${job?.error_msg || live?.message || "see Logs"}`;
     color = "var(--bad)";
   } else if (status === "cancelled") {
-    text = "Scoring was stopped. Scores already written are kept.";
+    text = words.stopped;
     color = "var(--warn)";
   } else if (status === "running") {
-    text = `Scoring…${live && live.total > 0 ? ` ${live.done} of ${live.total}` : ""}`;
+    text = `${words.doing}…${live && live.total > 0 ? ` ${live.done} of ${live.total}` : ""}`;
   } else {
-    text = "Scoring is waiting for the job queue.";
+    text = `${words.doing} is waiting for the job queue.`;
   }
   return (
-    <div role="status" style={{ color }} data-testid="action-score-job" data-status={status ?? "pending"}>
+    <div role="status" style={{ color }} data-testid={words.testId} data-status={status ?? "pending"}>
       {text}
     </div>
   );
+}
+
+/** How many items a finished job counted as failed (`result_data.failed_count`, written
+ *  by a caption job), 0 when it says nothing. */
+function failedItems(job: { result_data?: Record<string, unknown> | null } | undefined): number {
+  const n = Number(job?.result_data?.failed_count ?? 0);
+  return Number.isFinite(n) && n > 0 ? n : 0;
 }
 
 /** The value a choice has now: the user's pick if it is still offered, else the default. */

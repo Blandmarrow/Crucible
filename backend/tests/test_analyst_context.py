@@ -5,6 +5,7 @@ the chat's override and through the provider's, no disabled category's sentinel 
 the messages — not from the context, and not from an earlier reply in the history — and
 no absolute path or unread column ever does.
 """
+import re
 import ast
 import inspect
 import itertools
@@ -214,7 +215,9 @@ def test_sample_is_stratified_capped_truncated_and_stable(tmp_path):
             assert [m.content for m in first.messages] == [m.content for m in second.messages]
 
             system = first.messages[0].content
-            sample = [line for line in system.splitlines() if ": cap" in line]
+            # The sample's own lines, "…: cap07 word…"; a bare ": cap" also matches the action
+            # section's "caption_uncaptioned: caption the images…".
+            sample = [line for line in system.splitlines() if re.search(r": cap[0-9][0-9]( |$)", line)]
             assert len(sample) == CAPTION_SAMPLE_SIZE
             assert first.manifest.categories["captions"].items == CAPTION_SAMPLE_SIZE
             # The shortest and the longest stratum are both represented: 26 rows in 20

@@ -480,6 +480,9 @@ async def confirm(db: AsyncSession, chat: Chat, a: ChatAction, body: ActionConfi
                                  f"{body.expected_count}. Check them and confirm again.")
     # What the card showed, pinned in the job: the job refuses to run anything else.
     detail = await action.detail_for(db, chat.dataset_id, f)
+    if body.detail is not None and body.detail != detail:
+        raise HTTPException(409, "What this action would run has changed since the card was shown. "
+                                 "Check it and confirm again.")
     await _claim(db, a, "pending", "running")
     a.choice = choice or None
     title = action.title(f.id, n)

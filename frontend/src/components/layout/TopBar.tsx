@@ -359,6 +359,11 @@ export default function TopBar() {
         // which one: a chat's detail is one cheap query, and few are open. Branches too:
         // the snapshot moves the branch head, and a never-branched dataset's first
         // snapshot creates main, which the sidebar's cached list would otherwise hide.
+        // A pending action card's preview lists what would refuse a confirm now ("busy")
+        // and the checks a score runs, and any job ending can change either: a snapshot,
+        // restore or prune releases `busy`, a score job adds the scores that pick the
+        // checks. Only mounted pending cards hold one, so this costs a request per card.
+        qc.invalidateQueries({ queryKey: ["chat-action-preview"] });
         if (progress.job_type === "analyst_action") {
           qc.invalidateQueries({ queryKey: ["chat"] });
           if (progress.dataset_id) {

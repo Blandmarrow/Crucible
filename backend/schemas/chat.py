@@ -128,6 +128,9 @@ class ActionConfirm(BaseModel):
     # The count the card showed: a scope that changed since is refused, not run.
     expected_count: int = Field(..., ge=0)
     choice: dict[str, str] = Field(default_factory=dict)
+    # The `detail` the card showed (the checks a score runs). Confirm refuses when it has
+    # changed since, so a check the card did not list never runs. The card always sends it.
+    detail: dict | None = None
 
 
 class ToolCallOut(BaseModel):

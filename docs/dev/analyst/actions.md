@@ -123,7 +123,10 @@ two that make it `stale`:
    (`ensure_not_busy`).
 4. The recount: none left makes the row `stale`; over `SELECT_ALL_ID_CAP` is refused, never
    cut short; **a count other than `expected_count` is a 409** naming both, so the user never
-   confirms a number that is no longer true.
+   confirms a number that is no longer true. **So is a `detail` other than the one the card
+   sent** (the checks a score runs): a count can stay the same while the scope gains the
+   score that turns on another check, and a check the card did not list never runs. The
+   field is optional in the schema, and the card always sends it.
 5. **The claim**, `pending` to `running` with a conditional `UPDATE`, as
    `note_proposals._claim` does. The row is the idempotency key: a double click or a second
    pane gets the 409, and the action runs once.
@@ -177,22 +180,28 @@ its job did not survive the restart.
 it is now, "Show images" (the finding's `filter_spec`, through ChatPage's
 `FilteredImagesModal`), the checks, the choices and the refusals. Confirm stays off while
 there is a refusal or a choice with no value, and sends the preview's count as
-`expected_count`; a 409 refreshes the preview, so a changed count shows before the user
-confirms again. Three rulings of 2026-12-06:
+`expected_count` and its `detail`; a 409 refreshes the preview, so a changed count or check
+list shows before the user confirms again. Three rulings of 2026-12-06:
 
 - **A pending card on an older reply stays live.** Confirm recounts first, so its age is no
   risk.
 - **The finished card links the Versions page**, not one version: it names the snapshot by
-  name or time (`GET …/versions/{id}`), and says so when the snapshot has been deleted since.
+  name or time (`GET …/versions/{id}`), and says so when that answers 404 (deleted since).
 - **The card follows the score job too.** The action is `done` once the job is queued, so
   `result.score_job_id` is read from `jobStore` (live) and `GET /jobs/{id}` (durable,
   re-read when the live status ends and polled every 5 s until it does), and the card says
-  whether the scoring finished, failed or was stopped.
+  whether the scoring finished, failed or was stopped. An error stops the polling: finished
+  jobs are swept after 30 days, and a 404 reads as the job's record cleared.
 
 **What refreshes a card**: `TopBar`, when an `analyst_action` job ends, invalidates every
 `["chat"]` detail, the dataset's `["versions"]` and its `["branches"]`. The branches
 matter: a never-branched dataset's first snapshot creates `main`, and the sidebar's cached
-empty list otherwise left the Versions page saying "No snapshots yet". The job is also in
+empty list otherwise left the Versions page saying "No snapshots yet". **Any** job that ends
+invalidates the `["chat-action-preview"]` prefix: a snapshot, restore or prune releases
+`busy`, and a score job can change the checks, so a pending card's refusal or list would
+otherwise stay stale. A card whose row still reads `running` after its job ended (a queued
+job cancelled, or an outcome settled after TopBar's refetch) shows "Finishing…" and reads
+the chat again at 1 s and 4 s. The job is also in
 `IMAGE_MODIFYING_JOB_TYPES`, for 4c's file actions. `VersionsPage`'s `SOURCE_BADGE`
 shows the snapshot as **Analyst action**; `VersionOut.source` lists `analyst_action`, and
 before 4b it did not, so a dataset with an analyst snapshot answered 500 for its whole
@@ -217,5 +226,5 @@ a refusal from the action keeping the snapshot; the checks and the pre-selected 
 finding; checks that changed since the card refused; a score job that queues nothing ending
 the action stale; a queued action cancelled, and versioning turned off while it waits; not
 retryable; the startup sweep; a chat deleted while its job waits; and the analyst snapshot
-read back from the versions routes. The score job itself is replaced by a recorder there,
+read back from the versions routes; and confirm refusing checks that changed since the card. The score job itself is replaced by a recorder there,
 since a real one would load models.

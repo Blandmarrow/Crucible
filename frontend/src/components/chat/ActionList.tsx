@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import toast from "react-hot-toast";
 import { actionPreviewKey, chatKey, chatsApi, type Action, type ActionChoice, type ActionPreview } from "../../api/chats";
@@ -49,6 +49,8 @@ function ActionCard({ chatId, datasetId, action: a, onShowImages }: {
   const qc = useQueryClient();
   const pending = a.status === "pending";
   // Only a pending card asks what confirming would do now; the others say what happened.
+  // TopBar refreshes it whenever a job on any dataset ends, since a job ending can lift a
+  // refusal ("busy") or change the checks.
   const { data: preview, error: previewError } = useQuery({
     queryKey: actionPreviewKey(chatId, a.id),
     queryFn: () => chatsApi.actionPreview(chatId, a.id),
@@ -56,6 +58,8 @@ function ActionCard({ chatId, datasetId, action: a, onShowImages }: {
     retry: false,
   });
   const [picked, setPicked] = useState<Record<string, string>>({});
+  // Several cards repeat the same buttons: each names its own action to a screen reader.
+  const titleId = useId();
 
   const refresh = () => Promise.all([
     qc.invalidateQueries({ queryKey: chatKey(chatId) }),
@@ -63,7 +67,8 @@ function ActionCard({ chatId, datasetId, action: a, onShowImages }: {
   ]);
   const confirm = useMutation({
     mutationFn: (p: ActionPreview) =>
-      chatsApi.confirmAction(chatId, a.id, { expected_count: p.count, choice: resolveChoice(p.choices, picked) }),
+      // The detail too: the server refuses checks that changed since the card showed them.
+      chatsApi.confirmAction(chatId, a.id, { expected_count: p.count, choice: resolveChoice(p.choices, picked), detail: p.detail }),
     onSettled: refresh,
     // A count that changed since is refused: the refreshed preview shows the new one.
     onError: (err) => toast.error(apiErrorDetail(err, "Could not run the action")),
@@ -87,15 +92,17 @@ function ActionCard({ chatId, datasetId, action: a, onShowImages }: {
       style={{ padding: "8px 12px", display: "flex", flexDirection: "column", gap: 6, fontSize: 12.5, opacity: muted ? 0.7 : 1 }}
     >
       <div style={{ display: "flex", gap: 10, alignItems: "flex-start" }}>
-        <strong style={{ flex: 1, minWidth: 0, overflowWrap: "anywhere" }}>{title}</strong>
+        <strong id={titleId} style={{ flex: 1, minWidth: 0, overflowWrap: "anywhere" }}>{title}</strong>
         {pending && preview?.filter_spec && !preview.stale && (
-          <button className="btn sm ghost" onClick={() => onShowImages(preview.title, preview.filter_spec!)}>Show images</button>
+          <button className="btn sm ghost" aria-describedby={titleId} onClick={() => onShowImages(preview.title, preview.filter_spec!)}>
+            Show images
+          </button>
         )}
       </div>
 
       {pending && (
         previewError ? (
-          <div role="alert" style={{ color: "var(--bad)" }}>{apiErrorDetail(previewError, "Could not check this action")}</div>
+          <div role="status" style={{ color: "var(--bad)" }}>{apiErrorDetail(previewError, "Could not check this action")}</div>
         ) : !preview ? (
           <div style={{ color: "var(--fg-mute)" }}>Checking…</div>
         ) : preview.stale ? (
@@ -109,7 +116,7 @@ function ActionCard({ chatId, datasetId, action: a, onShowImages }: {
         )
       )}
 
-      {a.status === "running" && <RunningLine jobId={a.job_id} />}
+      {a.status === "running" && <RunningLine chatId={chatId} jobId={a.job_id} />}
       {(a.status === "done" || a.status === "partial" || a.status === "failed" || a.status === "stale") && (
         <Outcome datasetId={datasetId} action={a} />
       )}
@@ -118,6 +125,7 @@ function ActionCard({ chatId, datasetId, action: a, onShowImages }: {
         {pending && !stale && (
           <button
             className="btn sm primary"
+            aria-describedby={titleId}
             disabled={busy || !preview || preview.refusals.length > 0 || !choiceComplete(preview.choices, picked)}
             onClick={() => preview && confirm.mutate(preview)}
           >
@@ -125,12 +133,12 @@ function ActionCard({ chatId, datasetId, action: a, onShowImages }: {
           </button>
         )}
         {pending && (
-          <button className="btn sm ghost" disabled={busy} onClick={() => act.mutate("reject")}>Reject</button>
+          <button className="btn sm ghost" aria-describedby={titleId} disabled={busy} onClick={() => act.mutate("reject")}>Reject</button>
         )}
         {a.status === "rejected" && (
           <>
             <span style={{ fontSize: 12, color: "var(--fg-dim)" }}>Rejected</span>
-            <button className="btn sm ghost" disabled={busy} onClick={() => act.mutate("undo")}>Undo</button>
+            <button className="btn sm ghost" aria-describedby={titleId} disabled={busy} onClick={() => act.mutate("undo")}>Undo</button>
           </>
         )}
       </div>
@@ -182,12 +190,24 @@ function PendingBody({ preview: p, picked, onPick }: {
 }
 
 /** The action's own job: the snapshot, then handing the work on. */
-function RunningLine({ jobId }: { jobId: string | null }) {
+function RunningLine({ chatId, jobId }: { chatId: string; jobId: string | null }) {
+  const qc = useQueryClient();
   const live = useJobStore((s) => (jobId ? s.activeJobs.get(jobId) : undefined));
+  const ended = !!live && TERMINAL_JOB_STATUSES.has(live.status);
+  // The job has ended but the row still reads running: a queued job the user cancelled
+  // (the cancel route settles the row, while the job's real terminal event waits for the
+  // worker), or an outcome settled just after the event TopBar refetched on. Read the
+  // row again.
+  useEffect(() => {
+    if (!ended) return;
+    const timers = [1000, 4000].map((ms) =>
+      setTimeout(() => void qc.invalidateQueries({ queryKey: chatKey(chatId) }), ms));
+    return () => timers.forEach(clearTimeout);
+  }, [ended, qc, chatId]);
   const percent = live?.status === "running" && live.total > 0 ? ` ${Math.round(live.percent)}%` : "";
   return (
     <div style={{ color: "var(--fg-mute)" }} data-testid="action-running">
-      {live?.status === "pending" ? "Waiting for the job queue…" : `Taking a snapshot…${percent}`}
+      {ended ? "Finishing…" : live?.status === "pending" ? "Waiting for the job queue…" : `Taking a snapshot…${percent}`}
     </div>
   );
 }
@@ -200,7 +220,7 @@ function Outcome({ datasetId, action: a }: { datasetId: string; action: Action }
       {a.version_id && <SnapshotLine datasetId={datasetId} versionId={a.version_id} />}
       {a.status === "done" && scoreJobId && <ScoreJobLine jobId={scoreJobId} />}
       {a.status !== "done" && (
-        <div role={a.status === "failed" ? "alert" : undefined} style={{ color: a.status === "failed" ? "var(--bad)" : "var(--warn)" }} data-testid="action-outcome">
+        <div role="status" style={{ color: a.status === "failed" ? "var(--bad)" : "var(--warn)" }} data-testid="action-outcome">
           {a.error || ENDED[a.status]}
         </div>
       )}
@@ -211,20 +231,21 @@ function Outcome({ datasetId, action: a }: { datasetId: string; action: Action }
 /** The snapshot the action took first, with the way to it: a restore is the undo. */
 function SnapshotLine({ datasetId, versionId }: { datasetId: string; versionId: string }) {
   const { go } = usePaneNavigate();
-  const { data: version, isError } = useQuery({
+  const { data: version, error } = useQuery({
     queryKey: ["version", datasetId, versionId],
     queryFn: () => versioningApi.getVersion(datasetId, versionId),
     retry: false,
-    staleTime: Infinity,
   });
+  // Only a 404 means the snapshot is gone; any other error says nothing about it.
+  const deleted = httpStatus(error) === 404;
   return (
     <div style={{ display: "flex", gap: 8, alignItems: "center", color: "var(--fg-mute)" }} data-testid="action-snapshot">
       <span style={{ flex: 1, minWidth: 0 }}>
-        {isError
+        {deleted
           ? "Its snapshot has been deleted since."
           : `Snapshot taken${version ? `: ${version.name || new Date(version.created_at).toLocaleString()}` : ""}. Restore it to undo.`}
       </span>
-      {!isError && (
+      {!deleted && (
         <button className="btn sm ghost" onClick={() => go(`/datasets/${datasetId}/versions`, { page: "versions", datasetId })}>
           Versions
         </button>
@@ -237,12 +258,16 @@ function SnapshotLine({ datasetId, versionId }: { datasetId: string; versionId: 
  *  follows this job to say whether the scoring itself worked. */
 function ScoreJobLine({ jobId }: { jobId: string }) {
   const live = useJobStore((s) => s.activeJobs.get(jobId));
-  const { data: job, refetch } = useQuery({
+  const { data: job, error, refetch } = useQuery({
     queryKey: ["job", jobId],
     queryFn: () => jobsApi.get(jobId),
+    retry: false,
     // The global job stream carries the live progress; this is the durable row, read
     // again once the stream says the job ended, and polled slowly in case it never does.
-    refetchInterval: (q) => (q.state.data && TERMINAL_JOB_STATUSES.has(q.state.data.status) ? false : 5000),
+    // An error stops the polling: finished jobs are swept after 30 days, and an old chat
+    // would otherwise ask for a row that is gone every 5 s.
+    refetchInterval: (q) =>
+      q.state.status === "error" || (q.state.data && TERMINAL_JOB_STATUSES.has(q.state.data.status)) ? false : 5000,
   });
   const liveEnded = !!live && TERMINAL_JOB_STATUSES.has(live.status);
   useEffect(() => {
@@ -252,7 +277,11 @@ function ScoreJobLine({ jobId }: { jobId: string }) {
   const status = job && TERMINAL_JOB_STATUSES.has(job.status) ? job.status : live?.status ?? job?.status;
   let text: string;
   let color = "var(--fg-mute)";
-  if (status === "completed") {
+  if (!live && httpStatus(error) === 404) {
+    text = "The scoring job's record has been cleared since.";
+  } else if (!live && error) {
+    text = apiErrorDetail(error, "Could not read the scoring job.");
+  } else if (status === "completed") {
     text = "Scoring finished.";
     color = "var(--good)";
   } else if (status === "failed") {
@@ -267,7 +296,7 @@ function ScoreJobLine({ jobId }: { jobId: string }) {
     text = "Scoring is waiting for the job queue.";
   }
   return (
-    <div role={status === "failed" ? "alert" : undefined} style={{ color }} data-testid="action-score-job" data-status={status ?? "pending"}>
+    <div role="status" style={{ color }} data-testid="action-score-job" data-status={status ?? "pending"}>
       {text}
     </div>
   );
@@ -291,6 +320,11 @@ function resolveChoice(choices: ActionChoice[], picked: Record<string, string>):
     if (v !== null) out[c.key] = v;
   }
   return out;
+}
+
+/** An axios error's HTTP status, if it has one. */
+function httpStatus(err: unknown): number | undefined {
+  return (err as { response?: { status?: number } } | null)?.response?.status;
 }
 
 function joinWords(words: string[]): string {

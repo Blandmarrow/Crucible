@@ -680,6 +680,37 @@ def test_checks_that_changed_since_the_card_are_not_run(fake_llm, tmp_path, monk
     run(scenario())
 
 
+def test_confirm_refuses_checks_that_changed_since_the_card(fake_llm, tmp_path, monkeypatch):
+    calls = _record_score_jobs(monkeypatch)
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds, _prov, chat_id = await _setup(env)
+            await _versioning(env, "auto")
+            await _set_scores(env, ds["id"], [{"scores_stale": True, "blur_score": 1.0}])
+            fake_llm.replies.append(Reply(text="```crucible-actions\nscore stale_scores\n```"))
+            _r, events = await _send(env, chat_id, "Fix it")
+            (stale,) = events[-1][1]["actions"]
+            shown = (await _preview(env, chat_id, stale["id"]))["detail"]
+            assert shown == {"checks": ["technical"]}
+            # An aesthetic score arrives after the card was shown; the count is unchanged,
+            # so only the detail the card sends can catch it.
+            await _set_scores(env, ds["id"], [{"aesthetic_score": 5.0, "aesthetic_model": "laion"}])
+            r = await env.client.post(f"{API}/chats/{chat_id}/actions/{stale['id']}/confirm",
+                                      json={"expected_count": 1, "choice": {}, "detail": shown})
+            assert r.status_code == 409 and "changed since the card" in r.json()["detail"]
+            assert (await _action(env, stale["id"])).status == "pending"
+            assert calls == []
+            # With the card's new detail it runs.
+            fresh = (await _preview(env, chat_id, stale["id"]))["detail"]
+            assert fresh == {"checks": ["technical", "aesthetic"]}
+            r = await env.client.post(f"{API}/chats/{chat_id}/actions/{stale['id']}/confirm",
+                                      json={"expected_count": 1, "choice": {}, "detail": fresh})
+            assert r.status_code == 200, r.text
+
+    run(scenario())
+
+
 def test_a_score_job_that_queues_nothing_ends_the_action_stale(fake_llm, tmp_path, monkeypatch):
     _record_score_jobs(monkeypatch, job_id=None)
 

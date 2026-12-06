@@ -79,47 +79,68 @@
       captions tool imports it late, and M8 stage 8 (split `images.py`) gives it a home.
     - Rejected: `role=tool` rows; replaying earlier tool exchanges within the history
       budget, withheld per category.
-  - **2026-12-05 and 2026-12-06, by the user: phase 4's actions.** Thirteen rulings made
-    while planning the actions, three on the card made while building it, and two calls the
-    4d build made within them. All built in PRs #198 to #201; the record is
-    `docs/dev/analyst/actions.md`. One design choice from the plan the user approved on
-    2026-12-05 frames them:
-    - **A model proposes an action in a fenced `crucible-actions` block, not a tool call.**
-      A block works for every model, where a tool works only for one that passed the probe,
-      and a proposal is a final output the model never reads back.
-    - **Four actions**: `score` (unscored aesthetic or technical, stale scores),
-      `move_to_rejects` (the six flag findings), `delete_duplicate_copies` and
-      `caption_uncaptioned`.
-    - **A card may ask for a choice from a list the server gives**, never the model, and
-      confirm checks the choice against that list.
-    - **An action's scope is a finding id only**, the finding's own `filter_spec`. This
-      narrows the first design's "finding ids or `FilterSpec`s": a `FilterSpec` parameter
-      waits until an action needs a scope no finding gives.
-    - **Re-scoring stale images runs every check their scores came from**, since an image
-      loses its stale mark only when every score it holds is measured again in one job. The
-      card lists the checks.
-    - **The aesthetic model starts on the one most of the scope already used**; an unscored
-      scope starts on nothing.
-    - **The survivor of a duplicate group is a card choice**, *Keep best* (pre-selected) or
-      *Keep first*, with the Quality page's rules for each.
-    - **A reject keeps its folder under `rejects/`**, the run gate's shape, so it can be put
-      back by hand, **and is flagged `gate_rejected`** with the finding as its reason.
-    - **The health report's flag findings stop counting images under `rejects/`**, so the
-      analyst stops offering the same move.
-    - **Captioning uses the Captioning page's saved setup**, with five parts that never
-      apply: the scope, `overwrite`, `rename_on_caption`, `delimiter_mode` (always
-      `overwrite`) and the extra pipeline steps. With nothing saved, the job's defaults.
-    - **The captioning model list is the server's**: local captioners, WD14, what Ollama
-      reports then, and each provider at its `default_model`. The build added a provider at
-      the model the setup saved for it, since that value is the user's.
-    - **The card starts on the saved captioning model** when it is on the list.
-    - **The saved style is kept where the model offers it**, else the model's first; the
-      build kept it as it is for a model with no style list on the page (Ollama, a
-      provider), since the style also decides the tag handling after the reply.
-    - **A remote or billed provider gets a warning on the card, and nothing more.**
-    - **A pending card on an older reply stays live**, since confirm recounts first.
-    - **The finished card links the Versions page**, naming the snapshot, not one version.
-    - **The card follows the job an action hands on to** (score or caption) and says how
-      it ended, failures within a completed job included.
-    - Rejected: a `FilterSpec` parameter for now; a per-provider opt-in or call cap for a
-      remote or billed captioner; a free-text model name on the card.
+  - **2026-12-05, with additions to 2026-12-06, by the user: phase 4's actions.** Built in
+    PRs #198 to #201 and 4e's wrap-up; the record is `docs/dev/analyst/actions.md` and
+    `action-kinds.md`. The numbers are the ones the code, tests and docs cite as "ruling N".
+    The design they sit in, from the plan merged as PR #197, makes a proposal a fenced
+    `crucible-actions` block, not a tool call: a block works for every model, where a tool
+    works only for one that passed the probe, and a proposal is a final output the model
+    never reads back.
+
+    Before 4a, 2026-12-05:
+
+    1. **Four actions**: `score` (`unscored_aesthetic`, `unscored_technical`,
+       `stale_scores`), `move_to_rejects` (the six flag findings), `delete_duplicate_copies`
+       (`duplicates`) and `caption_uncaptioned` (`uncaptioned`).
+    2. **A card may ask for a choice from a list the server gives**, never the model, and
+       confirm checks the choice against that list.
+    3. **An action's scope is a finding id only**, the finding's own `filter_spec`. This
+       narrows the first design's "finding ids or `FilterSpec`s": a `FilterSpec` parameter
+       waits until an action needs a scope no finding gives.
+    4. **Re-scoring stale images runs every check their scores came from**, since an image
+       loses its stale mark only when every score it holds is measured again in one job;
+       with no scores held, the technical check alone. The card lists the checks.
+    5. **The aesthetic model starts on the one most of the scope already used**; an
+       unscored scope starts on nothing.
+
+    Before 4c, 2026-12-06, on the two file actions:
+
+    6. **The survivor of a duplicate group is a card choice**, *Keep best* (pre-selected) or
+       *Keep first*, with the Quality page's rules for each.
+    7. **A reject keeps its folder under `rejects/`**, the run gate's shape, so it can be put
+       back by hand.
+    8. **A moved image is flagged `gate_rejected`** with the finding as its reason, so an
+       export and a folder's kept count leave it out.
+    9. **The health report's flag findings stop counting images under `rejects/`**, so the
+       analyst stops offering the same move.
+
+    Before 4d, 2026-12-06, on `caption_uncaptioned`:
+
+    10. **Captioning uses the Captioning page's saved setup**, with five parts that never
+        apply: the scope, `overwrite`, `rename_on_caption`, `delimiter_mode` (always
+        `overwrite`) and the extra pipeline steps. With nothing saved, the job's defaults.
+        The saved style is used where the model offers it, else the model's default; the
+        4d build kept it as it is for a model with no style list on the page (Ollama, a
+        provider), since the style also decides the tag handling after the reply.
+    11. **The captioning model list is the server's**: local captioners, WD14, what Ollama
+        reports then, and each provider at its `default_model`; a provider with no default
+        model is left off. The 4d build added a provider at the model the setup saved for
+        it, since that value is the user's.
+    12. **The card starts on the saved captioning model** when it is on the list.
+    13. **A remote or billed provider gets a warning on the card, and nothing more.**
+
+    While building 4b, 2026-12-06, on the card:
+
+    14. **A pending card on an older reply stays live**, since confirm recounts first.
+    15. **The finished card links the Versions page**, naming the snapshot, not one version.
+    16. **The card follows the job an action hands on to** (score or caption) and says how
+        it ended, failures within a completed job included.
+
+    From 4e's trials, 2026-12-06:
+
+    17. **An action named alone is read as its one finding** when it takes exactly one
+        (Gemini 2.5 Flash wrote `caption_uncaptioned` bare); one that takes several is still
+        dropped, since which was meant would be a guess.
+
+    Rejected: a `FilterSpec` parameter for now; a per-provider opt-in or call cap for a
+    remote or billed captioner; a free-text model name on the card.

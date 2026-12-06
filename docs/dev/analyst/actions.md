@@ -52,7 +52,7 @@ forgiving about form and strict about meaning, as the notes parser is:
   hyphen, so "move to rejects" reads as `move_to_rejects`.
 - **Strict**: an unknown action, extra words after the finding, or a line with no finding
   is dropped. A repeated line is kept once.
-- **One exception to the strict rule (4e)**: an action named alone is read as its one
+- **One exception to the strict rule (ruling 17, 4e)**: an action named alone is read as its one
   finding when it takes exactly one, so `caption_uncaptioned` reads as `uncaptioned` and
   `delete_duplicate_copies` as `duplicates`. Gemini 2.5 Flash wrote the bare name in the
   trials ([trials.md](trials.md) § Observations). An action that takes several findings

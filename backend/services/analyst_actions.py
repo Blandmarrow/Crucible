@@ -758,13 +758,15 @@ def _names() -> str:
 
 def _line_re() -> re.Pattern:
     # The name ends at a word boundary, and a colon or spaces separate it from the finding.
-    return re.compile(rf"^(?P<action>{_names()})\b\s*(?::\s*|\s+){_FINDING}\s*\.?$", re.IGNORECASE)
+    # ASCII only: under IGNORECASE alone `ſ` matches `s` and `ı` matches `i`, and such a
+    # name, lowercased, is in no registry.
+    return re.compile(rf"^(?P<action>{_names()})\b\s*(?::\s*|\s+){_FINDING}\s*\.?$", re.IGNORECASE | re.ASCII)
 
 
 def _bare_re() -> re.Pattern:
     # An action named alone, as a model writes one that takes a single finding (Gemini 2.5
     # Flash in the 4e trials wrote `caption_uncaptioned`).
-    return re.compile(rf"^(?P<action>{_names()})\s*:?\s*\.?$", re.IGNORECASE)
+    return re.compile(rf"^(?P<action>{_names()})\s*:?\s*\.?$", re.IGNORECASE | re.ASCII)
 
 
 def parse(text: str) -> list[ParsedAction]:
@@ -786,10 +788,12 @@ def parse(text: str) -> list[ParsedAction]:
                 fid = (m.group("a") or m.group("b") or m.group("c")).lower()
             elif m := bare_re.match(line):
                 action = re.sub(r"[ _-]+", "_", m.group("action").lower())
-                only = ACTIONS[action].findings
-                if len(only) != 1:
+                known = ACTIONS.get(action)
+                # A miss must skip the line, never raise: the caller drops the whole
+                # reply's actions on an exception.
+                if known is None or len(known.findings) != 1:
                     continue
-                (fid,) = only
+                (fid,) = known.findings
             else:
                 continue
             p = ParsedAction(action, fid)

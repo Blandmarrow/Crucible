@@ -51,7 +51,7 @@ ruling, decision 21). Everything lives on `feat/analyst`:
 - Phase 4, actions behind confirmation, landed in five PRs (#198 to #201 and this wrap-up):
   the backend with `score`; the confirm card; `move_to_rejects` and
   `delete_duplicate_copies`; `caption_uncaptioned`; and the trials. Its record is
-  `docs/dev/analyst/actions.md` and the user doc `docs/analyst-chat.md`; its rulings, and why
+  `docs/dev/analyst/actions.md` and `action-kinds.md`, and the user doc `docs/analyst-chat.md`; its rulings, and why
   an action is a block and not a tool, are decision 21's amendment of 2026-12-05, and the
   rule a later contributor must not break is a CLAUDE.md key invariant.
 

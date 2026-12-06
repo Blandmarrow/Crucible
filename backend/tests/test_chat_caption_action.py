@@ -1,7 +1,7 @@
 """The analyst's `caption_uncaptioned` action (M12 phase 4d): the Captioning page's saved
 setup with ruling 10's overrides, the model a card choice from the server's list (ruling
 11), started on the saved model (ruling 12), and a warning for a remote or billed provider
-(ruling 13). The rulings are in docs/dev/analyst-plan/README.md § Phase 4; the record is
+(ruling 13). The rulings are decision 21's amendment of 2026-12-05; the record is
 docs/dev/analyst/action-kinds.md.
 
 The caption job runs for real against the fake LLM, which answers the provider's vision

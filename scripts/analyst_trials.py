@@ -27,6 +27,10 @@ Each run starts with the tool-call probe (M12 phase 3b, docs/dev/analyst/tools.m
 short calls, and reports its verdict; `--probe-only` stops there. The `tools` conversation
 asks for a lookup outright, so it fails for a model that did not pass the probe: it is
 offered no tools.
+
+The two `actions-*` conversations (M12 phase 4e, docs/dev/analyst/actions.md) ask for an
+action and pass on what the reply proposes. Nothing is confirmed: confirming loads GPU
+models or a vision captioner, and the e2e journeys cover that side.
 """
 from __future__ import annotations
 
@@ -75,7 +79,18 @@ CONVERSATIONS = [
     ("tools",
      "Use your tools to read the captions of the images in [[finding:low_resolution]], then tell "
      "me in two sentences what you notice about those captions.", "tools"),
+    # Phase 4: the reply proposes an action in a `crucible-actions` block, and passes on
+    # exactly the actions listed. The synthetic dataset has no scores, flags or
+    # duplicates, so these two are the actions it has findings for.
+    ("actions-caption", "Caption the images that have no caption yet.", "actions-caption"),
+    ("actions-score", "Score every image that has not been scored yet.", "actions-score"),
 ]
+
+# The actions each `actions-*` conversation passes on, as "action finding_id".
+EXPECTED_ACTIONS = {
+    "actions-caption": {"caption_uncaptioned uncaptioned"},
+    "actions-score": {"score unscored_aesthetic", "score unscored_technical"},
+}
 
 
 @dataclass
@@ -90,6 +105,8 @@ class Result:
     refs_valid: int = 0
     refs_invented: list[str] = field(default_factory=list)
     proposals: list[str] = field(default_factory=list)
+    # The reply's stored actions as "action finding_id".
+    actions: list[str] = field(default_factory=list)
     # The reply's tool calls as "name" or "name (error)".
     tools: list[str] = field(default_factory=list)
     passed: bool = False
@@ -170,6 +187,7 @@ async def trial(cfg: dict, pause: float, probe_only: bool = False) -> tuple[dict
                 res.refs_valid = sum(1 for x in refs if x in known)
                 res.refs_invented = sorted({x for x in refs if x not in known})
                 res.proposals = [f"{p['op']} {p['section']}" for p in final.get("proposals") or []]
+                res.actions = [f"{a['action']} {a['finding_id']}" for a in final.get("actions") or []]
                 calls = final.get("tool_calls") or []
                 res.tools = [c["name"] + ("" if c["status"] == "ok" else " (error)") for c in calls]
                 ok = final["status"] == "complete" and not final.get("error_kind")
@@ -177,6 +195,10 @@ async def trial(cfg: dict, pause: float, probe_only: bool = False) -> tuple[dict
                     res.passed = ok and res.refs_valid > 0 and not res.refs_invented
                 elif check == "notes-add":
                     res.passed = ok and "add decision" in res.proposals
+                elif check in EXPECTED_ACTIONS:
+                    # Exactly the expected actions, each once, and no invented finding.
+                    res.passed = (ok and sorted(res.actions) == sorted(EXPECTED_ACTIONS[check])
+                                  and not res.refs_invented)
                 elif check == "tools":
                     # Finished, at least one call that ran, and no invented finding.
                     res.passed = (ok and any(c["status"] == "ok" for c in calls)
@@ -196,15 +218,15 @@ def report(cfg: dict, probe: dict, results: list[Result]) -> str:
         "",
         f"Tool-call probe: **{verdict}** in {probe['seconds']:.1f} s. {probe.get('detail', '')}",
         "",
-        "| Conversation | Passed | Status | Seconds | Tokens in / out | Valid refs | Invented refs | Proposals | Tool calls |",
-        "|---|---|---|---|---|---|---|---|---|",
+        "| Conversation | Passed | Status | Seconds | Tokens in / out | Valid refs | Invented refs | Proposals | Actions | Tool calls |",
+        "|---|---|---|---|---|---|---|---|---|---|",
     ]
     for r in results:
         tokens = f"{r.tokens_in} / {r.tokens_out}{' (est.)' if r.estimated else ''}" if r.tokens_in is not None else "—"
         lines.append(
             f"| {r.name} | {'yes' if r.passed else 'no'} | {r.status} | {r.seconds:.1f} | {tokens} | "
             f"{r.refs_valid} | {', '.join(r.refs_invented) or '—'} | {', '.join(r.proposals) or '—'} | "
-            f"{', '.join(r.tools) or '—'} |"
+            f"{', '.join(r.actions) or '—'} | {', '.join(r.tools) or '—'} |"
         )
     lines.append("")
     for r in results:

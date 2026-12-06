@@ -4,7 +4,7 @@ The page remembers its form in `ThresholdSettings.captioning_workflow`, a blob o
 page used to read: it builds a caption request from it in `CaptioningPage.tsx`
 (`buildStep1` and the run mutation). The analyst's `caption_uncaptioned` action captions
 with that same setup (the user's ruling 10 of 2026-12-06,
-docs/dev/analyst-plan/README.md § Phase 4), so this module is the server's reader of it,
+decision 21's amendment of 2026-12-05), so this module is the server's reader of it,
 and of the two rules the page applies around it: which style a model takes, and which
 models a choice may offer (ruling 11).
 

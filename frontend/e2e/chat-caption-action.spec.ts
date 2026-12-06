@@ -6,7 +6,7 @@ import { createDatasetViaApi, resetCaptioningWorkflowViaApi, uploadViaApi } from
 // provider, which answers a vision call as it answers the chat, so no torch is needed.
 // Confirmed, the action takes a snapshot, captions with the Captioning page's saved
 // setup, and the snapshot's restore takes the caption away again. See
-// docs/dev/analyst/actions.md § `caption_uncaptioned`.
+// docs/dev/analyst/action-kinds.md § `caption_uncaptioned`.
 
 const LLM = `http://127.0.0.1:${process.env.E2E_LLM_PORT ?? '8197'}`
 // The fake's reply to anything without a marker (`FAKE_REPLY` in backend/tests/fake_llm.py).

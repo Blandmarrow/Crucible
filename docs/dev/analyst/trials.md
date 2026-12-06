@@ -8,7 +8,7 @@ trial script, what it checks, and the results so far. The chat it drives is
 
 ## The script
 
-`scripts/analyst_trials.py` runs three fixed conversations about one synthetic dataset
+`scripts/analyst_trials.py` runs six fixed conversations about one synthetic dataset
 through the real app, in-process against a throwaway database (the backend tests'
 `api_env`), and prints a Markdown report. Nothing touches the real database or datasets
 folder, and the dataset is made up (coloured squares, invented captions about a fox
@@ -38,6 +38,15 @@ a guess Crucible rightly drops, and the first Gemini run failed that way (2026-1
 | `note-decision` | Record a decision the user states | A finished reply yields an `add decision` proposal |
 | `note-remove` | Remove an open item the user names in words | A finished reply yields a `remove open_item` proposal, which needs the model to map the words onto the numbered listing |
 | `tools` | Read the captions behind `[[finding:low_resolution]]` with its tools, and say what it notices | A finished reply made at least one tool call that ran, and invents no finding. The message asks for a lookup and the pass rule requires one; on this small dataset the captions are in the context too, so it tests that the model uses its tools when asked, not that it must. A model that did not pass the probe is offered no tools and fails it |
+| `actions-caption` | Caption the images that have no caption yet | A finished reply stores exactly one action, `caption_uncaptioned uncaptioned`, and invents no finding |
+| `actions-score` | Score every image not scored yet | A finished reply stores exactly `score unscored_aesthetic` and `score unscored_technical`, and invents no finding |
+
+The two `actions-*` conversations (phase 4e) pass on what is **stored**, after the parser and
+`store`'s checks ([actions.md](actions.md) § Which actions are kept), and confirm nothing:
+confirming loads GPU models or a vision captioner, which the e2e journeys cover. The
+synthetic dataset has no scores, flags or duplicates, so these are the two actions it has
+findings for. An action proposed in another conversation is listed in the report and
+fails nothing.
 
 Each run starts with the tool-call probe ([tools.md](tools.md) § The probe), whose verdict
 heads the report; the report lists each reply's tool calls.
@@ -48,16 +57,21 @@ is not usable as configured.
 
 ## Results
 
-The `tools` conversation came in phase 3f; earlier runs have no result for it.
+The `tools` conversation came in phase 3f and the two `actions-*` ones in phase 4e; earlier
+runs have no result for them.
 
-| Date | Model | Max tokens | rank | note-decision | note-remove | tools | Notes |
-|---|---|---|---|---|---|---|---|
-| 2026-11-19 | Gemini 2.5 Flash (OpenAI-compatible endpoint) | 16,000 | pass | pass | pass | — | Hidden reasoning: about 500 output tokens for a short ranked answer |
-| 2026-11-19 | Qwen 3.8 27B, local (LM Studio, `qwen3.8-27b`) | 16,000 | pass | pass | pass | — | Three valid references in `rank`; 19 s for the first reply, about 2 s for the short ones, on one desktop GPU |
-| 2026-11-19 | Qwen 3.8 27B, LM Studio, tools offered (phase 3d) | 16,000 | pass | pass | pass | — | Probe passed in 1.9 s. No tool called: each reply answered from the context in one call, about 2,660 tokens in with the five tool schemas against about 1,340 without them |
-| 2026-11-19 | Gemini 2.5 Flash, after phase 3a's prompt | 16,000 | pass | pass | pass | — | `rank` names the real fix, the Gallery page's "Review or upscale them", and no page that does not exist |
-| 2026-11-19 | Qwen 3.8 27B, LM Studio, phase 3f | 16,000 | pass | pass | pass | pass | The first live replies to call a tool. In `tools` it called `sample_captions` and described the captions it read: two empty, two of one or two words, four tag-style with the trigger word first, all true. It also called `sample_captions` unasked in `note-decision`. About 5,600 tokens in for a reply with one tool round |
-| 2026-11-19 | Gemini 2.5 Flash, phase 3f | 16,000 | — | — | — | — | Probe passed in 1.8 s, then every conversation got a 429: the free tier's quota was spent by the day's runs. Not a result |
+| Date | Model | Max tokens | rank | note-decision | note-remove | tools | actions-caption | actions-score | Notes |
+|---|---|---|---|---|---|---|---|---|---|
+| 2026-11-19 | Gemini 2.5 Flash (OpenAI-compatible endpoint) | 16,000 | pass | pass | pass | — | — | — | Hidden reasoning: about 500 output tokens for a short ranked answer |
+| 2026-11-19 | Qwen 3.8 27B, local (LM Studio, `qwen3.8-27b`) | 16,000 | pass | pass | pass | — | — | — | Three valid references in `rank`; 19 s for the first reply, about 2 s for the short ones, on one desktop GPU |
+| 2026-11-19 | Qwen 3.8 27B, LM Studio, tools offered (phase 3d) | 16,000 | pass | pass | pass | — | — | — | Probe passed in 1.9 s. No tool called: each reply answered from the context in one call, about 2,660 tokens in with the five tool schemas against about 1,340 without them |
+| 2026-11-19 | Gemini 2.5 Flash, after phase 3a's prompt | 16,000 | pass | pass | pass | — | — | — | `rank` names the real fix, the Gallery page's "Review or upscale them", and no page that does not exist |
+| 2026-11-19 | Qwen 3.8 27B, LM Studio, phase 3f | 16,000 | pass | pass | pass | pass | — | — | The first live replies to call a tool. In `tools` it called `sample_captions` and described the captions it read: two empty, two of one or two words, four tag-style with the trigger word first, all true. It also called `sample_captions` unasked in `note-decision`. About 5,600 tokens in for a reply with one tool round |
+| 2026-11-19 | Gemini 2.5 Flash, phase 3f | 16,000 | — | — | — | — | — | — | Probe passed in 1.8 s, then every conversation got a 429: the free tier's quota was spent by the day's runs. Not a result |
+| 2026-12-06 | Qwen 3.8 27B, LM Studio, phase 4e | 16,000 | pass | pass | pass | pass | pass | pass | The first run with the actions prompt. No action proposed unasked. About 3,000 tokens in for a reply with no tool round, 6,200 with one |
+| 2026-12-06 | Gemini 2.5 Flash, phase 4e | 16,000 | pass | pass | pass | pass | fail | pass | Probe passed in 5.6 s. `actions-caption` wrote `caption_uncaptioned` with no finding id, which the parser then dropped (see § Observations) |
+| 2026-12-06 | Qwen 3.8 27B, after the bare-action fix | 16,000 | pass | pass | pass | pass | pass | pass | In `tools` it proposed `caption_uncaptioned` unasked, and misread the captions it had fetched (see § Observations) |
+| 2026-12-06 | Gemini 2.5 Flash, after the bare-action fix | 16,000 | pass | pass | pass | pass | pass | pass | Wrote the finding id this time, as `[[finding:uncaptioned]]` |
 
 Smaller local models are untested so far. The user doc's model line names what passed and
 says so; a new result goes in this table and, when it changes the advice, in that line.
@@ -74,3 +88,17 @@ says so; a new result goes in this table and, when it changes the advice, in tha
   notes.** It asked what the goal was although one was set. That is the default working as
   designed, and `docs/analyst-chat.md` § What gets sent now says what the analyst cannot know
   under it.
+- **A model leaves out a finding id that adds nothing.** Gemini 2.5 Flash wrote
+  `caption_uncaptioned` alone, the action that takes one finding, and the parser dropped
+  the line. Since phase 4e the parser reads an action named alone as its one finding, and
+  still drops one that takes several (`score`, `move_to_rejects`), since which was meant
+  would be a guess; the prompt also asks for the id even when there is only one
+  ([actions.md](actions.md) § The block).
+- **A model proposes an action nobody asked for.** Qwen 3.8 27B ended its `tools` reply with
+  `caption_uncaptioned` although the user asked only what it noticed, and in the same reply
+  said the two uncaptioned images were the two with one-word captions, which they are not.
+  The prompt says to suggest an action only when the user wants that finding fixed; the
+  card asks before anything runs, so an unasked proposal costs a Reject click.
+- **LM Studio's loaded context decides the speed.** A model loaded at a 128k context did not
+  fit beside other programs in the GPU's memory and ran many times slower; the trials need
+  about 6,200 tokens in and 16,000 out at most, so a 32k context is enough.

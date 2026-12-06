@@ -17,7 +17,7 @@ User-written data that must follow the install rather than the browser lives in 
 
 **The captioning workflow has a reader on the server too**: the analyst's
 `caption_uncaptioned` action builds its caption request from it through
-`backend/services/caption_setup.py` (`docs/dev/analyst/actions.md` § `caption_uncaptioned`).
+`backend/services/caption_setup.py` (`docs/dev/analyst/action-kinds.md` § `caption_uncaptioned`).
 That module mirrors the blob's defaults, so renaming a key in `CaptioningWorkflow` or changing
 its default needs the same change there; `backend/tests/test_caption_setup.py` fails until it
 has one.

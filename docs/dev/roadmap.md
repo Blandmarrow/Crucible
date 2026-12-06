@@ -31,24 +31,22 @@ restates its stages.
    linking the record that holds the full text.
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-06, 4d merged)
+## Next session (updated 2026-12-06, 4e in review)
 
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done.
 
-1. **4d is merged** (PR #201), Opus-reviewed with its fixes in and run through two e2e
-   journeys. Its record is `docs/dev/analyst/actions.md` § `caption_uncaptioned`; the plan's
-   ruling 11 notes the one addition the build made.
-2. **Next is 4e**: the actions conversation in `scripts/analyst_trials.py`, run live; rulings
-   1 to 13 as a decision 21 amendment; the CLAUDE.md invariant; the Phase 4 section moved out
-   of the plan ([§ The PRs](analyst-plan/README.md#the-prs)).
-3. **`actions.md` is over budget** (3,770 words). Its seam is queued in
-   `docs/dev/pending-splits.md`: split it first if 4e appends to it.
-4. **Re-run the Gemini 2.5 Flash trials** when its free tier has quota again (it passed the
-   probe; every conversation then got a 429), and record the row.
-5. **CLAUDE.md has room for phase 4's invariant**: 6,395 of 6,500 words here. Merge `main`
-   into `feat/analyst` regularly; migrations only on a throwaway database. The previous
-   blocks are in
+1. **4e is in PR #202** into `feat/analyst`: the trials, the decision 21 amendment, the CLAUDE.md
+   invariant, the plan's Phase 4 bullet, the `actions.md` split and the bare-action parser
+   rule. Opus-reviewed with its fixes in; merge once CI is green and the user agrees.
+2. **Then phase 5**, caption–image agreement, measure first
+   ([§ Phase 5](analyst-plan/README.md#phase-5--captionimage-agreement-measure-first)). Plan
+   it before building: which of the owner's datasets to measure on, and the licences of
+   Long-CLIP and FG-CLIP 2, unconfirmed since 2026-11-17.
+3. **CLAUDE.md is nearly full**: about 6,460 of 6,500 words here after the actions
+   invariant. Phase 5 adds no invariant unless its measurement becomes a job.
+4. **Merge `main` into `feat/analyst` regularly**; migrations only on a throwaway database.
+   The previous blocks are in
    [roadmap-archive/handoff-2026-12-06.md](roadmap-archive/handoff-2026-12-06.md).
 
 ## Now
@@ -91,9 +89,9 @@ Plan: [analyst-plan/README.md](analyst-plan/README.md). Gate: every phase below 
 - [x] Phase 3: read-only tools for models that pass a tool-call probe (record:
   `docs/dev/analyst/tools.md`, `tool-registry.md`, `tool-loop.md`; rulings: decision 21's
   amendment of 2026-11-19), in six PRs, #189 to #194, into `feat/analyst`, 2026-11-19.
-- [ ] Phase 4: actions behind confirmation, each taking a snapshot first
-  ([§ Phase 4](analyst-plan/README.md#phase-4--actions-behind-confirmation)), planned on
-  2026-12-05 in five PRs:
+- [x] Phase 4: actions behind confirmation, each taking a snapshot first (record:
+  `docs/dev/analyst/actions.md` and `action-kinds.md`; rulings: decision 21's amendment of
+  2026-12-05), planned on 2026-12-05 in five PRs:
   - [x] 4a, the backend with the `score` action only (record: `docs/dev/analyst/actions.md`;
     rulings 4 and 5 on stale scores): PR #198 into `feat/analyst`, 2026-12-05.
   - [x] 4b, the confirm card, the user docs and the e2e journey (record:
@@ -104,7 +102,9 @@ Plan: [analyst-plan/README.md](analyst-plan/README.md). Gate: every phase below 
   - [x] 4d, `caption_uncaptioned`, the first card choice of a captioning model (record:
     `docs/dev/analyst/actions.md`; rulings 10 to 13 of 2026-12-06 in the plan): PR #201 into
     `feat/analyst`, 2026-12-06.
-  - [ ] 4e, the trials, the decision 21 amendment and the CLAUDE.md invariant.
+  - [x] 4e, the trials with two action conversations, the decision 21 amendment, the
+    CLAUDE.md invariant, the `actions.md` split, and an action named alone read as its one
+    finding (record: `docs/dev/analyst/trials.md`): PR #202 into `feat/analyst`, 2026-12-06.
 - [ ] Phase 5: measure caption–image agreement, then build what measures well
   ([§ Phase 5](analyst-plan/README.md#phase-5--captionimage-agreement-measure-first)).
 - [ ] The final PR from `feat/analyst` to `main`, with the user docs complete.

@@ -88,8 +88,12 @@ numbers show decides whether a 5b is built at all, and the user rules on it then
 4. **VQAScore's result is also read as a flag** (after 5a's run): how many of its "no"
    answers are real mistakes, beside how many edits it catches. This ruling was made on a
    summary that said the bar's three parts passed as written; the Opus review found that
-   part 1 passes only if fifth-decimal differences count, so the reading of the score is
-   open again (§ 5a — done).
+   part 1 passes only if fifth-decimal differences count. Superseded by ruling 5.
+5. **VQAScore's score is read as written** (2026-12-06, replacing ruling 4): the probability
+   of yes with its decimals, since the bar was set on the score before the run and a yes/no
+   reading came after the results. VQAScore passes narrowly. 5b shows the "no" answers as
+   its finding, stores the log-odds, and starts by measuring again on a second model or
+   dataset.
 
 ### 5a — done
 
@@ -107,16 +111,21 @@ Three things went differently from the plan as first written:
 **The verdict.** No CLIP-type model clears the bar: they catch another image's caption, not
 one wrong detail (paired win 0.67 to 0.77). VQAScore with `qwen3.8-27b` thinking puts 37
 edits in the lowest 40, and six to eight of its 11 "no" answers on true captions were really
-wrong. Its paired win is 0.86 if the fifth-decimal differences between "yes" answers count,
-0.725 if yes against yes is a tie. **Open: the user rules which reading stands**, and, for
-the first, reads the four further captions the bar's "lowest 15" takes in.
+wrong. Its paired win is 0.86 with the fifth-decimal differences between "yes" answers, as
+ruling 5 reads it, and 0.725 as yes or no. The four further captions the bar's "lowest 15"
+takes in were clean, so part 3 is 8 of 15, exactly at the bar. **VQAScore passes, narrowly.**
 
-### 5b — waits on the user's rulings
+### 5b — to be planned
 
-Planned in detail only once the user rules on 5a's numbers. The shape so far:
+VQAScore cleared the bar (ruling 5); 5b is planned in detail in its own docs PR, as phase 4
+was. The shape so far:
+
+- **First, measure again** on a second model or a second dataset, since part 3 passed by the
+  smallest margin on one of each.
 
 - An optional job asking a local vision model about each caption, storing the log-odds of
-  yes per image (a yes/no verdict alone would lose the order the paired win rests on), and a health finding, "captions that may not match their images", linking the
+  yes per image (a yes/no verdict alone would lose the order the paired win rests on). Its
+  finding lists the "no" answers only: the lowest "yes" answers were clean, and a health finding, "captions that may not match their images", linking the
   gallery.
 - What the measurement found it must handle: thinking models, a token cap with an "unsure"
   result, negations in captions, and an hour or more per dataset

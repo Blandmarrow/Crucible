@@ -5,8 +5,8 @@ file paths stayed in the work folder outside the repo. What the numbers mean, th
 of the flags and the verdict are in `docs/dev/analyst/caption-agreement.md`. VQAScore
 (`vqa-qwen3.8-27b-think-768`) was asked only about the true and edited captions, so its swap
 columns are empty. Its answers are yes or no to the fifth decimal place: its paired win is
-0.86 with those decimals and 0.725 without (the line under the tables), and which reading
-stands is the user's ruling. Among the pairs it said no to, the order also comes from those
+0.86 with those decimals and 0.725 without (the line under the tables); the user ruled the
+score be read as written, with the decimals. Among the pairs it said no to, the order also comes from those
 decimals, so its "lowest 15" column says little; read its "lowest 5%" column and its count of
 flags instead.
 

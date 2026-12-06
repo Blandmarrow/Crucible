@@ -37,12 +37,12 @@ This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `
 docs included, until the whole feature is done.
 
 1. **5a is on `feat/analyst-5a`**, a PR into `feat/analyst`: the harness, its report and
-   the record, `docs/dev/analyst/caption-agreement.md`. No CLIP-type model cleared the bar.
-   VQAScore with a thinking Qwen passes only if the fifth decimal of its "yes" counts: the
-   user rules on that and reads four more captions. The Opus review's fixes are in; merge
-   once CI is green and the user agrees.
-2. **Then, if VQAScore stands, the user rules on 5b**: a VQAScore job and finding, and whether FG-CLIP 2's fast
-   "another image's caption" check comes with it. Plan 5b only after that ruling.
+   the record, `docs/dev/analyst/caption-agreement.md`. No CLIP-type model cleared the bar;
+   VQAScore with a thinking Qwen passed narrowly, its score read as written (the plan's
+   ruling 5). The Opus review's fixes are in; merge once CI is green and the user agrees.
+2. **Then plan 5b** in a docs PR: first a second measurement (another model or dataset),
+   then the job and a finding of the "no" answers; ask whether FG-CLIP 2's fast "another
+   image's caption" check comes with it.
 3. **CLAUDE.md is nearly full**: about 6,460 of 6,500 words here after the actions
    invariant. 5b adds no invariant unless its job brings one.
 4. **Merge `main` into `feat/analyst` regularly**; migrations only on a throwaway database.
@@ -110,8 +110,8 @@ Plan: [analyst-plan/README.md](analyst-plan/README.md). Gate: every phase below 
   rulings of 2026-12-06 there), planned on 2026-12-06 in PR #203:
   - [x] 5a, the measurement, with no app code (record: `docs/dev/analyst/caption-agreement.md`;
     ruling 4 in the plan): on `feat/analyst-5a`, 2026-12-06.
-  - [ ] 5b, the job and the finding, if the user's ruling on VQAScore's reading lets it clear
-    5a's bar.
+  - [ ] 5b, a second measurement, then the job and the finding: VQAScore cleared 5a's bar
+    narrowly (ruling 5).
 - [ ] The final PR from `feat/analyst` to `main`, with the user docs complete.
 
 ## Waiting

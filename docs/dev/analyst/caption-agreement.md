@@ -113,15 +113,21 @@ their blind spot: Long-CLIP preferred the wrong side (0.24).
   has; one got an action wrong, one a background, one the pose and state of a figure, one
   the hand. Two describe things that are absent ("no visible architecture"), two are unclear
   (a colour in dim light, a shirt against the uniform over it), and one is only vague. That is
-  six to eight of 11. The bar as written asks about the lowest 15, which adds four captions it
-  said yes to, by the same fifth-decimal margins.
+  six to eight of 11. The bar as written asks about the lowest 15, which adds the four lowest
+  captions it said yes to; the user read them too and found no fault in any.
 - **Speed:** a median of 2.7 s per question and 270 thinking tokens, under an hour for the
   dataset. Two questions never got an answer: the model thought until the 4,096-token cap,
   about 39 s each.
 
-**The verdict waits on the user's ruling** on how VQAScore's score is read: as the log-odds
-of yes, decimals and all, which passes parts 1 and 2 and needs the four further captions read
-for part 3; or as a yes/no flag, which fails part 1.
+**The verdict: VQAScore passes, narrowly** (the user's ruling of 2026-12-06, the plan's
+ruling 5). The score is read as written, the probability of yes with its decimals, since the
+bar was set on the score before the run and reading it as yes or no came after the results.
+Part 1 is 0.86 and part 2 is 37. Part 3 is 8 of 15 exactly at the bar: the six clear
+mistakes and the two captions describing absent things, which the user's review called
+incorrect. Without those two it fails.
+
+**What the four clean captions show**: the decimals order an image's own captions, but they
+do not point to bad captions across a dataset. Only the "no" answers do.
 
 ## What 5b would need to know
 
@@ -135,8 +141,13 @@ for part 3; or as a yes/no flag, which fails part 1.
   a flag the captioner earned, but it is a different finding from a wrong detail; ask
   differently, or report it apart.
 - **Word the finding as "may not match", not "wrong"**: one flag of 11 was only vague wording.
-- **Store the log-odds of yes, not a yes/no verdict**, if the decimals are ruled signal: a
-  verdict alone loses the order that part 1 rests on.
+- **Show the "no" answers as the finding, and store the log-odds of yes.** The "no" answers
+  are what found real mistakes (six to eight of 11); the lowest "yes" answers were clean, so
+  they are no list of suspects. The log-odds keep the order part 1 rests on, for sorting
+  within the finding and for measuring again.
+- **Measure again before shipping**: one model, one dataset, and part 3 passed by the
+  smallest margin. A second model (Gemma 4 31B answers without thinking, in about 2 s) or a
+  second dataset is 5b's first step.
 - **FG-CLIP 2 could carry a second, fast check**: a caption that belongs to another image
   (AUC 0.94 against a similar image's caption), which a sidecar out of step after a rename
   would produce. It answers a different question and would need its own bar.

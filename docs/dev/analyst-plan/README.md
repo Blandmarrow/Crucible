@@ -114,6 +114,31 @@ decision 21 with the five above.
    images are filed away and the analyst stops offering the same move. "Under" is the
    gate's rule: any segment of the subfolder is `rejects`.
 
+Four more, on 2026-12-06 before 4d began, about `caption_uncaptioned`. 4e records them in
+decision 21 with the nine above.
+
+10. **The action captions with the Captioning page's saved setup** (`captioning_workflow`,
+    the app-stored form of M5): its style, prompt, WD14 threshold, target size, strip
+    options and delimiter. The card lists what it took. Five parts of it never apply:
+    - the scope, since the finding is the scope;
+    - `overwrite`, always off;
+    - `rename_on_caption`, always off, since a caption action renames no file;
+    - `delimiter_mode`, always `overwrite`, since the images have no caption to add to;
+    - the extra pipeline steps: step 1 runs alone, and the card says so.
+
+    With nothing saved, the job's own defaults apply. The saved style is used when the
+    chosen model offers it; otherwise that model's default, and the card shows which.
+11. **The model list is the server's**: the local captioners, the WD14 taggers, the Ollama
+    models Ollama reports at that moment, and each OpenAI-compatible provider at its
+    `default_model`. A provider with no default model is left off, since the card has no
+    free-text model name. With Ollama down, its models are not on the list, and confirm
+    refuses one with the same 422 as any choice outside the list.
+12. **The card starts on the saved model** when it is on the list, and on nothing otherwise.
+13. **A remote or billed provider gets a warning on the card, and nothing more**: no
+    per-provider opt-in and no call cap. The warning says the images leave the machine when
+    the provider `is_remote`, and that the calls are paid when it `is_billed`
+    (`provider_is_billed`, `docs/dev/llm-providers.md`).
+
 ### The protocol: a `crucible-actions` block, not a tool
 
 A fenced block like `crucible-notes` (`docs/dev/analyst/proposals.md`), one action per line:
@@ -150,7 +175,7 @@ Each action calls the route or service the UI uses, and each needs something of 
 | `score` | `quality.py::start_score_job` with the ids | every `run_*` flag set for the finding, since the defaults run both; the card says a technical score re-scans duplicates |
 | `move_to_rejects` | `image_move.move_to_subfolder` into `rejects/<its folder>` (ruling 7), `rename_on_move=False`, one call per source folder | images already under `rejects/` left out of the scope; `gate_rejected` set (ruling 8); `refresh_stats` after, which the service does not call |
 | `delete_duplicate_copies` | `quality.py::resolve_duplicates`, the route both of the Quality page's bulk buttons call, with each group's keep and delete ids (ruling 6) | refused unless every copy's `duplicate_of` root is still in the dataset ("re-scan first"); the card warns about images in a group that are `scores_stale` (a warning, not a refusal: nothing records when a fingerprint was taken, and a re-scan can leave the bit set) and about groups whose frames share a source video, which the Quality page confirms separately |
-| `caption_uncaptioned` | `captioning.py::start_caption_job`, `overwrite=False`, the model from the card | never an empty id list, which means the whole dataset; the card says when the model is a remote or paid provider |
+| `caption_uncaptioned` | `captioning.py::start_caption_job` with the saved setup and its overrides (ruling 10), the model from the card (ruling 11) | never an empty id list, which means the whole dataset; the warning for a remote or billed provider (ruling 13) |
 
 ### Confirming, and the job
 
@@ -232,10 +257,21 @@ retryable, since a retry would skip the card.
      - files in use reported as `partial` (the delete only: a move rewrites a column and
        cannot half-finish);
      - a scope over the cap refused.
-4. **4d, `caption_uncaptioned`.**
-   - The model list from `captioning.list_models`, and a model outside it refused with a 422.
-   - The remote-provider note on the card.
-   - Tests: never an empty id list, and existing captions left alone.
+4. **4d, `caption_uncaptioned`**, with rulings 10 to 13.
+   - The model list on the server, from `captioning.list_models` and the provider rows, in
+     the shape of the frontend's `captionModelOptions` (`constants/captionModels.ts`).
+   - A server-side reader for the saved setup. Today only the frontend turns it into a
+     request (`CaptioningPage.tsx::buildStep1`). The style lists are frontend-only too
+     (`constants/captionStyles.ts`); the style fallback needs them on the server.
+   - The remote and billed warning on the card.
+   - No `dataset_busy` check inside the caption job, as with `score`: neither
+     `start_caption_job` nor `start_score_job` checks it, and 4a accepted that for `score`.
+   - Tests:
+     - never an empty id list, and existing captions left alone;
+     - the five overrides, and the defaults when nothing is saved;
+     - the style fallback;
+     - a provider with no default model left off, and a model off the list refused;
+     - the card starting on the saved model.
 5. **4e, the trials and wrap-up.**
    - An actions conversation in `scripts/analyst_trials.py`, run live.
    - The rulings as a decision 21 amendment.

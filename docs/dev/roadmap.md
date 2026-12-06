@@ -31,20 +31,20 @@ restates its stages.
    linking the record that holds the full text.
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-06, phase 5 planned)
+## Next session (updated 2026-12-06, 5a in review)
 
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done.
 
-1. **The phase 5 plan is in PR #203** into `feat/analyst`
-   ([§ Phase 5](analyst-plan/README.md#phase-5--captionimage-agreement-measure-first)): three
-   rulings, both licences checked, `test2` chosen, the bar set before the run. Merge it once
-   CI is green and the user agrees.
-2. **Then 5a**, the measurement with no app code: the VQAScore probe first, then
-   `caption_agreement.py` and its test set. 5b is planned only after the user rules on 5a's
-   numbers.
+1. **5a is in PR #204** into `feat/analyst`: the harness, its report and
+   the record, `docs/dev/analyst/caption-agreement.md`. No CLIP-type model cleared the bar;
+   VQAScore with a thinking Qwen passed narrowly, its score read as written (the plan's
+   ruling 5). The Opus review's fixes are in; merge once CI is green and the user agrees.
+2. **Then plan 5b** in a docs PR: first a second measurement (another model or dataset),
+   then the job and a finding of the "no" answers; ask whether FG-CLIP 2's fast "another
+   image's caption" check comes with it.
 3. **CLAUDE.md is nearly full**: about 6,460 of 6,500 words here after the actions
-   invariant. Phase 5 adds no invariant unless its measurement becomes a job.
+   invariant. 5b adds no invariant unless its job brings one.
 4. **Merge `main` into `feat/analyst` regularly**; migrations only on a throwaway database.
    The previous blocks are in
    [roadmap-archive/handoff-2026-12-06.md](roadmap-archive/handoff-2026-12-06.md).
@@ -108,9 +108,10 @@ Plan: [analyst-plan/README.md](analyst-plan/README.md). Gate: every phase below 
 - [ ] Phase 5: measure caption–image agreement, then build what measures well
   ([§ Phase 5](analyst-plan/README.md#phase-5--captionimage-agreement-measure-first);
   rulings of 2026-12-06 there), planned on 2026-12-06 in PR #203:
-  - [ ] 5a, the measurement on `test2`, with no app code (record, to come: a new
-    `caption-agreement.md` in `docs/dev/analyst/`).
-  - [ ] 5b, the job and the finding, only if a method clears 5a's bar.
+  - [x] 5a, the measurement, with no app code (record: `docs/dev/analyst/caption-agreement.md`;
+    ruling 5 in the plan): PR #204 into `feat/analyst`, 2026-12-06.
+  - [ ] 5b, a second measurement, then the job and the finding: VQAScore cleared 5a's bar
+    narrowly (ruling 5).
 - [ ] The final PR from `feat/analyst` to `main`, with the user docs complete.
 
 ## Waiting

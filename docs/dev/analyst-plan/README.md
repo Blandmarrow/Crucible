@@ -83,89 +83,55 @@ numbers show decides whether a 5b is built at all, and the user rules on it then
 2. **Gemini 2.5 Flash writes the edited captions** (the free tier, the dev DB's provider):
    about 100 of `test2`'s caption texts go to Google, never an image.
 3. **VQAScore is probed before it is planned in.** It is measured only if the local server
-   returns token probabilities (`logprobs`) for a vision model.
+   returns token probabilities (`logprobs`) for a vision model. It did, once a thinking
+   model was given room to finish its thinking.
+4. **VQAScore's result is also read as a flag** (after 5a's run): how many of its "no"
+   answers are real mistakes, beside how many edits it catches. This ruling was made on a
+   summary that said the bar's three parts passed as written; the Opus review found that
+   part 1 passes only if fifth-decimal differences count. Superseded by ruling 5.
+5. **VQAScore's score is read as written** (2026-12-06, replacing ruling 4): the probability
+   of yes with its decimals, since the bar was set on the score before the run and a yes/no
+   reading came after the results. VQAScore passes narrowly. 5b shows the "no" answers as
+   its finding, stores the log-odds, and starts by measuring again on a second model or
+   dataset.
 
-### What was checked first (2026-12-06)
+### 5a — done
 
-- **Licences.** Long-CLIP is Apache-2.0: the GitHub repo
-  (`github.com/beichenzbc/Long-CLIP`) has the LICENSE file, and the Hugging Face weights
-  (`BeichenZhang/LongCLIP-L`) carry the tag with an empty card. FG-CLIP 2 is Apache-2.0
-  the same way (`github.com/360CVGroup/FG-CLIP`, `qihoo360/fg-clip2-*`), but its card adds
-  that "certain datasets and checkpoints" keep their own licences without naming them. No
-  non-commercial clause on either. Read a second time before any 5b ships a download.
-- **Loading.** Long-CLIP is one pickled `.pt` (1.71 GB) loaded by the repo's own `longclip`
-  module, not open_clip, since it changes how the text positions are added. FG-CLIP 2 is
-  safetensors (base 1.54 GB, large 3.59 GB, so400m 4.62 GB) loaded with
-  `trust_remote_code=True`: two Python files, `configuration_fgclip2.py` and
-  `modeling_fgclip2.py`. The venv has transformers 4.57.6.
-- **The dataset.** Only `test2` qualifies: 804 images from two films, all captioned in prose
-  (imported, about 130 words). In CLIP tokens the median caption is 158, the 90th percentile
-  187 and the longest 250. So Long-CLIP (248) reads nearly every caption whole, FG-CLIP 2's
-  long mode (196) about 90% of them, and plain CLIP (77) none. Every image has a stored DINO
-  vector and none a CLIP one.
+Measured on 2026-12-06; the record, with the harness, the pinned models, the bar, the
+numbers and the user's review, is [`caption-agreement.md`](../analyst/caption-agreement.md).
+Three things went differently from the plan as first written:
 
-### 5a — the measurement
+- **The edit kinds were assigned in rotation**, since Gemini's own pick was mostly colour.
+- **VQAScore ran on whole captions only**, at the user's call to keep it short: the true and
+  edited captions first, then the other 704 true captions. Sentence by sentence was dropped
+  after it made every CLIP-type model worse.
+- **The user's review covered VQAScore's 11 flags**, the only method past the bar's first two
+  parts.
 
-`caption_agreement.py` in `backend/scripts/`, an offline harness like `style_gate.py`: it opens the
-dev DB read-only (`mode=ro`), writes nothing to it, and writes its results to
-`caption_agreement_report.md` beside it.
+**The verdict.** No CLIP-type model clears the bar: they catch another image's caption, not
+one wrong detail (paired win 0.67 to 0.77). VQAScore with `qwen3.8-27b` thinking puts 37
+edits in the lowest 40, and six to eight of its 11 "no" answers on true captions were really
+wrong. Its paired win is 0.86 with the fifth-decimal differences between "yes" answers, as
+ruling 5 reads it, and 0.725 as yes or no. The four further captions the bar's "lowest 15"
+takes in were clean, so part 3 is 8 of 15, exactly at the bar. **VQAScore passes, narrowly.**
 
-**The test set**, built once and saved as JSON beside the report so every method scores the
-same pairs:
+### 5b — to be planned
 
-| Kind | How | What it tests |
-|---|---|---|
-| True | each image with its own caption, all 804 | the baseline |
-| Random swap | each image with a random other image's caption | the floor: every method should catch it |
-| Near swap | each image with the caption of its nearest neighbour by stored DINO vector | a caption of a similar shot |
-| One-detail edit | about 100 captions, Gemini changes one visible detail (a colour, left and right, a count, an object) and returns the changed sentence | the real failure: a caption mostly right |
+VQAScore cleared the bar (ruling 5); 5b is planned in detail in its own docs PR, as phase 4
+was. The shape so far:
 
-Every edit is logged with the sentence before and after, and a sample is read by hand
-before any number is trusted.
+- **First, measure again** on a second model or a second dataset, since part 3 passed by the
+  smallest margin on one of each.
 
-**The methods.** Plain CLIP ViT-L/14 through `build_clip_vit_l14`, as the baseline to beat;
-Long-CLIP L; FG-CLIP 2 base and large in long mode; and VQAScore if the probe passes. Each
-scores two ways: the whole caption (cut at the model's limit), and each sentence alone, keeping
-the lowest. Sentences fit even plain CLIP's 77 tokens, and a low sentence is a readable result:
-"this sentence does not match".
-
-**The numbers**, per method and way of scoring:
-
-- AUC (how often a true pair outscores a wrong one) for each negative kind.
-- For the edits, the paired win rate: how often the true caption beats its own edit on the same
-  image.
-- **Planted recall**, the product's own question: hide the 100 edited captions among the 704
-  true ones and count how many land in the lowest 15 and the lowest 5%.
-- The lowest 15 true captions, as a gallery list the user reads and marks really wrong or not.
-- Seconds per image on the dev GPU, and the memory used.
-
-**The bar, set before the run** so the numbers cannot move it: a method is worth building
-only if its paired win rate on edits is at least 0.8, its planted recall in the lowest 5% is
-at least three times chance, and the user finds at least half of its lowest 15 true captions
-really wrong. If none clears it, Phase 5 records the numbers and ends with no app code, as M7
-did with four style models (decision 6).
-
-**Downloaded code is read before it runs.** The Long-CLIP module is vendored at a pinned
-commit into the scratch folder, never the repo, and its `.pt` loaded with
-`torch.load(weights_only=True)`. FG-CLIP 2 is pinned to one revision, and its two Python
-files are read before `trust_remote_code` is set. The Gemini key is read from the provider
-row and never printed.
-
-**The VQAScore probe** comes first: one request with `logprobs` and `top_logprobs` to each
-vision model the local server lists, sent only when the GPU is idle (LM Studio carries on with
-a request the client gave up). No probabilities, no VQAScore.
-
-**Record:** a new `caption-agreement.md` in `docs/dev/analyst/`, with the numbers, the bar and the
-verdict.
-
-### 5b — only if a method clears the bar
-
-Shaped now so 5a measures what 5b needs, and planned in detail only after the user rules on
-5a's numbers:
-
-- An optional scoring job, like the quality scorers, storing one agreement score per image
-  and the lowest sentence.
-- A health finding, "captions that match their images worst", linking the gallery.
+- An optional job asking a local vision model about each caption, storing the log-odds of
+  yes per image (a yes/no verdict alone would lose the order the paired win rests on). Its
+  finding lists the "no" answers only: the lowest "yes" answers were clean, and a health finding, "captions that may not match their images", linking the
+  gallery.
+- What the measurement found it must handle: thinking models, a token cap with an "unsure"
+  result, negations in captions, and an hour or more per dataset
+  ([`caption-agreement.md`](../analyst/caption-agreement.md) § What 5b would need to know).
+- Possibly a second, fast check with FG-CLIP 2 for a caption that belongs to another image,
+  with its own bar.
 - **A stored score is authored data for a snapshot**: mirrored and diffed on
   `VersionImageState` (CLAUDE.md § Key invariants), and stale once the caption or the pixels
   change.

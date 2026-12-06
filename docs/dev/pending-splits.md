@@ -290,6 +290,38 @@ The six entries previously recorded here were executed on 2026-07-31: `bulk-ops.
 `detection-inference.md`, `statistics.md`'s misfiled `GET /images/` filter table → `image-filters.md`, and CLAUDE.md § Shared
 utilities → `docs/dev/shared-utilities.md`.
 
+## docs/dev/pending-splits.md
+
+- **Moves:** every paragraph under § Queue that records a split already executed (from
+  "CLAUDE.md → the frontend and models hubs was executed" down to "The six entries
+  previously recorded here"), word for word
+- **New file:** docs/dev/roadmap-archive/splits-executed.md (status archive), newest first,
+  with a line here pointing at it
+- **Why here:** this file is a queue of seams waiting to be cut, and nothing reads it for the
+  history; the history is what fills it (about 2,400 of 3,585 words). The lessons a future
+  split needs — re-measure the seam, check the 60% floor, hubs before a budget raise — are
+  already in the intro and in the `doc-maintenance` skill. Tripped on 2026-12-06 by the
+  roadmap's entry below, on `feat/analyst`.
+- **Watch for:** do it in the same `main` branch as the roadmap split, which adds its entry
+  here and deletes it; some history paragraphs are cited from `docs/dev/roadmap-archive/`
+  records by section, so grep `pending-splits` before moving.
+
+## docs/dev/roadmap.md
+
+- **Moves:** the long entries under § Later — keyboard navigation (#16), face similarity
+  (#90), duplicates across datasets (#9), the four routes that widen `image_ids: []`, and
+  the Add to compare tray — each to its own record, leaving one line and a link each
+- **New file:** docs/dev/parked-designs.md (status living), one `##` per parked design,
+  holding the paragraphs word for word
+- **Why here:** the roadmap's header already says Later is "one line each, linking the record
+  that holds the full text"; these entries hold the full text themselves, so the move puts
+  them where the header says they belong rather than compressing them. Tripped on 2026-12-06
+  by 15 words, from M12 5a's Next session block, on `feat/analyst`.
+- **Watch for:** the split belongs on `main`, where the Later entries live too; do it on a
+  branch off `main` and merge `main` into `feat/analyst` after, or the two copies drift.
+  Several entries are quoted by issue number in GitHub comments; keep the numbers in the
+  one-liners.
+
 ## README.md
 
 - **Moves:** § Features in full — the eight `###` capability groups under it (~1,150 words),

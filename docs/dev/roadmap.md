@@ -31,18 +31,18 @@ restates its stages.
    linking the record that holds the full text.
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-06, 4e in review)
+## Next session (updated 2026-12-06, phase 5 planned)
 
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done.
 
-1. **4e is in PR #202** into `feat/analyst`: the trials, the decision 21 amendment, the CLAUDE.md
-   invariant, the plan's Phase 4 bullet, the `actions.md` split and the bare-action parser
-   rule. Opus-reviewed with its fixes in; merge once CI is green and the user agrees.
-2. **Then phase 5**, caption–image agreement, measure first
-   ([§ Phase 5](analyst-plan/README.md#phase-5--captionimage-agreement-measure-first)). Plan
-   it before building: which of the owner's datasets to measure on, and the licences of
-   Long-CLIP and FG-CLIP 2, unconfirmed since 2026-11-17.
+1. **The phase 5 plan is on `docs/analyst-phase5-plan`**, a docs PR into `feat/analyst`
+   ([§ Phase 5](analyst-plan/README.md#phase-5--captionimage-agreement-measure-first)): three
+   rulings, both licences checked, `test2` chosen, the bar set before the run. Merge it once
+   CI is green and the user agrees.
+2. **Then 5a**, the measurement with no app code: the VQAScore probe first, then
+   `caption_agreement.py` and its test set. 5b is planned only after the user rules on 5a's
+   numbers.
 3. **CLAUDE.md is nearly full**: about 6,460 of 6,500 words here after the actions
    invariant. Phase 5 adds no invariant unless its measurement becomes a job.
 4. **Merge `main` into `feat/analyst` regularly**; migrations only on a throwaway database.
@@ -106,7 +106,11 @@ Plan: [analyst-plan/README.md](analyst-plan/README.md). Gate: every phase below 
     CLAUDE.md invariant, the `actions.md` split, and an action named alone read as its one
     finding (record: `docs/dev/analyst/trials.md`): PR #202 into `feat/analyst`, 2026-12-06.
 - [ ] Phase 5: measure caption–image agreement, then build what measures well
-  ([§ Phase 5](analyst-plan/README.md#phase-5--captionimage-agreement-measure-first)).
+  ([§ Phase 5](analyst-plan/README.md#phase-5--captionimage-agreement-measure-first);
+  rulings of 2026-12-06 there), planned on 2026-12-06:
+  - [ ] 5a, the measurement on `test2`, with no app code (record, to come: a new
+    `caption-agreement.md` in `docs/dev/analyst/`).
+  - [ ] 5b, the job and the finding, only if a method clears 5a's bar.
 - [ ] The final PR from `feat/analyst` to `main`, with the user docs complete.
 
 ## Waiting

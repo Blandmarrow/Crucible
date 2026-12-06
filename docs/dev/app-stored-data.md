@@ -15,6 +15,13 @@ User-written data that must follow the install rather than the browser lives in 
 | Runs page start form (M6 §6; `docs/dev/comfyui/recipes.md` § The remembered form) | `ThresholdSettings.run_form` | `GET`/`PUT`/`DELETE /app-data/run-form` |
 | ComfyUI "Generate prompts" form | `ComfyPlan.gen_settings` | `GET`/`PUT /comfy/plans/{id}/gen-settings` |
 
+**The captioning workflow has a reader on the server too**: the analyst's
+`caption_uncaptioned` action builds its caption request from it through
+`backend/services/caption_setup.py` (`docs/dev/analyst/actions.md` § `caption_uncaptioned`).
+That module mirrors the blob's defaults, so renaming a key in `CaptioningWorkflow` or changing
+its default needs the same change there; `backend/tests/test_caption_setup.py` fails until it
+has one.
+
 Three rules a change here has to keep:
 
 - **NULL means never saved, and both JSON columns use `JSON(none_as_null=True)`.** A plain `JSON` column stores Python `None` as JSON `null`, which is not SQL NULL, so "never saved" would silently stop being true. The import's first-copy-wins rule and the Captioning page's fallback to Settings' defaults both depend on it.

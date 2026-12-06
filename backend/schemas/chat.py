@@ -89,6 +89,11 @@ class ActionOut(BaseModel):
 class ChoiceOptionOut(BaseModel):
     value: str
     label: str
+    # Crucible's words for this option, shown while it is the one picked: the style a
+    # captioning model will use. `warning` is shown the same way, in warning colour: a
+    # model that sends the images off the machine, or bills each call.
+    note: str | None = None
+    warning: str | None = None
 
 
 class ChoiceOut(BaseModel):

@@ -133,6 +133,9 @@ decision 21 with the nine above.
     `default_model`. A provider with no default model is left off, since the card has no
     free-text model name. With Ollama down, its models are not on the list, and confirm
     refuses one with the same 422 as any choice outside the list.
+    The build added one thing: a provider the setup saved with a model of its own is offered
+    at that model too, since that value is the user's and not the model's, and ruling 12
+    could otherwise never start on it.
 12. **The card starts on the saved model** when it is on the list, and on nothing otherwise.
 13. **A remote or billed provider gets a warning on the card, and nothing more**: no
     per-provider opt-in and no call cap. The warning says the images leave the machine when

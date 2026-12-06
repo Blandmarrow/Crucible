@@ -541,6 +541,122 @@ def _dup_title(finding_id: str, n: int) -> str:
     return f"Delete duplicates, keeping one image per group ({n} {'copy' if n == 1 else 'copies'} found)"
 
 
+# --- caption_uncaptioned ---------------------------------------------------------------
+# The user's rulings 10 to 13 of 2026-12-06: the job runs the Captioning page's saved
+# setup (`caption_setup`), with ruling 10's overrides; the model is a card choice from the
+# server's list, started on the saved model; and a remote or billed provider gets a
+# warning on the card and nothing more.
+
+_PROMPT_SHOWN = 80
+_CLEANUPS = (
+    ("strip_refusals", "strip refusals"), ("strip_thinking", "strip thinking"),
+    ("strip_underscores", "replace underscores"), ("strip_hedges", "strip hedges"),
+    ("dedupe_tags", "remove duplicate tags"),
+)
+
+
+def _caption_title(finding_id: str, n: int) -> str:
+    return f"Caption {_plural(n, 'image')} with no caption"
+
+
+def _option_note(model: str, setup) -> str:
+    from backend.services.caption_setup import style_for, takes_prompt
+
+    if model.startswith("wd14:"):
+        note = f"Writes tags at threshold {setup.wd14_threshold:g}."
+    else:
+        style, changed = style_for(model, setup)
+        note = f"Style: {style}" + (f", since it has no {setup.style} style." if changed else ".")
+    if setup.custom_prompt and not takes_prompt(model):
+        note += " It takes no prompt, so your saved prompt is not used."
+    return note
+
+
+def _option_warning(o) -> str | None:
+    if o.is_remote and o.is_billed:
+        return f"Sends the images to {o.host}, off this machine, and each image is a paid call."
+    if o.is_remote:
+        return f"Sends the images to {o.host}, off this machine."
+    if o.is_billed:
+        return "Each image is a paid call to this provider."
+    return None
+
+
+async def _caption_choices(db: AsyncSession, dataset_id: str, f: Finding) -> list[ChoiceOut]:
+    from backend.services.caption_setup import model_options, read_setup, saved_value
+
+    setup = await read_setup(db)
+    options = await model_options(db, setup)
+    default = saved_value(setup, options)
+    note = None
+    if setup.model and default is None:
+        note = f"Your saved model ({setup.model}) is not available now, so pick one."
+    return [ChoiceOut(
+        key="model", label="Captioning model",
+        options=[ChoiceOptionOut(value=o.value, label=o.label, note=_option_note(o.value, setup),
+                                 warning=_option_warning(o)) for o in options],
+        default=default, note=note,
+    )]
+
+
+async def _caption_detail(db: AsyncSession, dataset_id: str, f: Finding) -> dict:
+    from backend.services.caption_setup import read_setup
+
+    setup = await read_setup(db)
+    if setup.saved:
+        parts = []
+        if setup.custom_prompt:
+            prompt = " ".join(setup.custom_prompt.split())
+            shown = prompt if len(prompt) <= _PROMPT_SHOWN else prompt[:_PROMPT_SHOWN - 1] + "…"
+            parts.append(f"your prompt “{shown}”")
+        cleanups = [label for key, label in _CLEANUPS if getattr(setup, key)]
+        if cleanups:
+            parts.append("clean-up: " + ", ".join(cleanups))
+        if setup.target_width and setup.target_height:
+            parts.append(f"images sized to {setup.target_width}×{setup.target_height} first")
+        notes = ["Captions them with your saved setup from the Captioning page"
+                 + (f": {'; '.join(parts)}." if parts else ".")]
+        if setup.extra_steps:
+            notes.append(f"Your saved setup has {_plural(setup.extra_steps, 'more step')}; only step 1 runs here.")
+    else:
+        notes = ["Nothing is saved on the Captioning page, so the caption job's defaults apply."]
+    if setup.ignored:
+        notes.append(f"Part of your saved setup could not be read ({', '.join(setup.ignored)}), "
+                     "so the defaults stand in for it.")
+    return {"setup": setup.pinned(), "notes": notes}
+
+
+async def _caption_execute(
+    db: AsyncSession, dataset_id: str, f: Finding, ids: list[str], choice: dict, *,
+    action_id: int, confirmed: dict,
+) -> Outcome:
+    """Queue the caption job the Captioning page queues, on exactly `ids`, with the saved
+    setup the card showed and the model it picked. As with `score`, the action is done
+    once the job is queued, and the card follows the job.
+
+    Never an empty id list: `start_caption_job` widens one to the whole dataset."""
+    from backend.routers.captioning import CaptionJobRequest, start_caption_job
+    from backend.services.caption_setup import model_options, read_setup, request_fields
+
+    if not ids:
+        return Outcome("stale", error="No images were left to caption by the time the action ran.")
+    if await _caption_detail(db, dataset_id, f) != confirmed:
+        return _changed("captioned")
+    setup = await read_setup(db)
+    options = {o.value: o for o in await model_options(db, setup)}
+    model = choice.get("model")
+    if model not in options:
+        return Outcome("failed", error="The model you picked is no longer offered (Ollama stopped, or the provider "
+                                       "changed). Nothing was captioned; ask again.")
+    body = CaptionJobRequest(dataset_id=dataset_id, image_ids=ids, **request_fields(setup, model))
+    res = await start_caption_job(db, body, label_prefix="Analyst: ",
+                                  extra_config={"analyst_action_id": action_id})
+    if res.get("job_id") is None:
+        return Outcome("stale", error="None of the images was still without a caption by the time the action ran.")
+    return Outcome("done", result={"images": len(ids), "model": options[model].label,
+                                   "caption_job_id": res["job_id"]})
+
+
 ACTIONS: dict[str, Action] = {a.name: a for a in (
     Action(
         name="score",
@@ -570,6 +686,16 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
         choices=_dup_choices,
         detail=_dup_detail,
         refusals=_dup_refusals,
+    ),
+    Action(
+        name="caption_uncaptioned",
+        findings=frozenset({"uncaptioned"}),
+        prompt="caption the images that have no caption, with the user's saved captioning setup and a model "
+               "the user picks; captions already written are left alone",
+        title=_caption_title,
+        execute=_caption_execute,
+        choices=_caption_choices,
+        detail=_caption_detail,
     ),
 )}
 

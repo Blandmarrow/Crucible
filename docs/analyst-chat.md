@@ -127,7 +127,7 @@ latest reply, asks it to write them. Deleting a chat keeps the notes it added.
 ## Suggested actions
 
 The analyst can also suggest an action for a finding. Each suggestion shows under the reply
-as a card, such as "Score 40 images with no technical score". There are three:
+as a card, such as "Score 40 images with no technical score". There are four:
 
 - **Score** the images that have no technical or aesthetic score, or whose scores are out of
   date because the images were edited since.
@@ -142,6 +142,10 @@ as a card, such as "Score 40 images with no technical score". There are three:
   scored by two different models; **Keep first** keeps the image the scan saw first. These
   are the two buttons on [Score images](reading-scores.md). The files are deleted, and the
   snapshot keeps them.
+- **Caption** the images that have no caption. It uses the setup you last used on the
+  [Captioning page](captioning.md): its style, prompt and clean-up options. It never
+  overwrites a caption, never renames a file, and runs only the first step of a multi-step
+  setup. If you have never used the Captioning page, the caption job's defaults apply.
 
 **Nothing runs until you confirm.** The card shows:
 
@@ -150,7 +154,12 @@ as a card, such as "Score 40 images with no technical score". There are three:
   across the whole dataset;
 - a choice, when one is needed. An aesthetic score asks which model to use. For
   out-of-date scores it starts on the model most of those images used before. Deleting
-  duplicates asks which image each group keeps, and says how many each choice deletes;
+  duplicates asks which image each group keeps, and says how many each choice deletes.
+  Captioning asks which model to use, and starts on the one saved on the Captioning page.
+  It lists the local models, the WD14 taggers, the Ollama models if Ollama is running, and
+  each provider at its default model. Under the model, the card says which style it will
+  use, and warns you when a provider sends your images off this computer or charges for
+  each image;
 - what it does, and anything to check first: where rejects go, groups that are frames of one
   video (a held shot can look alike without being a duplicate), or images edited since the
   duplicates were found;
@@ -160,7 +169,7 @@ as a card, such as "Score 40 images with no technical score". There are three:
 
 **Every action takes a snapshot first**, so versioning must be on
 ([Settings → Versioning](settings.md#versioning)). **Confirm** takes the snapshot and then
-does the work: for a score, it starts the scoring job, and the card follows both. If some
+does the work: for a score or a caption, it starts that job, and the card follows both. If some
 duplicate files are in use and cannot be deleted, they are kept and the card says how many. When it is done, the card names the
 snapshot and links to the Versions page. To undo an action, restore that snapshot there
 ([Versioning](versioning.md)); the chat has no undo of its own. The snapshot shows on the

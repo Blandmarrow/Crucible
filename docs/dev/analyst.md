@@ -25,6 +25,7 @@ through are `docs/dev/image-filters.md`; the Stats cache and index pin the repor
 | [tool-registry.md](analyst/tool-registry.md) | The tools (phase 3c): `ContextItem` and `render_tool_result`, the tools' privacy filter; the registry, `offered`, `tool_specs` and `run_tool`; each tool and what it sends; adding a tool |
 | [tool-loop.md](analyst/tool-loop.md) | The tool loop (phase 3d): who gets tools, rounds and their caps, usage per round, the budget between rounds, `chat_tool_calls`, the manifest merge that history reads, the `tool_call` and `tool_result` events |
 | [chat-ui.md](analyst/chat-ui.md) | The chat page: `chatStore` and the stream outside React, resume, rendering a reply (markdown, no images, finding chips, the strip), the controls that save as you use them, Settings → Analyst |
+| [caption-agreement.md](analyst/caption-agreement.md) | Caption–image agreement (phase 5a): the offline harness `caption_agreement.py`, its test set and pinned models, the CLIP-type and VQAScore results, the user's review of the flags, what a 5b would need |
 
 ## Where things live
 
@@ -43,6 +44,7 @@ through are `docs/dev/image-filters.md`; the Stats cache and index pin the repor
 | `backend/services/analyst_actions.py`, `backend/models/chat.py` (`ChatAction`), the action routes in `backend/routers/chats.py`, `actions_offered` in `build_context`, `frontend/src/components/chat/ActionList.tsx` | `docs/dev/analyst/actions.md`; + `docs/dev/analyst/action-kinds.md` for one action's own rules |
 | `backend/services/caption_setup.py` | `docs/dev/analyst/action-kinds.md` § `caption_uncaptioned` |
 | `scripts/analyst_trials.py` | `docs/dev/analyst/trials.md` |
+| `backend/scripts/caption_agreement.py`, `backend/scripts/caption_agreement_report.md` | `docs/dev/analyst/caption-agreement.md` |
 | `backend/services/analyst_tools.py`, `render_tool_result` and `ContextItem` in `backend/services/analyst_context.py` | `docs/dev/analyst/tool-registry.md` |
 | `backend/services/tool_probe.py`, `POST /providers/{id}/probe-tools`, `openai_providers.tools_probe`, the tool calls in `backend/ml/chat_stream.py` | `docs/dev/analyst/tools.md` |
 | `frontend/src/components/chat/ToolCalls.tsx`, `frontend/src/components/providers/ToolCheck.tsx`, `ToolSupport` in `AnalystPanel.tsx` | `docs/dev/analyst/chat-ui.md` § Tool calls and § Settings → Analyst |

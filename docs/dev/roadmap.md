@@ -36,7 +36,7 @@ restates its stages.
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done.
 
-1. **The phase 5 plan is on `docs/analyst-phase5-plan`**, a docs PR into `feat/analyst`
+1. **The phase 5 plan is in PR #203** into `feat/analyst`
    ([§ Phase 5](analyst-plan/README.md#phase-5--captionimage-agreement-measure-first)): three
    rulings, both licences checked, `test2` chosen, the bar set before the run. Merge it once
    CI is green and the user agrees.
@@ -107,7 +107,7 @@ Plan: [analyst-plan/README.md](analyst-plan/README.md). Gate: every phase below 
     finding (record: `docs/dev/analyst/trials.md`): PR #202 into `feat/analyst`, 2026-12-06.
 - [ ] Phase 5: measure caption–image agreement, then build what measures well
   ([§ Phase 5](analyst-plan/README.md#phase-5--captionimage-agreement-measure-first);
-  rulings of 2026-12-06 there), planned on 2026-12-06:
+  rulings of 2026-12-06 there), planned on 2026-12-06 in PR #203:
   - [ ] 5a, the measurement on `test2`, with no app code (record, to come: a new
     `caption-agreement.md` in `docs/dev/analyst/`).
   - [ ] 5b, the job and the finding, only if a method clears 5a's bar.

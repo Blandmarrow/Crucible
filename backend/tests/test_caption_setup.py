@@ -9,7 +9,7 @@ import re
 from pathlib import Path
 
 from backend.services.caption_setup import (
-    SETUP_DEFAULTS, STYLE_LABELS, parse_setup, request_fields, style_family, style_for,
+    SETUP_DEFAULTS, STYLE_LABELS, parse_setup, request_fields, style_family, style_for, takes_prompt,
 )
 
 _CONSTANTS = Path(__file__).parents[2] / "frontend" / "src" / "constants"
@@ -31,6 +31,10 @@ def _ts_model_type():
     branches = re.findall(
         r'if \(model(?:\.(startsWith)\("([^"]+)"\)| (===) "([^"]+)")\) return "([^"]+)";', body)
     chain = [(a or b, c or d, r) for a, c, b, d, r in branches]
+    # Every statement but the final `return null` must be a branch read above: one
+    # written in another shape (`includes`, a ternary) would otherwise vanish unseen.
+    statements = [s.strip() for s in body.splitlines() if s.strip()]
+    assert statements[-1] == "return null;" and len(statements) - 1 == len(chain), statements
 
     def evaluate(model: str) -> str | None:
         for op, lit, result in chain:
@@ -54,13 +58,66 @@ def test_style_family_mirrors_model_type():
             f"modelType and caption_setup.style_family disagree on {model!r}")
 
 
-def test_setup_defaults_mirror_the_frontend():
+# The saved keys the server does not read, each for a reason: ruling 10 overrides the
+# first four, step 1 of an uncaptioned scope never includes the previous caption, and
+# the last five belong to the page's detection run and pipeline.
+NOT_READ = {
+    "scope", "delimiterMode", "renameOnCaption", "additionalSteps",
+    "usePreviousCaption",
+    "detectTask", "detectPrompt", "detectUseCaptions", "detectOverwrite",
+}
+
+
+def _ts_workflow_defaults() -> dict:
     src = (_CONSTANTS / "captioningWorkflow.ts").read_text(encoding="utf-8")
     body = re.search(r"CAPTIONING_WORKFLOW_DEFAULTS[^=]*=\s*\{(.*?)\n\};", src, re.S).group(1)
-    ts = {k: json.loads(v) for k, v in re.findall(r"^\s*(\w+):\s*(.+?),\s*$", body, re.M)}
+    return {k: json.loads(v) for k, v in re.findall(r"^\s*(\w+):\s*(.+?),\s*$", body, re.M)}
+
+
+def test_setup_defaults_mirror_the_frontend():
+    ts = _ts_workflow_defaults()
     for key, value in SETUP_DEFAULTS.items():
         assert key in ts, f"CAPTIONING_WORKFLOW_DEFAULTS has no {key}"
         assert ts[key] == value, f"CAPTIONING_WORKFLOW_DEFAULTS.{key} is {ts[key]!r}, the server's {value!r}"
+
+
+def test_every_saved_key_is_read_or_left_out_on_purpose():
+    """A key added to the page's setup (a new clean-up option) must be read by the
+    server or named in NOT_READ, or the action would silently caption without it."""
+    ts = set(_ts_workflow_defaults())
+    assert len(ts) >= 20, ts  # the parse found the object
+    assert ts == set(SETUP_DEFAULTS) | NOT_READ, (
+        f"read on neither side: {sorted(ts - set(SETUP_DEFAULTS) - NOT_READ)}; "
+        f"gone from the page: {sorted((set(SETUP_DEFAULTS) | NOT_READ) - ts)}")
+
+
+def test_takes_prompt_mirrors_the_frontend():
+    src = (_CONSTANTS / "captionModels.ts").read_text(encoding="utf-8")
+    body = re.search(r"export function takesPrompt\(.*?\{(.*?)\n\}", src, re.S).group(1)
+    backends = set(re.findall(r'backend === "([^"]+)"', body))
+    assert backends == {"joycaption_", "ollama:", "openai_compat:"}, backends
+    for model in ("joycaption_alpha_two", "ollama:llava", "openai_compat:p:m", "florence2_large",
+                  "paligemma2", "wd14:vit"):
+        assert takes_prompt(model) == any(model.startswith(b) for b in backends), model
+
+
+def test_the_provider_model_is_joined_as_the_page_joins_it():
+    src = (Path(__file__).parents[2] / "frontend" / "src" / "pages" / "CaptioningPage.tsx").read_text(encoding="utf-8")
+    body = re.search(r"function resolveModelId\(.*?\{(.*?)\n\}", src, re.S).group(1)
+    assert 'base.startsWith("openai_compat:") && providerModelInput' in body
+    assert "return `${base}:${providerModelInput}`" in body
+
+
+def test_the_request_has_the_fields_the_page_sends():
+    """`request_fields` against the keys `CaptioningPage`'s single-step run sends, apart
+    from the scope and filters, which the action's finding replaces."""
+    src = (Path(__file__).parents[2] / "frontend" / "src" / "pages" / "CaptioningPage.tsx").read_text(encoding="utf-8")
+    body = re.search(r"return captioningApi\.run\(\{(.*?)\n\s*\}\);", src, re.S).group(1)
+    page = set(re.findall(r"(?:^\s*|\{\s*|,\s*)(\w+):", body, re.M))
+    page -= {"dataset_id", "image_ids", "subfolder", "min_aesthetic_score", "exclude_flags", "label"}
+    s = parse_setup({"targetWidth": 512, "targetHeight": 512})
+    ours = set(request_fields(s, "wd14:vit"))
+    assert page == ours, f"the page sends {sorted(page - ours)} too; the action sends {sorted(ours - page)} too"
 
 
 # --- Reading the blob ----------------------------------------------------------------
@@ -95,7 +152,9 @@ def test_the_style_follows_the_model():
     assert style_for("florence2_large", s) == ("detailed", False)
     assert style_for("joycaption_alpha_two", s) == ("descriptive", True)  # its list's first
     assert style_for("wd14:vit", s) == ("tags", True)
-    assert style_for("openai_compat:p:m", parse_setup({"style": "danbooru"})) == ("detailed", True)
+    # No style list on the page: the saved style goes out as it is, since it also decides
+    # the tag handling after the reply.
+    assert style_for("openai_compat:p:m", parse_setup({"style": "danbooru"})) == ("danbooru", False)
     assert style_for("ollama:llava", parse_setup({"style": "booru"})) == ("booru", False)
     assert style_for("florence2_promptgen", parse_setup({"style": "booru"})) == ("short", True)
 

@@ -325,6 +325,16 @@ function HandedOnJobLine({ jobId, words }: { jobId: string; words: JobWords }) {
     text = `The ${words.noun}'s record has been cleared since.`;
   } else if (!live && error) {
     text = apiErrorDetail(error, `Could not read the ${words.noun}.`);
+  } else if (status === "completed" && !(job && TERMINAL_JOB_STATUSES.has(job.status))) {
+    // The stream says it ended; its failure count is on the row, read again just now.
+    text = `${words.doing} finished; checking the result…`;
+  } else if (status === "completed" && failedItems(job) > 0) {
+    // A caption job ends `completed` even when images failed: they are counted in its
+    // result, and a provider that is down fails every one of them (PM-023).
+    const failed = failedItems(job);
+    const summary = typeof job?.result_data?.failure_summary === "string" ? ` ${job.result_data.failure_summary}` : "";
+    text = `${words.doing} finished, but ${failed} of ${job?.total_items ?? failed} failed.${summary}`;
+    color = job && failed >= job.total_items ? "var(--bad)" : "var(--warn)";
   } else if (status === "completed") {
     text = words.finished;
     color = "var(--good)";
@@ -344,6 +354,13 @@ function HandedOnJobLine({ jobId, words }: { jobId: string; words: JobWords }) {
       {text}
     </div>
   );
+}
+
+/** How many items a finished job counted as failed (`result_data.failed_count`, written
+ *  by a caption job), 0 when it says nothing. */
+function failedItems(job: { result_data?: Record<string, unknown> | null } | undefined): number {
+  const n = Number(job?.result_data?.failed_count ?? 0);
+  return Number.isFinite(n) && n > 0 ? n : 0;
 }
 
 /** The value a choice has now: the user's pick if it is still offered, else the default. */

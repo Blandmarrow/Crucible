@@ -112,7 +112,8 @@ export interface Action {
   job_id: string | null;
   /** The snapshot it took first. */
   version_id: string | null;
-  /** `score`: `{images, checks, score_job_id, aesthetic_model}`. */
+  /** `score`: `{images, checks, score_job_id, aesthetic_model}`; `caption_uncaptioned`:
+   *  `{images, model, caption_job_id}`; the file actions add a `summary` sentence. */
   result: Record<string, unknown> | null;
   error: string | null;
 }

@@ -15,6 +15,7 @@ in `constants/captioningWorkflow.ts`), and `STYLE_LABELS` with `style_family`
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 from dataclasses import dataclass, field
 from urllib.parse import urlparse
@@ -78,9 +79,10 @@ def takes_prompt(model: str) -> bool:
     return model.startswith(("joycaption_", "ollama:", "openai_compat:"))
 
 
-def _prompt_styles(model: str) -> frozenset[str]:
-    """The styles an Ollama or OpenAI-compatible model has a prompt for. Any other
-    style runs as `detailed` there, so the card says `detailed`."""
+def prompt_styles(model: str) -> frozenset[str]:
+    """The styles an Ollama or OpenAI-compatible model has a prompt for. Another style
+    still goes out as is (it decides the tag handling after the reply, `_TAG_STYLES`),
+    but its prompt is the detailed one unless a custom prompt replaces it."""
     if model.startswith("ollama:"):
         from backend.ml.ollama_captioner import STYLE_PROMPTS
     else:
@@ -174,16 +176,15 @@ def style_for(model: str, setup: Setup) -> tuple[str, bool]:
     """The style a caption request for `model` carries, and whether it differs from
     the saved one. WD14 is always `tags`, as the page sends it. A model with a style
     list keeps the saved style when the list has it, else the list's first, as the
-    page picks. Ollama and providers keep it when they have a prompt for it, else
-    `detailed`, the prompt they fall back to."""
+    page picks. Any other model, Ollama and providers included, has no style list on
+    the page, which sends the saved style as it is, so this does too: the style also
+    decides the tag handling after the reply, so rewriting it would change captions."""
     if model.startswith("wd14:"):
         return "tags", setup.style != "tags"
     family = style_family(model)
     if family in STYLE_LABELS:
         styles = STYLE_LABELS[family]
         style = setup.style if setup.style in styles else styles[0]
-    elif model.startswith(("ollama:", "openai_compat:")):
-        style = setup.style if setup.style in _prompt_styles(model) else "detailed"
     else:
         style = setup.style
     return style, style != setup.style
@@ -256,6 +257,17 @@ async def model_options(db: AsyncSession, setup: Setup | None = None) -> list[Mo
             out.append(ModelOption(provider_value(p["id"], saved_provider[1]),
                                    f"{p['name']}: {saved_provider[1]} (your saved model)", **kw))
     return out
+
+
+def providers_key(options: list[ModelOption]) -> str:
+    """A fingerprint of every provider option and what its warning rests on (its host,
+    whether it is remote, whether it bills), for an action's pinned `detail`. A provider
+    edited between the card and the job (moved to a remote host, marked billed) would
+    otherwise keep its value and send the images somewhere the card never warned
+    about (ruling 13). Ollama's models are left out: its listing comes and goes with the
+    server, and a flap should not void a card."""
+    rows = sorted((o.value, o.host, o.is_remote, o.is_billed) for o in options if o.value.startswith("openai_compat:"))
+    return hashlib.sha256(repr(rows).encode()).hexdigest()[:16]
 
 
 def _saved_provider(setup: Setup | None) -> tuple[str, str] | None:

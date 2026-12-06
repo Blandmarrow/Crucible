@@ -145,7 +145,8 @@ as a card, such as "Score 40 images with no technical score". There are four:
 - **Caption** the images that have no caption. It uses the setup you last used on the
   [Captioning page](captioning.md): its style, prompt and clean-up options. It never
   overwrites a caption, never renames a file, and runs only the first step of a multi-step
-  setup. If you have never used the Captioning page, the caption job's defaults apply.
+  setup. If you have never used the Captioning page, the caption job's defaults apply. The
+  Captioning defaults in Settings are not used here: they are kept in your browser.
 
 **Nothing runs until you confirm.** The card shows:
 
@@ -169,7 +170,9 @@ as a card, such as "Score 40 images with no technical score". There are four:
 
 **Every action takes a snapshot first**, so versioning must be on
 ([Settings → Versioning](settings.md#versioning)). **Confirm** takes the snapshot and then
-does the work: for a score or a caption, it starts that job, and the card follows both. If some
+does the work: for a score or a caption, it starts that job, and the card follows both. If
+a caption job finishes with some images failed (a provider that is down fails them all), the
+card says how many. If some
 duplicate files are in use and cannot be deleted, they are kept and the card says how many. When it is done, the card names the
 snapshot and links to the Versions page. To undo an action, restore that snapshot there
 ([Versioning](versioning.md)); the chat has no undo of its own. The snapshot shows on the

@@ -34,7 +34,8 @@ What it models:
   order. Otherwise a marker in the **last user message** picks a preset (`PRESETS`),
   so a browser spec chooses one through the prompt text alone: `[[fake:refusal]]`,
   `[[fake:empty]]`, `[[fake:length]]`, `[[fake:notes]]`, `[[fake:notes-malformed]]`,
-  `[[fake:actions]]`, `[[fake:actions-malformed]]`, `[[fake:tool]]`, `[[fake:no-usage]]`,
+  `[[fake:actions]]`, `[[fake:actions-malformed]]`, `[[fake:caption-action]]`,
+  `[[fake:tool]]`, `[[fake:no-usage]]`,
   `[[fake:slow]]`, `[[fake:stall]]`,
   `[[fake:429]]`, `[[fake:500]]`, `[[fake:401]]`. No marker gives `FAKE_REPLY`. An
   unknown marker is a 400 naming it, so a typo fails loudly.
@@ -103,6 +104,12 @@ ACTIONS_TEXT = (
     "```crucible-actions\n"
     "score unscored_technical\n"
     "- Score: [[finding:unscored_aesthetic]]\n"
+    "```\n"
+)
+CAPTION_ACTION_TEXT = (
+    "Some images have no caption yet.\n\n"
+    "```crucible-actions\n"
+    "caption_uncaptioned [[finding:uncaptioned]]\n"
     "```\n"
 )
 ACTIONS_MALFORMED_TEXT = (
@@ -209,6 +216,7 @@ PRESETS: dict[str, Callable[[dict], Reply]] = {
     "notes-malformed": lambda _b: Reply(text=NOTES_MALFORMED_TEXT),
     "actions": lambda _b: Reply(text=ACTIONS_TEXT),
     "actions-malformed": lambda _b: Reply(text=ACTIONS_MALFORMED_TEXT),
+    "caption-action": lambda _b: Reply(text=CAPTION_ACTION_TEXT),
     "tool": _first_tool,
     "no-usage": lambda _b: Reply(usage=False),
     "slow": lambda _b: Reply(text=FAKE_REPLY + " It arrives slowly, a few characters at a time.",

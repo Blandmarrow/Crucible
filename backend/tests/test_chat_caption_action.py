@@ -196,21 +196,88 @@ def test_a_setup_changed_after_confirm_captions_nothing(fake_llm, tmp_path):
     run(scenario())
 
 
-def test_a_model_gone_after_confirm_captions_nothing(fake_llm, tmp_path):
+def test_a_model_gone_after_confirm_captions_nothing(fake_llm, tmp_path, monkeypatch):
+    """Ollama stopping between confirm and the job: its model is no longer offered. (A
+    provider deleted or edited in that gap is caught earlier, by the pinned
+    `providers_key`, in the test above.)"""
+    from backend.ml import ollama_captioner
+
+    listed = [{"id": "ollama:llava", "name": "llava", "size_mb": 0}]
+
+    async def fake_list():
+        return list(listed)
+
+    monkeypatch.setattr(ollama_captioner, "list_vision_models", fake_list)
+
     async def scenario():
         async with api_env(tmp_path) as env:
             _ds, _prov, chat_id = await _setup(env)
             await _versioning(env, "auto")
-            other = await _provider(env, "other", "http://localhost:7000/v1", "cap-1")
             (a,) = await _propose(env, fake_llm, chat_id, "caption_uncaptioned uncaptioned")
+            assert "ollama:llava" in _options(await _preview(env, chat_id, a["id"]))
             gate = await _hold_worker(env)
-            r = await _confirm(env, chat_id, a["id"], 1, {"model": f"openai_compat:{other['id']}:cap-1"})
+            r = await _confirm(env, chat_id, a["id"], 1, {"model": "ollama:llava"})
             assert r.status_code == 200, r.text
-            assert (await env.client.delete(f"{API}/providers/{other['id']}")).status_code in (200, 204)
+            listed.clear()  # Ollama stopped
             gate.set()
             await wait_for_job(env, r.json()["job_id"])
             row = await _action(env, a["id"])
             assert row.status == "failed" and "no longer offered" in row.error and row.version_id
+
+    run(scenario())
+
+
+def test_a_provider_moved_off_the_machine_after_the_card_captions_nothing(fake_llm, tmp_path):
+    """Ruling 13's warning is pinned: a provider edited to a remote host, or marked
+    billed, keeps its option's value, so the check is on what the warning rests on."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            _ds, prov, chat_id = await _setup(env)
+            await _versioning(env, "auto")
+            await _save_setup(env, {"selectedModel": f"openai_compat:{prov['id']}"})
+            (a,) = await _propose(env, fake_llm, chat_id, "caption_uncaptioned uncaptioned")
+            p = await _preview(env, chat_id, a["id"])
+            value = f"openai_compat:{prov['id']}:fake-chat"
+            assert _options(p)[value]["warning"] is None
+
+            # Marked billed between the card and confirm: confirm refuses the card.
+            r = await env.client.patch(f"{API}/providers/{prov['id']}", json={"billed": True})
+            assert r.status_code == 200, r.text
+            r = await env.client.post(f"{API}/chats/{chat_id}/actions/{a['id']}/confirm",
+                                      json={"expected_count": 1, "choice": {}, "detail": p["detail"]})
+            assert r.status_code == 409 and "changed since the card" in r.text
+            p = await _preview(env, chat_id, a["id"])
+            assert _options(p)[value]["warning"] == "Each image is a paid call to this provider."
+
+            # Moved to a remote host after confirm, while the job waits: nothing is sent.
+            gate = await _hold_worker(env)
+            r = await env.client.post(f"{API}/chats/{chat_id}/actions/{a['id']}/confirm",
+                                      json={"expected_count": 1, "choice": {}, "detail": p["detail"]})
+            assert r.status_code == 200, r.text
+            r2 = await env.client.patch(f"{API}/providers/{prov['id']}", json={"base_url": "https://api.example.com/v1"})
+            assert r2.status_code == 200, r2.text
+            gate.set()
+            await wait_for_job(env, r.json()["job_id"])
+            row = await _action(env, a["id"])
+            assert row.status == "failed" and "a provider's settings changed" in row.error
+            async with env.Session() as db:
+                jobs = (await db.execute(select(BackgroundJob).where(BackgroundJob.job_type == "caption"))).scalars().all()
+            assert jobs == []
+
+    run(scenario())
+
+
+def test_a_style_with_no_prompt_of_its_own_says_so(fake_llm, tmp_path):
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            _ds, prov, chat_id = await _setup(env)
+            await _save_setup(env, {"selectedModel": f"openai_compat:{prov['id']}", "style": "danbooru"})
+            (a,) = await _propose(env, fake_llm, chat_id, "caption_uncaptioned uncaptioned")
+            opts = _options(await _preview(env, chat_id, a["id"]))
+            assert opts[f"openai_compat:{prov['id']}:fake-chat"]["note"] == (
+                "Style: danbooru. It has no danbooru prompt, so it is asked with the detailed one.")
+            # JoyCaption has a danbooru style of its own; Florence-2 does not.
+            assert opts["florence2_large"]["note"] == "Style: short, since it has no danbooru style."
 
     run(scenario())
 

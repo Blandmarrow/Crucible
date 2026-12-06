@@ -309,3 +309,13 @@ utilities → `docs/dev/shared-utilities.md`.
   it is the index doc for the same material, so anything § Features says that the topic docs
   do not is a fact to move *there* rather than lose. A handful of Features bullets name
   things with no topic doc at all (verify each against the Docs table before cutting).
+
+## docs/dev/analyst/actions.md
+
+- **Moves:** § The registry's four per-action subsections (~1,400 words) and the
+  per-action paragraphs of § Tests (~300); the registry's opening stays.
+- **New file:** docs/dev/analyst/action-kinds.md, routed from `docs/dev/analyst.md`'s table.
+- **Why here:** the rest is the machinery every action shares; each phase-4 PR appended a
+  subsection. Tripped by 4d (3,770 words, 2026-12-06); leaves ~2,050 and ~1,700.
+- **Watch for:** links to the moved headings from `docs/dev/app-stored-data.md`, the
+  roadmap and the analyst plan, whose Phase 4 section 4e moves out.

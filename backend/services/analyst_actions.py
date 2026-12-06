@@ -560,13 +560,16 @@ def _caption_title(finding_id: str, n: int) -> str:
 
 
 def _option_note(model: str, setup) -> str:
-    from backend.services.caption_setup import style_for, takes_prompt
+    from backend.services.caption_setup import prompt_styles, style_for, takes_prompt
 
     if model.startswith("wd14:"):
         note = f"Writes tags at threshold {setup.wd14_threshold:g}."
     else:
         style, changed = style_for(model, setup)
         note = f"Style: {style}" + (f", since it has no {setup.style} style." if changed else ".")
+        if (model.startswith(("ollama:", "openai_compat:")) and not setup.custom_prompt
+                and style not in prompt_styles(model)):
+            note += f" It has no {style} prompt, so it is asked with the detailed one."
     if setup.custom_prompt and not takes_prompt(model):
         note += " It takes no prompt, so your saved prompt is not used."
     return note
@@ -600,9 +603,11 @@ async def _caption_choices(db: AsyncSession, dataset_id: str, f: Finding) -> lis
 
 
 async def _caption_detail(db: AsyncSession, dataset_id: str, f: Finding) -> dict:
-    from backend.services.caption_setup import read_setup
+    from backend.services.caption_setup import model_options, providers_key, read_setup
 
     setup = await read_setup(db)
+    # The providers' warnings are pinned with the setup (ruling 13): see `providers_key`.
+    pkey = providers_key(await model_options(db, setup))
     if setup.saved:
         parts = []
         if setup.custom_prompt:
@@ -623,7 +628,7 @@ async def _caption_detail(db: AsyncSession, dataset_id: str, f: Finding) -> dict
     if setup.ignored:
         notes.append(f"Part of your saved setup could not be read ({', '.join(setup.ignored)}), "
                      "so the defaults stand in for it.")
-    return {"setup": setup.pinned(), "notes": notes}
+    return {"setup": setup.pinned(), "providers_key": pkey, "notes": notes}
 
 
 async def _caption_execute(
@@ -641,7 +646,9 @@ async def _caption_execute(
     if not ids:
         return Outcome("stale", error="No images were left to caption by the time the action ran.")
     if await _caption_detail(db, dataset_id, f) != confirmed:
-        return _changed("captioned")
+        return Outcome("failed", error="Your Captioning page setup or a provider's settings changed after you "
+                                       "confirmed, so this is no longer what the card showed. Nothing was "
+                                       "captioned; ask again.")
     setup = await read_setup(db)
     options = {o.value: o for o in await model_options(db, setup)}
     model = choice.get("model")

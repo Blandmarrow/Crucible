@@ -191,15 +191,30 @@ list**, which `start_caption_job` widens to the whole dataset: `execute` ends `s
   is not available.
 - **Each option carries a `note` and a `warning`**, new optional fields on
   `ChoiceOptionOut` that the card shows for the picked option. The note is the style it will
-  use: `style_for` keeps the saved style where the model offers it, else that model's first
-  (WD14 is always `tags`, and Ollama and providers fall back to `detailed`), and says when a
-  saved prompt does not reach a model that takes none. The warning (ruling 13) says a remote
-  provider sends the images off the machine, and a billed one (`is_billed`) pays per image.
-- **`detail` pins the setup** (`Setup.pinned()`), so a setup saved between the card and the
-  job fails the action with nothing captioned, and so does a model no longer offered.
+  use: `style_for` keeps the saved style where the model's style list has it, else the
+  list's first, and WD14 is always `tags`. A model with no list on the page (Ollama, a
+  provider) gets the saved style as it is, because the style also decides the tag handling
+  after the reply (`_TAG_STYLES`); the note says when it has no prompt for that style and so
+  is asked with the detailed one, and when a saved prompt does not reach a model that takes
+  none. The warning (ruling 13) says a remote provider sends the images off the machine, and
+  a billed one (`is_billed`) pays per image.
+- **`detail` pins the setup and the providers** (`Setup.pinned()` and
+  `caption_setup.providers_key`, a fingerprint of each provider option's host, remoteness and
+  billing). A change before confirm is a 409 that leaves the card pending; after confirm, the
+  job fails the action with nothing captioned. Without the providers, a provider moved to a
+  remote host or marked billed keeps its option's value and would pass. Ollama's models are
+  left out of the fingerprint, since its listing comes and goes; a model of it gone by job
+  time fails the action as no longer offered.
 
-`caption_setup` hand-mirrors three frontend constants, `CAPTIONING_WORKFLOW_DEFAULTS`,
-`STYLE_LABELS` and `modelType`, each checked by `backend/tests/test_caption_setup.py`.
+`caption_setup` hand-mirrors five frontend pieces: `CAPTIONING_WORKFLOW_DEFAULTS`,
+`STYLE_LABELS`, `modelType`, `takesPrompt` and `CaptioningPage`'s `resolveModelId`.
+`backend/tests/test_caption_setup.py` checks each, that every saved key is read or named in
+its `NOT_READ`, and that `request_fields` sends the same fields as the page's run.
+
+Each preview, confirm and job asks Ollama for its models (`list_vision_models`, a 5 s
+timeout). A refused connection answers at once; an unreachable host would hold each for the
+timeout, and a pending card re-previews whenever any job ends. Cache the listing if that
+shows up in use.
 
 ## Preview, confirm, reject and undo
 
@@ -286,7 +301,11 @@ list shows before the user confirms again. Three rulings of 2026-12-06:
   `result.score_job_id` or `result.caption_job_id` is read from `jobStore` (live) and `GET /jobs/{id}` (durable,
   re-read when the live status ends and polled every 5 s until it does), and the card says
   whether the work finished, failed or was stopped. An error stops the polling: finished
-  jobs are swept after 30 days, and a 404 reads as the job's record cleared.
+  jobs are swept after 30 days, and a 404 reads as the job's record cleared. **A caption job
+  ends `completed` even when images failed** (a provider down fails all of them), so the
+  line reads the row's `result_data.failed_count` and `failure_summary`, and says "finished,
+  but N of M failed" in warning colour, or error colour when all failed (PM-023). It waits
+  for the row before saying anything is finished, since the stream ends first.
 
 **What refreshes a card**: `TopBar`, when an `analyst_action` job ends, invalidates every
 `["chat"]` detail, the dataset's `["versions"]` and its `["branches"]`. The branches
@@ -305,7 +324,10 @@ version list.
 `frontend/e2e/chat-actions.spec.ts` drives the card against the fake LLM's `actions`
 reply: confirmed with versioning on, and refused with it off. The score job needs torch, which
 e2e lacks, so the journey accepts its ending `completed` or `failed` and checks only that
-the card reports it.
+the card reports it. `frontend/e2e/chat-caption-action.spec.ts` drives the caption card
+against the `caption-action` reply, and there the job runs for real, since its model is the
+same fake provider: the card starts on the saved model, the caption is written, and the
+snapshot's restore takes it away.
 
 ## Tests
 
@@ -337,7 +359,8 @@ same numbers at job time left alone.
 LLM, with the saved prompt sent, ruling 10's overrides in the job's config, a captioned image
 left alone and a restore emptying the caption and its `.txt`; the remote and billed warnings,
 a provider with no default left off, and the saved provider model offered and started on; a
-saved model not offered starting the card on nothing; nothing saved; a setup or a model
-changed after confirm captioning nothing; and never an empty id list.
-`backend/tests/test_caption_setup.py` covers the reader, the style rule, the overrides, and
-the three mirrors.
+saved model not offered starting the card on nothing; nothing saved; a setup, a provider's
+host or billing, or an Ollama model changed after the card captioning nothing; the note for a
+style with no prompt; and never an empty id list. `backend/tests/test_caption_setup.py`
+covers the reader, the style rule, the overrides, and the mirrors. The e2e journey adds a
+second run whose every image fails, which the card must not call finished.

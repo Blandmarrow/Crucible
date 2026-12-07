@@ -330,6 +330,14 @@ export default function TopBar() {
           }
           qc.invalidateQueries({ queryKey: ["image"] });
         }
+        // Not in IMAGE_MODIFYING_JOB_TYPES either: a caption check writes only the
+        // verdict columns (and `updated_at`), so the gallery's rows and the health
+        // report refetch, and no count, tag or score query changes.
+        if (progress.job_type === "caption_check" && progress.dataset_id) {
+          qc.invalidateQueries({ queryKey: ["images", progress.dataset_id] });
+          qc.invalidateQueries({ queryKey: ["image"] });
+          qc.invalidateQueries({ queryKey: ["dataset-health", progress.dataset_id] });
+        }
         if (progress.dataset_id && IMAGE_MODIFYING_JOB_TYPES.has(progress.job_type)) {
           // A live job's throttled refetch may still be waiting. The two keys
           // below cover its `images` and `dataset`; anything else it held (a

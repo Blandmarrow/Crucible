@@ -95,7 +95,9 @@ again forever. **A request offering the probe's tool, `crucible_echo`, calls it*
 word its prompt asks for, so the tool-call probe passes against the served fake, where e2e
 cannot script replies. Otherwise a `[[fake:…]]` marker in the last user message picks a preset, so a browser spec
 chooses through prompt text alone: `refusal`, `empty`, `length`, `notes`,
-`notes-malformed`, `actions`, `actions-malformed`, `caption-action`, `tool`, `no-usage`, `slow`, `stall`, `429`, `500` and `401`. An unknown
+`notes-malformed`, `actions`, `actions-malformed`, `caption-action`, `tool`, `no-usage`, `no`
+(a caption check's "no", with logprobs, so a marker inside one image's caption answers that
+image alone), `slow`, `stall`, `429`, `500` and `401`. An unknown
 marker is a 400 naming it. `slow` and `stall` work on plain requests too, which matters
 because a caption job does not stream: a plain reply waits the same total, and a plain
 stall answers nothing and then drops the connection.

@@ -4,12 +4,12 @@
 
 Phase 5b of M12: a vision model is asked "does this image show: {caption}?", and the
 probability of "yes" against "no" in its token logprobs becomes the verdict. This file covers
-what 5b-1 built: where a verdict is stored, how it goes stale, how it survives snapshots and
-copies, the filter and sort, and which providers may receive images and pass the logprobs
-probe. Why VQAScore and which model is recommended are in
+what 5b-1 and 5b-2 built: where a verdict is stored, how it goes stale, how it survives
+snapshots and copies, the filter and sort, which providers may receive images and pass the
+logprobs probe, the job that asks, and the two health findings. Why VQAScore and which model is recommended are in
 [caption-agreement.md](caption-agreement.md); the plan and the user's rulings 6 to 11 are in
-[§ 5b of the plan](../analyst-plan/README.md#5b--the-caption-check). The job, the findings,
-the panel and the chat action (5b-2 to 5b-4) are not built yet.
+[§ 5b of the plan](../analyst-plan/README.md#5b--the-caption-check). The panel and the chat
+action (5b-3, 5b-4) are not built yet.
 
 ## Storage
 
@@ -45,15 +45,16 @@ it so, and nothing has to remember to:
 - **A pixel rewrite** NULLs `caption_match_hash` in `utils.record_in_place`, the single writer
   every in-place rewrite already goes through (PM-010's AST guard). The verdict stays on show.
 
-The job will store the hash of the caption it sent, so a caption edited while the question
-was in flight reads as stale when the answer lands.
+The job stores the hash of the caption it sent, and drops an answer whose row was written
+while the question was out (§ The job), so a mid-check edit never gets a verdict it was not
+asked about.
 
 ## The filter and the sort
 
 `caption_match` is one more `ImageFilterParams` field, a plain `str` checked by
 `utils.caption_match_clause`, which raises the 400 for an unknown value so all three image
 endpoints refuse it identically (the `label_match` pattern). The clause is the **one
-expression** 5b-2's health counts will share, so a finding's count and its gallery agree.
+expression** the health counts share, so a finding's count and its gallery agree.
 Every value requires a caption (`caption_text != ""`, the `captioned` filter's own test):
 
 | Value | Selects |
@@ -100,7 +101,7 @@ and the behavioural tests.
 `openai_providers.send_images` is the per-provider switch of ruling 6: NULL follows the URL,
 on for a local server and off for a remote one (`not _is_remote`), and it resets to NULL when
 the provider's server changes, unless the same edit sets it. `provider_sends_images(row)` reads
-it. The caption check will list only providers with it on. It stays apart from
+it. The caption check runs only on providers with it on. It stays apart from
 `analyst_privacy`, whose `images` category remains reserved, and it does **not** govern
 captioning, which sends images to whatever provider the user picks, as before.
 
@@ -129,9 +130,86 @@ only the sampled token would score every answer 0, so that is no reading, and th
 fails. A call refused with a 4xx is not charged to a billed budget. The fake LLM (`backend/tests/fake_llm.py`) answers "yes" with logprobs
 whenever a request asks for them.
 
+## The job
+
+`services/caption_check.py`, `job_type` `caption_check`, started by `POST /captioning/check`
+(`CaptionCheckRequest`: dataset, provider, model, optional `image_ids`, `recheck_all`).
+`start_caption_check` is the one start path, for the route, the retry handler and the 5b-4
+action.
+
+- **Who may run it.** `eligibility_error`: the provider's send-images switch is on and the
+  model passed the logprobs probe. The start refuses otherwise (409), and the job checks
+  **again when it starts running**: the queue is one at a time, and a URL change made while
+  it waited resets the switch and clears the probe. A job that fails this sends nothing.
+  Each image's question reads the provider again too, so a switch turned off or a probe
+  cleared **during** the check stops it: no new question goes out, the job fails saying
+  why, and the images it reached keep their verdicts.
+- **Scope.** Captioned images (`caption_text != ""`) whose verdict is missing or stale
+  (`caption_match_clause("needs_check")`), or every captioned image with `recheck_all`.
+  `image_ids` narrows it, and an empty list is nothing: it never widens to the dataset, the
+  trap `start_caption_job` has. Each image is read again just before its question, and one
+  that is gone, uncaptioned or already current by then is skipped.
+- **The image sent** passes `utils.contained_path` first, since its bytes leave the machine:
+  an out-of-tree `file_path` fails with `OUT_OF_TREE_SEND_MSG`. Captioning has no such gate
+  today. `openai_compat_captioner.encode_data_url` makes it exactly as the measurement did
+  (`open_rgb`, `thumbnail`, JPEG 90), long side `MEASURED_SIDE` (768) or the provider's
+  `max_image_px` when smaller, in the default executor.
+- **Asking** goes through `services/yes_no_call.py`, shared with the probe: the provider's
+  slot (`llm_limiter`), one client for the whole job (M10 T2). Thinking is off
+  (`THINKING_OFF`, `CAP_OFF`) or on (no fields, `CAP_THINKING`) as the probe recorded; a
+  server that refuses the thinking-off fields with a 400 is asked without them for the rest
+  of the job, but only once that plain request goes through: a 400 about one image (a
+  caption past the context) must not turn the fields off for the rest. **An answer cut off
+  is asked once more at `RETRY_CAP_FACTOR` (4) times the cap** (ruling 10); still cut off, it fails as `cut_off` and stays unchecked, so a re-run
+  asks it. The verdict is "no" only for a negative log-odds; `caption_match_model` is
+  `config_label`'s `"<model> · thinking off · 768px"`, thinking on when the probe said so or
+  the reply showed it.
+- **The write is conditional** on the row's `updated_at` as read before the question. A row
+  written while it was out (a caption edit, a pixel rewrite, but also a rating or a move) is
+  left as it was and counted as `changed`; a re-run asks it. `updated_at`, not the hashes,
+  because a pixel rewrite of an unchecked image NULLs a hash that was already NULL. The
+  update bumps `updated_at` itself, which is what moves the health report's cache. The cost,
+  shared with every caption job, is that `updated_at` is the image URLs' `?v=` cache-buster,
+  so the gallery fetches each checked image's thumbnail again once; keeping `updated_at`
+  would need `caption_match_at` in `_image_validator`, which would lose its covering index
+  (M9 stage 11). On
+  Windows' Python 3.12 the clock ticks every 15.6 ms, so a write in the same tick as the
+  read can pass unseen.
+- **Billing works like captioning** (the user's ruling of 2026-12-07): no token budget and no
+  `llm_usage` rows. `done_items` counts images, the progress unit (PM-008); `calls` in
+  `result_data` counts requests, 0 to 3 an image.
+- **Outcome.** A failed image never stops the job. `result_data` is `checked`, `yes`, `no`,
+  `skipped`, `changed`, `calls`, `failed_count`, `failure_summary` (PM-023), the tallies
+  `cut_off`, `rate_limited`, `timed_out`, `out_of_tree`, and up to 50 `failed` details. It is
+  written **before** a Stop is honoured, so a cancelled check keeps its counts. A Stop while
+  a request waits for its slot sends nothing and counts nothing (`SlotSkipped`), and still
+  ends the job `cancelled`: when every call has already started, `InOrderCalls.stopped`
+  stays False, so the job notes the skip itself. Captioning has the same gap and does not
+  note it yet.
+- **Retry** (`job_retry._retry_caption_check`) resumes and goes through the same start
+  checks. A plain check needs nothing: what the stopped job answered is current. A re-check
+  keeps `recheck_all` and sets `checked_before` to the stopped job's start, so only verdicts
+  older than that are asked again; a retry of a retry keeps the first start (the user's
+  ruling of 2026-12-07, after the review found that turning `recheck_all` off skipped every
+  image the re-check had not reached).
+- **The caption goes into the question as written**, outside `analyst_context.build_context`
+  on purpose: a job sending one caption about one image, as captioning sends its prompt, not
+  the analyst describing a dataset.
+- **The frontend** refetches the gallery, the open image and the health report when one
+  ends (`TopBar.tsx`'s own branch); it is not an image-modifying job type.
+
+## The findings
+
+`caption_mismatch` (warn, "Captions that may not match their images", the `no` filter) and
+`captions_unchecked` (info, `needs_check`), both fixed on the Captioning page. Both are
+absent until the dataset has any verdict, stale or not, since there is no run table to ask:
+`health.md` § the catalogue.
+
 ## Tests
 
 `test_caption_match.py` (hash, listener, staleness, the four filter values, the 400, the sort,
 the AST guard), `test_caption_match_snapshot.py` (snapshot, restore, the failed write, the diff,
-the rebuild paths) and `test_logprobs_probe.py` (the switch, the probe's modes and refusals,
-`read_yes_no`).
+the rebuild paths), `test_logprobs_probe.py` (the switch, the probe's modes and refusals,
+`read_yes_no`), `test_caption_check.py` (the job: verdicts, scope, the cut-off retry, the
+thinking fields, mid-check edits, the start and run-start checks, retry, the gate, failures,
+cancel) and `test_health_findings.py` (the two findings).

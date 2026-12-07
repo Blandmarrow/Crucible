@@ -46,6 +46,8 @@ Images only: videos are sources and get no findings. An empty dataset reports on
 | `uncaptioned` | warn | `caption_text` is `""`, as the `captioned=false` filter reads it | — |
 | `short_captions` | info | 1 to 4 tokens | `SHORT_CAPTION_TOKENS` (5) |
 | `long_captions` | warn | 77 tokens or more | `CLIP_TOKEN_LIMIT` (77) |
+| `caption_mismatch` | warn | a caption check has run and an image has a current "no" verdict, as `caption_match=no` reads it | — |
+| `captions_unchecked` | info | a caption check has run and a captioned image has no verdict or a stale one, as `caption_match=needs_check` reads it | — |
 | `low_resolution` | warn | short side under the target | `target_resolution`, else `DEFAULT_TARGET_SHORT_SIDE` (1024) |
 | `aspect_ratio_spread` | info | at least 3 images in buckets each under 5% of the images | `AR_SPARSE_BUCKET_FRACTION`, `AR_SPARSE_MIN_IMAGES` |
 | `blurry`, `noisy`, `uniform`, `watermarked`, `nsfw`, `ai_artifacts` | warn or info | the stored quality flag is set, outside `rejects/` | the matching setting, reported in `numbers` |
@@ -57,6 +59,12 @@ Images only: videos are sources and get no findings. An empty dataset reports on
 | `tag_everywhere` | info | a tag in 90% of tag-style captions | `TAG_EVERYWHERE_FRACTION` |
 | `tags_once` | info | tags used once, once there are 20 distinct tags | `TAGS_ONCE_MIN_DISTINCT` |
 | `mixed_caption_styles` | info | the smaller of tag-style and prose captions is 10% or more | `MIXED_CAPTIONS_FRACTION` |
+
+**The two caption-check findings are absent until the dataset's first check.** There is no
+run table, so the gate is derived from the rows: `caption_checked` (any
+`caption_match_verdict`, stale or not) must be above zero. The counts come from
+`utils.caption_match_clause` in the pinned counts pass. See
+[caption-check.md](caption-check.md).
 
 **The quality-flag findings read the stored flags**, which the thresholds produced when the
 images were scored. Changing a threshold does not change their counts until a re-score; the

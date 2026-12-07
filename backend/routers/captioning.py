@@ -16,7 +16,9 @@ from backend.ml.model_manager import model_manager
 from backend.models import BackgroundJob, Image
 from backend.models.openai_provider import OpenAIProvider
 from backend.services import llm_limiter
+from backend.services.caption_check import start_caption_check
 from backend.services.image_scope import flag_exclusions
+from backend.schemas.caption_check import CaptionCheckRequest
 from backend.schemas.openai_provider import MAX_CONCURRENT_REQUESTS
 from backend.utils import ALLOWED_FLAG_KEYS, InOrderCalls, chunked, normalize_subfolder, subsume_tags
 from backend.workers.job_queue import job_queue, run_job_config, run_job_label
@@ -420,6 +422,13 @@ async def list_models(db: AsyncSession = Depends(get_db)):
 @router.post("/run")
 async def run_captioning(body: CaptionJobRequest, db: AsyncSession = Depends(get_db)):
     return await start_caption_job(db, body)
+
+
+@router.post("/check")
+async def run_caption_check(body: CaptionCheckRequest, db: AsyncSession = Depends(get_db)):
+    """Ask a vision model whether each caption describes its image (M12 phase 5b). The job
+    lives in services/caption_check.py."""
+    return await start_caption_check(db, body)
 
 
 async def start_caption_job(

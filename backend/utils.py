@@ -190,6 +190,13 @@ OUT_OF_TREE_MSG = (
     "The file resolves outside the datasets folder (through a link?), "
     "so Crucible will not edit it"
 )
+# The same refusal for a job that would send the file's bytes to a server (the caption
+# check): an out-of-tree path would otherwise be an arbitrary-file read that leaves the
+# machine.
+OUT_OF_TREE_SEND_MSG = (
+    "The file resolves outside the datasets folder (through a link?), "
+    "so Crucible will not send it"
+)
 
 
 def within_datasets_dir(path_str: str, base_dir: Path) -> Path | None:

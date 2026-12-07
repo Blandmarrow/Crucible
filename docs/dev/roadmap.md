@@ -31,21 +31,18 @@ restates its stages.
    linking the record that holds the full text.
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-07, 5b-1 in review)
+## Next session (updated 2026-12-07, 5b-2 in review)
 
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done.
 
-1. **5b-1 is in PR #206** into `feat/analyst`: the caption check's storage, staleness, filter
-   and sort, snapshot mirror, `send_images` and the logprobs probe (record:
-   `docs/dev/analyst/caption-check.md`). The Opus review's fixes are in; merge once CI is
-   green and the user agrees.
-2. **Then 5b-2**, the job and the findings
-   ([§ 5b](analyst-plan/README.md#5b--the-caption-check)). It reuses `caption_match_clause`
-   for the health counts and `yes_no_logprobs.py` for the question and its read.
+1. **5b-2 is in PR #207** into `feat/analyst`: the caption check job and its two findings
+   (record: `docs/dev/analyst/caption-check.md` § The job). The Opus review's fixes are in;
+   merge once CI is green and the user agrees.
+2. **Then 5b-3**, the UI ([§ 5b](analyst-plan/README.md#5b--the-caption-check)).
 3. **This file is over budget**: its split runs on a branch off `main`
    (`docs/dev/pending-splits.md`) before it grows again.
-4. **CLAUDE.md is nearly full**: about 6,460 of 6,500 words here. 5b adds no invariant
+4. **CLAUDE.md is nearly full**: about 6,465 of 6,500 words here. 5b adds no invariant
    unless review finds one.
 5. **Merge `main` into `feat/analyst` regularly**; migrations only on a throwaway database.
    The previous blocks are in
@@ -117,6 +114,8 @@ Plan: [analyst-plan/README.md](analyst-plan/README.md). Gate: every phase below 
     - [x] 5b-1, storage and providers (record: `docs/dev/analyst/caption-check.md`; a stale
       "no" is not a "no", the user's ruling of 2026-12-07): PR #206 into `feat/analyst`,
       2026-12-07.
+    - [x] 5b-2, the job and the findings (record: `docs/dev/analyst/caption-check.md` § The
+      job; three rulings of 2026-12-07 there): PR #207 into `feat/analyst`, 2026-12-07.
 - [ ] The final PR from `feat/analyst` to `main`, with the user docs complete.
 
 ## Waiting

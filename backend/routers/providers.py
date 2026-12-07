@@ -5,8 +5,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.database import get_db
 from backend.models.chat import Chat
 from backend.models.openai_provider import OpenAIProvider
-from backend.services import llm_limiter, tool_probe
+from backend.services import llm_limiter, logprobs_probe, tool_probe
 from backend.schemas.openai_provider import (
+    LogprobsProbeOut,
     OpenAIProviderCreate,
     OpenAIProviderOut,
     OpenAIProviderUpdate,
@@ -59,6 +60,11 @@ async def update_provider(provider_id: str, body: OpenAIProviderUpdate, db: Asyn
         await db.execute(update(Chat).where(Chat.provider_id == row.id).values(privacy=None))
         # The tool-call verdicts were for that server too (services/tool_probe.py).
         row.tools_probe = None
+        row.logprobs_probe = None
+    if row.base_url != was[0] and body.send_images is None:
+        # The switch was the user's word about the old server; a new address follows
+        # the URL again, so a remote server never inherits "send images".
+        row.send_images = None
     await db.commit()
     # The shared limit in use, if any, takes the new size now (services/llm_limiter.py).
     llm_limiter.resize(row.id, row.max_concurrent)
@@ -71,6 +77,14 @@ async def probe_tools(provider_id: str, body: ToolProbeRequest, db: AsyncSession
     """Check whether a model handles tool calls, and store the verdict (M12 phase 3b).
     A real call, so it can take a while and, on a billed provider, costs tokens."""
     return await tool_probe.probe(db, provider_id, body.model)
+
+
+@router.post("/{provider_id}/probe-logprobs", response_model=LogprobsProbeOut)
+async def probe_logprobs(provider_id: str, body: ToolProbeRequest, db: AsyncSession = Depends(get_db)):
+    """Check whether a model returns usable yes/no logprobs for an image, and store the
+    verdict (M12 phase 5b). Sends a small image, so it needs the provider's send-images
+    switch on (409 otherwise)."""
+    return await logprobs_probe.probe(db, provider_id, body.model)
 
 
 @router.get("/{provider_id}/models")

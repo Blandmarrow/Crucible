@@ -1,9 +1,9 @@
 # Caption–image agreement
 
-**Status: living.** M12 phase 5a: the measurement of whether a model can tell a caption that
-describes its image from one that does not. No app code came of it yet; 5b, the job and the
-finding, waits on the user's ruling. This file covers the harness, the test set, the results
-and what they mean for 5b. The plan and its rulings are in
+**Status: living.** M12 phase 5a and 5b's second measurement: whether a model can tell a
+caption that describes its image from one that does not. No app code came of it yet; 5b, the
+job and the finding, is planned on the strength of it. This file covers the harness, the test
+sets, the results and what they mean for 5b. The plan and its rulings are in
 [../analyst-plan/README.md](../analyst-plan/README.md) § Phase 5; the family hub is
 [../analyst.md](../analyst.md).
 
@@ -137,6 +137,8 @@ do not point to bad captions across a dataset. Only the "no" answers do.
   token that is yes or no. Gemma 4 turns thinking off with `reasoning_effort: "none"`;
   `qwen3.8-27b` ignores it and `/no_think`.
 - **A token cap needs an "unsure" result**, not a silent skip: two of 904 questions ran it out.
+  (Superseded by 5b's ruling 10: a cut-off is asked again, and one still cut off stays
+  unchecked; § The second measurement found a retry answers it.)
 - **Negations confuse the question.** "Does this image show: … no visible architecture?" is
   a flag the captioner earned, but it is a different finding from a wrong detail; ask
   differently, or report it apart.
@@ -154,3 +156,99 @@ do not point to bad captions across a dataset. Only the "no" answers do.
 - **Cost grows with the dataset**: under an hour for 800 images and roughly 10 hours for
   10,000, at this run's 3 to 4 s per question on average, with the LLM server and the GPU
   busy throughout.
+
+## The second measurement (2026-12-07)
+
+Ruling 5 made measuring again 5b's first step, since 5a passed on one model and one dataset.
+The harness gained what it needed:
+
+- `export`, which copies the images into the work folder at 768 px so a set can travel;
+- `build --no-dino` and `--provider-db`, for a dataset with few DINO vectors and a provider
+  row in another database;
+- `score --prompt negation`, `--cap`, `--retry-cap`, `--redo-unanswered` and `--said-no`;
+- `report`'s swap check and `--judged`, which scores part 3 from the review page, now a form
+  that hides which run listed a caption. Its numbers are committed in
+  `backend/scripts/caption_agreement_report_5b.md`.
+
+**Two datasets.** `test2` again, and **Warcraft**, read from the production database in
+read-only mode: 661 captioned images, median 670 characters, written by Qwen 3.8 models and
+then corrected by hand, with 100 Gemini edits written from caption text only (16 or 17 per
+kind). Most Warcraft images have no DINO vector, so it has no `near` pairs. Both datasets'
+captions came from Qwen 3.8 models, so a Gemma judge also tests whether another family agrees.
+
+**Warcraft is a clean set.** The user had reviewed every Warcraft caption by hand, all but
+the 65 undead characters. Part 3 has nothing to find there, so Warcraft is read as the
+false-alarm test: a "no" on one of its 596 reviewed captions is a false alarm, and its 90
+edits on reviewed images are the only mistakes in them.
+
+**Two machines in parallel.** The rig ran Gemma 4 31B (Q4_K_M, thinking off) and Qwen 3.8 27B
+(thinking) in LM Studio. The box ran Gemma 4 12B (QAT Q4_0, thinking off) in llama.cpp
+`b13002`, the answer for a 16 GB card. llama.cpp's Gemma 4 opens a thinking channel by
+default and spends an 8-token cap there; `chat_template_kwargs: {"enable_thinking": false}`
+makes it answer at once.
+
+### The results
+
+`test2` (part 3: how many of the lowest 15 true captions the user judged really wrong, in a
+fresh review that did not show which run listed them):
+
+| Run | Paired win | Edits in the lowest 5% (of 40, chance 5) | Part 3 | Its "no" answers on true captions | Median per question |
+|---|---|---|---|---|---|
+| Gemma 4 31B | **0.930** | **34** | **9** (2 unclear) | 7, 3 wrong | 0.3 s |
+| Gemma 4 12B | **0.940** | **26** | **9** (3 unclear) | 76; 11 of the 19 judged were wrong | 0.3 s |
+| Qwen 3.8 27B, thinking (5a's answers) | **0.860** | **37** | 7 (1 unclear) | 11, 7 wrong | 2.7 s |
+
+Warcraft (edits and false alarms counted on the 596 reviewed images):
+
+| Run | Paired win | Edits in the lowest 5% (of 33, chance 5) | Edits it said no to (of 90) | False "no" on reviewed captions | Median per question |
+|---|---|---|---|---|---|
+| Gemma 4 31B | **0.840** | **27** | 26 | **7 (1.2%)** | 0.4 s |
+| Gemma 4 31B, negation wording | 0.885 | 26 | 36 | 16 (2.7%) | 0.4 s |
+| Gemma 4 12B | 0.820 | 20 | 26 | 36 (6.0%) | 0.3 s |
+| Gemma 4 12B, negation wording | 0.850 | 23 | 52 | 140 (23.5%) | 0.3 s |
+| Qwen 3.8 27B, thinking | 0.810 | 27 | 39 | 18 (3.0%) | 3.7 s |
+
+What the numbers show:
+
+- **Gemma 4 31B with thinking off clears all three parts on `test2`**, and on Warcraft
+  clears parts 1 and 2 with 7 false alarms in 596. About three of every four of its "no"
+  answers on Warcraft point at a planted mistake.
+- **A fresh review put 5a's Qwen run at 7, one short of the 8 it passed with**: the margin
+  5a passed by was that thin.
+- **Gemma's decimals carry signal where Qwen's did not.** Gemma 4 31B passes part 3 mostly
+  through its lowest "yes" answers (3 of its 7 "no"s were wrong), and gave 8 answers between
+  0.05 and 0.95 where Qwen gave none. The finding still lists the "no" answers (ruling 5);
+  the log-odds sort the rest.
+- **Gemma 4 12B ranks well but says no too often** for a finding: 76 on `test2` and 6% false
+  alarms on Warcraft.
+- **The negation wording catches more edits and raises more false alarms**: on `test2`'s
+  edits and flags it lifted Gemma 4 31B's paired win from 0.930 to 0.955, and on Warcraft it
+  doubled the false alarms. It is not adopted.
+- **With thinking on, LM Studio is not repeatable at temperature 0.** 5a's two answers cut
+  off at 4,096 tokens both finished when asked again at the same cap, after 1,270 and 1,716
+  thinking tokens. A retry rescues a cut-off (ruling 10), and a re-check can flip a borderline
+  answer.
+- **Qwen 3.8 27B with thinking also clears parts 1 and 2 on Warcraft**, and catches more
+  edits than Gemma 4 31B (39 against 26), at two and a half times the false alarms (18
+  against 7). One of its answers ran out of the 4,096-token cap; the retry at 16,384 answered
+  it.
+- **Speed**: Gemma 4 31B without thinking takes about an hour for 10,000 images on the rig;
+  Qwen with thinking takes a median 2.7 to 3.7 s a question, ten hours or more.
+
+**The FG-CLIP 2 swap check fails.** A caption is flagged when another image matches it
+better than its own, leaving out the image's near-duplicates (image cosine at least the 10th
+percentile of `test2`'s same-shot pairs, fixed there before the Warcraft run). The bar, set
+before the run: at least 90% of the swapped captions (every `random` pair) flagged, and at
+most 2% of the true captions, on both datasets.
+
+| Model | `test2`: swaps flagged | `test2`: true flagged | Warcraft: swaps flagged | Warcraft: true flagged |
+|---|---|---|---|---|
+| FG-CLIP 2 base | 91.2% | 0.2% | 85.9% | 3.8% |
+| FG-CLIP 2 large | 92.4% | 0.1% | 85.6% | 3.9% |
+
+Warcraft has many images of one subject (goblins, humans, pandaren), where another image of
+the same kind often fits a caption better; that is where the check would have to work.
+
+**The verdict** (ruling 11): 5b goes ahead, recommending Gemma 4 31B with thinking off and
+the plain question. Gemma 4 12B and the negation wording are not recommended, and FG-CLIP 2
+is not built.

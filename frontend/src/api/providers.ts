@@ -23,6 +23,12 @@ export interface ProviderOut {
   /** The tool-call check's verdict per model (docs/dev/analyst/tools.md); a model
    *  missing here was never checked, and the analyst offers it no tools. */
   tools_probe: Record<string, ToolProbe>;
+  /** Whether the caption check may send this provider images: the stored switch
+   *  (null = follow the URL) and what is in force either way. */
+  send_images: boolean | null;
+  sends_images: boolean;
+  /** The logprobs check's verdict per model (docs/dev/analyst/tools.md). */
+  logprobs_probe: Record<string, LogprobsProbe>;
   created_at: string;
 }
 
@@ -32,6 +38,8 @@ export interface ToolProbe {
   checked_at: string;
   detail: string;
 }
+
+export type LogprobsProbe = ToolProbe & { thinking: "off" | "on" | null };
 
 export interface ProviderCreate {
   name: string;
@@ -43,6 +51,7 @@ export interface ProviderCreate {
   timeout_s?: number;
   max_concurrent?: number;
   billed?: boolean;
+  send_images?: boolean;
 }
 
 export interface ProviderUpdate {
@@ -55,6 +64,8 @@ export interface ProviderUpdate {
   timeout_s?: number;
   max_concurrent?: number;
   billed?: boolean;
+  /** A new base_url resets it to follow the URL unless sent with it. */
+  send_images?: boolean;
   analyst_privacy?: Partial<Record<string, boolean>>;
   /** Back to NULL: follow `billed` again. */
   analyst_privacy_reset?: boolean;

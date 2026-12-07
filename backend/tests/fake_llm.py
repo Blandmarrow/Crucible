@@ -54,7 +54,12 @@ What it models:
   stream, disconnected or timed out first) or `timeout` (a stall ran its course). A
   cancel test reads it to prove the stream was dropped.
 
-What it does not model: the legacy `/completions` endpoint, `n > 1`, logprobs,
+- **Logprobs, scripted only.** `Reply.logprobs` is the `choices[0].logprobs.content` list
+  (`{"token", "logprob", "top_logprobs": [...]}`), sent plain and streamed (on the finish
+  chunk). A request with `logprobs: true` that nothing else answered gets a confident
+  `yes` (`YES_LOGPROBS`), which is what lets the logprobs probe pass without scripting.
+
+What it does not model: the legacy `/completions` endpoint, `n > 1`, sampling,
 response formats (a JSON-mode request gets the scripted text as is), and any check of
 the API key.
 """
@@ -176,6 +181,14 @@ class Reply:
     chunk_delay: float = 0.0
     stall_after: int | None = None  # content chunks streamed before a stall (capped at all of them)
     stall_seconds: float = 60.0
+    # `choices[0].logprobs.content`: [{"token", "logprob", "top_logprobs": [{"token", "logprob"}]}].
+    logprobs: list[dict] | None = None
+
+
+YES_LOGPROBS = [{
+    "token": "yes", "logprob": -0.03,
+    "top_logprobs": [{"token": "yes", "logprob": -0.03}, {"token": "no", "logprob": -3.6}],
+}]
 
 
 def _error(status: int, message: str, type_: str, code: str | None) -> Reply:
@@ -290,7 +303,11 @@ class FakeLLM:
         found = _MARKER_RE.search(_text_of((last_user or {}).get("content")))
         if found is None:
             probe = _probe_call(body, _text_of((last_user or {}).get("content")))
-            return probe if probe is not None else Reply()
+            if probe is not None:
+                return probe
+            if body.get("logprobs") is True:
+                return Reply(text="yes", logprobs=YES_LOGPROBS)
+            return Reply()
         preset = PRESETS.get(found.group(1))
         if preset is None:
             return _error(400, f"unknown fake marker [[fake:{found.group(1)}]]", "invalid_request_error", None)
@@ -318,8 +335,10 @@ class FakeLLM:
                     {"id": f"call_fake_{i}", "type": "function",
                      "function": {"name": t.name, "arguments": t.arguments}}
                     for i, t in enumerate(reply.tool_calls)]
-            out = {"id": cid, "object": "chat.completion", "created": 0, "model": model,
-                   "choices": [{"index": 0, "message": message, "finish_reason": reply.finish_reason}]}
+            choice = {"index": 0, "message": message, "finish_reason": reply.finish_reason}
+            if reply.logprobs is not None:
+                choice["logprobs"] = {"content": reply.logprobs}
+            out = {"id": cid, "object": "chat.completion", "created": 0, "model": model, "choices": [choice]}
             if reply.usage:
                 out["usage"] = usage
             plan = self._json(200, out)
@@ -330,9 +349,12 @@ class FakeLLM:
             plan.chat = True
             return plan
 
-        def chunk(delta: dict, finish: str | None = None) -> bytes:
+        def chunk(delta: dict, finish: str | None = None, logprobs: list[dict] | None = None) -> bytes:
+            choice = {"index": 0, "delta": delta, "finish_reason": finish}
+            if logprobs is not None:
+                choice["logprobs"] = {"content": logprobs}
             return _sse({"id": cid, "object": "chat.completion.chunk", "created": 0, "model": model,
-                         "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]})
+                         "choices": [choice]})
 
         parts: list = [chunk({"role": "assistant", "content": ""})]
         stall_at = None if reply.stall_after is None else min(reply.stall_after, len(pieces))
@@ -351,7 +373,7 @@ class FakeLLM:
             half = len(t.arguments) // 2
             for frag in (t.arguments[:half], t.arguments[half:]):
                 parts.append(chunk({"tool_calls": [{"index": i, "function": {"arguments": frag}}]}))
-        parts.append(chunk({}, reply.finish_reason))
+        parts.append(chunk({}, reply.finish_reason, reply.logprobs))
         if reply.usage and (body.get("stream_options") or {}).get("include_usage"):
             parts.append(_sse({"id": cid, "object": "chat.completion.chunk", "created": 0, "model": model,
                                "choices": [], "usage": usage}))

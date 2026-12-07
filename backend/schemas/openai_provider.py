@@ -1,3 +1,5 @@
+from typing import Literal
+
 from pydantic import BaseModel, Field, field_validator
 
 from backend.schemas import UtcDatetime, mask_secret
@@ -77,10 +79,48 @@ def _probe_entries(row: object) -> dict[str, "ToolProbeEntry"]:
     return out
 
 
+def provider_sends_images(row: object) -> bool:
+    """Whether the analyst's caption check may send this provider images: the explicit
+    `send_images`, else (NULL) on for a local server and off for a remote one."""
+    sends = getattr(row, "send_images", None)
+    return sends if sends is not None else not _is_remote(row.base_url)
+
+
 class ToolProbeEntry(BaseModel):
     ok: bool
     checked_at: str
     detail: str
+
+
+class LogprobsProbeEntry(ToolProbeEntry):
+    # Whether the verdict needed the model to think first; None when it gave no verdict
+    # on that (a failure before an answer).
+    thinking: Literal["off", "on"] | None = None
+
+
+def _logprobs_dict(row: object) -> dict:
+    stored = getattr(row, "logprobs_probe", None)
+    return stored if isinstance(stored, dict) else {}
+
+
+def _logprobs_entries(row: object) -> dict[str, LogprobsProbeEntry]:
+    """The stored logprobs verdicts that validate; a malformed one is skipped."""
+    out = {}
+    for model, entry in _logprobs_dict(row).items():
+        try:
+            out[model] = LogprobsProbeEntry.model_validate(entry)
+        except Exception:  # noqa: BLE001 — skip what does not validate
+            continue
+    return out
+
+
+def logprobs_ok(row: object, model: str | None) -> bool:
+    """Whether `model` on this provider passed the logprobs probe. See
+    services/logprobs_probe.py."""
+    if not model:
+        return False
+    entry = _logprobs_dict(row).get(model)
+    return bool(isinstance(entry, dict) and entry.get("ok") is True)
 
 
 class ToolProbeRequest(BaseModel):
@@ -89,6 +129,10 @@ class ToolProbeRequest(BaseModel):
 
 
 class ToolProbeOut(ToolProbeEntry):
+    model: str
+
+
+class LogprobsProbeOut(LogprobsProbeEntry):
     model: str
 
 
@@ -109,6 +153,8 @@ class OpenAIProviderCreate(BaseModel):
     max_concurrent: int = Field(default=1, ge=1, le=MAX_CONCURRENT_REQUESTS)
     # None = unset, follow the URL (NULL in the column).
     billed: bool | None = None
+    # None = follow the URL (NULL in the column); see OpenAIProvider.send_images.
+    send_images: bool | None = None
     # None = follow `billed` (NULL in the column); see OpenAIProvider.analyst_privacy.
     analyst_privacy: dict[str, bool] | None = None
 
@@ -137,6 +183,9 @@ class OpenAIProviderUpdate(BaseModel):
     # None = unchanged (PATCH uses exclude_none), so it can be set true/false but
     # not cleared back to NULL.
     billed: bool | None = None
+    # None = unchanged, like `billed`. A base_url change resets it to NULL (follow the
+    # URL) unless the same request sets it.
+    send_images: bool | None = None
     # None = unchanged, like `billed`; `analyst_privacy_reset` is how it goes back to
     # NULL (follow `billed`). The router pops the flag before its setattr loop.
     analyst_privacy: dict[str, bool] | None = None
@@ -171,6 +220,11 @@ class OpenAIProviderOut(BaseModel):
     analyst_privacy_effective: dict[str, bool]
     # The tool-call probe's verdict per model; see OpenAIProvider.tools_probe.
     tools_probe: dict[str, ToolProbeEntry] = Field(default_factory=dict)
+    # The stored switch (None = follow the URL) and what is in force either way.
+    send_images: bool | None = None
+    sends_images: bool
+    # The logprobs probe's verdict per model; see OpenAIProvider.logprobs_probe.
+    logprobs_probe: dict[str, LogprobsProbeEntry] = Field(default_factory=dict)
     created_at: UtcDatetime
 
     model_config = {"from_attributes": True}
@@ -197,5 +251,8 @@ class OpenAIProviderOut(BaseModel):
             analyst_privacy=getattr(row, "analyst_privacy", None),
             analyst_privacy_effective=provider_privacy(row),
             tools_probe=_probe_entries(row),
+            send_images=getattr(row, "send_images", None),
+            sends_images=provider_sends_images(row),
+            logprobs_probe=_logprobs_entries(row),
             created_at=row.created_at,
         )

@@ -36,7 +36,7 @@ restates its stages.
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done.
 
-1. **The 5b plan and its second measurement are in PR #PR_NUMBER** into `feat/analyst`.
+1. **The 5b plan and its second measurement are in PR #205** into `feat/analyst`.
    Gemma 4 31B with thinking off cleared the bar on `test2`; FG-CLIP 2 failed
    (`docs/dev/analyst/caption-agreement.md`; rulings 6 to 11 in the plan). Merge once CI is
    green and the user agrees.
@@ -112,7 +112,7 @@ Plan: [analyst-plan/README.md](analyst-plan/README.md). Gate: every phase below 
   - [x] 5a, the measurement, with no app code (record: `docs/dev/analyst/caption-agreement.md`;
     ruling 5 in the plan): PR #204 into `feat/analyst`, 2026-12-06.
   - [ ] 5b, the caption check, in five PRs after the second measurement (record:
-    `docs/dev/analyst/caption-agreement.md`; rulings 6 to 11), planned in PR #PR_NUMBER.
+    `docs/dev/analyst/caption-agreement.md`; rulings 6 to 11), planned in PR #205.
 - [ ] The final PR from `feat/analyst` to `main`, with the user docs complete.
 
 ## Waiting

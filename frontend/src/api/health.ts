@@ -20,6 +20,7 @@ export type FilterSpec = Partial<
     | "scores_stale"
     | "license_missing"
     | "in_rejects"
+    | "caption_match"
   >
 >;
 

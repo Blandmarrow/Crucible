@@ -17,7 +17,7 @@ from sqlalchemy.orm import defer, undefer
 
 from backend.config import settings
 from backend.job_outcome import failure_summary, note_failure
-from backend.utils import ALLOWED_FLAG_KEYS, OUT_OF_TREE_MSG, InsufficientDiskSpaceError, replace_retrying, chunked, contained_path, copy_with_sidecar, normalize_image_format, normalize_subfolder, parse_id_list_param, parse_license_filter_param, poster_path_for, record_in_place, rename_with_sidecar, require_free_space, safe_dataset_path, slugify_filename, sql_subtree, thumbnail_path_for, unique_filename_with_thumb, validate_label_filter_params
+from backend.utils import ALLOWED_FLAG_KEYS, OUT_OF_TREE_MSG, InsufficientDiskSpaceError, replace_retrying, caption_match_clause, chunked, contained_path, copy_with_sidecar, normalize_image_format, normalize_subfolder, parse_id_list_param, parse_license_filter_param, poster_path_for, record_in_place, rename_with_sidecar, require_free_space, safe_dataset_path, slugify_filename, sql_subtree, thumbnail_path_for, unique_filename_with_thumb, validate_label_filter_params
 from backend.database import get_db
 from backend.ml import device as _device
 from backend.media_types import media_kind_for
@@ -147,13 +147,19 @@ _ALLOWED_SORT_FIELDS = _ALLOWED_SCORE_FIELDS | {
     "nsfw_score",
     # Frame lineage. Both get an explicit nulls-last ordering below.
     "source_timestamp_ms", "source_shot_index",
+    # The caption check's log-odds, ascending = the likeliest mismatches first.
+    # Nulls last too: an unchecked image has no place in that order.
+    "caption_match_logodds",
 }
 
 # Lineage sorts need nulls-last, or an ASC sort would float every non-frame
-# image to the top. Every gallery sort (this branch included) ends with
-# `_ROWID` in the sort's own direction, so OFFSET paging is deterministic: ties
-# are never left to SQLite's scan order.
-_NULLS_LAST_SORT_FIELDS = frozenset({"source_timestamp_ms", "source_shot_index"})
+# image to the top (and every unchecked one, for the caption check). Every
+# gallery sort (this branch included) ends with `_ROWID` in the sort's own
+# direction, so OFFSET paging is deterministic: ties are never left to SQLite's
+# scan order.
+_NULLS_LAST_SORT_FIELDS = frozenset(
+    {"source_timestamp_ms", "source_shot_index", "caption_match_logodds"}
+)
 
 # The tie-breaker every gallery sort ends with. `Image.id` is a string key, so
 # `images` keeps SQLite's hidden integer `rowid`, and every index entry already
@@ -230,6 +236,10 @@ def _apply_image_filters(q, f: ImageFilterParams):
     label_ids = validate_label_filter_params(
         parse_id_list_param(f.label_filter, "label_filter"), f.label_match, f.label_missing
     )
+    # Built (and so validated) up front for the same reason.
+    caption_match = (
+        caption_match_clause(f.caption_match) if f.caption_match is not None else None
+    )
 
     q = q.where(Image.dataset_id == f.dataset_id)
 
@@ -237,6 +247,8 @@ def _apply_image_filters(q, f: ImageFilterParams):
         q = q.where(Image.caption_text != "")
     elif f.captioned is False:
         q = q.where(Image.caption_text == "")
+    if caption_match is not None:
+        q = q.where(caption_match)
 
     if f.search:
         term = f"%{f.search}%"
@@ -2622,6 +2634,9 @@ async def batch_copy_dataset(body: BatchMoveDatasetRequest, db: AsyncSession = D
         Image.generation_metadata, Image.processing_history, Image.sort_order, Image.created_at,
         Image.source_name, Image.source_url, Image.license, Image.attribution,
         Image.source_meta,
+        # The caption check travels with the caption and pixels it judged.
+        Image.caption_match_logodds, Image.caption_match_verdict, Image.caption_match_model,
+        Image.caption_match_hash, Image.caption_match_at,
         # Frame lineage. Deliberately no `Image.source_video_id`: the copy lands
         # in another dataset, where that id would point at a video the target
         # does not contain — the copies get NULL. The timestamp and shot index
@@ -2754,6 +2769,12 @@ async def batch_copy_dataset(body: BatchMoveDatasetRequest, db: AsyncSession = D
             source_video_id=None,
             source_timestamp_ms=row.source_timestamp_ms,
             source_shot_index=row.source_shot_index,
+            # `caption_hash` comes from caption_text's listener.
+            caption_match_logodds=row.caption_match_logodds,
+            caption_match_verdict=row.caption_match_verdict,
+            caption_match_model=row.caption_match_model,
+            caption_match_hash=row.caption_match_hash,
+            caption_match_at=row.caption_match_at,
             **materialized[row.id],
         )
         db.add(new_img)

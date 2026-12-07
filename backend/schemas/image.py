@@ -253,6 +253,10 @@ class ImageFilterParams(BaseModel):
     # pins that contract.
     label_match: str | None = None
     label_missing: bool | None = None
+    # The caption check: `no`, `unchecked`, `stale` or `needs_check`. A plain `str`
+    # for the reason `label_match` is one — a bad value is a 400 from
+    # `utils.caption_match_clause`, identical across the three endpoints.
+    caption_match: str | None = None
 
 
 class ImageIdsParams(ImageFilterParams):

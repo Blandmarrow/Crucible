@@ -220,7 +220,48 @@ async def _write_object_atomically(
 _PIXEL_QUALIFIERS = (
     "aesthetic_model", "scores_stale", "quality_flags", "dino_layer_scores",
     "processing_history", "width", "height", "file_size_bytes", "format", "phash",
+    # A caption-check verdict was given on these pixels (and a caption), so a failed
+    # file write puts it back with them (PM-032's class). The caption keeps the
+    # snapshot's text, so a verdict for the other caption then reads as stale.
+    "caption_match_logodds", "caption_match_verdict", "caption_match_model",
+    "caption_match_hash", "caption_match_at",
 )
+
+
+def caption_match_mirror(src) -> dict:
+    """The five `caption_match_*` columns of an `Image` (or a row with those
+    attributes) as `VersionImageState.caption_match`'s dict: `{}` when unchecked.
+
+    The one shape every rebuild path shares — snapshot, restore and the snapshot
+    branch of `duplicate_dataset` (via `apply_caption_match`).
+    """
+    if src.caption_match_verdict is None:
+        return {}
+    at = src.caption_match_at
+    return {
+        "verdict": src.caption_match_verdict,
+        "logodds": src.caption_match_logodds,
+        "model": src.caption_match_model,
+        "hash": src.caption_match_hash,
+        "at": at.isoformat() if at is not None else None,
+    }
+
+
+def caption_match_columns(mirror: dict | None) -> dict:
+    """The column values a recorded mirror stands for; `{}` (unchecked) clears all five.
+
+    The caller decides what NULL ("not recorded") means: a restore leaves the row
+    alone, a rebuild from a snapshot leaves the new row unchecked.
+    """
+    m = mirror or {}
+    at = m.get("at")
+    return {
+        "caption_match_verdict": m.get("verdict"),
+        "caption_match_logodds": m.get("logodds"),
+        "caption_match_model": m.get("model"),
+        "caption_match_hash": m.get("hash"),
+        "caption_match_at": datetime.fromisoformat(at) if at else None,
+    }
 
 
 def _capture_pre_pixel(img: Image) -> dict:
@@ -761,6 +802,8 @@ async def create_snapshot(
             # Always a list on a new snapshot — `[]` is "recorded: none". NULL is
             # reserved for rows that predate the column ("not recorded").
             detections=detections_by_id.get(img.id, []),
+            # Always a dict on a new snapshot (`{}` = unchecked); NULL is "not recorded".
+            caption_match=caption_match_mirror(img),
             is_present=True,
         ))
 
@@ -870,6 +913,9 @@ _DIFF_COLS = (
     # image. Rendered as a summary string, never the polygons — see
     # `_detections_change`.
     VersionImageState.detections,
+    # Compared on verdict, model and log-odds only, and only when both sides recorded
+    # it — see `_caption_match_change`.
+    VersionImageState.caption_match,
     # Deliberately absent: source_video_id / source_timestamp_ms /
     # source_shot_index. Frame lineage is immutable for the life of an image —
     # extraction writes it once and nothing else ever changes it — so it can
@@ -894,8 +940,30 @@ _DIFF_COMPARE_FIELDS = (
     "style_similarity_score", "scores_stale",
     "dino_layer_scores", "generation_metadata", "processing_history",
     "source_name", "source_url", "license", "attribution",
-    "source_meta", "sort_order", "label_ids", "detections",
+    "source_meta", "sort_order", "label_ids", "detections", "caption_match",
 )
+
+
+def _caption_match_summary(m: dict) -> str:
+    """`"no -2.31 · <model>"`, or `"unchecked"`."""
+    if not m.get("verdict"):
+        return "unchecked"
+    lo = m.get("logodds")
+    odds = f" {lo:+.2f}" if isinstance(lo, (int, float)) else ""
+    return f"{m['verdict']}{odds} · {m.get('model') or '?'}"
+
+
+def _caption_match_change(va: dict, vb: dict) -> dict | None:
+    """A diff row for two recorded caption-check mirrors, or None when they agree.
+
+    The hash and the time are mirrored but **not diffed**: a re-check that gives the
+    same answer, or a caption edit that leaves a verdict stale, changes them without
+    changing what the image was judged to be. The caption's own diff row shows the edit.
+    """
+    key = ("verdict", "model", "logodds")
+    if all(va.get(k) == vb.get(k) for k in key):
+        return None
+    return {"from": _caption_match_summary(va), "to": _caption_match_summary(vb)}
 
 
 def _detections_summary(dets: list[dict]) -> str:
@@ -992,6 +1060,13 @@ async def diff_versions(
                     # that predates the column.
                     if va is not None and vb is not None:
                         changes[field] = _detections_change(va, vb)
+                    continue
+                if field == "caption_match":
+                    # NULL is "not recorded", as for detections.
+                    if va is not None and vb is not None:
+                        row = _caption_match_change(va, vb)
+                        if row is not None:
+                            changes[field] = row
                     continue
                 # Heavy JSON columns (full ComfyUI workflow payloads, per-layer
                 # score dicts) are compared but never embedded — a compact marker
@@ -1494,6 +1569,12 @@ async def restore_snapshot(
         )
         img.source_timestamp_ms = state.source_timestamp_ms
         img.source_shot_index = state.source_shot_index
+        # After `caption_text` above, whose listener has re-derived `caption_hash`.
+        # NULL is "not recorded" (a snapshot older than the column): the verdict is
+        # left alone, and reads as stale if the restore changed the caption.
+        if state.caption_match is not None:
+            for col, value in caption_match_columns(state.caption_match).items():
+                setattr(img, col, value)
         if state.width:
             img.width = state.width
         if state.height:

@@ -89,6 +89,11 @@ NOT_MIRRORED = {
     "dino_embedding",
     "dino_layer_embeddings",
     "caption_token_count",   # derived from caption_text by the ORM listener
+    "caption_hash",          # derived from caption_text by the same listener; restore re-derives it
+    # The caption check: mirrored as the one JSON column VersionImageState.caption_match
+    # (version_service.caption_match_mirror), not column by column.
+    "caption_match_logodds", "caption_match_verdict", "caption_match_model",
+    "caption_match_hash", "caption_match_at",
     "caption_style",         # captioning bookkeeping, not caption content
     "captioned_by",
     "captioned_at",

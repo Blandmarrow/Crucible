@@ -26,6 +26,7 @@ through are `docs/dev/image-filters.md`; the Stats cache and index pin the repor
 | [tool-loop.md](analyst/tool-loop.md) | The tool loop (phase 3d): who gets tools, rounds and their caps, usage per round, the budget between rounds, `chat_tool_calls`, the manifest merge that history reads, the `tool_call` and `tool_result` events |
 | [chat-ui.md](analyst/chat-ui.md) | The chat page: `chatStore` and the stream outside React, resume, rendering a reply (markdown, no images, finding chips, the strip), the controls that save as you use them, Settings → Analyst |
 | [caption-agreement.md](analyst/caption-agreement.md) | Caption–image agreement (phase 5a and 5b's second measurement): the offline harness `caption_agreement.py`, its test sets and pinned models, the CLIP-type and VQAScore results, the user's reviews, Warcraft as the false-alarm test, the FG-CLIP 2 swap check, what 5b needs |
+| [caption-check.md](analyst/caption-check.md) | The caption check (phase 5b): the `caption_match_*` columns and `caption_hash`, staleness as a comparison, the `caption_match` filter and sort, the snapshot mirror and rebuild paths, `send_images`, the logprobs probe and `yes_no_logprobs.py` |
 
 ## Where things live
 
@@ -46,6 +47,7 @@ through are `docs/dev/image-filters.md`; the Stats cache and index pin the repor
 | `scripts/analyst_trials.py` | `docs/dev/analyst/trials.md` |
 | `backend/scripts/caption_agreement.py`, `backend/scripts/caption_agreement_report.md`, `backend/scripts/caption_agreement_report_5b.md` | `docs/dev/analyst/caption-agreement.md` |
 | `backend/services/analyst_tools.py`, `render_tool_result` and `ContextItem` in `backend/services/analyst_context.py` | `docs/dev/analyst/tool-registry.md` |
+| `Image.caption_match_*` and `caption_hash`, `utils.caption_match_clause`, `VersionImageState.caption_match`, `openai_providers.send_images` and `logprobs_probe`, `backend/services/logprobs_probe.py`, `backend/ml/yes_no_logprobs.py` | `docs/dev/analyst/caption-check.md` |
 | `backend/services/tool_probe.py`, `POST /providers/{id}/probe-tools`, `openai_providers.tools_probe`, the tool calls in `backend/ml/chat_stream.py` | `docs/dev/analyst/tools.md` |
 | `frontend/src/components/chat/ToolCalls.tsx`, `frontend/src/components/providers/ToolCheck.tsx`, `ToolSupport` in `AnalystPanel.tsx` | `docs/dev/analyst/chat-ui.md` § Tool calls and § Settings → Analyst |
 | `frontend/src/pages/ChatPage.tsx`, `frontend/src/components/chat/`, `frontend/src/store/chatStore.ts`, `frontend/src/api/chats.ts`, `frontend/src/components/settings/AnalystPanel.tsx` | `docs/dev/analyst/chat-ui.md` |

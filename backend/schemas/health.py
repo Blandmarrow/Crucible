@@ -32,6 +32,9 @@ class FilterSpec(BaseModel):
     scores_stale: bool | None = None
     license_missing: bool | None = None
     in_rejects: bool | None = None
+    # A `Literal` here though `ImageFilterParams` takes a plain `str`: a spec is built by
+    # Crucible or validated from a tool call, so a bad value never reaches the 400.
+    caption_match: Literal["no", "unchecked", "stale", "needs_check"] | None = None
 
 
 class FindingFix(BaseModel):

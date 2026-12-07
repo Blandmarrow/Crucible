@@ -43,7 +43,7 @@ from backend.services.analyst_context import (
     summary_of,
 )
 from backend.services.dataset_service import get_dataset_stats
-from backend.utils import ALLOWED_FLAG_KEYS
+from backend.utils import ALLOWED_FLAG_KEYS, CAPTION_MATCH_VALUES
 
 logger = logging.getLogger(__name__)
 
@@ -356,6 +356,11 @@ _FILTER_SCHEMA = _object({
     "license_missing": {"type": "boolean", "description": "true: images with no licence."},
     "in_rejects": {"type": "boolean",
                    "description": "true: only images filed under rejects/; false: leave them out."},
+    "caption_match": {"type": "string", "enum": list(CAPTION_MATCH_VALUES),
+                      "description": "The caption check: no = a vision model said the caption does "
+                                     "not match the image; unchecked = never checked; stale = the "
+                                     "caption or image changed since its check; needs_check = "
+                                     "unchecked or stale. Captioned images only."},
 })
 
 TOOLS: dict[str, Tool] = {t.name: t for t in (

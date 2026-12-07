@@ -115,33 +115,145 @@ wrong. Its paired win is 0.86 with the fifth-decimal differences between "yes" a
 ruling 5 reads it, and 0.725 as yes or no. The four further captions the bar's "lowest 15"
 takes in were clean, so part 3 is 8 of 15, exactly at the bar. **VQAScore passes, narrowly.**
 
-### 5b — to be planned
+### 5b — the caption check
 
-VQAScore cleared the bar (ruling 5); 5b is planned in detail in its own docs PR, as phase 4
-was. The shape so far:
+Planned on 2026-12-07 in this docs PR, which also carries the second measurement (§ The
+second measurement), then five PRs (5b-1 to 5b-5), each a branch off `feat/analyst` and
+Opus-reviewed before it merges back. An Opus review checked the design below against the
+code before it was written down; its nine findings are folded in.
 
-- **First, measure again** on a second model or a second dataset, since part 3 passed by the
-  smallest margin on one of each.
+#### The user's rulings (2026-12-07)
 
-- An optional job asking a local vision model about each caption, storing the log-odds of
-  yes per image (a yes/no verdict alone would lose the order the paired win rests on). Its
-  finding lists the "no" answers only: the lowest "yes" answers were clean, and a health finding, "captions that may not match their images", linking the
-  gallery.
-- What the measurement found it must handle: thinking models, a token cap with an "unsure"
-  result, negations in captions, and an hour or more per dataset
-  ([`caption-agreement.md`](../analyst/caption-agreement.md) § What 5b would need to know).
-- Possibly a second, fast check with FG-CLIP 2 for a caption that belongs to another image,
-  with its own bar.
-- **Images leave Crucible for the first time in the analyst.** The chat never sends one
-  (`images` is a reserved privacy category, `docs/dev/analyst/chat.md`), but a VQAScore job
-  sends every image to a model, as captioning does, so the chat's privacy rule does not cover
-  it. Decide how the user controls that: which providers may receive images, whether a cloud
-  provider is allowed or only a local one, and how the job's start screen says so. Raised by
-  the user on 2026-12-07.
-- **A stored score is authored data for a snapshot**: mirrored and diffed on
-  `VersionImageState` (CLAUDE.md § Key invariants), and stale once the caption or the pixels
-  change.
-- No CLAUDE.md invariant unless the job brings one, since CLAUDE.md has about 40 words left.
+6. **Images go only to providers whose `send_images` switch is on.** It is a per-provider
+   switch, on by default for a local server and off for a remote one
+   (`schemas/openai_provider.py::_is_remote`). The caption check lists only providers with it
+   on. The chat still never sends an image, and captioning is not covered by the switch: it
+   sends images to whatever provider the user picks, as before, and the docs say so.
+7. **The box runs llama.cpp** for the second measurement, since its Strata server returns
+   empty `logprobs`.
+8. **The second dataset is Warcraft**, read from the production database in read-only mode,
+   with 100 Gemini edits written from caption text only, as ruling 2.
+9. **5b includes the chat action `check_captions`, and the FG-CLIP 2 check only if it clears
+   its own bar.** It did not: it passed on `test2` and failed on Warcraft
+   (§ The second measurement), so it is not built.
+10. **A token cap is raised, not reported as "unsure"** (proposed in the plan the user
+    approved). An answer cut off is asked once more
+    with four times the cap; one still cut off stays unchecked and counts as failed, so a
+    re-run asks it again.
+11. **5b goes ahead, recommending Gemma 4 31B with thinking off and the plain question**
+    (after the second measurement). It passes all three parts of the bar on `test2`.
+    Warcraft's captions were reviewed by hand, all but its 65 undead characters, so part 3
+    has nothing to find there; Warcraft is read as the false-alarm test instead, where 7 of
+    596 reviewed captions got a "no". Gemma 4 12B and the negation wording add false alarms
+    and are not recommended. The finding lists the "no" answers, as ruling 5 says.
+
+#### Storage and staleness
+
+- **Columns on `Image`, deliberately not named `*_score`**, so they stay out of
+  `utils.score_columns` and the quality job's `scores_stale` clear predicate
+  (`routers/quality.py` `_JOB_SCORE_COLUMNS`, which a column the quality job cannot refresh
+  would make un-clearable): `caption_match_logodds` (float), `caption_match_verdict` (`yes`
+  or `no`, from the log-odds' sign), `caption_match_model` (the provider's model, thinking
+  off or on, and the image side, so a recommendation names a configuration that was
+  measured), `caption_match_hash` and `caption_match_at`.
+- **`caption_hash`**, a derived column kept by the `caption_text` set-listener in
+  `models/image.py` beside `caption_token_count`, computed first. The migration backfills it
+  in Python with the hash function from `backend/utils.py`, without the token count's
+  skip-on-failure, since a hash cannot fail. Every caption writer assigns through the ORM
+  today; an AST guard keeps `caption_text` out of a Core `update(Image)`, which the listener
+  does not see.
+- **Stale is a comparison, not a flag**: a verdict with `caption_match_hash IS NOT
+  caption_hash` (null-safe). The job stores the hash of the caption **as sent**, so a caption
+  edited while the question was in flight reads as stale.
+- **A pixel rewrite sets `caption_match_hash` to NULL** in `utils.record_in_place`, the single
+  site the AST guard already enforces. The job's write is conditional on the row's
+  `updated_at` read when the question was sent, so an in-flight answer cannot overwrite that;
+  a row changed meanwhile is left unchecked and counted as "changed during the check".
+- **Snapshots**: one nullable JSON mirror, `VersionImageState.caption_match`, where NULL means
+  "not recorded" (a snapshot from before the migration, which a restore leaves alone) and
+  `{}` means unchecked, as `detections` does. Verdict, model and log-odds are diffed; the
+  hash and the time are mirrored, not diffed, with a comment saying why. The five columns go
+  in `NOT_MIRRORED` naming that mirror; `caption_hash` goes there beside
+  `caption_token_count`, since restore re-derives it. All five join `_PIXEL_QUALIFIERS`, so a
+  restore whose file write failed puts the verdict back with the pixels it describes
+  (PM-032's class).
+- **Rebuild paths**: `create_snapshot`, `restore_snapshot`, `duplicate_dataset`'s two branches
+  and `batch_copy_dataset` carry the columns, since pixels and caption travel together;
+  derivatives (crop, upscale, LUT, detection crop, inpaint) do not.
+
+#### Filter, providers and the job
+
+- **One `caption_match` filter param**, a plain `str` checked in the shared filter validator
+  (a 400, like `label_match`): `no`, `unchecked`, `stale` and `needs_check` (unchecked or
+  stale), each requiring a caption. One SQL expression serves `_apply_image_filters` and
+  `_health_counts_stmt`. It is a `FilterSpec` field and a new `Kind` in
+  `frontend/src/utils/filterLink.ts`.
+- **Sorting by `caption_match_logodds`** is a gallery sort-menu entry, in
+  `_NULLS_LAST_SORT_FIELDS` and in `test_image_sort_plan.py`'s split (PM-036). A finding link
+  carries no sort, so the finding opens unsorted.
+- **`send_images`**, a nullable column on `OpenAIProvider` (NULL follows `not _is_remote`),
+  reset to NULL when the provider's server changes, as `tools_probe` is. It stays apart from
+  `analyst_privacy`, whose `images` category remains reserved: moving it would change four
+  chat code paths and its default keys on `billed`, not on remoteness.
+- **`logprobs_probe`**, a JSON column per model copying `tools_probe` and
+  `services/tool_probe.py`: a real image, thinking off first, room to think when the model
+  ignores that, and the mode recorded in the entry.
+- **The job, `caption_check`**, in a new `caption_check.py` in `backend/services/`: the question and the
+  logprobs read ported from the harness's `vqa_ask`, the client from
+  `openai_compat_captioner.make_client`, images at the measured side (768 px, or the
+  provider's `max_image_px` when smaller), `llm_limiter.slot` and `InOrderCalls` as caption
+  jobs use them, and cancel through `job_queue`. The default scope is `needs_check`;
+  "re-check all" is an option. Its start function re-checks the switch and the probe, so a
+  retry cannot reach a provider switched off since. It is in `job_retry._HANDLERS`, whose
+  handler turns "re-check all" off so a retry resumes. It is not in
+  `IMAGE_MODIFYING_JOB_TYPES`; a branch of its own in `TopBar.tsx` invalidates the images and
+  health queries.
+
+#### Findings, the start screen and the action
+
+- **`caption_mismatch`** ("captions that may not match their images", the `no` filter) and
+  **`captions_unchecked`** (`needs_check`). Both are absent until the dataset has one check,
+  as `style_outliers` is. Their fix page is `captioning`, already in `FIX_PAGES`.
+- **A "Check captions" panel on `CaptioningPage`**: the provider and model picker lists only
+  providers with `send_images` on and a passed probe; the host and paid-call warnings come
+  from `analyst_actions._option_warning`; it shows a time estimate. Settings → LLM Providers
+  gains the switch and a "Check logprobs" button beside `ToolCheck.tsx`.
+- **`check_captions`** takes `captions_unchecked`, modelled on `caption_uncaptioned`: the
+  card's choice is the server's filtered provider and model list, its confirmed detail pins
+  the switch and probe state as `_caption_detail` pins `providers_key`, and the snapshot
+  comes first.
+- **The start screen recommends the measured configuration** (ruling 11): a model whose
+  `caption_match_model` configuration matches one that passed is marked as measured; any
+  other model that passes the probe can still run, unmarked.
+
+#### The PRs
+
+1. **5b-1, storage and providers**: the columns, the migration and its backfill, the
+   listener, `record_in_place`, the mirror, the diff, `_PIXEL_QUALIFIERS`, the rebuild
+   paths, the filter and sort, `send_images`, `logprobs_probe` and its route, `fake_llm.py`
+   taught `logprobs`, and the AST guard. Tests: stale after a caption edit, a pixel edit and a
+   restore; a failed-file restore keeping verdict and pixels together; an old snapshot
+   leaving verdicts alone; every rebuild path carrying the columns.
+2. **5b-2, the job and the findings**. Tests: verdicts and log-odds from the fake server's
+   logprobs, the cut-off retry and then a failure, a caption edited mid-check, a provider
+   switched off refused at start and on retry, `test_every_filter_spec_selects_exactly_its_count`
+   extended.
+3. **5b-3, the UI**: the panel, the Settings switch and probe button, the sort entry, the user
+   docs (`docs/analyst.md`, `docs/settings.md`, README), and an e2e journey on the fake LLM.
+4. **5b-4, the chat action**, its tests and `action-kinds.md`.
+5. **5b-5, trials and wrap-up**: a live check in the real app on a throwaway instance, the
+   decision 21 amendment, this section moved out of the plan, the roadmap. No CLAUDE.md
+   invariant unless review finds one, since CLAUDE.md has about 40 words left.
+
+#### The second measurement
+
+Run on 2026-12-07 on `test2` and Warcraft, on the rig and the box in parallel; the record,
+with every number, the user's review and why Warcraft is the false-alarm test, is
+[`caption-agreement.md` § The second measurement](../analyst/caption-agreement.md#the-second-measurement-2026-12-07).
+In short: Gemma 4 31B with thinking off cleared the bar on `test2` and raised 7 false alarms
+in Warcraft's 596 reviewed captions, at 0.3 s a question; a fresh review put 5a's Qwen run
+one short of the bar; Gemma 4 12B and the negation wording raised too many false alarms;
+FG-CLIP 2's swap check failed on Warcraft.
 
 ## Docs
 

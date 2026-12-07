@@ -31,23 +31,24 @@ restates its stages.
    linking the record that holds the full text.
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-06, 5a in review)
+## Next session (updated 2026-12-07, the 5b plan in review)
 
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done.
 
-1. **5a is in PR #204** into `feat/analyst`: the harness, its report and
-   the record, `docs/dev/analyst/caption-agreement.md`. No CLIP-type model cleared the bar;
-   VQAScore with a thinking Qwen passed narrowly, its score read as written (the plan's
-   ruling 5). The Opus review's fixes are in; merge once CI is green and the user agrees.
-2. **Then plan 5b** in a docs PR: first a second measurement (another model or dataset),
-   then the job and a finding of the "no" answers; ask whether FG-CLIP 2's fast "another
-   image's caption" check comes with it.
-3. **CLAUDE.md is nearly full**: about 6,460 of 6,500 words here after the actions
-   invariant. 5b adds no invariant unless its job brings one.
-4. **Merge `main` into `feat/analyst` regularly**; migrations only on a throwaway database.
+1. **The 5b plan and its second measurement are in PR #205** into `feat/analyst`.
+   Gemma 4 31B with thinking off cleared the bar on `test2`; FG-CLIP 2 failed
+   (`docs/dev/analyst/caption-agreement.md`; rulings 6 to 11 in the plan). Merge once CI is
+   green and the user agrees.
+2. **Then 5b-1**, storage and providers
+   ([§ 5b](analyst-plan/README.md#5b--the-caption-check)).
+3. **This file is over budget**: its split runs on a branch off `main`
+   (`docs/dev/pending-splits.md`) before it grows again.
+4. **CLAUDE.md is nearly full**: about 6,460 of 6,500 words here. 5b adds no invariant
+   unless review finds one.
+5. **Merge `main` into `feat/analyst` regularly**; migrations only on a throwaway database.
    The previous blocks are in
-   [roadmap-archive/handoff-2026-12-06.md](roadmap-archive/handoff-2026-12-06.md).
+   [roadmap-archive/handoff-2026-12-07.md](roadmap-archive/handoff-2026-12-07.md).
 
 ## Now
 
@@ -110,8 +111,8 @@ Plan: [analyst-plan/README.md](analyst-plan/README.md). Gate: every phase below 
   rulings of 2026-12-06 there), planned on 2026-12-06 in PR #203:
   - [x] 5a, the measurement, with no app code (record: `docs/dev/analyst/caption-agreement.md`;
     ruling 5 in the plan): PR #204 into `feat/analyst`, 2026-12-06.
-  - [ ] 5b, a second measurement, then the job and the finding: VQAScore cleared 5a's bar
-    narrowly (ruling 5).
+  - [ ] 5b, the caption check, in five PRs after the second measurement (record:
+    `docs/dev/analyst/caption-agreement.md`; rulings 6 to 11), planned in PR #205.
 - [ ] The final PR from `feat/analyst` to `main`, with the user docs complete.
 
 ## Waiting
@@ -381,3 +382,6 @@ Each line links the record that holds the full text.
 - **Handoff notes, 6 December 2026**: the Next session block of 2026-12-05 (4a in review),
   closed when #198 merged and 4b went to review. Record:
   [roadmap-archive/handoff-2026-12-06.md](roadmap-archive/handoff-2026-12-06.md).
+- **Handoff notes, 7 December 2026**: the Next session block of 2026-12-06 (5a in review),
+  closed when 5b was planned. Record:
+  [roadmap-archive/handoff-2026-12-07.md](roadmap-archive/handoff-2026-12-07.md).

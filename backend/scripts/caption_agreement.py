@@ -82,6 +82,15 @@ def connect_ro(db: Path) -> sqlite3.Connection:
     return sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True)
 
 
+def image_path(work: Path, im: dict) -> str:
+    """The image to read: the work folder's own copy once `export` made one (so a work
+    folder can travel to another machine), else the dataset's file."""
+    local = im.get("local")
+    if local and (work / local).is_file():
+        return str(work / local)
+    return im["path"]
+
+
 def load_json(path: Path, default):
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else default
 
@@ -144,6 +153,8 @@ Captions:
 
 
 def _llm_client(db: Path, provider: str):
+    # `db` is the database holding the provider row, which need not be the one holding the
+    # dataset (`build --provider-db`): the dev DB has the Gemini row, the prod DB the data.
     from openai import OpenAI
 
     row = connect_ro(db).execute(
@@ -176,15 +187,19 @@ def cmd_build(args) -> None:
         ds = con.execute("select id from datasets where name=?", (args.dataset,)).fetchone()
         if ds is None:
             sys.exit(f"no dataset named {args.dataset!r}")
+        # `--no-dino` takes every captioned image and makes no `near` pairs: a dataset only
+        # partly embedded (Warcraft has 236 DINO vectors for 661 captions) would otherwise
+        # shrink to the embedded few. VQAScore asks about `true` and `edit` only.
         rows = con.execute(
             "select id, filename, file_path, caption_text, dino_embedding from images "
-            "where dataset_id=? and caption_text is not null and caption_text != '' "
-            "and dino_embedding is not null order by filename",
+            "where dataset_id=? and caption_text is not null and trim(caption_text) != '' "
+            + ("" if args.no_dino else "and dino_embedding is not null ") + "order by filename",
             (ds[0],),
         ).fetchall()
         rows = [r for r in rows if Path(r[2]).is_file()]
         if len(rows) < 50:
-            sys.exit(f"only {len(rows)} captioned images with a DINO vector and a file on disk")
+            sys.exit(f"only {len(rows)} captioned images with a file on disk"
+                     + ("" if args.no_dino else " and a DINO vector"))
         images = [{"id": r[0], "filename": r[1], "path": r[2], "caption": r[3]} for r in rows]
         rng = random.Random(SEED)
         shots = [_shot_of(im["filename"]) for im in images]
@@ -192,18 +207,21 @@ def cmd_build(args) -> None:
         rng.shuffle(order)
         random_of = random_partners(order, shots)
 
-        vecs = np.stack([np.frombuffer(r[4], dtype=np.float16).astype(np.float32) for r in rows])
-        vecs /= np.linalg.norm(vecs, axis=1, keepdims=True)
-        sims = vecs @ vecs.T
-        near_of = near_partners(sims, shots)
+        near_of, sims = {}, None
+        if not args.no_dino:
+            vecs = np.stack([np.frombuffer(r[4], dtype=np.float16).astype(np.float32) for r in rows])
+            vecs /= np.linalg.norm(vecs, axis=1, keepdims=True)
+            sims = vecs @ vecs.T
+            near_of = near_partners(sims, shots)
 
         pairs = []
         for i, im in enumerate(images):
             pairs.append({"image": im["id"], "kind": "true", "text": im["caption"]})
             pairs.append({"image": im["id"], "kind": "random", "text": images[random_of[i]]["caption"],
                           "from": images[random_of[i]]["id"]})
-            pairs.append({"image": im["id"], "kind": "near", "text": images[near_of[i]]["caption"],
-                          "from": images[near_of[i]]["id"], "dino_cos": round(float(sims[i, near_of[i]]), 4)})
+            if i in near_of:
+                pairs.append({"image": im["id"], "kind": "near", "text": images[near_of[i]]["caption"],
+                              "from": images[near_of[i]]["id"], "dino_cos": round(float(sims[i, near_of[i]]), 4)})
         edit_ids = [images[i]["id"] for i in sorted(rng.sample(range(len(images)), args.edits))]
         data = {"dataset": args.dataset, "images": images, "pairs": pairs,
                 "edit_targets": edit_ids, "edits": {}, "edit_failures": {}}
@@ -212,7 +230,7 @@ def cmd_build(args) -> None:
 
     # edits, in batches, resumable, paced for a free tier
     if args.provider:
-        client, model = _llm_client(Path(args.db), args.provider)
+        client, model = _llm_client(Path(args.provider_db or args.db), args.provider)
         model = args.model or model
         by_id = {im["id"]: im for im in data["images"]}
         # kinds assigned in rotation, so the set is not mostly colour changes (the LLM's
@@ -250,6 +268,30 @@ def cmd_build(args) -> None:
                   f"({len(data['edits'])}/{len(data['edit_targets'])} total)", flush=True)
             if b + args.batch < len(todo):
                 time.sleep(max(0.0, args.pace - (time.time() - t)))
+
+
+def cmd_export(args) -> None:
+    """Copy every image into the work folder as a JPEG no larger than `--side`, so the
+    folder carries its own images to another machine; `image_path` reads them first.
+    EXIF orientation is applied (``open_rgb``), so the copy is upright without its tags."""
+    work = Path(args.work)
+    data = load_json(work / "set.json", None)
+    if data is None:
+        sys.exit("run build first")
+    out = work / "images"
+    out.mkdir(exist_ok=True)
+    made = 0
+    for im in data["images"]:
+        rel = f"images/{im['id']}.jpg"
+        if not (work / rel).is_file():
+            img = _open(im["path"])
+            img.thumbnail((args.side, args.side))
+            img.save(work / rel, "JPEG", quality=92)
+            img.close()
+            made += 1
+        im["local"] = rel
+    save_json(work / "set.json", data)
+    print(f"export: {made} written, {len(data['images'])} in {out}")
 
 
 # ── score ──────────────────────────────────────────────────────────────────────
@@ -431,7 +473,7 @@ def score_encoder(args, data: dict, cache_path: Path) -> None:
     t0 = time.time()
     iv = []
     for b in range(0, len(images), 32):
-        iv.append(enc.image_vecs([im["path"] for im in images[b:b + 32]]))
+        iv.append(enc.image_vecs([image_path(Path(args.work), im) for im in images[b:b + 32]]))
     iv = np.concatenate(iv)
     iv /= np.linalg.norm(iv, axis=1, keepdims=True)
     image_s = time.time() - t0
@@ -463,12 +505,27 @@ def score_encoder(args, data: dict, cache_path: Path) -> None:
         "peak_vram_gb": round(torch.cuda.max_memory_allocated() / 2**30, 2) if device == "cuda" else None,
     }
     save_json(cache_path, cache)
+    # The whole-caption matrix for the swap check in `report`: every image against every
+    # image's own caption, and every image against every image (to set near-duplicates
+    # aside). Rows follow `data["images"]`.
+    col_of, tv, _ = vecs[False]
+    own = tv[[col_of[im["caption"]] for im in images]]
+    np.savez_compressed(cache_path.with_suffix(".npz"), image_caption=iv @ own.T, image_image=iv @ iv.T)
     print(json.dumps(cache["meta"]))
 
 
 # ── VQAScore ───────────────────────────────────────────────────────────────────
 
 VQA_SYSTEM = "You answer with exactly one word, yes or no, and nothing else."
+
+# 5a asked the plain question. `negation` adds one sentence for its two "no visible
+# architecture" flags: a caption may say what is absent, and that is true when it is absent.
+VQA_PROMPTS = {
+    "plain": 'Does this image show: "{text}"? Answer with one word, yes or no.',
+    "negation": ('Does this image match this description: "{text}"? Where the description says '
+                 "something is absent or not visible, that part is true if it is indeed absent. "
+                 "Answer with one word, yes or no."),
+}
 
 
 def _data_url(path: str, side: int) -> str:
@@ -480,15 +537,16 @@ def _data_url(path: str, side: int) -> str:
     return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
 
 
-def vqa_ask(client, model: str, url: str, text: str, thinking: bool) -> dict:
+def vqa_ask(client, model: str, url: str, text: str, thinking: bool, cap: int | None = None,
+            prompt: str = "plain") -> dict:
     body = {
-        "model": model, "temperature": 0, "max_tokens": 4096 if thinking else 8,
+        "model": model, "temperature": 0, "max_tokens": cap or (4096 if thinking else 8),
         "logprobs": True, "top_logprobs": 20,
         "messages": [
             {"role": "system", "content": VQA_SYSTEM},
             {"role": "user", "content": [
                 {"type": "image_url", "image_url": {"url": url}},
-                {"type": "text", "text": f'Does this image show: "{text}"? Answer with one word, yes or no.'},
+                {"type": "text", "text": VQA_PROMPTS[prompt].format(text=text)},
             ]},
         ],
     }
@@ -519,7 +577,7 @@ def vqa_ask(client, model: str, url: str, text: str, thinking: bool) -> dict:
     return {
         "score": py / (py + pn) if py + pn else None, "p_yes": py, "p_no": pn,
         "answer": (ch.message.content or "").strip()[:20], "finish": ch.finish_reason,
-        "reasoning_tokens": reasoning, "s": round(secs, 2),
+        "reasoning_tokens": reasoning, "s": round(secs, 2), "cap": body["max_tokens"],
     }
 
 
@@ -534,15 +592,28 @@ def score_vqa(args, data: dict, cache_path: Path) -> None:
     client = OpenAI(base_url=args.base_url, api_key="no-key", timeout=900, max_retries=0)
     cache = load_json(cache_path, {"scores": {}, "raw": {}, "meta": {}})
     cache["meta"] = {"method": args.method, "model": args.model, "thinking": args.thinking,
-                     "image_side": args.image_side, "base_url": args.base_url}
-    path_of = {im["id"]: im["path"] for im in data["images"]}
+                     "image_side": args.image_side, "base_url": args.base_url,
+                     "prompt": args.prompt, "cap": args.cap, "retry_cap": args.retry_cap}
+    work = Path(args.work)
+    path_of = {im["id"]: image_path(work, im) for im in data["images"]}
     edited = set(data["edits"])
+    # `--said-no CACHE`: the images whose true caption that run answered no to, so a prompt
+    # or cap change can be tried on the answers that matter without a whole run.
+    said_no: set[str] = set()
+    if args.said_no:
+        other = load_json(work / f"scores-{args.said_no}.json", None)
+        if other is None:
+            sys.exit(f"no cache scores-{args.said_no}.json")
+        said_no = {im["id"] for im in data["images"]
+                   if (v := other["scores"].get(text_key(im["id"], im["caption"]))) is not None and v < 0.5}
+        print(f"vqa: {len(said_no)} images that {args.said_no} said no to")
+    subset = args.only_edited or args.said_no
 
     jobs = []
     for p in all_pairs(data):
         if args.kinds and p["kind"] not in args.kinds:
             continue
-        if args.only_edited and p["image"] not in edited:
+        if subset and not ((args.only_edited and p["image"] in edited) or p["image"] in said_no):
             continue
         jobs.append((p["image"], p["text"], False))
         if not args.no_sentences and p["image"] in edited and p["kind"] in ("true", "edit"):
@@ -550,7 +621,9 @@ def score_vqa(args, data: dict, cache_path: Path) -> None:
     seen, todo = set(), []
     for j in jobs:
         k = text_key(*j)
-        if k not in seen and k not in cache["scores"]:
+        # `--redo-unanswered` asks again what has no score (a cut-off or no yes/no token)
+        cached = k in cache["scores"] and not (args.redo_unanswered and cache["scores"][k] is None)
+        if k not in seen and not cached:
             seen.add(k)
             todo.append(j)
     print(f"vqa: {len(todo)} questions to ask, {len(cache['scores'])} cached", flush=True)
@@ -561,7 +634,12 @@ def score_vqa(args, data: dict, cache_path: Path) -> None:
         if image_id not in urls:
             urls = {image_id: _data_url(path_of[image_id], args.image_side)}  # keep one
         try:
-            res = vqa_ask(client, args.model, urls[image_id], text, args.thinking)
+            res = vqa_ask(client, args.model, urls[image_id], text, args.thinking, args.cap, args.prompt)
+            # one retry with a bigger cap for an answer cut off mid-thought (5b's rule)
+            if res["finish"] == "length" and args.retry_cap:
+                first = res
+                res = vqa_ask(client, args.model, urls[image_id], text, args.thinking, args.retry_cap, args.prompt)
+                res["first_try"] = {k: first[k] for k in ("finish", "reasoning_tokens", "s", "cap")}
         except Exception as exc:
             print(f"  error: {type(exc).__name__}: {str(exc)[:200]}", flush=True)
             continue
@@ -586,7 +664,9 @@ def cmd_score(args) -> None:
     # its own file rather than mixing answers into another run's.
     name = args.method if args.method != "vqa" else (
         f"vqa-{re.sub(r'[^A-Za-z0-9.-]+', '_', args.model or '')}"
-        f"-{'think' if args.thinking else 'nothink'}-{args.image_side}")
+        f"-{'think' if args.thinking else 'nothink'}-{args.image_side}"
+        + ("" if args.prompt == "plain" else f"-{args.prompt}")
+        + (f"-cap{args.cap}" if args.cap else "") + (f"-retry{args.retry_cap}" if args.retry_cap else ""))
     if args.method.startswith("fgclip2") and args.method.removeprefix("fgclip2-") not in (args.fgclip2_path or ""):
         sys.exit(f"--fgclip2-path does not look like the {args.method} snapshot")
     cache_path = work / f"scores-{name}.json"
@@ -718,6 +798,11 @@ def cmd_report(args) -> None:
             said_no = [im["id"] for im in data["images"]
                        if (v := pair_score(cache, im["id"], im["caption"], "whole")) is not None and v < 0.5]
             review[f"{name} · says no"] = said_no
+            # part 3 of the bar judges the lowest 15, which takes in the lowest "yes"
+            # answers when there are fewer than 15 "no"s
+            low = evaluate(data, cache, "whole")
+            if low and low["low15_true"]:
+                review[f"{name} · lowest 15"] = low["low15_true"]
             n_true = sum(1 for im in data["images"]
                          if pair_score(cache, im["id"], im["caption"], "whole") is not None)
             lines_flag.append(f"- {name}: said no to {len(said_no)} of {n_true} true captions "
@@ -759,6 +844,10 @@ def cmd_report(args) -> None:
                         f"{m.get('image_s_per_image')} s per image; {m.get('text_s_per_text')} s per text; "
                         f"peak VRAM {m.get('peak_vram_gb')} GB |")
 
+    meta += ["", *swap_check(work, data, args.dup_from)]
+    if args.judged:
+        meta += ["", *part3(data, caches, load_json(Path(args.judged), {}))]
+
     kinds = {}
     for e in data["edits"].values():
         kinds[e["kind"]] = kinds.get(e["kind"], 0) + 1
@@ -770,6 +859,85 @@ def cmd_report(args) -> None:
     _review_sheet(work, data, review)
 
 
+def part3(data: dict, caches: dict, judged: dict) -> list[str]:
+    """Part 3 of the bar from the user's judgements (`review.html`'s export): how many of
+    each VQAScore run's lowest 15 true captions are really wrong. Passes at 8 of 15."""
+    out = ["Part 3, the user's review (lowest 15 true captions per run; passes at 8 wrong):", "",
+           "| Run | Wrong | Unclear | Fine | Not judged | Its \"no\" answers judged wrong |",
+           "|---|---|---|---|---|---|"]
+    for name, cache in caches.items():
+        if not cache.get("raw"):
+            continue
+        ev = evaluate(data, cache, "whole")
+        low = ev["low15_true"] if ev else []
+        if not low:
+            continue
+        got = [judged.get(i) for i in low]
+        said_no = [im["id"] for im in data["images"]
+                   if (v := pair_score(cache, im["id"], im["caption"], "whole")) is not None and v < 0.5]
+        no_wrong = sum(1 for i in said_no if judged.get(i) == "wrong")
+        no_judged = sum(1 for i in said_no if i in judged)
+        out.append(f"| {name} | {got.count('wrong')} | {got.count('unclear')} | {got.count('fine')} "
+                   f"| {got.count(None)} | {no_wrong} of {no_judged} judged ({len(said_no)} in all) |")
+    return out + [""]
+
+
+DUP_PERCENTILE = 10  # same-shot pairs below this image cosine percentile are not near-duplicates
+
+
+def swap_check(work: Path, data: dict, dup_from: str | None) -> list[str]:
+    """5b's FG-CLIP 2 bar: does "another image matches this caption better than its own"
+    catch a caption that belongs to another image (the `random` pairs, always from another
+    shot) without flagging true captions? An image's near-duplicates are set aside, since a
+    caption may truly describe them: images whose cosine to it is at least a threshold,
+    the 10th percentile of same-shot pairs' cosine in the set the threshold comes from.
+    `--dup-from DIR` takes the thresholds another work folder fixed (Warcraft has no shots)."""
+    mats = {p.stem.removeprefix("scores-"): p for p in sorted(work.glob("scores-*.npz"))}
+    if not mats:
+        return []
+    ths_path = work / "dup-thresholds.json"
+    if dup_from:
+        ths = load_json(Path(dup_from) / "dup-thresholds.json", None)
+        if ths is None:
+            sys.exit(f"no dup-thresholds.json in {dup_from}")
+        source = f"fixed on {dup_from}"
+    else:
+        ths, source = {}, "fixed on this set's same-shot pairs"
+    shots = [_shot_of(im["filename"]) for im in data["images"]]
+    row = {im["id"]: n for n, im in enumerate(data["images"])}
+    swaps = [(row[p["image"]], row[p["from"]]) for p in data["pairs"] if p["kind"] == "random"]
+    out = ["Swap check (a caption that belongs to another image), " + source + ":", "",
+           "| Method | Near-duplicate cosine | Swaps flagged | True captions flagged |", "|---|---|---|---|"]
+    for name, path in mats.items():
+        m = np.load(path)
+        s, ii = m["image_caption"], m["image_image"]
+        n = len(shots)
+        if not dup_from:
+            same = [ii[a, b] for a in range(n) for b in range(a + 1, n) if shots[a] == shots[b]]
+            if not same:
+                out.append(f"| {name} | no same-shot pairs to fix it on | — | — |")
+                continue
+            ths[name] = float(np.percentile(same, DUP_PERCENTILE))
+        t = ths.get(name)
+        if t is None:
+            out.append(f"| {name} | no threshold in --dup-from | — | — |")
+            continue
+        far = ii < t  # far[i, k]: k is not a near-duplicate of i (an image is its own duplicate)
+
+        def flagged(i: int, c: int) -> bool:
+            return bool(np.any(far[i] & (s[:, c] > s[i, c])))
+
+        sw = [flagged(i, c) for i, c in swaps]
+        tr = [flagged(i, i) for i in range(n)]
+        out.append(f"| {name} | {t:.3f} | {sum(sw)} of {len(sw)} ({sum(sw) / len(sw):.1%}) "
+                   f"| {sum(tr)} of {n} ({sum(tr) / n:.1%}) |")
+    if not dup_from:
+        save_json(ths_path, ths)
+    out += ["", "The bar, set before the run: at least 90% of swaps flagged and at most 2% of true "
+            "captions, on both datasets.", ""]
+    return out
+
+
 def _review_sheet(work: Path, data: dict, review: dict) -> None:
     """The lowest 15 true captions per method, as one HTML page for the user to judge,
     with every image once and the methods that put it there."""
@@ -778,14 +946,37 @@ def _review_sheet(work: Path, data: dict, review: dict) -> None:
     for label, ids in review.items():
         for i in ids:
             who.setdefault(i, []).append(label)
+    # One judgement per caption (wrong / fine / unclear), kept in the browser as it is made
+    # and exported as judgements.json for `report --judged`, which scores part 3 for every
+    # run from it. The method labels are hidden by default so they cannot sway a judgement.
+    key = f"ca-review-{data['dataset']}"
     parts = ["<!doctype html><meta charset=utf-8><title>Lowest true captions</title>",
              "<style>body{font:14px sans-serif;max-width:1100px;margin:auto}figure{display:flex;gap:16px;"
-             "border-bottom:1px solid #ccc;padding:12px 0}img{width:320px;height:auto}</style>",
-             f"<h1>{len(who)} captions to review</h1>"]
-    for i, labels in sorted(who.items(), key=lambda kv: -len(kv[1])):
+             "border-bottom:1px solid #ccc;padding:12px 0}img{width:420px;height:auto}.who{display:none;color:#666}"
+             "body.show .who{display:block}label{margin-right:14px}#bar{position:sticky;top:0;background:#fff;"
+             "padding:8px 0;border-bottom:2px solid #333}</style>",
+             f"<div id=bar><b>{len(who)} captions to review</b> · <span id=done>0</span> judged · "
+             "<button onclick=exp()>Export judgements.json</button> "
+             "<label><input type=checkbox onchange=\"document.body.classList.toggle('show',this.checked)\">"
+             "show which runs listed it</label></div>",
+             "<p>For each caption: is it <b>really wrong</b> about the image (a detail that is not there, "
+             "a wrong person, colour, side, count, action)? <b>Unclear</b> is for what the image cannot "
+             "settle. Vague but not false is <b>fine</b>.</p>"]
+    order = sorted(who.items(), key=lambda kv: kv[0])  # a fixed order that says nothing of rank
+    for i, labels in order:
         im = by_id[i]
-        parts.append(f"<figure><img src='{_data_url(im['path'], 480)}'><figcaption><b>{html.escape(im['filename'])}</b>"
-                     f"<br><i>{html.escape(', '.join(labels))}</i><p>{html.escape(im['caption'])}</p></figcaption></figure>")
+        radios = "".join(f"<label><input type=radio name='{i}' value={v} onchange=save()> {v}</label>"
+                         for v in ("wrong", "fine", "unclear"))
+        parts.append(f"<figure><img src='{_data_url(image_path(work, im), 640)}'><figcaption>"
+                     f"<b>{html.escape(im['filename'])}</b><div class=who>{html.escape(', '.join(labels))}</div>"
+                     f"<p>{html.escape(im['caption'])}</p>{radios}</figcaption></figure>")
+    parts.append(
+        "<script>const K=" + json.dumps(key) + ";const S=JSON.parse(localStorage.getItem(K)||'{}');"
+        "for(const [i,v] of Object.entries(S)){const e=document.querySelector(`input[name='${i}'][value=${v}]`);if(e)e.checked=true}"
+        "function save(){const o={};document.querySelectorAll('input[type=radio]:checked').forEach(e=>o[e.name]=e.value);"
+        "localStorage.setItem(K,JSON.stringify(o));document.getElementById('done').textContent=Object.keys(o).length}"
+        "function exp(){save();const a=document.createElement('a');a.href=URL.createObjectURL(new Blob("
+        "[localStorage.getItem(K)],{type:'application/json'}));a.download='judgements.json';a.click()}save()</script>")
     (work / "review.html").write_text("\n".join(parts), encoding="utf-8")
     print(f"review sheet: {work / 'review.html'}")
 
@@ -806,6 +997,12 @@ def main() -> None:
     b.add_argument("--model", help="override the provider's default model")
     b.add_argument("--batch", type=int, default=10)
     b.add_argument("--pace", type=float, default=65.0, help="seconds between batch starts")
+    b.add_argument("--provider-db", help="the database holding the provider row, if not --db")
+    b.add_argument("--no-dino", action="store_true", help="take images without a DINO vector; no near pairs")
+
+    e = sub.add_parser("export")
+    e.add_argument("--work", required=True)
+    e.add_argument("--side", type=int, default=768)
 
     s = sub.add_parser("score")
     s.add_argument("--work", required=True)
@@ -820,13 +1017,20 @@ def main() -> None:
     s.add_argument("--only-edited", action="store_true", help="vqa: only the images that have an edit")
     s.add_argument("--no-sentences", action="store_true", help="vqa: whole captions only")
     s.add_argument("--image-side", type=int, default=768)
+    s.add_argument("--prompt", choices=sorted(VQA_PROMPTS), default="plain", help="vqa: the question's wording")
+    s.add_argument("--cap", type=int, help="vqa: max_tokens (default 4096 thinking, 8 not)")
+    s.add_argument("--retry-cap", type=int, help="vqa: ask once more with this cap when an answer is cut off")
+    s.add_argument("--redo-unanswered", action="store_true", help="vqa: ask again what has no score")
+    s.add_argument("--said-no", metavar="CACHE", help="vqa: only the images CACHE said no to (with --only-edited, both)")
 
     r = sub.add_parser("report")
     r.add_argument("--work", required=True)
     r.add_argument("--review", nargs="*", help="put only these lists on the review page (substring of the label)")
+    r.add_argument("--dup-from", help="swap check: take the near-duplicate thresholds this work folder fixed")
+    r.add_argument("--judged", help="part 3: the judgements.json exported from review.html")
 
     args = ap.parse_args()
-    {"build": cmd_build, "score": cmd_score, "report": cmd_report}[args.cmd](args)
+    {"build": cmd_build, "export": cmd_export, "score": cmd_score, "report": cmd_report}[args.cmd](args)
 
 
 if __name__ == "__main__":

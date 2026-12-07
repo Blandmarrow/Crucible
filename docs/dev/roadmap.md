@@ -31,17 +31,18 @@ restates its stages.
    linking the record that holds the full text.
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-07, the 5b plan in review)
+## Next session (updated 2026-12-07, 5b-1 in review)
 
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done.
 
-1. **The 5b plan and its second measurement are in PR #205** into `feat/analyst`.
-   Gemma 4 31B with thinking off cleared the bar on `test2`; FG-CLIP 2 failed
-   (`docs/dev/analyst/caption-agreement.md`; rulings 6 to 11 in the plan). Merge once CI is
+1. **5b-1 is in PR #206** into `feat/analyst`: the caption check's storage, staleness, filter
+   and sort, snapshot mirror, `send_images` and the logprobs probe (record:
+   `docs/dev/analyst/caption-check.md`). The Opus review's fixes are in; merge once CI is
    green and the user agrees.
-2. **Then 5b-1**, storage and providers
-   ([§ 5b](analyst-plan/README.md#5b--the-caption-check)).
+2. **Then 5b-2**, the job and the findings
+   ([§ 5b](analyst-plan/README.md#5b--the-caption-check)). It reuses `caption_match_clause`
+   for the health counts and `yes_no_logprobs.py` for the question and its read.
 3. **This file is over budget**: its split runs on a branch off `main`
    (`docs/dev/pending-splits.md`) before it grows again.
 4. **CLAUDE.md is nearly full**: about 6,460 of 6,500 words here. 5b adds no invariant
@@ -113,6 +114,9 @@ Plan: [analyst-plan/README.md](analyst-plan/README.md). Gate: every phase below 
     ruling 5 in the plan): PR #204 into `feat/analyst`, 2026-12-06.
   - [ ] 5b, the caption check, in five PRs after the second measurement (record:
     `docs/dev/analyst/caption-agreement.md`; rulings 6 to 11), planned in PR #205.
+    - [x] 5b-1, storage and providers (record: `docs/dev/analyst/caption-check.md`; a stale
+      "no" is not a "no", the user's ruling of 2026-12-07): PR #206 into `feat/analyst`,
+      2026-12-07.
 - [ ] The final PR from `feat/analyst` to `main`, with the user docs complete.
 
 ## Waiting

@@ -8,7 +8,9 @@ one slot of the provider's limit while in flight:
 
 - the caption job's per-image call, in `/captioning/run` and `/captioning/pipeline`
   (`routers/captioning.py`), inside the job's own `InOrderCalls` window;
-- the analyst chat's streaming call (`services/chat_runner.py`), for the whole stream.
+- the analyst chat's streaming call (`services/chat_runner.py`), for the whole stream;
+- the yes/no call (`services/yes_no_call.py`) of the logprobs probe and of the caption
+  check job, which also takes `clamp` as its own `InOrderCalls` bound.
 
 ComfyUI prompt generation (`ml/prompt_generator.py`) builds its own client and does not
 take a slot yet.
@@ -90,7 +92,9 @@ class _Limit:
 _limits: dict[str, tuple[asyncio.AbstractEventLoop, _Limit]] = {}
 
 
-def _clamp(size: object) -> int:
+def clamp(size: object) -> int:
+    """A stored `max_concurrent` as a usable bound: 1 to MAX_CONCURRENT_REQUESTS. Also the
+    bound a job's own `InOrderCalls` window takes (the caption check)."""
     try:
         value = int(size or 1)
     except (TypeError, ValueError):
@@ -102,7 +106,7 @@ def _limit(provider_id: str, size: object) -> _Limit:
     loop = asyncio.get_running_loop()
     current = _limits.get(provider_id)
     if current is None or current[0] is not loop:
-        current = (loop, _Limit(_clamp(size)))
+        current = (loop, _Limit(clamp(size)))
         _limits[provider_id] = current
     return current[1]
 
@@ -127,7 +131,7 @@ def resize(provider_id: str, size: object) -> None:
     except RuntimeError:
         return
     if current is not None and current[0] is loop:
-        current[1].size = _clamp(size)
+        current[1].size = clamp(size)
         current[1]._wake()
 
 

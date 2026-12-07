@@ -35,8 +35,8 @@ What it models:
   so a browser spec chooses one through the prompt text alone: `[[fake:refusal]]`,
   `[[fake:empty]]`, `[[fake:length]]`, `[[fake:notes]]`, `[[fake:notes-malformed]]`,
   `[[fake:actions]]`, `[[fake:actions-malformed]]`, `[[fake:caption-action]]`,
-  `[[fake:tool]]`, `[[fake:no-usage]]`,
-  `[[fake:slow]]`, `[[fake:stall]]`,
+  `[[fake:tool]]`, `[[fake:no-usage]]`, `[[fake:no]]` (a caption check's "no", with
+  logprobs, for the one image whose caption carries it), `[[fake:slow]]`, `[[fake:stall]]`,
   `[[fake:429]]`, `[[fake:500]]`, `[[fake:401]]`. No marker gives `FAKE_REPLY`. An
   unknown marker is a 400 naming it, so a typo fails loudly.
 - **Slow and stalled replies, plain or streamed.** `Reply.chunk_delay` spaces a
@@ -189,6 +189,12 @@ YES_LOGPROBS = [{
     "token": "yes", "logprob": -0.03,
     "top_logprobs": [{"token": "yes", "logprob": -0.03}, {"token": "no", "logprob": -3.6}],
 }]
+# The mirror image, for `[[fake:no]]`: a caption check's "no" for the one image whose
+# caption carries the marker.
+NO_LOGPROBS = [{
+    "token": "no", "logprob": -0.05,
+    "top_logprobs": [{"token": "no", "logprob": -0.05}, {"token": "yes", "logprob": -3.0}],
+}]
 
 
 def _error(status: int, message: str, type_: str, code: str | None) -> Reply:
@@ -225,6 +231,7 @@ PRESETS: dict[str, Callable[[dict], Reply]] = {
     "refusal": lambda _b: Reply(text=REFUSAL_TEXT),
     "empty": lambda _b: Reply(text=""),
     "length": lambda _b: Reply(text=LENGTH_TEXT, finish_reason="length"),
+    "no": lambda _b: Reply(text="no", logprobs=NO_LOGPROBS),
     "notes": lambda _b: Reply(text=NOTES_TEXT),
     "notes-malformed": lambda _b: Reply(text=NOTES_MALFORMED_TEXT),
     "actions": lambda _b: Reply(text=ACTIONS_TEXT),

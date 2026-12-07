@@ -25,6 +25,7 @@ from backend.services.health_service import (
 )
 from backend.services.threshold_service import DEFAULTS
 from backend.tests.conftest import API, api_env, png_bytes, run, upload_image
+from backend.utils import caption_hash
 
 LONG_CAPTION = " ".join(f"word{i}" for i in range(120))
 
@@ -213,8 +214,21 @@ def test_every_filter_spec_selects_exactly_its_count(tmp_path):
             # Whitespace only: the `captioned` filter calls this captioned, so the
             # count must too.
             await _patch(env, ids[4:5], caption_text="   ")
+            # Caption check: a current "no" (ids[0]), a stale "yes" (ids[1]) and a
+            # captioned image with no verdict (ids[3]). The caption is set in an earlier
+            # step so the listener has computed `caption_hash` to match against.
+            await _patch(env, ids[3:4], caption_text="a red fox standing in deep snow at dusk")
+            async with env.Session() as db:
+                no_row = await db.get(Image, ids[0])
+                no_row.caption_match_verdict = "no"
+                no_row.caption_match_hash = no_row.caption_hash
+                yes_row = await db.get(Image, ids[1])
+                yes_row.caption_match_verdict = "yes"
+                yes_row.caption_match_hash = caption_hash("an older caption")
+                await db.commit()
             report = await _report(env, ds_id)
             checked = 0
+            checked_ids = set()
             for f in report["findings"]:
                 if f["filter_spec"] is None or f["unit"] != "images":
                     continue
@@ -223,7 +237,13 @@ def test_every_filter_spec_selects_exactly_its_count(tmp_path):
                 assert r.status_code == 200, r.text
                 assert r.json()["count"] == f["count"], f["id"]
                 checked += 1
-            assert checked >= 6
+                checked_ids.add(f["id"])
+            assert checked >= 8
+            assert {"caption_mismatch", "captions_unchecked"} <= checked_ids
+            by_id = {f["id"]: f for f in report["findings"]}
+            assert by_id["caption_mismatch"]["count"] == 1
+            # ids[1] (stale), ids[3] (no verdict) and ids[4] (whitespace, still captioned).
+            assert by_id["captions_unchecked"]["count"] == 3
 
     run(scenario())
 
@@ -246,7 +266,8 @@ def test_videos_get_no_findings(tmp_path):
 
 def _counts(**kw):
     base = dict(below_target=0, min_short_side=None, stale=0, dup_groups=0,
-                short_captions=0, no_aesthetic=0, no_technical=0, uncaptioned=0, unlicensed=0)
+                short_captions=0, no_aesthetic=0, no_technical=0, uncaptioned=0, unlicensed=0,
+                caption_checked=0, caption_mismatch=0, captions_unchecked=0)
     # The flag findings' own counts, outside `rejects/` (`_health_counts_stmt`).
     base.update({f"flag_{fid}": 0 for fid in FLAG_FINDING_KEYS})
     base.update(kw)
@@ -308,6 +329,28 @@ def test_mixed_caption_styles():
     mixed = f["mixed_caption_styles"]
     assert mixed.count == 4 and mixed.total == 12
     assert "mixed_caption_styles" not in _build({}, _aggregate_captions(["fox, snow, dusk"] * 12))
+
+
+def test_caption_check_findings_absent_until_a_check_has_run():
+    f = _build({}, caption_checked=0, caption_mismatch=0, captions_unchecked=40)
+    assert "caption_mismatch" not in f and "captions_unchecked" not in f
+
+
+def test_caption_check_findings_once_checked():
+    f = _build({}, caption_checked=60, caption_mismatch=7, captions_unchecked=12)
+    mismatch, unchecked = f["caption_mismatch"], f["captions_unchecked"]
+    assert mismatch.severity == "warn" and mismatch.count == 7
+    assert mismatch.filter_spec == FilterSpec(caption_match="no")
+    assert mismatch.fix.page == "captioning"
+    assert unchecked.severity == "info" and unchecked.count == 12
+    assert unchecked.filter_spec == FilterSpec(caption_match="needs_check")
+    assert unchecked.fix.page == "captioning"
+
+
+def test_caption_check_stale_only_shows_unchecked_not_mismatch():
+    f = _build({}, caption_checked=5, caption_mismatch=0, captions_unchecked=5)
+    assert "caption_mismatch" not in f
+    assert f["captions_unchecked"].count == 5
 
 
 def test_findings_sort_by_severity():

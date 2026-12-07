@@ -1,0 +1,416 @@
+"""The caption check job (M12 phase 5b): ask a vision model "does this image show: <caption>?"
+for each captioned image, and store the answer's log-odds as the image's verdict.
+
+The question and its read are `backend/ml/yes_no_logprobs.py`, the call is
+`services/yes_no_call.py` (shared with the logprobs probe). Where a verdict is stored and how
+it goes stale is in docs/dev/analyst/caption-check.md; this module fills those columns.
+
+- **One start path.** `start_caption_check` serves the route, the retry handler and the
+  analyst's action. It refuses a provider whose send-images switch is off or whose model has
+  not passed the logprobs probe (`check_eligible`), and the job checks both again when it
+  starts running, since the queue is one at a time and either may have changed meanwhile.
+- **Scope.** Captioned images (`caption_text != ""`) that need a check (no verdict, or a
+  stale one), or every captioned image with `recheck_all`, less those answered since
+  `checked_before` when a retry resumes a re-check. `image_ids` narrows it; an empty list is
+  nothing, never the dataset.
+- **The image sent** is made as the measurement made it (`encode_data_url`, long side
+  `MEASURED_SIDE` or the provider's `max_image_px` when smaller), and only from a path the
+  containment gate proves inside the datasets folder: the bytes leave the machine.
+- **Asking.** Thinking off or on as the probe found the model; a server that rejects the
+  thinking-off fields is asked without them for the rest of the job. An answer cut off at
+  the token cap is asked once more at `RETRY_CAP_FACTOR` times the cap (the user's ruling
+  10); still cut off, the image stays unchecked and counts as failed, so a re-run asks it.
+- **The write is conditional** on the row's `updated_at` as read just before the question
+  was sent, so an answer never lands on a row written meanwhile (a caption edit, a pixel
+  rewrite, or anything else): that image is left as it was and counted as `changed`.
+- **Billing works like captioning** (the user's ruling of 2026-12-07): no token budget and no
+  `llm_usage` rows. `done_items` is images done, not calls; `calls` in `result_data` counts
+  the requests (an image takes 0 to 3).
+- **The caption goes into the question as written**, outside `analyst_context.build_context`
+  on purpose: this is a job sending one caption about one image, as captioning sends its
+  prompt, not the analyst describing a dataset.
+"""
+import asyncio
+import logging
+import time
+from dataclasses import dataclass
+from datetime import datetime, timezone
+
+from fastapi import HTTPException
+from sqlalchemy import or_, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from backend.config import settings
+from backend.ml import openai_compat_captioner, yes_no_logprobs
+from backend.models import BackgroundJob, Dataset, Image, OpenAIProvider
+from backend.schemas.caption_check import CaptionCheckRequest
+from backend.schemas.openai_provider import logprobs_ok, provider_sends_images
+from backend.services import chat_runner, llm_limiter, yes_no_call
+from backend.utils import (
+    OUT_OF_TREE_SEND_MSG,
+    InOrderCalls,
+    caption_hash,
+    caption_match_clause,
+    chunked,
+    contained_path,
+)
+from backend.workers.job_queue import job_queue
+
+logger = logging.getLogger(__name__)
+
+JOB_TYPE = "caption_check"
+# The image side the recommended configuration was measured at (caption-agreement.md).
+MEASURED_SIDE = 768
+# An answer cut off at the cap is asked once more with this many times the cap (ruling 10).
+RETRY_CAP_FACTOR = 4
+# Per-file failure details kept in result_data; failed_count keeps the full tally.
+_MAX_FAILED_DETAILS = 50
+_LABEL_MAX = 200
+
+
+def config_label(model: str, thinking: bool, side: int) -> str:
+    """The configuration a verdict was made with, stored in `caption_match_model`: the
+    model, whether it thought, and the image side. One format, so the start screen can
+    tell a measured configuration from another."""
+    return f"{model} · thinking {'on' if thinking else 'off'} · {side}px"
+
+
+def verdict_of(logodds: float) -> str:
+    """A mismatch must lean no: an even answer is not one."""
+    return "no" if logodds < 0 else "yes"
+
+
+def eligibility_error(row: OpenAIProvider, model: str) -> str | None:
+    """Why this provider and model may not run a caption check, or None."""
+    if not provider_sends_images(row):
+        return ("This provider is not set to receive images. Turn on Send images for it in "
+                "Settings → LLM Providers.")
+    if not logprobs_ok(row, model):
+        return (f"{model} has not passed the logprobs check on this provider. Run Check "
+                "logprobs for it in Settings → LLM Providers.")
+    return None
+
+
+async def check_eligible(db: AsyncSession, provider_id: str, model: str) -> OpenAIProvider:
+    """The provider row, or HTTPException: 404 no provider, 422 no model, 409 not eligible."""
+    row = await db.get(OpenAIProvider, provider_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Provider not found")
+    if not (model or "").strip():
+        raise HTTPException(status_code=422, detail="Choose a model to check with.")
+    error = eligibility_error(row, model)
+    if error:
+        raise HTTPException(status_code=409, detail=error)
+    return row
+
+
+def _probe_thinking(row: OpenAIProvider, model: str) -> bool:
+    """Whether the probe found the model needs to think before it answers."""
+    entry = (row.logprobs_probe or {}).get(model) if isinstance(row.logprobs_probe, dict) else None
+    return isinstance(entry, dict) and entry.get("thinking") == "on"
+
+
+def _side(row: OpenAIProvider) -> int:
+    try:
+        max_px = int(row.max_image_px or MEASURED_SIDE)
+    except (TypeError, ValueError):
+        max_px = MEASURED_SIDE
+    return max(1, min(MEASURED_SIDE, max_px))
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+@dataclass
+class _Outcome:
+    kind: str  # "answer", "skipped", "failed", or "halted" (the provider changed: dropped)
+    reading: yes_no_logprobs.YesNo | None = None
+    text: str = ""
+    updated_at: datetime | None = None
+    thought: bool = False
+    reason: str = ""  # a failure: what to tell the user
+    tally: str = ""   # a failure: which tally it counts in ("cut_off", "out_of_tree")
+
+
+def _failure_headline(t: dict, provider_name: str, timeout_s: float, cut_cap: int) -> str | None:
+    """One sentence per failure the user can act on, for the Logs row and the action card
+    (PM-023); None when there is none to name."""
+    parts = []
+    if t["timed_out"]:
+        parts.append(f"{t['timed_out']} image(s) timed out — provider '{provider_name}' did not "
+                     f"respond within its {timeout_s:g}s timeout. Raise Timeout in Settings → LLM Providers.")
+    if t["rate_limited"]:
+        parts.append(f"{t['rate_limited']} image(s) were refused by provider '{provider_name}' for "
+                     "too many requests (HTTP 429). Lower Max concurrent requests in Settings → "
+                     "LLM Providers, or run again later.")
+    if t["cut_off"]:
+        parts.append(f"{t['cut_off']} answer(s) were still cut off at {cut_cap} tokens. The model "
+                     "thinks for too long before it answers: run Check logprobs again, or use a "
+                     "model that answers without thinking.")
+    if t["out_of_tree"]:
+        parts.append(f"{t['out_of_tree']} file(s) resolve outside the datasets folder and were "
+                     "not sent.")
+    return " ".join(parts) if parts else None
+
+
+async def start_caption_check(
+    db: AsyncSession,
+    body: CaptionCheckRequest,
+    *,
+    label_prefix: str = "",
+    extra_config: dict | None = None,
+) -> dict:
+    """Queue a caption check. Answers `{"job_id", "total"}`, or `{"job_id": None,
+    "message"}` when nothing is in scope; raises HTTPException 404 (dataset, provider),
+    422 (no model) or 409 (provider not eligible)."""
+    if await db.get(Dataset, body.dataset_id) is None:
+        raise HTTPException(status_code=404, detail="Dataset not found")
+    model = body.model.strip()
+    await check_eligible(db, body.provider_id, model)
+
+    query = select(Image.id, Image.filename).where(
+        Image.dataset_id == body.dataset_id, Image.caption_text != "")
+    if not body.recheck_all:
+        query = query.where(caption_match_clause("needs_check"))
+    elif body.checked_before is not None:
+        # A resumed re-check: what needs a check anyway, and what was answered before it.
+        query = query.where(or_(caption_match_clause("needs_check"),
+                                Image.caption_match_at < body.checked_before))
+    if body.image_ids is not None:
+        rows = []
+        for chunk in chunked(list(dict.fromkeys(body.image_ids))):
+            rows.extend((await db.execute(query.where(Image.id.in_(chunk)))).all())
+    else:
+        rows = (await db.execute(query)).all()
+    if not rows:
+        return {"job_id": None, "message": "No captions need checking."}
+
+    n = len(rows)
+    auto = f"Caption check: {model} — {n} image{'s' if n != 1 else ''}"
+    job = BackgroundJob(
+        job_type=JOB_TYPE,
+        label=(label_prefix + (body.label or auto))[:_LABEL_MAX],
+        dataset_id=body.dataset_id,
+        total_items=n,
+        config={**body.model_dump(mode="json"), **(extra_config or {})},
+    )
+    db.add(job)
+    await db.commit()
+
+    items = [(r.id, r.filename) for r in rows]
+    dataset_id, provider_id = body.dataset_id, body.provider_id
+    recheck_all, checked_before = body.recheck_all, body.checked_before
+
+    async def _run(job_id: str) -> None:
+        await _run_check(job_id, dataset_id, provider_id, model, recheck_all, checked_before, items)
+
+    await job_queue.enqueue(job, _run)
+    return {"job_id": job.id, "total": n}
+
+
+async def _run_check(job_id: str, dataset_id: str, provider_id: str, model: str,
+                     recheck_all: bool, checked_before: datetime | None,
+                     items: list[tuple[str, str]]) -> None:
+    from backend.database import AsyncSessionLocal
+    from backend.workers.progress import broadcaster
+
+    # The queue may have held this job while the user changed the provider: check again.
+    async with AsyncSessionLocal() as s:
+        row = await s.get(OpenAIProvider, provider_id)
+        if row is None:
+            raise RuntimeError("The provider was deleted before the check started.")
+        error = eligibility_error(row, model)
+        if error:
+            raise RuntimeError(f"The check did not start: {error}")
+        cfg = chat_runner.provider_snapshot(row)
+        provider_name = row.name
+        probe_thinking = _probe_thinking(row, model)
+        side = _side(row)
+
+    client = openai_compat_captioner.make_client(cfg.base_url, cfg.api_key, cfg.timeout_s)
+    if client is None:
+        raise RuntimeError("The openai package is not installed on this server.")
+
+    cap = yes_no_logprobs.CAP_THINKING if probe_thinking else yes_no_logprobs.CAP_OFF
+    # Shared by the calls in flight: whether the server refused the thinking-off fields,
+    # and why the check must stop before its end (the provider changed under it).
+    state: dict = {"body_off": False, "halt": None}
+    # A Stop, or a halt: no new question is sent either way.
+    stop = lambda: job_queue.cancel_requested(job_id) or state["halt"] is not None  # noqa: E731
+    tally = {"checked": 0, "yes": 0, "no": 0, "skipped": 0, "changed": 0, "calls": 0,
+             "cut_off": 0, "rate_limited": 0, "timed_out": 0, "out_of_tree": 0}
+    failed_count = 0
+    failed: list[dict] = []
+
+    async def _counted(url: str, text: str, extra: dict | None, cap_: int):
+        sent = True
+        try:
+            return await yes_no_call.ask(cfg, model, url, text, extra, cap_, client=client, stop=stop)
+        except llm_limiter.SlotSkipped:
+            sent = False
+            raise
+        finally:
+            if sent:
+                tally["calls"] += 1
+
+    async def _ask(url: str, text: str, cap_: int):
+        extra = None if (probe_thinking or state["body_off"]) else yes_no_logprobs.THINKING_OFF
+        try:
+            return await _counted(url, text, extra, cap_)
+        except yes_no_call.Rejected:
+            if extra is None:
+                raise
+            # Maybe the server does not know the thinking-off fields. Only if the plain
+            # request then goes through is that the reason, and the rest of the job sends
+            # it plain; a 400 about this one image would otherwise turn them off for all.
+            choice = await _counted(url, text, None, cap_)
+            state["body_off"] = True
+            return choice
+
+    async def _call(item: tuple[str, str]) -> _Outcome:
+        img_id = item[0]
+        async with AsyncSessionLocal() as s:
+            row = (await s.execute(
+                select(Image.file_path, Image.caption_text, Image.caption_hash,
+                       Image.caption_match_verdict, Image.caption_match_hash,
+                       Image.caption_match_at, Image.updated_at)
+                .where(Image.id == img_id, Image.dataset_id == dataset_id)
+            )).one_or_none()
+            # Images go only to a provider the user lets them go to (ruling 6): a switch
+            # turned off, or a probe cleared, during the check stops it here.
+            provider = await s.get(OpenAIProvider, provider_id)
+            halt = "The provider was deleted." if provider is None else eligibility_error(provider, model)
+        if halt:
+            state["halt"] = state["halt"] or halt
+            return _Outcome("halted")
+        if row is None or (row.caption_text or "") == "":
+            return _Outcome("skipped")
+        current = row.caption_match_verdict is not None and row.caption_match_hash == row.caption_hash
+        if current and not recheck_all:
+            return _Outcome("skipped")
+        if (current and checked_before is not None and row.caption_match_at is not None
+                and row.caption_match_at >= checked_before):
+            return _Outcome("skipped")  # a resumed re-check: answered since it began
+        path = contained_path(row.file_path, settings.datasets_dir, context="caption check", ident=img_id)
+        if path is None:
+            return _Outcome("failed", reason=OUT_OF_TREE_SEND_MSG, tally="out_of_tree")
+        url = await asyncio.get_running_loop().run_in_executor(
+            None, openai_compat_captioner.encode_data_url, str(path), side)
+        text = row.caption_text
+        choice = await _ask(url, text, cap)
+        reading = yes_no_logprobs.read_yes_no(choice)
+        if reading.finish == "length":
+            choice = await _ask(url, text, cap * RETRY_CAP_FACTOR)
+            reading = yes_no_logprobs.read_yes_no(choice)
+            if reading.finish == "length":
+                return _Outcome("failed", tally="cut_off",
+                                reason=f"The answer was still cut off at {cap * RETRY_CAP_FACTOR} tokens.")
+        if reading.logodds is None:
+            if not getattr(getattr(choice, "logprobs", None), "content", None):
+                reason = "The reply carried no logprobs to read."
+            elif reading.answer:
+                reason = "The model did not answer yes or no."
+            else:
+                reason = "The server returned no answer to read."
+            return _Outcome("failed", reason=reason)
+        return _Outcome("answer", reading=reading, text=text, updated_at=row.updated_at,
+                        thought=probe_thinking or reading.thought)
+
+    def _fail(img_id: str, filename: str, reason: str) -> None:
+        nonlocal failed_count
+        failed_count += 1
+        if len(failed) < _MAX_FAILED_DETAILS:
+            failed.append({"file": filename, "image_id": img_id, "error": reason})
+
+    total = len(items)
+    start_time = time.monotonic()
+    calls = InOrderCalls(items, _call, llm_limiter.clamp(cfg.max_concurrent), stop=stop)
+    stop_skipped = False
+    try:
+        async with AsyncSessionLocal() as session, calls:
+            async for i, item, out, exc in calls:
+                # Waiting for the provider's slot when Stop came: never sent, not a failure.
+                # Noted, since every call may already have started: then `calls.stopped`
+                # stays False and only this says the job did not finish its list.
+                if isinstance(exc, llm_limiter.SlotSkipped):
+                    stop_skipped = True
+                    continue
+                if exc is None and out.kind == "halted":
+                    continue
+                img_id, filename = item
+                if exc is not None:
+                    if isinstance(exc, yes_no_call.CallFailed) and exc.kind == "timeout":
+                        tally["timed_out"] += 1
+                    elif isinstance(exc, yes_no_call.CallFailed) and exc.status == 429:
+                        tally["rate_limited"] += 1
+                    if isinstance(exc, yes_no_call.Rejected):
+                        reason = f"The server rejected the request: {exc}"
+                    else:
+                        reason = str(exc) or type(exc).__name__
+                    logger.error("Caption check failed for image %s: %s", img_id, reason)
+                    _fail(img_id, filename, reason)
+                elif out.kind == "skipped":
+                    tally["skipped"] += 1
+                elif out.kind == "failed":
+                    if out.tally:
+                        tally[out.tally] += 1
+                    _fail(img_id, filename, out.reason)
+                else:
+                    verdict = verdict_of(out.reading.logodds)
+                    result = await session.execute(
+                        update(Image)
+                        .where(Image.id == img_id, Image.updated_at == out.updated_at)
+                        .values(
+                            caption_match_verdict=verdict,
+                            caption_match_logodds=out.reading.logodds,
+                            caption_match_model=config_label(model, out.thought, side)[:255],
+                            caption_match_hash=caption_hash(out.text),
+                            caption_match_at=_now(),
+                        )
+                        .execution_options(synchronize_session=False)
+                    )
+                    if result.rowcount:
+                        tally["checked"] += 1
+                        tally[verdict] += 1
+                    else:
+                        # Written while the question was out: this answer is about a row
+                        # that no longer is, so it is dropped and a re-run asks again.
+                        tally["changed"] += 1
+                await session.execute(
+                    update(BackgroundJob).where(BackgroundJob.id == job_id).values(done_items=i + 1))
+                await session.commit()
+                elapsed = time.monotonic() - start_time
+                await broadcaster.emit(job_id, {
+                    "type": "progress",
+                    "job_id": job_id,
+                    "job_type": JOB_TYPE,
+                    "dataset_id": dataset_id,
+                    "status": "running",
+                    "done": i + 1,
+                    "total": total,
+                    "percent": round((i + 1) / total * 100, 1),
+                    "current_item": filename,
+                    "image_id": img_id,
+                    "message": f"Checking captions: {i + 1}/{total}",
+                    "throughput_ips": round((i + 1) / elapsed, 2) if elapsed > 0 else 0,
+                })
+    finally:
+        await client.close()
+
+    # The counts are written before a Stop is honoured, so a cancelled check keeps them.
+    async with AsyncSessionLocal() as session:
+        job_row = await session.get(BackgroundJob, job_id)
+        if job_row is not None:
+            job_row.result_data = {
+                **tally,
+                "failed_count": failed_count,
+                "failure_summary": _failure_headline(tally, provider_name, cfg.timeout_s, cap * RETRY_CAP_FACTOR),
+                "failed": failed,
+            }
+            await session.commit()
+    if calls.stopped or stop_skipped:
+        job_queue.raise_if_cancelled(job_id)
+    if state["halt"]:
+        raise RuntimeError(f"The check stopped part-way: {state['halt']} The images it reached "
+                           "keep their verdicts; the rest are unchecked.")

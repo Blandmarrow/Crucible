@@ -53,8 +53,36 @@ async def _retry_quality_score(db: AsyncSession, job: BackgroundJob) -> dict:
     )
 
 
+async def _retry_caption_check(db: AsyncSession, job: BackgroundJob) -> dict:
+    from backend.schemas.caption_check import CaptionCheckRequest
+    from backend.services.caption_check import start_caption_check
+
+    config = {k: v for k, v in (job.config or {}).items() if k not in _DROPPED_KEYS}
+    try:
+        body = CaptionCheckRequest.model_validate(config)
+    except ValidationError as exc:
+        raise RetryRefused(409, "This job's settings can no longer be replayed.") from exc
+    if await db.get(Dataset, body.dataset_id) is None:
+        raise RetryRefused(404, "This job's dataset no longer exists.")
+    # Resume rather than redo. A plain check needs nothing: verdicts the first run wrote are
+    # current, so only what it did not reach is asked. A re-check keeps `recheck_all` and
+    # skips what was answered since the stopped job began (the user's ruling of
+    # 2026-12-07); a retry of a retry keeps the first start. The start function checks the
+    # provider's switch and its logprobs probe again, so a retry cannot reach a provider
+    # switched off since.
+    if body.recheck_all:
+        began = job.started_at or job.created_at
+        if body.checked_before is not None and began is not None:
+            began = min(began, body.checked_before)
+        body = body.model_copy(update={"checked_before": began})
+    return await start_caption_check(
+        db, body, label_prefix="Retry: ", extra_config={"retry_of": job.id}
+    )
+
+
 _HANDLERS: dict[str, Callable[[AsyncSession, BackgroundJob], Awaitable[dict]]] = {
     "quality_score": _retry_quality_score,
+    "caption_check": _retry_caption_check,
 }
 
 

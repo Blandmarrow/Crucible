@@ -49,6 +49,7 @@ from backend.services.dataset_service import (
 )
 from backend.services.similar_captions_service import is_tag_like
 from backend.services.threshold_service import get_thresholds
+from backend.utils import caption_match_clause
 
 logger = logging.getLogger(__name__)
 
@@ -171,6 +172,17 @@ def _health_counts_stmt(
     for _k, fid, _s, _t, flag_key, _set in _FLAG_FINDINGS:
         flagged = Image.quality_flags[flag_key].as_boolean() == True  # noqa: E712
         cols.append(func.coalesce(func.sum(case((flagged & outside, 1), else_=0)), 0).label(f"flag_{fid}"))
+    # The caption check's counts (M12 5b): any verdict at all, a current "no", and the
+    # captioned images that still need a check (no verdict, or a stale one).
+    cols.append(func.coalesce(
+        func.sum(case((Image.caption_match_verdict.is_not(None), 1), else_=0)), 0
+    ).label("caption_checked"))
+    cols.append(func.coalesce(
+        func.sum(case((caption_match_clause("no"), 1), else_=0)), 0
+    ).label("caption_mismatch"))
+    cols.append(func.coalesce(
+        func.sum(case((caption_match_clause("needs_check"), 1), else_=0)), 0
+    ).label("captions_unchecked"))
     if style_fence is not None:
         cols.append(func.coalesce(
             func.sum(case((Image.style_similarity_score < style_fence, 1), else_=0)), 0
@@ -304,6 +316,22 @@ def _build_findings(
             count=over, numbers={"token_limit": CLIP_TOKEN_LIMIT},
             filter_spec=FilterSpec(caption_tokens_min=CLIP_TOKEN_LIMIT),
             fix=_fix("captioning", "Re-caption them shorter"))
+
+    # The caption check: absent until the dataset has had a check, since there is no run
+    # table to ask (it is derived from the rows' verdicts).
+    if getattr(counts, "caption_checked", 0):
+        if counts.caption_mismatch:
+            add(id="caption_mismatch", severity="warn",
+                title="Captions that may not match their images",
+                count=int(counts.caption_mismatch),
+                filter_spec=FilterSpec(caption_match="no"),
+                fix=_fix("captioning", "Recaption or edit them"))
+        if counts.captions_unchecked:
+            add(id="captions_unchecked", severity="info",
+                title="Captions not checked against their images",
+                count=int(counts.captions_unchecked),
+                filter_spec=FilterSpec(caption_match="needs_check"),
+                fix=_fix("captioning", "Check captions"))
 
     # Resolution and aspect ratio
     if counts.below_target:

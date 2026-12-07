@@ -205,7 +205,9 @@ code before it was written down; its nine findings are folded in.
   jobs use them, and cancel through `job_queue`. The default scope is `needs_check`;
   "re-check all" is an option. Its start function re-checks the switch and the probe, so a
   retry cannot reach a provider switched off since. It is in `job_retry._HANDLERS`, whose
-  handler turns "re-check all" off so a retry resumes. It is not in
+  handler resumes: a re-check keeps "re-check all" and skips what was answered since the
+  stopped job began (the user's ruling of 2026-12-07, replacing "turns it off", which
+  skipped everything the re-check had not reached). It is not in
   `IMAGE_MODIFYING_JOB_TYPES`; a branch of its own in `TopBar.tsx` invalidates the images and
   health queries.
 

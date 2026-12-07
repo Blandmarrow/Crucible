@@ -65,6 +65,8 @@ Videos are not checked; only images are.
 | Images with no caption | Warning | any image has an empty caption |
 | Very short captions | Note | a caption of 1 to 4 tokens |
 | Captions over 77 tokens | Warning | CLIP reads only the first 77 tokens and drops the rest |
+| Captions that may not match their images | Warning | a caption check asked a vision model whether the caption describes the image, and it said no. Shows only after you have run a caption check |
+| Captions not checked against their images | Note | a caption check has been run, but some captioned images were never checked or were edited since. Shows only after a caption check has been run |
 | Below the target resolution | Warning | the short side is under your target (or 1024) |
 | Rarely used aspect ratios | Note | 3 or more images sit in aspect-ratio buckets that each hold under 5% of the images |
 | Blurry, watermarked, AI artifacts | Warning | the image's quality flag is set, and it is not in a `rejects` folder |

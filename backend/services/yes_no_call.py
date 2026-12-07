@@ -1,0 +1,114 @@
+"""One yes/no question about an image, sent to an OpenAI-compatible server with logprobs on
+(M12 phase 5b). Shared by the logprobs probe (`services/logprobs_probe.py`) and the caption
+check job (`services/caption_check.py`); the question and the read are
+`backend/ml/yes_no_logprobs.py`.
+
+The call takes a slot of the provider's shared limit (`llm_limiter`), so a check, a probe, a
+caption job and the chat never put more requests on one server than it allows. A caller
+that sends many questions passes its own `client` (one connection pool for the whole job,
+as caption jobs do); otherwise one is built and closed per call. `make_client` is reached by
+module attribute so the test fixture's patch applies.
+
+Errors are typed so each caller decides what they mean: `Rejected` is a 400/422 about the
+request itself (a server that does not know the thinking-off fields), `CallFailed` is
+anything else that went wrong in the call, `NoChoices` a reply with nothing in it.
+`llm_limiter.SlotSkipped` (a stop before the request was sent) passes through untouched.
+"""
+import asyncio
+import logging
+
+import openai
+
+from backend.ml import openai_compat_captioner, yes_no_logprobs
+from backend.models import LlmUsage
+from backend.services import chat_runner, llm_limiter
+
+logger = logging.getLogger(__name__)
+
+# A generous allowance for an image's tokens, for a usage row when the server reports none.
+IMAGE_TOKENS = 1000
+
+
+class Rejected(Exception):
+    """The server answered with a 400/422: the request itself was refused."""
+
+
+class CallFailed(Exception):
+    """The call failed for any other reason. `kind` is "status" (an HTTP error other than
+    400/422, `status` set), "timeout", "connection" or "unavailable" (the openai package is
+    not installed, so nothing was sent). The message is scrubbed of the key."""
+
+    def __init__(self, message: str, *, status: int | None = None, kind: str = "connection"):
+        super().__init__(message)
+        self.status = status
+        self.kind = kind
+
+
+class NoChoices(Exception):
+    """The server's reply had no choices."""
+
+
+async def _record_usage(cfg, response, estimate_in: int) -> None:
+    from backend.database import AsyncSessionLocal
+
+    usage = getattr(response, "usage", None)
+    tokens_in = getattr(usage, "prompt_tokens", None)
+    tokens_out = getattr(usage, "completion_tokens", None)
+    estimated = tokens_in is None or tokens_out is None
+    async with AsyncSessionLocal() as s:
+        s.add(LlmUsage(
+            day=chat_runner.local_day(), chat_id=None, message_id=None, provider_id=cfg.id,
+            tokens_in=tokens_in if tokens_in is not None else estimate_in,
+            tokens_out=tokens_out if tokens_out is not None else 1,
+            estimated=estimated, billed=cfg.billed,
+        ))
+        await s.commit()
+
+
+async def ask(cfg, model: str, url: str, text: str, extra: dict | None, cap: int, *,
+              client=None, stop=None, record_usage: bool = False):
+    """Ask whether the image at `url` (a data URL) shows `text`. Returns the first choice of
+    a non-streaming reply. `cfg` is a `chat_runner.provider_snapshot`. With `record_usage`
+    the call is written to `llm_usage` however it ends: a reply always, a failure after the
+    request was sent only for a billed provider, and never a 4xx, which is refused before it
+    costs anything."""
+    messages = yes_no_logprobs.messages(url, text)
+    estimate_in = IMAGE_TOKENS + chat_runner.estimate_tokens(len(yes_no_logprobs.SYSTEM) + len(text) + len(yes_no_logprobs.QUESTION))
+    response = None
+    sent = False
+    refused = False
+    try:
+        async with llm_limiter.slot(cfg.id, cfg.max_concurrent, stop=stop):
+            own = client is None
+            if own:
+                client = openai_compat_captioner.make_client(cfg.base_url, cfg.api_key, cfg.timeout_s)
+                if client is None:
+                    raise CallFailed("The openai package is not installed on this server.", kind="unavailable")
+            try:
+                sent = True
+                response = await client.chat.completions.create(
+                    model=model, messages=messages, max_tokens=cap, temperature=0,
+                    logprobs=True, top_logprobs=20, extra_body=extra or None)
+            finally:
+                if own:
+                    await client.close()
+    except openai.APIStatusError as exc:
+        message = chat_runner.scrub(str(exc), cfg.api_key)
+        refused = 400 <= exc.status_code < 500
+        if exc.status_code in (400, 422):
+            raise Rejected(message) from exc
+        raise CallFailed(message, status=exc.status_code, kind="status") from exc
+    except openai.APITimeoutError as exc:
+        raise CallFailed(chat_runner.scrub(str(exc), cfg.api_key), kind="timeout") from exc
+    except openai.APIError as exc:  # a connection error
+        raise CallFailed(chat_runner.scrub(str(exc), cfg.api_key), kind="connection") from exc
+    finally:
+        if record_usage and (response is not None or (cfg.billed and sent and not refused)):
+            try:
+                await asyncio.shield(_record_usage(cfg, response, estimate_in))
+            except Exception:  # noqa: BLE001 — never mask the call's own outcome
+                logger.error("Yes/no call: could not record usage for provider %s", cfg.id, exc_info=True)
+    choices = getattr(response, "choices", None) or []
+    if not choices:
+        raise NoChoices("The server's reply had no choices.")
+    return choices[0]

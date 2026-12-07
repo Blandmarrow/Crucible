@@ -49,8 +49,10 @@ def messages(data_url: str, text: str) -> list[dict]:
 
 def _bounded_logodds(py: float | None, pn: float | None, floor: float | None) -> float | None:
     """log(py) - log(pn), where a side the server did not list is bounded above by the
-    smallest probability it did list (anything unlisted ranks below it), so the log-odds
-    stays finite. Neither side listed: no reading."""
+    smallest probability it listed for *another* token (anything unlisted ranks below
+    it), so the log-odds stays finite. The floor never comes from the listed side
+    itself: a server that lists only the sampled token would otherwise score every
+    answer exactly 0. No floor, or neither side listed: no reading."""
     if py is None and pn is None:
         return None
     if py is None:
@@ -83,16 +85,17 @@ def read_yes_no(choice) -> YesNo:
     if first is None:
         return YesNo(None, answer, finish, thought)
     py = pn = None
-    probs = []
+    others = []  # probabilities of listed tokens that are neither answer: the floor
     for c in getattr(first, "top_logprobs", None) or []:
         p = math.exp(c.logprob)
-        probs.append(p)
         word = (c.token or "").strip().lower()
         if word == "yes":
             py = (py or 0.0) + p
         elif word == "no":
             pn = (pn or 0.0) + p
-    return YesNo(_bounded_logodds(py, pn, min(probs) if probs else None), answer, finish, thought)
+        else:
+            others.append(p)
+    return YesNo(_bounded_logodds(py, pn, min(others) if others else None), answer, finish, thought)
 
 
 def thinking_seen(result: YesNo) -> bool:

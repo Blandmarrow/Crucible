@@ -80,6 +80,7 @@ CPU_ONLY_MODULES = {
     "similarity_scorer": "numpy over stored embeddings",
     "technical_scorer": "cv2/numpy",
     "wd14_tagger": "onnxruntime with CPUExecutionProvider",
+    "yes_no_logprobs": "pure reading of a chat reply's logprobs; no I/O",
 }
 
 EXECUTOR_ATTRS = {"run_in_executor", "to_thread"}

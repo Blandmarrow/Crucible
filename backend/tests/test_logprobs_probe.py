@@ -51,6 +51,14 @@ def test_a_side_the_server_did_not_list_is_bounded_by_the_smallest_listed():
     assert only_no.logodds < 0 and math.isfinite(only_no.logodds)
 
 
+def test_a_lone_listed_answer_is_no_reading_not_an_even_one():
+    """A server that ignores `top_logprobs` and lists only the sampled token gives no
+    floor for the other side; bounding it by the listed side itself scored every
+    answer exactly 0 (the Opus review of 5b-1)."""
+    assert yn.read_yes_no(_choice([_tok("yes", [("yes", -0.01)])])).logodds is None
+    assert yn.read_yes_no(_choice([_tok("no", [("no", -0.01)])], content="no")).logodds is None
+
+
 def test_neither_side_listed_is_no_reading():
     r = yn.read_yes_no(_choice([_tok("yes", [("maybe", -1.0), ("perhaps", -2.0)])]))
     assert r.logodds is None
@@ -201,6 +209,24 @@ def test_a_400_on_the_thinking_off_body_is_retried_without_it(fake_llm, tmp_path
             first, second = _chat(fake_llm)
             assert "reasoning_effort" in first and "reasoning_effort" not in second
             assert second["max_tokens"] == yn.CAP_OFF
+
+    run(scenario())
+
+
+def test_a_refused_call_is_not_charged_to_a_billed_budget(fake_llm, tmp_path):
+    """A 4xx is turned away before the server does the work: only the answered call
+    counts, as in the tool-call probe (the Opus review of 5b-1)."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            p = await _provider(env)
+            r = await env.client.patch(f"{API}/providers/{p['id']}", json={"billed": True})
+            assert r.status_code == 200, r.text
+            fake_llm.replies.append(Reply(status=400, error=_BAD))
+            r = await _probe(env, p["id"])
+            assert r.status_code == 200 and r.json()["ok"] is True
+            async with env.Session() as db:
+                rows = (await db.execute(select(LlmUsage))).scalars().all()
+            assert len(rows) == 1 and rows[0].billed is True
 
     run(scenario())
 

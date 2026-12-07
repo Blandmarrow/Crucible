@@ -79,7 +79,8 @@ columns sit in `NOT_MIRRORED` naming this mirror; `caption_hash` sits beside
 
 - **Restore** writes the mirror back after `caption_text`, through `caption_match_columns`.
   A NULL mirror leaves the verdict, which then reads as stale if the restore changed the
-  caption.
+  caption; if it wrote other pixels, `_forget_unrecorded_verdict` NULLs the hash beside
+  `clear_embeddings`, as `record_in_place` would.
 - **The five columns are `_PIXEL_QUALIFIERS`**, so a restore whose file write failed puts
   the pre-restore verdict back with the pixels it describes (PM-032's class). The caption
   keeps the snapshot's text, so a verdict for the other caption reads as stale.
@@ -122,8 +123,10 @@ meanwhile, and the column cleared with `tools_probe`. Two things differ:
 `backend/ml/yes_no_logprobs.py` holds the question and the read, ported from the harness's
 `vqa_ask` for the probe and 5b-2's job to share: it drops tokens up to the last `</think>`,
 takes the first yes/no token, and sums yes and no over its `top_logprobs`. When one side is
-missing from the top 20, its probability is bounded by the smallest listed one, so the
-log-odds stays finite. The fake LLM (`backend/tests/fake_llm.py`) answers "yes" with logprobs
+missing from the top 20, its probability is bounded by the smallest one listed for another
+token, so the log-odds stays finite. Never by the listed side itself: a server that lists
+only the sampled token would score every answer 0, so that is no reading, and the probe
+fails. A call refused with a 4xx is not charged to a billed budget. The fake LLM (`backend/tests/fake_llm.py`) answers "yes" with logprobs
 whenever a request asks for them.
 
 ## Tests

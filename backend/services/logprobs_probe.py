@@ -97,6 +97,7 @@ async def _ask(cfg, model: str, url: str, extra: dict | None, cap: int):
     estimate_in = _IMAGE_TOKENS + chat_runner.estimate_tokens(len(yes_no_logprobs.SYSTEM + yes_no_logprobs.QUESTION))
     response = None
     sent = False
+    refused = False  # a 4xx: the server turned the request away before doing the work
     try:
         async with llm_limiter.slot(cfg.id, cfg.max_concurrent):
             client = openai_compat_captioner.make_client(cfg.base_url, cfg.api_key, cfg.timeout_s)
@@ -111,6 +112,7 @@ async def _ask(cfg, model: str, url: str, extra: dict | None, cap: int):
                 await client.close()
     except openai.APIStatusError as exc:
         text = chat_runner.scrub(str(exc), cfg.api_key)
+        refused = 400 <= exc.status_code < 500
         if exc.status_code in (400, 422):
             raise _Rejected(text) from exc
         raise ProbeInconclusive(f"The call failed (HTTP {exc.status_code}): {text}") from exc
@@ -119,7 +121,7 @@ async def _ask(cfg, model: str, url: str, extra: dict | None, cap: int):
     finally:
         # A reply is recorded; a call that failed after it was sent counts only where it
         # may have been billed (a 4xx is refused before it costs anything).
-        if response is not None or (cfg.billed and sent):
+        if response is not None or (cfg.billed and sent and not refused):
             try:
                 await asyncio.shield(_record_usage(cfg, response, estimate_in))
             except Exception:  # noqa: BLE001 — never mask the probe's own outcome

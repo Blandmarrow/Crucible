@@ -143,6 +143,38 @@ def test_a_snapshot_that_never_recorded_it_leaves_the_verdict_alone(tmp_path):
     run(scenario())
 
 
+def test_restored_pixels_under_an_unrecorded_verdict_make_it_stale(tmp_path):
+    """Same caption, other pixels: a NULL mirror leaves the live verdict, which was
+    given on the pixels the restore just replaced (the Opus review of 5b-1)."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            await _mode(env)
+            ds = (await env.create_dataset("d"))["id"]
+            img = (await upload_image(env, ds, "a.png", png_bytes((200, 10, 10), size=(100, 80))))["id"]
+            await _caption(env, img, "a red square")
+            vid = await _snapshot(env, ds, "orig")
+            async with env.Session() as db:
+                await db.execute(
+                    update(VersionImageState).where(VersionImageState.version_id == vid)
+                    .values(caption_match=None)
+                )
+                await db.commit()
+            r = await env.client.post(
+                f"{API}/images/{img}/crop",
+                json={"x": 10, "y": 8, "width": 50, "height": 40, "replace": True},
+            )
+            assert r.status_code == 200, r.text
+            await _verdict(env, img, "no", -1.0, model="on-the-crop")
+
+            res = await _restore(env, ds, vid)
+            assert res["files_restored"] == 1
+            row = await _row(env, img)
+            assert (row.width, row.height) == (100, 80)
+            assert row.caption_match_verdict == "no"
+            assert row.caption_match_hash is None  # stale: judged other pixels
+    run(scenario())
+
+
 def _fail_object_copies(monkeypatch):
     """Break the object → temp copy, as test_detections_snapshot does."""
     real = shutil.copy2

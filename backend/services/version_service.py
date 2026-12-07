@@ -247,6 +247,18 @@ def caption_match_mirror(src) -> dict:
     }
 
 
+def _forget_unrecorded_verdict(p) -> None:
+    """A restore wrote other pixels under a verdict the snapshot did not record.
+
+    A recorded mirror was written back in Pass 2c and describes the restored pixels;
+    a NULL one ("not recorded") left the live verdict, which was given on the pixels
+    just replaced. NULLing its hash makes it read as stale, as `record_in_place` does
+    for any other pixel rewrite. Attribute assignment only, like `clear_embeddings`.
+    """
+    if p.state.caption_match is None:
+        p.img.caption_match_hash = None
+
+
 def caption_match_columns(mirror: dict | None) -> dict:
     """The column values a recorded mirror stands for; `{}` (unchecked) clears all five.
 
@@ -1761,6 +1773,7 @@ async def restore_snapshot(
                     # pixels, and a failed one left the old pixels intact.
                     if p.img is not None:
                         clear_embeddings(p.img)
+                        _forget_unrecorded_verdict(p)
                     if p.renamed:
                         # The pre-rename copy (backed up in Pass 1) is now stale.
                         await loop.run_in_executor(
@@ -1794,6 +1807,7 @@ async def restore_snapshot(
                     # measured on `src`'s, which nothing proved identical.
                     if p.img is not None:
                         clear_embeddings(p.img)
+                        _forget_unrecorded_verdict(p)
 
             elif p.renamed:
                 # No recorded content change — the image was only renamed/moved since

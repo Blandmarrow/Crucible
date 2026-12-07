@@ -101,6 +101,7 @@ def filter_shapes(label_ids: list[str]) -> dict[str, dict]:
     return {
         "unfiltered": {},
         "captioned": {"captioned": "true"},
+        "caption check": {"caption_match": "needs_check"},
         "uncaptioned": {"captioned": "false"},
         "subfolder": {"subfolder": "sub"},
         "subfolder_leaf": {"subfolder": "sub/deep"},
@@ -266,6 +267,7 @@ def test_bad_input_is_rejected_identically_by_all_three(tmp_path):
                 # shared filter builder, so all three endpoints answer 400.
                 {"label_filter": json.dumps(["some-id", ""])},
                 {"label_match": "either"},
+                {"caption_match": "maybe"},
                 {"label_filter": "not-json"},
                 {"label_missing": "true", "label_filter": json.dumps(["some-id"])},
             ]

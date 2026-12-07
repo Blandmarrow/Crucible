@@ -154,7 +154,13 @@ export interface ImageListParams {
   /** true = only images carrying no label at all. Cannot be combined with a
    *  non-empty `label_filter` — the backend 400s on the unsatisfiable pair. */
   label_missing?: boolean;
+  /** The caption check (M12 5b): "no" = a current "no" verdict, "unchecked", "stale"
+   *  (caption or pixels changed since the check), "needs_check" = unchecked or stale.
+   *  Captioned images only. Another value is a 400. */
+  caption_match?: CaptionMatch;
 }
+
+export type CaptionMatch = "no" | "unchecked" | "stale" | "needs_check";
 
 /** What "the current view" means, minus which slice of it is on screen and minus
  *  how it is ordered — the mirror of the backend's `ImageFilterParams`, which

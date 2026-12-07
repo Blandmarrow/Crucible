@@ -1,6 +1,7 @@
 import asyncio
 import collections
 import errno
+import hashlib
 import json
 import logging
 import os
@@ -90,6 +91,16 @@ def _get_enc():
     """
     import tiktoken
     return tiktoken.get_encoding("gpt2")
+
+
+def caption_hash(text: str | None) -> str:
+    """A short hash of a caption's exact text (None hashes as "").
+
+    The raw text, not stripped: any edit, whitespace included, makes a caption-check
+    verdict stale, since the verdict was given on the text as sent. 64 bits is plenty for
+    "has this one caption changed"; it is never used to find a caption.
+    """
+    return hashlib.sha256((text or "").encode("utf-8")).hexdigest()[:16]
 
 
 def count_caption_tokens(text: str | None) -> int:
@@ -629,6 +640,55 @@ def validate_label_filter_params(
     return ids
 
 
+# The caption check's filter values (M12 5b, `docs/dev/analyst/caption-check.md`).
+CAPTION_MATCH_VALUES = ("no", "unchecked", "stale", "needs_check")
+
+
+def caption_match_clause(value: str):
+    """The SQL predicate for the `caption_match` filter, or a 400 for an unknown value.
+
+    **The one expression** behind the image endpoints' filter and the health report's
+    counts, so a finding's count and the gallery it links to cannot disagree. Every value
+    requires a caption (`caption_text != ""`, the `captioned` filter's own test):
+
+    - `stale`: a verdict whose `caption_match_hash` is not the caption's `caption_hash`,
+      null-safe — a caption edited since, or pixels rewritten (`record_in_place` NULLs
+      the hash).
+    - `no`: a *current* "no" verdict; a stale "no" is not one (the user's ruling of
+      2026-12-07) and shows under `stale` and `needs_check` instead.
+    - `unchecked`: no verdict. `needs_check`: unchecked or stale.
+
+    A plain `str` param checked here, like `label_match`, so a typo is a 400.
+    """
+    from sqlalchemy import and_, or_
+
+    from backend.models.image import Image
+
+    if value not in CAPTION_MATCH_VALUES:
+        raise HTTPException(
+            400,
+            f"Invalid caption_match: {value} (expected one of {', '.join(CAPTION_MATCH_VALUES)})",
+        )
+    has_caption = Image.caption_text != ""
+    unchecked = Image.caption_match_verdict.is_(None)
+    stale = and_(
+        Image.caption_match_verdict.is_not(None),
+        Image.caption_match_hash.is_distinct_from(Image.caption_hash),
+    )
+    if value == "no":
+        pred = and_(
+            Image.caption_match_verdict == "no",
+            Image.caption_match_hash.is_not_distinct_from(Image.caption_hash),
+        )
+    elif value == "unchecked":
+        pred = unchecked
+    elif value == "stale":
+        pred = stale
+    else:
+        pred = or_(unchecked, stale)
+    return and_(has_caption, pred)
+
+
 def slugify_filename(name: str) -> str:
     """Convert an arbitrary name into a safe filename stem (lowercase, underscores, max 200 chars)."""
     s = name.lower().strip()
@@ -1055,6 +1115,10 @@ def record_in_place(img: "Image", op: str, **params) -> None:
     # pinned by `backend/tests/test_scores_stale.py`.
     if any(getattr(img, c) is not None for c in score_columns(type(img))):
         img.scores_stale = True
+    # A caption-check verdict described the old pixels: forgetting the hash it was given
+    # makes it read as stale (`caption_match_clause`) while keeping it on show. A write
+    # only, like the line below.
+    img.caption_match_hash = None
     # Writes only, to columns that *are* deferred: assignment never loads them.
     clear_embeddings(img)
 

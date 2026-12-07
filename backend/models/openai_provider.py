@@ -34,4 +34,13 @@ class OpenAIProvider(Base):
     # never probed, and the chat sends that model no tools. Cleared when the server or
     # whether it bills changes. See schemas.openai_provider.tools_ok.
     tools_probe: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
+    # Whether the analyst's caption check may send this provider images (M12 phase 5b).
+    # NULL follows the URL: on for a local server, off for a remote one (a remote server
+    # gets nothing a user did not switch on). True/False is the user's word. Reset to NULL
+    # when the address changes. See schemas.openai_provider.provider_sends_images.
+    send_images: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    # Whether each model returns usable logprobs for a yes/no question (M12 phase 5b),
+    # {model: {"ok": bool, "checked_at": iso, "detail": str, "thinking": "off" | "on" | None}}.
+    # Cleared when `tools_probe` is. See services/logprobs_probe.py.
+    logprobs_probe: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)

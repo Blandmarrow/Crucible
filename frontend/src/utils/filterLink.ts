@@ -11,7 +11,7 @@ export interface FilterLink {
   spec: FilterSpec;
 }
 
-type Kind = "bool" | "int" | "num" | "str" | "flag" | "scoreField";
+type Kind = "bool" | "int" | "num" | "str" | "flag" | "scoreField" | "captionMatch";
 
 /** Every key a link may carry, and what its value must be. Closed: an unknown key or a
  *  wrong value rejects the whole link rather than half-applying it, since an ignored
@@ -30,6 +30,7 @@ export const FILTER_SPEC_KINDS: Record<keyof FilterSpec, Kind> = {
   scores_stale: "bool",
   license_missing: "bool",
   in_rejects: "bool",
+  caption_match: "captionMatch",
 };
 
 /** `utils.ALLOWED_FLAG_KEYS` and `routers/images.py::_ALLOWED_SCORE_FIELDS`: a value
@@ -42,6 +43,8 @@ const SCORE_FIELD_KEYS: readonly string[] = [
   "aesthetic_score", "blur_score", "noise_score", "uniformity_score", "watermark_score",
   "color_score", "saturation_score", "luminance_score", "style_similarity_score",
 ];
+/** `utils.CAPTION_MATCH_VALUES`. */
+const CAPTION_MATCH_KEYS: readonly string[] = ["no", "unchecked", "stale", "needs_check"];
 
 /** Keys that a toolbar control holds once a link is applied, so a chip never carries
  *  them (`license_missing: false` excepted: the licence select cannot say "has one"). */
@@ -59,6 +62,7 @@ function valid(kind: Kind, v: unknown): boolean {
     case "str": return typeof v === "string" && v.length <= 500;
     case "flag": return typeof v === "string" && QUALITY_FLAG_KEYS.includes(v);
     case "scoreField": return typeof v === "string" && SCORE_FIELD_KEYS.includes(v);
+    case "captionMatch": return typeof v === "string" && CAPTION_MATCH_KEYS.includes(v);
   }
 }
 

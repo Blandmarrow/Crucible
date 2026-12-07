@@ -172,6 +172,16 @@ class VersionImageState(Base):
     # Every snapshot written since records a list (`[]` for none).
     detections: Mapped[list | None] = mapped_column(JSON, nullable=True)
 
+    # Caption-check mirror (M12 5b): the five `Image.caption_match_*` columns as one
+    # dict, `version_service.caption_match_mirror`'s shape — `{}` for an unchecked
+    # image, else `{verdict, logodds, model, hash, at}`. A verdict describes a caption
+    # and pixels together, so it travels with them through a restore.
+    #
+    # **Nullable with no server default, as `detections` is and for its reason**: NULL
+    # means "not recorded" (a snapshot from before this column), and a restore leaves
+    # that image's verdict alone. Every snapshot written since records a dict.
+    caption_match: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+
     is_present: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
 
     version: Mapped["DatasetVersion"] = relationship("DatasetVersion", back_populates="image_states")

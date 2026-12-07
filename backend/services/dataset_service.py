@@ -2312,6 +2312,9 @@ async def duplicate_dataset(
             Image.source_name, Image.source_url, Image.license, Image.attribution,
             Image.source_meta,
             Image.source_video_id, Image.source_timestamp_ms, Image.source_shot_index,
+            # The caption check travels with the caption and pixels it judged.
+            Image.caption_match_logodds, Image.caption_match_verdict, Image.caption_match_model,
+            Image.caption_match_hash, Image.caption_match_at,
         )
         result = await db.execute(select(*cols).where(Image.dataset_id == source_dataset.id))
         rows = result.all()
@@ -2498,6 +2501,13 @@ async def duplicate_dataset(
                     source_video_id=video_id_map.get(row.source_video_id),
                     source_timestamp_ms=row.source_timestamp_ms,
                     source_shot_index=row.source_shot_index,
+                    # The caption check travels with the caption and pixels it
+                    # judged; `caption_hash` comes from caption_text's listener.
+                    caption_match_logodds=row.caption_match_logodds,
+                    caption_match_verdict=row.caption_match_verdict,
+                    caption_match_model=row.caption_match_model,
+                    caption_match_hash=row.caption_match_hash,
+                    caption_match_at=row.caption_match_at,
                     # Raw, not resolved: the new dataset carries the same
                     # provenance defaults, so inheritance stays equivalent.
                     **copy_provenance(row),
@@ -2531,6 +2541,9 @@ async def duplicate_dataset(
 
     # --- Step 2B: copy from snapshot ---
     else:
+        # Local: version_service imports this module lazily, and keeps it that way.
+        from backend.services.version_service import caption_match_columns
+
         result = await db.execute(
             select(VersionImageState).where(
                 VersionImageState.version_id == source_version_id,
@@ -2629,6 +2642,9 @@ async def duplicate_dataset(
                     source_video_id=None,
                     source_timestamp_ms=state.source_timestamp_ms,
                     source_shot_index=state.source_shot_index,
+                    # The snapshot's caption-check mirror; NULL ("not recorded")
+                    # leaves the new row unchecked.
+                    **caption_match_columns(state.caption_match),
                     **copy_provenance(state),
                 )
                 db.add(new_img)

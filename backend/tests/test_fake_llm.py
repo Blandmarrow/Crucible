@@ -204,6 +204,25 @@ def test_scripted_replies_come_first_and_in_order():
     assert texts == ["one", "two", REFUSAL_TEXT]
 
 
+def test_a_logprobs_request_gets_a_confident_yes_and_a_script_overrides_it():
+    fake = FakeLLM()
+    r = asyncio.run(_complete(fake.openai_client(), MSG, logprobs=True, top_logprobs=20))
+    ch = r.choices[0]
+    assert ch.message.content == "yes"
+    (tok,) = ch.logprobs.content
+    assert tok.token == "yes" and [t.token for t in tok.top_logprobs] == ["yes", "no"]
+    # Without logprobs asked for, the plain default.
+    assert asyncio.run(_complete(fake.openai_client())).choices[0].logprobs is None
+    # A scripted reply wins, plain and streamed, and carries its own logprobs.
+    own = [{"token": "no", "logprob": -0.1, "top_logprobs": [{"token": "no", "logprob": -0.1}]}]
+    fake.replies.append(Reply(text="no", logprobs=own))
+    r = asyncio.run(_complete(fake.openai_client(), MSG, logprobs=True))
+    assert r.choices[0].logprobs.content[0].token == "no"
+    fake.replies.append(Reply(text="no", logprobs=own))
+    chunks, _ = asyncio.run(_stream(fake.openai_client(), MSG, logprobs=True))
+    assert [c.choices[0].logprobs.content[0].token for c in chunks if c.choices and c.choices[0].logprobs] == ["no"]
+
+
 def test_every_request_is_recorded_with_its_body_and_headers():
     fake = FakeLLM()
     asyncio.run(_complete(fake.openai_client(api_key="sk-secret"), _say("sentinel-ABC")))

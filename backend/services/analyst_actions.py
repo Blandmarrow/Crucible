@@ -576,13 +576,9 @@ def _option_note(model: str, setup) -> str:
 
 
 def _option_warning(o) -> str | None:
-    if o.is_remote and o.is_billed:
-        return f"Sends the images to {o.host}, off this machine, and each image is a paid call."
-    if o.is_remote:
-        return f"Sends the images to {o.host}, off this machine."
-    if o.is_billed:
-        return "Each image is a paid call to this provider."
-    return None
+    from backend.services.caption_setup import provider_warning
+
+    return provider_warning(o.is_remote, o.is_billed, o.host)
 
 
 async def _caption_choices(db: AsyncSession, dataset_id: str, f: Finding) -> list[ChoiceOut]:

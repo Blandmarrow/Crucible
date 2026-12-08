@@ -223,6 +223,18 @@ class ModelOption:
     host: str = ""
 
 
+def provider_warning(is_remote: bool, is_billed: bool, host: str) -> str | None:
+    """What sending images to this provider means, for anything that offers it: the
+    analyst's caption card and the Captioning page's caption check say it in one wording."""
+    if is_remote and is_billed:
+        return f"Sends the images to {host}, off this machine, and each image is a paid call."
+    if is_remote:
+        return f"Sends the images to {host}, off this machine."
+    if is_billed:
+        return "Each image is a paid call to this provider."
+    return None
+
+
 def provider_value(provider_id: str, model: str) -> str:
     return f"openai_compat:{provider_id}:{model}"
 

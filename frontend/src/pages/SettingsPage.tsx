@@ -27,6 +27,7 @@ import NumberField from "../components/common/NumberField";
 import ConfirmDialog from "../components/common/ConfirmDialog";
 import DirPickerModal from "../components/common/DirPickerModal";
 import ModelPicker from "../components/providers/ModelPicker";
+import LogprobsCheck from "../components/providers/LogprobsCheck";
 import LabelsPanel from "../components/settings/LabelsPanel";
 import AnalystPanel from "../components/settings/AnalystPanel";
 import SecretField from "../components/settings/SecretField";
@@ -333,18 +334,18 @@ export default function SettingsPage() {
 
   const createProviderMutation = useMutation({
     mutationFn: (body: ProviderCreate) => providersApi.create(body),
-    onSuccess: () => { toast.success("Provider added"); refetchProviders(); qc.invalidateQueries({ queryKey: ["captioning-models"] }); setShowProviderForm(false); setEditingProviderId(null); },
+    onSuccess: () => { toast.success("Provider added"); refetchProviders(); qc.invalidateQueries({ queryKey: ["captioning-models"] }); qc.invalidateQueries({ queryKey: ["caption-check-options"] }); setShowProviderForm(false); setEditingProviderId(null); },
     onError: (e: unknown) => toast.error(apiErrorDetail(e, "Failed to save provider")),
   });
   const updateProviderMutation = useMutation({
     mutationFn: ({ id, body }: { id: string; body: Parameters<typeof providersApi.update>[1] }) =>
       providersApi.update(id, body),
-    onSuccess: () => { toast.success("Provider updated"); refetchProviders(); qc.invalidateQueries({ queryKey: ["captioning-models"] }); setShowProviderForm(false); setEditingProviderId(null); },
+    onSuccess: () => { toast.success("Provider updated"); refetchProviders(); qc.invalidateQueries({ queryKey: ["captioning-models"] }); qc.invalidateQueries({ queryKey: ["caption-check-options"] }); setShowProviderForm(false); setEditingProviderId(null); },
     onError: () => toast.error("Failed to update provider"),
   });
   const deleteProviderMutation = useMutation({
     mutationFn: (id: string) => providersApi.delete(id),
-    onSuccess: () => { toast.success("Provider deleted"); refetchProviders(); qc.invalidateQueries({ queryKey: ["captioning-models"] }); setDeletingProvider(null); },
+    onSuccess: () => { toast.success("Provider deleted"); refetchProviders(); qc.invalidateQueries({ queryKey: ["captioning-models"] }); qc.invalidateQueries({ queryKey: ["caption-check-options"] }); setDeletingProvider(null); },
     onError: () => toast.error("Failed to delete provider"),
   });
 
@@ -354,6 +355,17 @@ export default function SettingsPage() {
     } catch {
       return true;
     }
+  }
+
+  /** What Send images will be after saving, when the form has not touched it: the
+   *  server's rule (kept as is, unless the URL changes, which resets it to follow the URL). */
+  function sendImagesShown(): boolean {
+    if (providerForm.send_images !== undefined) return providerForm.send_images;
+    const original = providers.find((p) => p.id === editingProviderId);
+    // Trailing slashes stripped, as the server does before it compares.
+    const bare = (u: string) => u.replace(/\/+$/, "");
+    if (original && bare(original.base_url) === bare(providerForm.base_url)) return original.sends_images;
+    return !providerUrlIsRemote(providerForm.base_url);
   }
 
   function openAddProvider() {
@@ -381,6 +393,9 @@ export default function SettingsPage() {
         timeout_s: providerForm.timeout_s,
         max_concurrent: providerForm.max_concurrent,
         ...(providerForm.billed !== undefined ? { billed: providerForm.billed } : {}),
+        // Only when ticked or unticked in this form: sent back untouched, it would keep the
+        // switch through a URL change, which the server resets it on.
+        ...(providerForm.send_images !== undefined ? { send_images: providerForm.send_images } : {}),
       }});
     } else {
       createProviderMutation.mutate(providerForm);
@@ -1176,6 +1191,11 @@ export default function SettingsPage() {
                     <span className={`badge dot ${p.is_remote ? "warn" : "good"}`} style={{ fontSize: 10 }}>
                       {p.is_remote ? "Remote" : "Local"}
                     </span>
+                    {p.sends_images && (
+                      <span className="badge" style={{ fontSize: 10 }} title="The caption check may send this provider images">
+                        Sends images
+                      </span>
+                    )}
                   </div>
                   <div style={{ fontSize: 11.5, color: "var(--fg-mute)", marginTop: 2 }}>
                     {p.base_url}
@@ -1184,6 +1204,11 @@ export default function SettingsPage() {
                   {p.api_key_masked && p.api_key_masked !== "" && (
                     <div style={{ fontSize: 11, color: "var(--fg-dim)", fontFamily: "Geist Mono, monospace", marginTop: 2 }}>
                       key: {p.api_key_masked}
+                    </div>
+                  )}
+                  {p.sends_images && p.default_model && (
+                    <div style={{ marginTop: 6 }} data-testid={`provider-logprobs-${p.id}`}>
+                      <LogprobsCheck providerId={p.id} model={p.default_model} verdict={p.logprobs_probe[p.default_model]} />
                     </div>
                   )}
                 </div>
@@ -1316,6 +1341,22 @@ export default function SettingsPage() {
                       />
                       Billed — counts toward an automated run's paid-call cap
                     </label>
+                  </div>
+                  {/* Untouched (send_images undefined) is not sent: see handleSaveProvider. */}
+                  <div className="form-row" style={{ gap: 8, flexDirection: "column", alignItems: "flex-start" }}>
+                    <label style={{ fontSize: 12.5, display: "flex", alignItems: "center", gap: 6 }}>
+                      <input
+                        type="checkbox"
+                        data-testid="provider-send-images"
+                        checked={sendImagesShown()}
+                        onChange={(e) => setProviderForm((f) => ({ ...f, send_images: e.target.checked }))}
+                      />
+                      Send images — lets the caption check send this provider your images
+                    </label>
+                    <span style={{ fontSize: 11.5, color: "var(--fg-dim)" }}>
+                      On by default for a server on this machine, off for a remote one. Captioning is not
+                      covered by it: it sends images to whichever provider you pick there.
+                    </span>
                   </div>
                   <div style={{ display: "flex", gap: 8, marginTop: 4 }}>
                     <button className="btn primary sm" onClick={handleSaveProvider} disabled={createProviderMutation.isPending || updateProviderMutation.isPending}>

@@ -56,6 +56,9 @@ export const SORT_OPTIONS = [
   // that did not come from a video sort last (nulls-last, applied server-side).
   { label: "Video timeline",     sort: "source_timestamp_ms",    order: "asc"  },
   { label: "Shot order",         sort: "source_shot_index",      order: "asc"  },
+  // The caption check's log-odds, likeliest mismatch first; unchecked images sort last
+  // (nulls-last, server-side). Ascending only, for the same reason as the two above.
+  { label: "Caption match ↑",    sort: "caption_match_logodds",  order: "asc"  },
 ] as const;
 
 /** Sentinel value for the gallery's "missing license only" filter option. */

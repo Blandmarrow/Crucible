@@ -32,9 +32,11 @@ it goes stale is in docs/dev/analyst/caption-check.md; this module fills those c
 """
 import asyncio
 import logging
+import re
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from urllib.parse import urlparse
 
 from fastapi import HTTPException
 from sqlalchemy import or_, select, update
@@ -43,8 +45,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.config import settings
 from backend.ml import openai_compat_captioner, yes_no_logprobs
 from backend.models import BackgroundJob, Dataset, Image, OpenAIProvider
-from backend.schemas.caption_check import CaptionCheckRequest
-from backend.schemas.openai_provider import logprobs_ok, provider_sends_images
+from backend.schemas.caption_check import (
+    CaptionCheckRequest,
+    CheckModelOut,
+    CheckOptionsOut,
+    CheckProviderOut,
+)
+from backend.schemas.openai_provider import (
+    _is_remote,
+    logprobs_entries,
+    logprobs_ok,
+    provider_is_billed,
+    provider_sends_images,
+)
 from backend.services import chat_runner, llm_limiter, yes_no_call
 from backend.utils import (
     OUT_OF_TREE_SEND_MSG,
@@ -87,7 +100,7 @@ def eligibility_error(row: OpenAIProvider, model: str) -> str | None:
                 "Settings → LLM Providers.")
     if not logprobs_ok(row, model):
         return (f"{model} has not passed the logprobs check on this provider. Run Check "
-                "logprobs for it in Settings → LLM Providers.")
+                "logprobs for it in the Captioning page's Check captions panel.")
     return None
 
 
@@ -102,6 +115,57 @@ async def check_eligible(db: AsyncSession, provider_id: str, model: str) -> Open
     if error:
         raise HTTPException(status_code=409, detail=error)
     return row
+
+
+# The configurations that passed the measurement's bar (ruling 11, caption-agreement.md):
+# a model-name fragment, as `_name_key` spells it, and whether it answered without thinking.
+MEASURED: tuple[tuple[str, str], ...] = (("gemma431b", "off"),)
+
+
+def _name_key(model: str) -> str:
+    """The model's name lower-cased with every separator dropped, so `gemma-4-31b-it`,
+    `google/gemma-4-31B-it-Q4_K_M.gguf` and `gemma4:31b` all contain `gemma431b`."""
+    return re.sub(r"[^a-z0-9]", "", model.lower())
+
+
+def is_measured(model: str, thinking: str | None, side: int) -> bool:
+    """Whether this is a configuration the measurement passed: the model, thinking off or
+    on as measured, and the measured image side. A name heuristic: servers spell one
+    model many ways, so a different model whose name holds the same fragment would be
+    marked too. It only marks a recommendation; it never decides who may run."""
+    if side != MEASURED_SIDE:
+        return False
+    key = _name_key(model)
+    return any(frag in key and thinking == mode for frag, mode in MEASURED)
+
+
+async def check_options(db: AsyncSession) -> CheckOptionsOut:
+    """The providers a caption check may send images to, each with the models its logprobs
+    probe has a verdict for (passed first) and the warning the analyst's caption card shows.
+    The Captioning page's panel lists these; the analyst's `check_captions` action (5b-4)
+    builds its card choice from them."""
+    from backend.services.caption_setup import provider_warning
+
+    rows = (await db.execute(select(OpenAIProvider).order_by(OpenAIProvider.name))).scalars().all()
+    providers, images_off = [], 0
+    for row in rows:
+        if not provider_sends_images(row):
+            images_off += 1
+            continue
+        host = urlparse(row.base_url).hostname or row.base_url
+        remote, billed, side = _is_remote(row.base_url), provider_is_billed(row), _side(row)
+        models = [
+            CheckModelOut(model=m, ok=e.ok, thinking=e.thinking, checked_at=e.checked_at,
+                          detail=e.detail, measured=e.ok and is_measured(m, e.thinking, side))
+            for m, e in logprobs_entries(row).items()
+        ]
+        models.sort(key=lambda m: (not m.ok, not m.measured, m.model.lower()))
+        providers.append(CheckProviderOut(
+            id=row.id, name=row.name, host=host, default_model=row.default_model or "",
+            is_remote=remote, is_billed=billed, side=side,
+            warning=provider_warning(remote, billed, host), models=models,
+        ))
+    return CheckOptionsOut(providers=providers, images_off=images_off)
 
 
 def _probe_thinking(row: OpenAIProvider, model: str) -> bool:

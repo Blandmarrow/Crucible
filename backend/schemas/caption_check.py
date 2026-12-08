@@ -1,5 +1,6 @@
 """The caption check's request (M12 phase 5b). See services/caption_check.py."""
 from datetime import datetime, timezone
+from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -31,3 +32,36 @@ class CaptionCheckRequest(BaseModel):
         if value is not None and value.tzinfo is not None:
             return value.astimezone(timezone.utc).replace(tzinfo=None)
         return value
+
+
+class CheckModelOut(BaseModel):
+    """One model's logprobs-probe verdict on a provider."""
+
+    model: str
+    ok: bool
+    thinking: Literal["off", "on"] | None = None
+    checked_at: str
+    detail: str
+    # The configuration the check was measured with (ruling 11): see `caption_check.is_measured`.
+    measured: bool = False
+
+
+class CheckProviderOut(BaseModel):
+    """A provider the caption check may send images to."""
+
+    id: str
+    name: str
+    host: str
+    default_model: str
+    is_remote: bool
+    is_billed: bool
+    # The image's long side as sent: the measured side, or the provider's smaller cap.
+    side: int
+    warning: str | None = None
+    models: list[CheckModelOut]
+
+
+class CheckOptionsOut(BaseModel):
+    providers: list[CheckProviderOut]
+    # How many providers exist with Send images off, so an empty list can say why.
+    images_off: int

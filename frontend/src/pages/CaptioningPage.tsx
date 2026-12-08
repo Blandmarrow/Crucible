@@ -16,6 +16,7 @@ import { usePromptPresets } from "../hooks/usePromptPresets";
 import ResolutionPicker from "../components/caption/ResolutionPicker";
 import ModelPicker from "../components/providers/ModelPicker";
 import ConfirmDialog from "../components/common/ConfirmDialog";
+import CheckCaptionsPanel from "../components/captioning/CheckCaptionsPanel";
 import type { ModelInfo, OllamaModel, Wd14ModelInfo } from "../types";
 import { STYLE_LABELS, modelType } from "../constants/captionStyles";
 import { captionBackend, captionModelIds, takesPrompt, withPreviousCaption } from "../constants/captionModels";
@@ -1311,7 +1312,8 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
           </button>
         </div>
 
-        {/* Right: Live progress */}
+        {/* Right: Live progress, then the caption check */}
+        <div style={{ display: "flex", flexDirection: "column", gap: 16, minWidth: 0 }}>
         <div className="panel">
           <div className="panel-h"><h3>Live progress</h3></div>
           <div className="panel-b">
@@ -1461,6 +1463,9 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
               </>
             )}
           </div>
+        </div>
+        {/* Keyed: a pane can switch dataset without a remount, and the panel's job is one dataset's. */}
+        {datasetId && <CheckCaptionsPanel key={datasetId} datasetId={datasetId} />}
         </div>
       </div>
 

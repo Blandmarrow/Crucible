@@ -85,6 +85,40 @@ threshold now set. A flag is written when an image is scored, so after you chang
 the counts change only once you score again. Images filed in a `rejects` folder, at any depth,
 are left out of these six: once they are filed away, the finding has done its job.
 
+## Checking captions against images
+
+A caption check asks a vision model, for each image, "does this image show: *the
+caption*?". The model's leaning between yes and no is stored with the image. A "no" is a
+caption worth a look, not proof of a mistake: in our tests the recommended model said "no" to
+about one good caption in a hundred.
+
+Run it from the **Check captions** panel on the Captioning page:
+
+1. **Pick a provider.** Only providers with **Send images** on are listed (see
+   [Settings](settings.md#llm-providers)). It is on by default for a server on this
+   machine and off for one elsewhere, since the check sends every captioned image to it.
+2. **Pick a model and click Check logprobs.** The check reads the model's token
+   probabilities ("logprobs"), which not every server returns. One question about a small
+   test image finds out. The answer is kept, so you check each model once. Models that
+   passed are listed as buttons above the model box.
+3. **Click Check captions.** The panel says how many captions it will ask about. With
+   **Re-check all** off, that is the captions never checked and the ones edited since.
+   While it runs, it shows the time left. When it is done, it shows how many said yes and
+   no, and a button opens the "no" images in the gallery.
+
+**The recommended model is Gemma 4 31B with thinking off.** It is marked "measured" when
+your server runs it that way. Other models that pass the logprobs check can run too, but
+nobody has measured how often they are right. Gemma 4 12B, for one, raised many more false
+alarms in our tests. A check makes one short call per image (two or three when an answer
+is cut off). Like captioning, it does not count toward the analyst's token budgets; on a
+paid provider each image is a paid call, and the panel says so.
+
+An image's detail page shows its answer under the caption, for example "Caption check: no
+(−2.31)". The number is how strongly the model leaned: below zero it leaned no. The answer
+reads **stale** once you edit the caption or the pixels change, and stale captions are asked
+again on the next check. The gallery's **Caption match ↑** sort puts the likeliest
+mismatches first; a stale answer still sorts by how the model leaned on the old caption.
+
 ## Dismissing a finding
 
 Some findings are fine on purpose: a trigger word is meant to be in every caption, and a

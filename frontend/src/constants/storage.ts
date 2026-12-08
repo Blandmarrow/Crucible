@@ -45,6 +45,8 @@ export const CAPTION_DEFAULT_DELIMITER_KEY   = "caption-default-delimiter-mode";
 export const CAPTION_DEFAULT_STRIP_REFS_KEY  = "caption-default-strip-refusals"; // "true" | "false"
 export const CAPTION_DEFAULT_RENAME_KEY      = "caption-default-rename";         // "true" | "false"
 export const CAPTION_DEFAULT_SAVE_BACKUP_KEY = "caption-default-save-backup";    // "true" | "false"
+// The Captioning page's Check captions panel: the last provider and model, JSON {providerId, model}.
+export const CAPTION_CHECK_CHOICE_KEY        = "caption-check-choice";
 
 // Remembered per-page "workflow" config — global blobs shared across all datasets.
 // Loaded/saved via loadPersisted/savePersisted/clearPersisted in utils/persistentState.ts

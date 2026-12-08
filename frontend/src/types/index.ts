@@ -248,6 +248,13 @@ export interface ImageDetail extends Omit<ImageListItem, "has_generation_metadat
    *  has gone null. */
   source_timestamp_ms: number | null;
   source_shot_index: number | null;
+  /** The caption check's verdict (M12 5b), null until one runs. Stale: the caption was
+   *  edited, or the pixels rewritten, since it was made. */
+  caption_match_verdict: "yes" | "no" | null;
+  caption_match_logodds: number | null;
+  caption_match_model: string | null;
+  caption_match_at: string | null;
+  caption_match_stale: boolean;
 }
 
 export interface ResolvedProvenance {

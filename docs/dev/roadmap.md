@@ -31,23 +31,24 @@ restates its stages.
    linking the record that holds the full text.
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-08, 5b-5 in review)
+## Next session (updated 2026-12-08, 5b-5 merged)
 
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done.
 
-1. **5b-5 is in PR #210** into `feat/analyst`: the live check with Qwen 4 on Strata (record:
-   `docs/dev/analyst/caption-check.md` § The live check), the `actions-check` trial, decision
-   21's phase 5 amendment, and the M12 plan folder retired. Merge once CI is green and the
-   user agrees.
+1. **Next: plan, then build, the chat's context meter and honest context wording**, before
+   the final PR (the user's call of 2026-12-08). Today a request too big for a local model
+   ends "The provider refused the request.", or a cut-off blames Max tokens. Found while
+   asking: Strata's `/health` says 65,536 where its `/props` says `n_ctx` 131,072; LM Studio
+   gives the loaded size only while loaded; remote providers give none, so a typed override.
+   Check llama.cpp and Ollama live. One migration.
 2. **Then the final PR from `feat/analyst` to `main`**, with the user docs complete: the
    `doc-maintenance` skill's end-of-branch audit against `main` first, then `qa-smoke`.
 3. **This file and `persistence.md` are over budget**: their splits run on a branch off
    `main` (`docs/dev/pending-splits.md`) before they grow again.
-4. **CLAUDE.md is nearly full**: about 6,465 of 6,500 words here. 5b-5 added no invariant.
+4. **CLAUDE.md is nearly full**: about 6,465 of 6,500 words here.
 5. **Merge `main` into `feat/analyst` regularly**, running `python scripts/check_migrations.py`
-   after each (Alembic heads can fork with no file in conflict); migrations only on a throwaway
-   database. The previous blocks are in
+   after each; migrations only on a throwaway database. The previous blocks are in
    [roadmap-archive/handoff-2026-12-08.md](roadmap-archive/handoff-2026-12-08.md).
 
 ## Now
@@ -127,6 +128,8 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
       trial, decision 21's phase 5 amendment and the plan folder retired (record:
       `docs/dev/analyst/caption-check.md` § The live check, `trials.md`): PR #210 into
       `feat/analyst`, 2026-12-08.
+- [ ] The chat's context meter, and wording that names a context overflow as one (the user's
+  call of 2026-12-08, to land before the final PR): not yet planned.
 - [ ] The final PR from `feat/analyst` to `main`, with the user docs complete.
 
 ## Waiting

@@ -82,6 +82,11 @@ export const providersApi = {
   probeTools: (id: string, model?: string) =>
     client.post<ToolProbe & { model: string }>(`/providers/${id}/probe-tools`, model ? { model } : {}, { timeout: 330_000 })
       .then((r) => r.data),
+  /** One image question, asked again with room to think if the model needs it; a 502 is
+   *  "no verdict", a 409 says why it could not run (images off, already running, budget). */
+  probeLogprobs: (id: string, model?: string) =>
+    client.post<LogprobsProbe & { model: string }>(`/providers/${id}/probe-logprobs`, model ? { model } : {}, { timeout: 330_000 })
+      .then((r) => r.data),
   fetchModels: (id: string) =>
     client.get<{ models: string[] }>(`/providers/${id}/models`).then((r) => r.data.models),
 };

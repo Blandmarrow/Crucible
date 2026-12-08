@@ -147,6 +147,17 @@ code before it was written down; its nine findings are folded in.
     596 reviewed captions got a "no". Gemma 4 12B and the negation wording add false alarms
     and are not recommended. The finding lists the "no" answers, as ruling 5 says.
 
+#### The user's rulings (2026-12-08), for 5b-3
+
+12. **The logprobs check runs from the panel as well as Settings.** The panel takes any model
+    of a provider that sends images and checks it there; Settings checks the default model.
+    "Lists only passed models" would have left a vision model that is not the default
+    uncheckable.
+13. **The verdict shows on the image detail page**, one line under the caption; no gallery
+    badge.
+14. **The estimate is a count before the start and a time left while running**, from the
+    job's own rate: no timing guess for a model nobody timed.
+
 #### Storage and staleness
 
 - **Columns on `Image`, deliberately not named `*_score`**, so they stay out of

@@ -4,12 +4,13 @@
 
 Phase 5b of M12: a vision model is asked "does this image show: {caption}?", and the
 probability of "yes" against "no" in its token logprobs becomes the verdict. This file covers
-what 5b-1 and 5b-2 built: where a verdict is stored, how it goes stale, how it survives
+what 5b-1 to 5b-3 built: where a verdict is stored, how it goes stale, how it survives
 snapshots and copies, the filter and sort, which providers may receive images and pass the
-logprobs probe, the job that asks, and the two health findings. Why VQAScore and which model is recommended are in
+logprobs probe, the job that asks, the two health findings, and the UI that runs and shows
+it. Why VQAScore and which model is recommended are in
 [caption-agreement.md](caption-agreement.md); the plan and the user's rulings 6 to 11 are in
-[§ 5b of the plan](../analyst-plan/README.md#5b--the-caption-check). The panel and the chat
-action (5b-3, 5b-4) are not built yet.
+[§ 5b of the plan](../analyst-plan/README.md#5b--the-caption-check). The chat action (5b-4)
+is not built yet.
 
 ## Storage
 
@@ -205,6 +206,48 @@ action.
 absent until the dataset has any verdict, stale or not, since there is no run table to ask:
 `health.md` § the catalogue.
 
+## The panel
+
+5b-3, with three rulings of the user's of 2026-12-08 that changed the plan: the logprobs check
+runs from the panel as well as Settings, the verdict shows on the image detail page, and the
+estimate is a count before the start and a time left while running.
+
+- **`GET /captioning/check/options`** is `caption_check.check_options`, which the 5b-4 action
+  will build its card choice from. It lists the providers with `provider_sends_images`, by
+  name, each with its `logprobs_entries` (passed first, then measured, then by name), the
+  image `side` it sends, and the warning from `caption_setup.provider_warning`. That function
+  is also the one behind `analyst_actions._option_warning`, so the card and the panel cannot
+  word a warning differently. `images_off` counts the providers left out, so an empty
+  panel can say why.
+- **`measured`** is `caption_check.is_measured`: the `MEASURED` table (Gemma 4 31B, thinking
+  off) matched on the model name with every separator dropped, the probe's `thinking`, and
+  the side being `MEASURED_SIDE`. A heuristic, since servers spell one model many ways; it
+  marks a recommendation and decides nothing.
+- **`CheckCaptionsPanel`** (`frontend/src/components/captioning/`) sits under Live progress
+  on `CaptioningPage`, outside the caption form's state. Any model of a listed provider can
+  be typed into `ModelPicker`, and the passed ones show as buttons. `LogprobsCheck`
+  (`ToolCheck`'s twin, kept apart) checks the model; Start is disabled until it passed. The
+  last provider and model are `CAPTION_CHECK_CHOICE_KEY` in this browser; a remembered
+  provider no longer listed falls to the first. The counts are two `GET /images/count` calls
+  keyed under `["images", datasetId]`, so the TopBar's refresh at the job's end covers them.
+  The time left is the job's own rate since the first running event the panel saw, read in a
+  `useJobStore.subscribe` callback. The job row (`GET /jobs/{id}`) gives the tallies, which
+  SSE does not carry, and stands in for the status once `jobStore` drops a finished job
+  after its five minutes; it is fetched on the server's terminal event, never on Stop's
+  optimistic one, when the row still says running. A row with no `checked` key (failed
+  before it asked anything) shows no tallies. The panel is keyed on the dataset, since a
+  pane switches dataset without a remount.
+- **Settings → LLM Providers** has the Send images box and, on each row that sends images, a
+  `LogprobsCheck` for the default model. The form sends `send_images` only once ticked or
+  unticked, since sending the stored value back would keep it through the URL change that
+  resets it; untouched, the box shows what the server will do.
+- **`ImageOut`** carries the four verdict columns and a computed `caption_match_stale` (the
+  two hashes are read for it and never sent; like the clause, it needs a caption), shown by
+  `CaptionCheckLine` under the caption editor. Every caption write on `ImageDetailPage`
+  invalidates `["image", id]` (in `settleCaptionWrite`, and in Merge redundant tags), so the
+  line turns stale on save. `ImageListItem` carries none: no gallery badge.
+- **The sort** is "Caption match ↑", appended to `SORT_OPTIONS`.
+
 ## Tests
 
 `test_caption_match.py` (hash, listener, staleness, the four filter values, the 400, the sort,
@@ -212,4 +255,6 @@ the AST guard), `test_caption_match_snapshot.py` (snapshot, restore, the failed 
 the rebuild paths), `test_logprobs_probe.py` (the switch, the probe's modes and refusals,
 `read_yes_no`), `test_caption_check.py` (the job: verdicts, scope, the cut-off retry, the
 thinking fields, mid-check edits, the start and run-start checks, retry, the gate, failures,
-cancel) and `test_health_findings.py` (the two findings).
+cancel), `test_health_findings.py` (the two findings), `test_caption_check_options.py` (the
+options route, `is_measured`, the shared warnings, the verdict on `ImageOut`) and the e2e
+journey `frontend/e2e/caption-check.spec.ts`.

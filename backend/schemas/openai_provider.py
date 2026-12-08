@@ -103,7 +103,7 @@ def _logprobs_dict(row: object) -> dict:
     return stored if isinstance(stored, dict) else {}
 
 
-def _logprobs_entries(row: object) -> dict[str, LogprobsProbeEntry]:
+def logprobs_entries(row: object) -> dict[str, LogprobsProbeEntry]:
     """The stored logprobs verdicts that validate; a malformed one is skipped."""
     out = {}
     for model, entry in _logprobs_dict(row).items():
@@ -253,6 +253,6 @@ class OpenAIProviderOut(BaseModel):
             tools_probe=_probe_entries(row),
             send_images=getattr(row, "send_images", None),
             sends_images=provider_sends_images(row),
-            logprobs_probe=_logprobs_entries(row),
+            logprobs_probe=logprobs_entries(row),
             created_at=row.created_at,
         )

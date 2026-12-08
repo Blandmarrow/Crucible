@@ -34,6 +34,7 @@ import GenerationMetadata from "../components/image/GenerationMetadata";
 import LabelsPanel from "../components/image/LabelsPanel";
 import ProvenancePanel from "../components/image/ProvenancePanel";
 import OtherCaptionsPanel from "../components/caption/OtherCaptionsPanel";
+import CaptionCheckLine from "../components/caption/CaptionCheckLine";
 import CheckTagsPanel from "../components/caption/CheckTagsPanel";
 import SynonymCard from "../components/caption/SynonymCard";
 import { looksLikeTags } from "../utils/captionTags";
@@ -1322,6 +1323,8 @@ export default function ImageDetailPage() {
     qc.setQueryData(["caption", id], result);
     setDraft((d) => (d?.imageId === id && d.text === text ? null : d));
     qc.invalidateQueries({ queryKey: ["caption", id] });
+    // The image row too: its caption-check verdict reads stale once the caption changes.
+    qc.invalidateQueries({ queryKey: ["image", id] });
   };
 
   // A later write to the image supersedes the fix "Undo fix" would revert, so every
@@ -1403,6 +1406,7 @@ export default function ImageDetailPage() {
       setDraft((d) => (d?.imageId === v.id && d.text === v.text ? null : d));
       dropFixUndo(v.id);
       qc.invalidateQueries({ queryKey: ["caption", v.id] });
+      qc.invalidateQueries({ queryKey: ["image", v.id] });  // the caption check's staleness
       qc.invalidateQueries({ queryKey: ["images", v.datasetId] });
       qc.invalidateQueries({ queryKey: ["dataset-stats", v.datasetId] });
       qc.invalidateQueries({ queryKey: ["tag-stats", v.datasetId] });
@@ -2733,6 +2737,8 @@ export default function ImageDetailPage() {
           >
             <Save size={14} /> Save
           </button>
+
+          <CaptionCheckLine image={image} />
 
           {/* After a Fix lands: put the replaced caption back into the editor, unsaved,
               so keeping the fix or the original stays the user's Save. */}

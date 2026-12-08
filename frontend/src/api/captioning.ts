@@ -80,6 +80,48 @@ export interface CaptionPipelineParams {
   label?: string;
 }
 
+/** One model's logprobs-check verdict, as the caption check's panel lists it. */
+export interface CheckModel {
+  model: string;
+  ok: boolean;
+  thinking: "off" | "on" | null;
+  checked_at: string;
+  detail: string;
+  /** The configuration the check was measured with (docs/dev/analyst/caption-check.md). */
+  measured: boolean;
+}
+
+/** A provider the caption check may send images to (`GET /captioning/check/options`). */
+export interface CheckProvider {
+  id: string;
+  name: string;
+  host: string;
+  default_model: string;
+  is_remote: boolean;
+  is_billed: boolean;
+  /** The image's long side as sent. */
+  side: number;
+  warning: string | null;
+  models: CheckModel[];
+}
+
+export interface CheckOptions {
+  providers: CheckProvider[];
+  /** Providers with Send images off, so an empty list can say why. */
+  images_off: number;
+}
+
+export interface CaptionCheckParams {
+  dataset_id: string;
+  provider_id: string;
+  model: string;
+  recheck_all?: boolean;
+}
+
+export type CaptionCheckStart =
+  | { job_id: string; total: number }
+  | { job_id: null; message: string };
+
 export const captioningApi = {
   models: () =>
     client.get<CaptioningModels>("/captioning/models").then((r) => r.data),
@@ -88,4 +130,8 @@ export const captioningApi = {
   pipeline: (params: CaptionPipelineParams) =>
     client.post<{ job_id: string; total: number }>("/captioning/pipeline", params).then((r) => r.data),
   unloadModel: (model_id: string) => client.delete(`/captioning/model/${model_id}/unload`),
+  checkOptions: () =>
+    client.get<CheckOptions>("/captioning/check/options").then((r) => r.data),
+  startCheck: (params: CaptionCheckParams) =>
+    client.post<CaptionCheckStart>("/captioning/check", params).then((r) => r.data),
 };

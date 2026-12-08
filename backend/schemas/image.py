@@ -1,5 +1,5 @@
 from typing import Any, Literal
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, computed_field, field_validator
 
 from backend.licenses import FIELD_MAX_LEN, normalize_license_input
 from backend.schemas import UtcDatetime
@@ -69,6 +69,24 @@ class ImageOut(BaseModel):
     # `select(ImageLabel...)` — there is no `Image.labels` relationship, because a
     # lazy load on an async session raises `MissingGreenlet` only on the live path.
     label_ids: list[str] = []
+
+    # The caption check's verdict (M12 5b), NULL until one runs. The two hashes are read
+    # only to work out `caption_match_stale` and never sent.
+    caption_match_verdict: str | None = None
+    caption_match_logodds: float | None = None
+    caption_match_model: str | None = None
+    caption_match_at: UtcDatetime | None = None
+    caption_hash: str | None = Field(default=None, exclude=True)
+    caption_match_hash: str | None = Field(default=None, exclude=True)
+
+    @computed_field
+    @property
+    def caption_match_stale(self) -> bool:
+        """`utils.caption_match_clause("stale")`'s test: a captioned image whose verdict's
+        caption hash no longer matches (a caption edit, or pixels rewritten since). A caption
+        cleared since is not stale, as the clause has it: no check asks an empty caption."""
+        return (self.caption_text != "" and self.caption_match_verdict is not None
+                and self.caption_match_hash != self.caption_hash)
 
     model_config = {"from_attributes": True}
 

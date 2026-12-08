@@ -41,7 +41,9 @@ docs included, until the whole feature is done.
    ends "The provider refused the request.", or a cut-off blames Max tokens. Found while
    asking: Strata's `/health` says 65,536 where its `/props` says `n_ctx` 131,072; LM Studio
    gives the loaded size only while loaded; remote providers give none, so a typed override.
-   Check llama.cpp and Ollama live. One migration.
+   Check llama.cpp and Ollama live. One migration. In the same dialog, reword the reserved
+   Images box (`frontend/src/api/chats.ts`, `docs/analyst-chat.md`): "reserved for a later
+   version" promises what nothing plans; the chat never sends images, the caption check does.
 2. **Then the final PR from `feat/analyst` to `main`**, with the user docs complete: the
    `doc-maintenance` skill's end-of-branch audit against `main` first, then `qa-smoke`.
 3. **This file and `persistence.md` are over budget**: their splits run on a branch off
@@ -129,7 +131,8 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
       `docs/dev/analyst/caption-check.md` § The live check, `trials.md`): PR #210 into
       `feat/analyst`, 2026-12-08.
 - [ ] The chat's context meter, and wording that names a context overflow as one (the user's
-  call of 2026-12-08, to land before the final PR): not yet planned.
+  call of 2026-12-08, to land before the final PR): not yet planned. With it, the Images
+  box's "reserved for a later version" reworded: the chat never sends images.
 - [ ] The final PR from `feat/analyst` to `main`, with the user docs complete.
 
 ## Waiting

@@ -31,22 +31,24 @@ restates its stages.
    linking the record that holds the full text.
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-07, 5b-2 in review)
+## Next session (updated 2026-12-08, 5b-3 in review)
 
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done.
 
-1. **5b-2 is in PR #207** into `feat/analyst`: the caption check job and its two findings
-   (record: `docs/dev/analyst/caption-check.md` § The job). The Opus review's fixes are in;
-   merge once CI is green and the user agrees.
-2. **Then 5b-3**, the UI ([§ 5b](analyst-plan/README.md#5b--the-caption-check)).
-3. **This file is over budget**: its split runs on a branch off `main`
-   (`docs/dev/pending-splits.md`) before it grows again.
+1. **5b-3 is in PR #208** into `feat/analyst`: the Check captions panel, Send images and
+   Check logprobs in Settings, the verdict on the detail page, the sort (record:
+   `docs/dev/analyst/caption-check.md` § The panel; rulings 12 to 14 of 2026-12-08). The Opus
+   review's fixes are in; merge once CI is green and the user agrees.
+2. **Then 5b-4**, the `check_captions` chat action; its card choice reuses
+   `caption_check.check_options` ([§ 5b](analyst-plan/README.md#5b--the-caption-check)).
+3. **This file and `persistence.md` are over budget**: their splits run on a branch off
+   `main` (`docs/dev/pending-splits.md`) before they grow again.
 4. **CLAUDE.md is nearly full**: about 6,465 of 6,500 words here. 5b adds no invariant
    unless review finds one.
 5. **Merge `main` into `feat/analyst` regularly**; migrations only on a throwaway database.
    The previous blocks are in
-   [roadmap-archive/handoff-2026-12-07.md](roadmap-archive/handoff-2026-12-07.md).
+   [roadmap-archive/handoff-2026-12-08.md](roadmap-archive/handoff-2026-12-08.md).
 
 ## Now
 
@@ -116,6 +118,8 @@ Plan: [analyst-plan/README.md](analyst-plan/README.md). Gate: every phase below 
       2026-12-07.
     - [x] 5b-2, the job and the findings (record: `docs/dev/analyst/caption-check.md` § The
       job; three rulings of 2026-12-07 there): PR #207 into `feat/analyst`, 2026-12-07.
+    - [x] 5b-3, the UI (record: `docs/dev/analyst/caption-check.md` § The panel; rulings 12
+      to 14 of 2026-12-08 in the plan): PR #208 into `feat/analyst`, 2026-12-08.
 - [ ] The final PR from `feat/analyst` to `main`, with the user docs complete.
 
 ## Waiting
@@ -388,3 +392,6 @@ Each line links the record that holds the full text.
 - **Handoff notes, 7 December 2026**: the Next session block of 2026-12-06 (5a in review),
   closed when 5b was planned. Record:
   [roadmap-archive/handoff-2026-12-07.md](roadmap-archive/handoff-2026-12-07.md).
+- **Handoff notes, 8 December 2026**: the Next session block of 2026-12-07 (5b-2 in
+  review), closed when #207 merged and 5b-3 went to review. Record:
+  [roadmap-archive/handoff-2026-12-08.md](roadmap-archive/handoff-2026-12-08.md).

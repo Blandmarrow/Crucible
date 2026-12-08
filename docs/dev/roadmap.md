@@ -31,22 +31,20 @@ restates its stages.
    linking the record that holds the full text.
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-08, 5b-3 in review)
+## Next session (updated 2026-12-08, 5b-4 merged)
 
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done.
 
-1. **5b-3 is in PR #208** into `feat/analyst`: the Check captions panel, Send images and
-   Check logprobs in Settings, the verdict on the detail page, the sort (record:
-   `docs/dev/analyst/caption-check.md` § The panel; rulings 12 to 14 of 2026-12-08). The Opus
-   review's fixes are in; merge once CI is green and the user agrees.
-2. **Then 5b-4**, the `check_captions` chat action; its card choice reuses
-   `caption_check.check_options` ([§ 5b](analyst-plan/README.md#5b--the-caption-check)).
-3. **This file and `persistence.md` are over budget**: their splits run on a branch off
+1. **Next is 5b-5**, trials and wrap-up: a live check in the real app on a throwaway
+   instance with a real vision model, the decision 21 amendment (the rulings of 2026-12-07
+   and 2026-12-08), § 5b moved out of the plan, and the roadmap
+   ([§ 5b](analyst-plan/README.md#5b--the-caption-check)). Then the final PR to `main`.
+2. **This file and `persistence.md` are over budget**: their splits run on a branch off
    `main` (`docs/dev/pending-splits.md`) before they grow again.
-4. **CLAUDE.md is nearly full**: about 6,465 of 6,500 words here. 5b adds no invariant
-   unless review finds one.
-5. **Merge `main` into `feat/analyst` regularly**; migrations only on a throwaway database.
+3. **CLAUDE.md is nearly full**: about 6,465 of 6,500 words here. 5b-4 added no invariant,
+   and 5b-5 adds none unless review finds one.
+4. **Merge `main` into `feat/analyst` regularly**; migrations only on a throwaway database.
    The previous blocks are in
    [roadmap-archive/handoff-2026-12-08.md](roadmap-archive/handoff-2026-12-08.md).
 
@@ -120,6 +118,9 @@ Plan: [analyst-plan/README.md](analyst-plan/README.md). Gate: every phase below 
       job; three rulings of 2026-12-07 there): PR #207 into `feat/analyst`, 2026-12-07.
     - [x] 5b-3, the UI (record: `docs/dev/analyst/caption-check.md` § The panel; rulings 12
       to 14 of 2026-12-08 in the plan): PR #208 into `feat/analyst`, 2026-12-08.
+    - [x] 5b-4, the `check_captions` chat action (record: `docs/dev/analyst/action-kinds.md`
+      § `check_captions`; rulings 15 and 16 of 2026-12-08 in the plan): PR #209 into
+      `feat/analyst`, 2026-12-08.
 - [ ] The final PR from `feat/analyst` to `main`, with the user docs complete.
 
 ## Waiting

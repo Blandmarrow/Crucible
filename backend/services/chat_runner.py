@@ -221,9 +221,13 @@ MAX_TOKENS_SHARE = 0.95
 def context_status(prompt: int, provider: OpenAIProvider, window: "context_window.ContextWindow",
                    tools_offered: bool) -> ContextOut:
     """How a send of about `prompt` tokens sits in the window, for the composer's meter.
-    The reserve adds the tool results a reply that uses tools may send in its later
-    requests (`TOOL_TURN_MAX_CHARS`), since each round re-sends the whole history."""
-    reserve = int(provider.max_tokens) + (estimate_tokens(TOOL_TURN_MAX_CHARS) if tools_offered else 0)
+
+    `tight` reads the reply's own room, Max tokens, alone. The tool results a reply that
+    uses tools may add to its later requests (up to `TOOL_TURN_MAX_CHARS`) are reported as
+    `tool_reserve` and not counted: on an 8k model they would make every chat `tight`
+    from its first message, and a warning that never clears is one nobody reads."""
+    reserve = int(provider.max_tokens)
+    tool_reserve = estimate_tokens(TOOL_TURN_MAX_CHARS) if tools_offered else 0
     if window.tokens is None:
         state = "unknown"
     elif prompt > window.tokens:
@@ -233,7 +237,7 @@ def context_status(prompt: int, provider: OpenAIProvider, window: "context_windo
     else:
         state = "ok"
     return ContextOut(window=window.tokens, source=window.source, detail=window.detail,
-                      prompt=prompt, reply_reserve=reserve, state=state)
+                      prompt=prompt, reply_reserve=reserve, tool_reserve=tool_reserve, state=state)
 
 
 def overflow_detail(prompt: int, window: int | None, server_text: str) -> str:
@@ -256,11 +260,15 @@ def length_ending(tokens_in: int | None, tokens_out: int | None, max_tokens: int
     if tokens_out < MAX_TOKENS_SHARE * max_tokens:
         used = (f"the request took {tokens_in:,} tokens and the reply {tokens_out:,}, well under "
                 f"Max tokens ({max_tokens:,})")
-        # Said for certain only when the numbers reach the window: a server's own output
-        # cap (llama.cpp's `-n`) also ends a reply early.
         if window and tokens_in + tokens_out >= MAX_TOKENS_SHARE * window:
             return "context_full", (f"The reply was cut off when the model's context of {window:,} tokens "
                                     f"filled up: {used}. Start a new chat, or send less.")
+        if window:
+            # A known window that was not reached: not the context. The likely cause is the
+            # server's own output cap (llama.cpp's `-n`, a model's limit below Max tokens).
+            return "length", (f"The reply was cut off before Max tokens and well inside the model's "
+                              f"context of {window:,} tokens: {used}. The server's own limit on a reply "
+                              "probably stopped it.")
         return "context_full", (f"The reply was cut off before Max tokens, so the model's context probably "
                                 f"filled up: {used}. Start a new chat, or send less.")
     return "length", "The reply was cut off by the provider's Max tokens (Settings → LLM Providers)."
@@ -298,6 +306,10 @@ async def _start(db: AsyncSession, chat: Chat, content: str, provider: OpenAIPro
             f"{budget.day_used:,} of {budget.day_budget:,}. Raise the budgets in Settings → Analyst, "
             f"or use a provider that is not billed."
         ))
+    # Only for the wording of a reply that outgrew it; cached, and never raises. Asked
+    # here, before anything is stored: an await between storing the reply row and
+    # registering its run would let a chat delete find no run to stop (cancel_chat).
+    window = (await context_window.detect(provider, model)).tokens
 
     next_seq = int(await db.scalar(
         select(func.coalesce(func.max(ChatMessage.seq), -1)).where(ChatMessage.chat_id == chat.id)
@@ -320,8 +332,6 @@ async def _start(db: AsyncSession, chat: Chat, content: str, provider: OpenAIPro
     await db.commit()
 
     cfg = provider_snapshot(provider)
-    # Only for the wording of a reply that outgrew it; cached, and never raises.
-    window = (await context_window.detect(provider, model)).tokens
     run = _Run(chat_id=chat.id, dataset_id=chat.dataset_id, message_id=reply.id, user_message_id=user_msg.id)
     _runs[reply.id] = run
     messages = [m.model_dump() for m in built.messages]

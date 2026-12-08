@@ -217,8 +217,11 @@ export interface ContextFit {
   detail: string;
   /** The request's estimate, characters ÷ 4. */
   prompt: number;
-  /** Max tokens, plus the tool results a reply that uses tools may add. */
+  /** Max tokens: the reply's own room. */
   reply_reserve: number;
+  /** What a reply that uses tools may add to its later requests; 0 with no tools.
+   *  Shown, not counted in `state`. */
+  tool_reserve: number;
   state: "ok" | "tight" | "over" | "unknown";
 }
 

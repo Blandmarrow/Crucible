@@ -175,9 +175,11 @@ of the reply that made it (phase 2d), not against the notes as they are later.
 - `POST /chats/{id}/preview-context` with an optional `draft`: the exact messages and
   manifest the next send would use, the `budget` figures for it, and `context`: how the
   send sits in the model's context window (`window`, `source`, `prompt`, `reply_reserve`,
-  and `state`: `ok`, `tight`, `over` or `unknown`), null with no provider. The reserve is
-  Max tokens plus, when tools are offered, `TOOL_TURN_MAX_CHARS` ÷ 4, since each tool round
-  re-sends the grown history. See [sending.md](sending.md) § The context window.
+  `tool_reserve` and `state`: `ok`, `tight`, `over` or `unknown`), null with no provider.
+  `tight` reads Max tokens alone (`reply_reserve`). `tool_reserve`, `TOOL_TURN_MAX_CHARS` ÷ 4
+  when tools are offered, is what later tool rounds may add; it is shown, not counted, since
+  on an 8k model it would make every chat `tight` from the first message. See
+  [sending.md](sending.md) § The context window.
 - Sending, resuming and cancelling a reply: [sending.md](sending.md) § Events and § Cancel,
   delete and shutdown.
 

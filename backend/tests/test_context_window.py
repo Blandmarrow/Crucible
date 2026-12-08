@@ -109,13 +109,19 @@ def test_lm_studio_reads_the_loaded_size_never_the_trained_maximum(monkeypatch):
 def test_no_usable_answer_is_unknown(monkeypatch, routes):
     _serve(monkeypatch, routes)
     found = _detect(_provider())
-    assert (found.tokens, found.source) == (None, "unknown")
-    assert "Settings" in found.detail
+    assert (found.tokens, found.source, found.detail) == (None, "unknown", context_window.UNKNOWN_DETAIL)
+    # A server that answers but reports nothing is asked again only after a while.
+    expires, _ = context_window._cache[("p1", BASE, "m")]
+    assert expires - context_window.time.monotonic() > context_window.UNKNOWN_TTL_S - 5
 
 
-def test_an_unreachable_server_is_unknown_and_never_raises():
-    # The autouse fixture refuses every LLM-server connection.
-    assert _detect(_provider()).source == "unknown"
+def test_an_unreachable_server_is_unknown_briefly_and_never_raises():
+    # The autouse fixture refuses every LLM-server connection: not "reports nothing", but
+    # "not running yet", so it is asked again soon.
+    found = _detect(_provider())
+    assert (found.source, found.detail) == ("unknown", context_window.UNREACHABLE_DETAIL)
+    expires, _ = context_window._cache[("p1", BASE, "m")]
+    assert expires - context_window.time.monotonic() <= context_window.UNREACHABLE_TTL_S
 
 
 def test_the_fake_llm_reports_through_the_same_routes(monkeypatch):
@@ -154,9 +160,11 @@ def test_length_ending_tells_max_tokens_from_a_full_context():
     # Well under Max tokens, and the numbers reach the window: said for certain.
     kind, detail = chat_runner.length_ending(3900, 196, 2048, 4096)
     assert kind == "context_full" and "context of 4,096 tokens filled up" in detail
-    # Well under Max tokens, but short of the window (a server's own output cap?): hedged.
+    # Well under Max tokens and well inside a known window: not the context, but the
+    # server's own cap on a reply (llama.cpp's -n, a model's limit below Max tokens).
     kind, detail = chat_runner.length_ending(500, 196, 2048, 131072)
-    assert kind == "context_full" and "probably" in detail
+    assert kind == "length" and "server's own limit" in detail and "new chat" not in detail
+    # Well under Max tokens with no window known: the context, hedged.
     kind, detail = chat_runner.length_ending(500, 196, 2048, None)
     assert kind == "context_full" and "probably" in detail
     # No usage from the server: both causes named.
@@ -322,10 +330,13 @@ def test_the_preview_places_the_send_in_the_window(tmp_path):
     run(scenario())
 
 
-def test_the_reserve_counts_tool_results_when_tools_are_offered():
+def test_tool_results_are_shown_but_do_not_make_a_send_tight():
     provider = SimpleNamespace(max_tokens=1000)
-    window = context_window.ContextWindow(50_000, "server", "")
-    plain = chat_runner.context_status(1000, provider, window, tools_offered=False)
-    tools = chat_runner.context_status(1000, provider, window, tools_offered=True)
-    assert plain.reply_reserve == 1000
-    assert tools.reply_reserve == 1000 + chat_runner.estimate_tokens(chat_runner.TOOL_TURN_MAX_CHARS)
+    tool_room = chat_runner.estimate_tokens(chat_runner.TOOL_TURN_MAX_CHARS)
+    # An 8k model: room for the request and Max tokens, not for the tool results too.
+    window = context_window.ContextWindow(8192, "server", "")
+    plain = chat_runner.context_status(3000, provider, window, tools_offered=False)
+    tools = chat_runner.context_status(3000, provider, window, tools_offered=True)
+    assert (plain.reply_reserve, plain.tool_reserve, plain.state) == (1000, 0, "ok")
+    assert (tools.reply_reserve, tools.tool_reserve, tools.state) == (1000, tool_room, "ok")
+    assert 3000 + 1000 + tool_room > 8192  # counting them would have made it tight

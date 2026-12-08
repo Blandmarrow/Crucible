@@ -125,8 +125,9 @@ raises, and asks only metadata routes, so nothing it does loads a model:
 2. LM Studio's `/api/v0/models` entry for the model: `loaded_context_length` while loaded,
    else `not_loaded`. Its `max_context_length` is the *trained* maximum (1,048,576 for a
    Qwen 4 on 2026-12-08), never what is loaded, and is never read.
-3. The model's own `{base_url}/models` entry: `meta.n_ctx`, `max_model_len` (vLLM),
-   `context_length`.
+3. The model's own `{base_url}/models` entry: `meta.n_ctx` (Strata; llama.cpp's own `meta`
+   has only `n_ctx_train`, never read), `max_model_len` (vLLM), `context_length` (Strata, and
+   remote catalogues in OpenRouter's style).
 4. `/slots` (one slot's `n_ctx`), then `/props` (`default_generation_settings.n_ctx`), from
    llama.cpp or Strata. One request gets one slot, and llama.cpp splits `-c` across
    `--parallel` slots.
@@ -134,13 +135,18 @@ raises, and asks only metadata routes, so nothing it does loads a model:
 The per-model answers come before the server-wide ones: llama-swap in front of several
 models reports in `/slots` whichever is loaded. **`/health` is never read.** Strata's
 `max_context` there is a configured ceiling, and once said 65,536 where every other route
-said 131,072. A remote API answers none of these, so it is `unknown` until a size is typed.
+said 131,072. Most remote APIs answer none of these, so they are `unknown` until a size is
+typed; the probes go to the provider's own host with its key, as its chat requests do.
 Ollama is left to the typed size too: it was not running to check `/api/ps` against, and it
 silently cuts a long prompt rather than refusing it, so the meter is its only warning.
 
 The four probes run at once, 2 s each, through `run_service._LLM_TRANSPORT`. The answer is
-cached per provider, address and model, 30 s when found and 5 minutes when `unknown`, since
-the preview asks on every settled keystroke; a provider's PATCH drops its entries (`forget`).
+cached per provider, address and model, since the preview asks on every settled keystroke:
+30 s when found, 5 minutes when the server answered but gave no size, and 10 s when nothing
+answered at all, since a server not running yet is not one that reports nothing. A
+provider's PATCH drops its entries (`forget`). The send asks before it stores anything:
+an await between storing the reply row and registering its run would let a chat delete
+find no run to stop.
 
 **`context`: a refused overflow.** `chat_stream.is_context_overflow` reads the error's
 message, `code` and `type` for a fixed list of phrases (llama.cpp's
@@ -166,9 +172,11 @@ agreeing each time, which is why a found size is cached for 30 s only.
 **`context_full`: a reply the context cut off.** Max tokens and a full context both end a
 reply at `finish_reason: "length"`. `chat_runner.length_ending` tells them apart by the
 reply's own size: one that wrote under 95% of Max tokens (`MAX_TOKENS_SHARE`) did not
-spend it. The detail says the context filled up only when the request and reply reach the
-window; otherwise "probably", since a server's own output cap (llama.cpp's `-n`) also ends
-a reply early. With estimated usage it stays `length`, naming both causes.
+spend it. With the window known, the request and reply reaching it is `context_full`, said
+for certain; falling well short of it is `length` again, blamed on the server's own cap on a
+reply (llama.cpp's `-n`, a model's limit below Max tokens), since a new chat would not help.
+With no window known it is `context_full`, hedged with "probably". With estimated usage it
+stays `length`, naming both causes.
 
 ## Events
 

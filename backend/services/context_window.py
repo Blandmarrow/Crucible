@@ -10,9 +10,10 @@ routes only — nothing here loads a model or generates a token:
    whatever size its settings say only when a request arrives. Its `max_context_length` is
    the model's *trained* maximum (1,048,576 for a Qwen 4 measured on 2026-12-08), not what
    is loaded, and is never read.
-2. **The model's own `{base_url}/models` entry**: `meta.n_ctx` (llama.cpp-style servers),
-   `max_model_len` (vLLM), `context_length`. Never a `max_*_length`, which LM Studio uses
-   for the trained maximum.
+2. **The model's own `{base_url}/models` entry**: `meta.n_ctx` (Strata; llama.cpp's own
+   `meta` carries only `n_ctx_train`, which is never read), `max_model_len` (vLLM),
+   `context_length` (Strata, and remote catalogues in OpenRouter's style). Never a
+   `max_*_length`, which LM Studio uses for the trained maximum.
 3. **`{root}/slots`**: one slot's `n_ctx`, from llama.cpp or Strata. llama.cpp splits its
    `-c` across `--parallel` slots, and one request gets one slot.
 4. **`{root}/props`**: `default_generation_settings.n_ctx`, a slot's size as well.
@@ -22,10 +23,13 @@ Strata) reports in `/slots` whichever model is loaded, which need not be the cha
 **`/health` is never read**: Strata's `max_context` there is a configured ceiling, and
 once said 65,536 where every other route said 131,072.
 
-A remote API reports none of this, so there the answer is `unknown` until the user types
-a size. The probes run at once, each with a short timeout, and the answer is cached per
-provider, address and model: the chat's preview asks on every settled keystroke. A
-provider's update clears its entries (`forget`).
+Most remote APIs report none of this, so there the answer is `unknown` until the user
+types a size; one whose `/models` lists `context_length` is read. The probes go to the
+provider's own host, with its key, as its chat requests do (httpx follows no redirect).
+They run at once, each with a short timeout, and the answer is cached per provider,
+address and model, since the chat's preview asks on every settled keystroke: a size for
+30 s, "reports none" for 5 minutes, and "did not answer at all" for 10 s, so a server
+started a moment later is found. A provider's update clears its entries (`forget`).
 
 All requests go through `run_service._LLM_TRANSPORT` (via `llm_server._transport`), so
 the autouse test fixture that refuses every LLM-server call covers this module too.
@@ -53,10 +57,14 @@ PROBE_TIMEOUT_S = 2.0
 # API is not asked four questions on every keystroke.
 FOUND_TTL_S = 30.0
 UNKNOWN_TTL_S = 300.0
+# A server that answered nothing at all (not running yet, or unloading) is not one that
+# reports no size, and is asked again soon.
+UNREACHABLE_TTL_S = 10.0
 
 TYPED_DETAIL = "Typed in Settings → LLM Providers."
 NOT_LOADED_DETAIL = "The model isn't loaded, so the server can't say its context size yet."
-UNKNOWN_DETAIL = "The server doesn't report a context size. Type one in Settings → LLM Providers."
+UNKNOWN_DETAIL = "The server doesn't report a context size, so type the model's size."
+UNREACHABLE_DETAIL = "The server didn't answer, so its context size isn't known yet."
 
 
 @dataclass(frozen=True)
@@ -92,18 +100,26 @@ async def detect(provider, model: str | None) -> ContextWindow:
     cached = _cache.get(key)
     if cached is not None and cached[0] > now:
         return cached[1]
+    answered: list[bool] = []
     try:
-        found = await _ask_server(provider.base_url, getattr(provider, "api_key", "") or "", model)
+        found = await _ask_server(provider.base_url, getattr(provider, "api_key", "") or "", model, answered)
     except Exception:  # noqa: BLE001 — a meter must never break a send or a preview
-        logger.debug("Context size probe of %s failed", provider.base_url, exc_info=True)
+        logger.debug("Context size probe failed", exc_info=True)
         found = None
-    found = found or ContextWindow(None, "unknown", UNKNOWN_DETAIL)
-    ttl = UNKNOWN_TTL_S if found.source == "unknown" else FOUND_TTL_S
+    if found is None and not answered:
+        found, ttl = ContextWindow(None, "unknown", UNREACHABLE_DETAIL), UNREACHABLE_TTL_S
+    elif found is None:
+        found, ttl = ContextWindow(None, "unknown", UNKNOWN_DETAIL), UNKNOWN_TTL_S
+    else:
+        ttl = FOUND_TTL_S
     _cache[key] = (now + ttl, found)
     return found
 
 
-async def _ask_server(base_url: str, api_key: str, model: str | None) -> ContextWindow | None:
+async def _ask_server(base_url: str, api_key: str, model: str | None,
+                      answered: list[bool]) -> ContextWindow | None:
+    """The server's answer, or None. Appends to `answered` for each HTTP response of any
+    status, so the caller can tell "says nothing" from "did not answer"."""
     root = server_root(base_url)
     headers = _headers(api_key)
 
@@ -111,8 +127,12 @@ async def _ask_server(base_url: str, api_key: str, model: str | None) -> Context
         async def get(url: str):
             try:
                 resp = await client.get(url, headers=headers)
+            except Exception:  # noqa: BLE001 — unreachable: no answer here
+                return None
+            answered.append(True)
+            try:
                 return resp.json() if resp.status_code == 200 else None
-            except Exception:  # noqa: BLE001 — unreachable, not JSON: no answer here
+            except Exception:  # noqa: BLE001 — not JSON: no answer here
                 return None
 
         async def skip():

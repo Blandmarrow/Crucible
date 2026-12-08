@@ -24,6 +24,7 @@ import { SORT_OPTIONS } from "../constants/galleryOptions";
 import RadioGroup from "../components/common/RadioGroup";
 import { getThemePref, setThemePref, type ThemePref } from "../utils/theme";
 import NumberField from "../components/common/NumberField";
+import { useDebouncedValue } from "../hooks/useDebouncedValue";
 import ConfirmDialog from "../components/common/ConfirmDialog";
 import DirPickerModal from "../components/common/DirPickerModal";
 import ModelPicker from "../components/providers/ModelPicker";
@@ -388,10 +389,12 @@ export default function SettingsPage() {
     return savedAddressKept()?.context_tokens ?? 0;
   }
 
-  // What the saved provider's server reports, beside Context size. Metadata only.
+  // What the saved provider's server reports, beside Context size. Metadata only, so
+  // debounced: typing a model name would otherwise ask the server for every prefix.
+  const contextModel = useDebouncedValue(providerForm.default_model ?? "", 600);
   const contextWindowQuery = useQuery({
-    queryKey: ["provider-context-window", editingProviderId, providerForm.default_model],
-    queryFn: () => providersApi.contextWindow(editingProviderId!, providerForm.default_model || undefined),
+    queryKey: ["provider-context-window", editingProviderId, contextModel],
+    queryFn: () => providersApi.contextWindow(editingProviderId!, contextModel || undefined),
     enabled: showProviderForm && !!editingProviderId,
     staleTime: 30_000,
     retry: false,
@@ -1333,7 +1336,7 @@ export default function SettingsPage() {
                   <div className="form-row" style={{ gap: 8 }}>
                     <div style={{ minWidth: 120 }}>
                       <label htmlFor="provider-context-tokens" style={{ fontSize: 12.5 }}>Context size</label>
-                      <p style={{ fontSize: 11, color: "var(--fg-mute)", margin: "2px 0 0" }}>How many tokens one request may hold, for the analyst chat's context meter. 0 asks the server, which works for llama.cpp, Strata and a loaded LM Studio model. A remote API says nothing, so type its size here. At least 512.</p>
+                      <p style={{ fontSize: 11, color: "var(--fg-mute)", margin: "2px 0 0" }}>How many tokens one request may hold, for the analyst chat's context meter. 0 asks the server, which works for llama.cpp, Strata and a loaded LM Studio model. Most remote APIs and Ollama say nothing, so type the model's size here. At least 512.</p>
                     </div>
                     <div style={{ display: "grid", gap: 4 }}>
                       <NumberField
@@ -1351,9 +1354,7 @@ export default function SettingsPage() {
                             ? "Using the typed size."
                             : contextWindowQuery.data.tokens != null
                               ? `The server reports ${contextWindowQuery.data.tokens.toLocaleString()} tokens.`
-                              : contextWindowQuery.data.source === "not_loaded"
-                                ? "The model isn't loaded, so the server can't say yet."
-                                : "The server doesn't report it: type the model's size here."}
+                              : contextWindowQuery.data.detail}
                         </span>
                       )}
                     </div>

@@ -159,9 +159,11 @@ has no `error_detail`. The model and the token counts sit under it.
 ([chat.md](chat.md) § Routes), so it moves with the debounced draft like the budget line.
 A thin bar holds the request in a solid segment and the room kept for the reply in a faint
 one, coloured by `state`: the accent for `ok`, `--warn` for `tight` ("the reply may be cut
-off"), `--bad` for `over` with `role="alert"`. With no window it is text alone: where to type
-a size, or, for `not_loaded`, that the model isn't loaded. Its tooltip names the source and
-says the estimate is approximate. **It never disables Send**, unlike an over-budget send:
+off"), `--bad` for `over`. Its line is `aria-live="polite"`, not an alert: it changes on
+every settled keystroke, and an alert would be read out each time. With no window it is text
+alone: where to type a size, or, for `not_loaded`, that the model isn't loaded. Its tooltip
+names the source, says the estimate is approximate, and gives `tool_reserve` when tools are
+offered. The Settings readout is debounced on the model name (600 ms). **It never disables Send**, unlike an over-budget send:
 the user's ruling of 2026-12-08. While it shows, the budget line drops its own token count,
 which the meter already gives. Settings → LLM Providers → **Context size** (0 detects) shows
 the saved provider's reading beside the field, from `GET /providers/{id}/context-window`, and

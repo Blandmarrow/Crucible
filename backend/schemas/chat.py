@@ -268,10 +268,12 @@ class ContextOut(BaseModel):
     detail: str
     # The request's estimate (characters ÷ 4), as `manifest.estimated_tokens`.
     prompt: int
-    # Room the reply needs: the provider's Max tokens, plus the tool results a reply that
-    # uses tools may add to its later requests.
+    # Room the reply needs: the provider's Max tokens.
     reply_reserve: int
-    # ok; tight (prompt + reserve > window: the reply may be cut off); over (prompt >
+    # What a reply that uses tools may add to its later requests (0 with no tools). Shown,
+    # not counted in `state` (chat_runner.context_status says why).
+    tool_reserve: int = 0
+    # ok; tight (prompt + reply_reserve > window: the reply may be cut off); over (prompt >
     # window: the server will refuse it or cut it); unknown (no window).
     state: Literal["ok", "tight", "over", "unknown"]
 

@@ -61,7 +61,7 @@ test('analyst chat: the context meter warns, and an overflow is named', async ({
     await expect(meter).toContainText('The reply may be cut off')
     await box.fill('x'.repeat(4000))
     await expect(meter).toHaveAttribute('data-state', 'over')
-    await expect(meter.getByRole('alert')).toContainText('more than the model\'s context')
+    await expect(meter).toContainText('more than the model\'s context')
     const send = page.getByRole('button', { name: 'Send', exact: true })
     await expect(send).toBeEnabled()
 

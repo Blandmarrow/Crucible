@@ -120,11 +120,12 @@ it. The bar under the message box shows how full the next message would make it:
   some servers quietly cut it short.
 
 The bar only warns: you can still send. Its figure is an estimate, so it can be a little off
-either way. To make room, start a new chat, or turn categories off in **What gets sent**.
+either way. A reply that [looks things up](#tools) can need more room than the bar shows;
+hover over it to see how much. To make room, start a new chat, or turn categories off in **What gets sent**.
 
 Crucible asks the server for the context size. llama.cpp, Strata and LM Studio (once the
-model is loaded) report it. A remote provider, and Ollama, report none, so the line says the
-size is unknown: type it under **Context size** in Settings → [LLM Providers](settings.md#llm-providers).
+model is loaded) report it. Most remote providers, and Ollama, report none, so the line says
+the size is unknown: type it under **Context size** in Settings → [LLM Providers](settings.md#llm-providers).
 
 ## Budgets
 
@@ -228,6 +229,9 @@ since the count is checked again first.
 - **Cut off when the context filled up**: the reply stopped well short of Max tokens, so the
   model ran out of context instead. Raising Max tokens will not help. Start a new chat, or
   send less.
+- **Cut off before Max tokens, well inside the context**: neither limit was reached, so the
+  server's own limit on a reply most likely stopped it. Check the server's settings or the
+  model's output limit.
 - **Too big for the model's context**: the provider refused the message because it does not
   fit. The message names the sizes when Crucible knows them. Start a new chat, or turn
   categories off in **What gets sent**.

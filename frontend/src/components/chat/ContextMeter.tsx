@@ -6,11 +6,12 @@ const fmt = (n: number) => n.toLocaleString();
  *  `context`, docs/dev/analyst/chat-ui.md § The context meter). A warning only: Send
  *  stays on whatever it says, since the estimate is characters ÷ 4 and a typed size can
  *  be stale. The bar's solid part is the request, its faint part the room kept for the
- *  reply. */
+ *  reply: Max tokens. What tool results may add is in the tooltip, not the state. */
 export default function ContextMeter({ fit }: { fit: ContextFit }) {
-  const { window: size, prompt, reply_reserve: reserve, state } = fit;
+  const { window: size, prompt, reply_reserve: reserve, tool_reserve: tools, state } = fit;
   const tip = `${fit.detail} The request is estimated at characters ÷ 4, so it is approximate. `
-    + `The room kept for the reply is Max tokens, plus what tool results may add.`;
+    + `The room kept for the reply is its Max tokens.`
+    + (tools ? ` A reply that looks things up can add up to about ${fmt(tools)} more, not counted here.` : "");
   const text = { fontSize: 11.5, color: "var(--fg-dim)", minWidth: 0 } as const;
 
   if (size == null) {
@@ -46,8 +47,10 @@ export default function ContextMeter({ fit }: { fit: ContextFit }) {
         <div style={{ width: `${used}%`, background: colour }} />
         <div style={{ width: `${kept}%`, background: colour, opacity: 0.35 }} />
       </div>
+      {/* Polite, not role="alert": the line changes on every settled keystroke, and an
+          alert would be read out again each time. */}
       <span
-        role={state === "over" ? "alert" : undefined}
+        aria-live="polite"
         style={{ ...text, color: state === "over" ? "var(--bad)" : state === "tight" ? "var(--warn)" : text.color }}
       >
         {line}

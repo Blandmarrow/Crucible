@@ -158,6 +158,15 @@ code before it was written down; its nine findings are folded in.
 14. **The estimate is a count before the start and a time left while running**, from the
     job's own rate: no timing guess for a model nobody timed.
 
+#### The user's rulings (2026-12-08), for 5b-4
+
+15. **The `check_captions` card starts on the configuration most of the dataset's current
+    verdicts came from**, so the new verdicts compare with them; when that one is not
+    offered, on the measured one; else on nothing. A note gives the split, as ruling 5 does
+    for an aesthetic model.
+16. **The finished card gives the "no" count** ("3 of 40 captions may not match"), from the
+    check job's own tallies.
+
 #### Storage and staleness
 
 - **Columns on `Image`, deliberately not named `*_score`**, so they stay out of

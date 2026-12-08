@@ -12,7 +12,8 @@ modelled on is [proposals.md](proposals.md); the context that lists the findings
 
 4a built the backend with one action, `score`, and 4b the card. 4c added the two file
 actions, `move_to_rejects` and `delete_duplicate_copies`, under the user's rulings 6 to 9;
-4d added `caption_uncaptioned` under rulings 10 to 13. What each action does is in
+4d added `caption_uncaptioned` under rulings 10 to 13, and 5b-4 `check_captions` under
+the user's rulings 15 and 16 of 2026-12-08. What each action does is in
 [action-kinds.md](action-kinds.md); this file is the machinery they share.
 
 ## Where things live
@@ -101,8 +102,8 @@ parallel path.
 - **`refusals`** are the action's own reasons it cannot run now, beside the shared ones.
   Preview lists them, and confirm answers the first as a 409 with the row left pending.
 
-Each action's own rules, `score`, `move_to_rejects`, `delete_duplicate_copies` and
-`caption_uncaptioned`, are in [action-kinds.md](action-kinds.md).
+Each action's own rules, `score`, `move_to_rejects`, `delete_duplicate_copies`,
+`caption_uncaptioned` and `check_captions`, are in [action-kinds.md](action-kinds.md).
 
 ## Preview, confirm, reject and undo
 
@@ -184,9 +185,10 @@ list shows before the user confirms again. Three rulings of 2026-12-06:
   risk.
 - **The finished card links the Versions page**, not one version: it names the snapshot by
   name or time (`GET …/versions/{id}`), and says so when that answers 404 (deleted since).
-- **The card follows the score job too**, and a caption job the same way
-  (`HandedOnJobLine`). The action is `done` once the job is queued, so
-  `result.score_job_id` or `result.caption_job_id` is read from `jobStore` (live) and `GET /jobs/{id}` (durable,
+- **The card follows the score job too**, and a caption job and a caption check the same
+  way (`HandedOnJobLine`). The action is `done` once the job is queued, so
+  `result.score_job_id`, `result.caption_job_id` or `result.check_job_id` is read from
+  `jobStore` (live) and `GET /jobs/{id}` (durable,
   re-read when the live status ends and polled every 5 s until it does), and the card says
   whether the work finished, failed or was stopped. An error stops the polling: finished
   jobs are swept after 30 days, and a 404 reads as the job's record cleared. **A caption job

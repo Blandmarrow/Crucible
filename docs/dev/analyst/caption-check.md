@@ -9,8 +9,8 @@ snapshots and copies, the filter and sort, which providers may receive images an
 logprobs probe, the job that asks, the two health findings, and the UI that runs and shows
 it. Why VQAScore and which model is recommended are in
 [caption-agreement.md](caption-agreement.md); the plan and the user's rulings 6 to 11 are in
-[§ 5b of the plan](../analyst-plan/README.md#5b--the-caption-check). The chat action (5b-4)
-is not built yet.
+[§ 5b of the plan](../analyst-plan/README.md#5b--the-caption-check). The chat action that
+runs it, `check_captions` (5b-4), is in [action-kinds.md](action-kinds.md#check_captions).
 
 ## Storage
 
@@ -212,8 +212,8 @@ absent until the dataset has any verdict, stale or not, since there is no run ta
 runs from the panel as well as Settings, the verdict shows on the image detail page, and the
 estimate is a count before the start and a time left while running.
 
-- **`GET /captioning/check/options`** is `caption_check.check_options`, which the 5b-4 action
-  will build its card choice from. It lists the providers with `provider_sends_images`, by
+- **`GET /captioning/check/options`** is `caption_check.check_options`, which the
+  `check_captions` action builds its card choice from. It lists the providers with `provider_sends_images`, by
   name, each with its `logprobs_entries` (passed first, then measured, then by name), the
   image `side` it sends, and the warning from `caption_setup.provider_warning`. That function
   is also the one behind `analyst_actions._option_warning`, so the card and the panel cannot

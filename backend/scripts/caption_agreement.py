@@ -2,8 +2,8 @@
 
 Answers one question before anything is built into the app: **can a model tell a caption
 that describes its image from one that does not, well enough to point at the worst
-captions in a dataset?** The plan, the rulings and the bar are in
-`docs/dev/analyst-plan/README.md` § Phase 5.
+captions in a dataset?** The bar and the results are in
+`docs/dev/analyst/caption-agreement.md`; the rulings in decision 21's phase 5 amendment.
 
 Three steps, all writing to a work folder **outside the repo** (it holds the dataset's
 captions and file paths, which never go in a tracked file). `build` and the ``vqa`` scoring

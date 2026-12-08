@@ -111,7 +111,7 @@ Each action's own rules, `score`, `move_to_rejects`, `delete_duplicate_copies`,
 `filter_spec` for "Show images", the choices, the detail, the versioning mode, and the
 refusals. It changes nothing; a finding gone since reads `stale: true`.
 
-**Confirm** runs in the plan's order. Every refusal leaves the row `pending`, except the
+**Confirm** runs in this order. Every refusal leaves the row `pending`, except the
 two that make it `stale`:
 
 1. A finding gone since (fixed, dismissed, no longer computed) makes the row `stale`, 409.

@@ -6,8 +6,9 @@
 - **Status:** **Decided** (2026-11-18, by the user) for the rulings below, made in a design
   discussion on 2026-11-17 and 2026-11-18 while designing issue #129. The implementation
   details marked **Leaning** were proposed in the plan and are safe to build on, but the
-  user has not ruled on them one by one. The plan is
-  [analyst-plan/README.md](../analyst-plan/README.md).
+  user has not ruled on them one by one. The plan was a
+  transient folder, retired in 5b-5 once every phase had landed; the amendments below keep
+  its rulings.
 - **Decision:**
   - **An analyst first, actions later.** Crucible gives the LLM facts about one dataset; the
     LLM gives feedback and suggests actions. Performing actions comes last, behind a
@@ -144,3 +145,68 @@
 
     Rejected: a `FilterSpec` parameter for now; a per-provider opt-in or call cap for a
     remote or billed captioner; a free-text model name on the card.
+  - **2026-12-06 to 2026-12-08, by the user: phase 5's caption check.** Measured in 5a and a
+    second measurement (the record is `docs/dev/analyst/caption-agreement.md`), then built
+    in PRs #206 to #209 and 5b-5's wrap-up (`docs/dev/analyst/caption-check.md`). This list
+    has its own numbers, which the caption check's code, tests and docs cite as "ruling N";
+    they are not phase 4's.
+
+    Before 5a, 2026-12-06, on the measurement:
+
+    1. **The tag check is parked.** No dataset in the dev library has tag captions, and
+       tagging one with WD14 to test WD14 is circular. It reopens when a tag-captioned
+       dataset not made by WD14 exists.
+    2. **Gemini 2.5 Flash writes the edited captions**: about 100 caption texts go to Google,
+       never an image.
+    3. **VQAScore is measured only if a local server returns `logprobs` for a vision
+       model.** It did, once a thinking model had room to finish thinking.
+
+    After 5a's run, 2026-12-06:
+
+    4. **VQAScore's "no" answers are also read as a flag.** Superseded by ruling 5.
+    5. **VQAScore's score is read as written**, the probability of yes with its decimals,
+       since the bar was set on the score before the run. It passes narrowly; 5b shows the
+       "no" answers as its finding, stores the log-odds, and starts by measuring again.
+
+    Before 5b, 2026-12-07:
+
+    6. **Images go only to providers whose `send_images` switch is on**, on by default for a
+       local server and off for a remote one. The chat still never sends an image, and
+       captioning is not covered by the switch.
+    7. **The second measurement's box runs llama.cpp**, since its Strata then returned empty
+       `logprobs` (a later Strata returns them: 5b-5's live check read them from one).
+    8. **The second dataset is Warcraft**, read-only, with Gemini edits from caption text
+       only, as ruling 2.
+    9. **5b includes the `check_captions` chat action, and FG-CLIP 2 only if it clears its
+       own bar.** It failed on Warcraft, so it is not built.
+    10. **A token cap is raised, not reported as "unsure"**: a cut-off answer is asked once
+        more at four times the cap, and one still cut off stays unchecked.
+    11. **5b recommends Gemma 4 31B with thinking off and the plain question**, which
+        passed all three parts of the bar on `test2` and raised 7 false alarms in Warcraft's
+        596 reviewed captions.
+
+    While building 5b-1 and 5b-2, 2026-12-07, three rulings with no number: **a stale "no"
+    is not a "no"** to the `no` filter; **billing works like captioning**, with no token
+    budget and no `llm_usage` rows; and **a retry resumes**, keeping `recheck_all` and
+    asking only what the stopped job had not answered since it began.
+
+    For 5b-3 and 5b-4, 2026-12-08:
+
+    12. **The logprobs check runs from the panel as well as Settings**, so a vision model
+        that is not a provider's default can be checked.
+    13. **The verdict shows on the image detail page**, one line under the caption; no
+        gallery badge.
+    14. **The estimate is a count before the start and a time left while running**, from
+        the job's own rate.
+    15. **The `check_captions` card starts on the configuration most of the dataset's
+        current verdicts came from**, else on the measured one, else on nothing.
+    16. **The finished card gives the "no" count**, from the check job's own tallies.
+
+    5b-5's live check on 2026-12-08 ran an unmeasured local model (Qwen 4 35B-A3B on Strata)
+    through every part of it and needed no fix.
+
+    Rejected: CLIP-type models (Long-CLIP, FG-CLIP 2), which catch another image's caption
+    but not one wrong detail; FG-CLIP 2's swap check, which failed on Warcraft; Gemma 4 12B
+    and the negation wording, for their false alarms; sentence-by-sentence scoring, which
+    made every CLIP-type model worse; a column named `*_score`, which would enter the quality
+    job's stale-score rules; moving the image switch into `analyst_privacy`.

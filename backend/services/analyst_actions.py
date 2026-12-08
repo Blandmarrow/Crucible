@@ -1093,7 +1093,7 @@ async def _mark_stale(db: AsyncSession, action_id: int) -> None:
 
 
 async def confirm(db: AsyncSession, chat: Chat, a: ChatAction, body: ActionConfirm) -> ChatAction:
-    """Run a pending action, in the plan's order: check the choice, refuse when
+    """Run a pending action, in this order: check the choice, refuse when
     versioning is off or the dataset is busy, recount, claim the row, queue the job.
     Every refusal leaves the row `pending`, but a finding gone since makes it `stale`."""
     from backend.workers.job_queue import job_queue

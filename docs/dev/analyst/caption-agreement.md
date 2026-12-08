@@ -1,11 +1,11 @@
 # Caption–image agreement
 
 **Status: living.** M12 phase 5a and 5b's second measurement: whether a model can tell a
-caption that describes its image from one that does not. No app code came of it yet; 5b, the
-job and the finding, is planned on the strength of it. This file covers the harness, the test
-sets, the results and what they mean for 5b. The plan and its rulings are in
-[../analyst-plan/README.md](../analyst-plan/README.md) § Phase 5; the family hub is
-[../analyst.md](../analyst.md).
+caption that describes its image from one that does not. 5b, the caption check, was built on
+the strength of it ([caption-check.md](caption-check.md)). This file covers the harness, the
+test sets, the results and what they mean for 5b. The user's rulings are decision 21's phase 5
+amendment ([../decisions/21-dataset-analyst.md](../decisions/21-dataset-analyst.md)); the
+family hub is [../analyst.md](../analyst.md).
 
 ## The harness
 
@@ -119,8 +119,8 @@ their blind spot: Long-CLIP preferred the wrong side (0.24).
   dataset. Two questions never got an answer: the model thought until the 4,096-token cap,
   about 39 s each.
 
-**The verdict: VQAScore passes, narrowly** (the user's ruling of 2026-12-06, the plan's
-ruling 5). The score is read as written, the probability of yes with its decimals, since the
+**The verdict: VQAScore passes, narrowly** (the user's ruling of 2026-12-06, ruling 5
+of decision 21's phase 5 amendment). The score is read as written, the probability of yes with its decimals, since the
 bar was set on the score before the run and reading it as yes or no came after the results.
 Part 1 is 0.86 and part 2 is 37. Part 3 is 8 of 15 exactly at the bar: the six clear
 mistakes and the two captions describing absent things, which the user's review called

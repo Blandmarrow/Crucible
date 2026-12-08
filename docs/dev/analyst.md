@@ -3,8 +3,8 @@
 M12, the dataset analyst ([decision 21](decisions/21-dataset-analyst.md)): Crucible works out
 the facts about one dataset itself, and an LLM (phase 2 onward) explains them and suggests
 what to do. This file is the family's entry point; the tables below route from a code path to
-the file in `docs/dev/analyst/` that owns it. The design and the phases still to build are in
-[analyst-plan/README.md](analyst-plan/README.md). The `GET /images/` filters a finding links
+the file in `docs/dev/analyst/` that owns it. The rulings behind each phase are decision 21's amendments; the design plan was retired once
+every phase had landed. The `GET /images/` filters a finding links
 through are `docs/dev/image-filters.md`; the Stats cache and index pin the report reuses are
 `docs/dev/statistics.md`; the snapshot row it records on is `docs/dev/versioning/storage.md`. How a user reads the pages is `docs/analyst.md` (health and notes) and `docs/analyst-chat.md` (the chat).
 
@@ -20,13 +20,13 @@ through are `docs/dev/image-filters.md`; the Stats cache and index pin the repor
 | [proposals.md](analyst/proposals.md) | Note proposals: the `crucible-notes` block and its parser, numbers resolved through the reply's manifest, `chat_proposals`, accept, reject and undo, the notes' chat columns, the suggestion cards and "Ask it to note this" |
 | [actions.md](analyst/actions.md) | Actions (phase 4): the `crucible-actions` block and its parser, which actions are kept, `chat_actions`, the registry, preview and confirm's refusals, the `analyst_action` job behind its snapshot, the startup sweep, the confirm card (`ActionList`) and what refreshes it |
 | [action-kinds.md](analyst/action-kinds.md) | Each action's own rules: `score`'s checks and aesthetic model, `move_to_rejects`' folder and flag, `delete_duplicate_copies`' Keep best and Keep first, `caption_uncaptioned`'s saved setup and model list (`caption_setup.py`), `check_captions`' model list and the verdicts it starts on, and their tests |
-| [trials.md](analyst/trials.md) | The model trials: `scripts/analyst_trials.py`, its six conversations and what passes, the results per model, what the trials showed |
+| [trials.md](analyst/trials.md) | The model trials: `scripts/analyst_trials.py`, its seven conversations and what passes, the results per model, what the trials showed |
 | [tools.md](analyst/tools.md) | Tool calls (phase 3): the stream's `tools` and `ToolCallBuffer`, the per-model tool-call probe, `tools_probe` and `tools_ok`, when a verdict is stored and when it is cleared |
 | [tool-registry.md](analyst/tool-registry.md) | The tools (phase 3c): `ContextItem` and `render_tool_result`, the tools' privacy filter; the registry, `offered`, `tool_specs` and `run_tool`; each tool and what it sends; adding a tool |
 | [tool-loop.md](analyst/tool-loop.md) | The tool loop (phase 3d): who gets tools, rounds and their caps, usage per round, the budget between rounds, `chat_tool_calls`, the manifest merge that history reads, the `tool_call` and `tool_result` events |
 | [chat-ui.md](analyst/chat-ui.md) | The chat page: `chatStore` and the stream outside React, resume, rendering a reply (markdown, no images, finding chips, the strip), the controls that save as you use them, Settings → Analyst |
 | [caption-agreement.md](analyst/caption-agreement.md) | Caption–image agreement (phase 5a and 5b's second measurement): the offline harness `caption_agreement.py`, its test sets and pinned models, the CLIP-type and VQAScore results, the user's reviews, Warcraft as the false-alarm test, the FG-CLIP 2 swap check, what 5b needs |
-| [caption-check.md](analyst/caption-check.md) | The caption check (phase 5b): the `caption_match_*` columns and `caption_hash`, staleness as a comparison, the `caption_match` filter and sort, the snapshot mirror and rebuild paths, `send_images`, the logprobs probe and `yes_no_logprobs.py` |
+| [caption-check.md](analyst/caption-check.md) | The caption check (phase 5b): the `caption_match_*` columns and `caption_hash`, staleness as a comparison, the `caption_match` filter and sort, the snapshot mirror and rebuild paths, `send_images`, the logprobs probe and `yes_no_logprobs.py`, the `caption_check` job, its two findings, the panel, the live check |
 
 ## Where things live
 
@@ -61,3 +61,15 @@ and useful with no LLM at all: a later phase may rank, explain or act on finding
 invent one. Phase 2 adds the second rule, a CLAUDE.md key invariant: everything an LLM sees
 about a dataset is built by `analyst_context.build_context`, and its privacy filter is applied
 there and nowhere else (`analyst/chat.md` § `build_context`: the one choke point).
+
+## Open questions
+
+Carried from the design plan when it was retired, none blocking:
+
+- **Panes or an overlay** for a chat visible at all times. Panes are the answer so far
+  ("Open beside", `analyst/chat-ui.md`); decision 21 names the overlay as a revisit trigger.
+- **Which local models are good enough.** Gemini 2.5 Flash, Qwen 3.8 27B and Qwen 4 35B-A3B
+  pass the trials (`analyst/trials.md`); smaller local models are untested.
+- **Whether the system prompt becomes user-editable** through the app-stored prompts (M5).
+- **Chats across several datasets** ("compare these two"): one dataset per chat until asked
+  for, also a revisit trigger of decision 21's.

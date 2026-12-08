@@ -186,5 +186,8 @@ confirmation. Crucible enforces what the LLM sees, budgets are in tokens, the ch
 in the split-view panes first, and nothing reaches `main`, docs included, until the whole
 feature is done on `feat/analyst`. Amended 2026-11-19 by the user for phase 3: a tool call
 is a row of its own table, earlier tool results are not resent, and the image filter
-builder stays put until M4 lands. Full record:
+builder stays put until M4 lands. Amended for phase 4 (2026-12-05 and 06: actions are a
+fenced block behind a card that snapshots first) and phase 5 (2026-12-06 to 08: the caption
+check, images sent only to providers with Send images on, Gemma 4 31B with thinking off
+recommended). Full record:
 [decisions/21-dataset-analyst.md](decisions/21-dataset-analyst.md).

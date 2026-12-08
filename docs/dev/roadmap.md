@@ -31,21 +31,23 @@ restates its stages.
    linking the record that holds the full text.
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-08, 5b-4 merged)
+## Next session (updated 2026-12-08, 5b-5 in review)
 
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done.
 
-1. **Next is 5b-5**, trials and wrap-up: a live check in the real app on a throwaway
-   instance with a real vision model, the decision 21 amendment (the rulings of 2026-12-07
-   and 2026-12-08), § 5b moved out of the plan, and the roadmap
-   ([§ 5b](analyst-plan/README.md#5b--the-caption-check)). Then the final PR to `main`.
-2. **This file and `persistence.md` are over budget**: their splits run on a branch off
+1. **5b-5 is in PR #PRNUM** into `feat/analyst`: the live check with Qwen 4 on Strata (record:
+   `docs/dev/analyst/caption-check.md` § The live check), the `actions-check` trial, decision
+   21's phase 5 amendment, and the M12 plan folder retired. Merge once CI is green and the
+   user agrees.
+2. **Then the final PR from `feat/analyst` to `main`**, with the user docs complete: the
+   `doc-maintenance` skill's end-of-branch audit against `main` first, then `qa-smoke`.
+3. **This file and `persistence.md` are over budget**: their splits run on a branch off
    `main` (`docs/dev/pending-splits.md`) before they grow again.
-3. **CLAUDE.md is nearly full**: about 6,465 of 6,500 words here. 5b-4 added no invariant,
-   and 5b-5 adds none unless review finds one.
-4. **Merge `main` into `feat/analyst` regularly**; migrations only on a throwaway database.
-   The previous blocks are in
+4. **CLAUDE.md is nearly full**: about 6,465 of 6,500 words here. 5b-5 added no invariant.
+5. **Merge `main` into `feat/analyst` regularly**, running `python scripts/check_migrations.py`
+   after each (Alembic heads can fork with no file in conflict); migrations only on a throwaway
+   database. The previous blocks are in
    [roadmap-archive/handoff-2026-12-08.md](roadmap-archive/handoff-2026-12-08.md).
 
 ## Now
@@ -53,7 +55,7 @@ docs included, until the whole feature is done.
 ### M12 — Dataset analyst
 
 Issue #129, expanded on 2026-11-18 under [decision 21](decisions/21-dataset-analyst.md).
-Plan: [analyst-plan/README.md](analyst-plan/README.md). Gate: every phase below merged into
+Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendments. Gate: every phase below merged into
 `feat/analyst` with its tests and docs, then one PR to `main`. Each phase is a branch off
 `feat/analyst`, reviewed by Opus before it merges back.
 
@@ -97,19 +99,19 @@ Plan: [analyst-plan/README.md](analyst-plan/README.md). Gate: every phase below 
     `docs/dev/analyst/actions.md` § The card; three rulings of 2026-12-06 there): PR #199 into
     `feat/analyst`, 2026-12-06.
   - [x] 4c, `move_to_rejects` and `delete_duplicate_copies` (record: `docs/dev/analyst/actions.md`;
-    rulings 6 to 9 of 2026-12-06 in the plan): PR #200 into `feat/analyst`, 2026-12-06.
+    rulings 6 to 9 of 2026-12-06 in decision 21's phase 4 amendment): PR #200 into `feat/analyst`, 2026-12-06.
   - [x] 4d, `caption_uncaptioned`, the first card choice of a captioning model (record:
-    `docs/dev/analyst/actions.md`; rulings 10 to 13 of 2026-12-06 in the plan): PR #201 into
+    `docs/dev/analyst/actions.md`; rulings 10 to 13 of 2026-12-06 in decision 21's phase 4 amendment): PR #201 into
     `feat/analyst`, 2026-12-06.
   - [x] 4e, the trials with two action conversations, the decision 21 amendment, the
     CLAUDE.md invariant, the `actions.md` split, and an action named alone read as its one
     finding (record: `docs/dev/analyst/trials.md`): PR #202 into `feat/analyst`, 2026-12-06.
-- [ ] Phase 5: measure caption–image agreement, then build what measures well
-  ([§ Phase 5](analyst-plan/README.md#phase-5--captionimage-agreement-measure-first);
-  rulings of 2026-12-06 there), planned on 2026-12-06 in PR #203:
+- [x] Phase 5: measure caption–image agreement, then build what measures well (record:
+  `docs/dev/analyst/caption-agreement.md` and `caption-check.md`; rulings: decision 21's
+  amendment of 2026-12-06 to 2026-12-08), planned on 2026-12-06 in PR #203:
   - [x] 5a, the measurement, with no app code (record: `docs/dev/analyst/caption-agreement.md`;
-    ruling 5 in the plan): PR #204 into `feat/analyst`, 2026-12-06.
-  - [ ] 5b, the caption check, in five PRs after the second measurement (record:
+    ruling 5 in decision 21's phase 5 amendment): PR #204 into `feat/analyst`, 2026-12-06.
+  - [x] 5b, the caption check, in five PRs after the second measurement (record:
     `docs/dev/analyst/caption-agreement.md`; rulings 6 to 11), planned in PR #205.
     - [x] 5b-1, storage and providers (record: `docs/dev/analyst/caption-check.md`; a stale
       "no" is not a "no", the user's ruling of 2026-12-07): PR #206 into `feat/analyst`,
@@ -117,9 +119,13 @@ Plan: [analyst-plan/README.md](analyst-plan/README.md). Gate: every phase below 
     - [x] 5b-2, the job and the findings (record: `docs/dev/analyst/caption-check.md` § The
       job; three rulings of 2026-12-07 there): PR #207 into `feat/analyst`, 2026-12-07.
     - [x] 5b-3, the UI (record: `docs/dev/analyst/caption-check.md` § The panel; rulings 12
-      to 14 of 2026-12-08 in the plan): PR #208 into `feat/analyst`, 2026-12-08.
+      to 14 of 2026-12-08 in decision 21's phase 5 amendment): PR #208 into `feat/analyst`, 2026-12-08.
     - [x] 5b-4, the `check_captions` chat action (record: `docs/dev/analyst/action-kinds.md`
-      § `check_captions`; rulings 15 and 16 of 2026-12-08 in the plan): PR #209 into
+      § `check_captions`; rulings 15 and 16 of 2026-12-08 in decision 21's phase 5 amendment): PR #209 into
+      `feat/analyst`, 2026-12-08.
+    - [x] 5b-5, trials and wrap-up: the live check with Qwen 4 on Strata, the `actions-check`
+      trial, decision 21's phase 5 amendment and the plan folder retired (record:
+      `docs/dev/analyst/caption-check.md` § The live check, `trials.md`): PR #PRNUM into
       `feat/analyst`, 2026-12-08.
 - [ ] The final PR from `feat/analyst` to `main`, with the user docs complete.
 

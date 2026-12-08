@@ -67,13 +67,16 @@ analyst only ever suggests.
 
 ## Which model to use
 
-The analyst has been tried on two models, with six fixed conversations: ranking what to
+The analyst has been tried on three models, with seven fixed conversations: ranking what to
 fix, recording a decision, removing an open item, looking up the captions behind a finding,
-and suggesting two actions (captioning the uncaptioned images, and scoring the unscored
-ones). Both passed all six:
+and suggesting three actions (captioning the uncaptioned images, scoring the unscored ones,
+and checking the captions not checked yet). These passed:
 
-- **Gemini 2.5 Flash**, a hosted model, through its OpenAI-compatible address.
-- **Qwen 3.8 27B**, a local model in LM Studio.
+- **Gemini 2.5 Flash**, a hosted model, through its OpenAI-compatible address: the first
+  six. The caption check came later and has not been tried on it.
+- **Qwen 3.8 27B**, a local model in LM Studio: the first six, likewise.
+- **Qwen 4 35B-A3B**, a local model on a Strata server: all seven, in four runs out of five.
+  In the other run it asked before suggesting the caption check.
 
 A model sometimes suggests an action you did not ask for. Nothing runs until you confirm it,
 so Reject it and carry on.
@@ -82,7 +85,8 @@ If you run a local model in LM Studio, load it with a context of about 32,000 to
 larger context can overflow the graphics card's memory and make every reply far slower.
 
 Smaller local models have not been tried yet. A model that reasons before it answers
-needs a generous Max tokens; both above ran at 16,000.
+needs a generous Max tokens; all three above passed at 16,000 (Qwen 4's other run had
+4,096, and needed far less).
 
 ## Tools
 
@@ -101,8 +105,8 @@ see exactly what was sent. The boxes in **What gets sent** apply to lookups too,
 dialog lists the tools this chat may use. With Captions off the analyst cannot read
 captions, and a search by text is refused while File names are off, since it would match
 them. A reply looks things up in four steps at most, a few lookups each, and every step
-counts toward the budgets. A model that has not passed the check chats without tools. Gemini 2.5 Flash and
-Qwen 3.8 27B pass it.
+counts toward the budgets. A model that has not passed the check chats without tools. Gemini 2.5 Flash,
+Qwen 3.8 27B and Qwen 4 35B-A3B pass it.
 
 ## Budgets
 

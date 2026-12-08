@@ -289,6 +289,7 @@ function ChatView({ chat, datasetId, providers, onDeleted }: {
         blockedReason={blockedReason}
         budget={provider ? preview?.budget : undefined}
         estimate={preview?.manifest.estimated_tokens}
+        context={provider ? preview?.context : undefined}
       />
 
       {showContext && (

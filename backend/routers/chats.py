@@ -26,7 +26,7 @@ from backend.schemas.chat import (
     ProposalOut,
     SendRequest,
 )
-from backend.services import analyst_actions, chat_runner, note_proposals
+from backend.services import analyst_actions, chat_runner, context_window, note_proposals
 from backend.services.analyst_context import build_context
 
 router = APIRouter(tags=["chats"])
@@ -133,14 +133,20 @@ async def delete_chat(chat_id: str, db: AsyncSession = Depends(get_db)):
 
 @router.post("/chats/{chat_id}/preview-context", response_model=PreviewOut)
 async def preview_context(chat_id: str, body: PreviewRequest, db: AsyncSession = Depends(get_db)):
-    """Exactly what the next send would use (the same `build_context` call), and where
-    the budgets stand for it."""
+    """Exactly what the next send would use (the same `build_context` call), where the
+    budgets stand for it, and how it sits in the model's context window."""
     chat = await _get_chat(db, chat_id)
     built = await build_context(db, chat, draft=body.draft)
     provider = await db.get(OpenAIProvider, chat.provider_id) if chat.provider_id else None
     estimate = chat_runner.send_estimate(built.manifest.estimated_tokens, provider)
     budget = await chat_runner.budget_status(db, chat, provider, estimate)
-    return PreviewOut(messages=built.messages, manifest=built.manifest, privacy=built.privacy, budget=budget)
+    context = None
+    if provider is not None:
+        window = await context_window.detect(provider, chat.model or provider.default_model or None)
+        context = chat_runner.context_status(
+            built.manifest.estimated_tokens, provider, window, tools_offered=bool(built.tools))
+    return PreviewOut(messages=built.messages, manifest=built.manifest, privacy=built.privacy, budget=budget,
+                      context=context)
 
 
 def _event_stream(run: "chat_runner._Run") -> EventSourceResponse:

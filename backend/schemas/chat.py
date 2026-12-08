@@ -5,8 +5,9 @@ from pydantic import BaseModel, Field, computed_field, field_validator
 
 from backend.schemas import UtcDatetime
 
-# What the analyst's context can carry, each behind its own toggle. `images` is reserved
-# for a vision phase and is never sent; a request to turn it on is refused.
+# What the analyst's context can carry, each behind its own toggle. The chat never sends
+# `images`: it reads captions, not pixels, and a request to turn it on is refused. Only
+# the caption check sends images, under the provider's own `send_images` switch.
 PrivacyCategory = Literal["numbers", "identity", "notes", "tags", "captions", "file_names", "images"]
 PRIVACY_CATEGORIES: tuple[str, ...] = ("numbers", "identity", "notes", "tags", "captions", "file_names", "images")
 RESERVED_CATEGORIES = frozenset({"images"})
@@ -21,7 +22,7 @@ def check_privacy(value: dict[str, bool] | None) -> dict[str, bool] | None:
         raise ValueError(f"Unknown privacy categories: {', '.join(sorted(unknown))}")
     for cat in RESERVED_CATEGORIES:
         if value.get(cat):
-            raise ValueError(f"'{cat}' cannot be sent yet")
+            raise ValueError(f"'{cat}' is never sent by the chat")
     return value
 
 
@@ -257,11 +258,31 @@ class BudgetOut(BaseModel):
     would_exceed: bool
 
 
+class ContextOut(BaseModel):
+    """How the next send sits in the model's context window, for the composer's meter.
+    A warning only: nothing here refuses a send (the user's ruling of 2026-12-08)."""
+
+    # The window, or None when neither the user nor the server gave one.
+    window: int | None
+    source: Literal["typed", "server", "not_loaded", "unknown"]
+    detail: str
+    # The request's estimate (characters ÷ 4), as `manifest.estimated_tokens`.
+    prompt: int
+    # Room the reply needs: the provider's Max tokens, plus the tool results a reply that
+    # uses tools may add to its later requests.
+    reply_reserve: int
+    # ok; tight (prompt + reserve > window: the reply may be cut off); over (prompt >
+    # window: the server will refuse it or cut it); unknown (no window).
+    state: Literal["ok", "tight", "over", "unknown"]
+
+
 class PreviewOut(BaseModel):
     messages: list[ContextMessage]
     manifest: ContextManifest
     privacy: dict[str, bool]
     budget: BudgetOut
+    # None when the chat has no provider yet.
+    context: ContextOut | None = None
 
 
 class SendRequest(BaseModel):

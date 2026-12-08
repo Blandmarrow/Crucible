@@ -93,6 +93,7 @@ def test_usage_counts_message_text_not_image_bytes():
     ("refusal", REFUSAL_TEXT, "stop"),
     ("empty", "", "stop"),
     ("length", LENGTH_TEXT, "length"),
+    ("context-full", LENGTH_TEXT, "length"),
     ("notes", NOTES_TEXT, "stop"),
     ("notes-malformed", NOTES_MALFORMED_TEXT, "stop"),
 ])
@@ -104,6 +105,37 @@ def test_text_presets_plain_and_streamed(marker, text, finish):
     chunks, streamed = asyncio.run(_stream(fake.openai_client(), _say(f"[[fake:{marker}]] go")))
     assert streamed == text
     assert chunks[-1].choices[0].finish_reason == finish
+
+
+def test_length_spends_max_tokens_and_a_full_context_does_not():
+    fake = FakeLLM()
+    cut = asyncio.run(_complete(fake.openai_client(), _say("[[fake:length]] go"), max_tokens=300))
+    assert cut.usage.completion_tokens == 300
+    full = asyncio.run(_complete(fake.openai_client(), _say("[[fake:context-full]] go"), max_tokens=300))
+    assert full.usage.completion_tokens < 300
+
+
+def test_a_context_overflow_is_llama_cpps_400():
+    fake = FakeLLM()
+    with pytest.raises(openai.BadRequestError) as err:
+        asyncio.run(_complete(fake.openai_client(), _say("[[fake:overflow]] go")))
+    assert "exceeds the available context size" in str(err.value)
+    assert err.value.type == "exceed_context_size_error"
+
+
+def test_context_sizes_are_served_only_when_set():
+    async def get(fake, path):
+        async with httpx.AsyncClient(transport=fake.transport()) as client:
+            return await client.get(f"http://fake-llm.test{path}")
+
+    fake = FakeLLM()
+    assert asyncio.run(get(fake, "/slots")).status_code == 404
+    assert "meta" not in asyncio.run(get(fake, "/v1/models")).json()["data"][0]
+    fake.slots_n_ctx = 8192
+    fake.n_ctx["fake-chat"] = 4096
+    assert asyncio.run(get(fake, "/slots")).json()[0]["n_ctx"] == 8192
+    assert asyncio.run(get(fake, "/props")).json()["default_generation_settings"]["n_ctx"] == 8192
+    assert asyncio.run(get(fake, "/v1/models")).json()["data"][0]["meta"] == {"n_ctx": 4096}
 
 
 def test_a_marker_counts_only_in_the_last_user_message():

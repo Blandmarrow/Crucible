@@ -46,9 +46,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.ml import openai_compat_captioner
 from backend.ml.chat_stream import ChatStreamError, stream_chat
 from backend.models import Chat, ChatMessage, ChatToolCall, Dataset, LlmUsage, OpenAIProvider
-from backend.schemas.chat import BudgetOut, ChatMessageOut, ToolCallOut
+from backend.schemas.chat import BudgetOut, ChatMessageOut, ContextOut, ToolCallOut
 from backend.schemas.openai_provider import provider_is_billed
-from backend.services import analyst_actions, analyst_tools, health_service, llm_limiter, note_proposals
+from backend.services import (
+    analyst_actions, analyst_tools, context_window, health_service, llm_limiter, note_proposals,
+)
 from backend.services.analyst_context import CHARS_PER_TOKEN, build_context, render_tool_result
 from backend.services.threshold_service import get_thresholds
 
@@ -209,6 +211,61 @@ def send_estimate(input_tokens: int, provider: OpenAIProvider | None) -> int:
     return input_tokens + (provider.max_tokens if provider is not None else 0)
 
 
+# --- The context window ------------------------------------------------------------------
+
+# A reply that ended at `finish_reason: "length"` having written less than this share of
+# Max tokens was not stopped by Max tokens: the model's context filled up first.
+MAX_TOKENS_SHARE = 0.95
+
+
+def context_status(prompt: int, provider: OpenAIProvider, window: "context_window.ContextWindow",
+                   tools_offered: bool) -> ContextOut:
+    """How a send of about `prompt` tokens sits in the window, for the composer's meter.
+    The reserve adds the tool results a reply that uses tools may send in its later
+    requests (`TOOL_TURN_MAX_CHARS`), since each round re-sends the whole history."""
+    reserve = int(provider.max_tokens) + (estimate_tokens(TOOL_TURN_MAX_CHARS) if tools_offered else 0)
+    if window.tokens is None:
+        state = "unknown"
+    elif prompt > window.tokens:
+        state = "over"
+    elif prompt + reserve > window.tokens:
+        state = "tight"
+    else:
+        state = "ok"
+    return ContextOut(window=window.tokens, source=window.source, detail=window.detail,
+                      prompt=prompt, reply_reserve=reserve, state=state)
+
+
+def overflow_detail(prompt: int, window: int | None, server_text: str) -> str:
+    """The stored message of a request the server refused as too big for its context."""
+    size = f"the model's context of {window:,} tokens" if window else "the model's context"
+    return (f"This chat's request, about {prompt:,} tokens, is too big for {size}. Start a new chat, "
+            f"or send less: turn categories off under What gets sent. The server said: {server_text}")
+
+
+def length_ending(tokens_in: int | None, tokens_out: int | None, max_tokens: int,
+                  window: int | None) -> tuple[str, str]:
+    """(error_kind, detail) for a reply that ended at `finish_reason: "length"`.
+
+    Max tokens and a full context end a reply the same way, so the reply's own size tells
+    them apart: one that wrote well under Max tokens was stopped by the context. With no
+    usage from the server the sizes are guesses, and the message names both causes."""
+    if tokens_in is None or tokens_out is None:
+        return "length", ("The reply was cut off, by the provider's Max tokens or by the model's context "
+                          "filling up (Settings → LLM Providers).")
+    if tokens_out < MAX_TOKENS_SHARE * max_tokens:
+        used = (f"the request took {tokens_in:,} tokens and the reply {tokens_out:,}, well under "
+                f"Max tokens ({max_tokens:,})")
+        # Said for certain only when the numbers reach the window: a server's own output
+        # cap (llama.cpp's `-n`) also ends a reply early.
+        if window and tokens_in + tokens_out >= MAX_TOKENS_SHARE * window:
+            return "context_full", (f"The reply was cut off when the model's context of {window:,} tokens "
+                                    f"filled up: {used}. Start a new chat, or send less.")
+        return "context_full", (f"The reply was cut off before Max tokens, so the model's context probably "
+                                f"filled up: {used}. Start a new chat, or send less.")
+    return "length", "The reply was cut off by the provider's Max tokens (Settings → LLM Providers)."
+
+
 # --- Starting a send -------------------------------------------------------------------
 
 
@@ -263,10 +320,12 @@ async def _start(db: AsyncSession, chat: Chat, content: str, provider: OpenAIPro
     await db.commit()
 
     cfg = provider_snapshot(provider)
+    # Only for the wording of a reply that outgrew it; cached, and never raises.
+    window = (await context_window.detect(provider, model)).tokens
     run = _Run(chat_id=chat.id, dataset_id=chat.dataset_id, message_id=reply.id, user_message_id=user_msg.id)
     _runs[reply.id] = run
     messages = [m.model_dump() for m in built.messages]
-    run.task = asyncio.create_task(_execute(run, cfg, model, messages, built.tools, built.privacy))
+    run.task = asyncio.create_task(_execute(run, cfg, model, messages, built.tools, built.privacy, window))
     return run
 
 
@@ -398,7 +457,10 @@ async def _run_tools(run: _Run, rnd: int, calls: list, privacy: dict[str, bool])
 
 async def _execute(
     run: _Run, cfg: _Provider, model: str, messages: list[dict], tools: list[dict], privacy: dict[str, bool],
+    window: int | None = None,
 ) -> None:
+    """`window` is the model's context size when known, for the wording of a reply that
+    outgrew it (`overflow_detail`, `length_ending`); it changes nothing else."""
     status, error_kind, detail = "complete", None, None
     # The current call's state, reset when a tool round's usage is recorded.
     opened = sent = refused = False
@@ -499,8 +561,7 @@ async def _execute(
             # The last call's text: earlier rounds' "Let me look." is no answer.
             answer = "".join(run.parts[round_start:])
             if result.finish_reason == "length":
-                error_kind = "length"
-                detail = "The reply was cut off by the provider's Max tokens (Settings → LLM Providers)."
+                error_kind, detail = length_ending(result.tokens_in, result.tokens_out, cfg.max_tokens, window)
                 if not run.text.strip():
                     status = "error"
             elif not answer.strip() and result.tool_calls:
@@ -510,6 +571,8 @@ async def _execute(
                 status, error_kind, detail = "error", "empty", "The model sent back an empty reply."
     except ChatStreamError as exc:
         status, error_kind, detail = "error", exc.kind, scrub(str(exc), cfg.api_key)
+        if exc.kind == "context":
+            detail = scrub(overflow_detail(estimate_tokens(prompt_chars), window, str(exc)), cfg.api_key)
         opened = opened or exc.opened
         refused = exc.refused
         logger.warning("Analyst chat %s: the call failed (%s)", run.chat_id, exc.kind)

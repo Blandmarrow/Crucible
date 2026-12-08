@@ -1,10 +1,11 @@
 import { useId, useState } from "react";
-import type { Budget } from "../../api/chats";
+import type { Budget, ContextFit } from "../../api/chats";
+import ContextMeter from "./ContextMeter";
 
 /** The message box: Enter sends, Shift+Enter starts a new line. While a reply is
- *  being written, Send becomes Stop. The line under it is the budget for a billed
- *  provider, or the token estimate for a free one. */
-export default function Composer({ draft, onDraft, onSend, onStop, writing, stopping, canStop, canSend, blockedReason, budget, estimate }: {
+ *  being written, Send becomes Stop. Under it, the context meter, then the budget for a
+ *  billed provider. The meter only warns: Send stays on whatever it says. */
+export default function Composer({ draft, onDraft, onSend, onStop, writing, stopping, canStop, canSend, blockedReason, budget, estimate, context }: {
   draft: string;
   onDraft: (v: string) => void;
   /** Resolves true when the message was accepted, so the box can clear. */
@@ -19,6 +20,8 @@ export default function Composer({ draft, onDraft, onSend, onStop, writing, stop
   blockedReason: string | null;
   budget: Budget | undefined;
   estimate: number | undefined;
+  /** How the next send sits in the model's context window; absent with no provider. */
+  context?: ContextFit | null;
 }) {
   const id = useId();
   const [sending, setSending] = useState(false);
@@ -54,8 +57,9 @@ export default function Composer({ draft, onDraft, onSend, onStop, writing, stop
           }
         }}
       />
+      {context && !blockedReason && <ContextMeter fit={context} />}
       <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-        <BudgetLine budget={budget} estimate={estimate} blockedReason={blockedReason} />
+        <BudgetLine budget={budget} estimate={estimate} blockedReason={blockedReason} hasMeter={!!context} />
         {writing ? (
           <button className="btn" onClick={onStop} disabled={stopping || !canStop} style={{ marginLeft: "auto" }}>
             {stopping ? "Stopping…" : "Stop"}
@@ -70,12 +74,18 @@ export default function Composer({ draft, onDraft, onSend, onStop, writing, stop
   );
 }
 
-function BudgetLine({ budget, estimate, blockedReason }: { budget: Budget | undefined; estimate: number | undefined; blockedReason: string | null }) {
+function BudgetLine({ budget, estimate, blockedReason, hasMeter }: {
+  budget: Budget | undefined; estimate: number | undefined; blockedReason: string | null;
+  /** The context meter above already shows the token estimate. */
+  hasMeter: boolean;
+}) {
   const style = { fontSize: 11.5, color: "var(--fg-dim)", minWidth: 0 } as const;
   if (blockedReason) return <span style={{ ...style, color: "var(--warn)" }}>{blockedReason}</span>;
-  if (!budget) return <span style={style}>{estimate ? `About ${estimate.toLocaleString()} tokens of context` : ""}</span>;
+  if (!budget) return <span style={style}>{estimate && !hasMeter ? `About ${estimate.toLocaleString()} tokens of context` : ""}</span>;
   if (!budget.billed) {
-    return <span style={style}>About {(estimate ?? 0).toLocaleString()} tokens of context · a free provider, so no budget applies</span>;
+    return hasMeter
+      ? <span style={style}>A free provider, so no budget applies</span>
+      : <span style={style}>About {(estimate ?? 0).toLocaleString()} tokens of context · a free provider, so no budget applies</span>;
   }
   const line = `Up to ${budget.estimate.toLocaleString()} tokens · this chat ${budget.chat_used.toLocaleString()} of ${budget.chat_budget.toLocaleString()} · today ${budget.day_used.toLocaleString()} of ${budget.day_budget.toLocaleString()}`;
   if (budget.would_exceed) {

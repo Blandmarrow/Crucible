@@ -14,6 +14,17 @@ _LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "[::1]"}
 # (decision 16).
 MAX_CONCURRENT_REQUESTS = 16
 
+# The smallest typed context size accepted. Below it the system prompt alone would not
+# fit, so a smaller number is a typo, not a model. 0 means "detect" (stored as NULL).
+MIN_CONTEXT_TOKENS = 512
+
+
+def _check_context_tokens(v: int | None) -> int | None:
+    if v is not None and 0 < v < MIN_CONTEXT_TOKENS:
+        raise ValueError(
+            f"A context size must be at least {MIN_CONTEXT_TOKENS} tokens, or 0 to detect it")
+    return v
+
 
 def _is_remote(base_url: str) -> bool:
     try:
@@ -136,6 +147,15 @@ class LogprobsProbeOut(LogprobsProbeEntry):
     model: str
 
 
+class ContextWindowOut(BaseModel):
+    """`services/context_window.detect`'s answer for one model. `tokens` is None unless
+    the source is `typed` or `server`."""
+    model: str
+    tokens: int | None
+    source: Literal["typed", "server", "not_loaded", "unknown"]
+    detail: str
+
+
 class OpenAIProviderCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=255)
     base_url: str = Field(..., min_length=1, max_length=1024)
@@ -157,11 +177,19 @@ class OpenAIProviderCreate(BaseModel):
     send_images: bool | None = None
     # None = follow `billed` (NULL in the column); see OpenAIProvider.analyst_privacy.
     analyst_privacy: dict[str, bool] | None = None
+    # None or 0 = detect it from the server (NULL in the column); see
+    # OpenAIProvider.context_tokens.
+    context_tokens: int | None = Field(default=None, ge=0, le=2**31 - 1)
 
     @field_validator("base_url")
     @classmethod
     def _strip_trailing_slash(cls, v: str) -> str:
         return v.rstrip("/")
+
+    @field_validator("context_tokens")
+    @classmethod
+    def _context_tokens(cls, v: int | None) -> int | None:
+        return _check_context_tokens(v) or None
 
     @field_validator("analyst_privacy")
     @classmethod
@@ -190,11 +218,19 @@ class OpenAIProviderUpdate(BaseModel):
     # NULL (follow `billed`). The router pops the flag before its setattr loop.
     analyst_privacy: dict[str, bool] | None = None
     analyst_privacy_reset: bool = False
+    # None = unchanged (exclude_none); 0 = back to detecting it (NULL), which the router
+    # maps, since exclude_none could not carry a None through.
+    context_tokens: int | None = Field(default=None, ge=0, le=2**31 - 1)
 
     @field_validator("base_url")
     @classmethod
     def _strip_trailing_slash(cls, v: str | None) -> str | None:
         return v.rstrip("/") if v else v
+
+    @field_validator("context_tokens")
+    @classmethod
+    def _context_tokens(cls, v: int | None) -> int | None:
+        return _check_context_tokens(v)
 
     @field_validator("analyst_privacy")
     @classmethod
@@ -225,6 +261,8 @@ class OpenAIProviderOut(BaseModel):
     sends_images: bool
     # The logprobs probe's verdict per model; see OpenAIProvider.logprobs_probe.
     logprobs_probe: dict[str, LogprobsProbeEntry] = Field(default_factory=dict)
+    # The typed context size; None = detect it (GET /providers/{id}/context-window).
+    context_tokens: int | None = None
     created_at: UtcDatetime
 
     model_config = {"from_attributes": True}
@@ -254,5 +292,6 @@ class OpenAIProviderOut(BaseModel):
             send_images=getattr(row, "send_images", None),
             sends_images=provider_sends_images(row),
             logprobs_probe=logprobs_entries(row),
+            context_tokens=getattr(row, "context_tokens", None),
             created_at=row.created_at,
         )

@@ -13,7 +13,8 @@ evaluation) and how long the stream may go quiet after that (`idle_s`). Each is 
 one step of the stream with `asyncio.wait_for`.
 
 Errors are sorted by `prompt_generator._classify` (`transient`, `rejected`, `fatal`), plus
-`timeout` for the two limits here. See docs/dev/analyst/sending.md.
+`timeout` for the two limits here and `context` for a request the server refused as too
+big for the model's context (`is_context_overflow`). See docs/dev/analyst/sending.md.
 
 **Tool calls (M12 phase 3).** With `tools`, the request offers them and the stream's
 `tool_calls` deltas are put back together by `ToolCallBuffer`; a tool-call piece counts as
@@ -24,6 +25,40 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from backend.ml.prompt_generator import _classify, _status
+
+
+# How servers word a request too big for the model's context, lower-cased. A fixed
+# substring list, matched with `in`: no regex, so nothing here can backtrack.
+_OVERFLOW_PHRASES = (
+    "exceed_context_size_error",            # llama.cpp's error type
+    "exceeds the available context size",   # llama.cpp's message
+    "exceeds the context window",           # Strata: "request exceeds the context window: prompt (N tokens)…"
+    "context_length_exceeded",              # OpenAI's error code
+    "maximum context length",               # OpenAI's and vLLM's message
+    "context length of only",               # older LM Studio: "...loaded with context length of only N tokens"
+    # LM Studio, measured 2026-12-08, sent mid-stream with no status: "The number of tokens
+    # to keep from the initial prompt is greater than the context length (n_keep: N>= n_ctx: M)".
+    "greater than the context length",
+    "prompt is too long",                   # Anthropic-style endpoints
+)
+
+
+def is_context_overflow(exc: BaseException) -> bool:
+    """Whether a failure is the server saying the request does not fit the model's
+    context. Read from the message, since each server words it its own way and the
+    status (400, 413, sometimes 500) says nothing on its own. The SDK's text is the
+    message alone, so the error's `code` and `type` are read too: llama.cpp names the
+    case in `type` (`exceed_context_size_error`), OpenAI in `code`."""
+    parts = [str(exc), getattr(exc, "code", None), getattr(exc, "type", None)]
+    text = " ".join(str(p) for p in parts if p).lower()
+    if any(p in text for p in _OVERFLOW_PHRASES):
+        return True
+    # Gemini: "The input token count (N) exceeds the maximum number of tokens allowed (M)."
+    return "input token count" in text and "exceeds the maximum" in text
+
+
+def _kind(exc: BaseException) -> str:
+    return "context" if is_context_overflow(exc) else _classify(exc)
 
 
 class ChatStreamError(Exception):
@@ -198,7 +233,7 @@ async def stream_chat(
         raise
     except Exception as exc:  # noqa: BLE001 — sorted, never swallowed
         raise ChatStreamError(
-            _classify(exc), str(exc) or type(exc).__name__, opened=False, refused=_status(exc) is not None,
+            _kind(exc), str(exc) or type(exc).__name__, opened=False, refused=_status(exc) is not None,
         ) from exc
 
     if on_open is not None:
@@ -238,7 +273,7 @@ async def stream_chat(
     except (ChatStreamError, asyncio.CancelledError):
         raise
     except Exception as exc:  # noqa: BLE001 — a dropped connection mid-stream
-        raise ChatStreamError(_classify(exc), str(exc) or type(exc).__name__, opened=True) from exc
+        raise ChatStreamError(_kind(exc), str(exc) or type(exc).__name__, opened=True) from exc
     finally:
         try:
             await stream.close()

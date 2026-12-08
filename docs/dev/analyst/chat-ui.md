@@ -16,7 +16,8 @@ budgets); the family hub is [../analyst.md](../analyst.md). How a user reads the
 | `frontend/src/components/chat/ChatMarkdown.tsx` | A reply's text as markdown, with finding references as chips |
 | `frontend/src/components/chat/ProposalList.tsx` | A reply's suggested notes: [proposals.md](proposals.md) § The page |
 | `frontend/src/components/chat/ActionList.tsx` | A reply's suggested actions: [actions.md](actions.md) § The card |
-| `frontend/src/components/chat/Composer.tsx` | The message box, Send or Stop, and the budget line |
+| `frontend/src/components/chat/Composer.tsx` | The message box, Send or Stop, the context meter and the budget line |
+| `frontend/src/components/chat/ContextMeter.tsx` | The context meter: § The context meter |
 | `frontend/src/components/chat/ContextDialog.tsx` | "What gets sent": the chat's privacy toggles and the preview |
 | `frontend/src/store/chatStore.ts` | The streams, outside React, and which chat each dataset last showed |
 | `frontend/src/api/chats.ts` | The types, the routes, the privacy labels and `openReplyStream` |
@@ -146,9 +147,25 @@ reply's strip starts open, older ones closed.
 
 A reply's ending reads `status` and `error_kind` (`sending.md` § The call and its time
 limits): `cancelled` shows "Stopped", an `error` shows the stored `error_detail`, and a
-`complete` reply with any `error_kind` shows a warning: `length`, cut off at Max tokens, or
-`budget`, stopped before a tool round that could pass a budget, which until phase 3e
-looked like a reply that had simply finished. The model and the token counts sit under it.
+`complete` reply with any `error_kind` shows a warning: `length`, cut off at Max tokens,
+`context_full`, cut off by a full context, or `budget`, stopped before a tool round that
+could pass a budget, which until phase 3e looked like a reply that had simply finished.
+`ERROR_TEXT` holds a fallback for each kind, `context` among them, shown only when the row
+has no `error_detail`. The model and the token counts sit under it.
+
+## The context meter
+
+`ContextMeter` sits under the message box, fed by the preview's `context`
+([chat.md](chat.md) § Routes), so it moves with the debounced draft like the budget line.
+A thin bar holds the request in a solid segment and the room kept for the reply in a faint
+one, coloured by `state`: the accent for `ok`, `--warn` for `tight` ("the reply may be cut
+off"), `--bad` for `over` with `role="alert"`. With no window it is text alone: where to type
+a size, or, for `not_loaded`, that the model isn't loaded. Its tooltip names the source and
+says the estimate is approximate. **It never disables Send**, unlike an over-budget send:
+the user's ruling of 2026-12-08. While it shows, the budget line drops its own token count,
+which the meter already gives. Settings → LLM Providers → **Context size** (0 detects) shows
+the saved provider's reading beside the field, from `GET /providers/{id}/context-window`, and
+a provider update invalidates `["chat-preview"]` and `["provider-context-window"]`.
 
 ## Tool calls
 
@@ -241,3 +258,11 @@ back onto the same chat; opens it from the Health page; reaches Settings with a 
 split view; opens beside the routed pane when another is active; and, on the routed chat
 page, opens nothing and carries the chat being read into split view and across a reload. A second test drives
 Settings → Analyst: a provider's privacy and its reset, and a budget.
+
+`frontend/e2e/chat-context.spec.ts`: the meter starts `unknown` against the fake, a Context
+size typed in Settings (in a second tab, so the chat keeps its place) makes it `tight`, a
+long draft makes it `over` with Send still on, and `[[fake:context-full]]` and
+`[[fake:overflow]]` end with the context named. The full-context send goes first: a failed
+reply leaves the history, which then joins the user messages around it, and the fake would
+read the earlier marker again. The server-reported sizes are pytest's
+(`test_context_window.py`).

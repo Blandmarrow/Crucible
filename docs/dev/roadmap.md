@@ -36,7 +36,7 @@ restates its stages.
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done.
 
-1. **5b-5 is in PR #PRNUM** into `feat/analyst`: the live check with Qwen 4 on Strata (record:
+1. **5b-5 is in PR #210** into `feat/analyst`: the live check with Qwen 4 on Strata (record:
    `docs/dev/analyst/caption-check.md` § The live check), the `actions-check` trial, decision
    21's phase 5 amendment, and the M12 plan folder retired. Merge once CI is green and the
    user agrees.
@@ -125,7 +125,7 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
       `feat/analyst`, 2026-12-08.
     - [x] 5b-5, trials and wrap-up: the live check with Qwen 4 on Strata, the `actions-check`
       trial, decision 21's phase 5 amendment and the plan folder retired (record:
-      `docs/dev/analyst/caption-check.md` § The live check, `trials.md`): PR #PRNUM into
+      `docs/dev/analyst/caption-check.md` § The live check, `trials.md`): PR #210 into
       `feat/analyst`, 2026-12-08.
 - [ ] The final PR from `feat/analyst` to `main`, with the user docs complete.
 

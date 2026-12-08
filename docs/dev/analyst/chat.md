@@ -56,8 +56,11 @@ for a local server must not follow the chat to a paid one, so three paths clear 
   billed, clears the override of every chat on it. A rename or a new model does not.
 - Earlier replies are covered by § History below.
 
-`images` is reserved for a vision phase. It is forced off at every layer, and a request to
-turn it on is a 422 (`schemas.chat.check_privacy`), as is an unknown category.
+The chat never sends `images`: it reads captions, not pixels. The category is forced off at
+every layer, and a request to turn it on is a 422 (`schemas.chat.check_privacy`), as is an
+unknown category. Only the caption check sends images, under the provider's own
+`send_images` switch ([caption-check.md](caption-check.md)). The box stays in the dialog so
+the user can see that images are never part of what is sent.
 
 ## `build_context`: the one choke point
 
@@ -170,7 +173,13 @@ of the reply that made it (phase 2d), not against the notes as they are later.
 - `GET /chats/{id}` with its messages; `PATCH /chats/{id}` (title, provider, model,
   `privacy`, where an explicit null clears the override); `DELETE /chats/{id}`.
 - `POST /chats/{id}/preview-context` with an optional `draft`: the exact messages and
-  manifest the next send would use, and the `budget` figures for it.
+  manifest the next send would use, the `budget` figures for it, and `context`: how the
+  send sits in the model's context window (`window`, `source`, `prompt`, `reply_reserve`,
+  `tool_reserve` and `state`: `ok`, `tight`, `over` or `unknown`), null with no provider.
+  `tight` reads Max tokens alone (`reply_reserve`). `tool_reserve`, `TOOL_TURN_MAX_CHARS` ÷ 4
+  when tools are offered, is what later tool rounds may add; it is shown, not counted, since
+  on an 8k model it would make every chat `tight` from the first message. See
+  [sending.md](sending.md) § The context window.
 - Sending, resuming and cancelling a reply: [sending.md](sending.md) § Events and § Cancel,
   delete and shutdown.
 

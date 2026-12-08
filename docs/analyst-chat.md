@@ -49,7 +49,7 @@ lets you choose what this chat may share:
 | Tags | The most common tags in tag-style captions |
 | Captions | A sample of up to 20 captions. This also shows tags, since tags are written in captions |
 | File names | The file names of the same sample. The folder they sit in is never sent |
-| Images | Not sent yet |
+| Images | Never sent. The chat reads captions, not pixels. Only the [caption check](analyst.md#checking-captions-against-images) sends images, when the provider's **Send images** is on |
 
 A provider marked **billed** gets only Numbers by default, and a free one gets everything.
 With Numbers alone the analyst sees the findings but not your goal or your notes, so its
@@ -107,6 +107,25 @@ captions, and a search by text is refused while File names are off, since it wou
 them. A reply looks things up in four steps at most, a few lookups each, and every step
 counts toward the budgets. A model that has not passed the check chats without tools. Gemini 2.5 Flash,
 Qwen 3.8 27B and Qwen 4 35B-A3B pass it.
+
+## How full the context is
+
+A model can only read so much at once: its **context**, counted in tokens (a token is a
+short piece of a word). Everything **What gets sent** shows, plus the reply, has to fit in
+it. The bar under the message box shows how full the next message would make it:
+
+- **Green**: it fits, with room for the reply.
+- **Amber**: the message fits, but the reply may be cut off before it finishes.
+- **Red**: the message alone is bigger than the context. The provider will refuse it, or
+  some servers quietly cut it short.
+
+The bar only warns: you can still send. Its figure is an estimate, so it can be a little off
+either way. A reply that [looks things up](#tools) can need more room than the bar shows;
+hover over it to see how much. To make room, start a new chat, or turn categories off in **What gets sent**.
+
+Crucible asks the server for the context size. llama.cpp, Strata and LM Studio (once the
+model is loaded) report it. Most remote providers, and Ollama, report none, so the line says
+the size is unknown: type it under **Context size** in Settings → [LLM Providers](settings.md#llm-providers).
 
 ## Budgets
 
@@ -207,6 +226,15 @@ since the count is checked again first.
 - **Cut off at Max tokens**: the reply hit the provider's Max tokens. A model that reasons
   before it answers spends its thinking from the same allowance. Gemini 2.5 Flash needed
   2,048 where 1,024 cut it short. Raise Max tokens in Settings → LLM Providers.
+- **Cut off when the context filled up**: the reply stopped well short of Max tokens, so the
+  model ran out of context instead. Raising Max tokens will not help. Start a new chat, or
+  send less.
+- **Cut off before Max tokens, well inside the context**: neither limit was reached, so the
+  server's own limit on a reply most likely stopped it. Check the server's settings or the
+  model's output limit.
+- **Too big for the model's context**: the provider refused the message because it does not
+  fit. The message names the sizes when Crucible knows them. Start a new chat, or turn
+  categories off in **What gets sent**.
 - **The provider went quiet**: no text for a minute, or none at all for three minutes, so
   Crucible stopped waiting. What arrived is kept.
 - **An error from the provider** (a rate limit, a wrong key) is shown under the message. Try

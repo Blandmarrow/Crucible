@@ -218,7 +218,9 @@ def test_only_a_finished_reply_proposes(fake_llm, tmp_path):
         async with api_env(tmp_path) as env:
             _ds, _prov, chat_id = await _setup(env)
             # Cut off at max tokens: the block may be half written, so nothing is proposed.
-            fake_llm.replies.append(Reply(text=NOTES_TEXT, finish_reason="length"))
+            # The whole Max tokens (256, `_setup`'s) spent: a Max tokens cut-off, not a full
+            # context (`chat_runner.length_ending`), which would propose nothing either.
+            fake_llm.replies.append(Reply(text=NOTES_TEXT, finish_reason="length", completion_tokens=256))
             _r, events = await _send(env, chat_id, "Note it")
             final = events[-1][1]
             assert final["error_kind"] == "length" and final["proposals"] == []

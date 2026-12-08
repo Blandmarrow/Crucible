@@ -43,4 +43,8 @@ class OpenAIProvider(Base):
     # {model: {"ok": bool, "checked_at": iso, "detail": str, "thinking": "off" | "on" | None}}.
     # Cleared when `tools_probe` is. See services/logprobs_probe.py.
     logprobs_probe: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
+    # How many tokens one request may hold, typed by the user (the analyst chat's context
+    # meter). NULL means detect it from the server (services/context_window.py), which a
+    # remote API cannot answer. Reset to NULL when the address changes.
+    context_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)

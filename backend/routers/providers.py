@@ -5,8 +5,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.database import get_db
 from backend.models.chat import Chat
 from backend.models.openai_provider import OpenAIProvider
-from backend.services import llm_limiter, logprobs_probe, tool_probe
+from backend.services import context_window, llm_limiter, logprobs_probe, tool_probe
 from backend.schemas.openai_provider import (
+    ContextWindowOut,
     LogprobsProbeOut,
     OpenAIProviderCreate,
     OpenAIProviderOut,
@@ -51,6 +52,9 @@ async def update_provider(provider_id: str, body: OpenAIProviderUpdate, db: Asyn
     if data.pop("analyst_privacy_reset", False) or data.get("analyst_privacy") == {}:
         row.analyst_privacy = None
         data.pop("analyst_privacy", None)
+    if data.get("context_tokens") == 0:
+        # 0 is "detect it again": exclude_none could not carry a None this far.
+        data["context_tokens"] = None
     was = (row.base_url, provider_is_billed(row))
     for field, value in data.items():
         setattr(row, field, value)
@@ -65,9 +69,14 @@ async def update_provider(provider_id: str, body: OpenAIProviderUpdate, db: Asyn
         # The switch was the user's word about the old server; a new address follows
         # the URL again, so a remote server never inherits "send images".
         row.send_images = None
+    if row.base_url != was[0] and body.context_tokens is None:
+        # A typed context size described the old server's model, like `send_images`.
+        row.context_tokens = None
     await db.commit()
     # The shared limit in use, if any, takes the new size now (services/llm_limiter.py).
     llm_limiter.resize(row.id, row.max_concurrent)
+    # A cached context size may describe the old address or the old typed value.
+    context_window.forget(row.id)
     await db.refresh(row)
     return OpenAIProviderOut.from_orm_row(row)
 
@@ -85,6 +94,19 @@ async def probe_logprobs(provider_id: str, body: ToolProbeRequest, db: AsyncSess
     verdict (M12 phase 5b). Sends a small image, so it needs the provider's send-images
     switch on (409 otherwise)."""
     return await logprobs_probe.probe(db, provider_id, body.model)
+
+
+@router.get("/{provider_id}/context-window", response_model=ContextWindowOut)
+async def get_context_window(provider_id: str, model: str | None = None, db: AsyncSession = Depends(get_db)):
+    """How many tokens one request to `model` (default: the provider's default model) may
+    hold: the typed size, else what the server reports. Metadata only; never loads a
+    model. See services/context_window.py."""
+    row = await db.get(OpenAIProvider, provider_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Provider not found")
+    name = model or row.default_model
+    found = await context_window.detect(row, name or None)
+    return ContextWindowOut(model=name, tokens=found.tokens, source=found.source, detail=found.detail)
 
 
 @router.get("/{provider_id}/models")

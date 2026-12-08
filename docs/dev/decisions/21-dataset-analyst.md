@@ -210,3 +210,24 @@
     and the negation wording, for their false alarms; sentence-by-sentence scoring, which
     made every CLIP-type model worse; a column named `*_score`, which would enter the quality
     job's stale-score rules; moving the image switch into `analyst_privacy`.
+  - **2026-12-08, by the user: the chat's context meter.** Four rulings made while planning
+    it, before the final PR; the record is `docs/dev/analyst/sending.md` § The context window
+    and `chat-ui.md` § The context meter:
+    1. **The meter warns and never blocks.** It goes red, and Send still works: the estimate
+       is characters ÷ 4, and a typed size can be stale, so a refusal would stop sends that
+       fit.
+    2. **One typed context size per provider**, `context_tokens`, 0 meaning detect: one
+       column and one field, for the providers whose server reports none.
+    3. **Ollama gets the typed size only.** It was not running to check `/api/ps` against,
+       and detection nobody verified is not written.
+    4. **Live checks on Strata and LM Studio were approved**: one request bigger than the
+       window, and one reply that fills a small one.
+
+    Built with them: a refused overflow is its own ending, `context`, read from the server's
+    message, code and type; a `length` ending well under Max tokens is `context_full`, not
+    Max tokens; `/health` and LM Studio's `max_context_length` are never read. And the
+    privacy dialog's Images box says the chat never sends images, where "reserved for a
+    later version" promised what nothing plans.
+
+    Rejected: blocking an over-window send like an over-budget one; a size per model;
+    detecting Ollama unverified.

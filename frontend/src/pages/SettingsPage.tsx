@@ -24,6 +24,7 @@ import { SORT_OPTIONS } from "../constants/galleryOptions";
 import RadioGroup from "../components/common/RadioGroup";
 import { getThemePref, setThemePref, type ThemePref } from "../utils/theme";
 import NumberField from "../components/common/NumberField";
+import { useDebouncedValue } from "../hooks/useDebouncedValue";
 import ConfirmDialog from "../components/common/ConfirmDialog";
 import DirPickerModal from "../components/common/DirPickerModal";
 import ModelPicker from "../components/providers/ModelPicker";
@@ -340,7 +341,13 @@ export default function SettingsPage() {
   const updateProviderMutation = useMutation({
     mutationFn: ({ id, body }: { id: string; body: Parameters<typeof providersApi.update>[1] }) =>
       providersApi.update(id, body),
-    onSuccess: () => { toast.success("Provider updated"); refetchProviders(); qc.invalidateQueries({ queryKey: ["captioning-models"] }); qc.invalidateQueries({ queryKey: ["caption-check-options"] }); setShowProviderForm(false); setEditingProviderId(null); },
+    onSuccess: () => {
+      toast.success("Provider updated"); refetchProviders();
+      qc.invalidateQueries({ queryKey: ["captioning-models"] }); qc.invalidateQueries({ queryKey: ["caption-check-options"] });
+      // A new address or typed size changes the chat's context meter.
+      qc.invalidateQueries({ queryKey: ["provider-context-window"] }); qc.invalidateQueries({ queryKey: ["chat-preview"] });
+      setShowProviderForm(false); setEditingProviderId(null);
+    },
     onError: () => toast.error("Failed to update provider"),
   });
   const deleteProviderMutation = useMutation({
@@ -367,6 +374,31 @@ export default function SettingsPage() {
     if (original && bare(original.base_url) === bare(providerForm.base_url)) return original.sends_images;
     return !providerUrlIsRemote(providerForm.base_url);
   }
+
+  /** The address the provider was saved with, when the form has not changed it. */
+  function savedAddressKept(): ProviderOut | undefined {
+    const original = providers.find((p) => p.id === editingProviderId);
+    const bare = (u: string) => u.replace(/\/+$/, "");
+    return original && bare(original.base_url) === bare(providerForm.base_url) ? original : undefined;
+  }
+
+  /** What Context size will be after saving, when the form has not touched it: kept,
+   *  unless the URL changes, which clears it (0 = detect), as the server does. */
+  function contextTokensShown(): number {
+    if (providerForm.context_tokens !== undefined) return providerForm.context_tokens;
+    return savedAddressKept()?.context_tokens ?? 0;
+  }
+
+  // What the saved provider's server reports, beside Context size. Metadata only, so
+  // debounced: typing a model name would otherwise ask the server for every prefix.
+  const contextModel = useDebouncedValue(providerForm.default_model ?? "", 600);
+  const contextWindowQuery = useQuery({
+    queryKey: ["provider-context-window", editingProviderId, contextModel],
+    queryFn: () => providersApi.contextWindow(editingProviderId!, contextModel || undefined),
+    enabled: showProviderForm && !!editingProviderId,
+    staleTime: 30_000,
+    retry: false,
+  });
 
   function openAddProvider() {
     setProviderForm({ name: "", base_url: "http://localhost:1234/v1", api_key: "", default_model: "", max_image_px: 1024, max_tokens: 2048, timeout_s: 300, max_concurrent: 1 });
@@ -396,6 +428,9 @@ export default function SettingsPage() {
         // Only when ticked or unticked in this form: sent back untouched, it would keep the
         // switch through a URL change, which the server resets it on.
         ...(providerForm.send_images !== undefined ? { send_images: providerForm.send_images } : {}),
+        // The same rule: a typed size is about the old server's model, and a URL change
+        // clears it unless this form set one.
+        ...(providerForm.context_tokens !== undefined ? { context_tokens: providerForm.context_tokens } : {}),
       }});
     } else {
       createProviderMutation.mutate(providerForm);
@@ -1296,6 +1331,32 @@ export default function SettingsPage() {
                         onCommit={(n) => setProviderForm((f) => ({ ...f, max_tokens: n }))}
                         style={{ width: 140 }}
                       />
+                    </div>
+                  </div>
+                  <div className="form-row" style={{ gap: 8 }}>
+                    <div style={{ minWidth: 120 }}>
+                      <label htmlFor="provider-context-tokens" style={{ fontSize: 12.5 }}>Context size</label>
+                      <p style={{ fontSize: 11, color: "var(--fg-mute)", margin: "2px 0 0" }}>How many tokens one request may hold, for the analyst chat's context meter. 0 asks the server, which works for llama.cpp, Strata and a loaded LM Studio model. Most remote APIs and Ollama say nothing, so type the model's size here. At least 512.</p>
+                    </div>
+                    <div style={{ display: "grid", gap: 4 }}>
+                      <NumberField
+                        id="provider-context-tokens"
+                        className="input"
+                        min={0}
+                        value={contextTokensShown()}
+                        clamp={(n) => (n < 1 ? 0 : Math.min(2 ** 31 - 1, Math.max(512, Math.round(n))))}
+                        onCommit={(n) => setProviderForm((f) => ({ ...f, context_tokens: n }))}
+                        style={{ width: 140 }}
+                      />
+                      {editingProviderId && savedAddressKept() && contextWindowQuery.data && (
+                        <span style={{ fontSize: 11, color: "var(--fg-mute)" }} data-testid="provider-context-detected">
+                          {contextWindowQuery.data.source === "typed"
+                            ? "Using the typed size."
+                            : contextWindowQuery.data.tokens != null
+                              ? `The server reports ${contextWindowQuery.data.tokens.toLocaleString()} tokens.`
+                              : contextWindowQuery.data.detail}
+                        </span>
+                      )}
                     </div>
                   </div>
                   <div className="form-row" style={{ gap: 8 }}>

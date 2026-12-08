@@ -29,7 +29,17 @@ export interface ProviderOut {
   sends_images: boolean;
   /** The logprobs check's verdict per model (docs/dev/analyst/tools.md). */
   logprobs_probe: Record<string, LogprobsProbe>;
+  /** The typed context size in tokens; null = detect it from the server. */
+  context_tokens: number | null;
   created_at: string;
+}
+
+/** What the server says about a model's context size (`GET /providers/{id}/context-window`). */
+export interface ContextWindow {
+  model: string;
+  tokens: number | null;
+  source: "typed" | "server" | "not_loaded" | "unknown";
+  detail: string;
 }
 
 export interface ToolProbe {
@@ -52,6 +62,8 @@ export interface ProviderCreate {
   max_concurrent?: number;
   billed?: boolean;
   send_images?: boolean;
+  /** 0 or absent = detect it from the server. */
+  context_tokens?: number;
 }
 
 export interface ProviderUpdate {
@@ -69,6 +81,8 @@ export interface ProviderUpdate {
   analyst_privacy?: Partial<Record<string, boolean>>;
   /** Back to NULL: follow `billed` again. */
   analyst_privacy_reset?: boolean;
+  /** 0 = detect it from the server again. A new base_url clears it unless sent with it. */
+  context_tokens?: number;
 }
 
 export const providersApi = {
@@ -86,6 +100,10 @@ export const providersApi = {
    *  "no verdict", a 409 says why it could not run (images off, already running, budget). */
   probeLogprobs: (id: string, model?: string) =>
     client.post<LogprobsProbe & { model: string }>(`/providers/${id}/probe-logprobs`, model ? { model } : {}, { timeout: 330_000 })
+      .then((r) => r.data),
+  /** Metadata only: never loads the model. */
+  contextWindow: (id: string, model?: string) =>
+    client.get<ContextWindow>(`/providers/${id}/context-window`, { params: model ? { model } : {} })
       .then((r) => r.data),
   fetchModels: (id: string) =>
     client.get<{ models: string[] }>(`/providers/${id}/models`).then((r) => r.data.models),

@@ -358,3 +358,24 @@ utilities → `docs/dev/shared-utilities.md`.
   it is the index doc for the same material, so anything § Features says that the topic docs
   do not is a fact to move *there* rather than lose. A handful of Features bullets name
   things with no topic doc at all (verify each against the Docs table before cutting).
+
+## docs/analyst-chat.md
+
+- **Moves:** § Suggested notes, § Suggested actions
+- **New file:** docs/analyst-suggestions.md, "Notes and actions the analyst suggests"
+- **Why here:** the two sections are what a reply proposes and how you accept it; the rest
+  is having the conversation (what gets sent, models, tools, context, budgets, failures).
+  Tripped on 2026-12-08 by § How full the context is (2,670 words), on `feat/analyst`
+- **Watch for:** `docs/settings.md` and `docs/analyst.md` link `analyst-chat.md#…`
+  anchors; grep them, and the e2e specs are not affected. The split must land on
+  `feat/analyst`, since this file does not exist on `main` until M12's final PR
+
+## docs/settings.md
+
+- **Moves:** § LLM Providers
+- **New file:** docs/llm-providers.md (mirrors docs/dev/llm-providers.md)
+- **Why here:** one tab's eight long bullets, the provider form, are a quarter of the file
+  and grow with every provider field (Send images, Context size); the other tabs are short.
+  Tripped on 2026-12-08 by Context size (2,550 words), on `feat/analyst`
+- **Watch for:** links to `settings.md#llm-providers` from `docs/analyst-chat.md`,
+  `docs/captioning.md` and others; a README Docs-table row for the new file

@@ -2,9 +2,9 @@ import client from "./client";
 import { apiErrorDetail } from "../utils/apiError";
 import type { FilterSpec } from "./health";
 
-/** What the analyst's context can carry, each behind its own toggle. `images` is
- *  reserved for a vision phase: the server refuses to turn it on. Mirrors
- *  `backend/schemas/chat.py::PRIVACY_CATEGORIES`. */
+/** What the analyst's context can carry, each behind its own toggle. The chat never
+ *  sends `images` (it reads captions, not pixels), and the server refuses to turn it on;
+ *  only the caption check sends images. Mirrors `backend/schemas/chat.py::PRIVACY_CATEGORIES`. */
 export const PRIVACY_CATEGORIES = ["numbers", "identity", "notes", "tags", "captions", "file_names", "images"] as const;
 export type PrivacyCategory = (typeof PRIVACY_CATEGORIES)[number];
 export type Privacy = Partial<Record<PrivacyCategory, boolean>>;
@@ -16,7 +16,7 @@ export const PRIVACY_LABELS: Record<PrivacyCategory, { label: string; help: stri
   tags: { label: "Tags", help: "The most common tags in tag-style captions" },
   captions: { label: "Captions", help: "A sample of up to 20 captions (this also reveals tags)" },
   file_names: { label: "File names", help: "The sample's file names, never a folder path" },
-  images: { label: "Images", help: "Not sent yet: reserved for a later version" },
+  images: { label: "Images", help: "Never sent: the chat reads captions, not pixels. The caption check sends images, under the provider's own switch" },
 };
 
 export interface Chat {
@@ -205,11 +205,33 @@ export interface Budget {
   would_exceed: boolean;
 }
 
+/** Where a context size came from (`backend/services/context_window.py`). */
+export type ContextSource = "typed" | "server" | "not_loaded" | "unknown";
+
+/** How the next send sits in the model's context window: the composer's meter. A
+ *  warning only, never a refusal. */
+export interface ContextFit {
+  /** The window, or null when neither the user nor the server gave one. */
+  window: number | null;
+  source: ContextSource;
+  detail: string;
+  /** The request's estimate, characters ÷ 4. */
+  prompt: number;
+  /** Max tokens: the reply's own room. */
+  reply_reserve: number;
+  /** What a reply that uses tools may add to its later requests; 0 with no tools.
+   *  Shown, not counted in `state`. */
+  tool_reserve: number;
+  state: "ok" | "tight" | "over" | "unknown";
+}
+
 export interface ContextPreview {
   messages: { role: "system" | "user" | "assistant"; content: string }[];
   manifest: ContextManifest;
   privacy: Record<PrivacyCategory, boolean>;
   budget: Budget;
+  /** Null when the chat has no provider yet. */
+  context: ContextFit | null;
 }
 
 export interface ChatUpdate {

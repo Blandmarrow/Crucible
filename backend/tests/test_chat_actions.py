@@ -229,8 +229,10 @@ def test_a_cut_off_reply_proposes_nothing(fake_llm, tmp_path):
     async def scenario():
         async with api_env(tmp_path) as env:
             _ds, _prov, chat_id = await _setup(env)
-            fake_llm.replies.append(Reply(text=ACTIONS_TEXT, finish_reason="length"))
+            # The whole Max tokens (256, `_setup`'s) spent: a Max tokens cut-off.
+            fake_llm.replies.append(Reply(text=ACTIONS_TEXT, finish_reason="length", completion_tokens=256))
             r, events = await _send(env, chat_id, "What should I fix?")
+            assert events[-1][1]["error_kind"] == "length"
             assert events[-1][1]["actions"] == []
 
     run(scenario())

@@ -20,6 +20,8 @@ const ERROR_TEXT: Record<string, string> = {
   tools: "The model kept asking for tools after its limit and wrote no answer.",
   budget: "The reply stopped before its next step: it could have passed a token budget.",
   length: "Cut off at the provider's Max tokens.",
+  context: "This chat is too big for the model's context. Start a new chat, or send less.",
+  context_full: "Cut off when the model's context filled up. Start a new chat, or send less.",
 };
 
 /** One row as shown: a stored message, or the reply being written. */
@@ -210,8 +212,8 @@ function Ending({ message: m }: { message: ChatMessage }) {
           {m.error_detail || ERROR_TEXT[m.error_kind ?? ""] || "The reply failed."}
         </div>
       )}
-      {/* A reply that kept its text but did not end normally: cut off at Max tokens, or
-          stopped by a budget before its next tool round. */}
+      {/* A reply that kept its text but did not end normally: cut off at Max tokens or
+          by a full context, or stopped by a budget before its next tool round. */}
       {m.status === "complete" && m.error_kind && (
         <div style={{ fontSize: 12, color: "var(--warn)", marginTop: 6 }} data-testid="chat-ended-early">
           {m.error_detail || ERROR_TEXT[m.error_kind] || "The reply ended early."}

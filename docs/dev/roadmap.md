@@ -31,19 +31,15 @@ restates its stages.
    linking the record that holds the full text.
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-08, 5b-5 merged)
+## Next session (updated 2026-12-08, context meter built)
 
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done.
 
-1. **Next: plan, then build, the chat's context meter and honest context wording**, before
-   the final PR (the user's call of 2026-12-08). Today a request too big for a local model
-   ends "The provider refused the request.", or a cut-off blames Max tokens. Found while
-   asking: Strata's `/health` says 65,536 where its `/props` says `n_ctx` 131,072; LM Studio
-   gives the loaded size only while loaded; remote providers give none, so a typed override.
-   Check llama.cpp and Ollama live. One migration. In the same dialog, reword the reserved
-   Images box (`frontend/src/api/chats.ts`, `docs/analyst-chat.md`): "reserved for a later
-   version" promises what nothing plans; the chat never sends images, the caption check does.
+1. **The context meter is PR #212** into `feat/analyst`, Opus-reviewed and fixed. Merge once
+   CI is green and the user agrees (migration `a8d3f6c2e1b7`). Then split
+   `docs/analyst-chat.md` and `docs/settings.md`, which it pushed over budget (seams in
+   `docs/dev/pending-splits.md`), on `feat/analyst`.
 2. **Then the final PR from `feat/analyst` to `main`**, with the user docs complete: the
    `doc-maintenance` skill's end-of-branch audit against `main` first, then `qa-smoke`.
 3. **This file and `persistence.md` are over budget**: their splits run on a branch off
@@ -130,9 +126,11 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
       trial, decision 21's phase 5 amendment and the plan folder retired (record:
       `docs/dev/analyst/caption-check.md` § The live check, `trials.md`): PR #210 into
       `feat/analyst`, 2026-12-08.
-- [ ] The chat's context meter, and wording that names a context overflow as one (the user's
-  call of 2026-12-08, to land before the final PR): not yet planned. With it, the Images
-  box's "reserved for a later version" reworded: the chat never sends images.
+- [x] The chat's context meter, and wording that names a context overflow as one (the user's
+  call of 2026-12-08, to land before the final PR; record: `docs/dev/analyst/sending.md`
+  § The context window; four rulings in decision 21's amendment of 2026-12-08), live-checked
+  on Strata and LM Studio, with the Images box reworded: PR #212 into `feat/analyst`,
+  2026-12-08.
 - [ ] The final PR from `feat/analyst` to `main`, with the user docs complete.
 
 ## Waiting

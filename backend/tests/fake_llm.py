@@ -38,8 +38,15 @@ What it models:
   `[[fake:check-action]]`, `[[fake:tool]]`, `[[fake:no-usage]]`, `[[fake:no]]` (a caption
   check's "no", with logprobs, for the one image whose caption carries it),
   `[[fake:slow]]`, `[[fake:stall]]`,
-  `[[fake:429]]`, `[[fake:500]]`, `[[fake:401]]`. No marker gives `FAKE_REPLY`. An
-  unknown marker is a 400 naming it, so a typo fails loudly.
+  `[[fake:429]]`, `[[fake:500]]`, `[[fake:401]]`, `[[fake:overflow]]` (llama.cpp's 400
+  for a request too big for its context), `[[fake:context-full]]` (cut off at `length`
+  well under the request's `max_tokens`, as a full context ends a reply). `length`
+  reports the request's `max_tokens` as its completion tokens, as a real cut-off at Max
+  tokens does. No marker gives `FAKE_REPLY`. An unknown marker is a 400 naming it, so a
+  typo fails loudly.
+- **Context sizes, off by default.** `n_ctx` maps a model to a size listed as its
+  `meta.n_ctx` on `/models`, as llama.cpp-style servers do; `slots_n_ctx` serves `/slots`
+  and `/props` with that size (404 while None). See `services/context_window.py`.
 - **Slow and stalled replies, plain or streamed.** `Reply.chunk_delay` spaces a
   stream's chunks; a plain reply waits the same total before it answers. A stall
   sends nothing more (a stream: after `stall_after` content chunks; a plain reply:
@@ -138,6 +145,9 @@ ACTIONS_MALFORMED_TEXT = (
 _MARKER_RE = re.compile(r"\[\[fake:([a-z0-9-]+)\]\]")
 _MODELS_PATHS = ("/models", "/v1/models")
 _CHAT_PATHS = ("/chat/completions", "/v1/chat/completions")
+# llama.cpp's own routes, at the server root.
+_SLOTS_PATH = "/slots"
+_PROPS_PATH = "/props"
 
 
 @dataclass
@@ -190,6 +200,8 @@ class Reply:
     stall_seconds: float = 60.0
     # `choices[0].logprobs.content`: [{"token", "logprob", "top_logprobs": [{"token", "logprob"}]}].
     logprobs: list[dict] | None = None
+    # The usage's `completion_tokens`, when not the text's own estimate.
+    completion_tokens: int | None = None
 
 
 YES_LOGPROBS = [{
@@ -237,7 +249,15 @@ def _probe_call(body: dict, prompt: str) -> Reply | None:
 PRESETS: dict[str, Callable[[dict], Reply]] = {
     "refusal": lambda _b: Reply(text=REFUSAL_TEXT),
     "empty": lambda _b: Reply(text=""),
-    "length": lambda _b: Reply(text=LENGTH_TEXT, finish_reason="length"),
+    # Cut off at Max tokens: the whole `max_tokens` was spent, which is how the chat tells
+    # it from a full context (`chat_runner.length_ending`).
+    "length": lambda b: Reply(text=LENGTH_TEXT, finish_reason="length",
+                              completion_tokens=b.get("max_tokens") if isinstance(b.get("max_tokens"), int) else None),
+    "context-full": lambda _b: Reply(text=LENGTH_TEXT, finish_reason="length"),
+    "overflow": lambda _b: Reply(status=400, error={"error": {
+        "code": 400, "type": "exceed_context_size_error",
+        "message": "the request exceeds the available context size, try increasing it (fake)",
+        "n_prompt_tokens": 5000, "n_ctx": 4096}}),
     "no": lambda _b: Reply(text="no", logprobs=NO_LOGPROBS),
     "notes": lambda _b: Reply(text=NOTES_TEXT),
     "notes-malformed": lambda _b: Reply(text=NOTES_MALFORMED_TEXT),
@@ -279,6 +299,10 @@ class FakeLLM:
         self.replies: deque[Reply] = deque()
         self.requests: list[dict] = []
         self.endings: list[str] = []
+        # Context sizes, off by default: per model on `/models`, and server-wide on
+        # `/slots` and `/props`.
+        self.n_ctx: dict[str, int] = {}
+        self.slots_n_ctx: int | None = None
         self._count = 0
 
     # ── The handler ──────────────────────────────────────────────────────────
@@ -298,12 +322,21 @@ class FakeLLM:
             "json": body,
         })
         if method == "GET" and path in _MODELS_PATHS:
-            return self._json(200, {"object": "list", "data": [
-                {"id": m, "object": "model", "created": 0, "owned_by": "fake"} for m in self.models]})
+            return self._json(200, {"object": "list", "data": [self._model_entry(m) for m in self.models]})
+        if method == "GET" and path == _SLOTS_PATH and self.slots_n_ctx is not None:
+            return self._json(200, [{"id": 0, "n_ctx": self.slots_n_ctx, "is_processing": False}])
+        if method == "GET" and path == _PROPS_PATH and self.slots_n_ctx is not None:
+            return self._json(200, {"default_generation_settings": {"n_ctx": self.slots_n_ctx}, "total_slots": 1})
         if method == "POST" and path in _CHAT_PATHS:
             return self._chat(body if isinstance(body, dict) else {})
         return self._json(404, {"error": {"message": f"fake LLM has no route {method} {path}",
                                           "type": "invalid_request_error", "param": None, "code": None}})
+
+    def _model_entry(self, model: str) -> dict:
+        entry = {"id": model, "object": "model", "created": 0, "owned_by": "fake"}
+        if model in self.n_ctx:
+            entry["meta"] = {"n_ctx": self.n_ctx[model]}
+        return entry
 
     def _pick(self, body: dict) -> Reply:
         if self.replies:
@@ -338,7 +371,8 @@ class FakeLLM:
         prompt_text = "".join(_text_of(m.get("content")) for m in body.get("messages") or [] if isinstance(m, dict))
         usage = {
             "prompt_tokens": _tokens(prompt_text),
-            "completion_tokens": _tokens(reply.text + "".join(t.arguments for t in reply.tool_calls or [])),
+            "completion_tokens": reply.completion_tokens if reply.completion_tokens is not None
+            else _tokens(reply.text + "".join(t.arguments for t in reply.tool_calls or [])),
         }
         usage["total_tokens"] = usage["prompt_tokens"] + usage["completion_tokens"]
         pieces = [reply.text[i:i + reply.chunk_size] for i in range(0, len(reply.text), reply.chunk_size)]

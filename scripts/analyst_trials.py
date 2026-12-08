@@ -28,9 +28,11 @@ short calls, and reports its verdict; `--probe-only` stops there. The `tools` co
 asks for a lookup outright, so it fails for a model that did not pass the probe: it is
 offered no tools.
 
-The two `actions-*` conversations (M12 phase 4e, docs/dev/analyst/actions.md) ask for an
-action and pass on what the reply proposes. Nothing is confirmed: confirming loads GPU
-models or a vision captioner, and the e2e journeys cover that side.
+The `actions-*` conversations (M12 phase 4e and 5b-5, docs/dev/analyst/actions.md) ask
+for an action and pass on what the reply proposes. Nothing is confirmed: confirming loads
+GPU models or a vision captioner, and the e2e journeys cover that side. `actions-check`
+runs last: its finding exists only once the dataset holds a caption verdict, so one is
+written just before it, and the earlier conversations see the dataset as past runs did.
 """
 from __future__ import annotations
 
@@ -84,12 +86,16 @@ CONVERSATIONS = [
     # duplicates, so these two are the actions it has findings for.
     ("actions-caption", "Caption the images that have no caption yet.", "actions-caption"),
     ("actions-score", "Score every image that has not been scored yet.", "actions-score"),
+    # 5b-5: last, since a verdict is seeded just before it (see `seed_verdict`).
+    ("actions-check", "Check whether the captions that have not been checked yet match their images.",
+     "actions-check"),
 ]
 
 # The actions each `actions-*` conversation passes on, as "action finding_id".
 EXPECTED_ACTIONS = {
     "actions-caption": {"caption_uncaptioned uncaptioned"},
     "actions-score": {"score unscored_aesthetic", "score unscored_technical"},
+    "actions-check": {"check_captions captions_unchecked"},
 }
 
 
@@ -109,6 +115,8 @@ class Result:
     actions: list[str] = field(default_factory=list)
     # The reply's tool calls as "name" or "name (error)".
     tools: list[str] = field(default_factory=list)
+    # Each call's arguments, and for one that failed what it answered, for the report body.
+    tool_details: list[str] = field(default_factory=list)
     passed: bool = False
     reply: str = ""
 
@@ -122,6 +130,27 @@ def provider_from_db(name: str) -> dict:
     if row is None:
         sys.exit(f"No provider named {name!r} in the dev database.")
     return {"base_url": row[0], "api_key": row[1] or "", "model": row[2] or "", "max_tokens": row[3]}
+
+
+async def seed_verdict(env, dataset_id: str) -> None:
+    """Give one captioned image a current "yes", as a finished caption check would.
+
+    `captions_unchecked` appears only once the dataset holds a verdict, and the trial
+    never sends an image, so the verdict is written straight to the row.
+    """
+    from sqlalchemy import select
+
+    from backend.models import Image
+
+    async with env.Session() as db:
+        img = (await db.execute(
+            select(Image).where(Image.dataset_id == dataset_id, Image.caption_text != "").limit(1)
+        )).scalar_one()
+        img.caption_match_verdict = "yes"
+        img.caption_match_logodds = 5.0
+        img.caption_match_model = "trial · thinking off · 768px"
+        img.caption_match_hash = img.caption_hash
+        await db.commit()
 
 
 async def trial(cfg: dict, pause: float, probe_only: bool = False) -> tuple[dict, list[Result]]:
@@ -161,6 +190,10 @@ async def trial(cfg: dict, pause: float, probe_only: bool = False) -> tuple[dict
             for n, (name, message, check) in enumerate(CONVERSATIONS):
                 if n and pause:
                     await asyncio.sleep(pause)
+                if check == "actions-check":
+                    await seed_verdict(env, ds["id"])
+                    report_ = (await env.client.get(f"{API}/datasets/{ds['id']}/health")).json()
+                    known = {f["id"] for f in report_["findings"]}
                 res = Result(name)
                 r = await env.client.post(f"{API}/datasets/{ds['id']}/chats", json={"provider_id": provider_id})
                 chat_id = r.json()["id"]
@@ -190,6 +223,12 @@ async def trial(cfg: dict, pause: float, probe_only: bool = False) -> tuple[dict
                 res.actions = [f"{a['action']} {a['finding_id']}" for a in final.get("actions") or []]
                 calls = final.get("tool_calls") or []
                 res.tools = [c["name"] + ("" if c["status"] == "ok" else " (error)") for c in calls]
+                res.tool_details = [
+                    f"{c['name']}({c.get('arguments', '')})"
+                    + ("" if c["status"] == "ok"
+                       else " -> " + " ".join((c.get("result_text") or "")[:300].split()).replace("`", "'"))
+                    for c in calls
+                ]
                 ok = final["status"] == "complete" and not final.get("error_kind")
                 if check == "refs":
                     res.passed = ok and res.refs_valid > 0 and not res.refs_invented
@@ -233,6 +272,8 @@ def report(cfg: dict, probe: dict, results: list[Result]) -> str:
         lines += [f"## {r.name}", ""]
         if r.error:
             lines += [f"Error: {r.error}", ""]
+        if r.tool_details:
+            lines += [f"- Tool call: `{d}`" for d in r.tool_details] + [""]
         lines += ["```text", r.reply.strip() or "(no text)", "```", ""]
     return "\n".join(lines)
 

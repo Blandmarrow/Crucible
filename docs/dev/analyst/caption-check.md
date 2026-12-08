@@ -7,9 +7,9 @@ probability of "yes" against "no" in its token logprobs becomes the verdict. Thi
 what 5b-1 to 5b-3 built: where a verdict is stored, how it goes stale, how it survives
 snapshots and copies, the filter and sort, which providers may receive images and pass the
 logprobs probe, the job that asks, the two health findings, and the UI that runs and shows
-it. Why VQAScore and which model is recommended are in
-[caption-agreement.md](caption-agreement.md); the plan and the user's rulings 6 to 11 are in
-[§ 5b of the plan](../analyst-plan/README.md#5b--the-caption-check). The chat action that
+it, then 5b-5's live check with a real model. Why VQAScore and which model is recommended are in
+[caption-agreement.md](caption-agreement.md); the user's rulings, numbered as the code cites them, are
+[decision 21's phase 5 amendment](../decisions/21-dataset-analyst.md). The chat action that
 runs it, `check_captions` (5b-4), is in [action-kinds.md](action-kinds.md#check_captions).
 
 ## Storage
@@ -103,8 +103,9 @@ and the behavioural tests.
 on for a local server and off for a remote one (`not _is_remote`), and it resets to NULL when
 the provider's server changes, unless the same edit sets it. `provider_sends_images(row)` reads
 it. The caption check runs only on providers with it on. It stays apart from
-`analyst_privacy`, whose `images` category remains reserved, and it does **not** govern
-captioning, which sends images to whatever provider the user picks, as before.
+`analyst_privacy`, whose `images` category remains reserved: moving it there would change four
+chat code paths, and that column's defaults key on `billed`, not on remoteness. It does
+**not** govern captioning, which sends images to whatever provider the user picks, as before.
 
 ## The logprobs probe
 
@@ -247,6 +248,39 @@ estimate is a count before the start and a time left while running.
   invalidates `["image", id]` (in `settleCaptionWrite`, and in Merge redundant tags), so the
   line turns stale on save. `ImageListItem` carries none: no gallery badge.
 - **The sort** is "Caption match ↑", appended to `SORT_OPTIONS`.
+
+## The live check
+
+Run on 2026-12-08 for 5b-5, the first real vision model through the real app: a throwaway
+instance (the `run-app` skill's), the built frontend driven by a headless browser, and a
+local Strata server with Qwen 4 35B-A3B (`qwen4-35b-a3b-ud-q4_k_xl`, unmeasured). The data
+was 60 of `test2`'s images with their captions, three scenery and three character captions
+swapped between each other.
+
+- **The probe** passed in 0.6 s with thinking off, from Settings' route and again from the
+  panel. Send images was on without being ticked (a local URL).
+- **The check** asked 60 questions in 66 s, about 1.1 s each, and found 54 yes and 6 no:
+  exactly the six swapped captions, at log-odds −9.1 to −12.8, against +1.2 for the lowest
+  "yes". It is a small sample, and no reason to recommend the model. A re-check of the same
+  images ran about five times faster, the server presumably reusing its work.
+- **The panel** counted 60 before the start and gave a time left that fell steadily; the
+  tallies matched the job row. The `caption_mismatch` finding's gallery link opened exactly
+  the six, **Caption match ↑** put them first, and the detail page read "Caption check: no
+  (−12.72) · qwen4-35b-a3b-ud-q4_k_xl · thinking off · 768px".
+- **Staleness**: a caption edit and a replace-mode crop each turned a verdict stale, and
+  `captions_unchecked` counted 2.
+- **Stop and retry**: a re-check stopped at 18 of 60 kept its 18 answers, and its retry
+  asked the other 42, `recheck_all` and `checked_before` carried over.
+- **The action**: asked in plain words, the model proposed `check_captions
+  captions_unchecked`; the card started on Qwen 4's configuration ("Made 58 current
+  verdicts"). On a new database versioning is off, so Confirm stayed disabled with the card
+  saying why; with it on, the snapshot came first and the card ended "Check finished. All 2
+  captions match."
+- **Send images off**: the options listed no provider (`images_off` 1), the panel and the
+  card said where to turn it on, Confirm stayed disabled, and `POST /captioning/check`
+  answered 409.
+
+No page error, console error or server traceback in any of it, and nothing needed a fix.
 
 ## Tests
 

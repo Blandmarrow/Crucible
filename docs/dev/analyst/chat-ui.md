@@ -106,7 +106,7 @@ so a streamed piece re-renders the messages and not the list.
 ## Open beside
 
 The chat is meant to stay visible while the user works elsewhere, and panes are how
-(the plan's first attempt, `docs/dev/analyst-plan/README.md`). `useOpenChatBeside(datasetId)` calls `paneStore.openBeside`
+(the design plan's first attempt; decision 21 keeps an overlay as its revisit trigger). `useOpenChatBeside(datasetId)` calls `paneStore.openBeside`
 (`docs/dev/panes-routing.md` § The layout survives a reload): the neighbouring pane, or a
 new pane split off the current one, turning split view on if it is off, and never in the
 first pane, which the sidebar drives. **A pane already showing that dataset's chat is

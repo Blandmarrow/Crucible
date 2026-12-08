@@ -234,6 +234,7 @@ function RunningLine({ chatId, jobId }: { chatId: string; jobId: string | null }
 function Outcome({ datasetId, action: a }: { datasetId: string; action: Action }) {
   const scoreJobId = typeof a.result?.score_job_id === "string" ? a.result.score_job_id : null;
   const captionJobId = typeof a.result?.caption_job_id === "string" ? a.result.caption_job_id : null;
+  const checkJobId = typeof a.result?.check_job_id === "string" ? a.result.check_job_id : null;
   // What a file action did ("Moved 12 images to rejects/…"), in the server's words.
   const summary = typeof a.result?.summary === "string" ? a.result.summary : null;
   return (
@@ -241,6 +242,7 @@ function Outcome({ datasetId, action: a }: { datasetId: string; action: Action }
       {a.version_id && <SnapshotLine datasetId={datasetId} versionId={a.version_id} />}
       {a.status === "done" && scoreJobId && <HandedOnJobLine jobId={scoreJobId} words={SCORING} />}
       {a.status === "done" && captionJobId && <HandedOnJobLine jobId={captionJobId} words={CAPTIONING} />}
+      {a.status === "done" && checkJobId && <HandedOnJobLine jobId={checkJobId} words={CHECKING} />}
       {a.status === "done" && summary && (
         <div role="status" style={{ color: "var(--good)" }} data-testid="action-summary">{summary}</div>
       )}
@@ -286,6 +288,9 @@ interface JobWords {
   finished: string;
   stopped: string;
   testId: string;
+  /** What the finished job found, from its row's `result_data`, said after it, and whether
+   *  it is worth a look (warning colour); null for nothing. */
+  found?: (data: Record<string, unknown>) => { text: string; warn: boolean } | null;
 }
 
 const SCORING: JobWords = {
@@ -296,6 +301,29 @@ const SCORING: JobWords = {
 const CAPTIONING: JobWords = {
   noun: "captioning job", doing: "Captioning", finished: "Captioning finished.",
   stopped: "Captioning was stopped. Captions already written are kept.", testId: "action-caption-job",
+};
+
+const CHECKING: JobWords = {
+  noun: "caption check", doing: "Checking captions", finished: "Check finished.",
+  stopped: "The check was stopped. Verdicts already written are kept.", testId: "action-check-job",
+  // The user's ruling 16 of 2026-12-08: the card says how many captions may not match.
+  found: (data) => {
+    const count = (v: unknown) => {
+      const n = Number(v ?? 0);
+      return Number.isFinite(n) && n > 0 ? n : 0;
+    };
+    const checked = count(data.checked);
+    const no = count(data.no);
+    // Rows written while their question was out are left unchecked (caption-check.md § The job).
+    const changed = count(data.changed);
+    const parts: string[] = [];
+    if (checked > 0 && no > 0) parts.push(`${no} of ${checked} ${checked === 1 ? "caption" : "captions"} may not match.`);
+    else if (checked > 0) parts.push(checked === 1 ? "The caption matches." : `All ${checked} captions match.`);
+    if (changed > 0) {
+      parts.push(`${changed} ${changed === 1 ? "image was" : "images were"} edited during the check and not checked.`);
+    }
+    return parts.length ? { text: parts.join(" "), warn: no > 0 || changed > 0 } : null;
+  },
 };
 
 /** The job the action queued (a score or caption job): the action is done once it is
@@ -333,11 +361,12 @@ function HandedOnJobLine({ jobId, words }: { jobId: string; words: JobWords }) {
     // result, and a provider that is down fails every one of them (PM-023).
     const failed = failedItems(job);
     const summary = typeof job?.result_data?.failure_summary === "string" ? ` ${job.result_data.failure_summary}` : "";
-    text = `${words.doing} finished, but ${failed} of ${job?.total_items ?? failed} failed.${summary}`;
+    text = `${words.doing} finished, but ${failed} of ${job?.total_items ?? failed} failed.${summary}${foundOf(words, job).text}`;
     color = job && failed >= job.total_items ? "var(--bad)" : "var(--warn)";
   } else if (status === "completed") {
-    text = words.finished;
-    color = "var(--good)";
+    const found = foundOf(words, job);
+    text = `${words.finished}${found.text}`;
+    color = found.warn ? "var(--warn)" : "var(--good)";
   } else if (status === "failed") {
     text = `${words.doing} failed: ${job?.error_msg || live?.message || "see Logs"}`;
     color = "var(--bad)";
@@ -354,6 +383,15 @@ function HandedOnJobLine({ jobId, words }: { jobId: string; words: JobWords }) {
       {text}
     </div>
   );
+}
+
+/** What a finished job found, its text with a leading space ("" when its words say
+ *  nothing), and whether it wants the warning colour. */
+function foundOf(
+  words: JobWords, job: { result_data?: Record<string, unknown> | null } | undefined,
+): { text: string; warn: boolean } {
+  const found = words.found && job?.result_data ? words.found(job.result_data) : null;
+  return found ? { text: ` ${found.text}`, warn: found.warn } : { text: "", warn: false };
 }
 
 /** How many items a finished job counted as failed (`result_data.failed_count`, written

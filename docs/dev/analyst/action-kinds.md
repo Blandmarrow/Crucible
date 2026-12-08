@@ -1,6 +1,6 @@
 # Action kinds
 
-**Status: living.** What each of the analyst's four actions does (M12 phase 4): the
+**Status: living.** What each of the analyst's five actions does (M12 phases 4 and 5b): the
 findings it takes, its scope and count, its choices, its refusals and warnings, what
 `execute` calls and how its status follows the counts. The machinery every action shares,
 the block and its parser, the registry, preview and confirm, the `analyst_action` job and the
@@ -131,6 +131,47 @@ timeout). A refused connection answers at once; an unreachable host would hold e
 timeout, and a pending card re-previews whenever any job ends. Cache the listing if that
 shows up in use.
 
+## `check_captions`
+
+It takes `captions_unchecked`, added in 5b-4, and queues `caption_check.start_caption_check`,
+the one start path the Captioning page's panel and the retry handler use, with the ids,
+labelled "Analyst: …" and tagged `analyst_action_id`. Like `caption_uncaptioned`, it is
+`done` once the job is queued; `result.check_job_id` is what the card follows. An empty id
+list ends it `stale` before the start, as a job that finds nothing left to check does. The
+check itself, its scope (`needs_check`), who may run it and its outcome, is
+[caption-check.md](caption-check.md). The finding appears only once the dataset holds a
+verdict, so the action continues a check rather than starting the first one.
+
+- **The model is a choice from `caption_check.check_options`**, the panel's own list, cut to
+  the models whose logprobs probe passed: one option per provider and model, its value
+  `{provider id}:{model}`, an opaque key looked up whole. Each
+  option's `note` names the configuration its verdicts will carry (`config_label`: model,
+  thinking, image side), whether it is the measured one, and how many current verdicts it
+  made; its `warning` is the provider's (`caption_setup.provider_warning`, as the panel's).
+- **The card starts on the configuration most of the dataset's current verdicts came from**
+  (the user's ruling 15 of 2026-12-08), so the new verdicts and their log-odds compare with
+  the old ones; when that one is not offered, on the measured one (`is_measured`); else on
+  nothing. Current means captioned with a hash that still matches, as the filter reads it.
+  Verdicts are matched by model and image side, thinking on and off together: one option
+  makes both labels, since a model probed with thinking off can still think on an image
+  and the job then records it. **Where two providers offer the match, the card starts on
+  the local, unpaid one**, never on a paid one because its name sorts first (the Opus
+  review's finding). The choice's `note` gives the split when two models made verdicts,
+  or says the most-used one is not offered now.
+- **`detail` pins every option's state**: a fingerprint of each option's provider, host,
+  remoteness, billing, image side, model and probed thinking mode, as `providers_key` pins
+  the caption card's. A switch turned off, a probe cleared or re-run in another mode, a new
+  URL or billing makes confirm a 409, and after confirm fails the action with nothing
+  checked. `start_caption_check` checks the switch and the probe again on its own, so an
+  edit the fingerprint misses still cannot send an image.
+- **Nothing eligible is a refusal**, naming where to turn Send images on and pass the
+  probe, with the count of providers whose switch is off. The choice is then left out, so
+  confirm answers with the refusal rather than a 422 for a missing pick.
+- **The finished card gives the "no" count** (ruling 16), read from the check job's row:
+  "Check finished. 3 of 40 captions may not match." (`ActionList.tsx`'s `CHECKING` words),
+  in warning colour, and the images edited while their question was out, which were left
+  unchecked.
+
 ## Tests
 
 The shared machinery's tests are in [actions.md](actions.md) § Tests.
@@ -153,3 +194,13 @@ host or billing, or an Ollama model changed after the card captioning nothing; t
 style with no prompt; and never an empty id list. `backend/tests/test_caption_setup.py`
 covers the reader, the style rule, the overrides, and the mirrors. The e2e journey adds a
 second run whose every image fails, which the card must not call finished.
+
+`backend/tests/test_chat_check_action.py` covers 5b-4: a real check against the fake LLM on
+the unchecked image only, tagged and labelled, a current verdict left alone and a restore
+clearing the new one; the options leaving out a failed model, a provider with images off
+and an unprobed default, with the measured note and the remote warning; ruling 15's default,
+its fallbacks and the split note; the local provider preferred where two offer one model,
+and a thinking-on verdict counted for its model; nothing eligible refused with confirm answering the
+refusal; a probe re-run before confirm and billing changed after it checking nothing; and
+never an empty id list. The e2e journey `frontend/e2e/chat-check-action.spec.ts` confirms
+the card on a "no", reads the count on the card, and restores.

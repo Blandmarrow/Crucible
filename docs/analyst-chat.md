@@ -132,7 +132,7 @@ latest reply, asks it to write them. Deleting a chat keeps the notes it added.
 ## Suggested actions
 
 The analyst can also suggest an action for a finding. Each suggestion shows under the reply
-as a card, such as "Score 40 images with no technical score". There are four:
+as a card, such as "Score 40 images with no technical score". There are five:
 
 - **Score** the images that have no technical or aesthetic score, or whose scores are out of
   date because the images were edited since.
@@ -152,6 +152,10 @@ as a card, such as "Score 40 images with no technical score". There are four:
   overwrites a caption, never renames a file, and runs only the first step of a multi-step
   setup. If you have never used the Captioning page, the caption job's defaults apply. The
   Captioning defaults in Settings are not used here: they are kept in your browser.
+- **Check captions** against their images: the ones never checked, and the ones whose
+  caption or pixels changed since. It runs the [caption check](analyst.md#checking-captions-against-images)
+  from the Captioning page, and is suggested only once the dataset has been checked at
+  least once. Answers already up to date are kept.
 
 **Nothing runs until you confirm.** The card shows:
 
@@ -165,7 +169,11 @@ as a card, such as "Score 40 images with no technical score". There are four:
   It lists the local models, the WD14 taggers, the Ollama models if Ollama is running, and
   each provider at its default model. Under the model, the card says which style it will
   use, and warns you when a provider sends your images off this computer or charges for
-  each image;
+  each image. Checking captions asks which model to use too. It lists only providers with
+  **Send images** on, at the models that passed **Check logprobs**, and starts on the model
+  most of the dataset's answers came from, so new answers compare with old ones; failing
+  that, on the recommended one. Under the model, the card marks the recommended one and
+  gives the same warnings;
 - what it does, and anything to check first: where rejects go, groups that are frames of one
   video (a held shot can look alike without being a duplicate), or images edited since the
   duplicates were found;
@@ -175,9 +183,10 @@ as a card, such as "Score 40 images with no technical score". There are four:
 
 **Every action takes a snapshot first**, so versioning must be on
 ([Settings → Versioning](settings.md#versioning)). **Confirm** takes the snapshot and then
-does the work: for a score or a caption, it starts that job, and the card follows both. If
-a caption job finishes with some images failed (a provider that is down fails them all), the
-card says how many. If some
+does the work: for a score, a caption or a caption check, it starts that job, and the card
+follows it. If a caption job or a check finishes with some images failed (a provider that is
+down fails them all), the card says how many. A finished check also says how many captions
+may not match, for example "3 of 40 captions may not match". If some
 duplicate files are in use and cannot be deleted, they are kept and the card says how many. When it is done, the card names the
 snapshot and links to the Versions page. To undo an action, restore that snapshot there
 ([Versioning](versioning.md)); the chat has no undo of its own. The snapshot shows on the

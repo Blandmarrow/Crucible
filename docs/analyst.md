@@ -119,6 +119,10 @@ reads **stale** once you edit the caption or the pixels change, and stale captio
 again on the next check. The gallery's **Caption match ↑** sort puts the likeliest
 mismatches first; a stale answer still sorts by how the model leaned on the old caption.
 
+Once a dataset has been checked, the analyst chat can also suggest checking the captions
+not checked yet, or edited since. See
+[Suggested actions](analyst-chat.md#suggested-actions).
+
 ## Dismissing a finding
 
 Some findings are fine on purpose: a trigger word is meant to be in every caption, and a

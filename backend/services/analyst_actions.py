@@ -660,6 +660,166 @@ async def _caption_execute(
                                    "caption_job_id": res["job_id"]})
 
 
+# --- check_captions --------------------------------------------------------------------
+# Phase 5b-4 (docs/dev/analyst/caption-check.md): the caption check the Captioning page's
+# panel runs, on the finding's images. The model is a card choice from the providers that
+# may receive images and the models that passed their logprobs probe; the user's ruling 15
+# of 2026-12-08 starts the card on the configuration most of the dataset's current
+# verdicts came from, so the new verdicts compare with them, else on the measured one.
+
+
+@dataclass(frozen=True)
+class _CheckOption:
+    value: str
+    label: str
+    provider_id: str
+    model: str
+    config: str  # the `caption_match_model` its verdicts will carry
+    measured: bool
+    warning: str | None
+    local: bool  # neither remote nor billed: preferred when two options are otherwise alike
+    pin: tuple
+
+    @property
+    def same(self) -> str:
+        return _model_and_side(self.config)
+
+
+# `config_label`'s thinking part. A model probed with thinking off can still think on some
+# images, and the job then labels that verdict thinking on (caption-check.md § The job):
+# one option makes both labels, so ruling 15's match reads a verdict by model and side.
+_THINKING_PART = re.compile(r" · thinking (?:on|off)(?= · |$)")
+
+
+def _model_and_side(config: str) -> str:
+    return _THINKING_PART.sub("", config)
+
+
+def _check_title(finding_id: str, n: int) -> str:
+    return f"Check {_plural(n, 'caption')} against {'its image' if n == 1 else 'their images'}"
+
+
+async def _check_options(db: AsyncSession) -> tuple[list[_CheckOption], int]:
+    """The card's options, one per provider and passed model, in the panel's order; and
+    how many providers were left out for not sending images. `check_options` lists failed
+    and unprobed models too, for the panel to show; only a passed one can run."""
+    from backend.services.caption_check import check_options, config_label
+
+    out = await check_options(db)
+    options = [
+        _CheckOption(
+            value=f"{p.id}:{m.model}", label=f"{p.name} · {m.model}", provider_id=p.id, model=m.model,
+            config=config_label(m.model, m.thinking == "on", p.side), measured=m.measured,
+            warning=p.warning, local=not (p.is_remote or p.is_billed), pin=(p.id, p.host, p.is_remote, p.is_billed, p.side, m.model, m.thinking),
+        )
+        for p in out.providers for m in p.models if m.ok
+    ]
+    return options, out.images_off
+
+
+async def _verdict_split(db: AsyncSession, dataset_id: str) -> dict[str, int]:
+    """How many of the dataset's current verdicts each model and image side made, largest
+    first, thinking on or off counted together (`_model_and_side`). Current as the filter
+    reads it: a caption, and a hash that still matches."""
+    rows = (await db.execute(
+        select(Image.caption_match_model, func.count(Image.id))
+        .where(Image.dataset_id == dataset_id, Image.caption_text != "",
+               Image.caption_match_verdict.is_not(None),
+               Image.caption_match_hash.is_not_distinct_from(Image.caption_hash))
+        .group_by(Image.caption_match_model)
+    )).all()
+    split: dict[str, int] = {}
+    for m, n in rows:
+        key = _model_and_side(m) if m else "unknown"
+        split[key] = split.get(key, 0) + int(n)
+    return dict(sorted(split.items(), key=lambda kv: (-kv[1], kv[0])))
+
+
+async def _check_choices(db: AsyncSession, dataset_id: str, f: Finding) -> list[ChoiceOut]:
+    options, _ = await _check_options(db)
+    if not options:
+        return []  # nothing to pick: `_check_refusals` says why, and confirm answers with it
+    split = await _verdict_split(db, dataset_id)
+    # Where two providers offer one model, the card starts on one that keeps the images on
+    # this machine and costs nothing, never on a paid one because its name sorts first.
+    preferred = sorted(options, key=lambda o: not o.local)
+    top = next(iter(split), None)
+    default = next((o.value for o in preferred if o.same == top), None) if top else None
+    if default is None:
+        default = next((o.value for o in preferred if o.measured), None)
+    note = None
+    if top and not any(o.same == top for o in options):
+        note = f"Most current verdicts came from {top}, which is not offered now."
+    elif len(split) > 1:
+        note = "Current verdicts: " + ", ".join(f"{n} from {m}" for m, n in split.items()) + "."
+
+    def option_note(o: _CheckOption) -> str:
+        text = f"Writes verdicts as {o.config}."
+        if o.measured:
+            text += " Measured: recommended."
+        if split.get(o.same):
+            text += f" Made {_plural(split[o.same], 'current verdict')}."
+        return text
+
+    return [ChoiceOut(
+        key="model", label="Checking model",
+        options=[ChoiceOptionOut(value=o.value, label=o.label, note=option_note(o), warning=o.warning)
+                 for o in options],
+        default=default, note=note,
+    )]
+
+
+async def _check_detail(db: AsyncSession, dataset_id: str, f: Finding) -> dict:
+    """Pins every option's provider and probe state, as `_caption_detail` pins
+    `providers_key`: a switch turned off, a probe cleared or re-run, a new URL, billing or
+    image side changes it, so confirm refuses and the job checks nothing."""
+    options, _ = await _check_options(db)
+    key = hashlib.sha256(repr(sorted(o.pin for o in options)).encode()).hexdigest()[:16]
+    return {"options_key": key, "notes": [
+        "Checks each captioned image with no verdict, or whose caption or pixels changed since its "
+        "verdict; current verdicts are kept.",
+        "Each image is sent to the provider with its caption.",
+    ]}
+
+
+async def _check_refusals(db: AsyncSession, dataset_id: str, f: Finding) -> list[str]:
+    options, images_off = await _check_options(db)
+    if options:
+        return []
+    why = (f" ({_plural(images_off, 'provider')} {'has' if images_off == 1 else 'have'} Send images off.)"
+           if images_off else "")
+    return ["No provider can check captions yet: turn on Send images for one in Settings → LLM Providers, "
+            "and pass Check logprobs for a model in the Captioning page's Check captions panel." + why]
+
+
+async def _check_execute(
+    db: AsyncSession, dataset_id: str, f: Finding, ids: list[str], choice: dict, *,
+    action_id: int, confirmed: dict,
+) -> Outcome:
+    """Queue the check the Captioning page's panel queues, on exactly `ids`, with the
+    model the card picked. Done once the job is queued; the card follows the job."""
+    from backend.schemas.caption_check import CaptionCheckRequest
+    from backend.services.caption_check import start_caption_check
+
+    if not ids:
+        return Outcome("stale", error="No captions were left to check by the time the action ran.")
+    if await _check_detail(db, dataset_id, f) != confirmed:
+        return Outcome("failed", error="A provider's settings or a model's logprobs check changed after you "
+                                       "confirmed, so this is no longer what the card showed. Nothing was "
+                                       "checked; ask again.")
+    options = {o.value: o for o in (await _check_options(db))[0]}
+    picked = options.get(choice.get("model") or "")
+    if picked is None:
+        return Outcome("failed", error="The model you picked is no longer offered. Nothing was checked; ask again.")
+    body = CaptionCheckRequest(dataset_id=dataset_id, provider_id=picked.provider_id, model=picked.model,
+                               image_ids=ids)
+    res = await start_caption_check(db, body, label_prefix="Analyst: ",
+                                    extra_config={"analyst_action_id": action_id})
+    if res.get("job_id") is None:
+        return Outcome("stale", error="None of the captions still needed checking by the time the action ran.")
+    return Outcome("done", result={"images": len(ids), "model": picked.label, "check_job_id": res["job_id"]})
+
+
 ACTIONS: dict[str, Action] = {a.name: a for a in (
     Action(
         name="score",
@@ -699,6 +859,17 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
         execute=_caption_execute,
         choices=_caption_choices,
         detail=_caption_detail,
+    ),
+    Action(
+        name="check_captions",
+        findings=frozenset({"captions_unchecked"}),
+        prompt="check captions against their images with a vision model the user picks: the captioned images "
+               "with no verdict, or whose caption or pixels changed since; current verdicts are left alone",
+        title=_check_title,
+        execute=_check_execute,
+        choices=_check_choices,
+        detail=_check_detail,
+        refusals=_check_refusals,
     ),
 )}
 

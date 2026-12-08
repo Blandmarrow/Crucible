@@ -61,10 +61,12 @@ def test_the_parser_reads_a_bare_action_as_its_one_finding():
         "score\n"
         "move_to_rejects:\n"
         "caption_uncaptioned uncaptioned\n"  # the same action again: kept once
+        "check captions\n"
         "```"
     )
     got = [(p.action, p.finding_id) for p in parse(text)]
-    assert got == [("caption_uncaptioned", "uncaptioned"), ("delete_duplicate_copies", "duplicates")]
+    assert got == [("caption_uncaptioned", "uncaptioned"), ("delete_duplicate_copies", "duplicates"),
+                   ("check_captions", "captions_unchecked")]
 
 
 def test_a_look_alike_letter_drops_its_line_not_the_reply():
@@ -161,7 +163,7 @@ def test_an_actions_reply_stores_pending_actions(fake_llm, tmp_path):
             body = r.json()
             assert "```crucible-actions" in body["messages"][0]["content"]
             assert body["manifest"]["actions_offered"] == ["score", "move_to_rejects", "delete_duplicate_copies",
-                                                          "caption_uncaptioned"]
+                                                          "caption_uncaptioned", "check_captions"]
 
             actions = await _actions_reply(env, chat_id)
             assert [(a["action"], a["finding_id"], a["status"], a["count_at_proposal"]) for a in actions] == [

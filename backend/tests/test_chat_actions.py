@@ -17,7 +17,6 @@ from backend.models import BackgroundJob, ChatAction, ChatMessage, DatasetVersio
 from backend.services import analyst_actions, job_retry, version_service
 from backend.services.analyst_actions import MAX_ACTIONS, parse
 from backend.services.dataset_busy import busy
-from backend.services.note_proposals import strip_blocks
 from backend.tests.conftest import API, api_env, png_bytes, run, upload_image, wait_for_job
 from backend.tests.fake_llm import ACTIONS_MALFORMED_TEXT, ACTIONS_TEXT, Reply
 from backend.tests.test_chat_send import _send, _setup
@@ -36,7 +35,6 @@ def test_the_parser_reads_well_formed_lines_forgivingly():
     )
     got = [(p.action, p.finding_id) for p in parse(text)]
     assert got == [("score", "unscored_aesthetic"), ("score", "stale_scores"), ("score", "unscored_technical")]
-    assert strip_blocks(text) == "Do these.\n\nThen look again."
 
 
 def test_the_parser_drops_what_it_cannot_read_and_caps_the_count():
@@ -82,10 +80,23 @@ def test_a_look_alike_letter_drops_its_line_not_the_reply():
     assert [(p.action, p.finding_id) for p in parse(text)] == [("score", "unscored_technical")]
 
 
-def test_strip_blocks_removes_both_fences():
-    text = "Agreed.\n\n```crucible-notes\nadd decision: x\n```\n\n" + ACTIONS_TEXT
-    assert "crucible" not in strip_blocks(text)
-    assert strip_blocks(text) == "Agreed.\n\nNothing here has been scored yet, so scoring comes first."
+def test_a_long_run_of_spaces_does_not_stall_the_parser():
+    # `\s*(?::\s*|\s+)` tried a run of spaces at every split: 13.6 s at 40,000 spaces on
+    # a matcher that holds the GIL, so one reply froze the whole server. Linear now; the
+    # bound is far above what a slow machine needs and far below the old cost.
+    import time
+
+    gap = " " * 40_000
+    lines = ["score" + gap + "!", "score" + gap + ":" + gap + "!", "score" + gap + "blurry" + gap + "!",
+             "caption_uncaptioned" + gap + "!", "move to rejects:" + gap + "[[finding:" + gap + "blurry" + gap + "!"]
+    text = "```crucible-actions\n" + "\n".join(lines) + "\n```"
+    began = time.perf_counter()
+    assert parse(text) == []
+    assert time.perf_counter() - began < 2.0
+    # The separators still read as they did: a colon, spaces, or both.
+    spaced = "```crucible-actions\nscore   :   blurry\nscore\tstale_scores .\ncaption_uncaptioned :\n```"
+    assert [(p.action, p.finding_id) for p in parse(spaced)] == [
+        ("score", "blurry"), ("score", "stale_scores"), ("caption_uncaptioned", "uncaptioned")]
 
 
 # --- Helpers ------------------------------------------------------------------
@@ -545,7 +556,7 @@ def test_an_analyst_action_is_not_retryable(fake_llm, tmp_path, monkeypatch):
 def test_the_startup_sweep_fails_an_action_left_running(fake_llm, tmp_path):
     async def scenario():
         async with api_env(tmp_path) as env:
-            _ds, _prov, chat_id = await _setup(env)
+            ds, _prov, chat_id = await _setup(env)
             technical, aesthetic = await _actions_reply(env, chat_id)
             async with env.Session() as db:
                 (await db.get(ChatAction, technical["id"])).status = "running"
@@ -557,17 +568,6 @@ def test_the_startup_sweep_fails_an_action_left_running(fake_llm, tmp_path):
             assert "Versions page" not in a.error
             assert (await _action(env, aesthetic["id"])).status == "pending"
 
-    run(scenario())
-
-
-def test_deleting_the_chat_while_the_job_waits_is_harmless(fake_llm, tmp_path, monkeypatch):
-    calls = _record_score_jobs(monkeypatch)
-
-    async def scenario():
-        async with api_env(tmp_path) as env:
-            ds, _prov, chat_id = await _setup(env)
-            await _versioning(env, "auto")
-            technical, _ = await _actions_reply(env, chat_id)
             # One that had taken its snapshot is sent to it.
             async with env.Session() as db:
                 version = DatasetVersion(dataset_id=ds["id"], name="before", source="analyst_action")
@@ -604,6 +604,17 @@ def test_confirm_takes_a_label_for_its_job(fake_llm, tmp_path, monkeypatch):
             job = await wait_for_job(env, r.json()["job_id"])
             assert job["label"] == "Analyst: Score 1 image with no aesthetic score"
 
+    run(scenario())
+
+
+def test_deleting_the_chat_while_the_job_waits_is_harmless(fake_llm, tmp_path, monkeypatch):
+    calls = _record_score_jobs(monkeypatch)
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            _ds, _prov, chat_id = await _setup(env)
+            await _versioning(env, "auto")
+            technical, _ = await _actions_reply(env, chat_id)
             # Hold the worker so the action's job waits behind it.
             gate = asyncio.Event()
             from backend.workers.job_queue import job_queue

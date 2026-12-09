@@ -1,5 +1,5 @@
 """The Captioning page's saved setup, read on the server (`services/caption_setup.py`,
-M12 4d), and the three frontend constants it hand-mirrors.
+M12 4d), and the five pieces of the frontend it hand-mirrors.
 
 The mirrors follow `test_captioning_model_registry.py`'s pattern: parse the TypeScript,
 compare with the Python, and fail naming the file to reconcile.

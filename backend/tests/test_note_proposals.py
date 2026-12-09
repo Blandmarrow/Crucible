@@ -6,7 +6,7 @@ from sqlalchemy import select
 
 from backend.models import ChatProposal
 from backend.models.notes import NoteItemHistory
-from backend.services.note_proposals import MAX_PROPOSALS, parse, strip_blocks
+from backend.services.note_proposals import MAX_PROPOSALS, parse
 from backend.services.notes_service import NOTES_CAP_MAX
 from backend.tests.conftest import API, api_env, run
 from backend.tests.fake_llm import NOTES_MALFORMED_TEXT, NOTES_TEXT, Reply
@@ -34,7 +34,6 @@ def test_the_parser_reads_well_formed_lines_forgivingly():
         ("add", "decision", None, "kept the 768px images"),
         ("add", "about_me", None, "I train SDXL LoRAs"),
     ]
-    assert strip_blocks(text) == "Agreed.\n\nThanks."
 
 
 def test_the_parser_drops_what_it_cannot_read():
@@ -65,7 +64,6 @@ def test_the_parser_never_splits_a_number_or_a_word():
 def test_a_fence_inside_a_line_does_not_close_the_block():
     text = "```crucible-notes\nadd decision: use ```code``` style\nadd open_item: next\n```\nAfter."
     assert [p.text for p in parse(text)] == ["use ```code``` style", "next"]
-    assert strip_blocks(text) == "After."
 
 
 def test_the_parser_reads_an_unclosed_block_and_caps_the_count():

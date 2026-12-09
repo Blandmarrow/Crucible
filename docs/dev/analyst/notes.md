@@ -42,12 +42,34 @@ reorder or a new `decided_at` changes no text and records none. `decided_at` is 
 decisions only (ignored for the other sections) and stored as naive UTC, converted from any
 offset the client sends.
 
-**Each scope has a size cap**, counted in characters over its live items:
-`DATASET_NOTES_CAP_CHARS` (4,000) per dataset and `APP_NOTES_CAP_CHARS` (2,000) app-wide. A
-write past it is a 422 naming both numbers, and so is a restore that would pass it. The cap is
-what keeps notes small enough to sit beside the findings in a small model's context.
-
 Editing a removed item is a 409: restore it first.
+
+## The caps
+
+**Each scope has a size cap**, counted in characters over its live items. Both are settings
+(the M12 review pass): `ThresholdSettings.analyst_dataset_notes_chars` per dataset and
+`analyst_app_notes_chars` app-wide, defaulting to `DATASET_NOTES_CAP_CHARS` (4,000) and
+`APP_NOTES_CAP_CHARS` (2,000), set in Settings → Analyst between `NOTES_CAP_MIN` (500) and
+`NOTES_CAP_MAX` (100,000). `notes_service.cap_for(db, model)` reads them. The cap is what keeps
+notes small enough to sit beside the findings in a model's context, which is why the Analyst tab
+shows, per provider, what share of its default model's window full notes would take
+(both caps ÷ 4, since a dataset chat is sent both scopes; past a quarter it warns).
+
+**One note has no limit of its own**: the user's ruling was that it follows the dataset limit,
+and the scope check already stops any note at its scope's cap. `NOTES_CAP_MAX` is the only
+ceiling a schema holds (the note bodies' `max_length`, and the proposal parser's
+`MAX_TEXT_CHARS`), and `NotesEditor`'s inputs take `cap_chars` as their `maxLength`.
+`analyst_context._notes_section` sends every note whole, cut only at `NOTES_CAP_MAX`: a note
+cut there would let an `edit` proposal, written against the visible part, drop the rest.
+
+**A write is refused only if it grows notes past the cap**: `_ensure_fits` 422s when the scope
+would end over its cap *and* larger than it was, naming both numbers and the setting. So a cap
+lowered below what is already written keeps every note: shortening an item, or any change
+that does not grow the scope, still goes through, while an add, a longer edit or a restore is
+refused until the scope is back under. A re-dismissal is judged once over the swap, before
+the old note is removed (`dismiss` passes `cap_checked` to `add_item`), so a reason no longer
+than the one it replaces goes through; a dismissal of a new finding is growth, and is refused
+while the scope is over its cap.
 
 ## A dismissal is a note
 

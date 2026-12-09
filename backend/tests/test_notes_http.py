@@ -4,7 +4,12 @@ from sqlalchemy import func, select
 from backend.models import Dataset
 from backend.models.notes import DatasetNoteItem, NoteItemHistory
 from backend.schemas.dataset import DatasetOut
-from backend.services.notes_service import APP_NOTES_CAP_CHARS, DATASET_NOTES_CAP_CHARS
+from backend.services.notes_service import (
+    APP_NOTES_CAP_CHARS,
+    DATASET_NOTES_CAP_CHARS,
+    NOTES_CAP_MAX,
+    NOTES_CAP_MIN,
+)
 from backend.tests.conftest import API, api_env, png_bytes, run, upload_image, wait_for_job
 
 
@@ -67,7 +72,7 @@ def test_size_cap_per_scope(tmp_path):
             assert (await env.client.post(base, json={"section": "open_item", "text": chunk})).status_code == 201
             assert (await env.client.post(base, json={"section": "open_item", "text": chunk})).status_code == 201
             r = await env.client.post(base, json={"section": "open_item", "text": "one more"})
-            assert r.status_code == 422 and str(DATASET_NOTES_CAP_CHARS) in r.text
+            assert r.status_code == 422 and f"{DATASET_NOTES_CAP_CHARS:,}" in r.text
             notes = (await env.client.get(base)).json()
             assert notes["used_chars"] == 4000 and notes["cap_chars"] == DATASET_NOTES_CAP_CHARS
 
@@ -79,6 +84,86 @@ def test_size_cap_per_scope(tmp_path):
             await env.client.delete(f"{API}/app-notes/{item_id}")
             assert (await env.client.post(f"{API}/app-notes", json={"text": "z"})).status_code == 201
             assert (await env.client.post(f"{API}/app-notes/{item_id}/restore")).status_code == 422
+
+    run(scenario())
+
+
+def test_the_caps_are_settings(tmp_path):
+    """Both caps come from Settings → Analyst, and one note's only limit is its scope's."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            thresholds = f"{API}/settings/thresholds"
+            got = (await env.client.get(thresholds)).json()
+            assert got["analyst_dataset_notes_chars"] == DATASET_NOTES_CAP_CHARS
+            assert got["analyst_app_notes_chars"] == APP_NOTES_CAP_CHARS
+            for field in ("analyst_dataset_notes_chars", "analyst_app_notes_chars"):
+                for bad in (NOTES_CAP_MIN - 1, NOTES_CAP_MAX + 1):
+                    assert (await env.client.patch(thresholds, json={field: bad})).status_code == 422
+
+            r = await env.client.patch(thresholds, json={"analyst_dataset_notes_chars": 10_000,
+                                                          "analyst_app_notes_chars": 3000})
+            assert r.status_code == 200 and r.json()["analyst_dataset_notes_chars"] == 10_000
+
+            ds = await env.create_dataset("raised")
+            base = f"{API}/datasets/{ds['id']}/notes"
+            # Longer than the old fixed limit of 2,000 for one note.
+            r = await env.client.post(base, json={"section": "decision", "text": "x" * 9000})
+            assert r.status_code == 201, r.text
+            assert (await env.client.get(base)).json()["cap_chars"] == 10_000
+            assert (await env.client.post(f"{API}/app-notes", json={"text": "y" * 2500})).status_code == 201
+            assert (await env.client.get(f"{API}/app-notes")).json()["cap_chars"] == 3000
+
+    run(scenario())
+
+
+def test_a_lowered_cap_keeps_the_notes_and_refuses_only_growth(tmp_path):
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("lowered")
+            base = f"{API}/datasets/{ds['id']}/notes"
+            a = (await env.client.post(base, json={"section": "preference", "text": "a" * 1500})).json()
+            b = (await env.client.post(base, json={"section": "preference", "text": "b" * 1500})).json()
+            r = await env.client.patch(f"{API}/settings/thresholds", json={"analyst_dataset_notes_chars": 1000})
+            assert r.status_code == 200
+
+            notes = (await env.client.get(base)).json()
+            assert len(notes["items"]) == 2 and notes["used_chars"] == 3000 and notes["cap_chars"] == 1000
+            # Growth is refused, by an add or a longer edit.
+            r = await env.client.post(base, json={"section": "preference", "text": "c"})
+            assert r.status_code == 422 and "Settings → Analyst" in r.text
+            assert (await env.client.patch(f"{base}/{a['id']}", json={"text": "a" * 1501})).status_code == 422
+            # Shrinking still goes through, though the scope stays over the cap.
+            assert (await env.client.patch(f"{base}/{a['id']}", json={"text": "a" * 800})).status_code == 200
+            # A removal frees room; restoring it would grow the notes past the cap.
+            assert (await env.client.delete(f"{base}/{b['id']}")).status_code == 200
+            assert (await env.client.post(f"{base}/{b['id']}/restore")).status_code == 422
+            assert (await env.client.post(base, json={"section": "preference", "text": "c" * 200})).status_code == 201
+
+    run(scenario())
+
+
+def test_a_dismissal_swap_is_judged_whole_under_a_lowered_cap(tmp_path):
+    """Re-dismissing a finding replaces its note: no longer than the old reason, the swap
+    grows nothing and goes through even over the cap; a new dismissal is growth."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("swap")
+            await upload_image(env, ds["id"], "0.png", png_bytes((1, 2, 3)))
+            base = f"{API}/datasets/{ds['id']}/notes"
+            dismiss = f"{API}/datasets/{ds['id']}/health/dismiss"
+            await env.client.post(base, json={"section": "preference", "text": "a" * 1500})
+            r = await env.client.post(dismiss, json={"finding_id": "uncaptioned", "reason": "r" * 100})
+            assert r.status_code == 201, r.text
+            await env.client.patch(f"{API}/settings/thresholds", json={"analyst_dataset_notes_chars": 1000})
+
+            r = await env.client.post(dismiss, json={"finding_id": "uncaptioned", "reason": "s" * 100})
+            assert r.status_code == 201, r.text
+            r = await env.client.post(dismiss, json={"finding_id": "uncaptioned", "reason": "t" * 101})
+            assert r.status_code == 422
+            r = await env.client.post(dismiss, json={"finding_id": "no_goal", "reason": "later"})
+            assert r.status_code == 422
+            live = [i for i in (await env.client.get(base)).json()["items"] if i["finding_id"]]
+            assert [i["text"] for i in live] == ["s" * 100]
 
     run(scenario())
 

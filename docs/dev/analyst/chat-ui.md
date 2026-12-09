@@ -21,7 +21,7 @@ budgets); the family hub is [../analyst.md](../analyst.md). How a user reads the
 | `frontend/src/components/chat/ContextDialog.tsx` | "What gets sent": the chat's privacy toggles and the preview |
 | `frontend/src/store/chatStore.ts` | The streams, outside React, and which chat each dataset last showed |
 | `frontend/src/api/chats.ts` | The types, the routes, the privacy labels and `openReplyStream` |
-| `frontend/src/components/settings/AnalystPanel.tsx` | Settings → Analyst: the budgets and each provider's privacy |
+| `frontend/src/components/settings/AnalystPanel.tsx` | Settings → Analyst: the budgets, the notes limits and their context bars, and each provider's privacy |
 
 Query keys, from `api/chats.ts`:
 
@@ -222,6 +222,15 @@ sends `analyst_privacy_reset`. The tab's copy states the two facts a user cannot
 boxes: the defaults follow the provider's `billed` box rather than its address, and a
 reasoning model needs Max tokens room.
 
+**Notes limits** (`NotesLimits`) save the two notes caps the same way, on **Save limits**,
+clamped to `notes_service`'s `NOTES_CAP_MIN`/`NOTES_CAP_MAX`; a save invalidates every notes
+query and chat preview, since the counters and the context both read the caps
+(`notes.md` § The caps). Under them, `NotesShare` draws one bar per provider from the *draft*
+values: both caps ÷ 4 (`CHARS_PER_TOKEN`, a twin of `analyst_context.CHARS_PER_TOKEN`; change
+both together) against `GET /providers/{id}/context-window` for the default model, under the
+`["provider-context-window", id, model]` key the LLM Providers tab invalidates on save. Past a
+quarter it warns. An unknown or unloaded window, or no default model, says so instead.
+
 Each row also has `ToolSupport`: `ToolCheck` for the provider's default model, and the
 other models checked on it. `ToolCheck` (`frontend/src/components/providers/`, shared with
 "What gets sent") shows the verdict from `tools_probe` ("supported", "not supported" or "not
@@ -260,6 +269,9 @@ back onto the same chat; opens it from the Health page; reaches Settings with a 
 split view; opens beside the routed pane when another is active; and, on the routed chat
 page, opens nothing and carries the chat being read into split view and across a reload. A second test drives
 Settings → Analyst: a provider's privacy and its reset, and a budget.
+`frontend/e2e/notes-limits.spec.ts` raises the dataset notes limit there, sees a typed
+context's bar move past a quarter and warn, then adds a 2,500-character note on the Health
+page against the new limit.
 
 `frontend/e2e/chat-context.spec.ts`: the meter starts `unknown` against the fake, a Context
 size typed in Settings (in a second tab, so the chat keeps its place) makes it `tight`, a

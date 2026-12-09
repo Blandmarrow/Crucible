@@ -2,6 +2,7 @@ import { useId, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import toast from "react-hot-toast";
 import { PRIVACY_CATEGORIES, PRIVACY_LABELS, type PrivacyCategory } from "../../api/chats";
+import { APP_NOTES_KEY } from "../../api/notes";
 import { providersApi, type ProviderOut } from "../../api/providers";
 import { settingsApi, type Thresholds } from "../../api/settings";
 import { apiErrorDetail } from "../../utils/apiError";
@@ -24,6 +25,7 @@ export default function AnalystPanel() {
         whatever else the settings below allow, and suggests what to do.
       </p>
       <Budgets />
+      <NotesLimits />
       <ProviderPrivacy />
       <div style={{ fontSize: 12, color: "var(--fg-mute)" }}>
         <strong style={{ color: "var(--fg)" }}>Reasoning models need room.</strong> A model that thinks
@@ -94,6 +96,155 @@ function Budgets() {
         <button className="btn primary" disabled={!changed || save.isPending} onClick={() => save.mutate()}>Save budgets</button>
       </div>
     </section>
+  );
+}
+
+const MIN_NOTES = 500;
+const MAX_NOTES = 100_000;
+const clampNotes = (n: number) => Math.min(MAX_NOTES, Math.max(MIN_NOTES, Math.round(n)));
+/** The chat's own estimate, characters ÷ 4: backend/services/analyst_context.py's
+ *  CHARS_PER_TOKEN. Change both together. */
+const CHARS_PER_TOKEN = 4;
+/** Past this share of a window, full notes crowd out the findings (the review pass's default). */
+const NOTES_WARN_SHARE = 0.25;
+
+/** The two notes limits (docs/dev/analyst/notes.md § The caps), and what share of each
+ *  provider's context window notes filled to them would take. */
+function NotesLimits() {
+  const qc = useQueryClient();
+  const uid = useId();
+  const { data: thresholds } = useQuery({ queryKey: ["settings", "thresholds"], queryFn: settingsApi.getThresholds, staleTime: 60_000 });
+  const { data: providers } = useQuery({ queryKey: ["providers"], queryFn: providersApi.list, staleTime: 30_000 });
+  const [draft, setDraft] = useState<Pick<Thresholds, "analyst_dataset_notes_chars" | "analyst_app_notes_chars"> | null>(null);
+  const dataset = draft?.analyst_dataset_notes_chars ?? thresholds?.analyst_dataset_notes_chars ?? 4000;
+  const app = draft?.analyst_app_notes_chars ?? thresholds?.analyst_app_notes_chars ?? 2000;
+  const changed = !!thresholds && (dataset !== thresholds.analyst_dataset_notes_chars || app !== thresholds.analyst_app_notes_chars);
+  // A dataset chat is sent both scopes: its own notes and About me.
+  const tokens = Math.ceil((dataset + app) / CHARS_PER_TOKEN);
+
+  const save = useMutation({
+    mutationFn: () => settingsApi.updateThresholds({ analyst_dataset_notes_chars: dataset, analyst_app_notes_chars: app }),
+    onSuccess: (data) => {
+      qc.setQueryData(["settings", "thresholds"], data);
+      setDraft(null);
+      // Every notes counter shows the limit, and a chat's preview counts the notes.
+      qc.invalidateQueries({ queryKey: ["dataset-notes"] });
+      qc.invalidateQueries({ queryKey: APP_NOTES_KEY });
+      qc.invalidateQueries({ queryKey: ["chat-preview"] });
+      toast.success("Notes limits saved");
+    },
+    onError: (err) => toast.error(apiErrorDetail(err, "Could not save the notes limits")),
+  });
+
+  return (
+    <section>
+      <h3 style={{ fontSize: 13, fontWeight: 600, margin: "0 0 4px" }}>Notes limits</h3>
+      <p style={{ fontSize: 12, color: "var(--fg-mute)", margin: "0 0 10px" }}>
+        How much each dataset's notes, and your About me notes, may hold. Every chat sends them whole, so
+        longer notes leave less room for the findings and the reply. Lowering a limit keeps what is
+        already written; notes over it can be shortened or removed, but not added to.
+      </p>
+      <div style={{ display: "flex", gap: 16, flexWrap: "wrap", alignItems: "flex-end" }}>
+        <div>
+          <label className="label" htmlFor={`${uid}-dataset`}>Per dataset (characters)</label>
+          <NumberField
+            id={`${uid}-dataset`}
+            className="input"
+            min={MIN_NOTES}
+            max={MAX_NOTES}
+            step={500}
+            value={dataset}
+            clamp={clampNotes}
+            onCommit={(n) => setDraft({ analyst_dataset_notes_chars: n, analyst_app_notes_chars: app })}
+            style={{ width: 160 }}
+          />
+        </div>
+        <div>
+          <label className="label" htmlFor={`${uid}-app`}>About me (characters)</label>
+          <NumberField
+            id={`${uid}-app`}
+            className="input"
+            min={MIN_NOTES}
+            max={MAX_NOTES}
+            step={500}
+            value={app}
+            clamp={clampNotes}
+            onCommit={(n) => setDraft({ analyst_dataset_notes_chars: dataset, analyst_app_notes_chars: n })}
+            style={{ width: 160 }}
+          />
+        </div>
+        <button className="btn primary" disabled={!changed || save.isPending} onClick={() => save.mutate()}>Save limits</button>
+      </div>
+      <div style={{ fontSize: 12, color: "var(--fg-mute)", margin: "12px 0 6px" }}>
+        Full notes come to about {tokens.toLocaleString()} tokens. Their share of each provider's context:
+      </div>
+      {providers && providers.length === 0 && (
+        <div style={{ fontSize: 12, color: "var(--fg-dim)" }}>No providers yet. Add one on the LLM Providers tab.</div>
+      )}
+      <div style={{ display: "grid", gap: 8 }}>
+        {providers?.map((p) => <NotesShare key={p.id} provider={p} tokens={tokens} />)}
+      </div>
+    </section>
+  );
+}
+
+/** One provider's row: full notes against its default model's context window. */
+function NotesShare({ provider: p, tokens }: { provider: ProviderOut; tokens: number }) {
+  const model = p.default_model;
+  // The key Settings → LLM Providers invalidates when a provider is saved.
+  const { data: win, isLoading, isError } = useQuery({
+    queryKey: ["provider-context-window", p.id, model],
+    queryFn: () => providersApi.contextWindow(p.id, model || undefined),
+    enabled: !!model,
+    staleTime: 30_000,
+  });
+  const text = { fontSize: 11.5, color: "var(--fg-dim)" } as const;
+  const head = <strong style={{ fontSize: 12, color: "var(--fg)" }}>{p.name}</strong>;
+
+  let body: React.ReactNode;
+  let share: number | null = null;
+  if (!model) {
+    body = <span style={text}>No default model: set one on the LLM Providers tab.</span>;
+  } else if (isLoading) {
+    body = <span style={text}>Checking {model}'s context…</span>;
+  } else if (isError || !win) {
+    body = <span style={text}>Could not ask {p.name} for {model}'s context size.</span>;
+  } else if (win.tokens == null || win.tokens <= 0) {
+    body = (
+      <span style={text}>
+        {win.source === "not_loaded"
+          ? `${model} isn't loaded, so its context size isn't known yet.`
+          : `${model}'s context size is unknown: type one on the LLM Providers tab.`}
+      </span>
+    );
+  } else {
+    share = tokens / win.tokens;
+    const warn = share > NOTES_WARN_SHARE;
+    const colour = share > 1 ? "var(--bad)" : warn ? "var(--warn)" : "var(--accent)";
+    body = (
+      <div style={{ display: "grid", gap: 3 }}>
+        <div
+          role="meter"
+          aria-label={`Full notes' share of ${p.name}'s context`}
+          aria-valuemin={0}
+          aria-valuemax={win.tokens}
+          aria-valuenow={Math.min(tokens, win.tokens)}
+          style={{ height: 4, borderRadius: 2, background: "var(--surface-3)", overflow: "hidden" }}
+        >
+          <div style={{ width: `${Math.min(100, share * 100)}%`, height: "100%", background: colour }} />
+        </div>
+        <span style={{ ...text, color: warn ? colour : text.color }}>
+          {Math.round(share * 100)}% of {model}'s {win.tokens.toLocaleString()}-token context
+          {warn && (share > 1 ? ": notes alone would not fit." : ": little room is left for the findings and the reply.")}
+        </span>
+      </div>
+    );
+  }
+  return (
+    <div data-testid={`notes-share-${p.id}`} data-share={share ?? undefined} style={{ display: "grid", gap: 2 }}>
+      {head}
+      {body}
+    </div>
   );
 }
 

@@ -5,6 +5,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from backend.schemas import UtcDatetime
+from backend.services.notes_service import NOTES_CAP_MAX
 
 Severity = Literal["error", "warn", "info"]
 
@@ -146,17 +147,17 @@ class NotesOut(BaseModel):
 
 class DatasetNoteCreate(BaseModel):
     section: DatasetNoteSection
-    text: str = Field(..., min_length=1, max_length=2000)
+    text: str = Field(..., min_length=1, max_length=NOTES_CAP_MAX)
     decided_at: datetime | None = None
 
 
 class AppNoteCreate(BaseModel):
     section: AppNoteSection = "about_me"
-    text: str = Field(..., min_length=1, max_length=2000)
+    text: str = Field(..., min_length=1, max_length=NOTES_CAP_MAX)
 
 
 class NoteUpdate(BaseModel):
-    text: str | None = Field(None, min_length=1, max_length=2000)
+    text: str | None = Field(None, min_length=1, max_length=NOTES_CAP_MAX)
     position: int | None = Field(None, ge=0)
     # Absent = leave unchanged; an explicit null clears it (read via model_fields_set).
     decided_at: datetime | None = None

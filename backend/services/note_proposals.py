@@ -57,9 +57,11 @@ _LINE_RES = {
 }
 _LIST_MARKER = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+")
 
-# One reply's block is a handful of changes, not a rewrite of the notes.
+# One reply's block is a handful of changes, not a rewrite of the notes. A note has no
+# length limit of its own beyond its scope's cap, which accept enforces (a 422 that leaves
+# the proposal pending), so the text is cut only at the ceiling a cap can be set to.
 MAX_PROPOSALS = 20
-MAX_TEXT_CHARS = 2000
+MAX_TEXT_CHARS = notes_service.NOTES_CAP_MAX
 
 
 @dataclass

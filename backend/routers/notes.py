@@ -24,7 +24,7 @@ async def _notes_out(db: AsyncSession, model, dataset_id: str | None, include_de
     return NotesOut(
         items=[NoteItemOut.model_validate(i) for i in items],
         used_chars=await notes_service.used_chars(db, model, dataset_id),
-        cap_chars=notes_service.cap_for(model),
+        cap_chars=await notes_service.cap_for(db, model),
     )
 
 

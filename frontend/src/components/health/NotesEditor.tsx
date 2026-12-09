@@ -86,6 +86,7 @@ export default function NotesEditor({ scope, datasetId }: { scope: "dataset" | "
           def={def}
           items={items.filter((i) => i.section === def.section)}
           busy={add.isPending || update.isPending}
+          maxChars={data?.cap_chars}
           onAdd={(text, done) => add.mutate({ section: def.section, text }, { onSuccess: done })}
           onEdit={(id, text) => update.mutate({ id, text })}
           onMove={(id, position) => update.mutate({ id, position })}
@@ -96,10 +97,12 @@ export default function NotesEditor({ scope, datasetId }: { scope: "dataset" | "
   );
 }
 
-function NoteSection({ def, items, busy, onAdd, onEdit, onMove, onRemove }: {
+function NoteSection({ def, items, busy, maxChars, onAdd, onEdit, onMove, onRemove }: {
   def: SectionDef;
   items: NoteItem[];
   busy: boolean;
+  /** The scope's limit, the only one a single note has (Settings → Analyst). */
+  maxChars: number | undefined;
   /** `done` runs once the note is saved, so a refused one keeps its text. */
   onAdd: (text: string, done: () => void) => void;
   onEdit: (id: string, text: string) => void;
@@ -126,6 +129,7 @@ function NoteSection({ def, items, busy, onAdd, onEdit, onMove, onRemove }: {
             first={i === 0}
             last={i === items.length - 1}
             busy={busy}
+            maxChars={maxChars}
             onEdit={(text) => onEdit(item.id, text)}
             onUp={() => onMove(item.id, i - 1)}
             onDown={() => onMove(item.id, i + 1)}
@@ -139,7 +143,7 @@ function NoteSection({ def, items, busy, onAdd, onEdit, onMove, onRemove }: {
           aria-label={`Add to ${def.title}`}
           placeholder={def.placeholder}
           value={draft}
-          maxLength={2000}
+          maxLength={maxChars}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => { if (e.key === "Enter") submit(); }}
           style={{ flex: 1, fontSize: 12.5 }}
@@ -150,12 +154,13 @@ function NoteSection({ def, items, busy, onAdd, onEdit, onMove, onRemove }: {
   );
 }
 
-function NoteRow({ item, first, last, busy, onEdit, onUp, onDown, onRemove }: {
+function NoteRow({ item, first, last, busy, maxChars, onEdit, onUp, onDown, onRemove }: {
   item: NoteItem;
   first: boolean;
   last: boolean;
   /** A save is in flight: the move buttons wait, since their indices would be stale. */
   busy: boolean;
+  maxChars: number | undefined;
   onEdit: (text: string) => void;
   onUp: () => void;
   onDown: () => void;
@@ -178,9 +183,11 @@ function NoteRow({ item, first, last, busy, onEdit, onUp, onDown, onRemove }: {
         <textarea
           className="input"
           autoFocus
-          rows={2}
+          // Room for a long note, which a limit raised in Settings now allows.
+          rows={Math.min(12, Math.max(2, Math.ceil(text.length / 80)))}
           value={text}
-          maxLength={2000}
+          // Never below the note's own length: a limit lowered since must not cut it.
+          maxLength={maxChars === undefined ? undefined : Math.max(maxChars, item.text.length)}
           aria-label="Edit note"
           onChange={(e) => setText(e.target.value)}
           onBlur={save}

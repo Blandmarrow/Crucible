@@ -41,8 +41,9 @@ small local one, so the parser is **forgiving about form and strict about meanin
   text left out read as item 2 with the text "3".
 - **A closing fence counts only at the start of a line**, so a ``` inside a note's text
   does not end the block and drop the lines after it.
-- At most `MAX_PROPOSALS` (20) per reply, each text cut to `MAX_TEXT_CHARS` (2,000), the
-  size of one note.
+- At most `MAX_PROPOSALS` (20) per reply, each text cut only at `MAX_TEXT_CHARS`, which is
+  `notes_service.NOTES_CAP_MAX` (100,000): a note's only limit is its scope's cap, a
+  setting, so a long text is kept whole and accept judges it (`notes.md` § The caps).
 
 `backend/tests/fake_llm.py`'s `notes` and `notes-malformed` presets are the corpus: two
 well-formed adds, and five lines that must all be dropped.

@@ -7,6 +7,7 @@ from sqlalchemy import select
 from backend.models import ChatProposal
 from backend.models.notes import NoteItemHistory
 from backend.services.note_proposals import MAX_PROPOSALS, parse, strip_blocks
+from backend.services.notes_service import NOTES_CAP_MAX
 from backend.tests.conftest import API, api_env, run
 from backend.tests.fake_llm import NOTES_MALFORMED_TEXT, NOTES_TEXT, Reply
 from backend.tests.test_chat_send import _send, _setup
@@ -71,6 +72,15 @@ def test_the_parser_reads_an_unclosed_block_and_caps_the_count():
     assert [p.text for p in parse("```crucible-notes\nadd decision: cut off here")] == ["cut off here"]
     many = "```crucible-notes\n" + "\n".join(f"add open_item: item {i}" for i in range(50)) + "\n```"
     assert len(parse(many)) == MAX_PROPOSALS
+
+
+def test_a_long_proposal_is_cut_only_at_the_highest_cap():
+    """A note's only limit is its scope's cap, a setting, so the parser keeps a long text
+    whole for accept to judge, and cuts only past the highest cap there can be."""
+    long = "x" * 5000
+    assert parse(f"```crucible-notes\nadd decision: {long}\n```")[0].text == long
+    huge = "y" * (NOTES_CAP_MAX + 10)
+    assert len(parse(f"```crucible-notes\nadd decision: {huge}\n```")[0].text) == NOTES_CAP_MAX
 
 
 # --- Through the chat ---------------------------------------------------------

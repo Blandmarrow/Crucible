@@ -413,7 +413,9 @@ async def _notes_section(db: AsyncSession, ds: Dataset) -> tuple[_Section, dict[
         if not rows:
             lines.append("(none)")
         for n, item in enumerate(rows, 1):
-            text = _clean(item.text, 2000)
+            # Whole: a note's only limit is its scope's cap, a setting (notes.md § The
+            # caps). A note cut here would let an `edit` proposal drop its hidden tail.
+            text = _clean(item.text, notes_service.NOTES_CAP_MAX)
             if getattr(item, "decided_at", None):
                 text = f"({item.decided_at:%Y-%m-%d}) {text}"
             if getattr(item, "finding_id", None):

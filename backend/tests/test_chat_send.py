@@ -108,12 +108,12 @@ def test_usage_counts_hidden_reasoning_as_output():
     # A server without a total keeps its completion count.
     assert usage_tokens(U(prompt_tokens=16, completion_tokens=57, total_tokens=None)) == (16, 57)
     assert usage_tokens(U()) == (None, None)
-
     # A total smaller than the prompt, or a negative count: never a negative output,
     # which would lower the sum a billed budget is held to.
     assert usage_tokens(U(prompt_tokens=900, completion_tokens=None, total_tokens=40)) == (900, 0)
     assert usage_tokens(U(prompt_tokens=900, completion_tokens=57, total_tokens=40)) == (900, 57)
     assert usage_tokens(U(prompt_tokens=16, completion_tokens=-5, total_tokens=None)) == (16, 0)
+
 
 def test_finding_references_and_the_related_strip(fake_llm, tmp_path):
     async def scenario():
@@ -598,6 +598,38 @@ def test_a_caption_stop_drops_requests_still_waiting_for_a_slot(fake_llm, tmp_pa
             assert job["status"] == "cancelled", job
             assert len(fake_llm.requests) == 1
             assert (job.get("result_data") or {}).get("failed_count", 0) == 0
+            await run_.task
+
+    run(scenario())
+
+
+def test_a_caption_stop_with_every_request_waiting_still_ends_cancelled(fake_llm, tmp_path, monkeypatch):
+    """One image, so its request has started and waits for the slot: nothing is left
+    unstarted, `calls.stopped` stays False, and the job used to end `completed` with the
+    image skipped and uncounted. An automated run then moved on to its next stage."""
+    monkeypatch.setattr(chat_runner, "IDLE_S", 1.5)
+    monkeypatch.setattr(llm_limiter, "STOP_POLL_S", 0.05)
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds, prov, chat_id = await _setup(env, max_concurrent=1)
+            (img,) = (await env.client.get(f"{API}/images/", params={"dataset_id": ds["id"]})).json()
+            fake_llm.replies.append(Reply(text=FAKE_REPLY, stall_after=1))
+            run_ = await _start_direct(env, chat_id)
+            await _until(lambda: len(fake_llm.requests) == 1 and run_.text)
+
+            r = await env.client.post(f"{API}/captioning/run", json={
+                "dataset_id": ds["id"], "image_ids": [img["id"]],
+                "model": f"openai_compat:{prov['id']}:fake-vision", "overwrite": True,
+            })
+            job_id = r.json()["job_id"]
+            await asyncio.sleep(0.3)
+            assert (await env.client.delete(f"{API}/jobs/{job_id}")).status_code == 204
+            job = await wait_for_job(env, job_id)
+            assert job["status"] == "cancelled", job
+            assert len(fake_llm.requests) == 1
+            async with env.Session() as db:
+                assert (await db.get(Image, img["id"])).caption_text in ("", None)
             await run_.task
 
     run(scenario())

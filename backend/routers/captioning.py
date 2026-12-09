@@ -803,12 +803,17 @@ async def start_caption_job(
             # Stop sends no new request; the ones in flight are still saved and
             # counted below, and the job ends cancelled after the loop.
             calls = InOrderCalls(items, _call, bound, stop=lambda: job_queue.cancel_requested(job_id))
+            # A request dropped at the provider's slot. Kept beside `calls.stopped`, which
+            # is False when every call had already started: with only this the job knows
+            # it did not finish its list, as `caption_check` notes with the same flag.
+            stop_skipped = False
             try:
                 async with AsyncSessionLocal() as session, calls:
                     async for i, item, call_result, call_exc in calls:
                         # A request still waiting for the provider's slot when Stop came was never
                         # sent (llm_limiter.SlotSkipped): nothing to save or count as a failure.
                         if isinstance(call_exc, llm_limiter.SlotSkipped):
+                            stop_skipped = True
                             continue
                         img_id, file_path, img_filename, img_subfolder, existing_caption = item
                         caption = ""
@@ -1003,7 +1008,7 @@ async def start_caption_job(
                 # sent are counted, the ones in flight included (decision 16).
                 await _record_calls_started(job_id, calls.started)
                 raise
-        if calls.stopped:
+        if calls.stopped or stop_skipped:
             job_queue.raise_if_cancelled(job_id)
 
         # One model for the whole run, so the same provider (None for a local
@@ -1407,12 +1412,14 @@ async def run_pipeline(body: CaptionPipelineRequest, db: AsyncSession = Depends(
 
                 # Stop sends no new request; the ones in flight are still saved.
                 calls = InOrderCalls(image_data, _call, bound, stop=lambda: job_queue.cancel_requested(job_id))
+                stop_skipped = False  # see the matching flag in /run's loop
                 async with AsyncSessionLocal() as session, calls:
                     cached_vram_mb = 0
                     async for i, item, call_result, call_exc in calls:
                         # A request still waiting for the provider's slot when Stop came was never
                         # sent (llm_limiter.SlotSkipped): nothing to save or count as a failure.
                         if isinstance(call_exc, llm_limiter.SlotSkipped):
+                            stop_skipped = True
                             continue
                         img_id, file_path, img_filename, img_subfolder = item
                         caption = ""
@@ -1536,7 +1543,7 @@ async def run_pipeline(body: CaptionPipelineRequest, db: AsyncSession = Depends(
                             "throughput_ips": throughput,
                             "vram_used_mb": cached_vram_mb,
                         })
-            if calls.stopped:
+            if calls.stopped or stop_skipped:
                 job_queue.raise_if_cancelled(job_id)
 
             # Release the step's lease first, or evict_all would skip the very

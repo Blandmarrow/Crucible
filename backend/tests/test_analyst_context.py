@@ -425,3 +425,21 @@ def test_finding_line_names_its_fix():
     line = analyst_context.finding_line(f)
     assert 'Fix: Score images ("Open the duplicate resolver").' in line
     assert "Fix:" not in analyst_context.finding_line(f.model_copy(update={"fix": None}))
+
+
+def test_a_note_longer_than_the_old_limit_reaches_the_model_whole(tmp_path):
+    """A note's only limit is its scope's cap, a setting: the context must not cut it,
+    or an `edit` proposal written against the cut text would drop the hidden tail."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            await env.client.patch(f"{API}/settings/thresholds", json={"analyst_dataset_notes_chars": 10_000})
+            ds = await env.create_dataset("long")
+            text = "word " * 1600 + "TAILSENT"
+            r = await env.client.post(f"{API}/datasets/{ds['id']}/notes", json={"section": "decision", "text": text})
+            assert r.status_code == 201, r.text
+            prov = await env.client.post(f"{API}/providers/", json={"name": "local", "base_url": "http://localhost:9/v1"})
+            r = await env.client.post(f"{API}/datasets/{ds['id']}/chats", json={"provider_id": prov.json()["id"]})
+            built = await _build(env, r.json()["id"], ALL_ON)
+            assert "TAILSENT" in _text(built)
+
+    run(scenario())

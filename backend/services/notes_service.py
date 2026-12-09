@@ -4,8 +4,8 @@ dismissal of a health finding, which is a note item too.
 Every change to an item's text or presence (add, edit, remove, restore) records a
 `NoteItemHistory` row in the same commit: soft delete plus that table is the undo. A
 reorder or a new `decided_at` changes no text and records none. Each scope has a size cap, counted
-over its live items, so the notes always fit beside the findings in a small model's
-context. See docs/dev/analyst/notes.md.
+over its live items, so the notes fit beside the findings in a model's context; the user sets
+both in Settings → Analyst. See docs/dev/analyst/notes.md.
 """
 from datetime import datetime, timezone
 
@@ -14,10 +14,16 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.models.notes import AppNoteItem, DatasetNoteItem, NoteItemHistory
+from backend.services.threshold_service import DEFAULTS, get_thresholds
 
-# Characters of live note text per scope, enforced here (a 422 past it).
-DATASET_NOTES_CAP_CHARS = 4000
-APP_NOTES_CAP_CHARS = 2000
+# Characters of live note text per scope, enforced here (a 422 past it). The caps are
+# settings (`ThresholdSettings.analyst_*_notes_chars`); these are their defaults.
+DATASET_NOTES_CAP_CHARS: int = DEFAULTS["analyst_dataset_notes_chars"]
+APP_NOTES_CAP_CHARS: int = DEFAULTS["analyst_app_notes_chars"]
+# The bounds a cap may be set to. One note has no limit of its own beyond its scope's cap,
+# so NOTES_CAP_MAX is also the ceiling on one note's text wherever a schema needs one.
+NOTES_CAP_MIN = 500
+NOTES_CAP_MAX = 100_000
 
 NoteItem = DatasetNoteItem | AppNoteItem
 
@@ -43,18 +49,24 @@ async def used_chars(db: AsyncSession, model, dataset_id: str | None = None) -> 
     return int(total or 0)
 
 
-def cap_for(model) -> int:
-    return DATASET_NOTES_CAP_CHARS if model is DatasetNoteItem else APP_NOTES_CAP_CHARS
+async def cap_for(db: AsyncSession, model) -> int:
+    row = await get_thresholds(db)
+    return row.analyst_dataset_notes_chars if model is DatasetNoteItem else row.analyst_app_notes_chars
 
 
 async def _ensure_fits(db: AsyncSession, model, dataset_id: str | None, adding: int, removing: int = 0) -> None:
-    cap = cap_for(model)
-    after = await used_chars(db, model, dataset_id) - removing + adding
-    if after > cap:
+    """Refuse a change that would leave the scope over its cap and larger than it was. A
+    cap lowered below what is already written keeps the notes: shortening an item, or any
+    change that does not grow them, still goes through."""
+    cap = await cap_for(db, model)
+    before = await used_chars(db, model, dataset_id)
+    after = before - removing + adding
+    if after > cap and after > before:
         raise HTTPException(
             422,
-            f"Notes are limited to {cap} characters for this scope; this change would make "
-            f"them {after}. Remove or shorten an item first.",
+            f"Notes are limited to {cap:,} characters for this scope; this change would make "
+            f"them {after:,}. Remove or shorten an item first, or raise the limit in "
+            "Settings → Analyst.",
         )
 
 
@@ -103,11 +115,15 @@ async def add_item(
     actor: str = "user",
     chat_id: str | None = None,
     commit: bool = True,
+    cap_checked: bool = False,
 ) -> NoteItem:
+    """`cap_checked`: the caller has already judged the cap over the whole change (a
+    dismissal replacing another), which this item alone would misjudge."""
     text = text.strip()
     if not text:
         raise HTTPException(422, "A note cannot be empty")
-    await _ensure_fits(db, model, dataset_id, len(text))
+    if not cap_checked:
+        await _ensure_fits(db, model, dataset_id, len(text))
     fields = dict(
         section=section,
         text=text,
@@ -266,17 +282,22 @@ async def dismiss(
     fingerprint: dict,
 ) -> DatasetNoteItem:
     """Write the dismissal as a `preference` item, replacing any live one for the same
-    finding, so a finding never has two reasons."""
-    for old in (await db.execute(
+    finding, so a finding never has two reasons.
+
+    The cap is judged once, over the swap: a replacement no longer than what it replaces
+    goes through even in a scope over its cap (docs/dev/analyst/notes.md § The caps)."""
+    olds = (await db.execute(
         select(DatasetNoteItem).where(
             DatasetNoteItem.dataset_id == dataset_id,
             DatasetNoteItem.finding_id == finding_id,
             DatasetNoteItem.deleted_at.is_(None),
         )
-    )).scalars().all():
+    )).scalars().all()
+    text = reason.strip() or f"Dismissed the health finding “{title}”."
+    await _ensure_fits(db, DatasetNoteItem, dataset_id, len(text), removing=sum(len(o.text) for o in olds))
+    for old in olds:
         await remove_item(db, old, commit=False)
     await db.flush()
-    text = reason.strip() or f"Dismissed the health finding “{title}”."
     return await add_item(
         db,
         DatasetNoteItem,
@@ -286,5 +307,6 @@ async def dismiss(
         finding_id=finding_id,
         fingerprint=fingerprint,
         permanent=permanent,
+        cap_checked=True,
     )
 

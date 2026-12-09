@@ -32,6 +32,10 @@ class ThresholdSettings(Base):
     # chat over its whole life, and per local calendar day across every chat.
     analyst_chat_budget_tokens: Mapped[int] = mapped_column(Integer, nullable=False, server_default="200000")
     analyst_daily_budget_tokens: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1000000")
+    # Characters of live notes per scope (the M12 review pass): one dataset's notes, and the
+    # app-wide "About me". Read by notes_service.cap_for, bounded by its NOTES_CAP_MIN/MAX.
+    analyst_dataset_notes_chars: Mapped[int] = mapped_column(Integer, nullable=False, server_default="4000")
+    analyst_app_notes_chars: Mapped[int] = mapped_column(Integer, nullable=False, server_default="2000")
 
     # Secrets, editable from Settings -> API Keys. The column names MUST equal the
     # backend.config.Settings field names of the same secrets: secrets_service uses one

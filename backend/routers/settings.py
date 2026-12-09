@@ -9,6 +9,12 @@ from backend.database import get_db
 from backend.models.threshold_settings import ThresholdSettings
 from backend.schemas.openai_provider import MAX_CONCURRENT_REQUESTS
 from backend.schemas import mask_secret
+from backend.services.notes_service import (
+    APP_NOTES_CAP_CHARS,
+    DATASET_NOTES_CAP_CHARS,
+    NOTES_CAP_MAX,
+    NOTES_CAP_MIN,
+)
 from backend.services.secrets_service import (
     SECRET_FIELDS,
     resolve_secret,
@@ -40,6 +46,8 @@ class ThresholdsOut(BaseModel):
     ollama_max_concurrent: int = 1
     analyst_chat_budget_tokens: int = 200_000
     analyst_daily_budget_tokens: int = 1_000_000
+    analyst_dataset_notes_chars: int = DATASET_NOTES_CAP_CHARS
+    analyst_app_notes_chars: int = APP_NOTES_CAP_CHARS
 
     model_config = {"from_attributes": True}
 
@@ -63,6 +71,9 @@ class ThresholdsUpdate(BaseModel):
     # Floors keep a typo from blocking every billed send; the ceiling is the SQLite bind's.
     analyst_chat_budget_tokens: int | None = Field(default=None, ge=1000, le=2**31 - 1)
     analyst_daily_budget_tokens: int | None = Field(default=None, ge=1000, le=2**31 - 1)
+    # The notes caps, in characters per scope (notes_service.cap_for).
+    analyst_dataset_notes_chars: int | None = Field(default=None, ge=NOTES_CAP_MIN, le=NOTES_CAP_MAX)
+    analyst_app_notes_chars: int | None = Field(default=None, ge=NOTES_CAP_MIN, le=NOTES_CAP_MAX)
 
     @field_validator("versioning_mode")
     @classmethod

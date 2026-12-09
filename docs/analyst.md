@@ -155,7 +155,9 @@ The analyst chat can also suggest notes, which you accept one by one
 ([Suggested notes](analyst-suggestions.md#suggested-notes)). Type into a section's box and press Enter to add a note. Click a note to edit it, use the
 arrows to reorder it, and × to remove it; the removal can be undone from the message that
 appears. Notes are kept short so they fit beside the findings for a small AI model: 4,000
-characters per dataset and 2,000 for About me, with a counter above each set.
+characters per dataset and 2,000 for About me by default, with a counter above each set. Change
+both under Settings → [Analyst](llm-providers.md#analyst), which also shows what share of each
+model's context full notes would take.
 
 Notes belong to the dataset: deleting the dataset deletes them, and they are not part of a
 snapshot or a duplicate. Duplicating a dataset does copy its goal and target resolution.

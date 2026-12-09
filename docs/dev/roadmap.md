@@ -32,13 +32,14 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-09, sidebar fix merged)
+## Next session (updated 2026-12-09, notes limits in review)
 
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done.
 
-1. **Start the review pass at step 2** (notes limits as settings), in the order of
-   `docs/dev/review-pass-plan/README.md`. Read its rulings first; the user has the mockup.
+1. **Continue the review pass at step 3** (Check captions' scope and entry points), in the
+   order of `docs/dev/review-pass-plan/README.md`, once step 2's PR has merged. Read its
+   rulings first; the user has the mockup.
 2. **Then the final PR from `feat/analyst` to `main`**, with the user docs complete: the
    `doc-maintenance` skill's end-of-branch audit against `main` first, then `qa-smoke`.
    Archiving M12 there turns its words under Now into one Landed line.
@@ -136,6 +137,8 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
   six PRs into `feat/analyst`.
   - [x] 1, the sidebar fix: the URL follows the first pane (record: `docs/dev/panes-routing.md`
     § Split view pane manager): PR #214 into `feat/analyst`, 2026-12-09.
+  - [x] 2, notes limits as settings, with each provider's context share in Settings → Analyst
+    (record: `docs/dev/analyst/notes.md` § The caps): PR #215 into `feat/analyst`, 2026-12-09.
 - [ ] The final PR from `feat/analyst` to `main`, with the user docs complete.
 
 ## Waiting

@@ -21,6 +21,9 @@ export interface Thresholds {
   /** The analyst's token budgets for billed providers (min 1,000): per chat and per day. */
   analyst_chat_budget_tokens: number;
   analyst_daily_budget_tokens: number;
+  /** The notes limits in characters (500-100,000): one dataset's notes, and "About me". */
+  analyst_dataset_notes_chars: number;
+  analyst_app_notes_chars: number;
 }
 
 /** One secret as the server reports it: never the plaintext, only a mask and its origin. */

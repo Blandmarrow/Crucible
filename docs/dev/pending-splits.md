@@ -306,22 +306,6 @@ utilities → `docs/dev/shared-utilities.md`.
   here and deletes it; some history paragraphs are cited from `docs/dev/roadmap-archive/`
   records by section, so grep `pending-splits` before moving.
 
-## docs/dev/roadmap.md
-
-- **Moves:** the long entries under § Later — keyboard navigation (#16), face similarity
-  (#90), duplicates across datasets (#9), the four routes that widen `image_ids: []`, and
-  the Add to compare tray — each to its own record, leaving one line and a link each
-- **New file:** docs/dev/parked-designs.md (status living), one `##` per parked design,
-  holding the paragraphs word for word
-- **Why here:** the roadmap's header already says Later is "one line each, linking the record
-  that holds the full text"; these entries hold the full text themselves, so the move puts
-  them where the header says they belong rather than compressing them. Tripped on 2026-12-06
-  by 15 words, from M12 5a's Next session block, on `feat/analyst`.
-- **Watch for:** the split belongs on `main`, where the Later entries live too; do it on a
-  branch off `main` and merge `main` into `feat/analyst` after, or the two copies drift.
-  Several entries are quoted by issue number in GitHub comments; keep the numbers in the
-  one-liners.
-
 ## README.md
 
 - **Moves:** § Features in full — the eight `###` capability groups under it (~1,150 words),

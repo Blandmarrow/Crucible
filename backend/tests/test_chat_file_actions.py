@@ -250,9 +250,10 @@ def test_keep_best_is_not_offered_when_no_group_is_scored(fake_llm, tmp_path):
             (a,) = await _propose(env, fake_llm, chat_id, "delete_duplicate_copies duplicates")
             (choice,) = (await _preview(env, chat_id, a["id"]))["choices"]
             assert [o["value"] for o in choice["options"]] == ["first"] and choice["default"] == "first"
-            # A value the card did not offer is refused.
+            # A value the card did not offer is refused, with the 409 that reloads the card:
+            # Keep best is what a card shown while a group was still scored would send.
             r = await _confirm(env, chat_id, a["id"], 1, {"keep": "best"})
-            assert r.status_code == 422 and (await _action(env, a["id"])).status == "pending"
+            assert r.status_code == 409 and (await _action(env, a["id"])).status == "pending"
 
     run(scenario())
 
@@ -304,6 +305,56 @@ def test_a_file_in_use_ends_the_action_partial(fake_llm, tmp_path, monkeypatch):
             assert (row.result["deleted"], row.result["in_use"]) == (3, 1)
             assert row.error == "Deleted 3 of 4. Not deleted: 1 in use. Those files are kept."
             assert len(await _images(env, ds["id"])) == 4
+            # The job ends `completed`, so its row carries what the Logs page's amber line
+            # reads (PM-023): without it the job list showed a clean success.
+            data = job["result_data"]
+            assert (data["failed_count"], data["failure_summary"]) == (1, row.error)
+            assert (data["deleted"], data["in_use"]) == (3, 1)
+
+    run(scenario())
+
+
+def test_a_card_scans_the_duplicate_groups_once(fake_llm, tmp_path, monkeypatch):
+    """The card's count, choices, detail and refusals each ask for the plan; one preview
+    ran the whole group scan three times and a confirm three more."""
+    from backend.routers import quality
+
+    real = quality.get_duplicates
+    scans: list[str] = []
+
+    async def counted(dataset_id, db):
+        scans.append(dataset_id)
+        return await real(dataset_id, db)
+
+    monkeypatch.setattr(quality, "get_duplicates", counted)
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds, _prov, chat_id = await _setup(env)
+            await _versioning(env, "auto")
+            ids = await _dup_dataset(env, ds["id"])
+            (a,) = await _propose(env, fake_llm, chat_id, "delete_duplicate_copies duplicates")
+            scans.clear()
+            p = await _preview(env, chat_id, a["id"])
+            assert len(scans) == 1, scans
+            # Not kept past the request: a change in between shows on the next card.
+            await _patch(env, ds["id"], {"c.png": {"quality_flags": {}}})
+            scans.clear()
+            again = await _preview(env, chat_id, a["id"])
+            assert len(scans) == 1 and again["count"] == p["count"] - 1
+            assert again["detail"]["keep_first"]["delete"] == 3
+
+            gate = await _hold_worker(env)
+            scans.clear()
+            r = await _confirm(env, chat_id, a["id"], 3, {"keep": "first"}, detail=again["detail"])
+            assert r.status_code == 200, r.text
+            assert len(scans) == 1, scans
+            scans.clear()
+            gate.set()
+            assert (await wait_for_job(env, r.json()["job_id"]))["status"] == "completed"
+            assert len(scans) == 1, scans  # the job's checks and its plan share one too
+            assert sorted(await _images(env, ds["id"])) == ["a.png", "c.png", "d.png", "f.png"]
+            assert ids
 
     run(scenario())
 

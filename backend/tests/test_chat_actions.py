@@ -108,9 +108,9 @@ async def _preview(env, chat_id: str, aid: int) -> dict:
     return r.json()
 
 
-async def _confirm(env, chat_id: str, aid: int, count: int, choice: dict | None = None):
+async def _confirm(env, chat_id: str, aid: int, count: int, choice: dict | None = None, **more):
     return await env.client.post(f"{API}/chats/{chat_id}/actions/{aid}/confirm",
-                                 json={"expected_count": count, "choice": choice or {}})
+                                 json={"expected_count": count, "choice": choice or {}, **more})
 
 
 async def _action(env, aid: int) -> ChatAction:
@@ -367,8 +367,10 @@ def test_every_refusal_leaves_the_action_pending(fake_llm, tmp_path, monkeypatch
             assert choice["key"] == "aesthetic_model" and choice["default"] is None
             assert [o["value"] for o in choice["options"]] == ["laion", "v2_5"]
             assert (await _confirm(env, chat_id, aid, 1)).status_code == 422
-            assert (await _confirm(env, chat_id, aid, 1, {"aesthetic_model": "nope"})).status_code == 422
-            assert (await _confirm(env, chat_id, tid, 1, {"aesthetic_model": "laion"})).status_code == 422
+            # A value or a key the server does not offer: a 409, which reloads the card,
+            # since that is what a card shown before the options changed sends.
+            assert (await _confirm(env, chat_id, aid, 1, {"aesthetic_model": "nope"})).status_code == 409
+            assert (await _confirm(env, chat_id, tid, 1, {"aesthetic_model": "laion"})).status_code == 409
 
             assert (await _action(env, tid)).status == "pending"
             assert (await _action(env, aid)).status == "pending"
@@ -550,7 +552,9 @@ def test_the_startup_sweep_fails_an_action_left_running(fake_llm, tmp_path):
                 await db.commit()
             assert await analyst_actions.mark_interrupted() == 1
             a = await _action(env, technical["id"])
-            assert a.status == "failed" and "Versions page" in a.error
+            # Still queued at the restart: it took no snapshot, so it names none.
+            assert a.status == "failed" and a.error == analyst_actions.INTERRUPTED_EARLY_MSG
+            assert "Versions page" not in a.error
             assert (await _action(env, aesthetic["id"])).status == "pending"
 
     run(scenario())
@@ -561,9 +565,45 @@ def test_deleting_the_chat_while_the_job_waits_is_harmless(fake_llm, tmp_path, m
 
     async def scenario():
         async with api_env(tmp_path) as env:
-            _ds, _prov, chat_id = await _setup(env)
+            ds, _prov, chat_id = await _setup(env)
             await _versioning(env, "auto")
             technical, _ = await _actions_reply(env, chat_id)
+            # One that had taken its snapshot is sent to it.
+            async with env.Session() as db:
+                version = DatasetVersion(dataset_id=ds["id"], name="before", source="analyst_action")
+                db.add(version)
+                await db.flush()
+                row = await db.get(ChatAction, aesthetic["id"])
+                row.status, row.version_id = "running", version.id
+                await db.commit()
+            assert await analyst_actions.mark_interrupted() == 1
+            b = await _action(env, aesthetic["id"])
+            assert b.status == "failed" and "Check its snapshot on the Versions page" in b.error
+            assert (await _action(env, technical["id"])).error == analyst_actions.INTERRUPTED_EARLY_MSG
+
+    run(scenario())
+
+
+def test_confirm_takes_a_label_for_its_job(fake_llm, tmp_path, monkeypatch):
+    _record_score_jobs(monkeypatch)
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            _ds, _prov, chat_id = await _setup(env)
+            await _versioning(env, "auto")
+            technical, aesthetic = await _actions_reply(env, chat_id)
+            r = await _confirm(env, chat_id, technical["id"], 1, label="x" * 201)
+            assert r.status_code == 422, r.text
+            r = await _confirm(env, chat_id, technical["id"], 1, label="Nightly tidy")
+            assert r.status_code == 200, r.text
+            job = await wait_for_job(env, r.json()["job_id"])
+            assert job["label"] == "Nightly tidy"
+            # Without one, the card's title, as before.
+            r = await _confirm(env, chat_id, aesthetic["id"], 1, {"aesthetic_model": "laion"})
+            assert r.status_code == 200, r.text
+            job = await wait_for_job(env, r.json()["job_id"])
+            assert job["label"] == "Analyst: Score 1 image with no aesthetic score"
+
             # Hold the worker so the action's job waits behind it.
             gate = asyncio.Event()
             from backend.workers.job_queue import job_queue

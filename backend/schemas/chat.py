@@ -137,6 +137,9 @@ class ActionConfirm(BaseModel):
     # The `detail` the card showed (the checks a score runs). Confirm refuses when it has
     # changed since, so a check the card did not list never runs. The card always sends it.
     detail: dict | None = None
+    # The job's label, in place of "Analyst: <the card's title>", as every route that
+    # starts a job takes one (CLAUDE.md § Data flow). The card sends none.
+    label: str | None = Field(default=None, max_length=200)
 
 
 class ToolCallOut(BaseModel):

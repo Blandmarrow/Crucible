@@ -336,6 +336,7 @@ Start at the [feature index](docs/features.md), or jump straight to a topic:
 | Statistics Dashboard | [docs/statistics.md](docs/statistics.md) |
 | Dataset Analyst: Health and Notes | [docs/analyst.md](docs/analyst.md) |
 | Analyst Chat | [docs/analyst-chat.md](docs/analyst-chat.md) |
+| Analyst Suggestions — notes and actions | [docs/analyst-suggestions.md](docs/analyst-suggestions.md) |
 | Dataset Versioning | [docs/versioning.md](docs/versioning.md) |
 | Source & License Provenance | [docs/provenance.md](docs/provenance.md) |
 | Licenses and Credits | [docs/licenses.md](docs/licenses.md) |

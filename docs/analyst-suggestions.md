@@ -1,0 +1,94 @@
+# Analyst Suggestions: Notes and Actions
+
+Besides answering, the [analyst chat](analyst-chat.md) can propose changes: edits to the
+dataset's notes, and actions on a health finding, such as scoring or captioning the images
+it names. Each proposal shows under the reply as a card, and nothing changes until you
+accept or confirm it. How the chat itself works, what it is sent and which model to use is
+in [Analyst Chat](analyst-chat.md). The notes and findings themselves are on the Health page,
+in [Dataset Analyst: Health and Notes](analyst.md).
+
+## Suggested notes
+
+When you and the analyst agree on something worth keeping, it can suggest changes to the
+notes: a decision to record, an open item to add, a preference to reword, or a note to
+remove. Each suggestion shows under the reply as a card, with the old text struck out and the
+new text below it.
+
+**Nothing changes until you accept.** **Accept** applies one suggestion, **Reject** sets it
+aside, and **Undo** reverses either: an added note is removed again, a changed one is put
+back, a removed one returns. A note you have edited by hand since is not undone over your
+edit. A suggestion about a note you have since removed or reworded shows as out of date,
+since accepting it would change something you have not seen. A suggestion to remove a note
+that dismisses a health finding says that removing it brings the finding back.
+
+If the analyst agrees to something but suggests no notes, **Ask it to note this**, under the
+latest reply, asks it to write them. Deleting a chat keeps the notes it added.
+
+## Suggested actions
+
+The analyst can also suggest an action for a finding. Each suggestion shows under the reply
+as a card, such as "Score 40 images with no technical score". There are five:
+
+- **Score** the images that have no technical or aesthetic score, or whose scores are out of
+  date because the images were edited since.
+- **Move to rejects** the images a quality flag found: blurry, noisy, flat, watermarked, NSFW
+  or with AI artifacts. Each goes into a `rejects` folder that keeps its own folder inside
+  (an image in `portraits` goes to `rejects/portraits`), and is flagged as a reject, so an
+  export and the folder's kept count leave it out, as they do the rejects of an
+  [automated run](comfyui.md). No file is moved or deleted. The health report stops counting
+  images in a `rejects` folder, so the finding goes once they are filed.
+- **Delete duplicates**, keeping one image in each duplicate group. The card asks which one:
+  **Keep best** keeps the highest aesthetic score, and skips a group with nothing scored or
+  scored by two different models; **Keep first** keeps the image the scan saw first. These
+  are the two buttons on [Score images](reading-scores.md). The files are deleted, and the
+  snapshot keeps them.
+- **Caption** the images that have no caption. It uses the setup you last used on the
+  [Captioning page](captioning.md): its style, prompt and clean-up options. It never
+  overwrites a caption, never renames a file, and runs only the first step of a multi-step
+  setup. If you have never used the Captioning page, the caption job's defaults apply. The
+  Captioning defaults in Settings are not used here: they are kept in your browser.
+- **Check captions** against their images: the ones never checked, and the ones whose
+  caption or pixels changed since. It runs the [caption check](analyst.md#checking-captions-against-images)
+  from the Captioning page, and is suggested only once the dataset has been checked at
+  least once. Answers already up to date are kept.
+
+**Nothing runs until you confirm.** The card shows:
+
+- how many images it would act on now, and **Show images** to see them;
+- which checks it runs (each loads a model). A technical score also re-checks duplicates
+  across the whole dataset;
+- a choice, when one is needed. An aesthetic score asks which model to use. For
+  out-of-date scores it starts on the model most of those images used before. Deleting
+  duplicates asks which image each group keeps, and says how many each choice deletes.
+  Captioning asks which model to use, and starts on the one saved on the Captioning page.
+  It lists the local models, the WD14 taggers, the Ollama models if Ollama is running, and
+  each provider at its default model. Under the model, the card says which style it will
+  use, and warns you when a provider sends your images off this computer or charges for
+  each image. Checking captions asks which model to use too. It lists only providers with
+  **Send images** on, at the models that passed **Check logprobs**, and starts on the model
+  most of the dataset's answers came from, so new answers compare with old ones; failing
+  that, on the recommended one. Under the model, the card marks the recommended one and
+  gives the same warnings;
+- what it does, and anything to check first: where rejects go, groups that are frames of one
+  video (a held shot can look alike without being a duplicate), or images edited since the
+  duplicates were found;
+- why it cannot run now, if it cannot: versioning is off, the dataset is busy, the images
+  have changed, or a duplicate group has lost the image the scan kept (score the technical
+  check again to find the groups afresh).
+
+**Every action takes a snapshot first**, so versioning must be on
+([Settings → Versioning](settings.md#versioning)). **Confirm** takes the snapshot and then
+does the work: for a score, a caption or a caption check, it starts that job, and the card
+follows it. If a caption job or a check finishes with some images failed (a provider that is
+down fails them all), the card says how many. A finished check also says how many captions
+may not match, for example "3 of 40 captions may not match". If some
+duplicate files are in use and cannot be deleted, they are kept and the card says how many. When it is done, the card names the
+snapshot and links to the Versions page. To undo an action, restore that snapshot there
+([Versioning](versioning.md)); the chat has no undo of its own. The snapshot shows on the
+Versions page as **Analyst action**.
+
+If the images changed since the card was shown, Confirm is refused and the card shows the
+new count; check them and confirm again. A suggestion whose finding has gone since (fixed,
+dismissed, or no longer found) shows as out of date. **Reject** sets a suggestion aside, and
+**Undo** brings a rejected one back. A suggestion on an older reply can still be confirmed,
+since the count is checked again first.

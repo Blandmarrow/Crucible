@@ -55,7 +55,7 @@ Tag-producing styles (`danbooru`, `e621`, `rule34`, `booru_like`) are treated th
 
 ## Your setup is remembered
 
-The page remembers your model, prompts, options and pipeline steps as you change them. They are saved in the app rather than your browser, so they are the same in every browser and survive clearing browser data. **Reset to defaults** clears them. The subfolder and quality filters are still remembered per dataset in each browser. The [analyst's](analyst-chat.md#suggested-actions) **Caption** action captions with this saved setup too.
+The page remembers your model, prompts, options and pipeline steps as you change them. They are saved in the app rather than your browser, so they are the same in every browser and survive clearing browser data. **Reset to defaults** clears them. The subfolder and quality filters are still remembered per dataset in each browser. The [analyst's](analyst-suggestions.md#suggested-actions) **Caption** action captions with this saved setup too.
 
 A setup saved before this change is copied over the first time each browser opens the updated app. If a second browser holds a different one, you are asked which to keep.
 

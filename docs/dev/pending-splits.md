@@ -358,14 +358,3 @@ utilities → `docs/dev/shared-utilities.md`.
   it is the index doc for the same material, so anything § Features says that the topic docs
   do not is a fact to move *there* rather than lose. A handful of Features bullets name
   things with no topic doc at all (verify each against the Docs table before cutting).
-
-## docs/analyst-chat.md
-
-- **Moves:** § Suggested notes, § Suggested actions
-- **New file:** docs/analyst-suggestions.md, "Notes and actions the analyst suggests"
-- **Why here:** the two sections are what a reply proposes and how you accept it; the rest
-  is having the conversation (what gets sent, models, tools, context, budgets, failures).
-  Tripped on 2026-12-08 by § How full the context is (2,670 words), on `feat/analyst`
-- **Watch for:** `docs/settings.md` and `docs/analyst.md` link `analyst-chat.md#…`
-  anchors; grep them, and the e2e specs are not affected. The split must land on
-  `feat/analyst`, since this file does not exist on `main` until M12's final PR

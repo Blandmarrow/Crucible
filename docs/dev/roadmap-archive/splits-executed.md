@@ -9,7 +9,7 @@ entry's Watch-for missed. Newest first. These paragraphs were written in that fi
 "recorded above" in them means its intro and its queue entries. The lessons a future split
 needs are in the `doc-maintenance` skill, § Splitting an oversized doc.
 
-Five splits were executed on 2026-12-09 on `docs/split-five`, off `feat/analyst`, by the
+Five splits were executed on 2026-12-09 on `docs/split-five` (PR #213), off `feat/analyst`, by the
 user's choice not to wait for `main`: every overflow came from M12 work, and `main` held
 all three dev files under budget with no commits touching them. `docs/settings.md` →
 `docs/llm-providers.md` was **re-cut on execution**: § LLM Providers alone would have left

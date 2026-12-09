@@ -74,13 +74,21 @@ test('write and check modes: the run count, a fold that stays folded, the shared
   await expect(check.getByRole('button', { name: 'Blurry', exact: true })).toHaveAttribute('aria-pressed', 'true')
   await expect(check.getByRole('radio', { name: /Unchecked or changed/ })).toBeChecked()
 
+  // One state, not two copies of one blob: a flag set here shows in Write mode at once.
+  await check.getByRole('button', { name: 'Noisy', exact: true }).click()
+  await page.getByRole('tab', { name: 'Write captions' }).click()
+  await expect(scopeHeader).toContainText('skips 2 flags') // still folded from above
+  await scopeHeader.click()
+  await expect(page.getByRole('button', { name: 'Noisy', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await page.getByRole('tab', { name: 'Check captions' }).click()
+
   // The mode is remembered.
   await page.reload()
   await expect(page.getByRole('tab', { name: 'Check captions' })).toHaveAttribute('aria-selected', 'true')
   await expect(check).toBeVisible()
 })
 
-test('check mode: "Answered no" counts and asks only the no, with the shared skip flags', async ({ page, request }) => {
+test('check mode: each option\'s request, and "Answered no" counting only the no', async ({ page, request }) => {
   const stamp = Date.now()
   const r = await request.post('/api/v1/providers/', {
     data: { name: `e2e-modes-${stamp}`, base_url: `${LLM}/v1`, default_model: 'fake-vision' },
@@ -90,7 +98,12 @@ test('check mode: "Answered no" counts and asks only the no, with the shared ski
   try {
     const ds = await datasetWithCaptions(request, `e2e-modes-check-${stamp}`, ['a red square', 'a blue square [[fake:no]]'])
 
-    await page.goto(`/datasets/${ds.id}/captioning`)
+    // The selection lives in memory, so it is made in the gallery and carried over by
+    // in-app navigation.
+    await page.goto(`/datasets/${ds.id}/gallery`)
+    await page.getByTestId('select-all-btn').click()
+    await expect(page.getByText('2 selected')).toBeVisible()
+    await page.getByRole('link', { name: 'Captioning', exact: true }).click()
     await page.getByRole('tab', { name: 'Check captions' }).click()
     const panel = page.getByTestId('check-captions')
     await panel.getByRole('button', { name: 'Check logprobs' }).click()
@@ -105,20 +118,40 @@ test('check mode: "Answered no" counts and asks only the no, with the shared ski
     await panel.getByRole('radio', { name: /Answered “no”/ }).check()
     await expect(count).toHaveText('1 caption to check.')
     await panel.getByRole('button', { name: 'Blurry', exact: true }).click()
-    // Neither image is flagged blurry, so the count holds.
-    await expect(count).toHaveText('1 caption to check.')
 
-    let body: Record<string, unknown> | null = null
+    // From here each start is captured and answered "nothing to do", so no job runs.
+    const bodies: Record<string, unknown>[] = []
     await page.route('**/api/v1/captioning/check', async (route) => {
-      body = route.request().postDataJSON()
+      bodies.push(route.request().postDataJSON())
       await route.fulfill({ json: { job_id: null, message: 'No captions need checking.' } })
     })
-    await panel.getByRole('button', { name: 'Check captions', exact: true }).click()
-    await expect.poll(() => body).not.toBeNull()
-    expect(body!.answered_no).toBe(true)
-    expect(body!.recheck_all).toBe(false)
-    expect(body!.exclude_flags).toEqual(['is_blurry'])
-    expect(body!.image_ids).toBeUndefined()
+    const start = async () => {
+      const n = bodies.length
+      await panel.getByRole('button', { name: 'Check captions', exact: true }).click()
+      await expect.poll(() => bodies.length).toBe(n + 1)
+      return bodies[n]
+    }
+
+    const no = await start()
+    expect(no.answered_no).toBe(true)
+    expect(no.recheck_all).toBe(false)
+    expect(no.exclude_flags).toEqual(['is_blurry'])
+    expect(no.image_ids).toBeUndefined()
+
+    // Selected asks about every selected caption, answered or not.
+    await panel.getByRole('radio', { name: /^Selected/ }).check()
+    await expect(count).toHaveText('2 captions to check.')
+    const sel = await start()
+    expect(sel.image_ids).toHaveLength(2)
+    expect(sel.recheck_all).toBe(true)
+    expect(sel.answered_no).toBe(false)
+    expect(sel.subfolder).toBeNull()
+
+    await panel.getByRole('radio', { name: /Re-check all/ }).check()
+    const all = await start()
+    expect(all.recheck_all).toBe(true)
+    expect(all.answered_no).toBe(false)
+    expect(all.image_ids).toBeUndefined()
 
     await expect(panel.getByTestId('check-last-run')).toContainText('2 checked: 1 yes, 1 no')
   } finally {

@@ -250,8 +250,9 @@ estimate is a count before the start and a time left while running.
   all four. The choice is `CAPTION_CHECK_SCOPE_KEY`, per browser.
 - **The counts** are two `POST /captioning/check/preview` calls with the filters, debounced:
   one over the dataset (`needs_check`, `answered_no`, `captioned` count three options) and
-  one over the selection (its `captioned`). Both are keyed under `["images", datasetId]`, so
-  the TopBar's refresh at the job's end covers them.
+  one over the selection (its `captioned`). Both are keyed under `["caption-counts", datasetId]`
+  rather than `["images", datasetId]`, which a running caption job invalidates per image; a
+  check's end and a followed caption job's end recount them.
   The time left is the job's own rate since the first running event the panel saw, read in a
   `useJobStore.subscribe` callback. The job row (`GET /jobs/{id}`) gives the tallies, which
   SSE does not carry, and stands in for the status once `jobStore` drops a finished job

@@ -40,11 +40,11 @@ export default function PresetChips({ current, onLoad, saveBlockedReason }: {
                 type="button"
                 aria-pressed={on}
                 onClick={() => { onLoad(p); toast.success(`Loaded "${p.name}"`); }}
-                style={{ all: "unset", cursor: "pointer", display: "inline-flex", gap: 6, alignItems: "baseline" }}
+                className="chip-load"
               >
                 {p.name} <span className="chip-sub">· {p.style}</span>
               </button>
-              <button type="button" className="chip-x" onClick={() => remove(p.id)} title="Delete preset">
+              <button type="button" className="chip-x" onClick={() => remove(p.id)} title="Delete preset" aria-label="Delete preset">
                 ×
               </button>
             </span>

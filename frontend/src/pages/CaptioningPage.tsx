@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useMemo, type KeyboardEvent, type ReactNode } from "react";
+import { useState, useEffect, useId, useRef, useMemo, type KeyboardEvent, type ReactNode } from "react";
 import { usePaneDatasetId } from "../hooks/usePaneDatasetId";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import toast from "react-hot-toast";
@@ -464,8 +464,9 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
 
   // The run rail's count: `POST /captioning/preview` runs the start's own query, so it is
   // what Run queues. One call for the dataset-wide scope (whose `images` and `uncaptioned`
-  // also count the options), and one for the selection when Selected is picked. Under
-  // ["images", datasetId] so a finished job's refetch recounts.
+  // also count the options), and one for the selection. Keyed under "caption-counts", not
+  // ["images", datasetId]: a running job invalidates that on every image, and these are
+  // full COUNT scans. A job's end recounts them instead (the effect below, and Check mode's).
   const datasetPreview: CaptionPreviewParams | null = datasetId ? {
     dataset_id: datasetId,
     subfolder: activeSubfolder,
@@ -476,19 +477,19 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
   } : null;
   const debouncedPreview = useDebouncedValue(JSON.stringify(datasetPreview), 250);
   const { data: preview } = useQuery({
-    queryKey: ["images", datasetId, "caption-preview", debouncedPreview],
+    queryKey: ["caption-counts", datasetId, "write", debouncedPreview],
     queryFn: () => captioningApi.preview(JSON.parse(debouncedPreview) as CaptionPreviewParams),
     enabled: !!datasetId && debouncedPreview !== "null",
     placeholderData: (prev) => prev,
   });
   const selectedKey = selectedIdsForDataset.join(",");
   const { data: selPreview } = useQuery({
-    queryKey: ["images", datasetId, "caption-preview", "selected", debouncedPreview, selectedKey],
+    queryKey: ["caption-counts", datasetId, "write-selected", debouncedPreview, selectedKey],
     queryFn: () => captioningApi.preview({
       ...(JSON.parse(debouncedPreview) as CaptionPreviewParams),
       subfolder: undefined, image_ids: selectedIdsForDataset, overwrite: true,
     }),
-    enabled: !!datasetId && debouncedPreview !== "null" && scope === "selected" && selCountForDataset > 0,
+    enabled: !!datasetId && debouncedPreview !== "null" && selCountForDataset > 0,
     placeholderData: (prev) => prev,
   });
   const runCount: number | null = scopeBlockedReason ? 0
@@ -585,6 +586,8 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
     const s = jobProgress?.status;
     if (s === "completed" || s === "failed" || s === "cancelled") {
       if (effectiveJobId) seenTerminalJobIds.current.add(effectiveJobId);
+      // A stopped or failed run still wrote some captions.
+      qc.invalidateQueries({ queryKey: ["caption-counts", datasetId] });
     }
     if (s === "completed") {
       qc.invalidateQueries({ queryKey: ["images", datasetId] });
@@ -681,8 +684,10 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
     !isWd14 && customPrompt.trim() ? "custom prompt" : null,
   ].filter(Boolean).join(" · ");
   const writeScopeOptions: ScopeOption<Scope>[] = [
-    { key: "uncaptioned", label: "Uncaptioned only", count: preview?.uncaptioned ?? null },
-    { key: "selected", label: "Selected", count: selCountForDataset, warn: selCountForDataset === 0 },
+    // Each option's count is what Run would queue with it: Uncaptioned only takes every
+    // image under Append or Prepend, and Selected is filtered like the rest.
+    { key: "uncaptioned", label: "Uncaptioned only", count: preview ? (delimiterMode === "overwrite" ? preview.uncaptioned : preview.images) : null },
+    { key: "selected", label: "Selected", count: selCountForDataset === 0 ? 0 : (selPreview?.queued ?? null), warn: selCountForDataset === 0 },
     { key: "all", label: "Re-caption all", count: preview?.images ?? null },
   ];
   const postOptions: { label: ReactNode; val: boolean; set: (v: boolean) => void; singleOnly?: boolean }[] = [
@@ -705,14 +710,18 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
     ? `${additionalSteps.length} more step${additionalSteps.length === 1 ? "" : "s"} after this one`
     : "One model, no more steps";
 
-  // Tabs: arrow keys move between the two, as a tablist's do.
+  // Tabs: arrow keys, Home and End move between the two, as a tablist's do. The ids are
+  // per instance, since two panes can show this page at once.
+  const idBase = useId();
+  const tabId = (m: Mode) => `${idBase}-tab-${m}`;
+  const panelId = (m: Mode) => `${idBase}-panel-${m}`;
   const onTabKey = (e: KeyboardEvent<HTMLButtonElement>) => {
-    if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
-      e.preventDefault();
-      const next: Mode = mode === "write" ? "check" : "write";
-      setMode(next);
-      document.getElementById(`captioning-tab-${next}`)?.focus();
-    }
+    const next: Mode | null = e.key === "ArrowLeft" || e.key === "ArrowRight" ? (mode === "write" ? "check" : "write")
+      : e.key === "Home" ? "write" : e.key === "End" ? "check" : null;
+    if (!next) return;
+    e.preventDefault();
+    setMode(next);
+    document.getElementById(tabId(next))?.focus();
   };
   const writeScopeLabel = writeScopeOptions.find((o) => o.key === scope)?.label ?? scope;
 
@@ -737,11 +746,11 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
             {(["write", "check"] as const).map((m) => (
               <button
                 key={m}
-                id={`captioning-tab-${m}`}
+                id={tabId(m)}
                 type="button"
                 role="tab"
                 aria-selected={mode === m}
-                aria-controls={`captioning-panel-${m}`}
+                aria-controls={panelId(m)}
                 tabIndex={mode === m ? 0 : -1}
                 onClick={() => setMode(m)}
                 onKeyDown={onTabKey}
@@ -753,7 +762,7 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
         </div>
       </div>
 
-      <div id="captioning-panel-write" role="tabpanel" aria-labelledby="captioning-tab-write" hidden={mode !== "write"}>
+      <div id={panelId("write")} role="tabpanel" aria-labelledby={tabId("write")} hidden={mode !== "write"}>
         {selectedProvider?.is_remote && (
           <div style={{
             background: "color-mix(in srgb, var(--warn) 12%, transparent)",
@@ -852,7 +861,7 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
                           opacity: step1CaptionsEmpty ? 0.55 : 1,
                         }}
                         title={step1CaptionsEmpty
-                          ? "With Uncaptioned only and Overwrite, every image in scope has an empty caption. Pick Selected or All, or Append or Prepend, to use this."
+                          ? "With Uncaptioned only and Overwrite, every image in scope has an empty caption. Pick Selected or Re-caption all, or Append or Prepend, to use this."
                           : "Adds each image's current caption to the prompt. With the prompt box empty, asks the model to improve it."}
                       >
                         <input
@@ -863,7 +872,7 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
                         />
                         Include current caption
                         {step1CaptionsEmpty && (
-                          <span style={{ color: "var(--fg-dim)", fontSize: 11 }}>— needs Selected or All</span>
+                          <span style={{ color: "var(--fg-dim)", fontSize: 11 }}>— needs Selected or Re-caption all</span>
                         )}
                       </label>
                     )}
@@ -1104,14 +1113,19 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
                 jobTypes={["caption", "caption_pipeline"]}
                 refreshKey={`${effectiveJobId ?? ""}:${jobProgress?.status ?? ""}`}
                 testId="caption-last-run"
-                describe={(job) => `${job.label ?? (job.job_type === "caption_pipeline" ? "Pipeline" : "Captioning")} · ${job.done_items}/${job.total_items} images`}
+                describe={(job) => {
+                  // A pipeline's items are images × steps; its config holds the steps.
+                  const steps = Array.isArray(job.config.steps) ? Math.max(1, job.config.steps.length) : 1;
+                  const name = job.label ?? (job.job_type === "caption_pipeline" ? "Pipeline" : "Captioning");
+                  return `${name} · ${Math.floor(job.done_items / steps)}/${Math.round(job.total_items / steps)} images`;
+                }}
               />
             )}
           </aside>
         </div>
       </div>
 
-      <div id="captioning-panel-check" role="tabpanel" aria-labelledby="captioning-tab-check" hidden={mode !== "check"}
+      <div id={panelId("check")} role="tabpanel" aria-labelledby={tabId("check")} hidden={mode !== "check"}
         data-testid="check-captions">
         {/* Keyed: a pane can switch dataset without a remount, and the mode's job is one dataset's. */}
         {datasetId && (

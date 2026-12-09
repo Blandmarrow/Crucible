@@ -113,22 +113,28 @@ def test_pipeline_scope_equals_the_preview(tmp_path, monkeypatch):
     async def scenario():
         async with api_env(tmp_path) as env:
             ds, ids, model = await _seed(env, monkeypatch)
-            for overwrite, mode in ((False, "overwrite"), (False, "append"), (True, "overwrite")):
+            # The last case is the page's Selected: ids, overwrite on, the filters still applied.
+            for overwrite, mode, sel in (
+                (False, "overwrite", None), (False, "append", None), (True, "overwrite", None),
+                (True, "overwrite", ids[:3]),
+            ):
                 await _reset(env, ids)
                 prev = await _preview(
-                    env, ds["id"], overwrite=overwrite, delimiter_mode=mode, exclude_flags=["is_blurry"]
+                    env, ds["id"], overwrite=overwrite, delimiter_mode=mode, exclude_flags=["is_blurry"],
+                    **({"image_ids": sel} if sel else {}),
                 )
                 r = await env.client.post(f"{API}/captioning/pipeline", json={
                     "dataset_id": ds["id"],
                     "overwrite": overwrite,
                     "exclude_flags": ["is_blurry"],
+                    **({"image_ids": sel} if sel else {}),
                     "steps": [{"model": model, "delimiter_mode": mode}, {"model": model}],
                 })
                 assert r.status_code == 200, r.text
                 out = r.json()
                 assert out["job_id"] is not None, out
                 job = await wait_for_job(env, out["job_id"])
-                assert job["total_items"] == prev["queued"] * 2, (overwrite, mode)
+                assert job["total_items"] == prev["queued"] * 2, (overwrite, mode, sel)
 
     run(scenario())
 

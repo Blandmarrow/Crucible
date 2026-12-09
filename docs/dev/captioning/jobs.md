@@ -86,8 +86,11 @@ mode is `CAPTIONING_MODE_KEY`, per browser. Check mode is `CheckCaptionsMode`
   `not overwrite and delimiter_mode == "overwrite"`, else `images`. The page sends its own
   `overwrite` and step 1's mode, so the same call serves a pipeline. It calls once over the
   dataset (whose `images` and `uncaptioned` also count the options) and once over the
-  selection when Selected is picked, debounced and keyed under `["images", datasetId]` so a
-  finished job's refetch recounts. `backend/tests/test_caption_preview.py` pins `queued`
+  selection, debounced. Each option shows what Run would queue with it (Uncaptioned only
+  counts every image under Append or Prepend). They are keyed under
+  `["caption-counts", datasetId]`, not `["images", datasetId]`: a running job invalidates
+  that on every image, and each count is a full scan. A followed job's end (completed,
+  failed or stopped) and a check's end invalidate the key instead. `backend/tests/test_caption_preview.py` pins `queued`
   against the `total_items` of the job a start creates.
 - **"Last run"** (`LastRun.tsx`) is the newest finished job of the rail's types for the
   dataset, `GET /jobs/?dataset_id=…&job_type=caption,caption_pipeline&status=…&limit=1`.

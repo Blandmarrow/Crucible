@@ -75,7 +75,9 @@ export default function CaptionLiveProgress({
         {(!jobProgress || jobProgress.status === "pending") ? (
           <div style={{ color: "var(--fg-dim)", fontSize: 12, padding: "6px 0", display: "flex", alignItems: "center", gap: 10 }}>
             {currentIsAlsoPending ? "Queued — waiting for current job to finish" : "Run captioning to see progress here"}
-            {currentIsAlsoPending && (
+            {/* Only a job the store holds as pending: one it dropped (five minutes after it
+                ended) also reads as pending here, and must not be offered a Stop. */}
+            {jobProgress?.status === "pending" && (
               <button className="btn ghost sm" style={{ marginLeft: "auto" }} onClick={onStop} disabled={stopping}>
                 {stopping ? "Stopping…" : "Stop"}
               </button>

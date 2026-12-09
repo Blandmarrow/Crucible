@@ -133,7 +133,8 @@ skipped in the other too. The gallery's **Caption** action has none of them: it 
 exactly the selected images, captioned or not, and its delimiter mode decides whether a new
 caption replaces or joins the old one.
 
-- **Scope**: Uncaptioned only, Selected, or Re-caption all, each with its count. The
+- **Scope**: Uncaptioned only, Selected, or Re-caption all, each with how many images Run
+  would caption with it. The
   selection is not kept when you reload the page, so *Selected* with nothing selected in
   this dataset blocks Run (and Run Detection) with a note, rather than captioning the whole
   dataset. Pick images in the gallery, then open the Captioning page from the sidebar.

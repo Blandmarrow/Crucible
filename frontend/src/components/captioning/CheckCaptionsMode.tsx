@@ -1,5 +1,5 @@
 import { useEffect, useState, type Dispatch, type SetStateAction } from "react";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import toast from "react-hot-toast";
 import { captioningApi, type CaptionCheckScope } from "../../api/captioning";
 import { jobsApi } from "../../api/jobs";
@@ -85,15 +85,16 @@ export default function CheckCaptionsMode({ datasetId, selectedIds, filters, fol
   const debounced = useDebouncedValue(JSON.stringify(base), 250);
   const selectedKey = selectedIds.join(",");
 
-  // Under ["images", datasetId] so the refetch a finished check or a caption edit
-  // triggers covers these counts too.
+  // Keyed under "caption-counts", not ["images", datasetId]: a running caption job
+  // invalidates that on every image, and these are full COUNT scans. A check's end, and a
+  // caption job's (CaptioningPage), recount them; a remount refetches them too.
   const { data: counts } = useQuery({
-    queryKey: ["images", datasetId, "caption-check-counts", debounced],
+    queryKey: ["caption-counts", datasetId, "check", debounced],
     queryFn: () => captioningApi.checkPreview(JSON.parse(debounced) as CaptionCheckScope),
     placeholderData: (prev) => prev,
   });
   const { data: selCounts } = useQuery({
-    queryKey: ["images", datasetId, "caption-check-counts", "selected", debounced, selectedKey],
+    queryKey: ["caption-counts", datasetId, "check-selected", debounced, selectedKey],
     queryFn: () => captioningApi.checkPreview({ ...(JSON.parse(debounced) as CaptionCheckScope), subfolder: null, image_ids: selectedIds }),
     enabled: selectedIds.length > 0,
     placeholderData: (prev) => prev,
@@ -139,6 +140,10 @@ export default function CheckCaptionsMode({ datasetId, selectedIds, filters, fol
   const status = progress?.status ?? row?.status ?? (effectiveJobId ? "pending" : undefined);
   const terminal = isEnd(status);
   const active = !!effectiveJobId && !terminal;
+  const qc = useQueryClient();
+  useEffect(() => {
+    if (terminal) qc.invalidateQueries({ queryKey: ["caption-counts", datasetId] });
+  }, [terminal, datasetId, qc]);
 
   // Time left from the job's own rate, measured from the first running event this mode
   // saw, once a few images have gone by. Read in the store's callback, not in render.

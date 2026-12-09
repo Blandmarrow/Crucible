@@ -245,7 +245,10 @@ estimate is a count before the start and a time left while running.
   (`ToolCheck`'s twin, kept apart) checks the model; Start is disabled until it passed. The
   last provider and model are `CAPTION_CHECK_CHOICE_KEY` in this browser, owned by the hook;
   a remembered provider no longer listed falls to the first, and `remembered` says whether
-  the choice was saved rather than fallen back to. The count is one
+  the choice was saved rather than fallen back to. Every instance reloads the key when
+  another saves it (a same-tab window event, and `storage` for other tabs), since a button
+  in one pane must not keep sending images to the provider just switched away from in the
+  other. The count is one
   `POST /captioning/check/preview` keyed under `["images", datasetId]`, so the TopBar's
   refresh at the job's end covers it.
   The time left is the job's own rate since the first running event the panel saw, read in a
@@ -261,7 +264,9 @@ estimate is a count before the start and a time left while running.
   `CheckModelPicker`, the preview's counts, and a box that asks again about the selected
   captions with a current answer (`recheck_all`). On `ImageDetailPage`, `CaptionCheckButton`
   sits beside `CaptionCheckLine` and asks about the one image with `recheck_all`, tracking
-  its job with `useJobSSE`. It is disabled while the caption draft is unsaved, since the job
+  its job with `useJobSSE`. At the job's end it reads the row once to toast a failure (a
+  failed job, or the one image failing inside a completed one) and lets the job id go: kept,
+  it would read as running again once `jobStore` drops the finished job after five minutes. It is disabled while the caption draft is unsaved, since the job
   reads the saved caption, and with no remembered, passed model (or on a 409) it opens the
   Captioning page instead of guessing a provider to send the image to.
 - **Settings → LLM Providers** has the Send images box and, on each row that sends images, a

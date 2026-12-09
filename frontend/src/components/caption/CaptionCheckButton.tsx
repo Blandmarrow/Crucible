@@ -37,10 +37,22 @@ export default function CaptionCheckButton({ datasetId, imageId, hasCaption, dir
   const active = !!jobId && !isEnd(status);
   const [starting, setStarting] = useState(false);
 
-  // The verdict reaches the page through TopBar's `caption_check` refresh; this is the
-  // belt for a job whose terminal event arrives first.
+  // At the job's end: refresh the verdict (TopBar's `caption_check` refresh does too; this
+  // is the belt for a terminal event that arrives first), say why if it failed, and let the
+  // job go. Clearing it matters: `jobStore` drops a finished job after five minutes, and a
+  // kept id with no status would read as running again.
   useEffect(() => {
-    if (jobId && status === "completed") qc.invalidateQueries({ queryKey: ["image", imageId] });
+    if (!jobId || !isEnd(status)) return;
+    const id = jobId;
+    qc.invalidateQueries({ queryKey: ["image", imageId] });
+    const row = status === "cancelled" ? Promise.resolve(null) : jobsApi.get(id).catch(() => null);
+    row.then((r) => {
+      setJob((j) => (j?.jobId === id ? null : j));
+      if (!r) return;
+      const result = (r.result_data ?? {}) as { checked?: number; failed?: { error?: string }[] };
+      if (r.status === "failed") toast.error(r.error_msg || "The caption check failed.");
+      else if (!result.checked && result.failed?.length) toast.error(result.failed[0].error || "The caption check failed.");
+    });
   }, [jobId, status, imageId, qc]);
 
   if (!hasCaption) return null;
@@ -76,7 +88,7 @@ export default function CaptionCheckButton({ datasetId, imageId, hasCaption, dir
   const stop = () => {
     if (!jobId) return;
     useJobStore.getState().updateJob(jobId, { status: "cancelled", optimistic: true });
-    jobsApi.cancel(jobId);
+    jobsApi.cancel(jobId).catch(() => {});
   };
 
   if (active) {
@@ -93,7 +105,10 @@ export default function CaptionCheckButton({ datasetId, imageId, hasCaption, dir
       className="btn-ghost btn-sm flex items-center gap-1.5"
       data-testid="caption-check-button"
       disabled={dirty || starting || !choice.options}
-      title={dirty ? "Save the caption first" : "Ask a vision model whether this caption describes the image"}
+      title={dirty ? "Save the caption first"
+        : choice.remembered && choice.ready && choice.provider
+          ? `Ask ${choice.provider.name} · ${choice.model} whether this caption describes the image`
+          : "Pick a model for the caption check on the Captioning page"}
       onClick={run}
     >
       <ScanEye size={14} /> {hasCurrentVerdict ? "Check again" : "Check this caption"}

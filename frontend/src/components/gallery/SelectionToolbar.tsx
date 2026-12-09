@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo, useRef } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Trash2, X, Sparkles, Star, FolderInput, ArrowRightFromLine, ScanSearch, Pencil, Maximize2, Palette, Copy, Combine, Crop, ScrollText, Scissors, RefreshCw, Tags, Eraser, SquareSplitHorizontal } from "lucide-react";
+import { Trash2, X, Sparkles, Star, FolderInput, ArrowRightFromLine, ScanSearch, Pencil, Maximize2, Palette, Copy, Combine, Crop, ScrollText, Scissors, RefreshCw, Tags, Eraser, SquareSplitHorizontal, ScanEye } from "lucide-react";
 import { useOpenBeside } from "../../hooks/useOpenBeside";
 import { COMPARE_MAX, compareUrl, compareView } from "../../utils/compare";
 import toast from "react-hot-toast";
@@ -22,6 +22,7 @@ import { tagConsolidationApi } from "../../api/tagConsolidation";
 import DelimiterControls from "../caption/DelimiterControls";
 import { qualityApi } from "../../api/quality";
 import { detectionApi } from "../../api/detection";
+import CheckCaptionsDialog from "../captioning/CheckCaptionsDialog";
 import ConfirmDialog from "../common/ConfirmDialog";
 import ModalShell from "../common/ModalShell";
 import MoveToDatasetModal from "../common/MoveToDatasetModal";
@@ -73,6 +74,7 @@ export default function SelectionToolbar({ datasetId, subfolders = [] }: Props) 
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [showCaption, setShowCaption] = useState(false);
   const [showScore, setShowScore] = useState(false);
+  const [showCheck, setShowCheck] = useState(false);
   const [captionModel, setCaptionModel] = useState("");
   const [captionStyle, setCaptionStyle] = useState("detailed");
   const [captionDelimiterMode, setCaptionDelimiterMode] = useState<DelimiterMode>("overwrite");
@@ -543,7 +545,7 @@ export default function SelectionToolbar({ datasetId, subfolders = [] }: Props) 
   // this list was written for; `showProvenance`, `showMoveDataset` and
   // `showCopyDataset` were already missing for the same reason — the list is
   // hand-maintained, so a new modal state belongs here in the same edit.
-  const anyModalOpen = showCaption || showScore || showDetect || showBulkEdit || showUpscale || showLut || showCropDetect || showInpaint || showReextract || showThumbnails || showMoveSubfolder || showMoveDataset || showCopyDataset || showProvenance || showLabels || showDeleteConfirm;
+  const anyModalOpen = showCaption || showCheck || showScore || showDetect || showBulkEdit || showUpscale || showLut || showCropDetect || showInpaint || showReextract || showThumbnails || showMoveSubfolder || showMoveDataset || showCopyDataset || showProvenance || showLabels || showDeleteConfirm;
 
   useEffect(() => {
     if (count === 0) return;
@@ -625,6 +627,13 @@ export default function SelectionToolbar({ datasetId, subfolders = [] }: Props) 
         <button className="btn-secondary btn-sm flex items-center gap-1.5" onClick={() => setShowCaption(true)}>
           <Sparkles size={14} /> Caption
         </button>
+        <button
+          className="btn-secondary btn-sm flex items-center gap-1.5"
+          onClick={() => setShowCheck(true)}
+          title="Ask a vision model whether each caption matches its image"
+        >
+          <ScanEye size={14} /> Check captions
+        </button>
         <button className="btn-secondary btn-sm flex items-center gap-1.5" onClick={() => setShowScore(true)}>
           <Star size={14} /> Score
         </button>
@@ -690,6 +699,17 @@ export default function SelectionToolbar({ datasetId, subfolders = [] }: Props) 
           <X size={14} />
         </button>
       </div>
+
+      {/* Check captions dialog: this pane's dataset only, like Caption/Score. */}
+      {showCheck && (
+        <CheckCaptionsDialog
+          datasetId={datasetId}
+          imageIds={idsByDataset.find(([id]) => id === datasetId)?.[1] ?? []}
+          overlayClassName={TOOLBAR_OVERLAY}
+          datasetBreakdown={datasetBreakdown}
+          onClose={() => setShowCheck(false)}
+        />
+      )}
 
       {/* Caption modal */}
       {showCaption && (

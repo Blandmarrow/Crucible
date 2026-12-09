@@ -16,9 +16,14 @@ from backend.ml.model_manager import model_manager
 from backend.models import BackgroundJob, Image
 from backend.models.openai_provider import OpenAIProvider
 from backend.services import llm_limiter
-from backend.services.caption_check import check_options, start_caption_check
+from backend.services.caption_check import check_options, preview_caption_check, start_caption_check
 from backend.services.image_scope import flag_exclusions
-from backend.schemas.caption_check import CaptionCheckRequest, CheckOptionsOut
+from backend.schemas.caption_check import (
+    CaptionCheckPreviewOut,
+    CaptionCheckRequest,
+    CaptionCheckScope,
+    CheckOptionsOut,
+)
 from backend.schemas.openai_provider import MAX_CONCURRENT_REQUESTS
 from backend.utils import ALLOWED_FLAG_KEYS, InOrderCalls, chunked, normalize_subfolder, subsume_tags
 from backend.workers.job_queue import job_queue, run_job_config, run_job_label
@@ -429,6 +434,12 @@ async def run_caption_check(body: CaptionCheckRequest, db: AsyncSession = Depend
     """Ask a vision model whether each caption describes its image (M12 phase 5b). The job
     lives in services/caption_check.py."""
     return await start_caption_check(db, body)
+
+
+@router.post("/check/preview", response_model=CaptionCheckPreviewOut)
+async def caption_check_preview(body: CaptionCheckScope, db: AsyncSession = Depends(get_db)):
+    """What a scope holds, and what each start mode would ask (`preview_caption_check`)."""
+    return await preview_caption_check(db, body)
 
 
 @router.get("/check/options", response_model=CheckOptionsOut)

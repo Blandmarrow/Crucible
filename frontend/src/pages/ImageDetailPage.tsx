@@ -35,6 +35,7 @@ import LabelsPanel from "../components/image/LabelsPanel";
 import ProvenancePanel from "../components/image/ProvenancePanel";
 import OtherCaptionsPanel from "../components/caption/OtherCaptionsPanel";
 import CaptionCheckLine from "../components/caption/CaptionCheckLine";
+import CaptionCheckButton from "../components/caption/CaptionCheckButton";
 import CheckTagsPanel from "../components/caption/CheckTagsPanel";
 import SynonymCard from "../components/caption/SynonymCard";
 import { looksLikeTags } from "../utils/captionTags";
@@ -2738,7 +2739,16 @@ export default function ImageDetailPage() {
             <Save size={14} /> Save
           </button>
 
-          <CaptionCheckLine image={image} />
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0 flex-1"><CaptionCheckLine image={image} /></div>
+            <CaptionCheckButton
+              datasetId={datasetId!}
+              imageId={imageId!}
+              hasCaption={!!captionData?.caption_text?.trim()}
+              dirty={captionDirty}
+              hasCurrentVerdict={!!image.caption_match_verdict && !image.caption_match_stale}
+            />
+          </div>
 
           {/* After a Fix lands: put the replaced caption back into the editor, unsaved,
               so keeping the fix or the original stays the user's Save. */}

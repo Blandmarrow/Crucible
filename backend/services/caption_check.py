@@ -39,14 +39,16 @@ from datetime import datetime, timezone
 from urllib.parse import urlparse
 
 from fastapi import HTTPException
-from sqlalchemy import or_, select, update
+from sqlalchemy import case, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.config import settings
 from backend.ml import openai_compat_captioner, yes_no_logprobs
 from backend.models import BackgroundJob, Dataset, Image, OpenAIProvider
 from backend.schemas.caption_check import (
+    CaptionCheckPreviewOut,
     CaptionCheckRequest,
+    CaptionCheckScope,
     CheckModelOut,
     CheckOptionsOut,
     CheckProviderOut,
@@ -59,6 +61,7 @@ from backend.schemas.openai_provider import (
     provider_sends_images,
 )
 from backend.services import chat_runner, llm_limiter, yes_no_call
+from backend.services.image_scope import flag_exclusions
 from backend.utils import (
     OUT_OF_TREE_SEND_MSG,
     InOrderCalls,
@@ -66,6 +69,7 @@ from backend.utils import (
     caption_match_clause,
     chunked,
     contained_path,
+    normalize_subfolder,
 )
 from backend.workers.job_queue import job_queue
 
@@ -218,6 +222,57 @@ def _failure_headline(t: dict, provider_name: str, timeout_s: float, cut_cap: in
     return " ".join(parts) if parts else None
 
 
+async def _require_dataset(db: AsyncSession, dataset_id: str) -> None:
+    if await db.get(Dataset, dataset_id) is None:
+        raise HTTPException(status_code=404, detail="Dataset not found")
+
+
+def _id_chunks(scope: CaptionCheckScope) -> list[list[str] | None]:
+    """The id lists a scope is queried in: `[None]` (no id filter) for the whole dataset, the
+    ids in chunks otherwise (past SQLite's bind limit), and `[]` for an empty list: nothing,
+    never the dataset."""
+    if scope.image_ids is None:
+        return [None]
+    return list(chunked(list(dict.fromkeys(scope.image_ids))))
+
+
+def _scope_query(scope: CaptionCheckScope, *cols, ids: list[str] | None = None):
+    """`select(*cols)` over the images a scope covers: captioned, in the dataset, narrowed as
+    captioning narrows a caption job (subfolder only without ids; the score floor and the
+    flag exclusions always). **The one builder** both the start and the preview use, so a
+    preview's count is what the same scope starts. `ids` is one chunk from `_id_chunks`."""
+    query = select(*cols).where(Image.dataset_id == scope.dataset_id, Image.caption_text != "")
+    if ids is not None:
+        query = query.where(Image.id.in_(ids))
+    if scope.image_ids is None and scope.subfolder is not None:
+        query = query.where(Image.subfolder == normalize_subfolder(scope.subfolder))
+    if scope.min_aesthetic_score is not None:
+        query = query.where(Image.aesthetic_score >= scope.min_aesthetic_score)
+    for clause in flag_exclusions(scope.exclude_flags):
+        query = query.where(clause)
+    return query
+
+
+async def preview_caption_check(db: AsyncSession, scope: CaptionCheckScope) -> CaptionCheckPreviewOut:
+    """How many captioned images a scope holds and how many each start mode would ask,
+    counted through the same `_scope_query` a start uses."""
+    await _require_dataset(db, scope.dataset_id)
+    needs, no = caption_match_clause("needs_check"), caption_match_clause("no")
+    captioned = needs_check = answered_no = 0
+    for chunk in _id_chunks(scope):
+        row = (await db.execute(_scope_query(
+            scope,
+            func.count(Image.id),
+            func.coalesce(func.sum(case((needs, 1), else_=0)), 0),
+            func.coalesce(func.sum(case((no, 1), else_=0)), 0),
+            ids=chunk,
+        ))).one()
+        captioned += row[0]
+        needs_check += row[1]
+        answered_no += row[2]
+    return CaptionCheckPreviewOut(captioned=captioned, needs_check=needs_check, answered_no=answered_no)
+
+
 async def start_caption_check(
     db: AsyncSession,
     body: CaptionCheckRequest,
@@ -228,25 +283,28 @@ async def start_caption_check(
     """Queue a caption check. Answers `{"job_id", "total"}`, or `{"job_id": None,
     "message"}` when nothing is in scope; raises HTTPException 404 (dataset, provider),
     422 (no model) or 409 (provider not eligible)."""
-    if await db.get(Dataset, body.dataset_id) is None:
-        raise HTTPException(status_code=404, detail="Dataset not found")
+    await _require_dataset(db, body.dataset_id)
     model = body.model.strip()
     await check_eligible(db, body.provider_id, model)
 
-    query = select(Image.id, Image.filename).where(
-        Image.dataset_id == body.dataset_id, Image.caption_text != "")
-    if not body.recheck_all:
-        query = query.where(caption_match_clause("needs_check"))
+    if body.answered_no:
+        # Its own scope: a current "no" only, and on a retry not one answered since it began.
+        mode = caption_match_clause("no")
+        if body.checked_before is not None:
+            mode = mode & (Image.caption_match_at < body.checked_before)
+    elif not body.recheck_all:
+        mode = caption_match_clause("needs_check")
     elif body.checked_before is not None:
         # A resumed re-check: what needs a check anyway, and what was answered before it.
-        query = query.where(or_(caption_match_clause("needs_check"),
-                                Image.caption_match_at < body.checked_before))
-    if body.image_ids is not None:
-        rows = []
-        for chunk in chunked(list(dict.fromkeys(body.image_ids))):
-            rows.extend((await db.execute(query.where(Image.id.in_(chunk)))).all())
+        mode = or_(caption_match_clause("needs_check"), Image.caption_match_at < body.checked_before)
     else:
-        rows = (await db.execute(query)).all()
+        mode = None
+    rows = []
+    for chunk in _id_chunks(body):
+        query = _scope_query(body, Image.id, Image.filename, ids=chunk)
+        if mode is not None:
+            query = query.where(mode)
+        rows.extend((await db.execute(query)).all())
     if not rows:
         return {"job_id": None, "message": "No captions need checking."}
 
@@ -265,9 +323,11 @@ async def start_caption_check(
     items = [(r.id, r.filename) for r in rows]
     dataset_id, provider_id = body.dataset_id, body.provider_id
     recheck_all, checked_before = body.recheck_all, body.checked_before
+    answered_no = body.answered_no
 
     async def _run(job_id: str) -> None:
-        await _run_check(job_id, dataset_id, provider_id, model, recheck_all, checked_before, items)
+        await _run_check(job_id, dataset_id, provider_id, model, recheck_all, checked_before,
+                         items, answered_no)
 
     await job_queue.enqueue(job, _run)
     return {"job_id": job.id, "total": n}
@@ -275,7 +335,7 @@ async def start_caption_check(
 
 async def _run_check(job_id: str, dataset_id: str, provider_id: str, model: str,
                      recheck_all: bool, checked_before: datetime | None,
-                     items: list[tuple[str, str]]) -> None:
+                     items: list[tuple[str, str]], answered_no: bool = False) -> None:
     from backend.database import AsyncSessionLocal
     from backend.workers.progress import broadcaster
 
@@ -351,7 +411,12 @@ async def _run_check(job_id: str, dataset_id: str, provider_id: str, model: str,
         if row is None or (row.caption_text or "") == "":
             return _Outcome("skipped")
         current = row.caption_match_verdict is not None and row.caption_match_hash == row.caption_hash
-        if current and not recheck_all:
+        if answered_no:
+            # Only a "no" is asked: a "yes" written since selection is left alone. A row that
+            # went stale or unchecked since is asked, which is harmless.
+            if current and row.caption_match_verdict != "no":
+                return _Outcome("skipped")
+        elif current and not recheck_all:
             return _Outcome("skipped")
         if (current and checked_before is not None and row.caption_match_at is not None
                 and row.caption_match_at >= checked_before):

@@ -1,0 +1,102 @@
+import { useEffect, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { ScanEye } from "lucide-react";
+import toast from "react-hot-toast";
+import { captioningApi } from "../../api/captioning";
+import { jobsApi } from "../../api/jobs";
+import { useCheckChoice } from "../../hooks/useCheckChoice";
+import { usePaneNavigate } from "../../hooks/usePaneNavigate";
+import { useJobSSE } from "../../hooks/useSSE";
+import { useJobStore } from "../../store/jobStore";
+import { apiErrorDetail } from "../../utils/apiError";
+
+interface Props {
+  datasetId: string;
+  imageId: string;
+  /** The image has a saved caption; without one there is nothing to check. */
+  hasCaption: boolean;
+  /** The caption box holds text that is not saved yet. */
+  dirty: boolean;
+  /** The image already has a current (not stale) answer. */
+  hasCurrentVerdict: boolean;
+}
+
+const isEnd = (s: string | undefined) => s === "completed" || s === "failed" || s === "cancelled";
+
+/** "Check this caption" / "Check again" on the image detail page: asks the remembered
+ *  vision model about this one image. With no ready model it opens the Captioning page
+ *  to pick one. See docs/dev/analyst/caption-check.md. */
+export default function CaptionCheckButton({ datasetId, imageId, hasCaption, dirty, hasCurrentVerdict }: Props) {
+  const choice = useCheckChoice();
+  const { go } = usePaneNavigate();
+  const qc = useQueryClient();
+  const [job, setJob] = useState<{ imageId: string; jobId: string } | null>(null);
+  const jobId = job?.imageId === imageId ? job.jobId : null;
+  useJobSSE(jobId);
+  const status = useJobStore((s) => (jobId ? s.activeJobs.get(jobId)?.status : undefined));
+  const active = !!jobId && !isEnd(status);
+  const [starting, setStarting] = useState(false);
+
+  // The verdict reaches the page through TopBar's `caption_check` refresh; this is the
+  // belt for a job whose terminal event arrives first.
+  useEffect(() => {
+    if (jobId && status === "completed") qc.invalidateQueries({ queryKey: ["image", imageId] });
+  }, [jobId, status, imageId, qc]);
+
+  if (!hasCaption) return null;
+
+  const toCaptioning = (why: string) => {
+    toast(why);
+    go(`/datasets/${datasetId}/captioning`, { page: "captioning", datasetId });
+  };
+
+  const run = async () => {
+    const { provider, model, ready, remembered, options } = choice;
+    if (!options) return;
+    if (!remembered || !ready || !provider) {
+      toCaptioning("Pick a model for the caption check first");
+      return;
+    }
+    setStarting(true);
+    try {
+      const data = await captioningApi.startCheck({
+        dataset_id: datasetId, provider_id: provider.id, model, image_ids: [imageId], recheck_all: true,
+      });
+      if (data.job_id === null) toast(data.message);
+      else setJob({ imageId, jobId: data.job_id });
+    } catch (err) {
+      const status409 = (err as { response?: { status?: number } })?.response?.status === 409;
+      if (status409) toCaptioning("Pick a model for the caption check first");
+      else toast.error(apiErrorDetail(err, "The check could not start."));
+    } finally {
+      setStarting(false);
+    }
+  };
+
+  const stop = () => {
+    if (!jobId) return;
+    useJobStore.getState().updateJob(jobId, { status: "cancelled", optimistic: true });
+    jobsApi.cancel(jobId);
+  };
+
+  if (active) {
+    return (
+      <div className="flex items-center gap-2 text-xs" style={{ color: "var(--fg-mute)" }} data-testid="caption-check-running">
+        <span>Asking {choice.model || "the model"}…</span>
+        <button type="button" className="btn-ghost btn-sm" onClick={stop}>Stop</button>
+      </div>
+    );
+  }
+  return (
+    <button
+      type="button"
+      className="btn-ghost btn-sm flex items-center gap-1.5"
+      data-testid="caption-check-button"
+      disabled={dirty || starting || !choice.options}
+      title={dirty ? "Save the caption first" : "Ask a vision model whether this caption describes the image"}
+      onClick={run}
+    >
+      <ScanEye size={14} /> {hasCurrentVerdict ? "Check again" : "Check this caption"}
+    </button>
+  );
+}

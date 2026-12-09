@@ -1,28 +1,17 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import toast from "react-hot-toast";
-import { captioningApi, type CheckProvider } from "../../api/captioning";
-import { imagesApi } from "../../api/images";
+import { captioningApi } from "../../api/captioning";
 import { jobsApi } from "../../api/jobs";
 import { useJobSSE } from "../../hooks/useSSE";
 import { usePaneNavigate } from "../../hooks/usePaneNavigate";
 import { useJobStore } from "../../store/jobStore";
-import { CAPTION_CHECK_CHOICE_KEY } from "../../constants/storage";
-import { loadPersisted, savePersisted } from "../../utils/persistentState";
+import { useCheckChoice } from "../../hooks/useCheckChoice";
 import { apiErrorDetail } from "../../utils/apiError";
 import { encodeFilterLink } from "../../utils/filterLink";
-import ModelPicker from "../providers/ModelPicker";
-import LogprobsCheck from "../providers/LogprobsCheck";
+import CheckModelPicker from "./CheckModelPicker";
 
 const JOB_TYPE = "caption_check";
-
-interface Choice { providerId: string; model: string }
-
-/** The model a provider starts on: a passed, measured one, else any passed one, else its
- *  default model. `models` comes sorted that way from the server. */
-function startModel(p: CheckProvider): string {
-  return p.models.find((m) => m.ok)?.model ?? p.default_model;
-}
 
 /** "about 4 min" from seconds; null below a minute's worth of nothing to say. */
 function roughly(seconds: number): string {
@@ -38,44 +27,17 @@ function roughly(seconds: number): string {
  *  docs/dev/analyst/caption-check.md § The panel. */
 export default function CheckCaptionsPanel({ datasetId }: { datasetId: string }) {
   const { go } = usePaneNavigate();
-  const { data: options } = useQuery({
-    queryKey: ["caption-check-options"],
-    queryFn: captioningApi.checkOptions,
-  });
-  const providers = useMemo(() => options?.providers ?? [], [options]);
-
-  // The last provider and model, per browser; checked against the options before use.
-  const [choice, setChoice] = useState<Choice>(() => {
-    const saved = loadPersisted<Choice>(CAPTION_CHECK_CHOICE_KEY, { providerId: "", model: "" });
-    // A hand-edited entry of the wrong shape starts over rather than throwing on `.trim()`.
-    return typeof saved.providerId === "string" && typeof saved.model === "string"
-      ? saved : { providerId: "", model: "" };
-  });
+  const checkChoice = useCheckChoice();
+  const { options, providers, provider, model, ready } = checkChoice;
   const [recheckAll, setRecheckAll] = useState(false);
-  // A remembered provider that no longer sends images (or is gone) falls to the first
-  // one, on its starting model.
-  const remembered = providers.find((p) => p.id === choice.providerId);
-  const provider = remembered ?? providers[0];
-  const modelInput = remembered ? choice.model : provider ? startModel(provider) : "";
-  const choose = (next: Choice) => {
-    setChoice(next);
-    savePersisted(CAPTION_CHECK_CHOICE_KEY, next);
-  };
-
-  const model = modelInput.trim();
-  const verdict = provider?.models.find((m) => m.model === model);
-  const ready = !!provider && !!model && verdict?.ok === true;
 
   // Under ["images", datasetId] so the refetch a finished check or a caption edit
   // triggers covers these counts too.
   const { data: counts } = useQuery({
     queryKey: ["images", datasetId, "caption-check-counts"],
     queryFn: async () => {
-      const [need, all] = await Promise.all([
-        imagesApi.count({ dataset_id: datasetId, caption_match: "needs_check" }),
-        imagesApi.count({ dataset_id: datasetId, captioned: true }),
-      ]);
-      return { needsCheck: need.count, captioned: all.count };
+      const p = await captioningApi.checkPreview({ dataset_id: datasetId });
+      return { needsCheck: p.needs_check, captioned: p.captioned };
     },
   });
   const inScope = counts ? (recheckAll ? counts.captioned : counts.needsCheck) : null;
@@ -157,11 +119,6 @@ export default function CheckCaptionsPanel({ datasetId }: { datasetId: string })
     go(`/datasets/${datasetId}/gallery?filter=${filter}`, { page: "gallery", datasetId, filter });
   };
 
-  const pickProvider = (id: string) => {
-    const p = providers.find((x) => x.id === id);
-    if (p) choose({ providerId: p.id, model: startModel(p) });
-  };
-
   return (
     <div className="panel" data-testid="check-captions">
       <div className="panel-h"><h3>Check captions</h3></div>
@@ -179,41 +136,7 @@ export default function CheckCaptionsPanel({ datasetId }: { datasetId: string })
           </p>
         ) : (
           <>
-            <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-              <span style={{ color: "var(--fg-mute)" }}>Provider</span>
-              <select className="select" value={provider?.id ?? ""} onChange={(e) => pickProvider(e.target.value)}>
-                {providers.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-              </select>
-            </label>
-
-            {provider && (
-              <>
-                <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-                  <span style={{ color: "var(--fg-mute)" }}>Model</span>
-                  {provider.models.some((m) => m.ok) && (
-                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                      {provider.models.filter((m) => m.ok).map((m) => (
-                        <button key={m.model} type="button"
-                          className={`btn sm${m.model === model ? " primary" : ""}`}
-                          onClick={() => choose({ providerId: provider.id, model: m.model })}
-                          title={m.measured ? "The configuration Crucible measured and recommends" : "Passed the logprobs check"}>
-                          {m.model}{m.measured ? " · measured" : ""}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                  <ModelPicker key={provider.id} providerId={provider.id} value={modelInput}
-                    onChange={(v) => choose({ providerId: provider.id, model: v })} />
-                </div>
-                {model && <LogprobsCheck key={`${provider.id}:${model}`} providerId={provider.id} model={model} verdict={verdict} compact />}
-                {verdict?.measured && (
-                  <p style={{ margin: 0, color: "var(--good)" }}>
-                    The measured configuration: thinking off, images at {provider.side} px.
-                  </p>
-                )}
-                {provider.warning && <p style={{ margin: 0, color: "var(--warn)" }}>{provider.warning}</p>}
-              </>
-            )}
+            <CheckModelPicker choice={checkChoice} />
 
             <label style={{ display: "flex", gap: 6, alignItems: "center" }}>
               <input type="checkbox" checked={recheckAll} onChange={(e) => setRecheckAll(e.target.checked)} />

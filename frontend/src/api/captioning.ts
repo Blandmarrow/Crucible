@@ -111,11 +111,30 @@ export interface CheckOptions {
   images_off: number;
 }
 
-export interface CaptionCheckParams {
+/** What a check covers beyond the whole dataset. An empty `image_ids` means nothing. */
+export interface CaptionCheckScope {
   dataset_id: string;
+  image_ids?: string[];
+  subfolder?: string | null;
+  exclude_flags?: string[];
+  min_aesthetic_score?: number | null;
+}
+
+export interface CaptionCheckParams extends CaptionCheckScope {
   provider_id: string;
   model: string;
   recheck_all?: boolean;
+  /** Only the images whose current answer is "no". Not with `recheck_all`. */
+  answered_no?: boolean;
+}
+
+/** Counts of captioned images in a scope (`POST /captioning/check/preview`). */
+export interface CaptionCheckPreview {
+  captioned: number;
+  /** Unchecked, or checked before the caption or pixels changed. */
+  needs_check: number;
+  /** Whose current answer is "no". */
+  answered_no: number;
 }
 
 export type CaptionCheckStart =
@@ -134,4 +153,6 @@ export const captioningApi = {
     client.get<CheckOptions>("/captioning/check/options").then((r) => r.data),
   startCheck: (params: CaptionCheckParams) =>
     client.post<CaptionCheckStart>("/captioning/check", params).then((r) => r.data),
+  checkPreview: (scope: CaptionCheckScope) =>
+    client.post<CaptionCheckPreview>("/captioning/check/preview", scope).then((r) => r.data),
 };

@@ -119,6 +119,17 @@ reads **stale** once you edit the caption or the pixels change, and stale captio
 again on the next check. The gallery's **Caption match ↑** sort puts the likeliest
 mismatches first; a stale answer still sorts by how the model leaned on the old caption.
 
+You can also check a few captions without leaving the gallery or the image:
+
+- **From the gallery**, select images and click **Check captions** in the selection bar. The
+  dialog uses the model you last picked (click **Change** to pick another) and says how many
+  it will ask about. Captions that already have a current answer are skipped unless you tick
+  **Ask again**. Images with no caption are never checked.
+- **From an image's page**, click **Check this caption** (or **Check again**) beside the
+  answer, for example after you edit the caption. Save the caption first: the check reads
+  the saved one. If you have not picked a model yet, the button opens the Captioning page so
+  you can.
+
 Once a dataset has been checked, the analyst chat can also suggest checking the captions
 not checked yet, or edited since. See
 [Suggested actions](analyst-suggestions.md#suggested-actions).

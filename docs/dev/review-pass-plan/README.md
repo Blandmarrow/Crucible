@@ -51,6 +51,13 @@ folder.
    filters that are not pinned show as removable chips. **Pins are saved per dataset**, like
    the filter values.
 
+8. **Both Captioning modes share the "Which images" filter values** (step 4): one subfolder,
+   score floor and set of skip flags per dataset, read by Write and Check alike; only the
+   option (Uncaptioned only, Answered "no", …) is per mode.
+9. **Check mode's Selected asks about every selected caption**, answered or not (step 4).
+   The gallery dialog keeps its own default, which skips current answers unless Ask again
+   is ticked.
+
 ## Proposals standing as defaults
 
 Drawn in the mockup and not ruled on; change them if the user does.

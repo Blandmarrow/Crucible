@@ -32,21 +32,22 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-09, branch reviewed)
+## Next session (updated 2026-12-10, six fixes in review)
 
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done.
 
-1. **The branch review's findings come first**: `docs/dev/m12-review/README.md`, from a code
-   review and doc audit at `035de0f` with every gate green. Six fixes before the final PR,
-   each landing with the test it lacks today; finding 6 needs the user's call first. Then
-   the smaller items and the doc corrections. Nothing there is fixed yet.
-2. **The review pass's wrap-up**, its own small PR (#220 is merged): fold the plan's rulings
-   into an amendment of decision 21, move each part's durable rationale into its topic file,
-   delete `docs/dev/review-pass-plan/`, and tick the box.
-3. **Two splits are queued by step 4**: `docs/captioning.md` and
-   `docs/dev/analyst/caption-check.md` (seams in `docs/dev/pending-splits.md`), each run
-   first by the next session that appends to it. The review's corrections touch the first.
+1. **The branch review's six fixes are PR #221** into `feat/analyst`, from
+   `fix/m12-review-six`, Opus-reviewed, each with the test it lacked. Merge once CI is green
+   and the user agrees. Finding 6 took the user's ruling of 2026-12-09: the chat's buttons
+   open beside it.
+2. **Then the review's smaller code items**, one PR, and **its doc corrections**, another
+   (boxes: `docs/dev/m12-review/README.md`). The `docs/captioning.md` split runs first in
+   the docs PR, since the corrections touch that file; `docs/dev/analyst/caption-check.md`
+   is split by the next session that appends to it (seams in `docs/dev/pending-splits.md`).
+3. **The review pass's wrap-up**, its own small PR: fold the plan's rulings into an
+   amendment of decision 21, move each part's durable rationale into its topic file, delete
+   `docs/dev/review-pass-plan/`, and tick the box.
 4. **Then the final PR from `feat/analyst` to `main`**, with the user docs complete:
    re-audit only the docs changed since the review, then `qa-smoke`. Archiving M12 there
    turns its words under Now into one Landed line. CLAUDE.md is nearly full, 6,478 of 6,500
@@ -165,6 +166,11 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
   - [ ] The wrap-up: the rulings into decision 21, the plan folder retired.
 - [ ] The branch review of 2026-12-09: six fixes before the final PR, then its smaller code
   items and doc corrections (findings, each with a box: `docs/dev/m12-review/README.md`).
+  - [x] The six fixes, each with its test, and finding 6 by the user's ruling of 2026-12-09
+    (record: `docs/dev/analyst/actions.md` § Stopping the job, § Two actions on one finding;
+    `docs/dev/analyst/chat-ui.md` § Open beside): PR #221 into `feat/analyst`, 2026-12-10.
+  - [ ] The smaller code items.
+  - [ ] The doc corrections.
 - [ ] The final PR from `feat/analyst` to `main`, with the user docs complete.
 
 ## Waiting

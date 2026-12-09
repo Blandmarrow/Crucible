@@ -52,6 +52,9 @@ MAX_ACTIONS = 5
 VERSIONING_OFF_MSG = "Versioning is off. Every analyst action takes a snapshot first; turn versioning on in Settings."
 CHANGED_MSG = "This suggestion has changed since; reload the chat."
 STOPPED_MSG = "The action was stopped before it finished. Check its snapshot on the Versions page."
+STOPPED_EARLY_MSG = "The action was stopped before it changed anything. Nothing was done."
+IN_FLIGHT_MSG = ("An earlier action like this one still has a job waiting or running on this dataset. "
+                 "Confirm this one once that job has finished.")
 
 
 # --- The registry ----------------------------------------------------------------------
@@ -86,6 +89,9 @@ class Action:
     - `execute`: runs it on ids already resolved after the snapshot, with the choice
       and the `detail` the user confirmed. When what it would do now differs from that
       detail (a check the card did not list), it refuses rather than run it.
+    - `queues_job`: `execute` hands the work to a job of its own and returns. Its images
+      then still match the finding until that job reaches them, so a second action on
+      the finding is refused while the first is in flight (`_in_flight`).
     """
     name: str
     findings: frozenset[str]
@@ -97,6 +103,7 @@ class Action:
     scope_count: Callable[[AsyncSession, str, Finding], Awaitable[int]] | None = None
     scope_ids: Callable[[AsyncSession, str, Finding], Awaitable[list[str]]] | None = None
     refusals: Callable[[AsyncSession, str, Finding], Awaitable[list[str]]] | None = None
+    queues_job: bool = False
 
     async def count(self, db: AsyncSession, dataset_id: str, f: Finding) -> int:
         return await (self.scope_count or _filter_count)(db, dataset_id, f)
@@ -829,6 +836,7 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
         execute=_score_execute,
         choices=_score_choices,
         detail=_score_detail,
+        queues_job=True,
     ),
     Action(
         name="move_to_rejects",
@@ -859,6 +867,7 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
         execute=_caption_execute,
         choices=_caption_choices,
         detail=_caption_detail,
+        queues_job=True,
     ),
     Action(
         name="check_captions",
@@ -870,6 +879,7 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
         choices=_check_choices,
         detail=_check_detail,
         refusals=_check_refusals,
+        queues_job=True,
     ),
 )}
 
@@ -1029,6 +1039,41 @@ async def _versioning_mode(db: AsyncSession) -> str:
     return (await get_thresholds(db)).versioning_mode
 
 
+async def _in_flight(db: AsyncSession, dataset_id: str, a: ChatAction, *, handed_on_only: bool = False) -> bool:
+    """Whether another action of `a`'s kind on `a`'s finding still has work waiting or
+    running on the dataset: its own `analyst_action` job, or the job that one handed the
+    work to (`extra_config={"analyst_action_id": ...}`, which a retry of that job carries
+    on: `job_retry._carried`).
+
+    A `queues_job` action is done once its job is queued, and the images go on matching
+    the finding until that job reaches them. A second action run in between takes the
+    same ids: every caption written twice, every call paid twice. The queue has one
+    worker and runs in order, so the gap is real only while the first action's own job
+    has not run; the handed-on job is counted too, so the rule is one sentence.
+
+    `handed_on_only` is the job's own check: another action's `analyst_action` job
+    waiting behind this one is no reason to stop, only work already handed on is."""
+    # The two keys only, never the whole config: a score job's holds its image ids, up to
+    # the id cap, and every pending card's preview asks this each time a job ends.
+    rows = (await db.execute(
+        select(BackgroundJob.job_type,
+               func.json_extract(BackgroundJob.config, "$.action_id"),
+               func.json_extract(BackgroundJob.config, "$.analyst_action_id"))
+        .where(BackgroundJob.dataset_id == dataset_id, BackgroundJob.status.in_(("pending", "running")))
+    )).all()
+    others: set[int] = set()
+    for job_type, own, handed_on in rows:
+        other = (None if handed_on_only else own) if job_type == JOB_TYPE else handed_on
+        if isinstance(other, int) and other != a.id:
+            others.add(other)
+    if not others:
+        return False
+    return bool(await db.scalar(
+        select(func.count(ChatAction.id))
+        .where(ChatAction.id.in_(others), ChatAction.action == a.action, ChatAction.finding_id == a.finding_id)
+    ))
+
+
 async def preview(db: AsyncSession, chat: Chat, a: ChatAction) -> dict:
     """What confirming would do now, for the card. Changes nothing."""
     from backend.schemas.chat import ActionOut
@@ -1048,6 +1093,8 @@ async def preview(db: AsyncSession, chat: Chat, a: ChatAction) -> dict:
         ensure_not_busy(chat.dataset_id)
     except HTTPException as e:
         refusals.append(e.detail)
+    if action.queues_job and await _in_flight(db, chat.dataset_id, a):
+        refusals.append(IN_FLIGHT_MSG)
     if n > _cap():
         refusals.append(f"{n} images is more than one action can take ({_cap()}).")
     if n == 0:
@@ -1094,7 +1141,8 @@ async def _mark_stale(db: AsyncSession, action_id: int) -> None:
 
 async def confirm(db: AsyncSession, chat: Chat, a: ChatAction, body: ActionConfirm) -> ChatAction:
     """Run a pending action, in this order: check the choice, refuse when
-    versioning is off or the dataset is busy, recount, claim the row, queue the job.
+    versioning is off, the dataset is busy or an earlier action like it is in flight,
+    recount, claim the row, queue the job.
     Every refusal leaves the row `pending`, but a finding gone since makes it `stale`."""
     from backend.workers.job_queue import job_queue
 
@@ -1109,6 +1157,10 @@ async def confirm(db: AsyncSession, chat: Chat, a: ChatAction, body: ActionConfi
     if await _versioning_mode(db) == "off":
         raise HTTPException(409, VERSIONING_OFF_MSG)
     ensure_not_busy(chat.dataset_id)
+    # Before the recount: the earlier action's job changes the count as it works, and
+    # "the images changed" would send the user to confirm again into the same race.
+    if action.queues_job and await _in_flight(db, chat.dataset_id, a):
+        raise HTTPException(409, IN_FLIGHT_MSG)
     n = await action.count(db, chat.dataset_id, f)
     if n == 0:
         await _mark_stale(db, a.id)
@@ -1185,6 +1237,8 @@ def _job(action_id: int, title: str):
     A failure before the action ran (a snapshot with a hole, a locked file) fails it
     with nothing done. A refusal from the service the action calls (an `HTTPException`)
     fails it with the snapshot kept. The job fails with it, so the job list agrees.
+    A stop asked for before the action ran (`_Stopped`) fails it with nothing done, and
+    the job ends `cancelled`, as any job stopped by its own check does.
     The outcome is written by `_end` once the job's own session has closed; a job that
     ends without one (cancelled while queued) is settled by `settle_after_job`."""
 
@@ -1195,6 +1249,11 @@ def _job(action_id: int, title: str):
             message = str(e.detail) if isinstance(e, HTTPException) else str(e)
             await _end(action_id, "failed", error=message)
             raise RuntimeError(message) from e
+        except _Stopped as e:
+            await _end(action_id, "failed", error=str(e))
+            # The queue's own word for a job that stopped when asked: it records
+            # `cancelled`, or `failed` with its interrupted message at shutdown.
+            raise asyncio.CancelledError() from e
         except BaseException as e:
             # Shielded: a forced stop must still leave the row saying so, rather than
             # `running` until the next startup's sweep.
@@ -1231,6 +1290,11 @@ async def _attempt(action_id: int, title: str, job_id: str) -> Outcome | None:
         f = (await _active(s, dataset_id)).get(a.finding_id)
         if f is None:
             return Outcome("stale", error="The finding was gone by the time the action ran. Nothing was done.")
+        if action.queues_job and await _in_flight(s, dataset_id, a, handed_on_only=True):
+            # Confirm refuses this, but two confirms at once can both pass its check.
+            raise _Refused("An earlier action like this one had handed the same images to a job that has not "
+                           "finished, so this one would have repeated its work. Nothing was done.")
+        _raise_if_stopped(job_id, snapshot=False)
         async with busy(dataset_id, "analyst action"):
             try:
                 version = await version_service.create_snapshot(
@@ -1243,6 +1307,11 @@ async def _attempt(action_id: int, title: str, job_id: str) -> Outcome | None:
             a.version_id = version.id
             await s.commit()
             ids = await action.ids(s, dataset_id, f)
+        # The Stop button only raises a flag (`jobs.cancel_job`), and nothing below reads
+        # it: an action that deletes would still delete, and one that queues a job would
+        # still queue a paid run. The snapshot cannot be interrupted, so this is the
+        # first moment a stop pressed during it can be honoured.
+        _raise_if_stopped(job_id, snapshot=True)
         if not ids:
             return Outcome("stale", error="No images matched by the time the action ran. Nothing was done.")
         if len(ids) > _cap():
@@ -1276,6 +1345,18 @@ async def settle_after_job(job_id: str, job_status: str, job_error: str | None =
 
 class _Refused(Exception):
     """A refusal inside the job: the action fails with this message, nothing done."""
+
+
+class _Stopped(Exception):
+    """The user stopped the job before the action ran: the action fails with this
+    message, nothing done, and the job ends `cancelled`."""
+
+
+def _raise_if_stopped(job_id: str, *, snapshot: bool) -> None:
+    from backend.workers.job_queue import job_queue
+
+    if job_queue.cancel_requested(job_id):
+        raise _Stopped(STOPPED_EARLY_MSG + (" The snapshot it took is kept." if snapshot else ""))
 
 
 async def mark_interrupted() -> int:

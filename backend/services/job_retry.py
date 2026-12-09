@@ -23,6 +23,18 @@ RETRYABLE_STATUSES = ("failed", "cancelled")
 _DROPPED_KEYS = ("run_id", "run_stage", "retry_of")
 
 
+def _carried(job: BackgroundJob) -> dict:
+    """The new job's extra config: its back-link, and the analyst action that queued the
+    first job, if one did. Without it the retried work would no longer read as that
+    action's, and a second card for the same finding could run beside it
+    (`analyst_actions._in_flight`)."""
+    extra: dict = {"retry_of": job.id}
+    action_id = (job.config or {}).get("analyst_action_id")
+    if action_id is not None:
+        extra["analyst_action_id"] = action_id
+    return extra
+
+
 class RetryRefused(Exception):
     """A retry that cannot go ahead. The router maps it to an HTTP status."""
 
@@ -49,7 +61,7 @@ async def _retry_quality_score(db: AsyncSession, job: BackgroundJob) -> dict:
         # match the model, so a re-run skips them anyway.
         body = body.model_copy(update={"only_unscored": True})
     return await start_score_job(
-        db, body, label_prefix="Retry: ", extra_config={"retry_of": job.id}
+        db, body, label_prefix="Retry: ", extra_config=_carried(job)
     )
 
 
@@ -76,7 +88,7 @@ async def _retry_caption_check(db: AsyncSession, job: BackgroundJob) -> dict:
             began = min(began, body.checked_before)
         body = body.model_copy(update={"checked_before": began})
     return await start_caption_check(
-        db, body, label_prefix="Retry: ", extra_config={"retry_of": job.id}
+        db, body, label_prefix="Retry: ", extra_config=_carried(job)
     )
 
 

@@ -27,7 +27,8 @@ reload.
 
 Under each reply, **Related findings** lists up to six of the dataset's findings as cards,
 with the same buttons as on the Health page: Show images, Open in gallery and the page that
-fixes it. Crucible picks these cards itself, starting with the ones the reply mentions, so
+fixes it. Here those pages open beside the chat, in the pane next to it or in a new one, so
+the conversation stays in view. Crucible picks these cards itself, starting with the ones the reply mentions, so
 the buttons work even with a model that ignores the request to name findings. A finding the
 reply names in its text shows as a small badge. A name that matches no real finding stays
 plain text, so a model cannot invent a button.

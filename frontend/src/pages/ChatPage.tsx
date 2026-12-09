@@ -141,7 +141,7 @@ function ChatView({ chat, datasetId, providers, onDeleted }: {
 }) {
   const qc = useQueryClient();
   const stream = useChatStore((s) => s.streams[chat.id]);
-  const { openInGallery, openFix } = useFindingActions(datasetId);
+  const { openInGallery, openFix } = useFindingActions(datasetId, { beside: true });
   const [draft, setDraft] = useState("");
   const [showContext, setShowContext] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);

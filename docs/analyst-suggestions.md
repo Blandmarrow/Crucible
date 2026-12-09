@@ -82,8 +82,11 @@ does the work: for a score, a caption or a caption check, it starts that job, an
 follows it. If a caption job or a check finishes with some images failed (a provider that is
 down fails them all), the card says how many. A finished check also says how many captions
 may not match, for example "3 of 40 captions may not match". If some
-duplicate files are in use and cannot be deleted, they are kept and the card says how many. When it is done, the card names the
-snapshot and links to the Versions page. To undo an action, restore that snapshot there
+duplicate files are in use and cannot be deleted, they are kept and the card says how many.
+If you stop the action's job from the top bar before it has changed anything, nothing is
+done: no file is deleted and no job is started, and the card says so. A snapshot it had
+already taken is kept. When it is done, the card names the
+snapshot and links to the Versions page, which opens beside the chat. To undo an action, restore that snapshot there
 ([Versioning](versioning.md)); the chat has no undo of its own. The snapshot shows on the
 Versions page as **Analyst action**.
 
@@ -92,3 +95,8 @@ new count; check them and confirm again. A suggestion whose finding has gone sin
 dismissed, or no longer found) shows as out of date. **Reject** sets a suggestion aside, and
 **Undo** brings a rejected one back. A suggestion on an older reply can still be confirmed,
 since the count is checked again first.
+
+A score, a caption or a caption check cannot be confirmed twice for the same finding at
+once. While the first one's job is waiting or running, the second card says so and Confirm
+stays off, so the same images are never captioned, and paid for, twice. Confirm it once
+that job has finished, if anything is still left to do.

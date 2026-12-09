@@ -88,10 +88,15 @@ test('analyst chat: a confirmed action takes a snapshot, then scores', async ({ 
       // Run once: a confirmed card offers no second Confirm.
       await expect(technical.getByRole('button', { name: 'Confirm' })).toHaveCount(0)
 
-      // The snapshot is on the Versions page, marked as the analyst's.
+      // The snapshot is on the Versions page, marked as the analyst's. The page opens
+      // beside the chat, in a new pane, and the chat stays where it was: before the
+      // fix it replaced the chat (the user's ruling of 2026-12-09).
       await technical.getByRole('button', { name: 'Versions' }).click()
-      await expect(page.getByText('Analyst action', { exact: true })).toBeVisible()
-      await expect(page.getByText('Taken by the analyst before: Score 1 image with no technical score.')).toBeVisible()
+      const panes = page.getByTestId('pane-leaf')
+      await expect(panes).toHaveCount(2)
+      await expect(panes.nth(0).getByTestId('action-card')).toHaveCount(2)
+      await expect(panes.nth(1).getByText('Analyst action', { exact: true })).toBeVisible()
+      await expect(panes.nth(1).getByText('Taken by the analyst before: Score 1 image with no technical score.')).toBeVisible()
     } finally {
       await request.delete(`/api/v1/providers/${providerId}`)
     }
@@ -115,6 +120,50 @@ test('analyst chat: with versioning off, an action is refused before it runs', a
       await expect(technical).toHaveAttribute('data-status', 'pending')
       const versions = await (await request.get(`/api/v1/datasets/${datasetId}/versions`)).json()
       expect(versions).toHaveLength(0)
+    } finally {
+      await request.delete(`/api/v1/providers/${providerId}`)
+    }
+  })
+})
+
+// A finished action refreshes what it may have changed. `move_to_rejects` files images
+// under a `rejects/` folder that may be new, and the job's end event does not say which
+// action ran, so every action's end refreshes the folder list. The flag findings that
+// action takes need real scores, which this runner cannot make; the journey stands in
+// for it by filing the image through the API, which the page's cache never hears of,
+// and then running the score action: its end must bring the new folder into the gallery
+// beside the chat.
+test('analyst chat: a finished action refreshes the folder list beside it', async ({ page, request }) => {
+  const name = `e2e-chat-actions-refresh-${Date.now()}`
+  await withVersioning(request, 'manual', async () => {
+    const { providerId, datasetId } = await chatWithActions(request, name)
+    try {
+      await page.goto(`/datasets/${datasetId}/gallery`)
+      await page.getByRole('button', { name: 'Open the analyst beside this page' }).click()
+      const panes = page.getByTestId('pane-leaf')
+      await expect(panes).toHaveCount(2)
+      const gallery = panes.nth(0)
+      const chat = panes.nth(1)
+      await expect(gallery.locator('img[src*="/thumbnail"]')).toHaveCount(1)
+
+      const box = chat.getByLabel('Message')
+      await box.fill('[[fake:actions]] What should I fix?')
+      await box.press('Enter')
+      const reply = chat.getByTestId('chat-reply').last()
+      await expect(reply).toHaveAttribute('data-status', 'complete')
+      const technical = reply.getByTestId('action-card').first()
+      await expect(technical.getByRole('button', { name: 'Confirm' })).toBeEnabled()
+
+      const listed = await (await request.get('/api/v1/images/', { params: { dataset_id: datasetId } })).json()
+      const moved = await request.post('/api/v1/images/batch/move-subfolder', {
+        data: { image_ids: [listed[0].id], subfolder: 'rejects', rename_on_move: false },
+      })
+      expect(moved.status(), await moved.text()).toBe(200)
+      await expect(gallery.locator('.subfolder-row', { hasText: 'rejects' })).toHaveCount(0)
+
+      await technical.getByRole('button', { name: 'Confirm' }).click()
+      await expect(technical).toHaveAttribute('data-status', 'done', { timeout: 30_000 })
+      await expect(gallery.locator('.subfolder-row', { hasText: 'rejects' })).toBeVisible()
     } finally {
       await request.delete(`/api/v1/providers/${providerId}`)
     }

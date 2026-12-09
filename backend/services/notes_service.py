@@ -179,7 +179,10 @@ async def edit_item(
             await _ensure_fits(db, model, dataset_id, len(text), removing=len(item.text))
             db.add(_history(item, "edit", item.text, text, actor, chat_id))
             item.text = text
-    if position is not None and position != item.position:
+    if position is not None:
+        # Always through `_move`, never skipped when `position` equals the stored one: the
+        # caller counts among the live notes, and a removal leaves a gap in the stored
+        # numbers, so the two can match by accident. `_move` writes only what changes.
         await _move(db, item, position)
     if set_decided_at and isinstance(item, DatasetNoteItem) and item.section == "decision":
         item.decided_at = _naive_utc(decided_at)

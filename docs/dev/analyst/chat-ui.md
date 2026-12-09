@@ -116,6 +116,16 @@ split view off the button does nothing, since the chat is already the page.
 The active pane is set in a microtask, as `useOpenBeside` does, because the calling pane
 makes itself active on the same click.
 
+**The chat's own buttons open beside it too, never over it** (the user's ruling of
+2026-12-09): "Open in gallery" and the fix button on a finding card
+(`useFindingActions(datasetId, { beside: true })`), and a finished action's "Versions"
+(`ActionList`'s `SnapshotLine`). They call `useOpenBeside` with `split: true`: the
+neighbouring pane when there is one, the first pane included, since the page beside the
+chat is the one the user means; otherwise a new pane split off the chat, with split view
+turned on from the routed chat page. With plain `go` the chat's own pane moved, and
+reopening Analyst there showed the newest chat rather than the one being read. The Health
+page shares the hook without `beside`, and moves its own pane as any page link does.
+
 Two callers: the button beside the sidebar's Analyst item ("Open the analyst beside this
 page"), from outside any pane, where the active pane is the one beside which it opens; and
 "Ask the analyst" on the Health page. `RouteSyncer` only drives the first pane, so the
@@ -268,7 +278,10 @@ with markdown images or HTML), a refused send keeping its draft, and a delete mi
 pane, follows the sidebar to Stats on the left, asks again without stacking, and reloads
 back onto the same chat; opens it from the Health page; reaches Settings with a restored
 split view; opens beside the routed pane when another is active; and, on the routed chat
-page, opens nothing and carries the chat being read into split view and across a reload. A second test drives
+page, opens nothing and carries the chat being read into split view and across a reload. Two more open a finding's gallery from the chat: from the routed chat, which splits a
+pane off and reuses it when asked again, and from the chat beside a page, which opens in
+that page's pane with the URL following. `frontend/e2e/chat-actions.spec.ts` does the same
+for a finished action's "Versions". A second test drives
 Settings → Analyst: a provider's privacy and its reset, and a budget.
 `frontend/e2e/notes-limits.spec.ts` raises the dataset notes limit there, sees a typed
 context's bar move past a quarter and warn, then adds a 2,500-character note on the Health

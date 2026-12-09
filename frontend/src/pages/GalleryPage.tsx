@@ -166,7 +166,7 @@ function writeSavedState(datasetId: string, s: GalleryViewState, scrollTop: numb
   try {
     localStorage.setItem(
       `gallery-state-${datasetId}`,
-      JSON.stringify({ page: s.page, sortIdx: s.sortIdx, captionedFilter: s.captionedFilter ?? "all", qualityFilter: s.qualityFilter, licenseFilter: s.licenseFilter, labelFilter: s.labelFilter, labelMatch: s.labelMatch, labelMissing: s.labelMissing, search: s.search, detectionLabel: s.detectionLabel, scoreFilters: s.scoreFilters, scrollTop, activeSubfolder: s.activeSubfolder ?? null, frameVideoId: s.frameVideoId ?? "", expandedPaths: [...s.expandedPaths], linkFilter: s.linkFilter, pins: s.pins }),
+      JSON.stringify({ page: s.page, sortIdx: s.sortIdx, captionedFilter: s.captionedFilter ?? (getGalleryDefaultCaptionFilter() === undefined ? null : "all"), qualityFilter: s.qualityFilter, licenseFilter: s.licenseFilter, labelFilter: s.labelFilter, labelMatch: s.labelMatch, labelMissing: s.labelMissing, search: s.search, detectionLabel: s.detectionLabel, scoreFilters: s.scoreFilters, scrollTop, activeSubfolder: s.activeSubfolder ?? null, frameVideoId: s.frameVideoId ?? "", expandedPaths: [...s.expandedPaths], linkFilter: s.linkFilter, pins: s.pins }),
     );
   } catch {}
 }
@@ -790,6 +790,9 @@ export default function GalleryPage() {
     // Last, though its keys never overlap the controls' above (the apply block puts
     // those into their controls): a control's `undefined` must not erase a link key.
     ...(linkFilter ? filterSpecParams(linkFilter.spec) : {}),
+    // The one key both can hold (a link may carry `license_missing: false`): the
+    // License control, when it says "missing", must win over the chip's `false`.
+    ...(licenseFilter === MISSING_LICENSE ? { license_missing: true } : {}),
   }), [datasetId, captionedFilter, search, qualityFilter, scoreFiltersParam, activeSubfolder, detectionLabel, licenseFilter, labelFilter, labelMatch, labelMissing, frameVideoId, linkFilter]);
 
   const imagesQueryKey = useMemo(

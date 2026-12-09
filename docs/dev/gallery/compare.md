@@ -176,7 +176,7 @@ Each could follow #130; each needs something it did not build:
   and **automatic alignment** of crops and offsets.
 
 Two limits stand: the browser draws each image, so EXIF orientation in PNG and WebP
-depends on it, the open question the crop box has (roadmap § Later); and Difference on
+depends on it, the open question the crop box has (`docs/dev/roadmap-later.md`); and Difference on
 two images of different sizes compares resampled pixels, so fine noise shows as change.
 
 ## Tests
@@ -202,7 +202,7 @@ two images of different sizes compares resampled pixels, so fine noise shows as 
   pane's image leaves exactly that one. The group is **staged with `page.route`**, not
   scanned: the Quality page's list and the duplicate flags on Compare's rows are answered
   as a Technical scan writes them, while the resolve is real. A scoring run imports
-  torch whatever its boxes say, and CI's e2e has none (roadmap § Later). The label journey deletes its label in a
+  torch whatever its boxes say, and CI's e2e has none (`docs/dev/roadmap-later.md`). The label journey deletes its label in a
   `finally`: the vocabulary is app-wide and `labels.spec.ts` expects its own label to be
   the only one.
 

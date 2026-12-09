@@ -1,12 +1,12 @@
 # Frontend plumbing — state, constants and the job flow
 
 The shared frontend code that is not one page's: the stores, the `SelectionToolbar` action
-modals, the JS error console, the `constants/` modules every page imports, and the client
+modals, the JS error console, the `constants/` modules every page imports and the storage-key registry, and the client
 half of a background job, from its SSE progress to the caches it invalidates when it ends.
 This file is the family's entry point: the tables below route from a code path to whichever
 file in `docs/dev/frontend/` owns it. The other frontend topics have files of their own:
-the pane shell and lazy routes are `docs/dev/panes-routing.md`, storage keys are `docs/dev/frontend/storage-keys.md`, persisted
-page state is `docs/dev/persistence.md`, server-stored form state `docs/dev/app-stored-data.md`,
+the pane shell and lazy routes are `docs/dev/panes-routing.md`, the persistence helpers and
+persisted page state `docs/dev/persistence.md`, server-stored form state `docs/dev/app-stored-data.md`,
 Tailwind, the themes and modals `docs/dev/styling.md`, and menus and popovers
 `docs/dev/menus-popovers.md`. The server half of a job (queue, SSE broadcaster,
 cancellation) is `docs/dev/backend-infrastructure.md`.
@@ -37,7 +37,7 @@ not a see-also, and says which part of the code it owns.
 | `frontend/src/constants/aestheticModels.ts`, `styleModes.ts` | `docs/dev/quality.md` |
 | `frontend/src/constants/aspectRatios.ts` | `docs/dev/detection/crop.md` |
 | `frontend/src/constants/exportWorkflow.ts` | `docs/dev/comfyui/run-start.md` |
-| `frontend/src/constants/storage.ts` | `docs/dev/frontend/storage-keys.md` |
+| `frontend/src/constants/storage.ts` | `docs/dev/frontend/storage-keys.md`; + `docs/dev/persistence.md` for `PERSIST_DEBOUNCE_MS` |
 | `frontend/src/utils/apiError.ts` | `docs/dev/frontend/constants.md` § Shared non-constant helpers |
 | `frontend/src/hooks/useSSE.ts`, `frontend/src/store/jobStore.ts`, `frontend/src/utils/jobReconcile.ts` | `docs/dev/frontend/jobs.md` |
 | A job's label, the Logs page's failure line, the stale-thumbnail warning | `docs/dev/frontend/jobs.md` |

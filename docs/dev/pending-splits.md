@@ -15,7 +15,7 @@ Nothing here is ever a reason to compress prose to get back under budget. See th
 `doc-maintenance` skill, § Splitting an oversized doc.
 
 **Before the next split that adds a Map row:** CLAUDE.md is at ~99% of its budget on
-`feat/analyst` (6,464 words; 6,199 on `main`, 2026-12-09), with M12's key invariants
+`feat/analyst` (6,478 words; 6,199 on `main`, 2026-12-09), with M12's key invariants
 already in it. A split *inside* a hubbed family adds a row to its hub instead. Past that, the
 next hub candidates are pairs rather than families: styling and menus-popovers, persistence
 and app-stored-data, export and export-licensing, statistics and statistics-panels. A pair

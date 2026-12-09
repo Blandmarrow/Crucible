@@ -28,7 +28,8 @@ restates its stages.
 3. **Waiting**: work blocked on the user's decision or on something outside the repo. Each
    entry says what unblocks it.
 4. **Later**: open findings and parked designs with no milestone yet, one line each,
-   linking the record that holds the full text.
+   linking the record that holds the full text; where no other record holds it, that is
+   [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
 ## Next session (updated 2026-12-09, doc splits in review)
@@ -43,8 +44,8 @@ docs included, until the whole feature is done.
 2. **Then the final PR from `feat/analyst` to `main`**, with the user docs complete: the
    `doc-maintenance` skill's end-of-branch audit against `main` first, then `qa-smoke`.
    Archiving M12 there turns its ~800 words under Now into one Landed line, which takes
-   this file from 94% of budget to about 70%.
-3. **CLAUDE.md is nearly full**: about 6,465 of 6,500 words here.
+   this file from 96% of budget to about 75%.
+3. **CLAUDE.md is nearly full**: about 6,480 of 6,500 words here.
 4. **Merge `main` into `feat/analyst` regularly**, running `python scripts/check_migrations.py`
    after each; migrations only on a throwaway database. The previous blocks are in
    [roadmap-archive/handoff-2026-12-09.md](roadmap-archive/handoff-2026-12-09.md).
@@ -277,7 +278,8 @@ Each line links the record that holds the full text.
 - Four routes still widen `image_ids: []` to the whole dataset, left as they are by the
   user's choice of 2026-11-14
   ([details](roadmap-later.md#four-routes-widen-an-empty-id-list)).
-- An **Add to compare** tray, for a third entry in the detail page's Compare menu
+- An **Add to compare** tray, for "Compare with…" on the ComfyUI page and a third entry in
+  the detail page's Compare menu
   ([details](roadmap-later.md#an-add-to-compare-tray)).
 - A technical-only scoring run still needs torch
   ([details](roadmap-later.md#technical-only-scoring-still-needs-torch)).

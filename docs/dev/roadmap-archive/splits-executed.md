@@ -1,7 +1,7 @@
 # Executed documentation splits
 
-**Status: archive (landed 2026-12-09).** *Record for the split-history line in the
-[roadmap](../roadmap.md#landed).*
+**Status: living.** *Record for the split-history line in the
+[roadmap](../roadmap.md#landed); each executed split adds a paragraph to its top.*
 
 How each queued split in [pending-splits.md](../pending-splits.md) was carried out: what
 moved, the measured word counts, whether the recorded seam held or was re-cut, and what the
@@ -13,7 +13,7 @@ Five splits were executed on 2026-12-09 on `docs/split-five`, off `feat/analyst`
 user's choice not to wait for `main`: every overflow came from M12 work, and `main` held
 all three dev files under budget with no commits touching them. `docs/settings.md` →
 `docs/llm-providers.md` was **re-cut on execution**: § LLM Providers alone would have left
-75%, so § Analyst went too, both being per-provider settings (1,572 + 1,101). The two
+75%, so § Analyst went too, both being per-provider settings (1,581 + 1,104). The two
 headings stay behind as pointers, so their anchors still resolve. `docs/analyst-chat.md` →
 `docs/analyst-suggestions.md` held as recorded (1,738 + 1,107), the chat half at 70% by the
 user's choice rather than moving § Tools away from the chat it belongs to; the Watch-for
@@ -24,7 +24,8 @@ missed `docs/captioning.md` and `docs/versioning.md`, which link `#suggested-act
 and stayed. `docs/dev/roadmap.md` → `docs/dev/roadmap-later.md` was **re-cut on
 execution**, and renamed from the recorded parked-designs.md, since half its entries are
 open findings rather than designs. The five recorded entries would have left 99%, so all
-nine long entries moved (3,279 + 777). The roadmap stays at 94% until M12's ~800 words
+nine long entries moved (3,279 + 777). The roadmap stays near budget (96% once this
+branch's own Landed lines were in) until M12's ~800 words
 under Now become a Landed line at the final PR, and the new file joined
 `NON_TOPIC_DEV_DOCS` rather than taking a Map row. Last, this file's history moved out of
 `docs/dev/pending-splits.md` into this record.

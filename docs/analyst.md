@@ -162,5 +162,6 @@ snapshot or a duplicate. Duplicating a dataset does copy its goal and target res
 
 ## The analyst chat
 
-The chat, what it may send, the models it works with, its tools and budgets, and the notes
-it suggests, are described in [Analyst Chat](analyst-chat.md).
+The chat, what it may send, the models it works with, its tools and budgets are described
+in [Analyst Chat](analyst-chat.md), and the notes and actions it suggests in
+[Analyst Suggestions](analyst-suggestions.md).

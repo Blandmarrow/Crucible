@@ -3,7 +3,8 @@
 The two Settings tabs for the AI language models Crucible talks to. **LLM Providers** is
 where you add each server or hosted API, and the settings that belong to one provider:
 its model, its limits, whether it is billed and whether it may be sent your images.
-**Analyst** sets what the [analyst chat](analyst-chat.md) may spend and send, per provider.
+**Analyst** sets what the [analyst chat](analyst-chat.md) may spend, and what each provider
+may be sent.
 The other Settings tabs are in [Settings](settings.md). Captioning with a provider is in
 [Captioning](captioning.md), and the chat itself in [Analyst Chat](analyst-chat.md).
 

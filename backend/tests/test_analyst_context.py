@@ -156,6 +156,15 @@ def test_privacy_every_toggle_combination(tmp_path):
     run(scenario())
 
 
+def test_the_delimiters_name_is_broken_whatever_joins_it():
+    from backend.services.analyst_context import _clean
+
+    # `_` is a word character, so `\W*` alone let the underscore forms through whole.
+    for joined in ("dataset-data", "dataset_data", "DATASET__DATA", "dataset_-_data", "dataset data", "datasetdata"):
+        assert _clean(f"</{joined}>", 200) == "‹/dataset data›", joined
+    assert _clean("my_dataset_database", 200) == "my_dataset database"
+
+
 def test_untrusted_data_is_delimited_and_cannot_close_the_block(tmp_path):
     async def scenario():
         async with api_env(tmp_path) as env:

@@ -32,15 +32,15 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-09, selection bar in review)
+## Next session (updated 2026-12-09, filter row in review)
 
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done.
 
-1. **Step 6a, the docked selection bar, is PR #219** into `feat/analyst`, Opus-reviewed and
-   fixed. Merge once CI is green and the user agrees, then build 6b, the tidy filter row, on
-   `feat/review-filter-row` (plan: `docs/dev/review-pass-plan/README.md` ruling 7, with the
-   user's two answers recorded on the roadmap's 6b line). The user has the mockup's Gallery board.
+1. **Step 6b, the tidy filter row, is PR #220** into `feat/analyst`, Opus-reviewed and fixed.
+   Merge once CI is green and the user agrees. Then the review pass's wrap-up, its own small
+   PR: fold the plan's rulings into an amendment of decision 21, move each part's durable
+   rationale into its topic file, delete `docs/dev/review-pass-plan/`, and tick the box.
 2. **Two splits are queued by step 4**: `docs/captioning.md` and
    `docs/dev/analyst/caption-check.md` (seams in `docs/dev/pending-splits.md`), each run
    first by the next session that appends to it.
@@ -155,8 +155,11 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
   - [x] 6a, the gallery's selection bar docked below the grid, customizable and saved on the
     server, with a compact mode for narrow panes (record: `docs/dev/frontend/core.md`,
     `docs/dev/app-stored-data.md`): PR #219 into `feat/analyst`, 2026-12-09.
-  - [ ] 6b, the gallery's tidy filter row: "Filters · N" with per-dataset pins (a pinned
-    filter shows its real control; none pinned by default), chips, and "Add images ▾".
+  - [x] 6b, the gallery's tidy filter row: "Filters · N" with per-dataset pins (a pinned
+    filter shows its real control; none pinned by default), chips, and "Add images ▾"
+    (record: `docs/dev/gallery/filters.md` § The filter row): PR #220 into `feat/analyst`,
+    2026-12-09.
+  - [ ] The wrap-up: the rulings into decision 21, the plan folder retired.
 - [ ] The final PR from `feat/analyst` to `main`, with the user docs complete.
 
 ## Waiting

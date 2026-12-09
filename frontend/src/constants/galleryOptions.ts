@@ -63,3 +63,68 @@ export const SORT_OPTIONS = [
 
 /** Sentinel value for the gallery's "missing license only" filter option. */
 export const MISSING_LICENSE = "__missing__";
+
+/** The quality-flag filter's options, shared by its `<select>` and the chip that names an
+ *  engaged flag on the filter row, so the two can never word the same filter differently. */
+export const QUALITY_OPTIONS = [
+  { value: "",                 label: "All quality" },
+  { value: "is_blurry",        label: "Flagged: blurry" },
+  { value: "is_noisy",         label: "Flagged: noisy" },
+  { value: "is_uniform",       label: "Flagged: near-uniform" },
+  { value: "has_watermark",    label: "Flagged: watermark" },
+  { value: "is_duplicate",     label: "Flagged: duplicate" },
+  { value: "is_nsfw",          label: "Flagged: NSFW" },
+  { value: "has_ai_artifacts", label: "Flagged: AI artifacts" },
+  { value: "gate_rejected",    label: "Flagged: rejected by a run's gate" },
+] as const;
+
+export type QualityFilter = (typeof QUALITY_OPTIONS)[number]["value"];
+
+export interface ScoreFilter { field: string; min: string; max: string; }
+
+export const SCORE_FIELDS = [
+  { value: "aesthetic_score",        label: "Aesthetic (1–10)",  short: "Aesthetic"  },
+  { value: "watermark_score",        label: "Watermark (0–1)",   short: "Watermark"  },
+  { value: "style_similarity_score", label: "Style sim. (0–1)",  short: "Style sim." },
+  { value: "blur_score",             label: "Blur",              short: "Blur"       },
+  { value: "noise_score",            label: "Noise",             short: "Noise"      },
+  { value: "uniformity_score",       label: "Uniformity",        short: "Uniformity" },
+  { value: "color_score",            label: "Color",             short: "Color"      },
+  { value: "saturation_score",       label: "Saturation",        short: "Saturation" },
+  { value: "luminance_score",        label: "Brightness (0–1)",  short: "Bright"     },
+];
+
+export function scoreChipLabel(f: ScoreFilter): string {
+  const short = SCORE_FIELDS.find(s => s.value === f.field)?.short ?? f.field;
+  if (f.min && f.max) return `${short}: ${f.min}–${f.max}`;
+  if (f.min) return `${short} ≥ ${f.min}`;
+  if (f.max) return `${short} ≤ ${f.max}`;
+  return short;
+}
+
+/** The filters that live behind the gallery's "Filters" button, in the order the panel
+ *  and the row draw them. Search, sort and the caption filter are not here: they always
+ *  stay on the row. A key is what a pin stores, in `gallery-state-${datasetId}`, so
+ *  **never rename one** — a renamed key silently unpins it in every saved gallery. */
+export const FILTER_KEYS = ["quality", "license", "frames", "objects", "labels", "scores"] as const;
+
+export type FilterKey = (typeof FILTER_KEYS)[number];
+
+export const FILTER_TITLES: Record<FilterKey, string> = {
+  quality: "Quality",
+  license: "License",
+  frames: "Source video",
+  objects: "Objects",
+  labels: "Labels",
+  scores: "Scores",
+};
+
+/** Read the pins restored from the blob, which can have been written by another build:
+ *  unknown keys and duplicates go, and a blob without the field reads as no pins. A pin
+ *  whose filter is unavailable right now (a pinned "Source video" in a dataset whose
+ *  videos are gone) is *kept* — it draws nothing, and comes back with the videos. */
+export function sanitizePins(value: unknown): FilterKey[] {
+  if (!Array.isArray(value)) return [];
+  // Walking the known keys rather than the stored list drops strays and duplicates at once.
+  return FILTER_KEYS.filter((k) => value.includes(k));
+}

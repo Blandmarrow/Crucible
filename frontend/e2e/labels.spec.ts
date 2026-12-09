@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { clickBarAction, createDatasetViaApi, uploadViaApi } from './helpers'
+import { clickBarAction, createDatasetViaApi, openFilters, uploadViaApi } from './helpers'
 
 // The whole label journey in one pass, because every step depends on the one
 // before it: the vocabulary has to exist before anything can be applied, and the
@@ -58,19 +58,16 @@ test('create a label, bulk-apply it, filter by it, then toggle it off with the h
   await modal.getByRole('button', { name: 'Apply' }).click()
   await expect(page.getByText(/Labels updated on 1 image/)).toBeVisible()
 
-  // ── The toolbar filter narrows the grid: 2 → 1, and "Unlabelled" is its
-  // complement. The vocabulary lives behind a dropdown rather than a chip per
-  // label, so every locator here is scoped to the open panel — "Unlabelled" in
-  // particular was page-level while it was a bare toolbar toggle.
-  const labelTrigger = page.getByRole('button', { name: 'Filter by label' })
-  await labelTrigger.click()
-  const panel = page.getByRole('group', { name: 'Label filters' })
+  // ── The Filters panel narrows the grid: 2 → 1, and "Unlabelled" is its
+  // complement. The vocabulary is an inline checklist inside the panel rather than
+  // a chip per label, so every locator here is scoped to the checklist —
+  // "Unlabelled" in particular was page-level while it was a bare toolbar toggle.
+  const filters = await openFilters(page)
+  const panel = filters.getByRole('group', { name: 'Label filters' })
   await expect(panel.getByRole('checkbox', { name: new RegExp(name) })).toBeVisible()
-  // The *popover* placement autofocuses its search box — a panel that opened on
-  // top of the page and closes on Escape can take the keyboard. Asserted so the
-  // inline assertion further down cannot be "fixed" by dropping the autofocus
-  // outright.
-  await expect(panel.getByRole('textbox')).toBeFocused()
+  // The *inline* placement must not autofocus its search box: a focused INPUT is
+  // text entry to the detail view's hotkeys, and this list stays open across toggles.
+  await expect(panel.getByRole('textbox')).not.toBeFocused()
 
   await panel.getByRole('button', { name: 'Unlabelled' }).click()
   await expect(page.getByTestId('gallery-tile')).toHaveCount(1)
@@ -79,18 +76,30 @@ test('create a label, bulk-apply it, filter by it, then toggle it off with the h
   await panel.getByRole('checkbox', { name: new RegExp(name) }).check()
   await expect(page.getByTestId('gallery-tile')).toHaveCount(1)
 
-  // Escape closes the panel without disturbing the page behind it, and the
-  // collapsed trigger still says what is being filtered — the whole reason the
-  // trigger summarises its own state.
+  // Escape closes the panel without disturbing the page behind it, and the row
+  // still says what is being filtered, as a removable chip.
   await page.keyboard.press('Escape')
-  await expect(panel).toHaveCount(0)
-  await expect(labelTrigger).toContainText(name)
+  await expect(filters).toHaveCount(0)
+  await expect(page.getByRole('button', { name: `Remove filter: Label: ${name}` })).toBeVisible()
   await expect(page.getByTestId('gallery-tile')).toHaveCount(1)
 
   // Reset clears it, and the grid comes back unfiltered.
-  await page.getByRole('button', { name: 'Reset filters' }).click()
+  await (await openFilters(page)).getByRole('button', { name: 'Reset sort and filters' }).click()
   await expect(page.getByText('Gallery filters reset')).toBeVisible()
   await expect(page.getByTestId('gallery-tile')).toHaveCount(2)
+
+  // Pinned to the row, Labels is the *popover* placement instead, which does
+  // autofocus its search box — a panel that opened on top of the page and closes on
+  // Escape can take the keyboard. Asserted so the inline assertion above cannot be
+  // "fixed" by dropping the autofocus outright.
+  await (await openFilters(page)).getByRole('button', { name: 'Pin to row: Labels' }).click()
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('dialog', { name: 'Filters' })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Filter by label' }).click()
+  const popover = page.getByRole('group', { name: 'Label filters' })
+  await expect(popover.getByRole('textbox')).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(popover).toHaveCount(0)
 
   // ── Detail view: the hotkey toggles the chip off. Toggle semantics are the
   // point — a mistyped key is undone with the same key.

@@ -588,9 +588,10 @@ export default function SelectionToolbar({ datasetId, subfolders = [] }: Props) 
     function onKeyDown(e: KeyboardEvent) {
       if (e.key !== "Delete") return;
       const target = e.target as HTMLElement;
-      // A press inside an open menu (the bar's More) is not a request to delete: the
-      // confirm would open under the menu, and the first Escape close only the menu.
-      if (target.closest?.('[role="menu"]')) return;
+      // A press inside an open menu (the bar's More) or panel (the filter row's Filters
+      // and Add images) is not a request to delete: the confirm would open under it,
+      // and the first Escape close only the menu.
+      if (target.closest?.('[role="menu"], [role="dialog"]')) return;
       if (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable) return;
       if (anyModalOpen) return;
       e.preventDefault();

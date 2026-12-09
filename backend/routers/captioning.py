@@ -5,15 +5,15 @@ import re
 from pathlib import Path
 from typing import Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, field_validator
-from sqlalchemy import select, update as sa_update
+from sqlalchemy import func, select, update as sa_update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.database import get_db
 from backend.ml import ollama_captioner
 from backend.ml.model_manager import model_manager
-from backend.models import BackgroundJob, Image
+from backend.models import BackgroundJob, Dataset, Image
 from backend.models.openai_provider import OpenAIProvider
 from backend.services import llm_limiter
 from backend.services.caption_check import check_options, preview_caption_check, start_caption_check
@@ -449,6 +449,89 @@ async def caption_check_options(db: AsyncSession = Depends(get_db)):
     return await check_options(db)
 
 
+def _caption_scope_stmt(
+    *columns,
+    dataset_id: str,
+    image_ids: list[str] | None,
+    subfolder: str | None,
+    min_aesthetic_score: float | None,
+    exclude_flags: list[str] | None,
+    only_empty: bool,
+):
+    """The one scope query `/run`, `/pipeline` and `/preview` share, so a preview's count is
+    what a start queues. The id filter itself is applied per chunk by the caller
+    (`_caption_id_chunks`). **Falsy `image_ids` (`None` or `[]`) means the whole dataset**;
+    `subfolder` applies only then; `only_empty` keeps images with no caption."""
+    query = select(*columns).where(Image.dataset_id == dataset_id)
+    if not image_ids and subfolder is not None:
+        query = query.where(Image.subfolder == normalize_subfolder(subfolder))
+    if only_empty:
+        query = query.where(Image.caption_text == "")
+    if min_aesthetic_score is not None:
+        query = query.where(Image.aesthetic_score >= min_aesthetic_score)
+    for clause in flag_exclusions(exclude_flags):
+        query = query.where(clause)
+    return query
+
+
+def _caption_id_chunks(image_ids: list[str] | None) -> list[list[str] | None]:
+    """`[None]` (no id filter) for falsy ids, else the ids in chunks: a run can pass up to
+    100k, past SQLite's bind-parameter limit."""
+    if not image_ids:
+        return [None]
+    return list(chunked(list(dict.fromkeys(image_ids))))
+
+
+class CaptionPreviewRequest(BaseModel):
+    """`POST /captioning/preview`: a caption job's scope, as `/run` (or `/pipeline`, with
+    step 1's `delimiter_mode`) reads it. `[]` for `image_ids` widens to the dataset, as there."""
+
+    dataset_id: str
+    image_ids: list[str] | None = None
+    subfolder: str | None = None
+    min_aesthetic_score: float | None = None
+    exclude_flags: list[str] | None = None
+    overwrite: bool = False
+    delimiter_mode: Literal["overwrite", "append", "prepend"] = "overwrite"
+
+    @field_validator("exclude_flags")
+    @classmethod
+    def _validate_flags(cls, v: list[str] | None) -> list[str] | None:
+        if v is not None:
+            invalid = [f for f in v if f not in ALLOWED_FLAG_KEYS]
+            if invalid:
+                raise ValueError(f"Unknown flag keys: {invalid}")
+        return v
+
+
+class CaptionPreviewOut(BaseModel):
+    images: int  # the scope, whatever its captions
+    uncaptioned: int  # of those, the ones with no caption
+    queued: int  # what a start with the same fields would queue
+
+
+@router.post("/preview", response_model=CaptionPreviewOut)
+async def caption_preview(body: CaptionPreviewRequest, db: AsyncSession = Depends(get_db)):
+    """Counts for a caption job's scope, through the builder a start uses (SQL `count`)."""
+    if await db.get(Dataset, body.dataset_id) is None:
+        raise HTTPException(status_code=404, detail="Dataset not found")
+    out = {"images": 0, "uncaptioned": 0}
+    for key, only_empty in (("images", False), ("uncaptioned", True)):
+        query = _caption_scope_stmt(
+            func.count(Image.id),
+            dataset_id=body.dataset_id,
+            image_ids=body.image_ids,
+            subfolder=body.subfolder,
+            min_aesthetic_score=body.min_aesthetic_score,
+            exclude_flags=body.exclude_flags,
+            only_empty=only_empty,
+        )
+        for chunk in _caption_id_chunks(body.image_ids):
+            out[key] += (await db.execute(query if chunk is None else query.where(Image.id.in_(chunk)))).scalar_one()
+    only_empty = not body.overwrite and body.delimiter_mode == "overwrite"
+    return CaptionPreviewOut(**out, queued=out["uncaptioned"] if only_empty else out["images"])
+
+
 async def start_caption_job(
     db: AsyncSession,
     body: CaptionJobRequest,
@@ -465,26 +548,18 @@ async def start_caption_job(
     to the whole dataset** (`if body.image_ids:`), so a caller from code must not pass
     an empty list — the automated run skips the stage instead.
     """
-    query = (
-        select(Image.id, Image.file_path, Image.filename, Image.subfolder, Image.caption_text)
-        .where(Image.dataset_id == body.dataset_id)
+    query = _caption_scope_stmt(
+        Image.id, Image.file_path, Image.filename, Image.subfolder, Image.caption_text,
+        dataset_id=body.dataset_id,
+        image_ids=body.image_ids,
+        subfolder=body.subfolder,
+        min_aesthetic_score=body.min_aesthetic_score,
+        exclude_flags=body.exclude_flags,
+        only_empty=not body.overwrite and body.delimiter_mode == "overwrite",
     )
-    # With `image_ids`, the id filter is applied per chunk below.
-    if not body.image_ids and body.subfolder is not None:
-        query = query.where(Image.subfolder == normalize_subfolder(body.subfolder))
-    if not body.overwrite and body.delimiter_mode == "overwrite":
-        query = query.where(Image.caption_text == "")
-    if body.min_aesthetic_score is not None:
-        query = query.where(Image.aesthetic_score >= body.min_aesthetic_score)
-    for clause in flag_exclusions(body.exclude_flags):
-        query = query.where(clause)
-    if body.image_ids:
-        # A run can pass up to 100k ids, past SQLite's bind-parameter limit.
-        rows = []
-        for chunk in chunked(list(dict.fromkeys(body.image_ids))):
-            rows.extend((await db.execute(query.where(Image.id.in_(chunk)))).all())
-    else:
-        rows = (await db.execute(query)).all()
+    rows = []
+    for chunk in _caption_id_chunks(body.image_ids):
+        rows.extend((await db.execute(query if chunk is None else query.where(Image.id.in_(chunk)))).all())
 
     if not rows:
         return {"job_id": None, "message": "No images to caption"}
@@ -1082,26 +1157,19 @@ class CaptionPipelineRequest(BaseModel):
 
 @router.post("/pipeline")
 async def run_pipeline(body: CaptionPipelineRequest, db: AsyncSession = Depends(get_db)):
-    query = (
-        select(Image.id, Image.file_path, Image.filename, Image.subfolder)
-        .where(Image.dataset_id == body.dataset_id)
+    # See `CaptionPipelineRequest.overwrite`; step 1's delimiter_mode is the one /run reads.
+    query = _caption_scope_stmt(
+        Image.id, Image.file_path, Image.filename, Image.subfolder,
+        dataset_id=body.dataset_id,
+        image_ids=body.image_ids,
+        subfolder=body.subfolder,
+        min_aesthetic_score=body.min_aesthetic_score,
+        exclude_flags=body.exclude_flags,
+        only_empty=not body.overwrite and body.steps[0].delimiter_mode == "overwrite",
     )
-    # With `image_ids`, the id filter is applied per chunk below.
-    if not body.image_ids and body.subfolder is not None:
-        query = query.where(Image.subfolder == normalize_subfolder(body.subfolder))
-    # See `CaptionPipelineRequest.overwrite`; the same test as /run's start query.
-    if not body.overwrite and body.steps[0].delimiter_mode == "overwrite":
-        query = query.where(Image.caption_text == "")
-    if body.min_aesthetic_score is not None:
-        query = query.where(Image.aesthetic_score >= body.min_aesthetic_score)
-    for clause in flag_exclusions(body.exclude_flags):
-        query = query.where(clause)
-    if body.image_ids:
-        rows = []
-        for chunk in chunked(list(dict.fromkeys(body.image_ids))):
-            rows.extend((await db.execute(query.where(Image.id.in_(chunk)))).all())
-    else:
-        rows = (await db.execute(query)).all()
+    rows = []
+    for chunk in _caption_id_chunks(body.image_ids):
+        rows.extend((await db.execute(query if chunk is None else query.where(Image.id.in_(chunk)))).all())
 
     if not rows:
         return {"job_id": None, "message": "No images to caption"}

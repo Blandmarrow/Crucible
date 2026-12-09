@@ -1164,25 +1164,18 @@ async def _preview(db: AsyncSession, chat: Chat, a: ChatAction) -> dict:
 
 def _check_choice(choices: list[ChoiceOut], given: dict[str, str]) -> dict[str, str]:
     """The choice to store: every key the card asked for, each value one the server
-    offered, a missing one filled from its default.
-
-    A value or a key the server does not offer is a 409, not a 422: the options are
-    worked out afresh each time (a model's provider switched off, the last scored group
-    gone), so this is what a card shown before the change sends, and a 409 is what makes
-    the card load them again. Only a choice left unpicked is a 422."""
+    offered, a missing one filled from its default. Anything else is a 422."""
     keys = {c.key for c in choices}
     extra = set(given) - keys
     if extra:
-        raise HTTPException(409, f"This action no longer takes a choice named {', '.join(sorted(extra))}. "
-                                 "Check the card and confirm again.")
+        raise HTTPException(422, f"This action takes no choice named {', '.join(sorted(extra))}.")
     out: dict[str, str] = {}
     for c in choices:
         value = given.get(c.key, c.default)
         if value is None:
             raise HTTPException(422, f"Pick a value for {c.label}.")
         if value not in {o.value for o in c.options}:
-            raise HTTPException(409, f"{value!r} is not one of the choices for {c.label} any more. "
-                                     "Check the card and confirm again.")
+            raise HTTPException(422, f"{value!r} is not one of the choices for {c.label}.")
         out[c.key] = value
     return out
 

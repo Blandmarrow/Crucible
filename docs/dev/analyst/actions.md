@@ -121,10 +121,10 @@ two that make it `stale`:
 
 1. A finding gone since (fixed, dismissed, no longer computed) makes the row `stale`, 409.
 2. The choice: every key the card asked for, each value one the server offered, a missing
-   one filled from its default. A choice left unpicked is a 422. **A value or a key the
-   server does not offer is a 409**, since the options are worked out afresh each time: it
-   is what a card shown before they changed sends (Keep best after the last scored group
-   went, a model whose provider was switched off), and the 409 is what reloads the card.
+   one filled from its default; anything else is a 422. That includes a choice that has
+   gone since the card was shown (Keep best after the last scored group went). The status
+   makes no difference to the card, which reloads its preview after any answer
+   (`onSettled` in `ActionList.tsx`), so the M12 review's request for a 409 here was dropped.
 3. Versioning off is a 409 (`VERSIONING_OFF_MSG`); so is a busy dataset
    (`ensure_not_busy`), and so is an earlier action like this one still in flight
    (`IN_FLIGHT_MSG`, § Two actions on one finding). The preview lists all three.

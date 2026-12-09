@@ -144,12 +144,8 @@ def test_a_saved_model_not_on_offer_starts_the_card_on_nothing(fake_llm, tmp_pat
             assert not [v for v in _options(p) if v.startswith("ollama:")]
             r = await _confirm(env, chat_id, a["id"], 1)
             assert r.status_code == 422 and "Pick a value" in r.text
-            # A value the server does not offer is what a card shown before the options
-            # changed sends: a 409, which makes the card load them again, not a 422.
             r = await _confirm(env, chat_id, a["id"], 1, {"model": "ollama:llava"})
-            assert r.status_code == 409 and "not one of the choices" in r.text
-            r = await _confirm(env, chat_id, a["id"], 1, {"model": "florence2_large", "keep": "first"})
-            assert r.status_code == 409 and "no longer takes a choice named keep" in r.text
+            assert r.status_code == 422 and "not one of the choices" in r.text
             assert (await _action(env, a["id"])).status == "pending"
 
     run(scenario())

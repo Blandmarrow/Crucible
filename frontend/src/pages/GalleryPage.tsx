@@ -197,10 +197,14 @@ export default function GalleryPage() {
   const [page, setPage] = useState(saved?.page ?? 1);
   const [sortIdx, setSortIdx] = useState(saved?.sortIdx ?? getGalleryDefaultSort());
   // `"all"` in the blob is a remembered "any caption" and wins over the Settings default,
-  // as every other remembered filter does; `null` (older blobs) means never chosen, so
-  // the default applies. Reset writes the Settings default as a value, not `null`. Writing `null` for "all" let the default replace a
-  // deliberate choice on the next mount, which emptied a deep link's grid on the way
-  // back from the detail view when the default was "Uncaptioned only".
+  // as every other remembered filter does; `null` means the default applies. Writing
+  // `null` for "all" let the default replace a deliberate choice on the next mount, which
+  // emptied a deep link's grid on the way back from the detail view when the default was
+  // "Uncaptioned only". So `writeSavedState` writes `"all"` whenever the default is not
+  // "any", and `null` only when it is, where the two read the same: `main`'s reader passes
+  // `"all"` through as the filter, and can meet a blob written here (a rollback, or two
+  // installs on one browser origin). The cost: "any" remembered under an "any" default is
+  // replaced if the default is changed later.
   const [captionedFilter, setCaptionedFilter] = useState<boolean | undefined>(
     saved?.captionedFilter == null
       ? getGalleryDefaultCaptionFilter()

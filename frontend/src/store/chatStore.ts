@@ -234,6 +234,9 @@ export function forgetStream(chatId: string) {
 export async function unforgetStream(qc: QueryClient, datasetId: string, chatId: string) {
   forgotten.delete(chatId);
   await qc.invalidateQueries({ queryKey: chatKey(chatId) });
+  // A refetch that failed leaves the old copy in the cache. The delete may have gone
+  // through with only its answer lost, and a resume would then ask for a chat that is gone.
+  if (qc.getQueryState(chatKey(chatId))?.status !== "success") return;
   const messages = qc.getQueryData<{ messages: ChatMessage[] }>(chatKey(chatId))?.messages;
   const last = messages?.[messages.length - 1];
   if (last?.role === "assistant" && last.status === "partial") {

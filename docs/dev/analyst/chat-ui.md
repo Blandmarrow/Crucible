@@ -100,7 +100,8 @@ so the fetch lives in `chatStore`:
   the delete commits. A failed delete takes the chat back out
   (`unforgetStream(qc, datasetId, chatId)`), refetches it, and resumes a reply that is still
   `partial`: `forgetStream` had already dropped the stream, so the reply stayed hidden until
-  a reload. A delete that succeeds takes the chat out of the cached list before its own
+  a reload. It resumes only when that refetch succeeded, since a failed one leaves the old
+  copy cached and the chat may be gone. A delete that succeeds takes the chat out of the cached list before its own
   queries are removed, so the view unmounts first; left mounted, its detail and preview
   queries refetched the deleted chat and got 404s.
 - **Which chat a page shows** (`useOpenChat` in `ChatPage`) is the pane's own in split view,
@@ -300,8 +301,10 @@ page against the new limit.
 
 `frontend/e2e/m12-review-small.spec.ts` holds the review's small journeys: the breadcrumb
 naming the page Analyst, a failed chat delete leaving the chat in place (the resumed reply is
-not covered), a refused note edit keeping its editor and text, the check label stopping at
-200 characters, and the gallery saving `null` for an unset caption filter. The idle timer has
+not covered) and a working one asking for nothing that answers 404, a refused note edit
+keeping its editor and text with no second PATCH on blur and Enter saving it once the server
+agrees, the check label stopping at 200 characters, and the gallery saving `null` for an
+unset caption filter. The idle timer has
 no test: it needs a minute of silence or a fake clock.
 
 `frontend/e2e/chat-context.spec.ts`: the meter starts `unknown` against the fake, a Context

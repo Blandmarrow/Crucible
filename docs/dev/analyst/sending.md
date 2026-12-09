@@ -65,7 +65,8 @@ as output, and not every server counts it in `completion_tokens`. Gemini 2.5 Fla
 its OpenAI-compatible endpoint, reported 57 completion tokens with a total of 833 for a
 16-token prompt (2026-11-19). Read alone, `completion_tokens` would have under-counted the
 budget about tenfold. Neither number goes below 0: a server whose total is smaller than its
-prompt count would otherwise lower the sum a billed budget is held to.
+prompt count, or that reports a negative count, would otherwise lower the sum a billed
+budget is held to.
 
 **A reasoning model needs room in Max tokens.** The thinking comes out of the same
 `max_tokens`. The live check (2026-11-19) shows it. With a limit of 1,024, Gemini 2.5 Flash
@@ -236,6 +237,14 @@ figures as `budget`, so the composer can warn before Send.
   yet, and a delete that went ahead took the chat from under it, so the send failed on its
   own INSERT with a 500. Each `_starting` entry carries an event set when `start` leaves;
   by then the run is in `_runs` to be stopped, or the send was refused and stored nothing.
+- **The two routes delete inside `chat_runner.deleting(...)`**, which marks the chat or the
+  dataset before its first await, stops the replies, and keeps the mark until the route has
+  committed. `start` refuses a marked chat with a 409 (`DELETING_MSG`). Stopping alone left
+  a gap: a send that began after the stop and before the commit either failed on its INSERT
+  or ran a billed call against rows the cascade was about to remove. The page can cause it,
+  since Send comes back on as soon as the delete is asked for. `delete_dataset` also calls
+  `ensure_not_busy` a second time inside the block, because the stop can now wait on a
+  starting send and a versioning job may have taken the dataset meanwhile.
 - At shutdown, `lifespan` calls `stop_all`: each reply ends `error: interrupted`, with what
   it used recorded. At startup, `mark_interrupted` turns any `partial` row a crash left into
   the same, beside the job queue's own sweep.
@@ -288,7 +297,7 @@ overlapped anyway. A job's `InOrderCalls` bound is unchanged and still sets its 
 - a billed request cut short before any answer recorded, a free one not;
 - a reply finishing with nobody listening, and a late listener resuming mid-reply;
 - the startup sweep, a dataset deleted mid-reply, a chat or a dataset deleted while a send
-  is still starting, and shutdown;
+  is still starting, a send refused while its chat or dataset is being deleted, and shutdown;
 - a restricted chat's request to the provider carrying no disabled category;
 - a chat and a caption job queuing on one provider slot, a caption Stop dropping the
   requests still queued, and one with every request already waiting still ending `cancelled`.

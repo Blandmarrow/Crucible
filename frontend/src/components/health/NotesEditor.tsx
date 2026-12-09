@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import toast from "react-hot-toast";
 import { ArrowDown, ArrowUp, X } from "lucide-react";
@@ -84,7 +84,10 @@ export default function NotesEditor({ scope, datasetId }: { scope: "dataset" | "
           busy={add.isPending || update.isPending}
           maxChars={data?.cap_chars}
           onAdd={(text, done) => add.mutate({ section: def.section, text }, { onSuccess: done })}
-          onEdit={(id, text, done) => update.mutate({ id, text }, { onSuccess: done })}
+          // `mutateAsync`, not a `mutate` callback: one mutation serves every row, and
+          // only its latest call's callbacks run, so a row saved just before another
+          // would never hear that it was.
+          onEdit={(id, text) => update.mutateAsync({ id, text })}
           onMove={(id, position) => update.mutate({ id, position })}
           onRemove={(id) => remove.mutate(id)}
         />
@@ -101,8 +104,9 @@ function NoteSection({ def, items, busy, maxChars, onAdd, onEdit, onMove, onRemo
   maxChars: number | undefined;
   /** `done` runs once the note is saved, so a refused one keeps its text. */
   onAdd: (text: string, done: () => void) => void;
-  /** `done` runs once the edit is saved, so a refused one keeps the editor and its text. */
-  onEdit: (id: string, text: string, done: () => void) => void;
+  /** Resolves once the edit is saved and rejects when it is refused, so a refused one
+   *  keeps the editor and its text. The refusal's toast is the mutation's own. */
+  onEdit: (id: string, text: string) => Promise<unknown>;
   onMove: (id: string, position: number) => void;
   onRemove: (id: string) => void;
 }) {
@@ -127,7 +131,7 @@ function NoteSection({ def, items, busy, maxChars, onAdd, onEdit, onMove, onRemo
             last={i === items.length - 1}
             busy={busy}
             maxChars={maxChars}
-            onEdit={(text, done) => onEdit(item.id, text, done)}
+            onEdit={(text) => onEdit(item.id, text)}
             onUp={() => onMove(item.id, i - 1)}
             onDown={() => onMove(item.id, i + 1)}
             onRemove={() => onRemove(item.id)}
@@ -158,17 +162,34 @@ function NoteRow({ item, first, last, busy, maxChars, onEdit, onUp, onDown, onRe
   /** A save is in flight: the move buttons wait, since their indices would be stale. */
   busy: boolean;
   maxChars: number | undefined;
-  onEdit: (text: string, done: () => void) => void;
+  onEdit: (text: string) => Promise<unknown>;
   onUp: () => void;
   onDown: () => void;
   onRemove: () => void;
 }) {
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(item.text);
-  const save = () => {
+  // The editor stays open until its save is answered, so two things must not send again:
+  // a blur while that save is in flight (Enter, then a click elsewhere), and a blur on
+  // text the server has just refused, which would repeat the refusal on every click away.
+  // Enter still retries it.
+  const saving = useRef(false);
+  const refused = useRef<string | null>(null);
+  const save = async (fromBlur = false) => {
+    if (saving.current) return;
     const t = text.trim();
-    if (t && t !== item.text) onEdit(t, () => setEditing(false));
-    else { setEditing(false); setText(item.text); }
+    if (!t || t === item.text) { setEditing(false); setText(item.text); return; }
+    if (fromBlur && t === refused.current) return;
+    saving.current = true;
+    try {
+      await onEdit(t);
+      refused.current = null;
+      setEditing(false);
+    } catch {
+      refused.current = t;
+    } finally {
+      saving.current = false;
+    }
   };
   return (
     <li
@@ -186,10 +207,10 @@ function NoteRow({ item, first, last, busy, maxChars, onEdit, onUp, onDown, onRe
           maxLength={maxChars === undefined ? undefined : Math.max(maxChars, item.text.length)}
           aria-label="Edit note"
           onChange={(e) => setText(e.target.value)}
-          onBlur={save}
+          onBlur={() => { void save(true); }}
           onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); save(); }
-            if (e.key === "Escape") { e.stopPropagation(); setText(item.text); setEditing(false); }
+            if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void save(); }
+            if (e.key === "Escape") { e.stopPropagation(); refused.current = null; setText(item.text); setEditing(false); }
           }}
           style={{ flex: 1, fontSize: 12.5 }}
         />

@@ -378,10 +378,8 @@ def test_every_refusal_leaves_the_action_pending(fake_llm, tmp_path, monkeypatch
             assert choice["key"] == "aesthetic_model" and choice["default"] is None
             assert [o["value"] for o in choice["options"]] == ["laion", "v2_5"]
             assert (await _confirm(env, chat_id, aid, 1)).status_code == 422
-            # A value or a key the server does not offer: a 409, which reloads the card,
-            # since that is what a card shown before the options changed sends.
-            assert (await _confirm(env, chat_id, aid, 1, {"aesthetic_model": "nope"})).status_code == 409
-            assert (await _confirm(env, chat_id, tid, 1, {"aesthetic_model": "laion"})).status_code == 409
+            assert (await _confirm(env, chat_id, aid, 1, {"aesthetic_model": "nope"})).status_code == 422
+            assert (await _confirm(env, chat_id, tid, 1, {"aesthetic_model": "laion"})).status_code == 422
 
             assert (await _action(env, tid)).status == "pending"
             assert (await _action(env, aid)).status == "pending"

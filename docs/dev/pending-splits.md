@@ -119,7 +119,7 @@ deletes its entry below and adds a paragraph to the top of that record.
   component owns, and the two settings sections are about another page; what stays is the
   chat page itself (files, routing, Open beside, rendering, the meter, tool calls). One seam
   cannot get there: without the stream alone the file is still near 2,750 words. Tripped on
-  2026-12-10, 25 words over, by the idle timer and the failed-delete resume (the M12
+  2026-12-10, about 70 words over, by the idle timer and the failed-delete resume (the M12
   review's smaller code items).
 - **Watch for:** `docs/dev/analyst/sending.md` and `docs/dev/analyst/actions.md` cite
   "§ Open beside" and the stream's rules by section name; `docs/dev/roadmap.md` cites

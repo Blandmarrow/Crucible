@@ -120,9 +120,10 @@ class ToolCallBuffer:
       only repeats that name.
     - A piece with an `index` and no id starts a new call when it carries a name and its
       call's arguments are already whole JSON (a server that sends each call whole, with
-      no id, all on index 0): nothing added to finished arguments leaves them JSON, so
-      it cannot be more of that call. Unfinished arguments are left to grow, for a server
-      that repeats the name on every fragment.
+      no id, all on index 0): nothing but whitespace added to finished arguments leaves
+      them JSON, so it cannot be more of that call. Unfinished arguments are left to grow,
+      for a server that repeats the name on every fragment, and so is a piece whose
+      arguments are only whitespace, which is the tail of the call it follows.
     - A name sent again whole is not doubled, and a name sent growing (`cru`, then
       `crucible_echo`) is replaced, not appended.
     - A call that never got an id is given `call_<n>`, since the next request has to
@@ -154,7 +155,7 @@ class ToolCallBuffer:
             else:
                 entry = self._calls[-1] if self._calls else None
             if entry is not None and tc_id is None and name and entry["name"]:
-                repeat = name == entry["name"] and not args
+                repeat = name == entry["name"] and not args.strip()
                 finished = _whole_json(entry["arguments"]) if index is not None else bool(entry["arguments"])
                 if finished and not repeat:
                     entry = None
@@ -181,9 +182,12 @@ class ToolCallBuffer:
 
 
 def _whole_json(text: str) -> bool:
+    # RecursionError too: a model can nest brackets past the parser's depth, and an
+    # exception here would end the reply looking like a dropped connection
+    # (`analyst_tools` catches the same pair for the same text).
     try:
         json.loads(text)
-    except ValueError:
+    except (ValueError, RecursionError):
         return False
     return True
 
@@ -203,6 +207,8 @@ def usage_tokens(usage) -> tuple[int | None, int | None]:
     prompt = getattr(usage, "prompt_tokens", None)
     completion = getattr(usage, "completion_tokens", None)
     total = getattr(usage, "total_tokens", None)
+    if prompt is not None:
+        prompt = max(prompt, 0)
     if completion is not None:
         completion = max(completion, 0)
     if prompt is not None and total is not None:

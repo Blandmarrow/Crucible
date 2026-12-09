@@ -93,6 +93,14 @@ def test_buffer_keeps_calls_apart():
     b.add([_piece(0, None, "tool_a", ": 1}")])
     b.add([_piece(0, None, "tool_a", None)])
     assert [(c.name, c.arguments) for c in b.calls()] == [("tool_a", '{"x": 1}')]
+    # So is whitespace after whole arguments: still JSON, and no second call.
+    b.add([_piece(0, None, "tool_a", "\n")])
+    assert [(c.name, c.arguments) for c in b.calls()] == [("tool_a", '{"x": 1}\n')]
+    # Brackets nested past the parser's depth are unfinished arguments, not a crash.
+    b = ToolCallBuffer()
+    b.add([_piece(0, None, "tool_a", "[" * 100_000)])
+    b.add([_piece(0, None, "tool_a", "]")])
+    assert len(b.calls()) == 1
 
 
 def test_extra_content_is_kept_and_sent_back():

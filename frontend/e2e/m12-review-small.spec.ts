@@ -2,8 +2,8 @@ import { test, expect } from '@playwright/test'
 import { createDatasetViaApi } from './helpers'
 
 // The M12 review's small frontend fixes (docs/dev/m12-review/README.md § Frontend):
-// the Analyst breadcrumb, a failed chat delete keeping the chat, a refused note edit
-// keeping its text, the check label's length limit, and the saved caption filter.
+// the Analyst breadcrumb, a chat delete that fails and then one that works, a refused
+// note edit keeping its text, the check label's length limit, and the saved caption filter.
 
 const LLM = `http://127.0.0.1:${process.env.E2E_LLM_PORT ?? '8197'}`
 
@@ -13,7 +13,7 @@ test('the chat page is called Analyst in the breadcrumb', async ({ page, request
   await expect(page.locator('.crumbs .here')).toHaveText('Analyst')
 })
 
-test('a failed chat delete leaves the chat in place', async ({ page, request }) => {
+test('a failed chat delete leaves the chat, and a deleted chat asks for nothing more', async ({ page, request }) => {
   const name = `e2e-chat-del-${Date.now()}`
   const r = await request.post('/api/v1/providers/', {
     data: { name, base_url: `${LLM}/v1`, default_model: 'fake-chat' },
@@ -34,6 +34,20 @@ test('a failed chat delete leaves the chat in place', async ({ page, request }) 
     await page.getByRole('button', { name: 'Delete', exact: true }).click()
     await expect(page.getByText('delete refused')).toBeVisible()
     await expect(page.getByLabel('Chat title')).toBeVisible()
+
+    // Now a delete that works. The view used to stay mounted until the list refetch
+    // landed, and its detail and preview queries asked for the deleted chat: 404s.
+    await page.unrouteAll({ behavior: 'wait' })
+    const missing: string[] = []
+    page.on('response', (res) => {
+      if (res.status() === 404 && /\/api\/v1\/chats\//.test(res.url())) missing.push(`${res.request().method()} ${res.url()}`)
+    })
+    await page.getByRole('button', { name: 'Delete this chat' }).click()
+    await page.getByRole('button', { name: 'Delete', exact: true }).click()
+    await expect(page.getByRole('button', { name: 'Start a chat' })).toBeVisible()
+    // Not `networkidle`: the job stream never goes quiet. Long enough for a refetch.
+    await page.waitForTimeout(1000)
+    expect(missing).toEqual([])
   } finally {
     await request.delete(`/api/v1/providers/${providerId}`)
   }
@@ -55,6 +69,21 @@ test('a refused note edit keeps the editor and its text', async ({ page, request
   await editor.press('Enter')
   await expect(page.getByText('note refused')).toBeVisible()
   await expect(editor).toHaveValue('A longer replacement')
+
+  // Clicking away must not send the refused edit again, nor lose the text.
+  let patches = 0
+  page.on('request', (req) => { if (req.method() === 'PATCH' && /\/notes\//.test(req.url())) patches += 1 })
+  await page.getByRole('heading').first().click()
+  await page.waitForTimeout(500)
+  expect(patches).toBe(0)
+  await expect(editor).toHaveValue('A longer replacement')
+
+  // Enter tries again, and once the server takes it the editor closes.
+  await page.unrouteAll({ behavior: 'wait' })
+  await editor.press('Enter')
+  await expect(editor).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'A longer replacement' })).toBeVisible()
+  expect(patches).toBe(1)
 })
 
 test('the check job label stops at the server\'s 200 characters', async ({ page, request }) => {

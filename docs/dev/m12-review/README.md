@@ -121,16 +121,17 @@ None of these six had a test that would catch it. Each fix landed with one, on
 - [x] Deleting a chat or its dataset while a send is inside `_start`'s opening awaits
   answers 500: `cancel_chat` and `cancel_dataset` look in `_runs`, not `_starting`
   (`backend/services/chat_runner.py`). No bad rows are left. (read)
-  Fixed: both deletes wait for a send that is still starting (`docs/dev/analyst/sending.md`
+  Fixed: both deletes wait for a send that is still starting, and a send that begins during
+  the delete is refused with a 409 (`chat_runner.deleting`, `docs/dev/analyst/sending.md`
   § Cancel, delete and shutdown).
 - [x] `mark_interrupted` in `backend/services/analyst_actions.py` tells the user to check a
   snapshot when `version_id` is NULL, for an action that was still queued at restart. (read)
   Fixed (`docs/dev/analyst/actions.md` § The job).
 - [x] Confirm answers 422, not the 409 that refreshes the card, when the card's choice has
   gone: `_check_choice` runs before the detail comparison. (read)
-  Fixed in `_check_choice` itself: a value or a key the server does not offer is a 409, and
-  only a choice left unpicked is a 422 (`docs/dev/analyst/actions.md` § Preview, confirm,
-  reject and undo).
+  Not a fault, so not changed: the card reloads its preview after any answer (`onSettled` in
+  `frontend/src/components/chat/ActionList.tsx`), a 422 included, and four tests pin the 422
+  (`docs/dev/analyst/actions.md` § Preview, confirm, reject and undo).
 - [x] `ActionConfirm` in `backend/schemas/chat.py` has no optional `label`, against
   CLAUDE.md's rule for job-creating routes. Add it, or record the exemption. (confirmed)
   Added, by the user's ruling of 2026-12-10.
@@ -155,10 +156,10 @@ None of these six had a test that would catch it. Each fix landed with one, on
   `frontend/src/pages/ChatPage.tsx` calls `forgetStream` before the DELETE, and `onError`
   never refetches the chat. (read)
   Fixed: `unforgetStream` refetches and resumes (`docs/dev/analyst/chat-ui.md` § The stream
-  lives outside React). The journey covers the chat staying, not the resumed reply.
+  lives outside React). No journey covers the resumed reply.
 - [x] A deleted chat stays mounted until the list refetch lands, with 404s from its detail
   and preview queries (`frontend/src/pages/ChatPage.tsx`). (read)
-  Fixed, same section.
+  Fixed, same section, with a journey.
 - [x] A reply stream that stalls without erroring leaves the composer on "Stop" until
   reload: `openReplyStream` has no idle watchdog (`frontend/src/store/chatStore.ts`).
   (plausible)

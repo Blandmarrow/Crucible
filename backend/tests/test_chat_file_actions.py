@@ -250,10 +250,9 @@ def test_keep_best_is_not_offered_when_no_group_is_scored(fake_llm, tmp_path):
             (a,) = await _propose(env, fake_llm, chat_id, "delete_duplicate_copies duplicates")
             (choice,) = (await _preview(env, chat_id, a["id"]))["choices"]
             assert [o["value"] for o in choice["options"]] == ["first"] and choice["default"] == "first"
-            # A value the card did not offer is refused, with the 409 that reloads the card:
-            # Keep best is what a card shown while a group was still scored would send.
+            # A value the card did not offer is refused.
             r = await _confirm(env, chat_id, a["id"], 1, {"keep": "best"})
-            assert r.status_code == 409 and (await _action(env, a["id"])).status == "pending"
+            assert r.status_code == 422 and (await _action(env, a["id"])).status == "pending"
 
     run(scenario())
 
@@ -332,7 +331,7 @@ def test_a_card_scans_the_duplicate_groups_once(fake_llm, tmp_path, monkeypatch)
         async with api_env(tmp_path) as env:
             ds, _prov, chat_id = await _setup(env)
             await _versioning(env, "auto")
-            ids = await _dup_dataset(env, ds["id"])
+            await _dup_dataset(env, ds["id"])
             (a,) = await _propose(env, fake_llm, chat_id, "delete_duplicate_copies duplicates")
             scans.clear()
             p = await _preview(env, chat_id, a["id"])
@@ -354,7 +353,6 @@ def test_a_card_scans_the_duplicate_groups_once(fake_llm, tmp_path, monkeypatch)
             assert (await wait_for_job(env, r.json()["job_id"]))["status"] == "completed"
             assert len(scans) == 1, scans  # the job's checks and its plan share one too
             assert sorted(await _images(env, ds["id"])) == ["a.png", "c.png", "d.png", "f.png"]
-            assert ids
 
     run(scenario())
 

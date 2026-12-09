@@ -1,5 +1,6 @@
 import type { CaptioningModels } from "../api/captioning";
 import type { ProviderOut } from "../api/providers";
+import type { ModelInfo, OllamaModel, Wd14ModelInfo } from "../types";
 
 /**
  * Which captioning backend a model id dispatches to — a hand-mirror of
@@ -133,4 +134,32 @@ export function captionModelIds(
   providers: ProviderOut[],
 ): string[] {
   return captionModelOptions(data, providers).map((o) => o.id);
+}
+
+/** The id a run sends for a picked model: an `openai_compat:{provider}` row plus the model
+ *  name typed under it, else the picked id as is. */
+export function resolveModelId(base: string, providerModelInput: string): string {
+  if (base.startsWith("openai_compat:") && providerModelInput) {
+    return `${base}:${providerModelInput}`;
+  }
+  return base;
+}
+
+/** A short name for a picked model, for a folded section's summary line. */
+export function modelDisplayName(
+  id: string,
+  providerModelInput: string,
+  lists: { localModels: ModelInfo[]; wd14Models: Wd14ModelInfo[]; providers: ProviderOut[]; ollamaModels: OllamaModel[] },
+): string {
+  if (!id) return "No model";
+  const named = lists.localModels.find((m) => m.id === id) ?? lists.wd14Models.find((m) => m.id === id)
+    ?? lists.ollamaModels.find((m) => m.id === id);
+  if (named) return named.name;
+  if (id.startsWith("openai_compat:")) {
+    const p = lists.providers.find((x) => id === `openai_compat:${x.id}`);
+    const model = providerModelInput || p?.default_model || "";
+    return p ? (model ? `${p.name} · ${model}` : p.name) : id;
+  }
+  if (id.startsWith("ollama:")) return id.slice("ollama:".length);
+  return id;
 }

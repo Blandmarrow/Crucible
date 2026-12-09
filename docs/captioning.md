@@ -53,9 +53,38 @@ Captions can also be **imported** rather than generated: from `.txt` sidecars du
 
 Tag-producing styles (`danbooru`, `e621`, `rule34`, `booru_like`) are treated the same as WD14/booru output — they produce a comma-separated list of tags stored directly in the caption text. A custom prompt overrides the style prompt entirely.
 
+## The Captioning page
+
+The page has two modes, picked with the switch at the top right:
+
+- **Write captions** runs a caption job over many images.
+- **Check captions** asks a vision model whether each caption describes its image. See
+  [Checking captions against images](analyst.md#checking-captions-against-images).
+
+The page opens in the mode you used last.
+
+The settings sit in sections on the left. Click a section's title to fold it away. A folded
+section shows one line saying what it is set to, and it stays folded the next time you
+come. Write mode has six sections:
+
+- **Model and prompt**: the model, its style and the prompt. Your saved prompt presets sit
+  as chips right above the prompt box. Click one to load its prompt and style.
+- **Which images**: see [Scope and filters](#scope-and-filters).
+- **Existing captions**: see [Delimiter mode](#delimiter-mode).
+- **Post-processing**: see [Post-processing options](#post-processing-options).
+- **More**: target resolution, the WD14 tag threshold and Florence-2 object detection.
+  The last two are greyed out unless the picked model uses them.
+- **Pipeline**: more steps that run after the first. See [Caption Pipeline](#caption-pipeline).
+
+The column on the right says how many images Run will caption. It is counted the same way
+the job counts, so it changes as you change the scope, the filters or **Existing
+captions**. Below it are the job label, **Run**, the live progress of the current job, and
+a line about the last caption run on this dataset. The column stays in view as you scroll
+the settings. In a narrow window or pane it moves above them.
+
 ## Your setup is remembered
 
-The page remembers your model, prompts, options and pipeline steps as you change them. They are saved in the app rather than your browser, so they are the same in every browser and survive clearing browser data. **Reset to defaults** clears them. The subfolder and quality filters are still remembered per dataset in each browser. The [analyst's](analyst-suggestions.md#suggested-actions) **Caption** action captions with this saved setup too.
+The page remembers your model, prompts, options and pipeline steps as you change them. They are saved in the app rather than your browser, so they are the same in every browser and survive clearing browser data. **Reset to defaults** clears them. The subfolder and quality filters are still remembered per dataset in each browser, and both modes share them. The [analyst's](analyst-suggestions.md#suggested-actions) **Caption** action captions with this saved setup too.
 
 A setup saved before this change is copied over the first time each browser opens the updated app. If a second browser holds a different one, you are asked which to keep.
 
@@ -99,17 +128,22 @@ Note: Overwrite mode with *Uncaptioned only* scope skips already-captioned image
 
 ## Scope and filters
 
-Available on the Captioning page. The gallery's **Caption** action has none of them: it
-captions exactly the selected images, captioned or not, and its delimiter mode decides
-whether a new caption replaces or joins the old one.
+These are the **Which images** section of the Captioning page. Check mode has the same
+section, with its own choices but the same filters, so a flag you skip in one mode is
+skipped in the other too. The gallery's **Caption** action has none of them: it captions
+exactly the selected images, captioned or not, and its delimiter mode decides whether a new
+caption replaces or joins the old one.
 
-- **Scope** — All images, Uncaptioned only, or Selected images. The selection is not kept
-  when you reload the page, so *Selected* with nothing selected in this dataset blocks Run
-  (and Run Detection) with a note, rather than captioning the whole dataset. Pick images in
-  the gallery, then open the Captioning page from the sidebar.
-- **Minimum aesthetic score** — skip images below this score (requires aesthetic scoring to have been run first)
-- **Exclude quality flags** — skip images flagged as blurry, noisy, near-uniform, watermarked, duplicate, NSFW, or AI artifacts
-- **Subfolder** — scope the run to a specific subfolder (shown when subfolders exist)
+- **Scope**: Uncaptioned only, Selected, or Re-caption all, each with how many images Run
+  would caption with it. The
+  selection is not kept when you reload the page, so *Selected* with nothing selected in
+  this dataset blocks Run (and Run Detection) with a note, rather than captioning the whole
+  dataset. Pick images in the gallery, then open the Captioning page from the sidebar.
+- **Subfolder**: limit the run to one subfolder (shown when subfolders exist). *Selected*
+  does not use it, since the selection names the images.
+- **Min aesthetic score**: skip images below this score (requires aesthetic scoring to have been run first)
+- **Skip images flagged as**: click a flag to skip the images that carry it: blurry, noisy,
+  near-uniform, watermarked, duplicate, NSFW, AI artifacts, or rejected by a run's gate
 
 ## Caption Pipeline
 
@@ -117,7 +151,7 @@ Chain two or more captioning steps that run in sequence as a single job:
 
 - Each step has its own model, style, custom prompt, and delimiter settings
 - Use `{previous_caption}` in a step's custom prompt to inject the prior step's output into the next model — enables iterative refinement (e.g. WD14 tags as input to an Ollama narrative prompt). In the first step it is the caption the image already has: see [Building on the current caption](#building-on-the-current-caption)
-- Triggered via the **+ Add Step** button on the Captioning page (the gallery's Caption action runs one model only)
+- Added with **+ Add Pipeline Step** in the Captioning page's **Pipeline** section (the gallery's Caption action runs one model only)
 - Uses the same scope and filters as a single-model run
 - Runs as a background job with the same queue and progress display as a single-model run
 
@@ -147,9 +181,7 @@ below do not appear for them.
 
 ## Job queuing
 
-Multiple captioning or pipeline jobs can be submitted while one is already running; they execute serially and each can be cancelled independently. Within one job, an OpenAI-compatible provider or Ollama can be sent several images at once: see **Max concurrent requests** in [Settings](llm-providers.md#llm-providers). A queue badge in the page header shows how many jobs are waiting. Each job shows a descriptive auto-generated name (model and image count) in the queue; enter a custom **label** in the optional field before starting to distinguish runs more clearly.
-
-The **Check captions** panel below Live progress asks a vision model whether each caption describes its image: see [Checking captions against images](analyst.md#checking-captions-against-images).
+Multiple captioning or pipeline jobs can be submitted while one is already running; they execute serially and each can be cancelled independently. Within one job, an OpenAI-compatible provider or Ollama can be sent several images at once: see **Max concurrent requests** in [Settings](llm-providers.md#llm-providers). A queue badge on the **Live progress** panel shows how many jobs are waiting. Each job shows a descriptive auto-generated name (model and image count) in the queue; enter a custom **label** in the optional field above **Run** to tell runs apart more easily.
 
 ## When images come back uncaptioned
 

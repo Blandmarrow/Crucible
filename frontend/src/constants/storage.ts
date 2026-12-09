@@ -47,6 +47,13 @@ export const CAPTION_DEFAULT_RENAME_KEY      = "caption-default-rename";        
 export const CAPTION_DEFAULT_SAVE_BACKUP_KEY = "caption-default-save-backup";    // "true" | "false"
 // The Captioning page's Check captions panel: the last provider and model, JSON {providerId, model}.
 export const CAPTION_CHECK_CHOICE_KEY        = "caption-check-choice";
+// The Check mode's "Which images" option: "needs" | "selected" | "no" | "all" (global, not per dataset).
+export const CAPTION_CHECK_SCOPE_KEY         = "caption-check-scope";
+// The Captioning page's mode, "write" | "check". CaptionCheckButton sets "check" before it
+// opens the page, so "pick a model first" lands where the model is picked.
+export const CAPTIONING_MODE_KEY             = "captioning-mode";
+// JSON {[section]: boolean}: which of the Captioning page's fold sections are open, both modes.
+export const CAPTIONING_SECTIONS_KEY         = "captioning-sections";
 
 // Remembered per-page "workflow" config — global blobs shared across all datasets.
 // Loaded/saved via loadPersisted/savePersisted/clearPersisted in utils/persistentState.ts

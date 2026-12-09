@@ -7,6 +7,10 @@ export interface JobListFilters {
   /** Only these job ids — at most 500 per request. ANDed with `status`. An empty
    *  list matches nothing, so a caller with no ids skips the request instead. */
   ids?: string[];
+  /** Only one dataset's jobs. */
+  datasetId?: string;
+  /** Only these job types (`caption`, `caption_check`, …); an unknown one matches nothing. */
+  jobTypes?: string[];
 }
 
 export const jobsApi = {
@@ -17,6 +21,8 @@ export const jobsApi = {
           limit,
           ...(filters.status ? { status: filters.status.join(",") } : {}),
           ...(filters.ids ? { ids: filters.ids.join(",") } : {}),
+          ...(filters.datasetId ? { dataset_id: filters.datasetId } : {}),
+          ...(filters.jobTypes ? { job_type: filters.jobTypes.join(",") } : {}),
         },
       })
       .then((r) => r.data),

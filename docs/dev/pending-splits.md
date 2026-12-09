@@ -80,6 +80,34 @@ deletes its entry below and adds a paragraph to the top of that record.
   do not is a fact to move *there* rather than lose. A handful of Features bullets name
   things with no topic doc at all (verify each against the Docs table before cutting).
 
+## docs/captioning.md
+
+- **Moves:** the preamble (the model table, the picker note and § JoyCaption styles, about
+  570 words), § When images come back uncaptioned and § Model management
+- **New file:** docs/caption-models.md, "Caption models: which to pick, and what to do when
+  one returns nothing"
+- **Why here:** those parts are about the models; what stays is the page and the job (the
+  two modes, scope, merge, pipeline, presets). Tripped on 2026-12-09 by § The Captioning
+  page (review-pass step 4).
+- **Watch for:** the rest lands near 1,560 words, just over 60%; re-measure, and if it is
+  still over, move § Building on the current caption too. `README.md` and
+  `docs/features.md` link the model table's anchors; `docs/llm-providers.md` and
+  `docs/settings.md` link `captioning.md` sections.
+
+## docs/dev/analyst/caption-check.md
+
+- **Moves:** § The job and § The logprobs probe to one file; § The panel and § The live
+  check to another
+- **New file:** docs/dev/analyst/caption-check-job.md and docs/dev/analyst/caption-check-panel.md,
+  each a row in the `docs/dev/analyst.md` hub (a hubbed family, so no CLAUDE.md row)
+- **Why here:** one seam cannot get both halves under 60% (§ The job and § The panel are
+  about 950 and 900 words); the storage, stale rule, filter, snapshots and providers stay
+  as the subsystem's core. Tripped on 2026-12-09 by Check mode's scope options
+  (review-pass step 4).
+- **Watch for:** "§ The panel" is cited from `docs/dev/captioning/jobs.md`,
+  `docs/dev/frontend/storage-keys.md` and `docs/dev/roadmap.md`; "§ The job" from the
+  action docs. Update the `§` pointers, which the checker cannot see.
+
 ## docs/dev/roadmap.md
 
 - **Moves:** § Now's M12 checklist (about 965 words) to a new `docs/dev/roadmap-archive/` record

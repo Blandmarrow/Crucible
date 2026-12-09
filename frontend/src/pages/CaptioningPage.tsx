@@ -1,26 +1,31 @@
-import React, { useState, useEffect, useRef, useMemo } from "react";
+import { useState, useEffect, useId, useRef, useMemo, type KeyboardEvent, type ReactNode } from "react";
 import { usePaneDatasetId } from "../hooks/usePaneDatasetId";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import toast from "react-hot-toast";
 import { apiErrorDetail } from "../utils/apiError";
-import { captioningApi, type PipelineStep, type DelimiterMode } from "../api/captioning";
+import { captioningApi, type PipelineStep, type DelimiterMode, type CaptionPreviewParams } from "../api/captioning";
 import DelimiterControls from "../components/caption/DelimiterControls";
 import { detectionApi } from "../api/detection";
 import { jobsApi } from "../api/jobs";
 import { datasetsApi } from "../api/datasets";
-import { providersApi, type ProviderOut } from "../api/providers";
+import { providersApi } from "../api/providers";
 import { useJobSSE } from "../hooks/useSSE";
 import { useJobStore } from "../store/jobStore";
 import { useSelectionStore } from "../store/selectionStore";
-import { usePromptPresets } from "../hooks/usePromptPresets";
+import { useDebouncedValue } from "../hooks/useDebouncedValue";
+import { useFoldState } from "../hooks/useFoldState";
 import ResolutionPicker from "../components/caption/ResolutionPicker";
-import ModelPicker from "../components/providers/ModelPicker";
+import PresetChips from "../components/caption/PresetChips";
 import ConfirmDialog from "../components/common/ConfirmDialog";
-import CheckCaptionsPanel from "../components/captioning/CheckCaptionsPanel";
-import type { ModelInfo, OllamaModel, Wd14ModelInfo } from "../types";
+import FoldSection from "../components/common/FoldSection";
+import CheckCaptionsMode from "../components/captioning/CheckCaptionsMode";
+import CaptionLiveProgress from "../components/captioning/CaptionLiveProgress";
+import LastRun from "../components/captioning/LastRun";
+import PipelineStepCard from "../components/captioning/PipelineStepCard";
+import StepModelPicker, { ModelNote } from "../components/captioning/StepModelPicker";
+import WhichImages, { type ScopeOption } from "../components/captioning/WhichImages";
 import { STYLE_LABELS, modelType } from "../constants/captionStyles";
-import { captionBackend, captionModelIds, takesPrompt, withPreviousCaption } from "../constants/captionModels";
-import { FLAG_OPTIONS } from "../constants/flags";
+import { captionBackend, captionModelIds, modelDisplayName, resolveModelId, takesPrompt, withPreviousCaption } from "../constants/captionModels";
 import {
   CAPTION_DEFAULT_MODEL_KEY,
   CAPTION_DEFAULT_STYLE_KEY,
@@ -30,8 +35,11 @@ import {
   CAPTION_DEFAULT_RENAME_KEY,
   CAPTION_DEFAULT_SAVE_BACKUP_KEY,
   CAPTIONING_FILTERS_PREFIX,
+  CAPTIONING_MODE_KEY,
+  CAPTIONING_SECTIONS_KEY,
 } from "../constants/storage";
 import { loadPersisted, clearPersisted, datasetScopedKey } from "../utils/persistentState";
+import { scopeSummary } from "../utils/captionScope";
 import { useDebouncedPersist } from "../hooks/useDebouncedPersist";
 import { CAPTIONING_WORKFLOW_DEFAULTS, type CaptioningWorkflow, type Scope, type StepConfig } from "../constants/captioningWorkflow";
 import ServerStateGate from "../components/common/ServerStateGate";
@@ -51,175 +59,23 @@ const CAPTIONING_FILTERS_DEFAULTS: CaptioningFilters = {
   excludeFlags: [],
 };
 
+type Mode = "write" | "check";
+
+/** Which fold sections start open, both modes. Existing captions and Post-processing are
+ *  set once and rarely revisited, so they start folded, showing their summary. */
+const FOLD_DEFAULTS = {
+  model: true, scope: true, existing: false, post: false, more: true, pipeline: true,
+  checkModel: true, checkScope: true,
+} as const satisfies Record<string, boolean>;
+type FoldKey = keyof typeof FOLD_DEFAULTS;
+
+const DELIMITER_NAMES: Record<DelimiterMode, string> = { overwrite: "Overwrite", append: "Append", prepend: "Prepend" };
+
+function loadMode(): Mode {
+  try { return localStorage.getItem(CAPTIONING_MODE_KEY) === "check" ? "check" : "write"; } catch { return "write"; }
+}
+
 function makeStepId() { return Math.random().toString(36).slice(2); }
-
-function resolveModelId(base: string, providerModelInput: string): string {
-  if (base.startsWith("openai_compat:") && providerModelInput) {
-    // base is "openai_compat:{provider_id}" — append the model name
-    return `${base}:${providerModelInput}`;
-  }
-  return base;
-}
-
-/**
- * The note under a model picker, or nothing. Two predicates, deliberately distinct
- * (see `constants/captionModels.ts`):
- *
- *  - `captionBackend(model) === null` — the backend validator *will* 422 this id,
- *    so Run is blocked and the note says so.
- *  - the id is not among the models we were offered — which is just as likely to
- *    mean Ollama is down or a provider query is still resolving as it is to mean
- *    the model is gone, so this is informational only and never blocks.
- */
-function ModelNote({ model, listedId, offeredIds, modelsLoaded }: {
-  model: string;
-  listedId: string;
-  offeredIds: string[];
-  modelsLoaded: boolean;
-}) {
-  if (model && captionBackend(model) === null) {
-    return (
-      <span style={{ color: "var(--bad)", fontSize: 11.5 }}>
-        “{model}” is not a captioning model — captioning cannot run while it is selected.
-      </span>
-    );
-  }
-  if (modelsLoaded && listedId && !offeredIds.includes(listedId)) {
-    return (
-      <span style={{ color: "var(--warn)", fontSize: 11.5 }}>
-        “{listedId}” is not in the current model list — the service may be offline, or the model may have been removed.
-      </span>
-    );
-  }
-  return null;
-}
-
-function StepModelPicker({
-  selectedModel, setSelectedModel,
-  providerModelInput, setProviderModelInput,
-  localModels, wd14Models, providers, ollamaModels,
-  label,
-}: {
-  selectedModel: string;
-  setSelectedModel: (v: string) => void;
-  providerModelInput: string;
-  setProviderModelInput: (v: string) => void;
-  localModels: ModelInfo[];
-  wd14Models: Wd14ModelInfo[];
-  providers: ProviderOut[];
-  ollamaModels: OllamaModel[];
-  label?: string;
-}) {
-  return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-      {label && <div style={{ fontSize: 10.5, color: "var(--fg-dim)", letterSpacing: ".04em", textTransform: "uppercase", paddingBottom: 2 }}>{label}</div>}
-
-      {localModels.map((m) => (
-        <div
-          key={m.id}
-          className={`model-row${selectedModel === m.id ? " sel" : ""}`}
-          onClick={() => { setSelectedModel(m.id); setProviderModelInput(""); }}
-        >
-          <div className="ind" />
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <div className="mr-name">{m.name}</div>
-            <div className="mr-desc">{m.description}</div>
-          </div>
-          <span className="mr-vram">{m.vram_mb ? `${(m.vram_mb / 1024).toFixed(1)} GB` : "—"}</span>
-        </div>
-      ))}
-
-      <div style={{ fontSize: 10.5, color: "var(--fg-dim)", letterSpacing: ".04em", textTransform: "uppercase", padding: "6px 0 2px", marginTop: 2 }}>Tagger</div>
-      {wd14Models.map((m) => (
-        <div
-          key={m.id}
-          className={`model-row${selectedModel === m.id ? " sel" : ""}`}
-          onClick={() => { setSelectedModel(m.id); setProviderModelInput(""); }}
-        >
-          <div className="ind" />
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <div className="mr-name">{m.name}</div>
-            <div className="mr-desc">{m.description}</div>
-          </div>
-          <span className="mr-vram">{(m.ram_mb / 1024).toFixed(1)} GB</span>
-        </div>
-      ))}
-
-      {(() => {
-        const localProviders = providers.filter((p) => !p.is_remote);
-        const cloudProviders = providers.filter((p) => p.is_remote);
-        const renderProvider = (p: ProviderOut) => {
-          const baseId = `openai_compat:${p.id}`;
-          const isSelected = selectedModel.startsWith(baseId);
-          return (
-            <div key={p.id} style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-              <div
-                className={`model-row${isSelected ? " sel" : ""}`}
-                onClick={() => { setSelectedModel(baseId); setProviderModelInput(p.default_model); }}
-              >
-                <div className="ind" />
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div className="mr-name">{p.name}</div>
-                  <div className="mr-desc">{p.base_url}</div>
-                </div>
-              </div>
-              {isSelected && (
-                <div style={{ marginLeft: 12 }} onClick={(e) => e.stopPropagation()}>
-                  <ModelPicker
-                    value={providerModelInput}
-                    onChange={setProviderModelInput}
-                    providerId={p.id}
-                    baseUrl={p.base_url}
-                    placeholder={`Model name (default: ${p.default_model || "none"})`}
-                  />
-                </div>
-              )}
-            </div>
-          );
-        };
-        return (
-          <>
-            <div style={{ fontSize: 10.5, color: "var(--fg-dim)", letterSpacing: ".04em", textTransform: "uppercase", padding: "6px 0 2px", marginTop: 2 }}>Local Providers</div>
-            <div style={{ display: "flex", gap: 8 }}>
-              <select
-                className="select"
-                style={{ flex: 1 }}
-                value={ollamaModels.some((m) => m.id === selectedModel) ? selectedModel : ""}
-                onChange={(e) => {
-                  if (e.target.value) { setSelectedModel(e.target.value); setProviderModelInput(""); }
-                }}
-              >
-                <option value="">Ollama — select —</option>
-                {ollamaModels.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.name}{m.size_mb > 0 ? ` (${(m.size_mb / 1024).toFixed(1)} GB)` : ""}
-                  </option>
-                ))}
-              </select>
-              <input
-                className="input"
-                placeholder="or type name…"
-                value={selectedModel.startsWith("ollama:") && !ollamaModels.some((m) => m.id === selectedModel) ? selectedModel.replace("ollama:", "") : ""}
-                onChange={(e) => {
-                  setSelectedModel(e.target.value ? `ollama:${e.target.value}` : "");
-                  setProviderModelInput("");
-                }}
-                style={{ width: 130 }}
-              />
-            </div>
-            {localProviders.map(renderProvider)}
-            {cloudProviders.length > 0 && (
-              <>
-                <div style={{ fontSize: 10.5, color: "var(--fg-dim)", letterSpacing: ".04em", textTransform: "uppercase", padding: "6px 0 2px", marginTop: 2 }}>Cloud Providers</div>
-                {cloudProviders.map(renderProvider)}
-              </>
-            )}
-          </>
-        );
-      })()}
-    </div>
-  );
-}
 
 function saveCaptioningWorkflow(path: string, value: object) {
   writeToServer(path, "PUT", { value });
@@ -243,6 +99,19 @@ export default function CaptioningPage() {
   );
 }
 
+/** A `.form-row` inside a fold section: a label column and its control. */
+function Row({ title, help, children, className }: { title: string; help?: ReactNode; children: ReactNode; className?: string }) {
+  return (
+    <div className={`form-row${className ? ` ${className}` : ""}`}>
+      <div className="lbl-col">
+        <h4>{title}</h4>
+        {help && <p>{help}</p>}
+      </div>
+      {children}
+    </div>
+  );
+}
+
 function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }) {
   const datasetId = usePaneDatasetId();
   const qc = useQueryClient();
@@ -255,7 +124,15 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
     [selectedIds, datasetByImageId, datasetId],
   );
   const selCountForDataset = selectedIdsForDataset.length;
-  const { presets, emptyMessage: presetsEmptyMessage, save: savePreset, remove: removePreset } = usePromptPresets();
+
+  // Write or Check, remembered per browser. Both modes stay mounted (one is hidden), so a
+  // job either one follows keeps being followed while the other is shown.
+  const [mode, setModeState] = useState<Mode>(loadMode);
+  const setMode = (m: Mode) => {
+    setModeState(m);
+    try { localStorage.setItem(CAPTIONING_MODE_KEY, m); } catch { /* best effort */ }
+  };
+  const fold = useFoldState<FoldKey>(CAPTIONING_SECTIONS_KEY, FOLD_DEFAULTS);
 
   // Remembered "workflow" config — global, shared across all datasets.
   const [workflow] = useState<CaptioningWorkflow>(() => ({ ...CAPTIONING_WORKFLOW_DEFAULTS, ...saved }));
@@ -313,7 +190,7 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
   // Pipeline additional steps
   const [additionalSteps, setAdditionalSteps] = useState<StepConfig[]>(workflow.additionalSteps);
 
-  // Remembered "filters" config — per-dataset.
+  // Remembered "filters" config — per-dataset, and shared by both modes' "Which images".
   const [activeSubfolder, setActiveSubfolder] = useState<string | undefined>(() => {
     if (!datasetId) return undefined;
     const f = loadPersisted(datasetScopedKey(CAPTIONING_FILTERS_PREFIX, datasetId), CAPTIONING_FILTERS_DEFAULTS);
@@ -330,8 +207,6 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
 
   const [jobLabel, setJobLabel] = useState("");
   const [submittedJobIds, setSubmittedJobIds] = useState<string[]>([]);
-  const [savingPreset, setSavingPreset] = useState(false);
-  const [presetName, setPresetName] = useState("");
   const [detectJobId, setDetectJobId] = useState<string | null>(null);
   const [showResetConfirm, setShowResetConfirm] = useState(false);
 
@@ -381,7 +256,6 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
     j.status === "pending" &&
     j.job_id !== effectiveJobId
   );
-  const queuedCount = otherPendingJobs.length;
   // Current job is "pending" if it has no store entry yet, or its store status is "pending"
   const currentIsAlsoPending = !!effectiveJobId && (
     !allActiveJobs.has(effectiveJobId) || allActiveJobs.get(effectiveJobId)?.status === "pending"
@@ -400,11 +274,6 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
     queryKey: ["providers"],
     queryFn: providersApi.list,
     staleTime: 30_000,
-  });
-  const { data: dataset } = useQuery({
-    queryKey: ["dataset", datasetId],
-    queryFn: () => datasetsApi.get(datasetId!),
-    enabled: !!datasetId,
   });
   const { data: subfolders = [] } = useQuery({
     queryKey: ["subfolders", datasetId],
@@ -481,6 +350,7 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
   }, [datasetId]);
 
   const isWd14 = selectedModel.startsWith("wd14:");
+  const isFlorence = selectedModel.startsWith("florence2");
   const isOpenAICompat = selectedModel.startsWith("openai_compat:");
   const resolvedModel = isOpenAICompat ? resolveModelId(selectedModel, providerModelInput) : selectedModel;
   const selectedModelType = modelType(resolvedModel);
@@ -585,6 +455,47 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
 
   const offeredModelIds = captionModelIds(modelsData, providers);
 
+  // The shared filters, as the request fields every scope sends.
+  const minScoreNum = minAestheticScore !== "" ? parseFloat(minAestheticScore) : undefined;
+  const filterFields = {
+    min_aesthetic_score: minScoreNum !== undefined && !Number.isNaN(minScoreNum) ? minScoreNum : undefined,
+    exclude_flags: excludeFlags.size > 0 ? [...excludeFlags] : undefined,
+  };
+
+  // The run rail's count: `POST /captioning/preview` runs the start's own query, so it is
+  // what Run queues. One call for the dataset-wide scope (whose `images` and `uncaptioned`
+  // also count the options), and one for the selection. Keyed under "caption-counts", not
+  // ["images", datasetId]: a running job invalidates that on every image, and these are
+  // full COUNT scans. A job's end recounts them instead (the effect below, and Check mode's).
+  const datasetPreview: CaptionPreviewParams | null = datasetId ? {
+    dataset_id: datasetId,
+    subfolder: activeSubfolder,
+    ...filterFields,
+    // Selected is counted by the second call; this one then only feeds the option counts.
+    overwrite: scope !== "uncaptioned",
+    delimiter_mode: delimiterMode,
+  } : null;
+  const debouncedPreview = useDebouncedValue(JSON.stringify(datasetPreview), 250);
+  const { data: preview } = useQuery({
+    queryKey: ["caption-counts", datasetId, "write", debouncedPreview],
+    queryFn: () => captioningApi.preview(JSON.parse(debouncedPreview) as CaptionPreviewParams),
+    enabled: !!datasetId && debouncedPreview !== "null",
+    placeholderData: (prev) => prev,
+  });
+  const selectedKey = selectedIdsForDataset.join(",");
+  const { data: selPreview } = useQuery({
+    queryKey: ["caption-counts", datasetId, "write-selected", debouncedPreview, selectedKey],
+    queryFn: () => captioningApi.preview({
+      ...(JSON.parse(debouncedPreview) as CaptionPreviewParams),
+      subfolder: undefined, image_ids: selectedIdsForDataset, overwrite: true,
+    }),
+    enabled: !!datasetId && debouncedPreview !== "null" && selCountForDataset > 0,
+    placeholderData: (prev) => prev,
+  });
+  const runCount: number | null = scopeBlockedReason ? 0
+    : scope === "selected" ? (selPreview?.queued ?? null)
+    : (preview?.queued ?? null);
+
   const runMutation = useMutation({
     mutationFn: () => {
       if (isPipeline) {
@@ -601,8 +512,7 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
           subfolder: scope !== "selected" ? activeSubfolder : undefined,
           // No save_backup / rename_on_caption: the pipeline does not support
           // them yet and the backend refuses `true` (the boxes are disabled below).
-          min_aesthetic_score: minAestheticScore !== "" ? parseFloat(minAestheticScore) : undefined,
-          exclude_flags: excludeFlags.size > 0 ? [...excludeFlags] : undefined,
+          ...filterFields,
           label: jobLabel.trim() || undefined,
         });
       }
@@ -622,8 +532,7 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
         dedupe_tags: dedupeTags,
         save_backup: saveBackup,
         rename_on_caption: renameOnCaption,
-        min_aesthetic_score: minAestheticScore !== "" ? parseFloat(minAestheticScore) : undefined,
-        exclude_flags: excludeFlags.size > 0 ? [...excludeFlags] : undefined,
+        ...filterFields,
         wd14_threshold: isWd14 ? wd14Threshold : undefined,
         label: jobLabel.trim() || undefined,
         delimiter_mode: delimiterMode,
@@ -677,6 +586,8 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
     const s = jobProgress?.status;
     if (s === "completed" || s === "failed" || s === "cancelled") {
       if (effectiveJobId) seenTerminalJobIds.current.add(effectiveJobId);
+      // A stopped or failed run still wrote some captions.
+      qc.invalidateQueries({ queryKey: ["caption-counts", datasetId] });
     }
     if (s === "completed") {
       qc.invalidateQueries({ queryKey: ["images", datasetId] });
@@ -706,21 +617,10 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
     }
   }, [jobProgress?.done, datasetId]);
 
-  const uncaptioned = (dataset?.image_count ?? 0) - (dataset?.captioned_count ?? 0);
   const isDone = jobProgress?.status === "completed";
   const isFailed = jobProgress?.status === "failed";
   const isCancelled = jobProgress?.status === "cancelled";
   const isRunning = !!effectiveJobId && !isDone && !isFailed && !isCancelled;
-
-  function handleStop() { cancelMutation.mutate(); }
-
-  async function handleSavePreset() {
-    if (!presetName.trim()) return;
-    if (!(await savePreset({ name: presetName.trim(), model: selectedModel, style, prompt: customPrompt }))) return;
-    setPresetName("");
-    setSavingPreset(false);
-    toast.success("Preset saved");
-  }
 
   function handleResetToDefaults() {
     writeToServer(CAPTIONING_WORKFLOW_PATH, "DELETE");
@@ -777,101 +677,121 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
     toast.success("Configuration reset to defaults");
   }
 
-  // Step progress info for pipeline
-  const stepIndex = (jobProgress as { step_index?: number } | undefined)?.step_index;
-  const stepTotal = (jobProgress as { step_total?: number } | undefined)?.step_total;
-  // Failed image count and the reason — populated by the caption_summary SSE event
-  // merged into the job store. `failureSummary` is set only when the run has a
-  // diagnosis worth stating (a provider timeout, an empty caption, or one
-  // post-processing removed entirely), and composes a sentence per kind.
-  const failedCount = jobProgress?.failed_count ?? 0;
-  const failureSummary = jobProgress?.failure_summary;
+  // ── The folded sections' one-line summaries ──
+  const modelSummary = [
+    modelDisplayName(selectedModel, providerModelInput, { localModels, wd14Models, providers, ollamaModels }),
+    availableStyles.length > 0 ? style : null,
+    !isWd14 && customPrompt.trim() ? "custom prompt" : null,
+  ].filter(Boolean).join(" · ");
+  const writeScopeOptions: ScopeOption<Scope>[] = [
+    // Each option's count is what Run would queue with it: Uncaptioned only takes every
+    // image under Append or Prepend, and Selected is filtered like the rest.
+    { key: "uncaptioned", label: "Uncaptioned only", count: preview ? (delimiterMode === "overwrite" ? preview.uncaptioned : preview.images) : null },
+    { key: "selected", label: "Selected", count: selCountForDataset === 0 ? 0 : (selPreview?.queued ?? null), warn: selCountForDataset === 0 },
+    { key: "all", label: "Re-caption all", count: preview?.images ?? null },
+  ];
+  const postOptions: { label: ReactNode; val: boolean; set: (v: boolean) => void; singleOnly?: boolean }[] = [
+    { label: "Strip refusal phrases & identity guesses", val: stripRefusals, set: setStripRefusals },
+    { label: "Strip thinking blocks (<think>…</think> and reasoning preambles)", val: stripThinking, set: setStripThinking },
+    { label: "Normalise underscores in prose (word_word → word word)", val: stripUnderscores, set: setStripUnderscores },
+    { label: "Strip hedging phrases (\"It appears to be…\" → \"…\")", val: stripHedges, set: setStripHedges },
+    { label: "Merge redundant tags (drop \"tail\" when \"long tail\" present; tag styles only)", val: dedupeTags, set: setDedupeTags },
+    { label: <>Save backup of previous caption to <span className="mono">.caption.bak</span></>, val: saveBackup, set: setSaveBackup, singleOnly: true },
+    { label: "Rename files using subfolder name and increment", val: renameOnCaption, set: setRenameOnCaption, singleOnly: true },
+  ];
+  const postApplicable = postOptions.filter((o) => !(isPipeline && o.singleOnly));
+  const postSummary = `${postApplicable.filter((o) => o.val).length} of ${postApplicable.length} on`;
+  const moreSummary = [
+    !isPipeline ? `Target resolution: ${targetWidth && targetHeight ? `${targetWidth} × ${targetHeight}` : "original"}` : null,
+    isWd14 ? `tag threshold ${wd14Threshold.toFixed(2)}` : null,
+    isFlorence ? "object detection" : null,
+  ].filter(Boolean).join(" · ") || "Nothing for this model";
+  const pipelineSummary = isPipeline
+    ? `${additionalSteps.length} more step${additionalSteps.length === 1 ? "" : "s"} after this one`
+    : "One model, no more steps";
+
+  // Tabs: arrow keys, Home and End move between the two, as a tablist's do. The ids are
+  // per instance, since two panes can show this page at once.
+  const idBase = useId();
+  const tabId = (m: Mode) => `${idBase}-tab-${m}`;
+  const panelId = (m: Mode) => `${idBase}-panel-${m}`;
+  const onTabKey = (e: KeyboardEvent<HTMLButtonElement>) => {
+    const next: Mode | null = e.key === "ArrowLeft" || e.key === "ArrowRight" ? (mode === "write" ? "check" : "write")
+      : e.key === "Home" ? "write" : e.key === "End" ? "check" : null;
+    if (!next) return;
+    e.preventDefault();
+    setMode(next);
+    document.getElementById(tabId(next))?.focus();
+  };
+  const writeScopeLabel = writeScopeOptions.find((o) => o.key === scope)?.label ?? scope;
 
   return (
-    <div style={{ padding: "24px 28px", overflowY: "auto", flex: 1 }}>
-      <div className="page-h">
+    // Its own bounded scroller in both shells, as ComfyPage is: outside pane mode `main`
+    // would scroll instead, and the run rail's sticky `top` would count from this div,
+    // which never scrolled.
+    <div style={{ padding: "24px 28px", overflowY: "auto", flex: 1, height: "100%", minHeight: 0 }}>
+      <div className="page-h" style={{ flexWrap: "wrap" }}>
         <div>
           <h1>Captioning</h1>
-          <p>Generate captions and tags for training. Long jobs run in the background; close this page anytime.</p>
+          <p>
+            {mode === "write"
+              ? "Write captions and tags with a local or remote model. Long jobs run in the background; close this page anytime."
+              : "Ask a vision model whether each caption describes its image."}
+          </p>
         </div>
         <div className="phactions">
-          {queuedCount > 0 && (
-            <span className="badge info" style={{ alignSelf: "center" }}>{queuedCount} queued</span>
-          )}
-          <input
-            className="input"
-            type="text"
-            placeholder="Job label (optional)"
-            value={jobLabel}
-            onChange={(e) => setJobLabel(e.target.value)}
-            style={{ width: 200, fontSize: 12 }}
-            title="Optional name shown in the job queue"
-          />
-          {isRunning && (
-            <button className="btn danger" onClick={handleStop} disabled={cancelMutation.isPending}>
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6">
-                <rect x="3" y="3" width="10" height="10" rx="1.5" fill="currentColor" stroke="none"/>
-              </svg>
-              {cancelMutation.isPending ? "Stopping…" : "Stop"}
+          {mode === "write" && (
+            <button className="btn ghost sm" onClick={() => setShowResetConfirm(true)} title="Clear remembered configuration and revert to Settings defaults">
+              Reset to defaults
             </button>
           )}
-          <button
-            className="btn primary"
-            onClick={() => runMutation.mutate()}
-            disabled={!!runBlockedReason || runMutation.isPending}
-            title={runBlockedReason}
-          >
-            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6">
-              <path d="M4 3l8 5-8 5V3z"/>
-            </svg>
-            {runMutation.isPending ? "Starting…" : isPipeline ? `Run Pipeline (${additionalSteps.length + 1} steps)` : "Run captioning"}
-          </button>
+          <div className="seg" role="tablist" aria-label="Mode">
+            {(["write", "check"] as const).map((m) => (
+              <button
+                key={m}
+                id={tabId(m)}
+                type="button"
+                role="tab"
+                aria-selected={mode === m}
+                aria-controls={panelId(m)}
+                tabIndex={mode === m ? 0 : -1}
+                onClick={() => setMode(m)}
+                onKeyDown={onTabKey}
+              >
+                {m === "write" ? "Write captions" : "Check captions"}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 
-      {selectedProvider?.is_remote && (
-        <div style={{
-          background: "color-mix(in srgb, var(--warn) 12%, transparent)",
-          border: "1px solid color-mix(in srgb, var(--warn) 40%, transparent)",
-          borderRadius: "var(--r)",
-          padding: "10px 14px",
-          fontSize: 12.5,
-          color: "var(--warn)",
-          marginBottom: 16,
-          display: "flex",
-          alignItems: "center",
-          gap: 8,
-        }}>
-          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
-            <path d="M8 1L15 14H1L8 1z"/>
-            <path d="M8 6v4M8 11.5v.5" strokeLinecap="round"/>
-          </svg>
-          Images will be sent to an external API ({selectedProvider.base_url}). Ensure you are comfortable with your data leaving this machine.
-        </div>
-      )}
+      <div id={panelId("write")} role="tabpanel" aria-labelledby={tabId("write")} hidden={mode !== "write"}>
+        {selectedProvider?.is_remote && (
+          <div style={{
+            background: "color-mix(in srgb, var(--warn) 12%, transparent)",
+            border: "1px solid color-mix(in srgb, var(--warn) 40%, transparent)",
+            borderRadius: "var(--r)",
+            padding: "10px 14px",
+            fontSize: 12.5,
+            color: "var(--warn)",
+            marginBottom: 16,
+            display: "flex",
+            alignItems: "center",
+            gap: 8,
+          }}>
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
+              <path d="M8 1L15 14H1L8 1z"/>
+              <path d="M8 6v4M8 11.5v.5" strokeLinecap="round"/>
+            </svg>
+            Images will be sent to an external API ({selectedProvider.base_url}). Ensure you are comfortable with your data leaving this machine.
+          </div>
+        )}
 
-      <div style={{ display: "grid", gridTemplateColumns: "1.4fr 1fr", gap: 16, alignItems: "start" }}>
-        {/* Left: Configuration */}
-        <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-
-          {/* Step 1 card */}
-          <div className="panel">
-            <div className="panel-h">
-              <h3>{isPipeline ? "Step 1" : "Configuration"}</h3>
-              <div style={{ flex: 1 }} />
-              <button className="btn ghost sm" onClick={() => setShowResetConfirm(true)} title="Clear remembered configuration and revert to Settings defaults">
-                Reset to defaults
-              </button>
-              <span className="badge solid mono">{dataset?.captioned_count ?? 0} / {dataset?.image_count ?? 0} captioned</span>
-            </div>
-            <div style={{ padding: "4px 22px" }}>
-
-              {/* Model */}
-              <div className="form-row">
-                <div className="lbl-col">
-                  <h4>Model</h4>
-                  <p>Vision-language model or tagger.</p>
-                </div>
+        <div className="cap-cols">
+          <div className="cap-settings">
+            <FoldSection title="Model and prompt" open={fold.isOpen("model")} onToggle={() => fold.toggle("model")}
+              summary={modelSummary}>
+              <Row title="Model" help="Vision-language model or tagger.">
                 <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
                   {isLoading && <span style={{ color: "var(--fg-mute)", fontSize: 12 }}>Loading models…</span>}
                   <StepModelPicker
@@ -904,35 +824,10 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
                     </button>
                   )}
                 </div>
-              </div>
+              </Row>
 
-              {/* WD14 threshold */}
-              {isWd14 && (
-                <div className="form-row">
-                  <div className="lbl-col">
-                    <h4>Tag threshold</h4>
-                    <p>Minimum confidence score (0–1) for a tag to be included. 0.35 is a good default.</p>
-                  </div>
-                  <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                    <input
-                      type="range"
-                      min={0} max={1} step={0.05}
-                      value={wd14Threshold}
-                      onChange={(e) => setWd14Threshold(parseFloat(e.target.value))}
-                      style={{ flex: 1 }}
-                    />
-                    <span className="mono" style={{ fontSize: 13, minWidth: 36 }}>{wd14Threshold.toFixed(2)}</span>
-                  </div>
-                </div>
-              )}
-
-              {/* Style */}
               {availableStyles.length > 0 && (
-                <div className="form-row">
-                  <div className="lbl-col">
-                    <h4>Style</h4>
-                    <p>Output format for the generated caption.</p>
-                  </div>
+                <Row title="Style" help="Output format for the generated caption.">
                   <div className="row-flex">
                     {availableStyles.map((s) => (
                       <button key={s} className={`btn sm${style === s ? " primary" : ""}`} onClick={() => setStyle(s)}>
@@ -940,21 +835,27 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
                       </button>
                     ))}
                   </div>
-                </div>
+                </Row>
               )}
 
-              {/* Prompt */}
               {!isWd14 && (
-                <div className="form-row">
-                  <div className="lbl-col">
-                    <h4>Prompt</h4>
-                    <p>
-                      Override the default model prompt. Used by Ollama and OpenAI-compatible models.
-                      Use <span className="mono" style={{ fontSize: 11 }}>{"{previous_caption}"}</span> to
-                      insert each image's current caption.
-                    </p>
-                  </div>
-                  <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                <Row title="Prompt" help={<>
+                  Override the default model prompt. Used by Ollama and OpenAI-compatible models.
+                  Use <span className="mono" style={{ fontSize: 11 }}>{"{previous_caption}"}</span> to
+                  insert each image's current caption.
+                </>}>
+                  <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                    <PresetChips
+                      current={{ model: selectedModel, style, prompt: customPrompt }}
+                      onLoad={(p) => { setCustomPrompt(p.prompt); setStyle(p.style); }}
+                    />
+                    <textarea
+                      className="input"
+                      style={{ height: 80 }}
+                      value={customPrompt}
+                      onChange={(e) => setCustomPrompt(e.target.value)}
+                      placeholder="Leave blank to use the style preset prompt…"
+                    />
                     {takesPrompt(resolvedModel) && (
                       <label
                         style={{
@@ -963,7 +864,7 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
                           opacity: step1CaptionsEmpty ? 0.55 : 1,
                         }}
                         title={step1CaptionsEmpty
-                          ? "With Uncaptioned only and Overwrite, every image in scope has an empty caption. Pick Selected or All, or Append or Prepend, to use this."
+                          ? "With Uncaptioned only and Overwrite, every image in scope has an empty caption. Pick Selected or Re-caption all, or Append or Prepend, to use this."
                           : "Adds each image's current caption to the prompt. With the prompt box empty, asks the model to improve it."}
                       >
                         <input
@@ -974,499 +875,274 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
                         />
                         Include current caption
                         {step1CaptionsEmpty && (
-                          <span style={{ color: "var(--fg-dim)", fontSize: 11 }}>— needs Selected or All</span>
+                          <span style={{ color: "var(--fg-dim)", fontSize: 11 }}>— needs Selected or Re-caption all</span>
                         )}
                       </label>
                     )}
-                    <textarea
-                      className="input"
-                      style={{ height: 80 }}
-                      value={customPrompt}
-                      onChange={(e) => setCustomPrompt(e.target.value)}
-                      placeholder="Leave blank to use the style preset prompt…"
-                    />
                   </div>
-                </div>
+                </Row>
               )}
+            </FoldSection>
 
-              {/* Presets */}
-              <div className="form-row">
-                <div className="lbl-col">
-                  <h4>Presets</h4>
-                  <p>Saved prompt &amp; style configurations.</p>
-                </div>
-                <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                  {presets.length === 0 ? (
-                    <p style={{ fontSize: 12, color: "var(--fg-dim)", margin: 0 }}>{presetsEmptyMessage}</p>
-                  ) : (
-                    <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-                      {presets.map((p) => (
-                        <div key={p.id} style={{ display: "flex", gap: 6, alignItems: "center" }}>
-                          <button
-                            className="btn ghost sm"
-                            style={{ flex: 1, justifyContent: "flex-start", textAlign: "left" }}
-                            onClick={() => { setCustomPrompt(p.prompt); setStyle(p.style); toast.success(`Loaded "${p.name}"`); }}
-                          >
-                            <span style={{ fontWeight: 500 }}>{p.name}</span>
-                            <span style={{ color: "var(--fg-dim)", fontSize: 10.5, marginLeft: 6 }}>{p.style}</span>
-                          </button>
-                          <button
-                            className="btn ghost sm"
-                            style={{ color: "var(--bad)", flexShrink: 0 }}
-                            onClick={() => removePreset(p.id)}
-                            title="Delete preset"
-                          >
-                            ×
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                  {savingPreset ? (
-                    <div style={{ display: "flex", gap: 6 }}>
-                      <input
-                        className="input"
-                        placeholder="Preset name…"
-                        value={presetName}
-                        onChange={(e) => setPresetName(e.target.value)}
-                        onKeyDown={(e) => { if (e.key === "Enter") handleSavePreset(); if (e.key === "Escape") setSavingPreset(false); }}
-                        autoFocus
-                        style={{ flex: 1 }}
-                      />
-                      <button className="btn sm primary" disabled={!presetName.trim()} onClick={handleSavePreset}>OK</button>
-                      <button className="btn sm ghost" onClick={() => setSavingPreset(false)}>Cancel</button>
-                    </div>
-                  ) : (
-                    <button className="btn ghost sm" onClick={() => { setPresetName(""); setSavingPreset(true); }} style={{ alignSelf: "flex-start" }}>
-                      + Save current as preset
-                    </button>
-                  )}
-                </div>
-              </div>
+            <FoldSection title="Which images" open={fold.isOpen("scope")} onToggle={() => fold.toggle("scope")}
+              summary={scopeSummary(writeScopeLabel, activeSubfolder, scope === "selected", minAestheticScore, excludeFlags.size)}>
+              <WhichImages
+                name="scope"
+                options={writeScopeOptions}
+                value={scope}
+                onChange={setScope}
+                subfolders={subfolders}
+                activeSubfolder={activeSubfolder}
+                setActiveSubfolder={setActiveSubfolder}
+                minAestheticScore={minAestheticScore}
+                setMinAestheticScore={setMinAestheticScore}
+                excludeFlags={excludeFlags}
+                setExcludeFlags={setExcludeFlags}
+                subfolderIgnored={scope === "selected"}
+                blockedReason={scopeBlockedReason}
+              />
+            </FoldSection>
 
-              {/* Target resolution */}
-              {!isPipeline && (
-                <div className="form-row">
-                  <div className="lbl-col">
-                    <h4>Target resolution</h4>
-                    <p>Center-crop &amp; resize before inference.</p>
-                  </div>
-                  <ResolutionPicker
-                    targetWidth={targetWidth}
-                    targetHeight={targetHeight}
-                    onChange={(w, h) => { setTargetWidth(w); setTargetHeight(h); }}
-                  />
-                </div>
-              )}
-
-              {/* Scope */}
-              <div className="form-row">
-                <div className="lbl-col">
-                  <h4>Scope</h4>
-                  <p>Which images to caption.</p>
-                </div>
-                <div>
-                  <div className="row-flex">
-                    {([
-                      { value: "uncaptioned", label: "Uncaptioned only", sub: uncaptioned },
-                      { value: "selected", label: "Selected", sub: selCountForDataset },
-                      { value: "all", label: "Re-caption all", sub: null },
-                    ] as const).map((opt) => (
-                      <label key={opt.value} className="row-flex" style={{ gap: 6, cursor: "pointer" }}>
-                        <input type="radio" name="scope" checked={scope === opt.value} onChange={() => setScope(opt.value)} />
-                        <span style={{ fontSize: 12.5 }}>
-                          {opt.label}
-                          {opt.sub !== null && (
-                            <span
-                              className="mono"
-                              style={{ color: opt.value === "selected" && opt.sub === 0 ? "var(--warn)" : "var(--fg-dim)", marginLeft: 4 }}
-                            >
-                              {opt.sub}
-                            </span>
-                          )}
-                        </span>
-                      </label>
-                    ))}
-                  </div>
-                  {scopeBlockedReason && (
-                    <p data-testid="scope-blocked-note" style={{ color: "var(--warn)", fontSize: 11.5, marginTop: 4 }}>
-                      {scopeBlockedReason}
-                    </p>
-                  )}
-                </div>
-              </div>
-
-              {/* Delimiter */}
-              <div className="form-row">
-                <div className="lbl-col">
-                  <h4>Existing captions</h4>
-                  <p>How to handle images that already have a caption.</p>
-                </div>
+            <FoldSection title="Existing captions" open={fold.isOpen("existing")} onToggle={() => fold.toggle("existing")}
+              summary={DELIMITER_NAMES[delimiterMode]}>
+              <div style={{ padding: "14px 0 8px" }}>
+                <p style={{ margin: "0 0 10px", fontSize: 12, color: "var(--fg-mute)" }}>How to handle images that already have a caption.</p>
                 <DelimiterControls
                   mode={delimiterMode}
                   delimiterParts={delimiterParts}
                   onChange={(m, parts) => { setDelimiterMode(m); setDelimiterParts(parts); }}
                 />
               </div>
+            </FoldSection>
 
-              {/* Subfolder */}
-              {subfolders.some((sf) => sf.path) && (
-                <div className="form-row">
-                  <div className="lbl-col">
-                    <h4>Subfolder</h4>
-                    <p>Limit to a specific subfolder. Ignored when scope is "Selected".</p>
-                  </div>
-                  <select
-                    className="select"
-                    value={activeSubfolder ?? ""}
-                    onChange={(e) => setActiveSubfolder(e.target.value || undefined)}
-                  >
-                    <option value="">All subfolders</option>
-                    {subfolders.filter((sf) => sf.path).map((sf) => (
-                      <option key={sf.path} value={sf.path}>{sf.path} ({sf.image_count})</option>
-                    ))}
-                  </select>
-                </div>
-              )}
-
-              {/* Quality Filters */}
-              <div className="form-row">
-                <div className="lbl-col">
-                  <h4>Quality filters</h4>
-                  <p>Skip images below quality criteria.</p>
-                </div>
-                <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                    <label style={{ fontSize: 12.5, color: "var(--fg-mute)", whiteSpace: "nowrap" }}>Min aesthetic score</label>
-                    <input
-                      type="number"
-                      className="input"
-                      style={{ width: 80 }}
-                      placeholder="None"
-                      min={0} max={10} step={0.5}
-                      value={minAestheticScore}
-                      onChange={(e) => setMinAestheticScore(e.target.value)}
-                    />
-                  </div>
-                  <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-                    {FLAG_OPTIONS.map((opt) => (
-                      <label key={opt.key} className="row-flex" style={{ gap: 6, cursor: "pointer", fontSize: 12.5 }}>
-                        <input
-                          type="checkbox"
-                          className="checkbox"
-                          checked={excludeFlags.has(opt.key)}
-                          onChange={(e) =>
-                            setExcludeFlags((prev) => {
-                              const next = new Set(prev);
-                              e.target.checked ? next.add(opt.key) : next.delete(opt.key);
-                              return next;
-                            })
-                          }
-                        />
-                        <span>Skip {opt.label.toLowerCase()}</span>
-                      </label>
-                    ))}
-                  </div>
-                </div>
-              </div>
-
-              {/* Options */}
-              <div className="form-row">
-                <div className="lbl-col">
-                  <h4>Options</h4>
-                  <p>Post-processing applied to each caption.</p>
-                </div>
-                <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                  {([
-                    { label: "Strip refusal phrases & identity guesses", val: stripRefusals, set: setStripRefusals },
-                    { label: "Strip thinking blocks (<think>…</think> and reasoning preambles)", val: stripThinking, set: setStripThinking },
-                    { label: "Normalise underscores in prose (word_word → word word)", val: stripUnderscores, set: setStripUnderscores },
-                    { label: "Strip hedging phrases (\"It appears to be…\" → \"…\")", val: stripHedges, set: setStripHedges },
-                    { label: "Merge redundant tags (drop \"tail\" when \"long tail\" present; tag styles only)", val: dedupeTags, set: setDedupeTags },
-                    { label: <>Save backup of previous caption to <span className="mono">.caption.bak</span></>, val: saveBackup, set: setSaveBackup, singleOnly: true },
-                    { label: "Rename files using subfolder name and increment", val: renameOnCaption, set: setRenameOnCaption, singleOnly: true },
-                  ] as { label: React.ReactNode; val: boolean; set: (v: boolean) => void; singleOnly?: boolean }[]).map((opt, i) => {
-                    // A pipeline does not support backup or rename yet. Shown
-                    // unchecked and disabled, with the stored choice kept, so a
-                    // return to a single-model run restores it.
-                    const off = isPipeline && opt.singleOnly;
-                    return (
-                      <label
-                        key={i}
-                        className="row-flex"
-                        style={{ gap: 8, cursor: off ? "not-allowed" : "pointer", opacity: off ? 0.5 : 1 }}
-                        title={off ? "Not available in a pipeline yet. Remove the extra steps to use it." : undefined}
-                      >
-                        <input
-                          type="checkbox"
-                          className="checkbox"
-                          checked={off ? false : opt.val}
-                          disabled={off}
-                          onChange={(e) => opt.set(e.target.checked)}
-                        />
-                        <span style={{ fontSize: 12.5 }}>{opt.label}</span>
-                      </label>
-                    );
-                  })}
-                  {isPipeline && (
-                    <p style={{ fontSize: 12, color: "var(--fg-mute)", margin: 0 }}>
-                      Backup and rename work in single-model runs only, not in a pipeline yet.
-                    </p>
-                  )}
-                </div>
-              </div>
-
-              {/* Detection — Florence-2 only */}
-              {selectedModel.startsWith("florence2") && (
-                <div className="form-row">
-                  <div className="lbl-col">
-                    <h4>Object Detection</h4>
-                    <p>Run bounding-box detection using the same Florence-2 model.</p>
-                  </div>
-                  <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                    <select
-                      className="select"
-                      value={detectTask}
-                      onChange={(e) => { setDetectTask(e.target.value); setDetectPrompt(""); setDetectUseCaptions(false); }}
-                    >
-                      <option value="<OD>">Object Detection (auto-detect everything)</option>
-                      <option value="<CAPTION_TO_PHRASE_GROUNDING>">Grounded Caption (draw boxes around phrases)</option>
-                    </select>
-                    {detectTask === "<CAPTION_TO_PHRASE_GROUNDING>" && (
-                      <>
-                        <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer", fontSize: 12.5 }}>
-                          <input type="checkbox" className="checkbox" checked={detectUseCaptions} onChange={(e) => { setDetectUseCaptions(e.target.checked); setDetectPrompt(""); }} />
-                          Use each image's existing caption as prompt
-                        </label>
-                        {!detectUseCaptions && (
-                          <input className="input" placeholder="Caption to ground…" value={detectPrompt} onChange={(e) => setDetectPrompt(e.target.value)} />
-                        )}
-                      </>
-                    )}
-                    {detectJobId && detectJobProgress && (
-                      <div>
-                        <div style={{ height: 4, background: "var(--surface-3)", borderRadius: 3, overflow: "hidden" }}>
-                          <div style={{ height: "100%", width: `${detectJobProgress.percent ?? 0}%`, background: "var(--accent)", transition: "width .4s" }} />
-                        </div>
-                        <p style={{ fontSize: 11, color: "var(--fg-mute)", marginTop: 4 }}>{detectJobProgress.message || "Detecting…"}</p>
-                      </div>
-                    )}
-                    <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer", fontSize: 12.5 }}>
-                      <input type="checkbox" className="checkbox" checked={detectOverwrite} onChange={(e) => setDetectOverwrite(e.target.checked)} />
-                      Overwrite existing detections
-                    </label>
-                    <button
-                      className="btn ghost sm"
-                      style={{ alignSelf: "flex-start" }}
-                      onClick={() => detectMutation.mutate()}
-                      disabled={detectMutation.isPending || !!detectJobId || !!scopeBlockedReason || (detectTask === "<CAPTION_TO_PHRASE_GROUNDING>" && !detectUseCaptions && !detectPrompt.trim())}
-                      title={scopeBlockedReason}
-                    >
-                      {detectJobId ? "Running…" : "Run Detection"}
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* Additional pipeline steps */}
-          {additionalSteps.map((step, idx) => (
-            <PipelineStepCard
-              key={step.id}
-              stepNumber={idx + 2}
-              step={step}
-              localModels={localModels}
-              wd14Models={wd14Models}
-              providers={providers}
-              ollamaModels={ollamaModels}
-              onChange={(updated) => setAdditionalSteps((prev) => prev.map((s) => s.id === step.id ? { ...s, ...updated } : s))}
-              onRemove={() => setAdditionalSteps((prev) => prev.filter((s) => s.id !== step.id))}
-            />
-          ))}
-
-          {/* Add Step button */}
-          <button
-            className="btn ghost"
-            style={{ alignSelf: "flex-start" }}
-            onClick={() => setAdditionalSteps((prev) => [...prev, {
-              id: makeStepId(),
-              model: "",
-              style: "detailed",
-              customPrompt: "",
-              wd14Threshold: 0.35,
-              providerModelInput: "",
-              delimiterMode: "overwrite",
-              delimiterParts: [",", " "],
-              usePreviousCaption: false,
-              stripRefusals: true,
-              stripThinking: false,
-              stripUnderscores: false,
-              stripHedges: false,
-              dedupeTags: false,
-              targetWidth: null,
-              targetHeight: null,
-            }])}
-          >
-            + Add Pipeline Step
-          </button>
-        </div>
-
-        {/* Right: Live progress, then the caption check */}
-        <div style={{ display: "flex", flexDirection: "column", gap: 16, minWidth: 0 }}>
-        <div className="panel">
-          <div className="panel-h"><h3>Live progress</h3></div>
-          <div className="panel-b">
-            {otherPendingJobs.length > 0 && (
-              <div style={{ display: "flex", flexDirection: "column", gap: 4, marginBottom: 12 }}>
-                {otherPendingJobs.map((qJob) => {
-                  const fallbackLabel = qJob.job_type === "caption_pipeline" ? "Pipeline" : "Caption";
+            <FoldSection title="Post-processing" open={fold.isOpen("post")} onToggle={() => fold.toggle("post")}
+              summary={postSummary}>
+              <div style={{ display: "flex", flexDirection: "column", gap: 8, padding: "14px 0 8px" }}>
+                {postOptions.map((opt, i) => {
+                  // A pipeline does not support backup or rename yet. Shown
+                  // unchecked and disabled, with the stored choice kept, so a
+                  // return to a single-model run restores it.
+                  const off = isPipeline && opt.singleOnly;
                   return (
-                    <div key={qJob.job_id} style={{
-                      display: "flex", alignItems: "center", justifyContent: "space-between",
-                      padding: "5px 10px",
-                      background: "color-mix(in srgb, var(--accent) 8%, transparent)",
-                      border: "1px solid color-mix(in srgb, var(--accent) 25%, transparent)",
-                      borderRadius: "var(--r)",
-                      fontSize: 12,
-                    }}>
-                      <span style={{ display: "flex", alignItems: "center", gap: 6, color: "var(--fg-mute)" }}>
-                        <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
-                          <circle cx="8" cy="8" r="6"/>
-                          <path d="M8 5v3l2 2"/>
-                        </svg>
-                        {qJob.label || fallbackLabel} — queued
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          useJobStore.getState().updateJob(qJob.job_id, { status: "cancelled", optimistic: true });
-                          jobsApi.cancel(qJob.job_id);
-                        }}
-                        style={{ background: "none", border: "none", cursor: "pointer", color: "var(--fg-dim)", padding: 0, lineHeight: 1, fontSize: 14 }}
-                        title="Cancel queued job"
-                      >
-                        ×
-                      </button>
-                    </div>
+                    <label
+                      key={i}
+                      className="row-flex"
+                      style={{ gap: 8, cursor: off ? "not-allowed" : "pointer", opacity: off ? 0.5 : 1 }}
+                      title={off ? "Not available in a pipeline yet. Remove the extra steps to use it." : undefined}
+                    >
+                      <input
+                        type="checkbox"
+                        className="checkbox"
+                        checked={off ? false : opt.val}
+                        disabled={off}
+                        onChange={(e) => opt.set(e.target.checked)}
+                      />
+                      <span style={{ fontSize: 12.5 }}>{opt.label}</span>
+                    </label>
                   );
                 })}
+                {isPipeline && (
+                  <p style={{ fontSize: 12, color: "var(--fg-mute)", margin: 0 }}>
+                    Backup and rename work in single-model runs only, not in a pipeline yet.
+                  </p>
+                )}
               </div>
-            )}
-            {(!jobProgress || jobProgress.status === "pending") ? (
-              currentIsAlsoPending ? (
-                <div className="empty-state" style={{ padding: "40px 20px" }}>
-                  <svg width="32" height="32" viewBox="0 0 16 16" fill="none" stroke="var(--accent)" strokeWidth="1.2">
-                    <circle cx="8" cy="8" r="6"/>
-                    <path d="M8 5v3l2 2"/>
-                  </svg>
-                  <span style={{ color: "var(--fg-dim)", fontSize: 12 }}>Queued — waiting for current job to finish</span>
-                </div>
-              ) : (
-                <div className="empty-state" style={{ padding: "40px 20px" }}>
-                  <svg width="32" height="32" viewBox="0 0 16 16" fill="none" stroke="var(--fg-soft)" strokeWidth="1.2">
-                    <path d="M4 3l8 5-8 5V3z"/>
-                  </svg>
-                  <span style={{ color: "var(--fg-dim)", fontSize: 12 }}>Run captioning to see progress here</span>
-                </div>
-              )
-            ) : (
-              <>
-                {stepIndex != null && stepTotal != null && (
-                  <div style={{ marginBottom: 10, padding: "6px 10px", background: "var(--surface-2)", borderRadius: "var(--r)", fontSize: 12, color: "var(--fg-mute)" }}>
-                    Pipeline: Step {stepIndex}/{stepTotal}
-                  </div>
-                )}
-                {jobProgress.label && (
-                  <div style={{ fontSize: 12, color: "var(--fg-mute)", marginBottom: 8, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={jobProgress.label}>
-                    {jobProgress.label}
-                  </div>
-                )}
-                <div style={{ display: "flex", alignItems: "flex-end", justifyContent: "space-between", gap: 10, marginBottom: 14 }}>
-                  <div>
-                    <div style={{ fontSize: 28, fontWeight: 600, letterSpacing: "-.02em", fontFamily: "Geist Mono, monospace" }}>
-                      {jobProgress.done ?? 0}
-                      <span style={{ color: "var(--fg-dim)", fontSize: 18 }}>/{jobProgress.total ?? 0}</span>
-                    </div>
-                    <div style={{ color: "var(--fg-mute)", fontSize: 12, marginTop: 2 }}>
-                      {isDone ? "Complete" : isFailed ? "Failed" : isCancelled ? "Stopped" : "Processing…"}
-                    </div>
-                  </div>
-                  <span className={`badge dot ${isDone ? "good" : isFailed || isCancelled ? "bad" : "info"}`}>
-                    {isDone ? "Done" : isFailed ? "Failed" : isCancelled ? "Stopped" : "Running"}
-                  </span>
-                </div>
+            </FoldSection>
 
-                <div style={{ height: 5, background: "var(--surface-3)", borderRadius: 3, overflow: "hidden" }}>
-                  <div style={{ height: "100%", width: `${jobProgress.percent ?? 0}%`, background: "linear-gradient(90deg, var(--accent-2), var(--accent))", transition: "width .4s" }} />
+            <FoldSection title="More" open={fold.isOpen("more")} onToggle={() => fold.toggle("more")}
+              summary={moreSummary}>
+              {!isPipeline && (
+                <Row title="Target resolution" help="Center-crop & resize before the model sees it.">
+                  <ResolutionPicker
+                    targetWidth={targetWidth}
+                    targetHeight={targetHeight}
+                    onChange={(w, h) => { setTargetWidth(w); setTargetHeight(h); }}
+                  />
+                </Row>
+              )}
+
+              <Row title="Tag threshold" className={isWd14 ? undefined : "dimmed"}
+                help={isWd14
+                  ? "Minimum confidence score (0–1) for a tag to be included. 0.35 is a good default."
+                  : "WD14 taggers only. Pick a tagger to use it."}>
+                <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                  <input
+                    type="range"
+                    min={0} max={1} step={0.05}
+                    value={wd14Threshold}
+                    disabled={!isWd14}
+                    aria-label="Tag threshold"
+                    onChange={(e) => setWd14Threshold(parseFloat(e.target.value))}
+                    style={{ flex: 1 }}
+                  />
+                  <span className="mono" style={{ fontSize: 13, minWidth: 36 }}>{wd14Threshold.toFixed(2)}</span>
                 </div>
+              </Row>
 
-                <div className="divider" />
-
-                <div style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 12, marginBottom: 14 }}>
-                  {(jobProgress.throughput_ips ?? 0) > 0 && (
-                    <div style={{ display: "flex", justifyContent: "space-between" }}>
-                      <span style={{ color: "var(--fg-mute)" }}>Throughput</span>
-                      <span className="mono">{jobProgress.throughput_ips!.toFixed(2)} img/s</span>
+              <Row title="Object detection" className={isFlorence ? undefined : "dimmed"}
+                help={isFlorence
+                  ? "Run bounding-box detection with the same Florence-2 model, as its own job."
+                  : "Florence-2 only. Pick a Florence-2 model to use it."}>
+                <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                  <select
+                    className="select"
+                    value={detectTask}
+                    disabled={!isFlorence}
+                    onChange={(e) => { setDetectTask(e.target.value); setDetectPrompt(""); setDetectUseCaptions(false); }}
+                  >
+                    <option value="<OD>">Object Detection (auto-detect everything)</option>
+                    <option value="<CAPTION_TO_PHRASE_GROUNDING>">Grounded Caption (draw boxes around phrases)</option>
+                  </select>
+                  {isFlorence && detectTask === "<CAPTION_TO_PHRASE_GROUNDING>" && (
+                    <>
+                      <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer", fontSize: 12.5 }}>
+                        <input type="checkbox" className="checkbox" checked={detectUseCaptions} onChange={(e) => { setDetectUseCaptions(e.target.checked); setDetectPrompt(""); }} />
+                        Use each image's existing caption as prompt
+                      </label>
+                      {!detectUseCaptions && (
+                        <input className="input" placeholder="Caption to ground…" value={detectPrompt} onChange={(e) => setDetectPrompt(e.target.value)} />
+                      )}
+                    </>
+                  )}
+                  {detectJobId && detectJobProgress && (
+                    <div>
+                      <div style={{ height: 4, background: "var(--surface-3)", borderRadius: 3, overflow: "hidden" }}>
+                        <div style={{ height: "100%", width: `${detectJobProgress.percent ?? 0}%`, background: "var(--accent)", transition: "width .4s" }} />
+                      </div>
+                      <p style={{ fontSize: 11, color: "var(--fg-mute)", marginTop: 4 }}>{detectJobProgress.message || "Detecting…"}</p>
                     </div>
                   )}
-                  {(jobProgress.vram_used_mb ?? 0) > 0 && (
-                    <div style={{ display: "flex", justifyContent: "space-between" }}>
-                      <span style={{ color: "var(--fg-mute)" }}>VRAM</span>
-                      <span className="mono">{Math.round(jobProgress.vram_used_mb! / 1024 * 10) / 10} GB used</span>
-                    </div>
-                  )}
-                  <div style={{ display: "flex", justifyContent: "space-between" }}>
-                    <span style={{ color: "var(--fg-mute)" }}>Last image</span>
-                    <span className="mono" style={{ color: "var(--fg-dim)", maxWidth: 140, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                      {jobProgress.current_item || "—"}
-                    </span>
-                  </div>
-                </div>
-
-                {jobProgress.message && !isDone && !isFailed && !isCancelled && (
-                  <div style={{ padding: "10px 12px", background: "var(--surface-2)", border: "1px solid var(--line)", borderRadius: "var(--r)", fontSize: 12, color: "var(--fg)", marginBottom: 12 }}>
-                    {jobProgress.message}
-                  </div>
-                )}
-
-                {isRunning && (
-                  <button className="btn danger" style={{ width: "100%" }} onClick={handleStop} disabled={cancelMutation.isPending}>
-                    <svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor"><rect x="3" y="3" width="10" height="10" rx="1.5"/></svg>
-                    {cancelMutation.isPending ? "Stopping…" : "Stop captioning"}
+                  <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: isFlorence ? "pointer" : "default", fontSize: 12.5 }}>
+                    <input type="checkbox" className="checkbox" checked={detectOverwrite} disabled={!isFlorence} onChange={(e) => setDetectOverwrite(e.target.checked)} />
+                    Overwrite existing detections
+                  </label>
+                  <button
+                    className="btn ghost sm"
+                    style={{ alignSelf: "flex-start" }}
+                    onClick={() => detectMutation.mutate()}
+                    disabled={!isFlorence || detectMutation.isPending || !!detectJobId || !!scopeBlockedReason || (detectTask === "<CAPTION_TO_PHRASE_GROUNDING>" && !detectUseCaptions && !detectPrompt.trim())}
+                    title={!isFlorence ? "Florence-2 only" : scopeBlockedReason}
+                  >
+                    {detectJobId ? "Running…" : "Run Detection"}
                   </button>
-                )}
+                </div>
+              </Row>
+            </FoldSection>
 
-                {isDone && failedCount === 0 && (
-                  <p style={{ color: "var(--good)", fontSize: 12, marginTop: 8 }}>✓ Captioning complete</p>
-                )}
-                {isDone && failedCount > 0 && (
-                  <div style={{
-                    marginTop: 10,
-                    padding: "10px 12px",
-                    background: "color-mix(in srgb, var(--warn) 10%, transparent)",
-                    border: "1px solid color-mix(in srgb, var(--warn) 35%, transparent)",
-                    borderRadius: "var(--r)",
-                    fontSize: 12,
-                  }}>
-                    <div style={{ color: "var(--warn)", fontWeight: 600, marginBottom: 4 }}>
-                      ⚠ {failedCount} image{failedCount !== 1 ? "s" : ""} failed
-                    </div>
-                    <div style={{ color: "var(--fg-mute)", lineHeight: 1.5 }}>
-                      {failureSummary ?? "The API returned an error (e.g. rate limiting or temporary outage)."}
-                      {" "}Re-run with "Uncaptioned only" scope to retry skipped images.
-                    </div>
-                  </div>
-                )}
-                {isFailed && <p style={{ color: "var(--bad)", fontSize: 12, marginTop: 8 }}>✗ Captioning failed</p>}
-                {isCancelled && <p style={{ color: "var(--warn)", fontSize: 12, marginTop: 8 }}>⏹ Captioning stopped</p>}
-              </>
-            )}
+            <FoldSection title="Pipeline" open={fold.isOpen("pipeline")} onToggle={() => fold.toggle("pipeline")}
+              summary={pipelineSummary}>
+              <div style={{ display: "flex", flexDirection: "column", gap: 10, padding: "14px 0 8px" }}>
+                <p style={{ margin: 0, fontSize: 12, color: "var(--fg-mute)" }}>
+                  Each step runs after the one before it, on the same images. The settings above are step 1.
+                </p>
+                {additionalSteps.map((step, idx) => (
+                  <PipelineStepCard
+                    key={step.id}
+                    stepNumber={idx + 2}
+                    step={step}
+                    localModels={localModels}
+                    wd14Models={wd14Models}
+                    providers={providers}
+                    ollamaModels={ollamaModels}
+                    onChange={(updated) => setAdditionalSteps((prev) => prev.map((s) => s.id === step.id ? { ...s, ...updated } : s))}
+                    onRemove={() => setAdditionalSteps((prev) => prev.filter((s) => s.id !== step.id))}
+                  />
+                ))}
+                <button
+                  className="btn ghost"
+                  style={{ alignSelf: "flex-start" }}
+                  onClick={() => setAdditionalSteps((prev) => [...prev, {
+                    id: makeStepId(),
+                    model: "",
+                    style: "detailed",
+                    customPrompt: "",
+                    wd14Threshold: 0.35,
+                    providerModelInput: "",
+                    delimiterMode: "overwrite",
+                    delimiterParts: [",", " "],
+                    usePreviousCaption: false,
+                    stripRefusals: true,
+                    stripThinking: false,
+                    stripUnderscores: false,
+                    stripHedges: false,
+                    dedupeTags: false,
+                    targetWidth: null,
+                    targetHeight: null,
+                  }])}
+                >
+                  + Add Pipeline Step
+                </button>
+              </div>
+            </FoldSection>
           </div>
+
+          <aside className="cap-rail" aria-label="Run captioning">
+            <div className="panel" style={{ padding: 16, display: "flex", flexDirection: "column", gap: 10 }}>
+              <div data-testid="caption-run-count" style={{ fontSize: 13, color: "var(--fg-mute)" }}>
+                {runCount === null ? "Counting…"
+                  : <><span className="rail-count" style={{ color: "var(--fg)" }}>{runCount.toLocaleString()}</span> image{runCount === 1 ? "" : "s"} to caption</>}
+              </div>
+              <input
+                className="input"
+                type="text"
+                placeholder="Job label (optional)"
+                value={jobLabel}
+                onChange={(e) => setJobLabel(e.target.value)}
+                title="Optional name shown in the job queue"
+              />
+              <button
+                className="btn primary"
+                style={{ justifyContent: "center" }}
+                onClick={() => runMutation.mutate()}
+                disabled={!!runBlockedReason || runMutation.isPending}
+                title={runBlockedReason}
+              >
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6">
+                  <path d="M4 3l8 5-8 5V3z"/>
+                </svg>
+                {runMutation.isPending ? "Starting…" : isPipeline ? `Run Pipeline (${additionalSteps.length + 1} steps)` : "Run captioning"}
+              </button>
+            </div>
+            <CaptionLiveProgress
+              jobProgress={jobProgress}
+              queued={otherPendingJobs}
+              currentIsAlsoPending={currentIsAlsoPending}
+              onStop={() => cancelMutation.mutate()}
+              stopping={cancelMutation.isPending}
+            />
+            {datasetId && (
+              <LastRun
+                datasetId={datasetId}
+                jobTypes={["caption", "caption_pipeline"]}
+                refreshKey={`${effectiveJobId ?? ""}:${jobProgress?.status ?? ""}`}
+                testId="caption-last-run"
+                describe={(job) => {
+                  // A pipeline's items are images × steps; its config holds the steps.
+                  const steps = Array.isArray(job.config.steps) ? Math.max(1, job.config.steps.length) : 1;
+                  const name = job.label ?? (job.job_type === "caption_pipeline" ? "Pipeline" : "Captioning");
+                  return `${name} · ${Math.floor(job.done_items / steps)}/${Math.round(job.total_items / steps)} images`;
+                }}
+              />
+            )}
+          </aside>
         </div>
-        {/* Keyed: a pane can switch dataset without a remount, and the panel's job is one dataset's. */}
-        {datasetId && <CheckCaptionsPanel key={datasetId} datasetId={datasetId} />}
-        </div>
+      </div>
+
+      <div id={panelId("check")} role="tabpanel" aria-labelledby={tabId("check")} hidden={mode !== "check"}
+        data-testid="check-captions">
+        {/* Keyed: a pane can switch dataset without a remount, and the mode's job is one dataset's. */}
+        {datasetId && (
+          <CheckCaptionsMode
+            key={datasetId}
+            datasetId={datasetId}
+            selectedIds={selectedIdsForDataset}
+            filters={{
+              subfolders, activeSubfolder, setActiveSubfolder,
+              minAestheticScore, setMinAestheticScore, excludeFlags, setExcludeFlags,
+            }}
+            fold={fold}
+          />
+        )}
       </div>
 
       {showResetConfirm && (
@@ -1474,7 +1150,7 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
           title="Reset to defaults"
           message={
             isPipeline
-              ? "This clears your remembered captioning configuration and reverts every field to its Settings-configured default, including the pipeline steps below Step 1 — they will be removed. This cannot be undone."
+              ? "This clears your remembered captioning configuration and reverts every field to its Settings-configured default, including the pipeline steps after step 1 — they will be removed. This cannot be undone."
               : "This clears your remembered captioning configuration and reverts every field to its Settings-configured default."
           }
           confirmLabel="Reset"
@@ -1482,261 +1158,6 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
           onConfirm={handleResetToDefaults}
           onCancel={() => setShowResetConfirm(false)}
         />
-      )}
-    </div>
-  );
-}
-
-function PipelineStepCard({
-  stepNumber, step, localModels, wd14Models, providers, ollamaModels, onChange, onRemove,
-}: {
-  stepNumber: number;
-  step: StepConfig;
-  localModels: ModelInfo[];
-  wd14Models: Wd14ModelInfo[];
-  providers: ProviderOut[];
-  ollamaModels: OllamaModel[];
-  onChange: (updated: Partial<StepConfig>) => void;
-  onRemove: () => void;
-}) {
-  const [expanded, setExpanded] = useState(true);
-  const [savingPreset, setSavingPreset] = useState(false);
-  const [presetName, setPresetName] = useState("");
-  const { presets, emptyMessage: presetsEmptyMessage, save: savePreset, remove: removePreset } = usePromptPresets();
-
-  const isStepWd14 = step.model.startsWith("wd14:");
-  const isStepOAI = step.model.startsWith("openai_compat:");
-  const stepModelType = modelType(step.model);
-  const stepStyles = isStepWd14 ? [] : (stepModelType ? (STYLE_LABELS[stepModelType] ?? []) : []);
-  const stepProvider = isStepOAI ? providers.find((p) => step.model === `openai_compat:${p.id}`) : undefined;
-  const stepResolvedModel = isStepOAI ? resolveModelId(step.model, step.providerModelInput) : step.model;
-
-  // `captionModelIds` takes the endpoint payload; the card is handed its four lists
-  // already unpacked, so rebuild the shape here rather than take a new prop. An empty
-  // `localModels` means that payload has not resolved yet — the static caption registry
-  // is never empty — which is this card's stand-in for the page effect's
-  // `if (!modelsData) return`, keeping the informational note off the first paint.
-  const offeredIds = captionModelIds(
-    { local_models: localModels, ollama_models: ollamaModels, wd14_models: wd14Models, openai_compat_models: [] },
-    providers,
-  );
-
-  async function handleSavePreset() {
-    if (!presetName.trim()) return;
-    // Mirrors `PromptPresetManager`: a preset with no model, loaded into a surface whose
-    // preset loader sets the model, hands that surface an id the backend refuses.
-    if (!step.model) return;
-    if (!(await savePreset({ name: presetName.trim(), model: step.model, style: step.style, prompt: step.customPrompt }))) return;
-    setPresetName("");
-    setSavingPreset(false);
-    toast.success("Preset saved");
-  }
-
-  return (
-    <div className="panel">
-      <div
-        className="panel-h"
-        style={{ background: "var(--surface-2)", cursor: "pointer" }}
-        onClick={() => setExpanded((v) => !v)}
-      >
-        <h3>Step {stepNumber}</h3>
-        <div style={{ flex: 1 }} />
-        {step.model && <span className="badge solid mono" style={{ fontSize: 10.5 }}>{step.model.split(":")[0]}</span>}
-        <svg
-          width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.6"
-          style={{ flexShrink: 0, opacity: 0.5, transform: expanded ? "rotate(180deg)" : "none", transition: "transform .15s" }}
-        >
-          <path d="M2 3.5l3 3 3-3"/>
-        </svg>
-        <button className="icon-btn" style={{ color: "var(--bad)" }} onClick={(e) => { e.stopPropagation(); onRemove(); }} title="Remove step">×</button>
-      </div>
-      {expanded && (
-        <div style={{ padding: "4px 22px" }}>
-          <div className="form-row">
-            <div className="lbl-col">
-              <h4>Model</h4>
-            </div>
-            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-              <StepModelPicker
-                selectedModel={step.model}
-                setSelectedModel={(v) => onChange({ model: v, style: "detailed", customPrompt: "" })}
-                providerModelInput={step.providerModelInput}
-                setProviderModelInput={(v) => onChange({ providerModelInput: v })}
-                localModels={localModels}
-                wd14Models={wd14Models}
-                providers={providers}
-                ollamaModels={ollamaModels}
-              />
-              <ModelNote
-                model={stepResolvedModel}
-                listedId={step.model}
-                offeredIds={offeredIds}
-                modelsLoaded={localModels.length > 0}
-              />
-            </div>
-          </div>
-
-          {isStepWd14 && (
-            <div className="form-row">
-              <div className="lbl-col"><h4>Threshold</h4></div>
-              <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                <input type="range" min={0} max={1} step={0.05} value={step.wd14Threshold} onChange={(e) => onChange({ wd14Threshold: parseFloat(e.target.value) })} style={{ flex: 1 }} />
-                <span className="mono" style={{ fontSize: 13, minWidth: 36 }}>{step.wd14Threshold.toFixed(2)}</span>
-              </div>
-            </div>
-          )}
-
-          {stepStyles.length > 0 && (
-            <div className="form-row">
-              <div className="lbl-col"><h4>Style</h4></div>
-              <div className="row-flex">
-                {stepStyles.map((s) => (
-                  <button key={s} className={`btn sm${step.style === s ? " primary" : ""}`} onClick={() => onChange({ style: s })}>{s}</button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {!isStepWd14 && (
-            <div className="form-row">
-              <div className="lbl-col">
-                <h4>Presets</h4>
-                <p>Saved prompt &amp; style configurations.</p>
-              </div>
-              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                {presets.length === 0 ? (
-                  <p style={{ fontSize: 12, color: "var(--fg-dim)", margin: 0 }}>{presetsEmptyMessage}</p>
-                ) : (
-                  <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-                    {presets.map((p) => (
-                      <div key={p.id} style={{ display: "flex", gap: 6, alignItems: "center" }}>
-                        <button
-                          className="btn ghost sm"
-                          style={{ flex: 1, justifyContent: "flex-start", textAlign: "left" }}
-                          onClick={() => { onChange({ customPrompt: p.prompt, style: p.style }); toast.success(`Loaded "${p.name}"`); }}
-                        >
-                          <span style={{ fontWeight: 500 }}>{p.name}</span>
-                          <span style={{ color: "var(--fg-dim)", fontSize: 10.5, marginLeft: 6 }}>{p.style}</span>
-                        </button>
-                        <button
-                          className="btn ghost sm"
-                          style={{ color: "var(--bad)", flexShrink: 0 }}
-                          onClick={() => removePreset(p.id)}
-                          title="Delete preset"
-                        >
-                          ×
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-                {savingPreset ? (
-                  <div style={{ display: "flex", gap: 6 }}>
-                    <input
-                      className="input"
-                      placeholder="Preset name…"
-                      value={presetName}
-                      onChange={(e) => setPresetName(e.target.value)}
-                      onKeyDown={(e) => { if (e.key === "Enter") handleSavePreset(); if (e.key === "Escape") setSavingPreset(false); }}
-                      autoFocus
-                      style={{ flex: 1 }}
-                    />
-                    <button className="btn sm primary" disabled={!presetName.trim()} onClick={handleSavePreset}>OK</button>
-                    <button className="btn sm ghost" onClick={() => setSavingPreset(false)}>Cancel</button>
-                  </div>
-                ) : (
-                  <button className="btn ghost sm" onClick={() => { setPresetName(""); setSavingPreset(true); }} style={{ alignSelf: "flex-start" }}>
-                    + Save current as preset
-                  </button>
-                )}
-              </div>
-            </div>
-          )}
-
-          {!isStepWd14 && (
-            <div className="form-row">
-              <div className="lbl-col">
-                <h4>Prompt</h4>
-                <p>Use <span className="mono" style={{ fontSize: 11 }}>{"{previous_caption}"}</span> to reference the previous step's output.</p>
-              </div>
-              <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                {takesPrompt(step.model) && (
-                  <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12.5, cursor: "pointer" }}>
-                    <input
-                      type="checkbox"
-                      checked={step.usePreviousCaption}
-                      onChange={(e) => onChange({ usePreviousCaption: e.target.checked })}
-                    />
-                    Include previous caption
-                  </label>
-                )}
-                <textarea
-                  className="input"
-                  style={{ height: 80 }}
-                  value={step.customPrompt}
-                  onChange={(e) => onChange({ customPrompt: e.target.value })}
-                  placeholder="Optional additional instructions…"
-                />
-              </div>
-            </div>
-          )}
-
-          {!isStepWd14 && (
-            <div className="form-row">
-              <div className="lbl-col">
-                <h4>Target resolution</h4>
-                <p>Center-crop &amp; resize before inference.</p>
-              </div>
-              <ResolutionPicker
-                targetWidth={step.targetWidth}
-                targetHeight={step.targetHeight}
-                onChange={(w, h) => onChange({ targetWidth: w, targetHeight: h })}
-              />
-            </div>
-          )}
-
-          <div className="form-row">
-            <div className="lbl-col">
-              <h4>Existing captions</h4>
-              <p>How to handle images that already have a caption.</p>
-            </div>
-            <DelimiterControls
-              mode={step.delimiterMode}
-              delimiterParts={step.delimiterParts}
-              onChange={(m, parts) => onChange({ delimiterMode: m, delimiterParts: parts })}
-            />
-          </div>
-
-          <div className="form-row">
-            <div className="lbl-col">
-              <h4>Post-processing</h4>
-            </div>
-            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-              {([
-                { label: "Strip refusal phrases", key: "stripRefusals" as const },
-                { label: "Strip thinking blocks", key: "stripThinking" as const },
-                { label: "Normalise underscores (word_word → word word)", key: "stripUnderscores" as const },
-                { label: "Strip hedging phrases", key: "stripHedges" as const },
-                { label: "Merge redundant tags (tag styles only)", key: "dedupeTags" as const },
-              ] as { label: string; key: keyof StepConfig }[]).map((opt) => (
-                <label key={opt.key} style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12.5, cursor: "pointer" }}>
-                  <input
-                    type="checkbox"
-                    checked={!!step[opt.key]}
-                    onChange={(e) => onChange({ [opt.key]: e.target.checked })}
-                  />
-                  {opt.label}
-                </label>
-              ))}
-            </div>
-          </div>
-
-          {stepProvider?.is_remote && (
-            <p style={{ fontSize: 11.5, color: "var(--warn)", margin: "0 0 8px" }}>
-              Remote API — images will be sent to {stepProvider.base_url}
-            </p>
-          )}
-        </div>
       )}
     </div>
   );

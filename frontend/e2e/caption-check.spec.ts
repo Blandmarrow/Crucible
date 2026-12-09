@@ -41,6 +41,7 @@ test('check captions: logprobs gate, a run, the no filter and the stale line', a
 
     // Captioning page: gate on the logprobs check, then run.
     await page.goto(`/datasets/${ds.id}/captioning`)
+    await page.getByRole('tab', { name: 'Check captions' }).click()
     const panel = page.getByTestId('check-captions')
     await expect(panel.getByTestId('logprobs-check-verdict')).toHaveText('not checked')
     await panel.getByRole('button', { name: 'Check logprobs' }).click()

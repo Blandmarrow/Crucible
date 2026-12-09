@@ -9,6 +9,7 @@ import { usePaneNavigate } from "../../hooks/usePaneNavigate";
 import { useJobSSE } from "../../hooks/useSSE";
 import { useJobStore } from "../../store/jobStore";
 import { apiErrorDetail } from "../../utils/apiError";
+import { CAPTIONING_MODE_KEY } from "../../constants/storage";
 
 interface Props {
   datasetId: string;
@@ -59,6 +60,9 @@ export default function CaptionCheckButton({ datasetId, imageId, hasCaption, dir
 
   const toCaptioning = (why: string) => {
     toast(why);
+    // Open the page in Check mode, where the model is picked. Before the page mounts, so
+    // its first render reads it; a pane has no URL to carry it in.
+    try { localStorage.setItem(CAPTIONING_MODE_KEY, "check"); } catch { /* best effort */ }
     go(`/datasets/${datasetId}/captioning`, { page: "captioning", datasetId });
   };
 

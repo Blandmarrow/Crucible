@@ -237,18 +237,29 @@ estimate is a count before the start and a time left while running.
   off) matched on the model name with every separator dropped, the probe's `thinking`, and
   the side being `MEASURED_SIDE`. A heuristic, since servers spell one model many ways; it
   marks a recommendation and decides nothing.
-- **`CheckCaptionsPanel`** (`frontend/src/components/captioning/`) sits under Live progress
-  on `CaptioningPage`, outside the caption form's state. Its provider and model come from
-  `CheckModelPicker` and the `useCheckChoice` hook, below. The count is one
-  `POST /captioning/check/preview` keyed under `["images", datasetId]`, so the TopBar's
-  refresh at the job's end covers it.
+- **`CheckCaptionsMode`** (`frontend/src/components/captioning/`) is `CaptioningPage`'s
+  Check mode (review-pass step 4; the page's layout is `docs/dev/captioning/jobs.md`
+  § The page's two modes). It holds its own job state; the page hands it the selection and
+  the "Which images" filters, which both modes share (the user's ruling of 2026-12-09).
+  Its provider and model come from `CheckModelPicker` and the `useCheckChoice` hook, below.
+- **Its four options** map onto the start's modes: *Unchecked or changed* is the default
+  `needs_check`; *Selected* sends `image_ids`, and `recheck_all` only when its Ask again box is
+  ticked, as the gallery dialog does (the user's ruling of 2026-12-09); *Answered "no"* is `answered_no`; *Re-check all* is `recheck_all`.
+  The subfolder goes with every option but Selected; the score floor and skip flags with
+  all four. The choice is `CAPTION_CHECK_SCOPE_KEY`, per browser.
+- **The counts** are two `POST /captioning/check/preview` calls with the filters, debounced:
+  one over the dataset (`needs_check`, `answered_no`, `captioned` count three options) and
+  one over the selection (its `needs_check`, or `captioned` with Ask again). Both are keyed under `["caption-counts", datasetId]`
+  rather than `["images", datasetId]`, which a running caption job invalidates per image; a
+  check's end and a followed caption job's end recount them.
   The time left is the job's own rate since the first running event the panel saw, read in a
   `useJobStore.subscribe` callback. The job row (`GET /jobs/{id}`) gives the tallies, which
   SSE does not carry, and stands in for the status once `jobStore` drops a finished job
   after its five minutes; it is fetched on the server's terminal event, never on Stop's
   optimistic one, when the row still says running. A row with no `checked` key (failed
-  before it asked anything) shows no tallies. The panel is keyed on the dataset, since a
-  pane switches dataset without a remount.
+  before it asked anything) shows no tallies. The mode is keyed on the dataset, since a
+  pane switches dataset without a remount. Its "Last run" line is the newest finished
+  `caption_check` job of the dataset, from `GET /jobs/?dataset_id=…&job_type=…`.
 - **`CheckModelPicker` and `useCheckChoice`** (`frontend/src/hooks/`) are shared by the panel
   and the two entry points below. Any model of a listed provider can be typed into
   `ModelPicker`, and the passed ones show as buttons. `LogprobsCheck` (`ToolCheck`'s twin,
@@ -268,7 +279,9 @@ estimate is a count before the start and a time left while running.
   failed job, or the one image failing inside a completed one) and lets the job id go: kept,
   it would read as running again once `jobStore` drops the finished job after five minutes. It is disabled while the caption draft is unsaved, since the job
   reads the saved caption, and with no remembered, passed model (or on a 409) it opens the
-  Captioning page instead of guessing a provider to send the image to.
+  Captioning page instead of guessing a provider to send the image to. It sets
+  `CAPTIONING_MODE_KEY` to `check` first, so the page opens in Check mode; a pane has no
+  URL to carry the mode in.
 - **Settings → LLM Providers** has the Send images box and, on each row that sends images, a
   `LogprobsCheck` for the default model. The form sends `send_images` only once ticked or
   unticked, since sending the stored value back would keep it through the URL change that

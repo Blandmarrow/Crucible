@@ -1,6 +1,6 @@
 # Caption jobs
 
-This file covers what a caption job does with a model's output: the post-processing and merge fields on `CaptionJobRequest` and `PipelineStep`, the `has_ai_artifacts` flag, tag-producing styles, job queuing, requests in flight (several remote requests at once), which job the CaptioningPage panel binds to, and keeping sidecar writes off the event loop. How a failed caption is counted and kept durable (timeouts, empty captions, `result_data`) is `docs/dev/captioning/failures.md`. Which models a request may name is `docs/dev/captioning/model-picker.md`; the `openai_compat:` provider rows and their client are `docs/dev/llm-providers.md`.
+This file covers what a caption job does with a model's output: the post-processing and merge fields on `CaptionJobRequest` and `PipelineStep`, the `has_ai_artifacts` flag, tag-producing styles, job queuing, requests in flight (several remote requests at once), which job the CaptioningPage panel binds to, the page's Write and Check modes and the preview count behind its run rail, and keeping sidecar writes off the event loop. How a failed caption is counted and kept durable (timeouts, empty captions, `result_data`) is `docs/dev/captioning/failures.md`. Which models a request may name is `docs/dev/captioning/model-picker.md`; the `openai_compat:` provider rows and their client are `docs/dev/llm-providers.md`.
 
 ### Captioning post-processing
 
@@ -58,6 +58,48 @@ The backend `asyncio.Queue` in `workers/job_queue.py` runs caption and pipeline 
 
 The frontend tracks all submitted job IDs in `submittedJobIds: string[]`; `submittedActiveJobId` is the oldest non-terminal entry (gated only by `seenTerminalJobIds` ref, not live store status, to avoid the effectiveJobId race where the gallery invalidation never fires) — and **falls back to the most recently submitted id when every entry is terminal**, which is what keeps the panel bound long enough to render its own Done state. Without that fallback `effectiveJobId` went null on the first re-render after completion (the terminal effect mutates a ref, so the drop landed on whatever render its `invalidateQueries` triggered), the panel unmounted back to "Run captioning to see progress here", and both the "✓ Captioning complete" line and the amber failed-images badge were unreachable — confirmed with a `MutationObserver` over the whole run, not just by polling. Starting another job puts a non-terminal id back at the front of the `find`, and `submittedJobIds` resets on remount, so nothing stale is resurrected. `otherPendingJobs` (the queue list displayed in the CaptioningPage live-progress panel) is derived from `allActiveJobs` (the persistent Zustand store), not from `submittedJobIds`, so the list survives navigation/remount. `globalCaptionJob` (the fallback when `submittedActiveJobId` is null) also includes `"pending"` status for the same reason. Cancelling a pending job in either `CaptioningPage` or `TopBar` calls `useJobStore.getState().updateJob(id, { status: "cancelled" })` optimistically before the API call so the job disappears from the queue list immediately without waiting for an SSE event.
 
+
+### The page's two modes
+
+`CaptioningPage` has a **Write** and a **Check** mode (the M12 review pass's step 4; its
+rulings are in `docs/dev/review-pass-plan/README.md` until the pass is folded into decision 21). Both stay mounted and the hidden one gets the
+`hidden` attribute, so a job either follows is still followed while the other shows; the
+mode is `CAPTIONING_MODE_KEY`, per browser. Check mode is `CheckCaptionsMode`
+(`docs/dev/analyst/caption-check.md` § The panel). The rest of this section is Write mode.
+
+- **Fold sections.** The settings are `FoldSection`s whose open state is
+  `CAPTIONING_SECTIONS_KEY`, through `hooks/useFoldState.ts`, both modes in one blob. A
+  closed section shows a summary the page derives (`utils/captionScope.ts` builds the
+  "Which images" one). The model picker and the pipeline's step card live in
+  `components/captioning/` (`StepModelPicker`, `PipelineStepCard`); prompt presets are
+  `components/caption/PresetChips.tsx`, above the prompt, in step 1 and in each step card.
+- **"Which images"** is `components/captioning/WhichImages.tsx`, shared with Check mode.
+  The option is the mode's own (Write's `scope` stays in the server-saved workflow); the
+  subfolder, score floor and skip flags are one set per dataset, the existing
+  `CAPTIONING_FILTERS_PREFIX` blob, read by both (the user's ruling of 2026-12-09).
+- **The tag threshold and object detection are always drawn**, dimmed and disabled unless
+  the model is `wd14:` or `florence2*`. Target resolution keeps its old rule: hidden in a
+  pipeline, where each extra step has its own.
+- **The run rail's count is `POST /captioning/preview`.** `_caption_scope_stmt` and
+  `_caption_id_chunks` in `routers/captioning.py` build the scope for `/run`, `/pipeline`
+  and `/preview` alike, so the count is what Run queues: `queued` is `uncaptioned` when
+  `not overwrite and delimiter_mode == "overwrite"`, else `images`. The page sends its own
+  `overwrite` and step 1's mode, so the same call serves a pipeline. It calls once over the
+  dataset (whose `images` and `uncaptioned` also count the options) and once over the
+  selection, debounced. Each option shows what Run would queue with it (Uncaptioned only
+  counts every image under Append or Prepend). They are keyed under
+  `["caption-counts", datasetId]`, not `["images", datasetId]`: a running job invalidates
+  that on every image, and each count is a full scan. A followed job's end (completed,
+  failed or stopped) and a check's end invalidate the key instead. `backend/tests/test_caption_preview.py` pins `queued`
+  against the `total_items` of the job a start creates.
+- **The rail is sticky, so the page is its own scroller** (`height: 100%`, as ComfyPage
+  is): outside pane mode `main` scrolls, and with the page div's `overflowY: auto` the
+  sticky `top` counted from a div that never scrolled. Below 875px a container query puts
+  the rail first instead of under every section.
+- **"Last run"** (`LastRun.tsx`) is the newest finished job of the rail's types for the
+  dataset, `GET /jobs/?dataset_id=…&job_type=caption,caption_pipeline&status=…&limit=1`.
+  The query key carries the followed job's status, so a run that just ended appears. Old
+  jobs are swept (`sweep_old_jobs`), so a dataset can honestly show none.
 
 ### Sidecar writes never run on the event loop
 

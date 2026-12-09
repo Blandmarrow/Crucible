@@ -102,7 +102,8 @@ def test_takes_prompt_mirrors_the_frontend():
 
 
 def test_the_provider_model_is_joined_as_the_page_joins_it():
-    src = (Path(__file__).parents[2] / "frontend" / "src" / "pages" / "CaptioningPage.tsx").read_text(encoding="utf-8")
+    # `resolveModelId` lives beside `captionBackend` since the page's Write/Check split.
+    src = (_CONSTANTS / "captionModels.ts").read_text(encoding="utf-8")
     body = re.search(r"function resolveModelId\(.*?\{(.*?)\n\}", src, re.S).group(1)
     assert 'base.startsWith("openai_compat:") && providerModelInput' in body
     assert "return `${base}:${providerModelInput}`" in body

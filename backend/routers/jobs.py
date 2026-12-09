@@ -37,9 +37,12 @@ async def list_jobs(
         None, description="Comma-separated subset of: " + ", ".join(JOB_STATUSES)
     ),
     ids: str | None = Query(None, description=f"Comma-separated job ids, at most {MAX_IDS_FILTER}"),
+    dataset_id: str | None = Query(None),
+    job_type: str | None = Query(None, description="Comma-separated job types"),
     db: AsyncSession = Depends(get_db),
 ):
-    """Newest first. `status` and `ids` are ANDed; both feed the client's reconcile
+    """Newest first. `status`, `ids`, `dataset_id` and `job_type` are ANDed. An unknown job
+    type matches nothing (job types are not a closed list). `status` and `ids` feed the client's reconcile
     (`frontend/src/utils/jobReconcile.ts`), which catches up on terminal events an
     SSE gap lost."""
     query = select(BackgroundJob)
@@ -49,6 +52,14 @@ async def list_jobs(
         if unknown:
             raise HTTPException(422, f"Unknown job status: {', '.join(unknown)}")
         query = query.where(BackgroundJob.status.in_(statuses))
+    if dataset_id is not None:
+        query = query.where(BackgroundJob.dataset_id == dataset_id)
+    types = _csv(job_type)
+    if job_type is not None:
+        # A `job_type` naming nothing matches nothing, never "no filter".
+        if not types:
+            return []
+        query = query.where(BackgroundJob.job_type.in_(types))
     id_list = _csv(ids)
     if ids is not None:
         # An `ids` filter naming nothing matches nothing — never "no filter".

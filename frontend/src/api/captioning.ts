@@ -80,6 +80,28 @@ export interface CaptionPipelineParams {
   label?: string;
 }
 
+/** A caption job's scope, counted (`POST /captioning/preview`) with the same query a
+ *  start runs, so the run rail's count is what Run queues. `overwrite` and
+ *  `delimiter_mode` decide whether captioned images count, as they do for `/run`. */
+export interface CaptionPreviewParams {
+  dataset_id: string;
+  image_ids?: string[];
+  subfolder?: string;
+  min_aesthetic_score?: number;
+  exclude_flags?: string[];
+  overwrite: boolean;
+  delimiter_mode: DelimiterMode;
+}
+
+export interface CaptionPreview {
+  /** Every image in the scope, captioned or not. */
+  images: number;
+  /** The scope's images with an empty caption. */
+  uncaptioned: number;
+  /** What a start with the same fields would queue. */
+  queued: number;
+}
+
 /** One model's logprobs-check verdict, as the caption check's panel lists it. */
 export interface CheckModel {
   model: string;
@@ -126,6 +148,8 @@ export interface CaptionCheckParams extends CaptionCheckScope {
   recheck_all?: boolean;
   /** Only the images whose current answer is "no". Not with `recheck_all`. */
   answered_no?: boolean;
+  /** The job's name in the queue; the server makes one when this is empty. */
+  label?: string;
 }
 
 /** Counts of captioned images in a scope (`POST /captioning/check/preview`). */
@@ -148,6 +172,8 @@ export const captioningApi = {
     client.post<{ job_id: string; total: number }>("/captioning/run", params).then((r) => r.data),
   pipeline: (params: CaptionPipelineParams) =>
     client.post<{ job_id: string; total: number }>("/captioning/pipeline", params).then((r) => r.data),
+  preview: (params: CaptionPreviewParams) =>
+    client.post<CaptionPreview>("/captioning/preview", params).then((r) => r.data),
   unloadModel: (model_id: string) => client.delete(`/captioning/model/${model_id}/unload`),
   checkOptions: () =>
     client.get<CheckOptions>("/captioning/check/options").then((r) => r.data),

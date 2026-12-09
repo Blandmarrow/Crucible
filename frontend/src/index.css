@@ -312,6 +312,69 @@
   .model-row .mr-desc { color: var(--fg-mute); font-size: 11.5px; margin-top: 2px; }
   .model-row .mr-vram { margin-left: auto; font: 500 11px "Geist Mono", monospace; color: var(--fg-mute); flex-shrink: 0; }
 
+  /* ── Chips: a pressable pill (a prompt preset, a skip flag). `.on` is pressed. ── */
+  .chip {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 4px 10px; border-radius: 14px; font: inherit; font-size: 12px;
+    border: 1px solid var(--line-2); background: transparent; color: var(--fg-mute);
+    cursor: pointer; white-space: nowrap; transition: border-color .12s, color .12s, background .12s;
+  }
+  .chip:hover { color: var(--fg); border-color: var(--fg-dim); }
+  .chip.on { border-color: var(--accent); color: var(--accent-text); background: var(--accent-glow); }
+  .chip .chip-sub { opacity: .7; font-size: 11px; }
+  .chip-load { padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; display: inline-flex; gap: 6px; align-items: baseline; }
+  .chip:focus-visible, .chip-load:focus-visible, .chip-x:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .chip-x { padding: 0 2px; border: 0; background: none; color: inherit; opacity: .55; cursor: pointer; font: inherit; line-height: 1; }
+  .chip-x:hover { opacity: 1; color: var(--bad); }
+
+  /* ── Fold sections: a panel whose header opens and closes it (FoldSection.tsx) ── */
+  .fold-h {
+    width: 100%; display: flex; align-items: center; gap: 10px;
+    padding: 12px 18px; background: none; border: 0; color: var(--fg);
+    font: inherit; text-align: left; cursor: pointer;
+  }
+  .fold-title { margin: 0; font: inherit; }
+  .fold-h .fold-name { font-size: 13px; font-weight: 600; flex-shrink: 0; }
+  .fold-h:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: var(--r-lg); }
+  .fold-h .fold-chev { width: 10px; color: var(--fg-dim); flex-shrink: 0; transition: transform .15s; }
+  .fold-h[aria-expanded="true"] .fold-chev { transform: rotate(90deg); }
+  .fold-h .fold-sum {
+    margin-left: auto; min-width: 0; font-size: 12px; color: var(--fg-mute);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .fold-b { padding: 0 22px 8px; border-top: 1px solid var(--line); }
+
+  /* ── Segmented switch: two or three exclusive modes (the Captioning page's Write / Check) ── */
+  .seg { display: inline-flex; gap: 3px; padding: 3px; background: var(--surface-1); border: 1px solid var(--line); border-radius: var(--r-lg); }
+  .seg > button {
+    font: inherit; font-size: 13px; font-weight: 500; padding: 6px 16px; border: 0; border-radius: var(--r);
+    background: transparent; color: var(--fg-mute); cursor: pointer;
+  }
+  .seg > button[aria-selected="true"] { background: var(--surface-3); color: var(--fg); }
+
+  /* ── Scope options: a radio row drawn as buttons, each with a count ── */
+  .scope-opt {
+    display: inline-flex; align-items: center; gap: 8px; padding: 7px 12px;
+    border: 1px solid var(--line-2); border-radius: var(--r); cursor: pointer; font-size: 12.5px;
+  }
+  .scope-opt:has(input:checked) { border-color: var(--accent); background: var(--accent-glow); }
+  .scope-opt input { margin: 0; accent-color: var(--accent); }
+  .scope-opt .mono { font-size: 12px; color: var(--fg-dim); }
+  .scope-opt:has(input:checked) .mono { color: var(--accent-text); }
+
+  /* ── The Captioning page: settings, and a run rail that wraps under them when narrow ── */
+  .cap-cols { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; container-type: inline-size; }
+  .cap-settings { flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+  /* Sticky, so Run stays in view down a long settings column (the page div scrolls). */
+  .cap-rail { flex: 1 1 300px; max-width: 420px; min-width: 0; display: flex; flex-direction: column; gap: 10px; position: sticky; top: 0; }
+  /* Narrower than both columns (560 + 16 + 300): the rail wraps, so put it first, full width,
+     rather than below every section. */
+  @container (max-width: 875px) {
+    .cap-rail { order: -1; max-width: none; position: static; }
+  }
+  .cap-rail .rail-count { font: 500 26px "Geist Mono", monospace; letter-spacing: -.02em; }
+  .dimmed { opacity: .5; }
+
   /* ── Stat cards ── */
   .stat-card {
     background: var(--surface-1); border: 1px solid var(--line); border-radius: var(--r-lg);

@@ -92,7 +92,7 @@ caption*?". The model's leaning between yes and no is stored with the image. A "
 caption worth a look, not proof of a mistake: in our tests the recommended model said "no" to
 about one good caption in a hundred.
 
-Run it from the **Check captions** panel on the Captioning page:
+Run it from the Captioning page in **Check captions** mode (the switch at the top right):
 
 1. **Pick a provider.** Only providers with **Send images** on are listed (see
    [Settings](llm-providers.md#llm-providers)). It is on by default for a server on this
@@ -101,10 +101,20 @@ Run it from the **Check captions** panel on the Captioning page:
    probabilities ("logprobs"), which not every server returns. One question about a small
    test image finds out. The answer is kept, so you check each model once. Models that
    passed are listed as buttons above the model box.
-3. **Click Check captions.** The panel says how many captions it will ask about. With
-   **Re-check all** off, that is the captions never checked and the ones edited since.
-   While it runs, it shows the time left. When it is done, it shows how many said yes and
-   no, and a button opens the "no" images in the gallery.
+3. **Pick which images**, in the **Which images** section:
+   - **Unchecked or changed**: the captions never checked, and the ones edited since.
+   - **Selected**: the captions you selected in the gallery. As in the gallery's dialog,
+     ones that already have a current answer are skipped unless you tick **Ask again**.
+   - **Answered "no"**: only the captions whose current answer is "no", for example to ask
+     again after fixing them.
+   - **Re-check all**: every captioned image.
+
+   The subfolder, minimum aesthetic score and flags to skip below them are the same ones
+   Write mode uses. Images with no caption are never checked.
+4. **Click Check captions.** The column on the right says how many captions it will ask
+   about. While it runs, it shows the time left. When it is done, it shows how many said
+   yes and no, and a button opens the "no" images in the gallery. A line below says how
+   the last check on this dataset went.
 
 **The recommended model is Gemma 4 31B with thinking off.** It is marked "measured" when
 your server runs it that way. Other models that pass the logprobs check can run too, but
@@ -127,8 +137,8 @@ You can also check a few captions without leaving the gallery or the image:
   **Ask again**. Images with no caption are never checked.
 - **From an image's page**, click **Check this caption** (or **Check again**) beside the
   answer, for example after you edit the caption. Save the caption first: the check reads
-  the saved one. If you have not picked a model yet, the button opens the Captioning page so
-  you can.
+  the saved one. If you have not picked a model yet, the button opens the Captioning page in
+  Check mode so you can.
 
 Once a dataset has been checked, the analyst chat can also suggest checking the captions
 not checked yet, or edited since. See

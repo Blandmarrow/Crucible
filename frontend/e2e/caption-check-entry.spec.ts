@@ -34,6 +34,7 @@ async function setup(request: APIRequestContext, captions: (string | null)[]) {
 /** Captioning page: pass the logprobs check, which also remembers the choice in this browser. */
 async function passLogprobs(page: Page, datasetId: string) {
   await page.goto(`/datasets/${datasetId}/captioning`)
+  await page.getByRole('tab', { name: 'Check captions' }).click()
   const panel = page.getByTestId('check-captions')
   await panel.getByRole('button', { name: 'Check logprobs' }).click()
   await expect(panel.getByTestId('logprobs-check-verdict')).toHaveText('returns logprobs')
@@ -95,14 +96,16 @@ test('detail button: checks the one image', async ({ page, request }) => {
   }
 })
 
-test('detail button: no remembered choice opens the Captioning page', async ({ page, request }) => {
+test('detail button: no remembered choice opens the Captioning page in Check mode', async ({ page, request }) => {
   const { ds, imgs, providerId } = await setup(request, ['a green square'])
   try {
     await page.goto(`/datasets/${ds.id}/image/${imgs[0].id}`)
-    await page.evaluate((k) => localStorage.removeItem(k), CHOICE_KEY)
+    // Write mode last, so landing in Check mode is the button's doing.
+    await page.evaluate(([k, m]) => { localStorage.removeItem(k); localStorage.setItem(m, 'write') }, [CHOICE_KEY, 'captioning-mode'])
     await page.reload()
     await page.getByTestId('caption-check-button').click()
     await expect(page).toHaveURL(new RegExp(`/datasets/${ds.id}/captioning`))
+    await expect(page.getByRole('tab', { name: 'Check captions' })).toHaveAttribute('aria-selected', 'true')
     await expect(page.getByTestId('check-captions')).toBeVisible()
   } finally {
     await request.delete(`/api/v1/providers/${providerId}`)

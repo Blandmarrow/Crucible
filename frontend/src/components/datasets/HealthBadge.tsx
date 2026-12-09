@@ -17,7 +17,7 @@ export default function HealthBadge({ summary }: { summary: HealthSummaryStored 
   const text = summary.error > 0 ? plural(summary.error, "error", "errors") : plural(summary.warn, "warning", "warnings");
   const when = new Date(summary.computed_at);
   const title = [
-    `Health: ${plural(summary.error, "error", "errors")}, ${plural(summary.warn, "warning", "warnings")}, ${plural(summary.info, "note", "notes")}`,
+    `Health: ${plural(summary.error, "error", "errors")}, ${plural(summary.warn, "warning", "warnings")}, ${summary.info} info`,
     // Written only when the counts change, so this is when they last moved.
     Number.isNaN(when.getTime()) ? null : `last changed ${when.toLocaleString()}`,
     "Open the Health page for details.",

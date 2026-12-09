@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import toast from "react-hot-toast";
 import { datasetsApi } from "../../api/datasets";
@@ -16,15 +16,24 @@ export default function GoalCard({ dataset, report }: { dataset: Dataset | undef
   const qc = useQueryClient();
   const uid = useId();
   const [draft, setDraft] = useState<GoalDraft | null>(null);
+  // Closing the editor unmounts whatever had focus; hand it back to Edit, so a keyboard
+  // user stays at the goal card rather than starting over from the top of the page.
+  const editRef = useRef<HTMLButtonElement>(null);
+  const refocus = useRef(false);
+  const close = () => { refocus.current = true; setDraft(null); };
+  useEffect(() => {
+    if (!draft && refocus.current) { refocus.current = false; editRef.current?.focus(); }
+  }, [draft]);
   const target = draft ? parseTarget(draft.target) : undefined;
   const changed = !!draft && !!dataset
     && (draft.goal !== (dataset.goal ?? "") || target !== (dataset.target_resolution ?? null));
 
   const save = useMutation({
     mutationFn: () => datasetsApi.update(dataset!.id, { goal: draft!.goal, target_resolution: target ?? null }),
-    onSuccess: () => {
-      setDraft(null);
-      qc.invalidateQueries({ queryKey: ["dataset", dataset!.id] });
+    onSuccess: (ds) => {
+      // The saved row at once, so the card never shows the old goal while it refetches.
+      qc.setQueryData(["dataset", ds.id], ds);
+      close();
       qc.invalidateQueries({ queryKey: ["datasets"] });
       // The goal and target change which findings apply, and a chat sends the goal.
       qc.invalidateQueries({ queryKey: ["dataset-health", dataset!.id] });
@@ -42,7 +51,7 @@ export default function GoalCard({ dataset, report }: { dataset: Dataset | undef
       {draft ? (
         <div
           style={{ display: "flex", gap: 12, alignItems: "flex-start", flexWrap: "wrap" }}
-          onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); setDraft(null); } }}
+          onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); close(); } }}
         >
           <label htmlFor={`${uid}-goal`} style={{ ...label, paddingTop: 8 }}>Goal</label>
           <textarea
@@ -78,7 +87,7 @@ export default function GoalCard({ dataset, report }: { dataset: Dataset | undef
             )}
           </div>
           <span style={{ display: "flex", gap: 6 }}>
-            <button className="btn ghost sm" onClick={() => setDraft(null)}>Cancel</button>
+            <button className="btn ghost sm" onClick={close}>Cancel</button>
             <button
               className="btn primary sm"
               disabled={!changed || target === undefined || save.isPending}
@@ -102,6 +111,7 @@ export default function GoalCard({ dataset, report }: { dataset: Dataset | undef
             ) : null}
           </span>
           <button
+            ref={editRef}
             className="btn ghost sm"
             disabled={!dataset}
             onClick={() => dataset && setDraft(goalDraftOf(dataset.goal, dataset.target_resolution))}

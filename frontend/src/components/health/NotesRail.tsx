@@ -108,7 +108,6 @@ function NotesMeter({ notes, datasetId, scope }: { notes: Notes; datasetId: stri
         </span>
         {share !== null && (
           <span
-            data-testid="notes-rail-share"
             style={{ color: shareWarn ? "var(--warn)" : undefined }}
             title={`What ${scope === "dataset" ? "this dataset's notes" : "your About me notes"} take of ${target!.model}'s ${win!.tokens!.toLocaleString()}-token context, the model of this dataset's latest chat`}
           >

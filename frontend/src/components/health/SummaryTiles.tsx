@@ -44,7 +44,6 @@ export default function SummaryTiles({ report, value, onChange }: {
         );
       })}
       <div
-        data-testid="tile-resolved"
         title={report.resolved.length ? report.resolved.map((r) => r.id.replace(/_/g, " ")).join(", ") : undefined}
         style={{ ...tileStyle, border: "1px dashed var(--line-2)", cursor: "default" }}
       >

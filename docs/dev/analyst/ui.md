@@ -41,9 +41,10 @@ Query keys:
 - `["dataset-notes", datasetId]` and `["app-notes"]`, the two note scopes (`datasetNotesKey`,
   `APP_NOTES_KEY` in `api/notes.ts`). A dataset-notes write also invalidates the report, since
   removing or restoring a dismissal note changes it.
-- **The goal card's save** invalidates `["dataset", id]`, `["datasets"]`, the report (the goal
-  and target change which findings apply) and every `["chat-preview"]` (a chat sends the
-  goal), as the Edit dialog does for the first three.
+- **The goal card's save** writes the returned row into `["dataset", id]` (so the card never
+  shows the old goal while a refetch runs) and invalidates `["datasets"]`, the report (the goal
+  and target change which findings apply) and every `["chat-preview"]` (a chat sends the goal).
+  Closing the editor hands focus back to its Edit button.
 
 ## Routing
 

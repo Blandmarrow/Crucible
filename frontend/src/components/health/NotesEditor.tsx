@@ -84,7 +84,7 @@ export default function NotesEditor({ scope, datasetId }: { scope: "dataset" | "
           busy={add.isPending || update.isPending}
           maxChars={data?.cap_chars}
           onAdd={(text, done) => add.mutate({ section: def.section, text }, { onSuccess: done })}
-          onEdit={(id, text) => update.mutate({ id, text })}
+          onEdit={(id, text, done) => update.mutate({ id, text }, { onSuccess: done })}
           onMove={(id, position) => update.mutate({ id, position })}
           onRemove={(id) => remove.mutate(id)}
         />
@@ -101,7 +101,8 @@ function NoteSection({ def, items, busy, maxChars, onAdd, onEdit, onMove, onRemo
   maxChars: number | undefined;
   /** `done` runs once the note is saved, so a refused one keeps its text. */
   onAdd: (text: string, done: () => void) => void;
-  onEdit: (id: string, text: string) => void;
+  /** `done` runs once the edit is saved, so a refused one keeps the editor and its text. */
+  onEdit: (id: string, text: string, done: () => void) => void;
   onMove: (id: string, position: number) => void;
   onRemove: (id: string) => void;
 }) {
@@ -126,7 +127,7 @@ function NoteSection({ def, items, busy, maxChars, onAdd, onEdit, onMove, onRemo
             last={i === items.length - 1}
             busy={busy}
             maxChars={maxChars}
-            onEdit={(text) => onEdit(item.id, text)}
+            onEdit={(text, done) => onEdit(item.id, text, done)}
             onUp={() => onMove(item.id, i - 1)}
             onDown={() => onMove(item.id, i + 1)}
             onRemove={() => onRemove(item.id)}
@@ -157,7 +158,7 @@ function NoteRow({ item, first, last, busy, maxChars, onEdit, onUp, onDown, onRe
   /** A save is in flight: the move buttons wait, since their indices would be stale. */
   busy: boolean;
   maxChars: number | undefined;
-  onEdit: (text: string) => void;
+  onEdit: (text: string, done: () => void) => void;
   onUp: () => void;
   onDown: () => void;
   onRemove: () => void;
@@ -165,10 +166,9 @@ function NoteRow({ item, first, last, busy, maxChars, onEdit, onUp, onDown, onRe
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(item.text);
   const save = () => {
-    setEditing(false);
     const t = text.trim();
-    if (t && t !== item.text) onEdit(t);
-    else setText(item.text);
+    if (t && t !== item.text) onEdit(t, () => setEditing(false));
+    else { setEditing(false); setText(item.text); }
   };
   return (
     <li

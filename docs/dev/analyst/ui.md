@@ -106,8 +106,9 @@ unless a key wants a better label.
 
 The dismiss dialog is a `ModalShell`; a failed dismiss keeps it open with a toast. In the
 notes editor, a new note's text is cleared only once the server accepts it (a 422 past the
-cap keeps it), and an edit re-seeds its draft from the item each time it opens, so a stale
-draft from another pane is never saved back over a newer edit. Restore in
+cap keeps it), and an edit's editor closes only then too (`onEdit`'s `done`), so a refused
+edit keeps what was typed. An edit re-seeds its draft from the item each time it opens, so a
+stale draft from another pane is never saved back over a newer edit. Restore in
 the Dismissed list removes the dismissal note, which is what un-dismissing is.
 
 ## The notes rail

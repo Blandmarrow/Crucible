@@ -68,6 +68,12 @@ so the fetch lives in `chatStore`:
   body. It splits on blank lines (sse-starlette writes CRLF) and skips `:` keep-alive
   comments. A response that is not OK becomes `SendRefused`, its message read by
   `apiErrorDetail` from the JSON body, so a 422's field list reads as an axios error would.
+  **It gives up on a stream that sends nothing for 60 s** (`STREAM_IDLE_MS`), keep-alives
+  included, and throws, which the caller reads as a dropped connection (below). A socket
+  held open by something in between would otherwise leave the composer on "Stop" until a
+  reload. The bound leans on sse-starlette's default 15 s ping, which the route does not
+  override: a minute is four missed pings, and the server's own limits (`FIRST_TOKEN_S`,
+  `IDLE_S` in [sending.md](sending.md)) end a reply with an event, never with silence.
 - **`sendMessage` resolves as soon as the request's fate is known**: true once the server
   accepted it and the stream opened, false on a refusal or no connection, when nothing was
   stored. The composer clears the draft on true and keeps it on false. The rest of the
@@ -91,7 +97,12 @@ so the fetch lives in `chatStore`:
   reported as a lost connection. An aborted run skips the settle's refetch, and the chat
   joins `forgotten`, which `resumeReply` refuses: the server stops the reply before it
   deletes, so a refetch mid-delete can still show it `partial`, and a resume would 404 once
-  the delete commits. A failed delete takes the chat back out (`unforgetStream`).
+  the delete commits. A failed delete takes the chat back out
+  (`unforgetStream(qc, datasetId, chatId)`), refetches it, and resumes a reply that is still
+  `partial`: `forgetStream` had already dropped the stream, so the reply stayed hidden until
+  a reload. A delete that succeeds takes the chat out of the cached list before its own
+  queries are removed, so the view unmounts first; left mounted, its detail and preview
+  queries refetched the deleted chat and got 404s.
 - **Which chat a page shows** (`useOpenChat` in `ChatPage`) is the pane's own in split view,
   `PaneView.chatId`, so two panes on one dataset can show two chats, and a pinned chat
   comes back with the saved layout. Outside split view it is `openChat`, kept in memory
@@ -286,6 +297,12 @@ Settings → Analyst: a provider's privacy and its reset, and a budget.
 `frontend/e2e/notes-limits.spec.ts` raises the dataset notes limit there, sees a typed
 context's bar move past a quarter and warn, then adds a 2,500-character note on the Health
 page against the new limit.
+
+`frontend/e2e/m12-review-small.spec.ts` holds the review's small journeys: the breadcrumb
+naming the page Analyst, a failed chat delete leaving the chat in place (the resumed reply is
+not covered), a refused note edit keeping its editor and text, the check label stopping at
+200 characters, and the gallery saving `null` for an unset caption filter. The idle timer has
+no test: it needs a minute of silence or a fake clock.
 
 `frontend/e2e/chat-context.spec.ts`: the meter starts `unknown` against the fake, a Context
 size typed in Settings (in a second tab, so the chat keeps its place) makes it `tight`, a

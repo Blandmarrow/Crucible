@@ -85,75 +85,116 @@ None of these six had a test that would catch it. Each fix landed with one, on
 
 ### Backend
 
-- [ ] A `partial` action ends its job `completed` with no `result_data`, so the Logs page
+- [x] A `partial` action ends its job `completed` with no `result_data`, so the Logs page
   shows a clean success (`_job._run`, `backend/services/analyst_actions.py`; the PM-023
   class). It also contradicts "the job list agrees with the card" in
   `docs/dev/analyst/actions.md`. (confirmed)
-- [ ] A caption job stopped while its last images wait for a provider slot ends
+  Fixed: `_note_partial` writes the two keys (`docs/dev/analyst/actions.md` § The job).
+- [x] A caption job stopped while its last images wait for a provider slot ends
   `completed` with those images skipped and not counted: both loops in
   `backend/routers/captioning.py` `continue` on `SlotSkipped` and raise only when
   `calls.stopped`. `backend/services/caption_check.py` guards the same case with
   `stop_skipped`. In an automated run the stage then advances. (confirmed)
-- [ ] The action-line regex is quadratic: `\s*(?::\s*|\s+)` in `_line_re`
+  Fixed: both loops note the skip, as the check does (`docs/dev/analyst/sending.md`
+  § One limit per provider, shared with captioning).
+- [x] The action-line regex is quadratic: `\s*(?::\s*|\s+)` in `_line_re`
   (`backend/services/analyst_actions.py`), same shape in `_TEXT`
   (`backend/services/note_proposals.py`). Timed on stdlib `re` with the GIL held: 3.6 s at
   20,000 spaces, 13.6 s at 40,000. Collapse to one separator or cap the line length.
   (confirmed)
-- [ ] `_DELIMITER_NAME_RE` in `backend/services/analyst_context.py` is `dataset\W*data`, and
+  Fixed in `_line_re`, and in `_bare_re`, which had the same fault (`docs/dev/analyst/actions.md`
+  § The block). `_TEXT` is not a fault: measured linear on 20,000 spaces, with a fuzz of 2,400
+  lines through `note_proposals.parse`, so it is left as written.
+- [x] `_DELIMITER_NAME_RE` in `backend/services/analyst_context.py` is `dataset\W*data`, and
   `_` is a word character, so `dataset_data` passes `_clean` unbroken. Use `[\W_]*`.
   (confirmed by running `_clean`)
-- [ ] `ToolCallBuffer.add` in `backend/ml/chat_stream.py` glues two whole tool calls into
+  Fixed (`docs/dev/analyst/chat.md`).
+- [x] `ToolCallBuffer.add` in `backend/ml/chat_stream.py` glues two whole tool calls into
   one when a server sends neither id nor index, or puts id-less calls on index 0. (read,
   reproduced by the reviewer)
-- [ ] `usage_tokens` in `backend/ml/chat_stream.py` takes output as total minus prompt with
+  Fixed for id-less whole calls on one index: a name after whole-JSON arguments starts a new
+  call (`docs/dev/analyst/tools.md`). With neither id nor index, a call sent with empty
+  arguments still cannot be told from a name fragment, and is left as it was.
+- [x] `usage_tokens` in `backend/ml/chat_stream.py` takes output as total minus prompt with
   no floor at 0, so a broken usage report can lower a billed budget's sum. (plausible)
-- [ ] Deleting a chat or its dataset while a send is inside `_start`'s opening awaits
+  Fixed: neither number goes below 0 (`docs/dev/analyst/sending.md`).
+- [x] Deleting a chat or its dataset while a send is inside `_start`'s opening awaits
   answers 500: `cancel_chat` and `cancel_dataset` look in `_runs`, not `_starting`
   (`backend/services/chat_runner.py`). No bad rows are left. (read)
-- [ ] `mark_interrupted` in `backend/services/analyst_actions.py` tells the user to check a
+  Fixed: both deletes wait for a send that is still starting (`docs/dev/analyst/sending.md`
+  § Cancel, delete and shutdown).
+- [x] `mark_interrupted` in `backend/services/analyst_actions.py` tells the user to check a
   snapshot when `version_id` is NULL, for an action that was still queued at restart. (read)
-- [ ] Confirm answers 422, not the 409 that refreshes the card, when the card's choice has
+  Fixed (`docs/dev/analyst/actions.md` § The job).
+- [x] Confirm answers 422, not the 409 that refreshes the card, when the card's choice has
   gone: `_check_choice` runs before the detail comparison. (read)
-- [ ] `ActionConfirm` in `backend/schemas/chat.py` has no optional `label`, against
+  Fixed in `_check_choice` itself: a value or a key the server does not offer is a 409, and
+  only a choice left unpicked is a 422 (`docs/dev/analyst/actions.md` § Preview, confirm,
+  reject and undo).
+- [x] `ActionConfirm` in `backend/schemas/chat.py` has no optional `label`, against
   CLAUDE.md's rule for job-creating routes. Add it, or record the exemption. (confirmed)
-- [ ] `_dup_plan` runs the full duplicate-group scan about three times per card preview and
+  Added, by the user's ruling of 2026-12-10.
+- [x] `_dup_plan` runs the full duplicate-group scan about three times per card preview and
   three more on confirm, and every job end refetches each pending card's preview. (confirmed)
-- [ ] `strip_blocks` in `backend/services/note_proposals.py` is called only by tests.
+  Fixed for the scans: one per preview, per confirm and per job (`_one_scan`,
+  `docs/dev/analyst/action-kinds.md` § `delete_duplicate_copies`). The refetch of every
+  pending card at each job end is left: each is now one scan.
+- [x] `strip_blocks` in `backend/services/note_proposals.py` is called only by tests.
   Delete it or use it. (confirmed)
-- [ ] Two stale comments: `backend/requirements-ci.txt` says every app import of `openai` is
+  Deleted, with its test lines.
+- [x] Two stale comments: `backend/requirements-ci.txt` says every app import of `openai` is
   lazy, while `backend/services/yes_no_call.py` imports it at module level (harmless, since
   `backend/requirements.txt` requires the package); and `backend/services/caption_setup.py`'s
   docstring says three hand-mirrors where `backend/tests/test_caption_setup.py` checks five.
   (confirmed)
+  Both corrected.
 
 ### Frontend
 
-- [ ] A failed chat delete during a reply hides the reply until reload: `remove` in
+- [x] A failed chat delete during a reply hides the reply until reload: `remove` in
   `frontend/src/pages/ChatPage.tsx` calls `forgetStream` before the DELETE, and `onError`
   never refetches the chat. (read)
-- [ ] A deleted chat stays mounted until the list refetch lands, with 404s from its detail
+  Fixed: `unforgetStream` refetches and resumes (`docs/dev/analyst/chat-ui.md` § The stream
+  lives outside React). The journey covers the chat staying, not the resumed reply.
+- [x] A deleted chat stays mounted until the list refetch lands, with 404s from its detail
   and preview queries (`frontend/src/pages/ChatPage.tsx`). (read)
-- [ ] A reply stream that stalls without erroring leaves the composer on "Stop" until
+  Fixed, same section.
+- [x] A reply stream that stalls without erroring leaves the composer on "Stop" until
   reload: `openReplyStream` has no idle watchdog (`frontend/src/store/chatStore.ts`).
   (plausible)
-- [ ] Check mode's job label has no `maxLength`, while `CaptionCheckRequest.label` stops at
+  Fixed: a 60 s idle timer, by the user's ruling of 2026-12-10, under the stream's 15 s
+  keep-alive (same section). No test.
+- [x] Check mode's job label has no `maxLength`, while `CaptionCheckRequest.label` stops at
   200 (`frontend/src/components/captioning/CheckCaptionsMode.tsx`,
   `backend/schemas/caption_check.py`); and its `stop()` has no `.catch`, so a failed cancel
   leaves an optimistic "Stopped". (read)
-- [ ] A refused note edit loses the typed text: `save()` in
+  The label is fixed. The `stop()` half is not a fault: `jobsApi.cancel` swallows its own
+  rejection on purpose (`frontend/src/api/jobs.ts`), so nothing there can reject.
+- [x] A refused note edit loses the typed text: `save()` in
   `frontend/src/components/health/NotesEditor.tsx` closes the editor before the PATCH. (read)
-- [ ] A `?filter=` chip carrying `license_missing: false` overrides the License control,
+  Fixed (`docs/dev/analyst/ui.md`).
+- [x] A `?filter=` chip carrying `license_missing: false` overrides the License control,
   since `filterParams` spreads the link's spec last (`frontend/src/pages/GalleryPage.tsx`,
   `frontend/src/utils/filterLink.ts`). Latent: nothing emits `false` today.
   `docs/dev/gallery/state.md`'s "by construction they never overlap" falls with it. (read)
+  Fixed: the control's `true` is spread after the chip (`docs/dev/gallery/state.md`).
 - [ ] The branch saves `captionedFilter: "all"` in `gallery-state-*`; `main`'s reader passes
   any non-null value through as the filter. It bites only when `main` reads a blob the branch
   wrote for the same dataset id (a rollback, or two installs on one browser origin with a
   copied database). (confirmed)
+  Narrowed, not closed: `null` is saved when the Settings default is "any", and `"all"` only
+  when a default would otherwise replace the choice, since an unconditional `null` brings
+  back the bug `"all"` was added for (`docs/dev/gallery/state.md`). The user's ruling of
+  2026-12-10 was to stop saving `"all"`, so the box stays open until they say whether the
+  narrower fix stands.
 - [ ] The page's own Back in the first pane replaces rather than pops, leaving a duplicate
   browser history entry (`frontend/src/hooks/usePaneNavigate.ts`). (read)
-- [ ] `PAGE_LABELS` in `frontend/src/components/layout/TopBar.tsx` has no `chat`, so the
+  Not changed: the replace is deliberate (`docs/dev/panes-routing.md`, PR #214), and a pop
+  through `navigate(-1)` leaves the app when the page was opened by a deep link or a reload.
+  Open until the user drops it or asks for a guarded pop.
+- [x] `PAGE_LABELS` in `frontend/src/components/layout/TopBar.tsx` has no `chat`, so the
   breadcrumb reads "chat" on the Analyst page. (read)
+  Fixed (`docs/dev/panes-routing.md`).
 
 ## Developer doc corrections
 

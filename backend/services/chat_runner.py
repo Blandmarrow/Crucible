@@ -144,9 +144,17 @@ class _Run:
 
 # message id -> its run, while the reply is being written.
 _runs: dict[int, _Run] = {}
+@dataclass
+class _Starting:
+    dataset_id: str
+    # Set when `start` has left: its run is registered by then, or the send was refused.
+    done: asyncio.Event = field(default_factory=asyncio.Event)
+
+
 # Chats with a send between its refusal checks and its run being registered: `start`
 # awaits several times in that window, and a double-click must not slip a second send in.
-_starting: set[str] = set()
+# A delete waits for it too (`_starts_settled`).
+_starting: dict[str, _Starting] = {}
 
 
 def active_for_chat(chat_id: str) -> _Run | None:
@@ -289,11 +297,12 @@ async def start(db: AsyncSession, chat: Chat, content: str) -> _Run:
     if chat.id in _starting or active_for_chat(chat.id) is not None:
         raise HTTPException(409, "A reply is still being written in this chat. Wait for it or stop it first.")
     # No await between the check above and this line, so two sends cannot both pass it.
-    _starting.add(chat.id)
+    marker = _starting[chat.id] = _Starting(chat.dataset_id)
     try:
         return await _start(db, chat, content, provider, model)
     finally:
-        _starting.discard(chat.id)
+        _starting.pop(chat.id, None)
+        marker.done.set()
 
 
 async def _start(db: AsyncSession, chat: Chat, content: str, provider: OpenAIProvider, model: str) -> _Run:
@@ -765,13 +774,26 @@ async def cancel(message_id: int) -> bool:
     return True
 
 
+async def _starts_settled(markers: list[_Starting]) -> None:
+    """Wait for sends that are still starting. A send inside `_start` has no run to stop
+    yet, and a delete that went ahead took the chat from under it: the send then failed
+    on its own INSERT, a 500. Once it has settled, its run is in `_runs` to be stopped,
+    or it was refused and stored nothing."""
+    for marker in markers:
+        await marker.done.wait()
+
+
 async def cancel_chat(chat_id: str) -> None:
+    """Stop the chat's reply before the chat is deleted, one still starting included."""
+    await _starts_settled([m for c, m in _starting.items() if c == chat_id])
     for run in [r for r in _runs.values() if r.chat_id == chat_id]:
         await _stop(run, by_user=True)
 
 
 async def cancel_dataset(dataset_id: str) -> None:
-    """Stop every reply in a dataset's chats before the dataset is deleted."""
+    """Stop every reply in a dataset's chats before the dataset is deleted, one still
+    starting included."""
+    await _starts_settled([m for m in _starting.values() if m.dataset_id == dataset_id])
     for run in [r for r in _runs.values() if r.dataset_id == dataset_id]:
         await _stop(run, by_user=True)
 

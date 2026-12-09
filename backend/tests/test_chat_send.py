@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 
+import pytest
 from sqlalchemy import select
 
 from backend.models import ChatMessage, Image, LlmUsage
@@ -462,6 +463,41 @@ def test_startup_sweep_and_dataset_delete_mid_reply(fake_llm, tmp_path):
             # The usage outlives the chat, unattached.
             (usage,) = await _usage(env)
             assert usage.chat_id is None and usage.tokens_out > 0
+
+    run(scenario())
+
+
+@pytest.mark.parametrize("what", ["chat", "dataset"])
+def test_a_delete_waits_for_a_send_that_is_still_starting(fake_llm, tmp_path, monkeypatch, what):
+    """A send inside `_start` has no run to stop yet. The delete used to go ahead, and the
+    send then failed on its own INSERT into a chat that was gone."""
+    real = chat_runner.context_window.detect
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds, _p, chat_id = await _setup(env)
+            inside, release = asyncio.Event(), asyncio.Event()
+
+            async def held(provider, model):
+                inside.set()
+                await release.wait()
+                return await real(provider, model)
+
+            monkeypatch.setattr(chat_runner.context_window, "detect", held)
+            fake_llm.replies.append(_slow_reply())
+            sending = asyncio.create_task(_send(env, chat_id, "Go"))
+            await asyncio.wait_for(inside.wait(), 5)
+            url = f"{API}/chats/{chat_id}" if what == "chat" else f"{API}/datasets/{ds['id']}"
+            deleting = asyncio.create_task(env.client.delete(url))
+            await asyncio.sleep(0.3)
+            assert not deleting.done()  # it waits for the send to settle
+            release.set()
+            r, _events = await sending
+            assert r.status_code == 200, r.text
+            assert (await deleting).status_code == 204
+            assert chat_runner.active_for_chat(chat_id) is None and not chat_runner._starting
+            async with env.Session() as db:
+                assert (await db.execute(select(ChatMessage))).scalars().all() == []
 
     run(scenario())
 

@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { createDatasetViaApi, uploadViaApi } from './helpers'
+import { clickBarAction, createDatasetViaApi, uploadViaApi } from './helpers'
 
 // Find & Replace across a whole dataset from the Bulk Edit page. Uses the
 // "All images in dataset" scope so no gallery selection (shift-click / dnd) is
@@ -80,7 +80,7 @@ test('an invalid bulk-caption regex is reported and keeps the modal and selectio
   await page.goto(`/datasets/${ds.id}/gallery`)
   await page.getByTestId('select-all-btn').click()
   await expect(page.getByText('1 selected')).toBeVisible()
-  await page.getByRole('button', { name: 'Edit', exact: true }).click()
+  await clickBarAction(page, 'Edit')
   const dialog = page.getByRole('dialog', { name: 'Edit Captions — 1 Image' })
   await dialog.getByRole('button', { name: 'Find & Replace' }).click()
   const find = dialog.getByPlaceholder('Text to find', { exact: false })

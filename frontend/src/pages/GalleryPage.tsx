@@ -2344,7 +2344,7 @@ export default function GalleryPage() {
         )}
 
         {/* Main grid column */}
-        <div style={{ flex: 1, position: "relative", minHeight: 0 }}>
+        <div style={{ flex: 1, minHeight: 0, minWidth: 0, position: "relative" }}>
         {isDragOver && (
           <div style={{
             position: "absolute", inset: 0, zIndex: 10, pointerEvents: "none",
@@ -2460,11 +2460,16 @@ export default function GalleryPage() {
           );
         })()}
 
-        {/* Selection bar (sticky bottom within scroll area) */}
-        <SelectionToolbar datasetId={datasetId!} subfolders={subfolders} />
         </div>
         </div>
       </div>
+
+      {/* The selection bar, docked below the grid and the subfolder sidebar alike (review
+          pass ruling 6). Outside the scroller, so it takes its own strip and never
+          covers an image; across the pane's full width rather than the grid column's,
+          because a split pane's grid column alone (the pane less the 180 px sidebar)
+          could not hold the count, More, Delete and × at all. */}
+      <SelectionToolbar datasetId={datasetId!} subfolders={subfolders} />
 
       {/* Drag preview. Portaled out so it isn't clipped by the grid's overflow-y
           container when dragged over the sidebar. */}

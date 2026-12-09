@@ -9,7 +9,7 @@
 // These helpers cover SETUP that is not itself under test (creating a dataset,
 // seeding an image) via the API, so a UI journey starts from a known state
 // without re-driving unrelated screens.
-import type { APIRequestContext } from '@playwright/test'
+import type { APIRequestContext, Locator, Page } from '@playwright/test'
 import { expect } from '@playwright/test'
 
 // A real 32×32 PNG, inlined as base64 so no binary fixture lives in git.
@@ -114,6 +114,52 @@ export async function resetPromptGenPresetsViaApi(request: APIRequestContext): P
 export async function resetCaptioningWorkflowViaApi(request: APIRequestContext): Promise<void> {
   const r = await request.delete('/api/v1/app-data/captioning-workflow')
   expect(r.status(), await r.text()).toBe(200)
+}
+
+/** Back to the default selection bar, for the same reason as `resetPresetsViaApi`:
+ *  a customized bar moves actions into More for every later spec. */
+export async function resetSelectionBarViaApi(request: APIRequestContext): Promise<void> {
+  const r = await request.delete('/api/v1/app-data/selection-bar')
+  expect(r.status(), await r.text()).toBe(200)
+}
+
+/**
+ * The gallery selection bar's action `name`, wherever the bar put it: its button when
+ * the action is on the bar, else its entry in More, opened for you. Which one depends
+ * on the pane's width and the saved choice, so a spec that only wants to *use* an
+ * action asks for it here rather than assuming it is on the bar.
+ */
+export async function barAction(scope: Page | Locator, name: string): Promise<Locator> {
+  const bar = selectionBar(scope)
+  await expect(bar).toBeVisible()
+  const button = bar.getByRole('button', { name, exact: true })
+  if (await button.count() > 0) return button
+  const more = barMoreButton(scope)
+  if (await more.getAttribute('aria-expanded') !== 'true') await more.click()
+  const item = bar.getByRole('menuitem', { name, exact: true })
+  await expect(item).toBeVisible()
+  return item
+}
+
+/**
+ * Clicks the selection bar's action `name` (see `barAction`) and returns what focus
+ * goes back to when the dialog it opens closes: its own button, or the More trigger
+ * when it was reached through More.
+ */
+export async function clickBarAction(scope: Page | Locator, name: string): Promise<Locator> {
+  const target = await barAction(scope, name)
+  const inMenu = (await target.getAttribute('role')) === 'menuitem'
+  await target.click()
+  return inMenu ? barMoreButton(scope) : target
+}
+
+/** The docked selection bar, and its More trigger ("More" or "More · N"). */
+export function selectionBar(scope: Page | Locator): Locator {
+  return scope.getByRole('region', { name: 'Selection actions' })
+}
+
+export function barMoreButton(scope: Page | Locator): Locator {
+  return selectionBar(scope).getByRole('button', { name: /^More( · \d+)?$/ })
 }
 
 /** Delete every declared category. This one matters most of all: any left behind

@@ -155,6 +155,9 @@ export function invalidateLabelScope(qc: QueryClient) {
 /** The declared (possibly empty) dataset categories held on the server. */
 export const DECLARED_CATEGORIES_QUERY_KEY = ["app-data", "categories"];
 
+/** The gallery selection bar's chosen actions, one choice shared by every pane. */
+export const SELECTION_BAR_QUERY_KEY = ["app-data", "selection-bar"];
+
 /**
  * The detail page's *Other captions* list (`OtherCaptionsPanel`), and the prefix that
  * refreshes it after a caption write.

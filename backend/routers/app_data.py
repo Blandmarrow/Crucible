@@ -27,6 +27,7 @@ from backend.schemas.app_data import (
     LegacyImportRequest,
     PresetCreate,
     PromptGenPresetCreate,
+    SelectionBarPut,
 )
 from backend.services.threshold_service import DEFAULTS
 
@@ -229,6 +230,34 @@ async def put_run_form(body: CaptioningWorkflowPut, db: AsyncSession = Depends(g
 @router.delete("/run-form")
 async def delete_run_form(db: AsyncSession = Depends(get_db)):
     await db.execute(update(ThresholdSettings).where(ThresholdSettings.id == 1).values(run_form=sa.null()))
+    await db.commit()
+    return {"value": None}
+
+
+# ── The gallery selection bar (review pass ruling 6) ──────────────────────────
+# Which actions show on the bar and in what order, one choice for every dataset. The
+# body is typed, unlike the forms above, because its shape is small and fixed.
+
+@router.get("/selection-bar")
+async def get_selection_bar(db: AsyncSession = Depends(get_db)):
+    value = (
+        await db.execute(select(ThresholdSettings.selection_bar).where(ThresholdSettings.id == 1))
+    ).scalar_one_or_none()
+    return {"value": value}
+
+
+@router.put("/selection-bar")
+async def put_selection_bar(body: SelectionBarPut, db: AsyncSession = Depends(get_db)):
+    value = body.value.model_dump()
+    await _ensure_settings_row(db)
+    await db.execute(update(ThresholdSettings).where(ThresholdSettings.id == 1).values(selection_bar=value))
+    await db.commit()
+    return {"value": value}
+
+
+@router.delete("/selection-bar")
+async def delete_selection_bar(db: AsyncSession = Depends(get_db)):
+    await db.execute(update(ThresholdSettings).where(ThresholdSettings.id == 1).values(selection_bar=sa.null()))
     await db.commit()
     return {"value": None}
 

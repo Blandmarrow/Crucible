@@ -52,3 +52,6 @@ class ThresholdSettings(Base):
     # The Runs page's start form as last left (M6 §6), its shape owned by the frontend.
     # NULL means never saved: the form starts from its defaults.
     run_form: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
+    # The gallery selection bar's chosen actions and their order, one choice for every
+    # dataset (review pass ruling 6). NULL means never saved: the bar shows its defaults.
+    selection_bar: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)

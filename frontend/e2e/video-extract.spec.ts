@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test'
 import * as os from 'node:os'
 import * as path from 'node:path'
-import { createDatasetViaApi, uploadVideoViaApi, uploadViaApi, mp4Buffer } from './helpers'
+import { clickBarAction, createDatasetViaApi, uploadVideoViaApi, uploadViaApi, mp4Buffer } from './helpers'
 
 // The frame-extraction surface, GPU-free: the video strip and its selection, the
 // two-step modal, the controls each step owns, and one journey that actually
@@ -303,8 +303,7 @@ test('the re-extract form reports what it can and cannot do', async ({ page, req
   const preview = page.waitForResponse(
     (res) => res.url().includes('/api/v1/videos/reextract/preview') && res.request().method() === 'POST',
   )
-  const opener = page.getByRole('button', { name: 'Re-extract' })
-  await opener.click()
+  const opener = await clickBarAction(page, 'Re-extract')
   // A real dialog, not a bare overlay: `ReextractFramesModal` spreads
   // `useModalBehavior`, so this is `role="dialog"` and Escape closes it.
   const modal = page.getByRole('dialog', { name: 'Re-extract at full resolution' })
@@ -472,7 +471,7 @@ test('the re-extract dialog waits rather than crashing on an offline tab', async
   // Offline only now: the preview must be the *first* fetch of this key, or the
   // cache would answer it and the paused branch would never be reached.
   await page.context().setOffline(true)
-  await page.getByRole('button', { name: 'Re-extract' }).click()
+  await clickBarAction(page, 'Re-extract')
 
   const modal = page.getByRole('dialog', { name: 'Re-extract at full resolution' })
   await expect(modal.getByText('Checking which frames can be re-extracted…')).toBeVisible()
@@ -520,8 +519,7 @@ test('the re-extract dialog re-attaches to a job it did not start', async ({ pag
   await page.getByTestId('select-still.png').click()
   await expect(page.getByText('1 selected')).toBeVisible()
 
-  const opener = page.getByRole('button', { name: 'Re-extract' })
-  await opener.click()
+  await clickBarAction(page, 'Re-extract')
   const modal = page.getByRole('dialog', { name: 'Re-extract at full resolution' })
   await expect(modal).toBeVisible()
 
@@ -539,7 +537,7 @@ test('the re-extract dialog re-attaches to a job it did not start', async ({ pag
   // before this, so Escape used to destroy the only tracking that existed.
   await page.keyboard.press('Escape')
   await expect(modal).toHaveCount(0)
-  await opener.click()
+  await clickBarAction(page, 'Re-extract')
   await expect(modal.getByText('Frame 1 of 2')).toBeVisible()
   await expect(modal.getByRole('button', { name: 'Re-extract' })).toBeDisabled()
 })

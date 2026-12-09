@@ -1,5 +1,5 @@
 import { test, expect, type APIRequestContext, type Page } from '@playwright/test'
-import { createDatasetViaApi, uploadViaApi } from './helpers'
+import { clickBarAction, createDatasetViaApi, uploadViaApi } from './helpers'
 
 // M12: the caption check's two other entry points, against the fake LLM
 // (backend/tests/fake_llm.py): the gallery toolbar's "Check captions" dialog and the
@@ -50,7 +50,7 @@ test('gallery dialog: counts, skip then ask again, verdicts land', async ({ page
     await page.goto(`/datasets/${ds.id}/gallery`)
     await page.getByTestId('select-all-btn').click()
     await expect(page.getByText('3 selected')).toBeVisible()
-    await page.getByRole('button', { name: 'Check captions', exact: true }).click()
+    await clickBarAction(page, 'Check captions')
     const dialog = page.getByRole('dialog', { name: 'Check 3 captions' })
     await expect(dialog).toBeVisible()
     await expect(dialog.getByTestId('check-dialog-summary')).toContainText('fake-vision')
@@ -68,7 +68,7 @@ test('gallery dialog: counts, skip then ask again, verdicts land', async ({ page
     }, { timeout: 30_000 }).toEqual([imgs[1].id])
 
     // Both answers are current now: skipped by default, asked again when ticked.
-    await page.getByRole('button', { name: 'Check captions', exact: true }).click()
+    await clickBarAction(page, 'Check captions')
     await expect(dialog.getByText('Off: those 2 are skipped, 0 are asked.')).toBeVisible()
     await expect(dialog.getByTestId('check-dialog-nothing')).toBeVisible()
     await dialog.getByTestId('check-dialog-again').check()

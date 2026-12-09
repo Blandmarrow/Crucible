@@ -32,20 +32,22 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-09, check entry points in review)
+## Next session (updated 2026-12-09, captioning modes merged)
 
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done.
 
-1. **Continue the review pass at step 4** (the Captioning page's Write and Check modes), in
-   the order of `docs/dev/review-pass-plan/README.md`, once step 3's PR #216 has merged. Its
-   shared "Which images" block is the first UI for the check's new scope fields and
-   `answered_no`, counted by `POST /captioning/check/preview`. The user has the mockup.
-2. **Then the final PR from `feat/analyst` to `main`**, with the user docs complete: the
+1. **Continue the review pass at step 5** (the Health page's layout), in the order of
+   `docs/dev/review-pass-plan/README.md`. Step 4, the Captioning page's Write and Check
+   modes, merged as PR #217. The user has the mockup.
+2. **Two splits are queued by step 4**: `docs/captioning.md` and
+   `docs/dev/analyst/caption-check.md` (seams in `docs/dev/pending-splits.md`), each run
+   first by the next session that appends to it.
+3. **Then the final PR from `feat/analyst` to `main`**, with the user docs complete: the
    `doc-maintenance` skill's end-of-branch audit against `main` first, then `qa-smoke`.
    Archiving M12 there turns its words under Now into one Landed line.
-3. **CLAUDE.md is nearly full**: about 6,480 of 6,500 words here.
-4. **Merge `main` into `feat/analyst` regularly**, running `python scripts/check_migrations.py`
+4. **CLAUDE.md is nearly full**: about 6,480 of 6,500 words here.
+5. **Merge `main` into `feat/analyst` regularly**, running `python scripts/check_migrations.py`
    after each; migrations only on a throwaway database. The previous blocks are in
    [roadmap-archive/handoff-2026-12-09.md](roadmap-archive/handoff-2026-12-09.md).
 
@@ -143,6 +145,9 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
   - [x] 3, Check captions' scope options, the preview count, and its start from the gallery's
     selection bar and the image detail page (record: `docs/dev/analyst/caption-check.md`
     § The job, § The panel): PR #216 into `feat/analyst`, 2026-12-09.
+  - [x] 4, the Captioning page's Write and Check modes, sharing one "Which images" block, with
+    `POST /captioning/preview` behind the run rail's count (record: `docs/dev/captioning/jobs.md`
+    § The page's two modes; rulings 8 and 9 in the plan): PR #217 into `feat/analyst`, 2026-12-09.
 - [ ] The final PR from `feat/analyst` to `main`, with the user docs complete.
 
 ## Waiting

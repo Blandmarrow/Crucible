@@ -369,13 +369,3 @@ utilities → `docs/dev/shared-utilities.md`.
 - **Watch for:** `docs/settings.md` and `docs/analyst.md` link `analyst-chat.md#…`
   anchors; grep them, and the e2e specs are not affected. The split must land on
   `feat/analyst`, since this file does not exist on `main` until M12's final PR
-
-## docs/settings.md
-
-- **Moves:** § LLM Providers
-- **New file:** docs/llm-providers.md (mirrors docs/dev/llm-providers.md)
-- **Why here:** one tab's eight long bullets, the provider form, are a quarter of the file
-  and grow with every provider field (Send images, Context size); the other tabs are short.
-  Tripped on 2026-12-08 by Context size (2,550 words), on `feat/analyst`
-- **Watch for:** links to `settings.md#llm-providers` from `docs/analyst-chat.md`,
-  `docs/captioning.md` and others; a README Docs-table row for the new file

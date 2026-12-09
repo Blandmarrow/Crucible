@@ -7,7 +7,7 @@ what you are making, and suggests what to do. It never changes the dataset itsel
 [Dataset Analyst: Health and Notes](analyst.md).
 
 The chat needs an LLM provider: a local server such as LM Studio, or a hosted API. Add one
-in Settings → LLM Providers ([details](settings.md#llm-providers)).
+in Settings → LLM Providers ([details](llm-providers.md#llm-providers)).
 
 To keep the chat in view while you work, click the panel button beside **Analyst** in the
 sidebar, or **Ask the analyst** on the Health page. The chat opens in a pane beside the page,
@@ -55,7 +55,7 @@ A provider marked **billed** gets only Numbers by default, and a free one gets e
 With Numbers alone the analyst sees the findings but not your goal or your notes, so its
 advice is more generic and it cannot act on a note by number. Turn on **Name and goal** and
 **Notes** if you are happy to send them.
-You can change those defaults per provider in Settings → [Analyst](settings.md#analyst). A
+You can change those defaults per provider in Settings → [Analyst](llm-providers.md#analyst). A
 change in **What gets sent** applies to this chat only, and **Follow the provider's defaults
 again** undoes it. Switching the chat to another provider also undoes it, so a choice made
 for a local server never follows the chat to a paid one.
@@ -91,7 +91,7 @@ needs a generous Max tokens; all three above passed at 16,000 (Qwen 4's other ru
 ## Tools
 
 A model that passes **Check tool support** can look things up while it answers, instead of
-working only from what was sent up front. Settings → [Analyst](settings.md#analyst) checks
+working only from what was sent up front. Settings → [Analyst](llm-providers.md#analyst) checks
 each provider's default model; a chat on another model checks its own under **What gets
 sent**. The analyst can look up:
 
@@ -125,12 +125,12 @@ hover over it to see how much. To make room, start a new chat, or turn categorie
 
 Crucible asks the server for the context size. llama.cpp, Strata and LM Studio (once the
 model is loaded) report it. Most remote providers, and Ollama, report none, so the line says
-the size is unknown: type it under **Context size** in Settings → [LLM Providers](settings.md#llm-providers).
+the size is unknown: type it under **Context size** in Settings → [LLM Providers](llm-providers.md#llm-providers).
 
 ## Budgets
 
 For a billed provider, two token budgets apply: one per chat and one per day, set in
-Settings → [Analyst](settings.md#analyst). The line under the message box shows the most the
+Settings → [Analyst](llm-providers.md#analyst). The line under the message box shows the most the
 next message could use, and how much of each budget is spent. A message that could pass
 either budget is not sent, and the line turns red with both figures and where to raise them. A free provider has no
 budget. Deleting a chat does not give its tokens back to the day.

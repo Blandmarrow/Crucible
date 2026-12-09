@@ -52,7 +52,7 @@ The order images travel through the app:
 | Booru Browser | [workspace.md](workspace.md#booru-tag-lookup) |
 | File Browser | [file-browser.md](file-browser.md) |
 | Logs | [workspace.md](workspace.md#logs) |
-| Settings | [settings.md](settings.md) · [labels.md](labels.md) |
+| Settings | [settings.md](settings.md) · [llm-providers.md](llm-providers.md) · [labels.md](labels.md) |
 
 ## Everything else
 
@@ -61,7 +61,7 @@ The order images travel through the app:
 | Source & license provenance — where images came from, how licenses are inherited and captured | [provenance.md](provenance.md) |
 | Licenses and credits — the license list, commercial-use and attribution rules, and the `CREDITS.md` / `licenses.csv` an export writes | [licenses.md](licenses.md) |
 | Statistics dashboard — histograms, tag frequency, detection audit, CSV export | [statistics.md](statistics.md) |
-| Settings reference — all nine tabs | [settings.md](settings.md) |
+| Settings reference — all ten tabs | [settings.md](settings.md) · [llm-providers.md](llm-providers.md) |
 | Background jobs, hardware meters, split view, dialog keyboard behavior, logs, booru lookup | [workspace.md](workspace.md) |
 | Starting the server, restart & shutdown, database backups | [server.md](server.md) |
 

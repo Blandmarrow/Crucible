@@ -95,7 +95,7 @@ about one good caption in a hundred.
 Run it from the **Check captions** panel on the Captioning page:
 
 1. **Pick a provider.** Only providers with **Send images** on are listed (see
-   [Settings](settings.md#llm-providers)). It is on by default for a server on this
+   [Settings](llm-providers.md#llm-providers)). It is on by default for a server on this
    machine and off for one elsewhere, since the check sends every captioned image to it.
 2. **Pick a model and click Check logprobs.** The check reads the model's token
    probabilities ("logprobs"), which not every server returns. One question about a small

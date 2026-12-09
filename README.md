@@ -341,6 +341,7 @@ Start at the [feature index](docs/features.md), or jump straight to a topic:
 | Licenses and Credits | [docs/licenses.md](docs/licenses.md) |
 | Export | [docs/export.md](docs/export.md) |
 | Settings | [docs/settings.md](docs/settings.md) |
+| LLM Providers and the Analyst settings | [docs/llm-providers.md](docs/llm-providers.md) |
 | Workspace — dialogs, jobs, hardware meters, split view, logs, booru lookup | [docs/workspace.md](docs/workspace.md) |
 | Server — starting, restarting, shutting down, database backups | [docs/server.md](docs/server.md) |
 | File Browser | [docs/file-browser.md](docs/file-browser.md) |

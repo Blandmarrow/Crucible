@@ -229,7 +229,15 @@ export function forgetStream(chatId: string) {
   drop(chatId);
 }
 
-/** The delete failed: the chat may resume again. */
-export function unforgetStream(chatId: string) {
+/** The delete failed: the chat may resume again. `forgetStream` dropped a live reply
+ *  before the DELETE, so refetch the chat and pick a still-partial reply back up. */
+export async function unforgetStream(qc: QueryClient, datasetId: string, chatId: string) {
   forgotten.delete(chatId);
+  await qc.invalidateQueries({ queryKey: chatKey(chatId) });
+  const messages = qc.getQueryData<{ messages: ChatMessage[] }>(chatKey(chatId))?.messages;
+  const last = messages?.[messages.length - 1];
+  if (last?.role === "assistant" && last.status === "partial") {
+    resumed.delete(last.id);
+    resumeReply(qc, datasetId, chatId, last.id);
+  }
 }

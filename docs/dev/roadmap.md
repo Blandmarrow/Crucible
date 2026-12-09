@@ -138,7 +138,7 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
   - [x] 1, the sidebar fix: the URL follows the first pane (record: `docs/dev/panes-routing.md`
     § Split view pane manager): PR #214 into `feat/analyst`, 2026-12-09.
   - [x] 2, notes limits as settings, with each provider's context share in Settings → Analyst
-    (record: `docs/dev/analyst/notes.md` § The caps): PR #NNN into `feat/analyst`, 2026-12-09.
+    (record: `docs/dev/analyst/notes.md` § The caps): PR #215 into `feat/analyst`, 2026-12-09.
 - [ ] The final PR from `feat/analyst` to `main`, with the user docs complete.
 
 ## Waiting

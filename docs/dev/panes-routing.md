@@ -91,7 +91,12 @@ gallery case.
 
 - `MainContent` renders `<PaneContainer node={layout}>` when `paneStore.enabled`, otherwise the normal `<Routes>` tree.
 - `RouteSyncer` (child of `BrowserRouter`) uses `useEffect` on `location.pathname` to call `syncFromRoute()` when pane mode is active — keeps the primary pane in sync with sidebar/URL navigation.
-- `FirstPaneUrl` is the other direction. When the store changes the first pane's view (`setView` on it, from a click inside the pane, its header's pickers or a page's own update, or `closePane` making another pane first), it calls the navigator `FirstPaneUrl` registers with `setFirstPaneNavigator`, which moves the URL to `viewToPath(view)` unless the path is already there. The Sidebar reads the active dataset from the URL (§ Layout), so before this a dataset opened inside the first pane left it on the previous one, and a reload put the pane back there. `routeToView` and `viewToPath` live together in `utils/paneRoute.ts`.
+- `FirstPaneUrl` is the other direction. When the store changes the first pane's view (`setView` on it, from a click inside the pane, its header's pickers or a page's own update, or `closePane` making another pane first), it calls the navigator `FirstPaneUrl` registers with `setFirstPaneNavigator`, which moves the URL to `viewToPath(view)` (on the same path it only replaces a changed
+  query, Compare's ids). `RouteSyncer` skips the one path change the navigator just made
+  (`paneEcho`): the pane already shows it, and a sync would strip a deep link before the
+  page applied it, or seed the routed chat over the one the pane picked when closing the
+  first pane promotes a chat pane. `usePaneNavigate`'s `back` replaces the history entry
+  rather than adding one. The Sidebar reads the active dataset from the URL (§ Layout), so before this a dataset opened inside the first pane left it on the previous one, and a reload put the pane back there. `routeToView` and `viewToPath` live together in `utils/paneRoute.ts`.
 - Toggle: `<Columns2>` icon button in `TopBar` calls `paneStore.toggleEnabled()`.
 
 #### The layout survives a reload
@@ -115,10 +120,10 @@ so a chat pinned beside the work comes back after a reload (`docs/dev/analyst/ch
 - **The first pane still follows the route.** `RouteSyncer` overwrites the first leaf from
   the URL as usual, so after a reload it shows what the address bar says, and the other
   panes show what they did. The route carries only the path, so when the sync leaves the
-  leaf where it is (same page, dataset, image and video) `updateFirstLeaf` keeps the leaf's
-  view whole: its `chatId`, a deep-link target not yet applied, Compare's ids. That is what
-  lets `FirstPaneUrl` move the URL without the sync coming back and stripping the view. A
-  `chatId` the sync brings still wins, and `RouteSyncer`
+  leaf where it is (same page, dataset, image and video) `updateFirstLeaf` keeps what is the
+  page's identity, its `chatId` and Compare's ids, and drops the one-shot targets, as a
+  reload does: kept, a remounted gallery would apply its link again (PM-012). A `chatId`
+  the sync brings still wins, and `RouteSyncer`
   seeds it from `chatStore.openChat` for the routed chat page as split view turns on.
 
 **Settings and Logs step outside split view.** They have no `PageType`, so with split

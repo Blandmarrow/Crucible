@@ -51,10 +51,23 @@ function isRoutedOnly(pathname: string): boolean {
   return /^\/(settings|logs)(\/|$)/.test(pathname);
 }
 
+/** The path `FirstPaneUrl` last moved the URL to. The first pane already shows it, so
+ *  `RouteSyncer` lets that one change pass without a sync, which would otherwise seed
+ *  the routed chat over the one the pane picked. */
+let paneEcho: string | null = null;
+
+/** "/datasets/x/" and "/datasets/x" are one page. */
+function trimPath(path: string): string {
+  return path.replace(/\/+$/, "") || "/";
+}
+
 function RouteSyncer() {
   const location = useLocation();
   const { enabled, syncFromRoute } = usePaneStore();
   useEffect(() => {
+    const echo = paneEcho;
+    paneEcho = null;
+    if (echo !== null && trimPath(location.pathname) === echo) return;
     if (!enabled || isRoutedOnly(location.pathname)) return;
     const view = routeToView(location.pathname);
     // The routed chat page's chat, carried into its pane as split view takes over.
@@ -75,7 +88,15 @@ function FirstPaneUrl() {
   useEffect(() => {
     setFirstPaneNavigator((view, replace) => {
       const to = viewToPath(view);
-      if (!to || to.split("?")[0] === window.location.pathname) return;
+      if (!to) return;
+      const path = to.split("?")[0];
+      if (path === trimPath(window.location.pathname)) {
+        // The same page: only the query can differ (Compare's ids, kept current as
+        // panes are removed). Replace it; the path, and so RouteSyncer, is unmoved.
+        if (to.includes("?") && to !== path + window.location.search) navigate(to, { replace: true });
+        return;
+      }
+      paneEcho = path;
       navigate(to, replace ? { replace: true } : undefined);
     });
     return () => setFirstPaneNavigator(null);

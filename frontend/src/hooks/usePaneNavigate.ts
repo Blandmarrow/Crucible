@@ -26,7 +26,9 @@ export function usePaneNavigate() {
   const back = useCallback(
     (fallbackView: PaneView) => {
       if (ctx) {
-        setView(ctx.paneId, fallbackView);
+        // Replace: Back in the first pane must not add a history entry the browser's
+        // own Back would then return to.
+        setView(ctx.paneId, fallbackView, { replace: true });
       } else {
         navigate(-1);
       }

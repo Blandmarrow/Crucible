@@ -119,12 +119,16 @@ function sameLocation(a: PaneView, b: PaneView): boolean {
 
 function updateFirstLeaf(tree: PaneTree, view: PaneView): PaneTree {
   if (tree.type === "leaf") {
-    // The route carries only the path. A sync that leaves the pane where it is (the URL
-    // catching up with the pane, a reload, the same link again) keeps what the path
-    // cannot say: the chat, a deep-link target not yet applied, Compare's ids. A chat
-    // id the sync does bring (RouteSyncer's seed) still wins.
+    // The route carries only the path. A sync that leaves the pane where it is (a
+    // reload, Back to the same page, the same link again) keeps what the path cannot
+    // say and is the page's identity: the chat, Compare's ids. A chat id the sync does
+    // bring (RouteSyncer's seed) still wins. The one-shot deep-link targets go, as on
+    // a reload, or a remounted gallery would apply its link again (PM-012). The URL
+    // change `FirstPaneUrl` makes itself never gets here: RouteSyncer skips it.
     if (sameLocation(tree.view, view)) {
-      return { ...tree, view: { ...tree.view, chatId: view.chatId ?? tree.view.chatId } };
+      const kept: PaneView = { ...tree.view, chatId: view.chatId ?? tree.view.chatId };
+      for (const k of ONE_SHOT) delete kept[k];
+      return { ...tree, view: kept };
     }
     return { ...tree, view };
   }

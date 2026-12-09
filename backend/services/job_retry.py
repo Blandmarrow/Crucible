@@ -66,11 +66,11 @@ async def _retry_caption_check(db: AsyncSession, job: BackgroundJob) -> dict:
         raise RetryRefused(404, "This job's dataset no longer exists.")
     # Resume rather than redo. A plain check needs nothing: verdicts the first run wrote are
     # current, so only what it did not reach is asked. A re-check keeps `recheck_all` and
-    # skips what was answered since the stopped job began (the user's ruling of
+    # skips what was answered since the stopped job began (as does `answered_no`; the user's ruling of
     # 2026-12-07); a retry of a retry keeps the first start. The start function checks the
     # provider's switch and its logprobs probe again, so a retry cannot reach a provider
     # switched off since.
-    if body.recheck_all:
+    if body.recheck_all or body.answered_no:
         began = job.started_at or job.created_at
         if body.checked_before is not None and began is not None:
             began = min(began, body.checked_before)

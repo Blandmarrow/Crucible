@@ -135,9 +135,10 @@ whenever a request asks for them.
 ## The job
 
 `services/caption_check.py`, `job_type` `caption_check`, started by `POST /captioning/check`
-(`CaptionCheckRequest`: dataset, provider, model, optional `image_ids`, `recheck_all`).
-`start_caption_check` is the one start path, for the route, the retry handler and the 5b-4
-action.
+(`CaptionCheckRequest`: a `CaptionCheckScope` — dataset, optional `image_ids`, `subfolder`,
+`exclude_flags`, `min_aesthetic_score` — plus provider, model and the mode, `recheck_all` or
+`answered_no`). `start_caption_check` is the one start path, for the route, the retry handler
+and the 5b-4 action.
 
 - **Who may run it.** `eligibility_error`: the provider's send-images switch is on and the
   model passed the logprobs probe. The start refuses otherwise (409), and the job checks
@@ -146,11 +147,22 @@ action.
   Each image's question reads the provider again too, so a switch turned off or a probe
   cleared **during** the check stops it: no new question goes out, the job fails saying
   why, and the images it reached keep their verdicts.
-- **Scope.** Captioned images (`caption_text != ""`) whose verdict is missing or stale
-  (`caption_match_clause("needs_check")`), or every captioned image with `recheck_all`.
-  `image_ids` narrows it, and an empty list is nothing: it never widens to the dataset, the
-  trap `start_caption_job` has. Each image is read again just before its question, and one
-  that is gone, uncaptioned or already current by then is skipped.
+- **Scope.** Captioned images (`caption_text != ""`) narrowed as captioning narrows a caption
+  job (review-pass ruling 5, 2026-12-09): `subfolder` an exact match and ignored when
+  `image_ids` is given, `min_aesthetic_score` (an unscored image drops out) and
+  `image_scope.flag_exclusions` with ids or without. `image_ids` narrows it, held to the
+  dataset, and an empty list is nothing: it never widens to the dataset, the trap
+  `start_caption_job` has. **`_scope_query` is the one builder** for this, used by the start
+  and by `POST /captioning/check/preview` (`preview_caption_check`: `captioned`,
+  `needs_check`, `answered_no`), so a count shown before a start is what that start queues.
+- **The mode** sits on top: by default what is missing or stale
+  (`caption_match_clause("needs_check")`); every captioned image with `recheck_all`; with
+  `answered_no`, only a current "no" (`caption_match_clause("no")`: a stale "no" is under
+  `needs_check`), a scope of its own that the schema refuses beside `recheck_all`. Each
+  image is read again just before its question, and one that is gone or uncaptioned by then
+  is skipped; so is one already current, except under `recheck_all`, and under
+  `answered_no` except when that current verdict is still "no" (a "yes" written since
+  selection is left alone).
 - **The image sent** passes `utils.contained_path` first, since its bytes leave the machine:
   an out-of-tree `file_path` fails with `OUT_OF_TREE_SEND_MSG`. Captioning has no such gate
   today. `openai_compat_captioner.encode_data_url` makes it exactly as the measurement did
@@ -193,7 +205,8 @@ action.
   keeps `recheck_all` and sets `checked_before` to the stopped job's start, so only verdicts
   older than that are asked again; a retry of a retry keeps the first start (the user's
   ruling of 2026-12-07, after the review found that turning `recheck_all` off skipped every
-  image the re-check had not reached).
+  image the re-check had not reached). An `answered_no` retry does the same, since a "no"
+  asked again by the stopped job is still a current "no".
 - **The caption goes into the question as written**, outside `analyst_context.build_context`
   on purpose: a job sending one caption about one image, as captioning sends its prompt, not
   the analyst describing a dataset.
@@ -225,12 +238,10 @@ estimate is a count before the start and a time left while running.
   the side being `MEASURED_SIDE`. A heuristic, since servers spell one model many ways; it
   marks a recommendation and decides nothing.
 - **`CheckCaptionsPanel`** (`frontend/src/components/captioning/`) sits under Live progress
-  on `CaptioningPage`, outside the caption form's state. Any model of a listed provider can
-  be typed into `ModelPicker`, and the passed ones show as buttons. `LogprobsCheck`
-  (`ToolCheck`'s twin, kept apart) checks the model; Start is disabled until it passed. The
-  last provider and model are `CAPTION_CHECK_CHOICE_KEY` in this browser; a remembered
-  provider no longer listed falls to the first. The counts are two `GET /images/count` calls
-  keyed under `["images", datasetId]`, so the TopBar's refresh at the job's end covers them.
+  on `CaptioningPage`, outside the caption form's state. Its provider and model come from
+  `CheckModelPicker` and the `useCheckChoice` hook, below. The count is one
+  `POST /captioning/check/preview` keyed under `["images", datasetId]`, so the TopBar's
+  refresh at the job's end covers it.
   The time left is the job's own rate since the first running event the panel saw, read in a
   `useJobStore.subscribe` callback. The job row (`GET /jobs/{id}`) gives the tallies, which
   SSE does not carry, and stands in for the status once `jobStore` drops a finished job
@@ -238,6 +249,26 @@ estimate is a count before the start and a time left while running.
   optimistic one, when the row still says running. A row with no `checked` key (failed
   before it asked anything) shows no tallies. The panel is keyed on the dataset, since a
   pane switches dataset without a remount.
+- **`CheckModelPicker` and `useCheckChoice`** (`frontend/src/hooks/`) are shared by the panel
+  and the two entry points below. Any model of a listed provider can be typed into
+  `ModelPicker`, and the passed ones show as buttons. `LogprobsCheck` (`ToolCheck`'s twin,
+  kept apart) checks the model; Start is disabled until it passed. The last provider and
+  model are `CAPTION_CHECK_CHOICE_KEY` in this browser, owned by the hook; a remembered
+  provider no longer listed falls to the first, and `remembered` says whether the choice was
+  saved rather than fallen back to. Every instance reloads the key when another saves it (a
+  same-tab window event, and `storage` for other tabs), since a button in one pane must not
+  keep sending images to the provider just switched away from in the other.
+- **Two more places start a check** (review-pass ruling 5, 2026-12-09). The gallery's
+  selection toolbar opens `CheckCaptionsDialog`, over the selected ids of the pane's own
+  dataset (as Caption and Score take theirs): the remembered model with a Change that opens
+  `CheckModelPicker`, the preview's counts, and a box that asks again about the selected
+  captions with a current answer (`recheck_all`). On `ImageDetailPage`, `CaptionCheckButton`
+  sits beside `CaptionCheckLine` and asks about the one image with `recheck_all`, tracking
+  its job with `useJobSSE`. At the job's end it reads the row once to toast a failure (a
+  failed job, or the one image failing inside a completed one) and lets the job id go: kept,
+  it would read as running again once `jobStore` drops the finished job after five minutes. It is disabled while the caption draft is unsaved, since the job
+  reads the saved caption, and with no remembered, passed model (or on a 409) it opens the
+  Captioning page instead of guessing a provider to send the image to.
 - **Settings → LLM Providers** has the Send images box and, on each row that sends images, a
   `LogprobsCheck` for the default model. The form sends `send_images` only once ticked or
   unticked, since sending the stored value back would keep it through the URL change that

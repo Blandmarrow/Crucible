@@ -79,3 +79,14 @@ deletes its entry below and adds a paragraph to the top of that record.
   it is the index doc for the same material, so anything § Features says that the topic docs
   do not is a fact to move *there* rather than lose. A handful of Features bullets name
   things with no topic doc at all (verify each against the Docs table before cutting).
+
+## docs/dev/roadmap.md
+
+- **Moves:** § Now's M12 checklist (about 965 words) to a new `docs/dev/roadmap-archive/` record
+  for M12, leaving one Landed line, as the file's own archive rule says once M12 lands.
+- **New file:** docs/dev/roadmap-archive/m12-dataset-analyst.md (status `archive (landed DATE)`)
+- **Why here:** 4 words over on 2026-12-09 (PR #216's tick), on `feat/analyst` only; M12's
+  record is the one section that is history in waiting. The review pass has three steps
+  left, each adding a ticked line, so archive at the final PR to `main` rather than now.
+- **Watch for:** if it is still over after that, § Waiting's M4 entries (about 500 words with
+  "Unblocked when M4 merges") are the next seam, into the M4 rating plan's own folder.

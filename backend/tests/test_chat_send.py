@@ -108,6 +108,11 @@ def test_usage_counts_hidden_reasoning_as_output():
     assert usage_tokens(U(prompt_tokens=16, completion_tokens=57, total_tokens=None)) == (16, 57)
     assert usage_tokens(U()) == (None, None)
 
+    # A total smaller than the prompt, or a negative count: never a negative output,
+    # which would lower the sum a billed budget is held to.
+    assert usage_tokens(U(prompt_tokens=900, completion_tokens=None, total_tokens=40)) == (900, 0)
+    assert usage_tokens(U(prompt_tokens=900, completion_tokens=57, total_tokens=40)) == (900, 57)
+    assert usage_tokens(U(prompt_tokens=16, completion_tokens=-5, total_tokens=None)) == (16, 0)
 
 def test_finding_references_and_the_related_strip(fake_llm, tmp_path):
     async def scenario():

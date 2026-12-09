@@ -21,6 +21,7 @@ big for the model's context (`is_context_overflow`). See docs/dev/analyst/sendin
 output for the time limits, like text. See docs/dev/analyst/tools.md.
 """
 import asyncio
+import json
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
@@ -117,6 +118,11 @@ class ToolCallBuffer:
       different id, or, with no id, a name when the last call already has its name and
       some arguments (a server that sends each call whole in one piece), unless the piece
       only repeats that name.
+    - A piece with an `index` and no id starts a new call when it carries a name and its
+      call's arguments are already whole JSON (a server that sends each call whole, with
+      no id, all on index 0): nothing added to finished arguments leaves them JSON, so
+      it cannot be more of that call. Unfinished arguments are left to grow, for a server
+      that repeats the name on every fragment.
     - A name sent again whole is not doubled, and a name sent growing (`cru`, then
       `crucible_echo`) is replaced, not appended.
     - A call that never got an id is given `call_<n>`, since the next request has to
@@ -147,8 +153,10 @@ class ToolCallBuffer:
                 entry = self._calls[pos] if pos is not None else None
             else:
                 entry = self._calls[-1] if self._calls else None
-                repeat = name == entry["name"] and not args if entry is not None else False
-                if entry is not None and tc_id is None and name and entry["name"] and entry["arguments"] and not repeat:
+            if entry is not None and tc_id is None and name and entry["name"]:
+                repeat = name == entry["name"] and not args
+                finished = _whole_json(entry["arguments"]) if index is not None else bool(entry["arguments"])
+                if finished and not repeat:
                     entry = None
             if entry is None or (tc_id and entry["id"] and tc_id != entry["id"]):
                 entry = self._new(index)
@@ -172,6 +180,14 @@ class ToolCallBuffer:
         ]
 
 
+def _whole_json(text: str) -> bool:
+    try:
+        json.loads(text)
+    except ValueError:
+        return False
+    return True
+
+
 def usage_tokens(usage) -> tuple[int | None, int | None]:
     """(input, output) tokens from a usage object.
 
@@ -180,12 +196,17 @@ def usage_tokens(usage) -> tuple[int | None, int | None]:
     it in `completion_tokens`: Gemini 2.5 Flash's OpenAI-compatible endpoint reported 57
     completion tokens with a total of 833 for a 16-token prompt (measured 2026-11-19), so
     reading `completion_tokens` alone under-counted a budget roughly tenfold. OpenAI itself
-    includes reasoning in `completion_tokens`, where the two agree."""
+    includes reasoning in `completion_tokens`, where the two agree.
+
+    Never below 0: a server whose total is smaller than its prompt count would otherwise
+    hand a budget a negative number, and lower the sum a billed chat is held to."""
     prompt = getattr(usage, "prompt_tokens", None)
     completion = getattr(usage, "completion_tokens", None)
     total = getattr(usage, "total_tokens", None)
+    if completion is not None:
+        completion = max(completion, 0)
     if prompt is not None and total is not None:
-        hidden = total - prompt
+        hidden = max(total - prompt, 0)
         completion = hidden if completion is None else max(completion, hidden)
     return prompt, completion
 

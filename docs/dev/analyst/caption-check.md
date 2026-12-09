@@ -239,16 +239,7 @@ estimate is a count before the start and a time left while running.
   marks a recommendation and decides nothing.
 - **`CheckCaptionsPanel`** (`frontend/src/components/captioning/`) sits under Live progress
   on `CaptioningPage`, outside the caption form's state. Its provider and model come from
-  `CheckModelPicker` and the `useCheckChoice` hook (`frontend/src/hooks/`), which the two
-  entry points below share. Any model of a listed provider can
-  be typed into `ModelPicker`, and the passed ones show as buttons. `LogprobsCheck`
-  (`ToolCheck`'s twin, kept apart) checks the model; Start is disabled until it passed. The
-  last provider and model are `CAPTION_CHECK_CHOICE_KEY` in this browser, owned by the hook;
-  a remembered provider no longer listed falls to the first, and `remembered` says whether
-  the choice was saved rather than fallen back to. Every instance reloads the key when
-  another saves it (a same-tab window event, and `storage` for other tabs), since a button
-  in one pane must not keep sending images to the provider just switched away from in the
-  other. The count is one
+  `CheckModelPicker` and the `useCheckChoice` hook, below. The count is one
   `POST /captioning/check/preview` keyed under `["images", datasetId]`, so the TopBar's
   refresh at the job's end covers it.
   The time left is the job's own rate since the first running event the panel saw, read in a
@@ -258,6 +249,15 @@ estimate is a count before the start and a time left while running.
   optimistic one, when the row still says running. A row with no `checked` key (failed
   before it asked anything) shows no tallies. The panel is keyed on the dataset, since a
   pane switches dataset without a remount.
+- **`CheckModelPicker` and `useCheckChoice`** (`frontend/src/hooks/`) are shared by the panel
+  and the two entry points below. Any model of a listed provider can be typed into
+  `ModelPicker`, and the passed ones show as buttons. `LogprobsCheck` (`ToolCheck`'s twin,
+  kept apart) checks the model; Start is disabled until it passed. The last provider and
+  model are `CAPTION_CHECK_CHOICE_KEY` in this browser, owned by the hook; a remembered
+  provider no longer listed falls to the first, and `remembered` says whether the choice was
+  saved rather than fallen back to. Every instance reloads the key when another saves it (a
+  same-tab window event, and `storage` for other tabs), since a button in one pane must not
+  keep sending images to the provider just switched away from in the other.
 - **Two more places start a check** (review-pass ruling 5, 2026-12-09). The gallery's
   selection toolbar opens `CheckCaptionsDialog`, over the selected ids of the pane's own
   dataset (as Caption and Score take theirs): the remembered model with a Change that opens

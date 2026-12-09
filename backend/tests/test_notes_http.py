@@ -323,3 +323,35 @@ def test_a_blank_goal_is_stored_as_none(tmp_path):
             assert r.json()["goal"] == ""
 
     run(scenario())
+
+
+def test_a_note_moves_after_another_in_its_section_was_removed(tmp_path):
+    """The editor sends a note's place among the live notes. A removal leaves a gap in
+    the stored numbers, so that place can equal the stored one for a note that has to
+    move: skipping the move on a match left the arrows dead (the M12 branch review)."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("gap")
+            base = f"{API}/datasets/{ds['id']}/notes"
+            a, b, c = [
+                (await env.client.post(base, json={"section": "preference", "text": text})).json()
+                for text in ("first", "second", "third")
+            ]
+            assert (await env.client.delete(f"{base}/{a['id']}")).status_code == 200
+
+            async def live() -> list[tuple[str, int]]:
+                items = (await env.client.get(base)).json()["items"]
+                return [(i["text"], i["position"]) for i in items if i["section"] == "preference"]
+
+            # Stored 1 and 2, shown as the first and second.
+            assert await live() == [("second", 1), ("third", 2)]
+            # Down one place, from the first to the second: the editor's index is 1, and
+            # so is the stored position.
+            r = await env.client.patch(f"{base}/{b['id']}", json={"position": 1})
+            assert r.status_code == 200, r.text
+            assert await live() == [("third", 0), ("second", 1)]
+            # And back up.
+            await env.client.patch(f"{base}/{b['id']}", json={"position": 0})
+            assert await live() == [("second", 0), ("third", 1)]
+
+    run(scenario())

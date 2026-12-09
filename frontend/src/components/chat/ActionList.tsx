@@ -6,7 +6,7 @@ import type { FilterSpec } from "../../api/health";
 import { jobsApi } from "../../api/jobs";
 import { versioningApi } from "../../api/versioning";
 import { TERMINAL_JOB_STATUSES } from "../../constants/jobs";
-import { usePaneNavigate } from "../../hooks/usePaneNavigate";
+import { useOpenBeside } from "../../hooks/useOpenBeside";
 import { useJobStore } from "../../store/jobStore";
 import { apiErrorDetail } from "../../utils/apiError";
 
@@ -257,7 +257,8 @@ function Outcome({ datasetId, action: a }: { datasetId: string; action: Action }
 
 /** The snapshot the action took first, with the way to it: a restore is the undo. */
 function SnapshotLine({ datasetId, versionId }: { datasetId: string; versionId: string }) {
-  const { go } = usePaneNavigate();
+  // Beside the chat, never over it: see `useFindingActions`.
+  const openBeside = useOpenBeside();
   const { data: version, error } = useQuery({
     queryKey: ["version", datasetId, versionId],
     queryFn: () => versioningApi.getVersion(datasetId, versionId),
@@ -273,7 +274,7 @@ function SnapshotLine({ datasetId, versionId }: { datasetId: string; versionId: 
           : `Snapshot taken${version ? `: ${version.name || new Date(version.created_at).toLocaleString()}` : ""}. Restore it to undo.`}
       </span>
       {!deleted && (
-        <button className="btn sm ghost" onClick={() => go(`/datasets/${datasetId}/versions`, { page: "versions", datasetId })}>
+        <button className="btn sm ghost" onClick={() => openBeside(`/datasets/${datasetId}/versions`, { page: "versions", datasetId }, { split: true })}>
           Versions
         </button>
       )}

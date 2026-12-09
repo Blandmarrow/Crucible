@@ -39,7 +39,7 @@ All tree mutations (`splitNode`, `closeNode`, `updateLeafView`, `updateSplitSize
 | `usePaneGallerySourceVideo()` | The lineage sibling of the row above, with the same pane-wins-outright rule: `ctx.view.sourceVideoId` inside a pane, `useSearchParams().get("source_video_id")` outside. Gallery-only, a deep-link target for "every frame this video produced". Unlike `subfolder`, `""` carries no meaning — the value is an opaque uuid. `routeToView` parses the pathname only, which is exactly why the query string carries it in routed mode. See `docs/dev/video/ui.md` |
 | `usePaneGalleryFilter()` | The gallery's `?filter=` deep link (M12) with the same pane-wins-outright rule — `ctx.view.filter` inside a pane, `?filter=` outside — plus `consume()`, which strips it from the URL (`replace`) or clears it from the view once applied. Unlike its two siblings it is consumed, because it replaces every gallery filter and would otherwise re-apply on the next mount. See `docs/dev/gallery/state.md` § The `?filter=` deep link |
 | `usePaneCompareIds()` | The Compare page's id list: `ctx.view.compareIds` inside a pane, the comma-separated `?ids=` outside, with the same pane-wins-outright rule as the two rows above. Unlike them it is the page's identity, not a one-shot deep link: `ComparePage` writes the list back as panes are removed or reordered. See `docs/dev/gallery/compare.md` |
-| `useOpenBeside()` | Opens a page in the **neighbouring** pane, `neighbourLeafId(layout, paneId)`: the first leaf of the other half of the split holding the caller, which then becomes active. With one pane, or outside split view, it is `go`. Compare uses it so the gallery that asked stays on screen, and Compare's own Open button uses it for the detail view |
+| `useOpenBeside()` | Opens a page in the **neighbouring** pane, `neighbourLeafId(layout, paneId)`: the first leaf of the other half of the split holding the caller, which then becomes active. With one pane, or outside split view, it is `go`. Compare uses it so the gallery that asked stays on screen, and Compare's own Open button uses it for the detail view. With `opts.split` it never replaces the caller: no neighbour means a new pane through the store's `openBeside`. The analyst chat's own buttons use that (`docs/dev/analyst/chat-ui.md` § Open beside) |
 | `usePaneNavigate()` | Returns `{ go(url, view, opts?), back(fallbackView) }`. **Inside a pane**: calls `paneStore.setView(paneId, view, opts)`; in the first pane the store also moves the URL (`FirstPaneUrl`, below), so `opts.replace` applies there and nowhere else, since the other panes have no history of their own. **Outside**: calls `navigate(url, { replace: opts?.replace })`. `ImageDetailPage`'s cross-page arrow navigation passes it so the browser history does not fill with one entry per image. All intra-app navigation that may occur inside a pane MUST use this hook; raw `navigate()` calls change the URL and trigger `RouteSyncer` which only updates pane 1. |
 
 **Components** (`frontend/src/components/pane/`):
@@ -146,7 +146,8 @@ first pane**: the sidebar drives that one, so anything opened there would be rep
 the next click. With no `fromPaneId` (a caller outside any pane, like the sidebar) it opens
 beside the first pane, not the active one; a neighbour that is the first pane means a split
 instead. `useOpenBeside`
-predates it and only reuses or replaces; `useOpenChatBeside` is its first caller.
+predates it and only reuses or replaces, unless called with `split`, when it falls back
+to this action; `useOpenChatBeside` is its first caller.
 
 ### Route-level code splitting
 

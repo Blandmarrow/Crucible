@@ -27,9 +27,12 @@ owns the code, never only here. Delete the folder, and its `TRANSIENT_DIRS` entr
 
 ## Fix before the final PR
 
-None of these six has a test that would catch it. Each fix lands with one.
+None of these six had a test that would catch it. Each fix landed with one, on
+`fix/m12-review-six`.
 
-- [ ] **1. Stopping a running analyst action does nothing** (confirmed).
+- [x] **1. Stopping a running analyst action does nothing** (confirmed). Fixed: the flag is
+  read before the snapshot and again before `execute` (`docs/dev/analyst/actions.md`
+  § Stopping the job).
   `backend/services/analyst_actions.py`'s `_job._run` and `_attempt` never read
   `job_queue.cancel_requested`, and neither does `create_snapshot`. The TopBar's × on a
   running job only calls `request_cancel` (`backend/routers/jobs.py`). So a "Delete
@@ -37,18 +40,23 @@ None of these six has a test that would catch it. Each fix lands with one.
   `check_captions` or `score` still queues its child job, a paid run on a billed provider.
   Fix: check the flag after the snapshot and before `execute`, and record "stopped, nothing
   done". `NON_COOPERATIVE_GRACE` covers shutdown only.
-- [ ] **2. A provider's own privacy override survives a change of address** (confirmed).
+- [x] **2. A provider's own privacy override survives a change of address** (confirmed).
+  Fixed (`docs/dev/analyst/chat.md`).
   `update_provider` in `backend/routers/providers.py` clears the chats' `privacy`, both
   probes, `send_images` and `context_tokens` when `(base_url, billed)` changes, but not
   `analyst_privacy`. A "send everything" chosen for a local server carries to a hosted one.
   `docs/dev/analyst/chat.md` states the rule for a chat's override; the provider's has the
   same exposure. Fix: set it to None on that change unless the same request sets it.
-- [ ] **3. Moving a note does nothing after a note in its section was removed** (confirmed).
+- [x] **3. Moving a note does nothing after a note in its section was removed** (confirmed).
+  Fixed: `edit_item` always goes through `_move` (`docs/dev/analyst/notes.md` § Routes).
   `frontend/src/components/health/NotesEditor.tsx` sends the list index as `position`;
   `edit_item` in `backend/services/notes_service.py` skips the move when it equals the
   stored `position`, which a soft delete never renumbers. Fix: compare against the item's
   index among its live siblings in `_move`, or renumber in `remove_item`.
-- [ ] **4. Two cards for one finding can caption the same images twice** (plausible).
+- [x] **4. Two cards for one finding can caption the same images twice** (plausible).
+  Fixed for the three actions that queue a job, `check_captions` included so the rule is
+  one: a second action on the finding is refused while the first is in flight, at confirm
+  and again in the job (`docs/dev/analyst/actions.md` § Two actions on one finding).
   A queue-a-job action's effect is deferred to its child job, so a second
   `caption_uncaptioned` action that runs before the first one's caption job still sees the
   images as uncaptioned and queues the same ids. `start_caption_job`
@@ -57,14 +65,17 @@ None of these six has a test that would catch it. Each fix lands with one.
   (GPU time only); `check_captions`, `move_to_rejects` and the duplicate delete are safe.
   `docs/dev/analyst/actions.md`'s "Confirm recounts first, so its age is no risk" is wrong
   for these kinds and needs the same fix's wording.
-- [ ] **5. A finished analyst action leaves lists stale** (confirmed).
+- [x] **5. A finished analyst action leaves lists stale** (confirmed). Fixed
+  (`docs/dev/frontend/invalidation.md`). Its journey stands in for `move_to_rejects`, whose
+  flag findings need real scores: it files the image through the API and runs the score
+  action.
   `frontend/src/components/layout/TopBar.tsx` gives `analyst_action` the generic image
   invalidations plus `["chat"]`, `["versions"]` and `["branches"]`. It does not refresh
   `["subfolders"]` after `move_to_rejects` (it does for `run_gate`), nor `["duplicates"]`,
   `["datasets"]` and the rest of `invalidateDatasetContentScope` after
   `delete_duplicate_copies`, as `frontend/src/pages/QualityPage.tsx`'s own resolve does.
-- [ ] **6. The chat's own buttons replace the chat pane** (confirmed; **needs the user's
-  call** on whether it is wanted). "Open in gallery" and the fix button
+- [x] **6. The chat's own buttons replace the chat pane** (confirmed). The user's ruling of
+  2026-12-09: they open beside the chat. Fixed (`docs/dev/analyst/chat-ui.md` § Open beside). "Open in gallery" and the fix button
   (`frontend/src/components/health/useFindingActions.ts`) and "Versions"
   (`frontend/src/components/chat/ActionList.tsx`) call `usePaneNavigate().go`, which sets
   the view of the pane the chat sits in. The chat is gone, and reopening Analyst there shows
@@ -149,8 +160,8 @@ None of these six has a test that would catch it. Each fix lands with one.
 - [ ] `CLAUDE.md` § Data flow: "Three places enqueue a job body that lives outside a
   router" is four; `confirm` in `backend/services/analyst_actions.py` enqueues `_job`.
   CLAUDE.md is at 6,478 of 6,500 words, so the wording has to fit. (confirmed)
-- [ ] `docs/dev/frontend/invalidation.md`: the `IMAGE_MODIFYING_JOB_TYPES` list lacks
-  `analyst_action`. (confirmed)
+- [x] `docs/dev/frontend/invalidation.md`: the `IMAGE_MODIFYING_JOB_TYPES` list lacks
+  `analyst_action`. (confirmed) Added with fix 5.
 - [ ] `docs/dev/backend-tests.md` § The fake LLM server: the marker list lacks
   `context-full`, `overflow` and `check-action`; "Other paths are 404s" omits `/slots` and
   `/props`, answered once `slots_n_ctx` is set.

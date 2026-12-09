@@ -377,6 +377,14 @@ export default function TopBar() {
           if (progress.dataset_id) {
             qc.invalidateQueries({ queryKey: ["versions", progress.dataset_id] });
             qc.invalidateQueries({ queryKey: ["branches", progress.dataset_id] });
+            // The event does not say which action ran, so every one gets what the two
+            // that change rows themselves need: `move_to_rejects` files images under a
+            // `rejects/` folder that may be new, as the gate does (`run_gate` below),
+            // and `delete_duplicate_copies` removes rows and regroups the rest, as the
+            // Quality page's own resolve does. Actions are rare, so the extra keys cost
+            // little for the three that only queue a job.
+            invalidateDatasetContentScope(qc, progress.dataset_id);
+            qc.invalidateQueries({ queryKey: ["duplicates", progress.dataset_id] });
           }
         }
         if (DATASET_MODIFYING_JOB_TYPES.has(progress.job_type)) {

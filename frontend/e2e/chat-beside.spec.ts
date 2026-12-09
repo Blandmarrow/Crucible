@@ -200,3 +200,78 @@ test('a filter link opened in the first pane survives its own URL change', async
   await expect(panes.nth(0).getByTestId('link-filter')).toContainText('Very short captions')
   await expect(panes.nth(0).locator('img[src*="/thumbnail"]')).toHaveCount(1)
 })
+
+// The chat's own buttons open beside it, never over it (the user's ruling of
+// 2026-12-09). Before, "Open in gallery" on a finding under a reply moved the chat's
+// own pane: the chat was gone, and reopening Analyst showed the newest chat instead.
+const LLM = `http://127.0.0.1:${process.env.E2E_LLM_PORT ?? '8197'}`
+
+async function chatWithProvider(request: import('@playwright/test').APIRequestContext, name: string) {
+  const r = await request.post('/api/v1/providers/', {
+    data: { name, base_url: `${LLM}/v1`, default_model: 'fake-chat' },
+  })
+  expect(r.status(), await r.text()).toBeLessThan(300)
+  const providerId: string = (await r.json()).id
+  const ds = await createDatasetViaApi(request, name)
+  await uploadViaApi(request, ds.id, 'o1.png')
+  const created = await request.post(`/api/v1/datasets/${ds.id}/chats`, { data: { provider_id: providerId, title: 'Kept chat' } })
+  expect(created.status(), await created.text()).toBe(201)
+  return { providerId, datasetId: ds.id as string }
+}
+
+test('a finding opened from the routed chat splits a pane off, and the chat stays', async ({ page, request }) => {
+  const { providerId, datasetId } = await chatWithProvider(request, `e2e-beside-open-${Date.now()}`)
+  try {
+    await page.goto(`/datasets/${datasetId}/chat`)
+    const box = page.getByLabel('Message')
+    await box.fill('What should I fix first?')
+    await box.press('Enter')
+    const reply = page.getByTestId('chat-reply').last()
+    await expect(reply).toHaveAttribute('data-status', 'complete')
+    await reply.getByRole('button', { name: /^Open in gallery: / }).first().click()
+
+    // Split view turns on: the chat in the first pane, the gallery in a new one.
+    const panes = page.getByTestId('pane-leaf')
+    await expect(panes).toHaveCount(2)
+    await expect(panes.nth(0).getByLabel('Chat title')).toHaveValue('Kept chat')
+    await expect(panes.nth(0).getByTestId('chat-reply')).toHaveCount(1)
+    await expect(panes.nth(1).getByTestId('link-filter')).toBeVisible()
+    await expect(panes.nth(1)).toHaveAttribute('data-active', 'true')
+
+    // Asked again, the pane beside is used again: no third pane.
+    await panes.nth(1).getByRole('combobox').first().selectOption('stats')
+    await panes.nth(0).getByRole('button', { name: /^Open in gallery: / }).first().click()
+    await expect(panes).toHaveCount(2)
+    await expect(panes.nth(1).getByTestId('link-filter')).toBeVisible()
+    await expect(panes.nth(0).getByLabel('Chat title')).toHaveValue('Kept chat')
+  } finally {
+    await request.delete(`/api/v1/providers/${providerId}`)
+  }
+})
+
+test('a finding opened from the chat beside a page opens in that page\'s pane', async ({ page, request }) => {
+  const { providerId, datasetId } = await chatWithProvider(request, `e2e-beside-open-pane-${Date.now()}`)
+  try {
+    await page.goto(`/datasets/${datasetId}/stats`)
+    await page.getByRole('button', { name: 'Open the analyst beside this page' }).click()
+    const panes = page.getByTestId('pane-leaf')
+    await expect(panes).toHaveCount(2)
+    const chat = panes.nth(1)
+    const box = chat.getByLabel('Message')
+    await box.fill('What should I fix first?')
+    await box.press('Enter')
+    const reply = chat.getByTestId('chat-reply').last()
+    await expect(reply).toHaveAttribute('data-status', 'complete')
+    await reply.getByRole('button', { name: /^Open in gallery: / }).first().click()
+
+    // The page beside the chat, the routed first pane, becomes the gallery, and the
+    // URL follows it. The chat keeps its pane and its conversation.
+    await expect(panes).toHaveCount(2)
+    await expect(panes.nth(0).getByTestId('link-filter')).toBeVisible()
+    await expect(page).toHaveURL(new RegExp(`/datasets/${datasetId}/gallery$`))
+    await expect(chat.getByRole('combobox').first()).toHaveValue('chat')
+    await expect(chat.getByTestId('chat-reply')).toHaveCount(1)
+  } finally {
+    await request.delete(`/api/v1/providers/${providerId}`)
+  }
+})

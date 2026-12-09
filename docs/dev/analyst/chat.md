@@ -54,6 +54,9 @@ for a local server must not follow the chat to a paid one, so three paths clear 
   a 422, so a form that resends its toggles cannot carry them over.
 - `PATCH /providers/{id}` that changes the provider's `base_url`, or whether it counts as
   billed, clears the override of every chat on it. A rename or a new model does not.
+  **The provider's own override goes with them**, for the same reason: it was the user's
+  word about the old server. One sent in that same request is about the new server, and
+  stays.
 - Earlier replies are covered by § History below.
 
 The chat never sends `images`: it reads captions, not pixels. The category is forced off at

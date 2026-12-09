@@ -207,3 +207,35 @@ def test_provider_privacy_defaults_override_and_reset(tmp_path):
             assert {c for c, v in remote["analyst_privacy_effective"].items() if v} == {"numbers", "captions"}
 
     run(scenario())
+
+
+def test_a_providers_own_override_does_not_follow_it_to_another_server(tmp_path):
+    """`analyst_privacy` is the user's word about one server, as a chat's toggles are: a
+    "send everything" chosen for a local server must not carry to a hosted one (the M12
+    branch review)."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            prov = await _provider(env, "local")
+            everything = {"captions": True, "tags": True, "file_names": True}
+
+            async def patch(body: dict) -> dict | None:
+                r = await env.client.patch(f"{API}/providers/{prov['id']}", json=body)
+                assert r.status_code == 200, r.text
+                return r.json()["analyst_privacy"]
+
+            assert await patch({"analyst_privacy": everything}) == everything
+            # A rename or a model is the same server: the override stays.
+            assert await patch({"name": "renamed", "default_model": "m"}) == everything
+
+            # Another address: gone, and the hosted server gets the remote defaults.
+            assert await patch({"base_url": "https://api.example.com/v1"}) is None
+
+            # A change in whether it bills: gone too.
+            assert await patch({"analyst_privacy": everything}) == everything
+            assert await patch({"billed": False}) is None
+
+            # One sent with the move itself is about the new server, and stays.
+            moved = {"base_url": "http://localhost:12/v1", "analyst_privacy": {"tags": True}}
+            assert await patch(moved) == {"tags": True}
+
+    run(scenario())

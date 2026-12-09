@@ -65,6 +65,10 @@ async def update_provider(provider_id: str, body: OpenAIProviderUpdate, db: Asyn
         # The tool-call verdicts were for that server too (services/tool_probe.py).
         row.tools_probe = None
         row.logprobs_probe = None
+        if "analyst_privacy" not in data:
+            # The provider's own override was the user's word about the old server too.
+            # One sent with this same change is about the new one, and stays.
+            row.analyst_privacy = None
     if row.base_url != was[0] and body.send_images is None:
         # The switch was the user's word about the old server; a new address follows
         # the URL again, so a remote server never inherits "send images".

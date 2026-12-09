@@ -87,7 +87,11 @@ the dataset's cap like any other note, since the analyst reads them.
 `backend/routers/notes.py`. Each scope has list (`include_deleted` optional; the response
 carries `used_chars` and `cap_chars`), add, `PATCH` (`text`, `position`, `decided_at`, where
 an explicit null clears `decided_at`), `DELETE` (soft, returns the item) and
-`POST .../restore`:
+`POST .../restore`. **`position` is the place among the section's live notes**, which is
+what `NotesEditor` counts. A removal leaves a gap in the stored numbers, so `edit_item`
+always goes through `_move`, which renumbers the live notes from 0 and writes only what
+changed; skipping the move when `position` equalled the stored number left the arrows dead
+after a removal:
 
 - `/datasets/{id}/notes`, `/datasets/{id}/notes/{item_id}`; an item of another dataset is a 404.
 - `/app-notes`, `/app-notes/{item_id}`.

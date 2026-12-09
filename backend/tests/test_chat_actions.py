@@ -760,3 +760,209 @@ def test_a_score_job_that_queues_nothing_ends_the_action_stale(fake_llm, tmp_pat
             assert a.status == "stale" and a.version_id is not None
 
     run(scenario())
+
+
+# --- Stop, and two actions at once (the M12 branch review) ----------------------
+
+
+def test_a_stop_pressed_during_the_snapshot_runs_nothing(fake_llm, tmp_path, monkeypatch):
+    """The Stop button only raises the queue's flag. The action has to read it: before
+    this it went on to queue the score job (or delete the duplicates) regardless."""
+    calls = _record_score_jobs(monkeypatch)
+    real_snapshot = version_service.create_snapshot
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            _ds, _prov, chat_id = await _setup(env)
+            await _versioning(env, "auto")
+            technical, _ = await _actions_reply(env, chat_id)
+
+            async def stopped_meanwhile(*args, **kwargs):
+                # The TopBar's × on the running job, while the snapshot is being taken.
+                assert (await env.client.delete(f"{API}/jobs/{kwargs['job_id']}")).status_code == 204
+                return await real_snapshot(*args, **kwargs)
+
+            monkeypatch.setattr(version_service, "create_snapshot", stopped_meanwhile)
+            r = await _confirm(env, chat_id, technical["id"], 1)
+            job = await wait_for_job(env, r.json()["job_id"])
+            assert job["status"] == "cancelled", job
+            a = await _action(env, technical["id"])
+            assert a.status == "failed" and a.error.startswith(analyst_actions.STOPPED_EARLY_MSG)
+            # The snapshot was already taken, and the card says so.
+            assert a.version_id is not None and "snapshot it took is kept" in a.error
+            assert calls == []
+
+    run(scenario())
+
+
+def test_a_stop_pressed_before_the_snapshot_takes_none(fake_llm, tmp_path, monkeypatch):
+    calls = _record_score_jobs(monkeypatch)
+    real_active = analyst_actions._active
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            from backend.workers.job_queue import job_queue
+
+            _ds, _prov, chat_id = await _setup(env)
+            await _versioning(env, "auto")
+            technical, _ = await _actions_reply(env, chat_id)
+
+            async def stopped_meanwhile(*args, **kwargs):
+                # Confirm reads the findings too, with no job running: only the job's
+                # own read is stopped.
+                if job_queue.current_job_id is not None:
+                    job_queue.request_cancel(job_queue.current_job_id)
+                return await real_active(*args, **kwargs)
+
+            monkeypatch.setattr(analyst_actions, "_active", stopped_meanwhile)
+            r = await _confirm(env, chat_id, technical["id"], 1)
+            assert r.status_code == 200, r.text
+            job = await wait_for_job(env, r.json()["job_id"])
+            assert job["status"] == "cancelled", job
+            a = await _action(env, technical["id"])
+            assert (a.status, a.error, a.version_id) == ("failed", analyst_actions.STOPPED_EARLY_MSG, None)
+            assert calls == []
+
+    run(scenario())
+
+
+def _hand_on_score_jobs(monkeypatch) -> list[str]:
+    """Replace `start_score_job` with one that leaves a real `pending` job row, as the
+    real one does, and never runs it: the job an action handed its work to, still
+    waiting. Returns the rows' ids."""
+    from backend.routers import quality
+
+    made: list[str] = []
+
+    async def fake(db, body, **kwargs):
+        # The config the real one stores, so a retry can rebuild the request from it.
+        job = BackgroundJob(job_type="quality_score", label="handed on", dataset_id=body.dataset_id,
+                            total_items=len(body.image_ids),
+                            config={**body.model_dump(), **(kwargs.get("extra_config") or {})})
+        db.add(job)
+        await db.commit()
+        made.append(job.id)
+        return {"job_id": job.id, "message": "queued"}
+
+    monkeypatch.setattr(quality, "start_score_job", fake)
+    return made
+
+
+def test_a_second_action_on_a_finding_waits_for_the_first(fake_llm, tmp_path, monkeypatch):
+    """An action that hands its work to a job is done once that job is queued, and its
+    images still match the finding until the job reaches them. A second card for the
+    finding, confirmed in between, took the same images: every caption written twice
+    and every call paid twice. Confirm refuses it while the first is in flight."""
+    made = _hand_on_score_jobs(monkeypatch)
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            _ds, _prov, chat_id = await _setup(env)
+            await _versioning(env, "auto")
+            first, aesthetic = await _actions_reply(env, chat_id)
+            second, _ = await _actions_reply(env, chat_id)
+            assert (first["action"], first["finding_id"]) == (second["action"], second["finding_id"])
+
+            # The first action's own job is waiting for the worker.
+            gate = await _hold_worker(env)
+            r = await _confirm(env, chat_id, first["id"], 1)
+            assert r.status_code == 200, r.text
+            refused = await _confirm(env, chat_id, second["id"], 1)
+            assert (refused.status_code, refused.json()["detail"]) == (409, analyst_actions.IN_FLIGHT_MSG)
+            assert analyst_actions.IN_FLIGHT_MSG in (await _preview(env, chat_id, second["id"]))["refusals"]
+            assert (await _action(env, second["id"])).status == "pending"
+            # The same action on another finding runs other checks: not held back.
+            other = await _confirm(env, chat_id, aesthetic["id"], 1, {"aesthetic_model": "laion"})
+            assert other.status_code == 200, other.text
+
+            gate.set()
+            assert (await wait_for_job(env, r.json()["job_id"]))["status"] == "completed"
+            assert (await wait_for_job(env, other.json()["job_id"]))["status"] == "completed"
+            assert (await _action(env, first["id"])).status == "done" and len(made) == 2
+
+            # Now the job it handed the images to is waiting, and they still have no score.
+            refused = await _confirm(env, chat_id, second["id"], 1)
+            assert (refused.status_code, refused.json()["detail"]) == (409, analyst_actions.IN_FLIGHT_MSG)
+
+            # Once that job has ended, the second card runs.
+            async with env.Session() as db:
+                for job_id in made:
+                    (await db.get(BackgroundJob, job_id)).status = "completed"
+                await db.commit()
+            assert (await _preview(env, chat_id, second["id"]))["refusals"] == []
+            r = await _confirm(env, chat_id, second["id"], 1)
+            assert r.status_code == 200, r.text
+            assert (await wait_for_job(env, r.json()["job_id"]))["status"] == "completed"
+            assert len(made) == 3
+
+    run(scenario())
+
+
+def test_two_confirms_at_once_hand_the_images_on_once(fake_llm, tmp_path, monkeypatch):
+    """Two confirms landing together can both pass confirm's check. The job checks
+    again when its turn comes, and the second finds the first one's job in the queue."""
+    made = _hand_on_score_jobs(monkeypatch)
+    real_check = analyst_actions._in_flight
+
+    async def nothing_in_flight(*_a, **_k):
+        return False
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            _ds, _prov, chat_id = await _setup(env)
+            await _versioning(env, "auto")
+            first, _ = await _actions_reply(env, chat_id)
+            second, _ = await _actions_reply(env, chat_id)
+
+            gate = await _hold_worker(env)
+            # As each of two simultaneous confirms sees it: no job of the other's yet.
+            monkeypatch.setattr(analyst_actions, "_in_flight", nothing_in_flight)
+            r1 = await _confirm(env, chat_id, first["id"], 1)
+            r2 = await _confirm(env, chat_id, second["id"], 1)
+            assert (r1.status_code, r2.status_code) == (200, 200)
+            monkeypatch.setattr(analyst_actions, "_in_flight", real_check)
+
+            gate.set()
+            assert (await wait_for_job(env, r1.json()["job_id"]))["status"] == "completed"
+            assert (await wait_for_job(env, r2.json()["job_id"]))["status"] == "failed"
+            a = await _action(env, second["id"])
+            assert a.status == "failed" and a.version_id is None
+            assert "would have repeated its work" in a.error and "Nothing was done" in a.error
+            assert len(made) == 1
+
+    run(scenario())
+
+
+def test_a_retried_job_still_holds_a_second_action_back(fake_llm, tmp_path, monkeypatch):
+    """A handed-on job the user stopped and then retried from the Logs page is still the
+    first action's work: the retry carries `analyst_action_id` on, so the guard sees it."""
+    made = _hand_on_score_jobs(monkeypatch)
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            _ds, _prov, chat_id = await _setup(env)
+            await _versioning(env, "auto")
+            first, _ = await _actions_reply(env, chat_id)
+            second, _ = await _actions_reply(env, chat_id)
+            r = await _confirm(env, chat_id, first["id"], 1)
+            assert (await wait_for_job(env, r.json()["job_id"]))["status"] == "completed"
+            (handed_on,) = made
+
+            # Stopped: nothing is in flight, and the second card could run.
+            async with env.Session() as db:
+                (await db.get(BackgroundJob, handed_on)).status = "cancelled"
+                await db.commit()
+            assert (await _preview(env, chat_id, second["id"]))["refusals"] == []
+
+            # Retried: the new job is the first action's work again.
+            r = await env.client.post(f"{API}/jobs/{handed_on}/retry")
+            assert r.status_code == 200, r.text
+            retried = made[-1]
+            assert retried != handed_on
+            async with env.Session() as db:
+                config = (await db.get(BackgroundJob, retried)).config
+            assert (config["retry_of"], config["analyst_action_id"]) == (handed_on, first["id"])
+            refused = await _confirm(env, chat_id, second["id"], 1)
+            assert (refused.status_code, refused.json()["detail"]) == (409, analyst_actions.IN_FLIGHT_MSG)
+
+    run(scenario())

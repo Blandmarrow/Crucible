@@ -322,23 +322,6 @@ utilities → `docs/dev/shared-utilities.md`.
   Several entries are quoted by issue number in GitHub comments; keep the numbers in the
   one-liners.
 
-## docs/dev/persistence.md
-
-- **Moves:** § `constants/storage.ts` — the key registry, whole: the table and the six
-  sanctioned exceptions under it (~2,030 words), word for word
-- **New file:** docs/dev/frontend/storage-keys.md, a row in the `docs/dev/frontend.md` hub's
-  routing table, with a one-line pointer left under the old heading
-- **Why here:** the registry is a lookup table that grows a row with every stored key, and
-  the rest of the file (helpers, the three shapes, the page-state pattern, ~1,470 words) is
-  the pattern a reader needs before adding one. Both halves land under 60%. Tripped on
-  2026-12-08 by 6 words, from M12 5b-3's `CAPTION_CHECK_CHOICE_KEY` row, on `feat/analyst`.
-- **Watch for:** put it in the frontend hub's folder, not at `docs/dev/`, since CLAUDE.md has
-  no room for a Map row. The hub's routing row for `frontend/src/constants/storage.ts`
-  points at `persistence.md` and should point at the new file. About twenty topic files
-  cite `docs/dev/persistence.md` for one key: grep them and repoint the ones that mean the
-  registry. Do it on a branch off `main` and merge into `feat/analyst`, where this row lives
-  until M12 lands, or carry the row across by hand.
-
 ## README.md
 
 - **Moves:** § Features in full — the eight `###` capability groups under it (~1,150 words),

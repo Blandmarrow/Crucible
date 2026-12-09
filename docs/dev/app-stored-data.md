@@ -2,7 +2,7 @@
 
 **Status: living.**
 
-This file covers user-written data that follows the install rather than the browser: where it is stored, the one-time import of what browsers already held, the conflict dialog, and the pieces a form uses to read and save such a value. What stays in browser storage is in `docs/dev/persistence.md`.
+This file covers user-written data that follows the install rather than the browser: where it is stored, the one-time import of what browsers already held, the conflict dialog, and the pieces a form uses to read and save such a value. What stays in browser storage is in `docs/dev/frontend/storage-keys.md` (the keys) and `docs/dev/persistence.md` (the helpers).
 
 User-written data that must follow the install rather than the browser lives in the database, behind `backend/routers/app_data.py` (prefix `/app-data`) and two routes in `backend/routers/comfy.py`. The ruling is in `docs/dev/decisions/03-app-stored-prompts.md`, and the migration from browser storage is planned in `docs/dev/server-state-plan/README.md`, which also says how far it has got.
 

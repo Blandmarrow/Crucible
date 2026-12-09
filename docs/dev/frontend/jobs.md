@@ -8,7 +8,7 @@ Which caches a finished job must invalidate, and the watcher patterns that do it
 `docs/dev/frontend/invalidation.md`. The server half (job queue, SSE broadcaster, cancellation,
 stale-job cleanup) is in `docs/dev/backend-infrastructure.md`; the stores themselves and the
 rest of the shared frontend conventions are in `docs/dev/frontend/core.md`; storage keys are in
-`docs/dev/persistence.md`.
+`docs/dev/frontend/storage-keys.md`.
 
 ## The SSE hooks
 

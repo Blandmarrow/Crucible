@@ -1,6 +1,6 @@
 # Frontend constants
 
-This file covers the shared modules under `frontend/src/constants/` that more than one page imports: the caption style table, the DINO layer labels, quality flags, provider presets, gallery sort options, the license vocabulary, media-type checks, terminal job statuses, the detection model registry and the `queryKeys.ts` invalidation helpers. It also holds `utils/apiError.ts`, which is a shared helper rather than a constant. The stores, the `SelectionToolbar` action modals and the JS error console are in `docs/dev/frontend/core.md`; job-completion cache invalidation is in `docs/dev/frontend/invalidation.md`, and storage keys (`constants/storage.ts`) in `docs/dev/persistence.md`.
+This file covers the shared modules under `frontend/src/constants/` that more than one page imports: the caption style table, the DINO layer labels, quality flags, provider presets, gallery sort options, the license vocabulary, media-type checks, terminal job statuses, the detection model registry and the `queryKeys.ts` invalidation helpers. It also holds `utils/apiError.ts`, which is a shared helper rather than a constant. The stores, the `SelectionToolbar` action modals and the JS error console are in `docs/dev/frontend/core.md`; job-completion cache invalidation is in `docs/dev/frontend/invalidation.md`, and storage keys (`constants/storage.ts`) in `docs/dev/frontend/storage-keys.md`.
 
 ## `constants/captionStyles.ts`
 

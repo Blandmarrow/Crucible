@@ -107,3 +107,42 @@ test('on the routed chat page the button opens nothing, and the chat carries int
   await page.reload()
   await expect(page.getByTestId('pane-leaf').first().getByLabel('Chat title')).toHaveValue('First chat')
 })
+
+// The first pane is the routed one. A dataset opened inside it (a card on its Datasets
+// page, its header's dataset picker) moves the URL, so the sidebar, which reads the
+// dataset from the URL, follows it, and a reload keeps it there.
+test('the sidebar follows a dataset opened in the first pane', async ({ page, request }) => {
+  const one = await createDatasetViaApi(request, `e2e-beside-one-${Date.now()}`)
+  const two = await createDatasetViaApi(request, `e2e-beside-two-${Date.now()}`)
+  // Only the sidebar links to a dataset's Stats page.
+  const sidebarOn = (id: string) => page.locator(`a[href="/datasets/${id}/stats"]`)
+
+  await page.goto(`/datasets/${one.id}/gallery`)
+  await page.getByRole('button', { name: 'Open the analyst beside this page' }).click()
+  const panes = page.getByTestId('pane-leaf')
+  await expect(panes).toHaveCount(2)
+
+  // The first pane goes to Datasets from its own header, then opens the other dataset.
+  await panes.nth(0).getByRole('combobox').first().selectOption('datasets')
+  await expect(page).toHaveURL(/\/datasets$/)
+  await expect(sidebarOn(one.id)).toHaveCount(0)
+  await panes.nth(0).getByTestId(`dataset-card-${two.id}`).getByRole('heading').click()
+  await expect(page).toHaveURL(new RegExp(`/datasets/${two.id}/gallery$`))
+  await expect(sidebarOn(two.id)).toBeVisible()
+  // The chat beside stays on its own dataset.
+  await expect(panes.nth(1).getByRole('combobox').nth(1)).toHaveValue(one.id)
+
+  // The first pane's dataset picker moves the URL too.
+  await panes.nth(0).getByRole('combobox').nth(1).selectOption(one.id)
+  await expect(page).toHaveURL(new RegExp(`/datasets/${one.id}/gallery$`))
+  await expect(sidebarOn(one.id)).toBeVisible()
+  await panes.nth(0).getByRole('combobox').nth(1).selectOption(two.id)
+  await expect(sidebarOn(two.id)).toBeVisible()
+
+  // A reload keeps the first pane where it was, not where the URL used to be.
+  await page.waitForTimeout(400) // the layout is saved a moment after the last change
+  await page.reload()
+  await expect(panes).toHaveCount(2)
+  await expect(panes.nth(0).getByRole('combobox').nth(1)).toHaveValue(two.id)
+  await expect(sidebarOn(two.id)).toBeVisible()
+})

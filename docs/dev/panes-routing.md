@@ -96,7 +96,7 @@ gallery case.
 #### The layout survives a reload
 
 `paneStore` saves `enabled`, the tree and the active pane under `PANE_LAYOUT_KEY`
-(`docs/dev/persistence.md`), debounced 250 ms because a divider drag updates the sizes on
+(`docs/dev/frontend/storage-keys.md`), debounced 250 ms because a divider drag updates the sizes on
 every frame and flushed on `pagehide`, so a change just before a reload or a Restart is
 kept. It restores them when the store is created. It was added for M12 phase 2e,
 so a chat pinned beside the work comes back after a reload (`docs/dev/analyst/chat-ui.md`

@@ -14,7 +14,7 @@ const NO_STARTED_JOBS: Record<string, string> = Object.freeze({});
 
 /** Component-local persisted key — computed per video, so it cannot be a static
  *  constant in `constants/storage.ts`. The same sanctioned exception as
- *  `comfy-genprompts-job-${planId}`; see docs/dev/persistence.md. */
+ *  `comfy-genprompts-job-${planId}`; see docs/dev/frontend/storage-keys.md. */
 export function videoExtractJobKey(videoId: string): string {
   return `video-extract-job-${videoId}`;
 }

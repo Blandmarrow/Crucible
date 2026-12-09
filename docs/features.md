@@ -42,7 +42,7 @@ The order images travel through the app:
 | Score images | [scoring.md](scoring.md) · [reading-scores.md](reading-scores.md) · [style-similarity.md](style-similarity.md) · [duplicates.md](duplicates.md) |
 | Stats | [statistics.md](statistics.md) |
 | Health | [analyst.md](analyst.md) |
-| Analyst | [analyst-chat.md](analyst-chat.md) |
+| Analyst | [analyst-chat.md](analyst-chat.md) · [analyst-suggestions.md](analyst-suggestions.md) |
 | Bulk Edit | [editing.md](editing.md) · [detection.md](detection.md) |
 | Consolidate Tags | [tag-consolidation.md](tag-consolidation.md) |
 | Versions | [versioning.md](versioning.md) |
@@ -52,7 +52,7 @@ The order images travel through the app:
 | Booru Browser | [workspace.md](workspace.md#booru-tag-lookup) |
 | File Browser | [file-browser.md](file-browser.md) |
 | Logs | [workspace.md](workspace.md#logs) |
-| Settings | [settings.md](settings.md) · [labels.md](labels.md) |
+| Settings | [settings.md](settings.md) · [llm-providers.md](llm-providers.md) · [labels.md](labels.md) |
 
 ## Everything else
 
@@ -61,7 +61,7 @@ The order images travel through the app:
 | Source & license provenance — where images came from, how licenses are inherited and captured | [provenance.md](provenance.md) |
 | Licenses and credits — the license list, commercial-use and attribution rules, and the `CREDITS.md` / `licenses.csv` an export writes | [licenses.md](licenses.md) |
 | Statistics dashboard — histograms, tag frequency, detection audit, CSV export | [statistics.md](statistics.md) |
-| Settings reference — all nine tabs | [settings.md](settings.md) |
+| Settings reference — all ten tabs | [settings.md](settings.md) · [llm-providers.md](llm-providers.md) · [labels.md](labels.md) |
 | Background jobs, hardware meters, split view, dialog keyboard behavior, logs, booru lookup | [workspace.md](workspace.md) |
 | Starting the server, restart & shutdown, database backups | [server.md](server.md) |
 

@@ -336,11 +336,13 @@ Start at the [feature index](docs/features.md), or jump straight to a topic:
 | Statistics Dashboard | [docs/statistics.md](docs/statistics.md) |
 | Dataset Analyst: Health and Notes | [docs/analyst.md](docs/analyst.md) |
 | Analyst Chat | [docs/analyst-chat.md](docs/analyst-chat.md) |
+| Analyst Suggestions — notes and actions | [docs/analyst-suggestions.md](docs/analyst-suggestions.md) |
 | Dataset Versioning | [docs/versioning.md](docs/versioning.md) |
 | Source & License Provenance | [docs/provenance.md](docs/provenance.md) |
 | Licenses and Credits | [docs/licenses.md](docs/licenses.md) |
 | Export | [docs/export.md](docs/export.md) |
 | Settings | [docs/settings.md](docs/settings.md) |
+| LLM Providers and the Analyst settings | [docs/llm-providers.md](docs/llm-providers.md) |
 | Workspace — dialogs, jobs, hardware meters, split view, logs, booru lookup | [docs/workspace.md](docs/workspace.md) |
 | Server — starting, restarting, shutting down, database backups | [docs/server.md](docs/server.md) |
 | File Browser | [docs/file-browser.md](docs/file-browser.md) |

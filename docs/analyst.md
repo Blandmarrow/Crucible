@@ -95,7 +95,7 @@ about one good caption in a hundred.
 Run it from the **Check captions** panel on the Captioning page:
 
 1. **Pick a provider.** Only providers with **Send images** on are listed (see
-   [Settings](settings.md#llm-providers)). It is on by default for a server on this
+   [Settings](llm-providers.md#llm-providers)). It is on by default for a server on this
    machine and off for one elsewhere, since the check sends every captioned image to it.
 2. **Pick a model and click Check logprobs.** The check reads the model's token
    probabilities ("logprobs"), which not every server returns. One question about a small
@@ -121,7 +121,7 @@ mismatches first; a stale answer still sorts by how the model leaned on the old 
 
 Once a dataset has been checked, the analyst chat can also suggest checking the captions
 not checked yet, or edited since. See
-[Suggested actions](analyst-chat.md#suggested-actions).
+[Suggested actions](analyst-suggestions.md#suggested-actions).
 
 ## Dismissing a finding
 
@@ -152,7 +152,7 @@ The bottom of the page holds two sets of notes:
 - **About me**: shared by every dataset, such as "I train SDXL LoRAs with kohya".
 
 The analyst chat can also suggest notes, which you accept one by one
-([Suggested notes](analyst-chat.md#suggested-notes)). Type into a section's box and press Enter to add a note. Click a note to edit it, use the
+([Suggested notes](analyst-suggestions.md#suggested-notes)). Type into a section's box and press Enter to add a note. Click a note to edit it, use the
 arrows to reorder it, and × to remove it; the removal can be undone from the message that
 appears. Notes are kept short so they fit beside the findings for a small AI model: 4,000
 characters per dataset and 2,000 for About me, with a counter above each set.
@@ -162,5 +162,6 @@ snapshot or a duplicate. Duplicating a dataset does copy its goal and target res
 
 ## The analyst chat
 
-The chat, what it may send, the models it works with, its tools and budgets, and the notes
-it suggests, are described in [Analyst Chat](analyst-chat.md).
+The chat, what it may send, the models it works with, its tools and budgets are described
+in [Analyst Chat](analyst-chat.md), and the notes and actions it suggests in
+[Analyst Suggestions](analyst-suggestions.md).

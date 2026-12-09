@@ -28,26 +28,27 @@ restates its stages.
 3. **Waiting**: work blocked on the user's decision or on something outside the repo. Each
    entry says what unblocks it.
 4. **Later**: open findings and parked designs with no milestone yet, one line each,
-   linking the record that holds the full text.
+   linking the record that holds the full text; where no other record holds it, that is
+   [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-08, context meter built)
+## Next session (updated 2026-12-09, doc splits in review)
 
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done.
 
-1. **The context meter is PR #212** into `feat/analyst`, Opus-reviewed and fixed. Merge once
-   CI is green and the user agrees (migration `a8d3f6c2e1b7`). Then split
-   `docs/analyst-chat.md` and `docs/settings.md`, which it pushed over budget (seams in
-   `docs/dev/pending-splits.md`), on `feat/analyst`.
+1. **The five doc splits are PR #213** (`docs/split-five`) into `feat/analyst`,
+   Opus-reviewed. Merge once CI is green and the user agrees. `roadmap.md`,
+   `persistence.md` and `pending-splits.md` were split here rather than on `main`, so leave
+   them alone on `main` until the final PR merges.
 2. **Then the final PR from `feat/analyst` to `main`**, with the user docs complete: the
    `doc-maintenance` skill's end-of-branch audit against `main` first, then `qa-smoke`.
-3. **This file and `persistence.md` are over budget**: their splits run on a branch off
-   `main` (`docs/dev/pending-splits.md`) before they grow again.
-4. **CLAUDE.md is nearly full**: about 6,465 of 6,500 words here.
-5. **Merge `main` into `feat/analyst` regularly**, running `python scripts/check_migrations.py`
+   Archiving M12 there turns its ~800 words under Now into one Landed line, which takes
+   this file from 96% of budget to about 75%.
+3. **CLAUDE.md is nearly full**: about 6,480 of 6,500 words here.
+4. **Merge `main` into `feat/analyst` regularly**, running `python scripts/check_migrations.py`
    after each; migrations only on a throwaway database. The previous blocks are in
-   [roadmap-archive/handoff-2026-12-08.md](roadmap-archive/handoff-2026-12-08.md).
+   [roadmap-archive/handoff-2026-12-09.md](roadmap-archive/handoff-2026-12-09.md).
 
 ## Now
 
@@ -272,58 +273,26 @@ Each line links the record that holds the full text.
   `openai/clip-vit-large-patch14`, but open_clip loads it from
   `timm/vit_large_patch14_clip_224.openai`. Only the "Downloading…" progress message is
   affected. Found while planning the CLIP fix (2026-11-13).
-- The detail page's crop box takes its frame from the browser's `naturalWidth`. An EXIF
-  orientation tag in a PNG or WebP, which Pillow honours, is not confirmed to be applied
-  by every browser; one that ignores it would crop the wrong region
-  (`docs/dev/image-detail.md` § The crop box, PR #156).
-- Four routes still widen `image_ids: []` to the whole dataset: `/captioning/run` and
-  `/captioning/pipeline` (`if body.image_ids:`), the quality scoring start
-  (`backend/routers/quality.py`) and `caption_service.find_replace_captions`. Their
-  docstrings warn of it and `backend/tests/test_caption_start_scope.py` pins it, so each
-  caller's own frontend is the only guard; `services/image_scope.py`, detection, inpaint,
-  upscale and LUT read `[]` as nothing. The user chose on 2026-11-14 to fix only the
-  Captioning page's empty *Selected* scope (PR #161) and leave the routes as they are.
-- An **Add to compare** tray filled while browsing, for "Compare with…" on the ComfyUI page
-  and a third entry in the detail page's Compare menu (`docs/dev/gallery/compare.md`
-  § Not built). The menu's other two entries, **With selection** and **With neighbours**,
-  landed on 2026-11-15 (PR #173); the user asked for detail-page entry points that day,
-  after #130.
-- A technical-only scoring run (`POST /quality/score` with only `run_technical`) still
-  needs torch: the job imports `backend/ml/aesthetic_scorer.py` before checking which
-  scorers were asked for, so it fails without torch even though the technical scorer is
-  CPU-only OpenCV. Found when #130's Keep e2e failed on CI (PR #172), which now stages its
-  duplicate group instead.
-- No check stops a new fixed Tailwind palette class (`text-gray-500`, `border-gray-700`…) or
-  a hard-coded UI colour from coming back, and each one is wrong in light mode. A grep-based
-  guard in CI would hold the line (`docs/dev/styling.md` § Two themes). Found in the
-  light-mode change, 2026-11-14.
-- `bg-accent/10`, the tint on a selected model row in `ImageDetailPage` and
-  `SelectionToolbar` (ten uses), generates no CSS: Tailwind 3 cannot apply an opacity
-  modifier to a colour defined as a bare `var()`. It was already the case on `main`; the fix
-  is `color-mix` or an `<alpha-value>` colour definition. Found 2026-11-14.
-- Duplicates across datasets (issue #9), taken out of M11 and parked by the user on
-  2026-11-14. The shape found when it was reviewed: a read-only report job. The `phash` scan
-  (`find_duplicates_sync` in `backend/ml/technical_scorer.py`) already scales; the duplicate
-  flag stays per dataset and the report writes none (CLAUDE.md § Key invariants, PM-022).
-- Keyboard navigation (issue #16), taken out of M11 and parked by the user on 2026-11-14
-  after a scope estimate for the whole app. Today there is almost no focus ring (one
-  `:focus-visible` rule), about 46 clickable `div`s in 13 files that Tab cannot reach
-  (gallery cards hold buttons, so they need `tabIndex` and a role, not `<button>`), and about
-  15 window `keydown` listeners whose text-field guards are spelled four ways (one helper
-  exists, `frontend/src/utils/keyboard.ts`). The phases proposed: a focus ring and one shared
-  guard; the file browser (arrows, Enter, Backspace); the clickable `div`s; gallery grid
-  arrows, the risky one (clashes with the detail page's arrows, the crop nudge,
-  `VideoStrip`, `ComfyPage`'s capture listener, and every key needing the active-pane check);
-  page shortcuts and a `?` help screen. Each phase adds Playwright key tests, since none
-  exist.
-- Face similarity (issue #90), researched 2026-11-13 and parked by the user. The pick is
-  YuNet to find faces and SFace to compare them. Both are built into OpenCV, so there is no
-  new dependency, and their weights are MIT and Apache-2.0. InsightFace was rejected because
-  its weights are for non-commercial use only. In a trial on LFW, a standard set of face
-  photos, SFace separated each of six people perfectly from 1,500 others. On this
-  dataset's anime frames it could not tell the characters apart, though YuNet still found
-  the faces. The plan follows style similarity's two steps: store the face vectors in a
-  scoring job, then run a fast pass against reference faces.
+- The detail page's crop box trusts the browser to apply EXIF orientation in PNG and WebP
+  ([details](roadmap-later.md#crop-box-and-exif-orientation-in-png-and-webp)).
+- Four routes still widen `image_ids: []` to the whole dataset, left as they are by the
+  user's choice of 2026-11-14
+  ([details](roadmap-later.md#four-routes-widen-an-empty-id-list)).
+- An **Add to compare** tray, for "Compare with…" on the ComfyUI page and a third entry in
+  the detail page's Compare menu
+  ([details](roadmap-later.md#an-add-to-compare-tray)).
+- A technical-only scoring run still needs torch
+  ([details](roadmap-later.md#technical-only-scoring-still-needs-torch)).
+- No check stops a fixed Tailwind palette class or hard-coded colour from coming back
+  ([details](roadmap-later.md#no-guard-against-fixed-palette-colours)).
+- `bg-accent/10`, the selected model row's tint, generates no CSS
+  ([details](roadmap-later.md#the-accent-tint-generates-no-css)).
+- Duplicates across datasets (issue #9), parked by the user on 2026-11-14
+  ([details](roadmap-later.md#duplicates-across-datasets)).
+- Keyboard navigation (issue #16), parked by the user on 2026-11-14
+  ([details](roadmap-later.md#keyboard-navigation)).
+- Face similarity (issue #90), researched 2026-11-13 and parked by the user
+  ([details](roadmap-later.md#face-similarity)).
 
 ## Landed
 
@@ -406,3 +375,9 @@ Each line links the record that holds the full text.
 - **Handoff notes, 8 December 2026**: the Next session block of 2026-12-07 (5b-2 in
   review), closed when #207 merged and 5b-3 went to review. Record:
   [roadmap-archive/handoff-2026-12-08.md](roadmap-archive/handoff-2026-12-08.md).
+- **Handoff notes, 9 December 2026**: the Next session block of 2026-12-08 (context meter
+  built), closed when #212 merged and the five doc splits went to review. Record:
+  [roadmap-archive/handoff-2026-12-09.md](roadmap-archive/handoff-2026-12-09.md).
+- **Executed doc splits** (2026-12-09): the history of every split carried out from
+  `pending-splits.md`'s queue, moved out of that file when it went over budget. Record:
+  [roadmap-archive/splits-executed.md](roadmap-archive/splits-executed.md).

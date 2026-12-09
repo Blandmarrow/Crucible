@@ -32,19 +32,20 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-10, six fixes in review)
+## Next session (updated 2026-12-10, smaller code items in review)
 
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done.
 
-1. **The branch review's six fixes are PR #221** into `feat/analyst`, from
-   `fix/m12-review-six`, Opus-reviewed, each with the test it lacked. Merge once CI is green
-   and the user agrees. Finding 6 took the user's ruling of 2026-12-09: the chat's buttons
-   open beside it.
-2. **Then the review's smaller code items**, one PR, and **its doc corrections**, another
-   (boxes: `docs/dev/m12-review/README.md`). The `docs/captioning.md` split runs first in
-   the docs PR, since the corrections touch that file; `docs/dev/analyst/caption-check.md`
-   is split by the next session that appends to it (seams in `docs/dev/pending-splits.md`).
+1. **The review's smaller code items are PR #222** into `feat/analyst`, from
+   `fix/m12-review-small`, Opus-reviewed and fixed. Merge once CI is green and the user
+   agrees. Two of its boxes stay open for the user's word
+   (`docs/dev/m12-review/README.md` § Frontend): the saved caption filter, narrowed rather
+   than closed, and Back in the first pane, left as it is.
+2. **Then the review's doc corrections**, one PR (boxes in the same file). The
+   `docs/captioning.md` split runs first, since the corrections touch that file;
+   `docs/dev/analyst/caption-check.md` and `docs/dev/analyst/chat-ui.md` are split by the
+   next session that appends to either (seams in `docs/dev/pending-splits.md`).
 3. **The review pass's wrap-up**, its own small PR: fold the plan's rulings into an
    amendment of decision 21, move each part's durable rationale into its topic file, delete
    `docs/dev/review-pass-plan/`, and tick the box.
@@ -54,7 +55,7 @@ docs included, until the whole feature is done.
    words, and the review's one correction to it has to fit.
 5. **Merge `main` into `feat/analyst` regularly**, running `python scripts/check_migrations.py`
    after each; migrations only on a throwaway database. The previous blocks are in
-   [roadmap-archive/handoff-2026-12-09.md](roadmap-archive/handoff-2026-12-09.md).
+   [roadmap-archive/handoff-2026-12-10.md](roadmap-archive/handoff-2026-12-10.md).
 
 ## Now
 
@@ -169,7 +170,10 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
   - [x] The six fixes, each with its test, and finding 6 by the user's ruling of 2026-12-09
     (record: `docs/dev/analyst/actions.md` § Stopping the job, § Two actions on one finding;
     `docs/dev/analyst/chat-ui.md` § Open beside): PR #221 into `feat/analyst`, 2026-12-10.
-  - [ ] The smaller code items.
+  - [x] The smaller code items, with three of the review's claims found to be no fault and two boxes left open for
+    the user (record: the boxes' own notes; `docs/dev/analyst/sending.md` § Cancel, delete
+    and shutdown, `docs/dev/analyst/actions.md` § The job): PR #222 into `feat/analyst`,
+    2026-12-10.
   - [ ] The doc corrections.
 - [ ] The final PR from `feat/analyst` to `main`, with the user docs complete.
 
@@ -417,6 +421,9 @@ Each line links the record that holds the full text.
 - **Handoff notes, 9 December 2026**: the Next session block of 2026-12-08 (context meter
   built), closed when #212 merged and the five doc splits went to review. Record:
   [roadmap-archive/handoff-2026-12-09.md](roadmap-archive/handoff-2026-12-09.md).
+- **Handoff notes, 10 December 2026**: the Next session block of 2026-12-10 (six fixes in
+  review), closed when #221 merged and the smaller code items went to review. Record:
+  [roadmap-archive/handoff-2026-12-10.md](roadmap-archive/handoff-2026-12-10.md).
 - **Executed doc splits** (2026-12-09): the history of every split carried out from
   `pending-splits.md`'s queue, moved out of that file when it went over budget. Record:
   [roadmap-archive/splits-executed.md](roadmap-archive/splits-executed.md).

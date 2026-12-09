@@ -32,14 +32,15 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-09, captioning modes merged)
+## Next session (updated 2026-12-09, Health layout in review)
 
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done.
 
-1. **Continue the review pass at step 5** (the Health page's layout), in the order of
-   `docs/dev/review-pass-plan/README.md`. Step 4, the Captioning page's Write and Check
-   modes, merged as PR #217. The user has the mockup.
+1. **Step 5, the Health page's layout, is PR #218** into `feat/analyst`, Opus-reviewed and
+   fixed. Merge once CI is green and the user agrees, then go on to step 6 (the gallery's
+   docked selection bar and tidy filter row) in the order of
+   `docs/dev/review-pass-plan/README.md`. The user has the mockup's Gallery board.
 2. **Two splits are queued by step 4**: `docs/captioning.md` and
    `docs/dev/analyst/caption-check.md` (seams in `docs/dev/pending-splits.md`), each run
    first by the next session that appends to it.
@@ -148,6 +149,9 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
   - [x] 4, the Captioning page's Write and Check modes, sharing one "Which images" block, with
     `POST /captioning/preview` behind the run rail's count (record: `docs/dev/captioning/jobs.md`
     § The page's two modes; rulings 8 and 9 in the plan): PR #217 into `feat/analyst`, 2026-12-09.
+  - [x] 5, the Health page's layout: severity tiles, the goal in place, grouped findings that
+    fold, the notes rail, and "Info" for "Note" (record: `docs/dev/analyst/ui.md` § The layout,
+    § The notes rail): PR #218 into `feat/analyst`, 2026-12-09.
 - [ ] The final PR from `feat/analyst` to `main`, with the user docs complete.
 
 ## Waiting

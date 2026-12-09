@@ -9,8 +9,10 @@ dataset dialogs and the card badge. The report and the routes they call are
 
 | File | What |
 |---|---|
-| `frontend/src/pages/HealthPage.tsx` | The page: header counts, goal and baseline lines, findings, resolved, Dismissed, the dismiss dialog, and the two notes editors |
-| `frontend/src/components/health/FindingCard.tsx` | One finding as a card, shared with the chat's related-findings strip (`compact` there); `severity.ts` holds the labels and badge classes |
+| `frontend/src/pages/HealthPage.tsx` | The page's layout (§ The layout): header, tiles, goal card, the findings grouped by severity, resolved, the folded Dismissed list, and the notes rail |
+| `frontend/src/components/health/SummaryTiles.tsx`, `GoalCard.tsx`, `NotesRail.tsx`, `DismissDialog.tsx` | The severity tiles and their filter, the goal edited in place with the snapshot line, the notes column and its meter, the dismiss dialog |
+| `frontend/src/components/health/FindingCard.tsx` | One finding as a card, shared with the chat's related-findings strip (`compact` there); `severity.ts` holds the labels, group headings, hints, badge classes and colours |
+| `frontend/src/components/health/notesShare.ts` | `CHARS_PER_TOKEN` and `NOTES_WARN_SHARE`, shared by the notes rail and Settings → Analyst (`chat-ui.md` § Settings → Analyst) |
 | `frontend/src/components/health/useFindingActions.ts`, `useHealthReport.ts` | The "Open in gallery" and fix navigation, and the report's query, both shared with the chat (`chat-ui.md`) |
 | `frontend/src/components/health/NotesEditor.tsx` | One scope of notes, as sections of items: add, edit in place, reorder, remove with an Undo toast |
 | `frontend/src/components/common/FilteredImagesModal.tsx` | A finding's images ("Show images"), shared with the Stats page's bar click-through (`docs/dev/statistics-panels.md`) |
@@ -39,6 +41,10 @@ Query keys:
 - `["dataset-notes", datasetId]` and `["app-notes"]`, the two note scopes (`datasetNotesKey`,
   `APP_NOTES_KEY` in `api/notes.ts`). A dataset-notes write also invalidates the report, since
   removing or restoring a dismissal note changes it.
+- **The goal card's save** writes the returned row into `["dataset", id]` (so the card never
+  shows the old goal while a refetch runs) and invalidates `["datasets"]`, the report (the goal
+  and target change which findings apply) and every `["chat-preview"]` (a chat sends the goal).
+  Closing the editor hands focus back to its Edit button.
 
 ## Routing
 
@@ -48,12 +54,47 @@ the `App.tsx` route `/datasets/:datasetId/health` (the generic `dsPageMatch` cov
 and the Sidebar's Health entry.
 
 **`PageRenderer` does not key it; `HealthPage` keys its own body** (`HealthBody key={datasetId}`).
-The page holds drafts and open dialogs, which must reset on a dataset switch, but no job or
-persisted state, so a body-level key gives the reset without the route remounting.
+The page holds drafts, open dialogs, the severity filter and which cards are open, which must
+reset on a dataset switch, but no job or persisted state, so a body-level key gives the reset
+without the route remounting.
+
+## The layout
+
+The review pass's ruling 3 (`docs/dev/review-pass-plan/README.md`), from the user's mockup.
+Top to bottom: the header ("Checked …" from `computed_at` via `formatTimeAgo`, Check again,
+Ask the analyst); `SummaryTiles`; `GoalCard`; then two flex columns, the findings (grow 999,
+basis 560 px) and `NotesRail` (grow 1, basis 340 px, no max width), so the rail stays near its
+basis beside the findings and fills the row when a narrow pane wraps it below them.
+
+- **The tiles** are All findings, Errors, Warnings and Info as `aria-pressed` buttons, and
+  Resolved, a plain box with the resolved ids as its tooltip. Their counts are of
+  `report.findings` (open findings only), as the groups below are; "worse" is a finding whose
+  `was` is set and below its count. Picking the active tile goes back to All. The filter is
+  page state, never persisted.
+- **The groups** are one `<section aria-label>` per severity, worst first (`SEVERITIES`).
+  Under All, an empty severity is left out; picked on its own, it shows its heading and
+  "nothing here".
+- **The info severity reads "Info"**, not "Note" (the user's ruling of 2026-12-09), so it
+  cannot be confused with the notes rail beside it. That is a frontend label only: the API
+  value stays `info`.
+- **Dismissed** is a folded `aria-expanded` button, not `<details>`, under
+  `data-testid="dismissed"`.
+- **No per-finding "Ask the analyst"**: the mockup drew one in the expanded part, and the
+  user left it out (2026-12-09); the chat has no way to start with a message filled in.
 
 ## The finding row
 
-The row is `FindingCard`, shared with the chat. A finding's buttons come from its data, never from the page: "Show images" and "Open in
+The row is `FindingCard`, shared with the chat. On the Health page it folds: `onToggle` turns
+on the folding mode, where the title is an `aria-expanded` button, there is no severity badge
+(the group heading says it), the fix button leads as the primary action, and the evidence
+(`numbers`), the resurfaced line and "Open in gallery" show only when expanded. **A
+resurfaced finding starts expanded** (`openByDefault` in `HealthPage`): its "back after a
+dismissal" line is the only place that says why it came back. The page keeps only the cards
+the user toggled; every other card follows that default. The chat's `compact` card does not
+fold and keeps both links on its row. Specs open a card with the e2e helper
+`expandFinding` before clicking "Open in gallery".
+
+A finding's buttons come from its data, never from the page: "Show images" and "Open in
 gallery" only when `filter_spec` is set (the first sends it through `filterSpecParams`, which
 drops unset keys, to `FilteredImagesModal`; the second encodes it with the finding's title as a
 `?filter=` deep link, `docs/dev/gallery/state.md` § The `?filter=` deep link), the fix button
@@ -69,9 +110,25 @@ cap keeps it), and an edit re-seeds its draft from the item each time it opens, 
 draft from another pane is never saved back over a newer edit. Restore in
 the Dismissed list removes the dismissal note, which is what un-dismissing is.
 
+## The notes rail
+
+`NotesRail` shows one scope at a time, behind "This dataset" and "About me" tabs (the WAI
+tablist pattern: arrows move and select), with `NotesEditor` keyed on the tab so a half-typed
+note never carries across. The "used / limit characters" line and its bar moved here from
+`NotesEditor`; the rail reads the same notes query, so it costs no request. Its text is
+unchanged because `notes-limits.spec.ts` asserts it.
+
+**The context share is against this dataset's latest chat's model** (the user's ruling of
+2026-12-09): the most recently updated chat with a `provider_id`, its `model` or else the
+provider's `default_model`, sized by `GET /providers/{id}/context-window` under the key
+Settings uses. The share is the shown scope's characters ÷ `CHARS_PER_TOKEN`, so it is that
+scope alone, while a chat sends both. No chat, no provider, or a window the server does not
+know: no share, just the counter. Settings has no deep link to its Analyst tab, so the rail
+names it in text.
+
 ## The goal fields
 
-`GoalFields` keeps the target as typed text, so blank can mean "no target" (`NumberField`
+`GoalFields` (in the dialogs) and `GoalCard` (on the Health page) keep the target as typed text, so blank can mean "no target" (`NumberField`
 holds a number and cannot). `parseTarget` returns `null` for blank, a number in 64–16,384, or
 `undefined` for anything else, which disables Create or Save and shows an inline alert. The Edit
 dialog sends `target_resolution: null` for blank, the explicit null the backend reads as
@@ -90,4 +147,6 @@ render it; change them together, as with the video badge.
 
 `frontend/e2e/health.spec.ts` opens the report, dismisses a finding with a reason, finds it
 under Dismissed and as a preference note, opens another finding's images and restores the
-dismissal; a second test checks the card badge. The goal fields are in `datasets.spec.ts`.
+dismissal; another filters by a tile and back, edits the goal in place (a bad target refuses,
+a saved goal clears `no_goal` and survives a reload) and switches the notes tabs; a third
+checks the card badge. The goal fields are in `datasets.spec.ts`.

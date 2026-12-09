@@ -71,15 +71,11 @@ export default function NotesEditor({ scope, datasetId }: { scope: "dataset" | "
   const restore = useMutation({ mutationFn: (id: string) => api.restore(id), onSuccess: refresh, onError });
 
   const items = data?.items ?? [];
-  const over = data ? data.used_chars / data.cap_chars : 0;
 
+  // The scope's "used / limit" line is the Health page's notes rail (`NotesRail`),
+  // which reads this same query.
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-      {data && (
-        <div style={{ fontSize: 11.5, color: over > 0.9 ? "var(--warn)" : "var(--fg-dim)" }} title="Notes are kept short so they fit beside the findings in a small model's context.">
-          {data.used_chars.toLocaleString()} / {data.cap_chars.toLocaleString()} characters
-        </div>
-      )}
       {sections.map((def) => (
         <NoteSection
           key={def.section}

@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { createDatasetViaApi, uploadViaApi } from './helpers'
+import { createDatasetViaApi, expandFinding, uploadViaApi } from './helpers'
 import { GALLERY_DEFAULT_CAPTION_KEY } from '../src/constants/storage'
 
 // The Health page (M12 phase 1): open the report, dismiss a finding with a reason,
@@ -27,7 +27,7 @@ test('health report: dismiss a finding and open another one\'s images', async ({
 
   await expect(page.getByTestId('finding-uncaptioned')).toHaveCount(0)
   const dismissed = page.getByTestId('dismissed')
-  await dismissed.locator('summary').click()
+  await dismissed.getByRole('button', { name: /^Dismissed/ }).click()
   await expect(dismissed).toContainText('captions come from the next run')
   // The dismissal is a preference note.
   const preferences = page.getByRole('region', { name: 'Preferences' })
@@ -46,6 +46,48 @@ test('health report: dismiss a finding and open another one\'s images', async ({
   await page.keyboard.press('Escape')
   await dismissed.getByRole('button', { name: 'Restore' }).click()
   await expect(page.getByTestId('finding-uncaptioned')).toBeVisible()
+})
+
+// The page's layout (review pass step 5): a tile filters the findings to one severity
+// and back, the goal is edited in place, and the notes rail switches scope by its tabs.
+test('tiles filter by severity, the goal edits in place, the notes tabs switch scope', async ({ page, request }) => {
+  const ds = await createDatasetViaApi(request, `e2e-health-layout-${Date.now()}`)
+  await uploadViaApi(request, ds.id, 'l1.png')
+  await page.goto(`/datasets/${ds.id}/health`)
+
+  // An uncaptioned upload is a warning; no goal is info.
+  await expect(page.getByTestId('finding-uncaptioned')).toBeVisible()
+  await expect(page.getByTestId('finding-no_goal')).toBeVisible()
+  const warnings = page.getByRole('button', { name: /^Warnings/ })
+  await warnings.click()
+  await expect(warnings).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.getByTestId('finding-uncaptioned')).toBeVisible()
+  await expect(page.getByTestId('finding-no_goal')).toHaveCount(0)
+  // Picking the active tile again goes back to All.
+  await warnings.click()
+  await expect(page.getByRole('button', { name: /^All findings/ })).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.getByTestId('finding-no_goal')).toBeVisible()
+
+  // The goal, in place: a bad target refuses, a good goal clears "No goal set".
+  const goal = page.getByTestId('goal-card')
+  await goal.getByRole('button', { name: 'Edit goal' }).click()
+  await goal.getByLabel('Goal').fill('SDXL style LoRA of foxes')
+  await goal.getByLabel('Target').fill('10')
+  await expect(goal.getByTestId('target-invalid')).toBeVisible()
+  await expect(goal.getByRole('button', { name: 'Save' })).toBeDisabled()
+  await goal.getByLabel('Target').fill('')
+  await goal.getByRole('button', { name: 'Save' }).click()
+  await expect(goal.getByTestId('goal-text')).toContainText('SDXL style LoRA of foxes')
+  await expect(page.getByTestId('finding-no_goal')).toHaveCount(0)
+  await page.reload()
+  await expect(page.getByTestId('goal-text')).toContainText('SDXL style LoRA of foxes')
+
+  // The rail shows one scope at a time.
+  const rail = page.getByRole('complementary', { name: 'Notes' })
+  await expect(rail.getByRole('region', { name: 'Preferences' })).toBeVisible()
+  await rail.getByRole('tab', { name: 'About me' }).click()
+  await expect(rail.getByRole('region', { name: 'About me' })).toBeVisible()
+  await expect(rail.getByRole('region', { name: 'Preferences' })).toHaveCount(0)
 })
 
 // The Health sidebar entry and the badge's source: a report built for a dataset
@@ -81,6 +123,7 @@ test('Open in gallery applies the finding as a chip, once, and strips the link',
   await page.goto(`/datasets/${ds.id}/health`)
   const shortRow = page.getByTestId('finding-short_captions')
   await expect(shortRow).toContainText('1 of 2 images')
+  await expandFinding(shortRow)
   await shortRow.getByRole('button', { name: 'Open in gallery: Very short captions' }).click()
 
   await expect(page).toHaveURL(new RegExp(`/datasets/${ds.id}/gallery$`))
@@ -126,8 +169,9 @@ test('a link keeps its images across the detail view round trip', async ({ page,
 
   // Both uploads are 16 px, under the default target, captioned or not.
   await page.goto(`/datasets/${ds.id}/health`)
-  await page.getByTestId('finding-low_resolution')
-    .getByRole('button', { name: /^Open in gallery: Images below the target resolution/ }).click()
+  const lowRes = page.getByTestId('finding-low_resolution')
+  await expandFinding(lowRes)
+  await lowRes.getByRole('button', { name: /^Open in gallery: Images below the target resolution/ }).click()
   await expect(page.getByTestId('link-filter')).toContainText('below the target resolution')
   await expect(page.locator('img[src*="/thumbnail"]')).toHaveCount(2)
 
@@ -148,8 +192,9 @@ test('a link the caption select can hold sets the select and shows no chip', asy
   await request.put(`/api/v1/captions/image/${aId}`, { data: { caption_text: 'a captioned image of a fox' } })
 
   await page.goto(`/datasets/${ds.id}/health`)
-  await page.getByTestId('finding-uncaptioned')
-    .getByRole('button', { name: 'Open in gallery: Images with no caption' }).click()
+  const uncaptioned = page.getByTestId('finding-uncaptioned')
+  await expandFinding(uncaptioned)
+  await uncaptioned.getByRole('button', { name: 'Open in gallery: Images with no caption' }).click()
   await expect(page).toHaveURL(new RegExp(`/datasets/${ds.id}/gallery$`))
   await expect(page.getByTestId('link-filter')).toHaveCount(0)
   await expect(page.locator('img[src*="/thumbnail"]')).toHaveCount(1)

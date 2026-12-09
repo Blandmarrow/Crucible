@@ -1,0 +1,233 @@
+# M12 branch review
+
+**Status: transient (2026-12-09).** The findings of a code review and an end-of-branch doc
+audit of `feat/analyst` against `main`, run on 2026-12-09 at commit `035de0f` (168 commits,
+322 files, about 39,600 added lines). Its place in the order is in
+[../roadmap.md](../roadmap.md) (M12, before the final PR). Nothing here is fixed yet: the
+session that ran the review changed no code and no topic file.
+
+**How it was run.** One first pass over the whole diff, then four Opus reviewers split by
+area (the chat stack, actions and jobs, the analyst frontend, the gallery and captioning
+refactors) and four Sonnet readers for the docs (about 1,400 claims checked against the
+final code). Each item below says how far it was verified:
+
+- **confirmed**: re-read or run by the reviewing session itself.
+- **read**: a reviewer read the code that shows it; not re-checked.
+- **plausible**: the mechanism is in the code, the failure was not reproduced.
+
+**Gates on that commit.** `python scripts/check_docs.py`: 0 errors, 3 budget warnings, each
+with a seam queued. `python scripts/check_migrations.py`: single head `f4b8d2a6c1e9`, no
+drift. `ruff check backend`: clean. Backend pytest: 2712 passed, 17 skipped. Not run: the
+frontend build, lint and the Playwright journeys.
+
+**Lifecycle.** Tick a box in the commit that fixes it, or strike it with the user's reason
+when the user drops it. A fix whose rationale is worth keeping goes into the topic file that
+owns the code, never only here. Delete the folder, and its `TRANSIENT_DIRS` entry in
+`scripts/check_docs.py`, once every box is ticked or dropped.
+
+## Fix before the final PR
+
+None of these six has a test that would catch it. Each fix lands with one.
+
+- [ ] **1. Stopping a running analyst action does nothing** (confirmed).
+  `backend/services/analyst_actions.py`'s `_job._run` and `_attempt` never read
+  `job_queue.cancel_requested`, and neither does `create_snapshot`. The TopBar's × on a
+  running job only calls `request_cancel` (`backend/routers/jobs.py`). So a "Delete
+  duplicates" stopped during its snapshot still deletes, and a stopped `caption_uncaptioned`,
+  `check_captions` or `score` still queues its child job, a paid run on a billed provider.
+  Fix: check the flag after the snapshot and before `execute`, and record "stopped, nothing
+  done". `NON_COOPERATIVE_GRACE` covers shutdown only.
+- [ ] **2. A provider's own privacy override survives a change of address** (confirmed).
+  `update_provider` in `backend/routers/providers.py` clears the chats' `privacy`, both
+  probes, `send_images` and `context_tokens` when `(base_url, billed)` changes, but not
+  `analyst_privacy`. A "send everything" chosen for a local server carries to a hosted one.
+  `docs/dev/analyst/chat.md` states the rule for a chat's override; the provider's has the
+  same exposure. Fix: set it to None on that change unless the same request sets it.
+- [ ] **3. Moving a note does nothing after a note in its section was removed** (confirmed).
+  `frontend/src/components/health/NotesEditor.tsx` sends the list index as `position`;
+  `edit_item` in `backend/services/notes_service.py` skips the move when it equals the
+  stored `position`, which a soft delete never renumbers. Fix: compare against the item's
+  index among its live siblings in `_move`, or renumber in `remove_item`.
+- [ ] **4. Two cards for one finding can caption the same images twice** (plausible).
+  A queue-a-job action's effect is deferred to its child job, so a second
+  `caption_uncaptioned` action that runs before the first one's caption job still sees the
+  images as uncaptioned and queues the same ids. `start_caption_job`
+  (`backend/routers/captioning.py`) fixes its rows when queued and its save never re-checks.
+  Every caption is overwritten and every call paid twice. `score` duplicates the same way
+  (GPU time only); `check_captions`, `move_to_rejects` and the duplicate delete are safe.
+  `docs/dev/analyst/actions.md`'s "Confirm recounts first, so its age is no risk" is wrong
+  for these kinds and needs the same fix's wording.
+- [ ] **5. A finished analyst action leaves lists stale** (confirmed).
+  `frontend/src/components/layout/TopBar.tsx` gives `analyst_action` the generic image
+  invalidations plus `["chat"]`, `["versions"]` and `["branches"]`. It does not refresh
+  `["subfolders"]` after `move_to_rejects` (it does for `run_gate`), nor `["duplicates"]`,
+  `["datasets"]` and the rest of `invalidateDatasetContentScope` after
+  `delete_duplicate_copies`, as `frontend/src/pages/QualityPage.tsx`'s own resolve does.
+- [ ] **6. The chat's own buttons replace the chat pane** (confirmed; **needs the user's
+  call** on whether it is wanted). "Open in gallery" and the fix button
+  (`frontend/src/components/health/useFindingActions.ts`) and "Versions"
+  (`frontend/src/components/chat/ActionList.tsx`) call `usePaneNavigate().go`, which sets
+  the view of the pane the chat sits in. The chat is gone, and reopening Analyst there shows
+  the newest chat rather than the one being read.
+
+## Smaller code items
+
+### Backend
+
+- [ ] A `partial` action ends its job `completed` with no `result_data`, so the Logs page
+  shows a clean success (`_job._run`, `backend/services/analyst_actions.py`; the PM-023
+  class). It also contradicts "the job list agrees with the card" in
+  `docs/dev/analyst/actions.md`. (confirmed)
+- [ ] A caption job stopped while its last images wait for a provider slot ends
+  `completed` with those images skipped and not counted: both loops in
+  `backend/routers/captioning.py` `continue` on `SlotSkipped` and raise only when
+  `calls.stopped`. `backend/services/caption_check.py` guards the same case with
+  `stop_skipped`. In an automated run the stage then advances. (confirmed)
+- [ ] The action-line regex is quadratic: `\s*(?::\s*|\s+)` in `_line_re`
+  (`backend/services/analyst_actions.py`), same shape in `_TEXT`
+  (`backend/services/note_proposals.py`). Timed on stdlib `re` with the GIL held: 3.6 s at
+  20,000 spaces, 13.6 s at 40,000. Collapse to one separator or cap the line length.
+  (confirmed)
+- [ ] `_DELIMITER_NAME_RE` in `backend/services/analyst_context.py` is `dataset\W*data`, and
+  `_` is a word character, so `dataset_data` passes `_clean` unbroken. Use `[\W_]*`.
+  (confirmed by running `_clean`)
+- [ ] `ToolCallBuffer.add` in `backend/ml/chat_stream.py` glues two whole tool calls into
+  one when a server sends neither id nor index, or puts id-less calls on index 0. (read,
+  reproduced by the reviewer)
+- [ ] `usage_tokens` in `backend/ml/chat_stream.py` takes output as total minus prompt with
+  no floor at 0, so a broken usage report can lower a billed budget's sum. (plausible)
+- [ ] Deleting a chat or its dataset while a send is inside `_start`'s opening awaits
+  answers 500: `cancel_chat` and `cancel_dataset` look in `_runs`, not `_starting`
+  (`backend/services/chat_runner.py`). No bad rows are left. (read)
+- [ ] `mark_interrupted` in `backend/services/analyst_actions.py` tells the user to check a
+  snapshot when `version_id` is NULL, for an action that was still queued at restart. (read)
+- [ ] Confirm answers 422, not the 409 that refreshes the card, when the card's choice has
+  gone: `_check_choice` runs before the detail comparison. (read)
+- [ ] `ActionConfirm` in `backend/schemas/chat.py` has no optional `label`, against
+  CLAUDE.md's rule for job-creating routes. Add it, or record the exemption. (confirmed)
+- [ ] `_dup_plan` runs the full duplicate-group scan about three times per card preview and
+  three more on confirm, and every job end refetches each pending card's preview. (confirmed)
+- [ ] `strip_blocks` in `backend/services/note_proposals.py` is called only by tests.
+  Delete it or use it. (confirmed)
+- [ ] Two stale comments: `backend/requirements-ci.txt` says every app import of `openai` is
+  lazy, while `backend/services/yes_no_call.py` imports it at module level (harmless, since
+  `backend/requirements.txt` requires the package); and `backend/services/caption_setup.py`'s
+  docstring says three hand-mirrors where `backend/tests/test_caption_setup.py` checks five.
+  (confirmed)
+
+### Frontend
+
+- [ ] A failed chat delete during a reply hides the reply until reload: `remove` in
+  `frontend/src/pages/ChatPage.tsx` calls `forgetStream` before the DELETE, and `onError`
+  never refetches the chat. (read)
+- [ ] A deleted chat stays mounted until the list refetch lands, with 404s from its detail
+  and preview queries (`frontend/src/pages/ChatPage.tsx`). (read)
+- [ ] A reply stream that stalls without erroring leaves the composer on "Stop" until
+  reload: `openReplyStream` has no idle watchdog (`frontend/src/store/chatStore.ts`).
+  (plausible)
+- [ ] Check mode's job label has no `maxLength`, while `CaptionCheckRequest.label` stops at
+  200 (`frontend/src/components/captioning/CheckCaptionsMode.tsx`,
+  `backend/schemas/caption_check.py`); and its `stop()` has no `.catch`, so a failed cancel
+  leaves an optimistic "Stopped". (read)
+- [ ] A refused note edit loses the typed text: `save()` in
+  `frontend/src/components/health/NotesEditor.tsx` closes the editor before the PATCH. (read)
+- [ ] A `?filter=` chip carrying `license_missing: false` overrides the License control,
+  since `filterParams` spreads the link's spec last (`frontend/src/pages/GalleryPage.tsx`,
+  `frontend/src/utils/filterLink.ts`). Latent: nothing emits `false` today.
+  `docs/dev/gallery/state.md`'s "by construction they never overlap" falls with it. (read)
+- [ ] The branch saves `captionedFilter: "all"` in `gallery-state-*`; `main`'s reader passes
+  any non-null value through as the filter. It bites only when `main` reads a blob the branch
+  wrote for the same dataset id (a rollback, or two installs on one browser origin with a
+  copied database). (confirmed)
+- [ ] The page's own Back in the first pane replaces rather than pops, leaving a duplicate
+  browser history entry (`frontend/src/hooks/usePaneNavigate.ts`). (read)
+- [ ] `PAGE_LABELS` in `frontend/src/components/layout/TopBar.tsx` has no `chat`, so the
+  breadcrumb reads "chat" on the Analyst page. (read)
+
+## Developer doc corrections
+
+- [ ] `CLAUDE.md` § Data flow: "Three places enqueue a job body that lives outside a
+  router" is four; `confirm` in `backend/services/analyst_actions.py` enqueues `_job`.
+  CLAUDE.md is at 6,478 of 6,500 words, so the wording has to fit. (confirmed)
+- [ ] `docs/dev/frontend/invalidation.md`: the `IMAGE_MODIFYING_JOB_TYPES` list lacks
+  `analyst_action`. (confirmed)
+- [ ] `docs/dev/backend-tests.md` § The fake LLM server: the marker list lacks
+  `context-full`, `overflow` and `check-action`; "Other paths are 404s" omits `/slots` and
+  `/props`, answered once `slots_n_ctx` is set.
+- [ ] `docs/dev/backend-infrastructure.md`: the startup sweep also runs
+  `analyst_actions.mark_interrupted()`. (confirmed)
+- [ ] `docs/dev/analyst/sending.md`: the "How a reply ends" table lacks the `budget` and
+  `tools` error kinds, which `docs/dev/analyst/chat-ui.md` names; and `FIRST_TOKEN_S` ends on
+  the first text *or tool-call* piece.
+- [ ] `docs/dev/analyst/tools.md`: `stream_chat` now takes `tool_choice` (the loop's last
+  round passes `"none"`); and `tools_ok` does not validate an entry, only
+  `OpenAIProviderOut` does.
+- [ ] `docs/dev/analyst/tool-registry.md`: "`list_snapshots` … takes no arguments"
+  contradicts its own table, which lists the optional `limit`.
+- [ ] `docs/dev/analyst/trials.md`: "§ What gets sent now" should be "§ What gets sent".
+- [ ] `docs/dev/analyst/proposals.md`: `notes-malformed` has four lines, not five, in a
+  block with no closing fence.
+- [ ] `docs/dev/analyst/chat-ui.md`: `useOpenChatBeside()` takes no argument and returns a
+  function of `datasetId`.
+- [ ] `docs/dev/analyst/chat.md`: the hostname check is `_is_remote`.
+- [ ] `docs/dev/analyst/health.md`: `ai_artifacts` has no matching setting, so its `numbers`
+  is empty.
+- [ ] `docs/dev/gallery/filters.md`: `_NULLS_LAST_SORT_FIELDS` also holds
+  `caption_match_logodds`, the "Caption match ↑" sort is not mentioned, and the row's action
+  group also shows a Subfolder button when the dataset has no subfolders.
+- [ ] `docs/dev/menus-popovers.md`: the selection bar's More has eighteen entries in three
+  groups with two headings, not three headings.
+- [ ] `docs/dev/persistence.md`: the list of e2e specs importing from `src/` is out of date,
+  and `useDebouncedPersist` returns `rebaseline`, not `void`. Both predate the branch.
+
+## User doc corrections
+
+- [ ] `docs/analyst.md`: "for now the Health page reminds you when there is none" predates
+  the chat, which reads the goal under **Name and goal**.
+- [ ] `docs/captioning.md`: the button is **Run captioning** (or **Run Pipeline (N steps)**),
+  not "Run"; **Unload model**, not "Model unload"; and § Prompt Preset Manager never says
+  how to save or delete a preset chip.
+- [ ] `docs/gallery.md`: the sort list lacks **Caption match ↑**.
+- [ ] Six docs send the reader to a Detect, Remove WM or Upscale button on the selection
+  bar, which now sits under **More** unless added with **Customize bar…**:
+  `docs/detection.md`, `docs/editing.md`, `docs/scoring.md`, `docs/style-similarity.md`,
+  `docs/labels.md`, `docs/compare.md`. One sentence in `docs/gallery.md` listing what starts
+  under More would cover them.
+
+Shipped, and not mentioned where a user would look:
+
+- [ ] `README.md`'s feature lists have no bullet for the Health page, the analyst chat, the
+  Captioning page's Write and Check modes, the customizable selection bar or the Add images
+  menu. The Docs table rows exist.
+- [ ] `docs/features.md` has no row for checking captions.
+- [ ] `docs/gallery.md`'s detail-view bullet does not mention the caption check line and
+  button, covered only in `docs/analyst.md`.
+- [ ] `docs/analyst-chat.md` never says how to delete a chat.
+
+## Records
+
+- [ ] `docs/dev/roadmap.md` § Later says one docs seam is queued; `docs/dev/pending-splits.md`
+  holds four (`README.md`, `docs/captioning.md`, `docs/dev/analyst/caption-check.md` and the
+  roadmap itself).
+- Decision 21 still lacks the review pass's rulings. That is the roadmap's open wrap-up box,
+  not drift.
+
+## Checked and found sound
+
+So the next review does not repeat it: the privacy filter (every string an LLM sees, tool
+results and history included); the path gates on the delete and move actions; the idempotent
+confirm and proposal claims; the limiter's slots under cancel; budget checks before every
+round; route order; the `caption_match` snapshot mirror, restore, diff and copy paths;
+safe rendering of model output (no raw HTML, scheme-checked links); query keys per chat and
+per dataset; numeric bounds against the schemas; `filterLink`'s round trip; old
+`gallery-state-*`, selection-bar and pane-layout blobs read by the new code; and the
+Captioning, Gallery, selection-bar and pane-store refactors against `main`, where nothing
+`main` had went missing.
+
+## Not covered
+
+- The assertions inside the backend tests and the e2e specs.
+- `backend/scripts/caption_agreement.py`, a dev script, and its reports.
+- The migrations other than `c7e5b2a9d4f1`, `e3a7c5d1f9b2`, `d4b8e2a6c1f9` and
+  `a9c4e2f7b1d8` line by line (the drift check passes over all ten).
+- Anything needing a real model, a real ComfyUI or Windows file locks.

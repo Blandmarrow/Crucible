@@ -32,22 +32,25 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-09, filter row in review)
+## Next session (updated 2026-12-09, branch reviewed)
 
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done.
 
-1. **Step 6b, the tidy filter row, is PR #220** into `feat/analyst`, Opus-reviewed and fixed.
-   Merge once CI is green and the user agrees. Then the review pass's wrap-up, its own small
-   PR: fold the plan's rulings into an amendment of decision 21, move each part's durable
-   rationale into its topic file, delete `docs/dev/review-pass-plan/`, and tick the box.
-2. **Two splits are queued by step 4**: `docs/captioning.md` and
+1. **The branch review's findings come first**: `docs/dev/m12-review/README.md`, from a code
+   review and doc audit at `035de0f` with every gate green. Six fixes before the final PR,
+   each landing with the test it lacks today; finding 6 needs the user's call first. Then
+   the smaller items and the doc corrections. Nothing there is fixed yet.
+2. **The review pass's wrap-up**, its own small PR (#220 is merged): fold the plan's rulings
+   into an amendment of decision 21, move each part's durable rationale into its topic file,
+   delete `docs/dev/review-pass-plan/`, and tick the box.
+3. **Two splits are queued by step 4**: `docs/captioning.md` and
    `docs/dev/analyst/caption-check.md` (seams in `docs/dev/pending-splits.md`), each run
-   first by the next session that appends to it.
-3. **Then the final PR from `feat/analyst` to `main`**, with the user docs complete: the
-   `doc-maintenance` skill's end-of-branch audit against `main` first, then `qa-smoke`.
-   Archiving M12 there turns its words under Now into one Landed line.
-4. **CLAUDE.md is nearly full**: about 6,480 of 6,500 words here.
+   first by the next session that appends to it. The review's corrections touch the first.
+4. **Then the final PR from `feat/analyst` to `main`**, with the user docs complete:
+   re-audit only the docs changed since the review, then `qa-smoke`. Archiving M12 there
+   turns its words under Now into one Landed line. CLAUDE.md is nearly full, 6,478 of 6,500
+   words, and the review's one correction to it has to fit.
 5. **Merge `main` into `feat/analyst` regularly**, running `python scripts/check_migrations.py`
    after each; migrations only on a throwaway database. The previous blocks are in
    [roadmap-archive/handoff-2026-12-09.md](roadmap-archive/handoff-2026-12-09.md).
@@ -160,6 +163,8 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
     (record: `docs/dev/gallery/filters.md` § The filter row): PR #220 into `feat/analyst`,
     2026-12-09.
   - [ ] The wrap-up: the rulings into decision 21, the plan folder retired.
+- [ ] The branch review of 2026-12-09: six fixes before the final PR, then its smaller code
+  items and doc corrections (findings, each with a box: `docs/dev/m12-review/README.md`).
 - [ ] The final PR from `feat/analyst` to `main`, with the user docs complete.
 
 ## Waiting

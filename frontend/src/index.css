@@ -363,9 +363,15 @@
   .scope-opt:has(input:checked) .mono { color: var(--accent-text); }
 
   /* ── The Captioning page: settings, and a run rail that wraps under them when narrow ── */
-  .cap-cols { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; }
+  .cap-cols { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; container-type: inline-size; }
   .cap-settings { flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
-  .cap-rail { flex: 1 1 300px; max-width: 420px; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+  /* Sticky, so Run stays in view down a long settings column (the page div scrolls). */
+  .cap-rail { flex: 1 1 300px; max-width: 420px; min-width: 0; display: flex; flex-direction: column; gap: 10px; position: sticky; top: 0; }
+  /* Narrower than both columns (560 + 16 + 300): the rail wraps, so put it first, full width,
+     rather than below every section. */
+  @container (max-width: 875px) {
+    .cap-rail { order: -1; max-width: none; position: static; }
+  }
   .cap-rail .rail-count { font: 500 26px "Geist Mono", monospace; letter-spacing: -.02em; }
   .dimmed { opacity: .5; }
 

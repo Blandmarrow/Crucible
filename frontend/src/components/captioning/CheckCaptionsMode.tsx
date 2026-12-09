@@ -215,7 +215,7 @@ export default function CheckCaptionsMode({ datasetId, selectedIds, filters, fol
   const noProvider = !!options && providers.length === 0;
   const startBlocked = noProvider ? "No provider can receive images."
     : !model ? "Pick a model first."
-    : !ready ? "Run Check logprobs for this model first"
+    : !ready ? "Run Check logprobs for this model first."
     : scopeBlocked;
   const scopeLabel = scopeOptions.find((o) => o.key === scope)!.label;
 
@@ -316,11 +316,17 @@ export default function CheckCaptionsMode({ datasetId, selectedIds, filters, fol
             onChange={(e) => setJobLabel(e.target.value)}
             title="Optional name shown in the job queue"
           />
-          <button className="btn primary" disabled={!!startBlocked || active || start.isPending || inScope === 0}
+          <button className="btn primary" style={{ justifyContent: "center" }}
+            disabled={!!startBlocked || active || start.isPending || inScope === 0}
             onClick={() => start.mutate()}
             title={startBlocked}>
             {start.isPending ? "Starting…" : "Check captions"}
           </button>
+          {/* Why Start is off, in words, not only in a tooltip. A blocked scope says so in
+              its own section. */}
+          {startBlocked && startBlocked !== scopeBlocked && (
+            <span style={{ fontSize: 12, color: "var(--fg-mute)" }} data-testid="check-start-blocked">{startBlocked}</span>
+          )}
         </div>
 
         {effectiveJobId && (

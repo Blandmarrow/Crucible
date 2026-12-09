@@ -16,7 +16,7 @@ Tailwind CSS v3 with two themes, dark (the default) and light (§ Two themes bel
 | `.chip`, `.chip.on` | A pressable pill: a prompt preset, a skip flag. `.on` is the pressed state, with `aria-pressed` on the button |
 | `.seg` | A segmented switch between two or three modes, `role="tablist"` with `aria-selected` tabs (the Captioning page's Write / Check) |
 | `.fold-h`, `.fold-b` | `FoldSection`'s header button and body |
-| `.cap-cols`, `.cap-settings`, `.cap-rail` | The Captioning page's settings column and run rail, which wraps under it when the pane is narrow |
+| `.cap-cols`, `.cap-settings`, `.cap-rail` | The Captioning page's settings column and run rail. The rail is sticky; below 875px of `.cap-cols` (a container query) it moves first, full width, rather than wrapping under every section |
 | `.model-row` | Radio-style model selector row with name, description, and VRAM label |
 | `.stat-card` | Metric card with large value, label, and optional delta |
 | `.hist` / `.hist-axis` | CSS grid bar chart; set `--cols` and `gridTemplateRows: "1fr"` inline; bars use percentage `height` |

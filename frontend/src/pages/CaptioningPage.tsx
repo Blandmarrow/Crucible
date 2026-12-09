@@ -726,7 +726,10 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
   const writeScopeLabel = writeScopeOptions.find((o) => o.key === scope)?.label ?? scope;
 
   return (
-    <div style={{ padding: "24px 28px", overflowY: "auto", flex: 1 }}>
+    // Its own bounded scroller in both shells, as ComfyPage is: outside pane mode `main`
+    // would scroll instead, and the run rail's sticky `top` would count from this div,
+    // which never scrolled.
+    <div style={{ padding: "24px 28px", overflowY: "auto", flex: 1, height: "100%", minHeight: 0 }}>
       <div className="page-h" style={{ flexWrap: "wrap" }}>
         <div>
           <h1>Captioning</h1>

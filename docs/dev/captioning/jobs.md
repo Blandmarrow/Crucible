@@ -92,6 +92,10 @@ mode is `CAPTIONING_MODE_KEY`, per browser. Check mode is `CheckCaptionsMode`
   that on every image, and each count is a full scan. A followed job's end (completed,
   failed or stopped) and a check's end invalidate the key instead. `backend/tests/test_caption_preview.py` pins `queued`
   against the `total_items` of the job a start creates.
+- **The rail is sticky, so the page is its own scroller** (`height: 100%`, as ComfyPage
+  is): outside pane mode `main` scrolls, and with the page div's `overflowY: auto` the
+  sticky `top` counted from a div that never scrolled. Below 875px a container query puts
+  the rail first instead of under every section.
 - **"Last run"** (`LastRun.tsx`) is the newest finished job of the rail's types for the
   dataset, `GET /jobs/?dataset_id=…&job_type=caption,caption_pipeline&status=…&limit=1`.
   The query key carries the followed job's status, so a run that just ended appears. Old

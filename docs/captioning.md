@@ -79,7 +79,8 @@ come. Write mode has six sections:
 The column on the right says how many images Run will caption. It is counted the same way
 the job counts, so it changes as you change the scope, the filters or **Existing
 captions**. Below it are the job label, **Run**, the live progress of the current job, and
-a line about the last caption run on this dataset.
+a line about the last caption run on this dataset. The column stays in view as you scroll
+the settings. In a narrow window or pane it moves above them.
 
 ## Your setup is remembered
 

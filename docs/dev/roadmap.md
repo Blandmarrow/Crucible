@@ -31,23 +31,23 @@ restates its stages.
    linking the record that holds the full text.
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-08, context meter built)
+## Next session (updated 2026-12-09, doc splits in review)
 
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done.
 
-1. **The context meter is PR #212** into `feat/analyst`, Opus-reviewed and fixed. Merge once
-   CI is green and the user agrees (migration `a8d3f6c2e1b7`). Then split
-   `docs/analyst-chat.md` and `docs/settings.md`, which it pushed over budget (seams in
-   `docs/dev/pending-splits.md`), on `feat/analyst`.
+1. **The five doc splits are the PR from `docs/split-five`** into `feat/analyst`,
+   Opus-reviewed. Merge once CI is green and the user agrees. `roadmap.md`,
+   `persistence.md` and `pending-splits.md` were split here rather than on `main`, so leave
+   them alone on `main` until the final PR merges.
 2. **Then the final PR from `feat/analyst` to `main`**, with the user docs complete: the
    `doc-maintenance` skill's end-of-branch audit against `main` first, then `qa-smoke`.
-3. **This file and `persistence.md` are over budget**: their splits run on a branch off
-   `main` (`docs/dev/pending-splits.md`) before they grow again.
-4. **CLAUDE.md is nearly full**: about 6,465 of 6,500 words here.
-5. **Merge `main` into `feat/analyst` regularly**, running `python scripts/check_migrations.py`
+   Archiving M12 there turns its ~800 words under Now into one Landed line, which takes
+   this file from 94% of budget to about 70%.
+3. **CLAUDE.md is nearly full**: about 6,465 of 6,500 words here.
+4. **Merge `main` into `feat/analyst` regularly**, running `python scripts/check_migrations.py`
    after each; migrations only on a throwaway database. The previous blocks are in
-   [roadmap-archive/handoff-2026-12-08.md](roadmap-archive/handoff-2026-12-08.md).
+   [roadmap-archive/handoff-2026-12-09.md](roadmap-archive/handoff-2026-12-09.md).
 
 ## Now
 
@@ -373,3 +373,9 @@ Each line links the record that holds the full text.
 - **Handoff notes, 8 December 2026**: the Next session block of 2026-12-07 (5b-2 in
   review), closed when #207 merged and 5b-3 went to review. Record:
   [roadmap-archive/handoff-2026-12-08.md](roadmap-archive/handoff-2026-12-08.md).
+- **Handoff notes, 9 December 2026**: the Next session block of 2026-12-08 (context meter
+  built), closed when #212 merged and the five doc splits went to review. Record:
+  [roadmap-archive/handoff-2026-12-09.md](roadmap-archive/handoff-2026-12-09.md).
+- **Executed doc splits** (2026-12-09): the history of every split carried out from
+  `pending-splits.md`'s queue, moved out of that file when it went over budget. Record:
+  [roadmap-archive/splits-executed.md](roadmap-archive/splits-executed.md).

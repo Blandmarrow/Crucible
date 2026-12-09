@@ -162,6 +162,37 @@ export function barMoreButton(scope: Page | Locator): Locator {
   return selectionBar(scope).getByRole('button', { name: /^More( · \d+)?$/ })
 }
 
+/** The gallery's "Filters" / "Filters · N" button, which opens the filter panel. */
+export function filtersButton(scope: Page | Locator): Locator {
+  return scope.getByRole('button', { name: /^Filters( · \d+)?$/ })
+}
+
+/**
+ * The gallery's Filters panel, opened for you if it is closed. Every filter but search,
+ * sort and captions lives here unless the user pinned it to the row — so a spec that
+ * only wants to *set* a filter reaches it through this, scoped to the returned dialog.
+ */
+export async function openFilters(scope: Page | Locator): Promise<Locator> {
+  const panel = scope.getByRole('dialog', { name: 'Filters' })
+  if (await panel.count() === 0) await filtersButton(scope).click()
+  await expect(panel).toBeVisible()
+  return panel
+}
+
+/** The gallery's "Add images" button (its name grows "· Uploading…" or "· Rescanning…"). */
+export function addImagesButton(scope: Page | Locator): Locator {
+  return scope.getByRole('button', { name: /^Add images/ })
+}
+
+/** The "Add images" panel — Upload files…, Import folder…, Rescan from disk and the
+ *  upload's destination — opened for you if it is closed. */
+export async function openAddImages(scope: Page | Locator): Promise<Locator> {
+  const panel = scope.getByRole('dialog', { name: 'Add images' })
+  if (await panel.count() === 0) await addImagesButton(scope).click()
+  await expect(panel).toBeVisible()
+  return panel
+}
+
 /** Delete every declared category. This one matters most of all: any left behind
  *  switches DatasetsPage from its flat grid to category sections for every later spec. */
 export async function resetCategoriesViaApi(request: APIRequestContext): Promise<void> {

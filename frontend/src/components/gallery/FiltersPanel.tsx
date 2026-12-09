@@ -1,0 +1,141 @@
+import { useId, type ReactNode } from "react";
+
+import { usePopover } from "../../hooks/usePopover";
+import { MENU_PANEL_STYLE } from "../common/menuStyle";
+import type { FilterKey } from "../../constants/galleryOptions";
+
+export interface FilterSection {
+  key: FilterKey;
+  title: string;
+  pinned: boolean;
+  /** The real control. Ignored while `pinned`: the control is on the row then, and a
+   *  second copy here would hold a second draft of the same filter. */
+  control: ReactNode;
+}
+
+/**
+ * The gallery's "Filters · N" button and the panel it opens: every filter except search,
+ * sort and captions, each with a "Pin to row" toggle (M12 review pass, ruling 7).
+ *
+ * A non-modal `role="dialog"`, not a menu: it holds selects, inputs and a checklist, and
+ * `role="menu"`'s arrow-key model has no room for any of them. Outside-click and Escape
+ * come from `usePopover`.
+ *
+ * **Positioned against the filter group, not the button.** The wrapper `usePopover`
+ * measures outside-clicks against is deliberately left `position: static`, so the panel's
+ * `left: 0`, `top: 100%` and `width: min(640px, 100%)` resolve against the nearest
+ * positioned ancestor — `GalleryPage`'s filter group, which is `position: relative`. The
+ * panel then opens under the whole row, and as wide as the pane allows: in a narrow split
+ * pane the grid below drops to one column with no measuring. The toolbar sets no
+ * `overflow`, so nothing clips it (`docs/dev/menus-popovers.md` § placement).
+ */
+export default function FiltersPanel({
+  sections, activeCount, canClear, onTogglePin, onClearAll, onReset,
+}: {
+  sections: FilterSection[];
+  activeCount: number;
+  /** Whether "Clear all" has anything to clear — the same predicate as the row's button. */
+  canClear: boolean;
+  onTogglePin: (key: FilterKey) => void;
+  onClearAll: () => void;
+  onReset: () => void;
+}) {
+  const { open, setOpen, anchorRef, triggerRef } = usePopover<HTMLDivElement>();
+  const panelId = useId();
+
+  const done = () => {
+    setOpen(false);
+    triggerRef.current?.focus();
+  };
+
+  return (
+    <div ref={anchorRef} style={{ display: "inline-flex" }}>
+      <button
+        type="button"
+        ref={triggerRef}
+        className="btn ghost sm"
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-controls={open ? panelId : undefined}
+        onClick={() => setOpen((o) => !o)}
+        style={{
+          whiteSpace: "nowrap",
+          border: activeCount > 0 ? "1px solid var(--accent)" : "1px solid var(--line-2)",
+        }}
+      >
+        {activeCount > 0 ? `Filters · ${activeCount}` : "Filters"}
+        <svg width="9" height="9" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
+          <path d="M3 6l5 5 5-5" />
+        </svg>
+      </button>
+
+      {open && (
+        <div
+          id={panelId}
+          role="dialog"
+          aria-label="Filters"
+          style={{
+            ...MENU_PANEL_STYLE,
+            position: "absolute", top: "calc(100% + 6px)", left: 0, zIndex: 1000,
+            width: "min(640px, 100%)", padding: 0,
+            display: "flex", flexDirection: "column",
+            maxHeight: "min(70vh, 620px)",
+          }}
+        >
+          <div style={{
+            display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))",
+            gap: "14px 18px", padding: 14, overflowY: "auto", minHeight: 0,
+          }}>
+            {sections.map((s) => (
+              <section key={s.key} aria-label={s.title} style={{ display: "flex", flexDirection: "column", gap: 6, minWidth: 0 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <strong style={{ fontSize: 12.5, fontWeight: 600 }}>{s.title}</strong>
+                  <button
+                    type="button"
+                    aria-pressed={s.pinned}
+                    aria-label={`Pin ${s.title} to row`}
+                    title={s.pinned ? "Shown on the filter row; click to move it back in here" : "Show this filter on the row, for this dataset"}
+                    onClick={() => onTogglePin(s.key)}
+                    style={{
+                      marginLeft: "auto", padding: "1px 8px", borderRadius: 10, fontSize: 11, cursor: "pointer",
+                      background: s.pinned ? "var(--accent-glow)" : "transparent",
+                      color: s.pinned ? "var(--accent-text)" : "var(--fg-mute)",
+                      border: `1px solid ${s.pinned ? "var(--accent)" : "var(--line-2)"}`,
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    {s.pinned ? "Pinned ✓" : "Pin to row"}
+                  </button>
+                </div>
+                {s.pinned
+                  ? <span style={{ fontSize: 12, color: "var(--fg-mute)" }}>On the filter row.</span>
+                  : s.control}
+              </section>
+            ))}
+          </div>
+
+          <div style={{
+            display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap",
+            padding: "8px 14px", borderTop: "1px solid var(--line-2)",
+          }}>
+            <button type="button" className="btn ghost sm" disabled={!canClear} onClick={onClearAll}>
+              Clear all
+            </button>
+            <button
+              type="button"
+              className="btn ghost sm"
+              title="Revert sort, search, captions, subfolder and every filter to this dataset's defaults. Pins stay."
+              onClick={onReset}
+            >
+              Reset sort and filters
+            </button>
+            <span style={{ marginLeft: "auto", fontSize: 11.5, color: "var(--fg-mute)" }}>
+              Pins are kept per dataset.
+            </span>
+            <button type="button" className="btn primary sm" onClick={done}>Done</button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,6 +1,6 @@
 # Gallery filters and sorting
 
-This file covers the gallery's filter bar and sort dropdown: the toolbar's two flex groups, each filter control and what it persists, and `SORT_OPTIONS` with the server's `_ALLOWED_SORT_FIELDS` allowlist and nulls-last ordering. How the filters persist and what **Reset filters** clears is `docs/dev/gallery/state.md`. Part of the Gallery family; the hub, `docs/dev/gallery.md`, routes from a code path to the file that owns it.
+This file covers the gallery's filter bar and sort dropdown: the toolbar's two flex groups, the filter row with its Filters panel, pins and chips, each filter control and what it persists, and `SORT_OPTIONS` with the server's `_ALLOWED_SORT_FIELDS` allowlist and nulls-last ordering. How the filters persist and what **Reset filters** clears is `docs/dev/gallery/state.md`. Part of the Gallery family; the hub, `docs/dev/gallery.md`, routes from a code path to the file that owns it.
 
 ## Gallery filters
 
@@ -8,15 +8,58 @@ This file covers the gallery's filter bar and sort dropdown: the toolbar's two f
 shared `GET /images/` param contract in `docs/dev/image-filters.md`; this section is the UI
 side only.
 
-**The toolbar is two flex groups, not one wrapping row**, so adding a filter can no longer
-displace the Import/Rescan/Upload cluster: a filter group (`flex: 1 1 700px`, `minWidth: 0`,
-ending with **Reset filters**) and an action group (`marginLeft: auto`, `flex: 0 0 auto`).
-Both numbers matter. `minWidth: 0` lets the filters shrink instead of shoving the actions off
-the row. The 700 px basis decides the *line break* — flex breaks lines on the basis, not on
-the grown width — so a smaller one let the actions hold row 1 at every width and squeezed the
-filters into a 400 px column four rows deep beside a blank band. **Reset filters** is a
-sibling of the score-chip block rather than a child, or a wrapping row of chips drags it
-around.
+**The toolbar is two flex groups, not one wrapping row**, so a growing filter side cannot
+displace the actions: a filter group (`flex: 1 1 700px`, `minWidth: 0`, `position: relative`)
+and an action group (`marginLeft: auto`, `flex: 0 0 auto`: Select all, Renumber, **Add
+images**). Both numbers matter. `minWidth: 0` lets the filters shrink instead of shoving the
+actions off the row. The 700 px basis decides the *line break* — flex breaks lines on the
+basis, not on the grown width — so a smaller one let the actions hold row 1 at every width and
+squeezed the filters into a 400 px column four rows deep beside a blank band. The
+`position: relative` is the Filters panel's positioning box (§ The filter row).
+
+### The filter row
+
+The M12 review pass (ruling 7) tidied the row: **search, sort and the caption filter always
+stay on it**; the six filters in `FILTER_KEYS` (`constants/galleryOptions.ts`: quality,
+license, frames, objects, labels, scores) sit behind **Filters · N** (`FiltersPanel.tsx`), each
+with a **Pin to row** toggle; and Upload, Import folder and Rescan fold into **Add images**
+(`AddImagesMenu.tsx`).
+
+- **One table describes the six.** `GalleryPage`'s `filterDefs` gives each key `available`
+  (frames needs videos, labels a vocabulary), `active` and its chip labels; the count, the
+  chips, both Clear alls and the panel's sections are all read off it, so they cannot disagree.
+  It is **data only** — how a chip clears is `clearChip(key, index)`, called on click — because
+  a table of closures that reach `dropScrollRestore` reads to the `react-hooks/refs` lint as
+  touching refs during render.
+- **"Active" is a committed, non-empty value**, not "differs from the Settings default": a
+  default quality flag still hides images, so it gets a chip and counts. Objects reads the
+  committed `detectionLabel`, so its chip follows typing by the debounce window.
+- **Each control renders in exactly one place.** `renderFilterControl(key, "row" | "panel")`
+  draws the real control on the row when the key is pinned (and available) and in the panel
+  otherwise, where a pinned key shows only "On the filter row.". Two copies would hold two
+  drafts of one filter (and break Playwright's strict mode). Scores is the one split control:
+  its chips are on the row either way, and the add-form goes wherever the key is.
+- **The controls are props only** (`components/gallery/FilterControls.tsx`, no `useState`):
+  they move between the row and a panel that unmounts on close, so local state would be lost on
+  each move — and a debounced pair split across a remount is PM-012 again.
+- **Chips and the two clears.** An engaged filter that is not on the row is a `FilterChip`
+  whose × is named `Remove filter: <label>`, the link chip's pattern; score chips keep
+  `title="Remove filter"`, which the e2e suite counts them by. **Clear all**
+  (`clearAllFilters`) empties the six and `linkFilter` and leaves search, sort and captions;
+  **Reset sort and filters** is `handleResetFilters`, still "Reset filters" in these docs
+  (`docs/dev/gallery/state.md` § Reset filters). Both keep the pins.
+- **Pins** are `pins: FilterKey[]` in the blob (`docs/dev/gallery/state.md` § What the blob
+  holds), layout rather than a filter: no debounce, no `filterParams`, no query key, and the
+  `?filter=` link leaves them alone. A pin for an unavailable filter is kept and draws nothing.
+- **Adding a filter** is a new key at the end of `FILTER_KEYS` plus its `FILTER_TITLES`
+  entry, `filterDefs` row, `clearChip` and `renderFilterControl` cases and a line in
+  `clearAllFilters` and `handleResetFilters`, besides the persistence edits every gallery
+  filter needs. **Never rename a key**: a pin stores it, and a renamed key silently unpins it.
+- **Add images** keeps the file input in the toolbar, not in its panel: the panel unmounts on
+  close, and a chooser has to report back to a mounted input. Its upload destination,
+  `uploadSubfolder`, still follows the sidebar's subfolder.
+
+### Each control
 
 - **Search bar** — debounced 350 ms; passes `search` param to `GET /images/`; filters by filename OR caption text (case-insensitive); has a clear (×) button when set, which clears **both** halves of the debounced pair synchronously and calls `resetPage()`. State is the committed `search` (never the `searchInput` draft), persisted in `gallery-state-${datasetId}` alongside `licenseFilter` and cleared by **Reset filters**. A restored value seeds `searchInput` *and* `search` from one local — see `docs/dev/gallery/state.md` § The debounce rules for why seeding one half alone re-creates PM-012.
 - **Caption filter** — All / Captioned / Uncaptioned.
@@ -27,8 +70,8 @@ around.
 - **Detection label** — text input with icon prefix, debounced 350 ms; passes `detection_label` to `GET /images/`; uses a correlated `EXISTS` subquery against the `detections` table matching `label ILIKE '%...%'`; has a clear (×) button when set, clearing both halves of the pair. Same shape and same seeding rule as the search bar above: the committed `detectionLabel` is persisted in `gallery-state-${datasetId}`, cleared by **Reset filters**, and restored into `detectionLabelInput` as well as `detectionLabel`.
 - **Subfolder filter** — see `docs/dev/gallery/subfolders.md`; passes `subfolder` query param to `GET /images/`.
 - **License filter** — single-select dropdown over the curated vocabulary, a "Missing license only" entry, and a "Used in this dataset" optgroup of the free-text `other:` licenses actually recorded there (`hooks/useCustomLicenses`). `""` means no filter; the `MISSING_LICENSE` sentinel (`"__missing__"`, in `constants/galleryOptions.ts`) sends `license_missing=true`; anything else is sent as a one-element `license_filter` JSON array. A restored `other:` filter that is no longer in use keeps its own option, or the `<select>` would render no option for the filter it is applying. See `docs/dev/provenance.md` for the effective-license semantics and `docs/dev/provenance-api.md` for why `""` behaves differently here than in the export filters.
-- **Frames-from filter** — a "Frames from *filename*" dropdown, rendered **only when the dataset has videos** (the same "look untouched for image-only datasets" rule `VideoStrip` follows), sending `source_video_id` to `GET /images/`. It answers a question the subfolder sidebar cannot: curation moves, renames and re-files frames, at which point the extraction subfolder stops being a handle, while `Image.source_video_id` does not move. State lives in `frameVideoId`, is persisted in `gallery-state-${datasetId}` alongside `licenseFilter`, is cleared by **Reset filters**, is cleared by an incoming `?subfolder=` deep link (which would otherwise intersect it and show an empty grid — see `docs/dev/video/ui.md` § Frame lineage and the gallery deep link), and self-clears once `["videos", datasetId]` resolves without a match (a deleted video would otherwise leave a permanently empty grid behind a blank `<select>` — the same guard `licenseFilter`'s vocabulary bounds-check provides). Deep-linked from the video detail page and the image detail lineage row; see `docs/dev/video/ui.md` § Frame lineage and the gallery deep link.
-- **Label filter** — a `LabelPicker` dropdown (`docs/dev/menus-popovers.md` § Anchored popovers) over the vocabulary (from `useLabels`, one app-wide cache entry), each row carrying the dataset-scoped count from `GET /labels/counts`, with an **Any/All** segmented toggle that only appears once two or more are ticked and an **Unlabelled** toggle in the panel footer. It replaced a chip per vocabulary entry, which cost the toolbar permanent width for every label anyone ever defined; the collapsed trigger summarises what is on (`name +N`, `·All` for the intersection, `Unlabelled`) and is outlined in `--accent` while engaged, since a filter behind a closed panel is otherwise invisible. The whole control is hidden when the vocabulary is empty, so the filter bar gains nothing until a label exists. Ticking a label clears **Unlabelled** and vice versa — the backend 400s on the unsatisfiable pair. The picker is a pure view: every semantic below lives in `GalleryPage`.
+- **Frames-from filter** — the panel's **Source video** section (key `frames`), a "Frames from *filename*" dropdown, available **only when the dataset has videos** (the same "look untouched for image-only datasets" rule `VideoStrip` follows), sending `source_video_id` to `GET /images/`. It answers a question the subfolder sidebar cannot: curation moves, renames and re-files frames, at which point the extraction subfolder stops being a handle, while `Image.source_video_id` does not move. State lives in `frameVideoId`, is persisted in `gallery-state-${datasetId}` alongside `licenseFilter`, is cleared by **Reset filters**, is cleared by an incoming `?subfolder=` deep link (which would otherwise intersect it and show an empty grid — see `docs/dev/video/ui.md` § Frame lineage and the gallery deep link), and self-clears once `["videos", datasetId]` resolves without a match (a deleted video would otherwise leave a permanently empty grid behind a blank `<select>` — the same guard `licenseFilter`'s vocabulary bounds-check provides). Deep-linked from the video detail page and the image detail lineage row; see `docs/dev/video/ui.md` § Frame lineage and the gallery deep link.
+- **Label filter** — pinned to the row, a `LabelPicker` dropdown (`docs/dev/menus-popovers.md` § Anchored popovers); in the Filters panel, its body `LabelCheckList` drawn in place, without autofocus. Either way it lists the vocabulary (from `useLabels`, one app-wide cache entry), each row carrying the dataset-scoped count from `GET /labels/counts`, with an **Any/All** segmented toggle that only appears once two or more are ticked and an **Unlabelled** toggle in the panel footer. It replaced a chip per vocabulary entry, which cost the toolbar permanent width for every label anyone ever defined; the collapsed trigger summarises what is on (`name +N`, `·All` for the intersection, `Unlabelled`) and is outlined in `--accent` while engaged, since a filter behind a closed panel is otherwise invisible. The whole control is hidden when the vocabulary is empty, so the filter bar gains nothing until a label exists. Ticking a label clears **Unlabelled** and vice versa — the backend 400s on the unsatisfiable pair. The picker is a pure view: every semantic below lives in `GalleryPage`.
   - **Persistence.** State is `labelFilter: string[]` / `labelMatch` / `labelMissing`, persisted in `gallery-state-${datasetId}` alongside `licenseFilter` (which means **six** edits, see `docs/dev/labels/ui.md` § GalleryPage persistence: the six edits) and cleared by **Reset filters**. Ids, not names, because the blob outlives a rename.
   - **Bounds check.** The filter is bounds-checked against the vocabulary so an id whose label was deleted is dropped rather than silently showing an empty grid — the `licenseFilter` precedent. That check is derived **during render**, gated on `useLabels().isLoaded` (the `frameVideoId` guard above is the same shape), not latched behind a mount-once ref: a ref never reconciled an empty vocabulary, and never reconciled a label deleted later in the session. See `docs/dev/labels/ui.md` § Bounds-checking a persisted label filter.
 - **Caption token / word filters** (`caption_tokens_min`/`caption_tokens_max`, `caption_words_min`/`caption_words_max`) — used by StatsPage's caption-length/token histograms (`FilteredImagesModal`) to drill into a bucket. Semantics are min-inclusive, max-exclusive; an empty caption counts as 0. The token filter is **pure SQL** over the persisted `func.coalesce(Image.caption_token_count, 0)` column (kept in sync by the `caption_text` listener — see `docs/dev/shared-utilities.md`), so normal `ORDER BY`/`OFFSET`/`LIMIT` paging applies. (It previously fetched a capped 5,000-row set and re-tokenized in a thread; that cap and the in-Python BPE pass are gone.)

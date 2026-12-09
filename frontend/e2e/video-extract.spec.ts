@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test'
 import * as os from 'node:os'
 import * as path from 'node:path'
-import { clickBarAction, createDatasetViaApi, uploadVideoViaApi, uploadViaApi, mp4Buffer } from './helpers'
+import { clickBarAction, createDatasetViaApi, openAddImages, uploadVideoViaApi, uploadViaApi, mp4Buffer } from './helpers'
 
 // The frame-extraction surface, GPU-free: the video strip and its selection, the
 // two-step modal, the controls each step owns, and one journey that actually
@@ -737,7 +737,7 @@ test('a rescan that adopts a clip shows the video strip without a reload', async
   fs.mkdirSync(videosDir, { recursive: true })
   fs.writeFileSync(path.join(videosDir, 'dropped.mp4'), mp4Buffer())
 
-  await page.getByTitle(/Rescan folder from disk/).click()
+  await (await openAddImages(page)).getByTitle(/Rescan folder from disk/).click()
 
   // Before the fix this never appeared without a refocus or a navigation.
   await expect(page.getByRole('button', { name: 'dropped.mp4' })).toBeVisible({ timeout: 20_000 })

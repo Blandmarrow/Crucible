@@ -187,3 +187,13 @@ export async function addMenu(page: import('@playwright/test').Page, item: strin
   await page.getByTestId('comfy-add-menu').click()
   await page.getByRole('menuitem', { name: item }).click()
 }
+
+/**
+ * Opens a Health page finding card (`finding-<id>`), whose evidence and "Open in
+ * gallery" show only when expanded. A card already open is left open.
+ */
+export async function expandFinding(row: import('@playwright/test').Locator): Promise<void> {
+  const caret = row.locator('button[aria-expanded]').first()
+  if ((await caret.getAttribute('aria-expanded')) !== 'true') await caret.click()
+  await expect(caret).toHaveAttribute('aria-expanded', 'true')
+}

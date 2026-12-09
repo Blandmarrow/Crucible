@@ -1,3 +1,5 @@
+import { useId } from "react";
+import { ChevronDown, ChevronRight } from "lucide-react";
 import type { Finding } from "../../api/health";
 import { SEVERITY_CLASS, SEVERITY_LABEL } from "./severity";
 
@@ -11,8 +13,10 @@ const UNIT_LABEL: Record<Finding["unit"], [string, string]> = {
  *  buttons come from the finding's own data, never from the page: "Show images" and
  *  "Open in gallery" only with a `filter_spec`, the fix button only with a `fix`
  *  (`docs/dev/analyst/ui.md` § The finding row). `compact` drops the evidence line,
- *  for the chat, where the reply already explains it. */
-export default function FindingCard({ finding: f, onShow, onOpenGallery, onFix, onDismiss, compact = false, testId }: {
+ *  for the chat, where the reply already explains it. With `onToggle` the card is the
+ *  Health page's: grouped under its severity, so no badge, and folded, with the evidence
+ *  and "Open in gallery" shown only when expanded. */
+export default function FindingCard({ finding: f, onShow, onOpenGallery, onFix, onDismiss, compact = false, testId, expanded = false, onToggle }: {
   finding: Finding;
   onShow: () => void;
   onOpenGallery: () => void;
@@ -21,7 +25,19 @@ export default function FindingCard({ finding: f, onShow, onOpenGallery, onFix, 
   onDismiss?: () => void;
   compact?: boolean;
   testId?: string;
+  expanded?: boolean;
+  /** Present: the card folds, and this opens or closes it. */
+  onToggle?: () => void;
 }) {
+  const bodyId = useId();
+  if (onToggle) {
+    return (
+      <FoldingCard
+        f={f} bodyId={bodyId} expanded={expanded} onToggle={onToggle}
+        onShow={onShow} onOpenGallery={onOpenGallery} onFix={onFix} onDismiss={onDismiss} testId={testId}
+      />
+    );
+  }
   const [one, many] = UNIT_LABEL[f.unit];
   const delta = f.was === null ? null : f.count - f.was;
   return (
@@ -69,6 +85,81 @@ export default function FindingCard({ finding: f, onShow, onOpenGallery, onFix, 
   );
 }
 
+/** The Health page's card. The fix leads, since it is what the finding asks for; the
+ *  caret button carries the title, so a screen reader hears what it opens. */
+function FoldingCard({ f, bodyId, expanded, onToggle, onShow, onOpenGallery, onFix, onDismiss, testId }: {
+  f: Finding;
+  bodyId: string;
+  expanded: boolean;
+  onToggle: () => void;
+  onShow: () => void;
+  onOpenGallery: () => void;
+  onFix: () => void;
+  onDismiss?: () => void;
+  testId?: string;
+}) {
+  const [one, many] = UNIT_LABEL[f.unit];
+  const delta = f.was === null ? null : f.count - f.was;
+  const Caret = expanded ? ChevronDown : ChevronRight;
+  return (
+    <li
+      className="card"
+      data-testid={testId ?? `finding-${f.id}`}
+      style={{ padding: "10px 12px", display: "flex", flexDirection: "column", gap: 6 }}
+    >
+      <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+        <button
+          type="button"
+          onClick={onToggle}
+          aria-expanded={expanded}
+          aria-controls={bodyId}
+          style={{ font: "inherit", background: "none", border: "none", padding: 0, color: "var(--fg)", cursor: "pointer", display: "flex", alignItems: "center", gap: 6, textAlign: "left" }}
+        >
+          <Caret size={14} style={{ color: "var(--fg-mute)", flexShrink: 0 }} aria-hidden />
+          <strong style={{ fontSize: 13.5, fontWeight: 500 }}>{f.title}</strong>
+        </button>
+        {f.total > 0 && (
+          <span className="mono" style={{ fontSize: 12, color: "var(--fg-mute)" }}>
+            {f.count.toLocaleString()} of {f.total.toLocaleString()} {f.total === 1 ? one : many}
+          </span>
+        )}
+        {delta !== null && delta !== 0 && (
+          <span style={{ fontSize: 11.5, color: delta > 0 ? "var(--bad)" : "var(--good)" }} title="Against the snapshot">
+            was {f.was!.toLocaleString()}
+          </span>
+        )}
+        <span style={{ marginLeft: "auto", display: "flex", gap: 6, flexWrap: "wrap" }}>
+          {f.fix && <button className="btn sm primary" onClick={onFix}>{f.fix.label}</button>}
+          {f.filter_spec && (
+            <button className="btn sm" onClick={onShow} aria-label={`Show images: ${f.title}`}>Show images</button>
+          )}
+          {onDismiss && (
+            <button className="btn sm ghost" onClick={onDismiss} aria-label={`Dismiss: ${f.title}`}>Dismiss…</button>
+          )}
+        </span>
+      </div>
+      {expanded && (
+        <div id={bodyId} style={{ paddingLeft: 20, display: "flex", flexDirection: "column", gap: 6 }}>
+          {f.resurfaced && f.dismissal && (
+            <div style={{ fontSize: 12, color: "var(--warn)" }}>
+              Back after a dismissal (“{f.dismissal.reason}”): it was {f.dismissal.count_then ?? "?"} then and has more than doubled.
+            </div>
+          )}
+          <Numbers numbers={f.numbers} />
+          {f.filter_spec && (
+            <span>
+              <button className="btn sm ghost" onClick={onOpenGallery} aria-label={`Open in gallery: ${f.title}`}>Open in gallery</button>
+            </span>
+          )}
+          {!f.filter_spec && !(f.resurfaced && f.dismissal) && numberEntries(f.numbers).length === 0 && !hintOf(f.numbers) && (
+            <span style={{ fontSize: 11.5, color: "var(--fg-dim)" }}>Nothing more to show.</span>
+          )}
+        </div>
+      )}
+    </li>
+  );
+}
+
 const HUMAN_KEYS: Record<string, string> = {
   min_images: "minimum",
   under_tokens: "under (tokens)",
@@ -96,9 +187,13 @@ function formatValue(v: unknown): string {
 
 /** The evidence behind a finding: its thresholds and the values found. A `hint`
  *  is shown as plain guidance rather than a value. */
+const numberEntries = (numbers: Record<string, unknown>) =>
+  Object.entries(numbers).filter(([k, v]) => k !== "hint" && v !== null && v !== undefined);
+const hintOf = (numbers: Record<string, unknown>) => (typeof numbers.hint === "string" ? numbers.hint : null);
+
 function Numbers({ numbers }: { numbers: Record<string, unknown> }) {
-  const entries = Object.entries(numbers).filter(([k, v]) => k !== "hint" && v !== null && v !== undefined);
-  const hint = typeof numbers.hint === "string" ? numbers.hint : null;
+  const entries = numberEntries(numbers);
+  const hint = hintOf(numbers);
   if (!entries.length && !hint) return null;
   return (
     <div style={{ fontSize: 11.5, color: "var(--fg-dim)", display: "flex", gap: 14, flexWrap: "wrap" }}>

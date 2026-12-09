@@ -226,8 +226,9 @@ reasoning model needs Max tokens room.
 clamped to `notes_service`'s `NOTES_CAP_MIN`/`NOTES_CAP_MAX`; a save invalidates every notes
 query and chat preview, since the counters and the context both read the caps
 (`notes.md` § The caps). Under them, `NotesShare` draws one bar per provider from the *draft*
-values: both caps ÷ 4 (`CHARS_PER_TOKEN`, a twin of `analyst_context.CHARS_PER_TOKEN`; change
-both together) against `GET /providers/{id}/context-window` for the default model, under the
+values: both caps ÷ 4 (`CHARS_PER_TOKEN` in `components/health/notesShare.ts`, a twin of
+`analyst_context.CHARS_PER_TOKEN`; change both together, and the Health page's notes rail
+reads it too, `ui.md` § The notes rail) against `GET /providers/{id}/context-window` for the default model, under the
 `["provider-context-window", id, model]` key the LLM Providers tab invalidates on save. Past a
 quarter it warns. An unknown or unloaded window, or no default model, says so instead.
 

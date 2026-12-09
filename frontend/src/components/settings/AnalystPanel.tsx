@@ -7,6 +7,7 @@ import { providersApi, type ProviderOut } from "../../api/providers";
 import { settingsApi, type Thresholds } from "../../api/settings";
 import { apiErrorDetail } from "../../utils/apiError";
 import NumberField from "../common/NumberField";
+import { NOTES_WARN_SHARE, notesTokens } from "../health/notesShare";
 import ToolCheck from "../providers/ToolCheck";
 
 const MIN_BUDGET = 1_000;
@@ -102,11 +103,6 @@ function Budgets() {
 const MIN_NOTES = 500;
 const MAX_NOTES = 100_000;
 const clampNotes = (n: number) => Math.min(MAX_NOTES, Math.max(MIN_NOTES, Math.round(n)));
-/** The chat's own estimate, characters ÷ 4: backend/services/analyst_context.py's
- *  CHARS_PER_TOKEN. Change both together. */
-const CHARS_PER_TOKEN = 4;
-/** Past this share of a window, full notes crowd out the findings (the review pass's default). */
-const NOTES_WARN_SHARE = 0.25;
 
 /** The two notes limits (docs/dev/analyst/notes.md § The caps), and what share of each
  *  provider's context window notes filled to them would take. */
@@ -120,7 +116,7 @@ function NotesLimits() {
   const app = draft?.analyst_app_notes_chars ?? thresholds?.analyst_app_notes_chars ?? 2000;
   const changed = !!thresholds && (dataset !== thresholds.analyst_dataset_notes_chars || app !== thresholds.analyst_app_notes_chars);
   // A dataset chat is sent both scopes: its own notes and About me.
-  const tokens = Math.ceil((dataset + app) / CHARS_PER_TOKEN);
+  const tokens = notesTokens(dataset + app);
 
   const save = useMutation({
     mutationFn: () => settingsApi.updateThresholds({ analyst_dataset_notes_chars: dataset, analyst_app_notes_chars: app }),

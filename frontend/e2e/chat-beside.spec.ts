@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { createDatasetViaApi, uploadViaApi } from './helpers'
+import { createDatasetViaApi, expandFinding, uploadViaApi } from './helpers'
 
 // "Open the analyst beside" (M12 phase 2e): the chat opens in a pane next to the page,
 // stays there while the other pane follows the sidebar, is focused rather than stacked
@@ -192,8 +192,9 @@ test('a filter link opened in the first pane survives its own URL change', async
   await page.getByRole('button', { name: 'Ask the analyst' }).click()
   const panes = page.getByTestId('pane-leaf')
   await expect(panes).toHaveCount(2)
-  await panes.nth(0).getByTestId('finding-short_captions')
-    .getByRole('button', { name: 'Open in gallery: Very short captions' }).click()
+  const shortRow = panes.nth(0).getByTestId('finding-short_captions')
+  await expandFinding(shortRow)
+  await shortRow.getByRole('button', { name: 'Open in gallery: Very short captions' }).click()
 
   await expect(page).toHaveURL(new RegExp(`/datasets/${ds.id}/gallery$`))
   await expect(panes.nth(0).getByTestId('link-filter')).toContainText('Very short captions')

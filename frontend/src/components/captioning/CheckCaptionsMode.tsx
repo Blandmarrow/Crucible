@@ -19,10 +19,9 @@ import LastRun from "./LastRun";
 
 const JOB_TYPE = "caption_check";
 
-/** The Check mode's "Which images" options. Selected asks about every selected caption,
- *  answered or not (the user's ruling of 2026-12-09) — unlike the gallery dialog, which
- *  skips current answers unless Ask again is ticked; "Answered no" asks only about a
- *  current "no". */
+/** The Check mode's "Which images" options. Selected works as the gallery dialog does
+ *  (the user's ruling of 2026-12-09): it skips captions with a current answer unless Ask
+ *  again is ticked. "Answered no" asks only about a current "no". */
 export type CheckScope = "needs" | "selected" | "no" | "all";
 const CHECK_SCOPES: CheckScope[] = ["needs", "selected", "no", "all"];
 
@@ -72,6 +71,8 @@ export default function CheckCaptionsMode({ datasetId, selectedIds, filters, fol
     try { localStorage.setItem(CAPTION_CHECK_SCOPE_KEY, s); } catch { /* best effort */ }
   };
   const [jobLabel, setJobLabel] = useState("");
+  // Selected's "Ask again" box, as in the gallery dialog: off by default, not remembered.
+  const [askAgain, setAskAgain] = useState(false);
 
   // The filters both modes share, as the check's scope fields. The subfolder is not read
   // for Selected, where the selection names the images.
@@ -101,7 +102,11 @@ export default function CheckCaptionsMode({ datasetId, selectedIds, filters, fol
   });
 
   const countFor = (s: CheckScope): number | null => {
-    if (s === "selected") return selectedIds.length === 0 ? 0 : (selCounts?.captioned ?? null);
+    if (s === "selected") {
+      if (selectedIds.length === 0) return 0;
+      if (!selCounts) return null;
+      return askAgain ? selCounts.captioned : selCounts.needs_check;
+    }
     if (!counts) return null;
     return s === "needs" ? counts.needs_check : s === "no" ? counts.answered_no : counts.captioned;
   };
@@ -180,7 +185,7 @@ export default function CheckCaptionsMode({ datasetId, selectedIds, filters, fol
         ...scopeFields,
         provider_id: provider!.id,
         model,
-        recheck_all: scope === "all" || scope === "selected",
+        recheck_all: scope === "all" || (scope === "selected" && askAgain),
         answered_no: scope === "no",
         label: jobLabel.trim() || undefined,
       });
@@ -262,6 +267,22 @@ export default function CheckCaptionsMode({ datasetId, selectedIds, filters, fol
             blockedReason={scopeBlocked}
             blockedTestId="check-scope-blocked-note"
           />
+          {scope === "selected" && selCounts && selCounts.captioned > selCounts.needs_check && (() => {
+            const already = selCounts.captioned - selCounts.needs_check;
+            return (
+              <div style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12.5, padding: "0 0 10px" }}>
+                <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+                  <input type="checkbox" checked={askAgain} onChange={(e) => setAskAgain(e.target.checked)} data-testid="check-mode-again" />
+                  Ask again about the {already} that already {already === 1 ? "has" : "have"} a current answer
+                </label>
+                <span style={{ color: "var(--fg-dim)", fontSize: 12 }}>
+                  {askAgain
+                    ? `On: all ${selCounts.captioned} are asked.`
+                    : `Off: those ${already} are skipped, ${selCounts.needs_check} ${selCounts.needs_check === 1 ? "is" : "are"} asked.`}
+                </span>
+              </div>
+            );
+          })()}
         </FoldSection>
 
         {provider && (
@@ -280,7 +301,9 @@ export default function CheckCaptionsMode({ datasetId, selectedIds, filters, fol
             {inScope === null ? "Counting…" : inScope === 0
               ? (scope === "needs" ? "Every caption has a current answer."
                 : scope === "no" ? "No caption is answered “no”."
-                : scope === "selected" ? (selectedIds.length === 0 ? "Nothing selected." : "No selected image has a caption.")
+                : scope === "selected" ? (selectedIds.length === 0 ? "Nothing selected."
+                  : (selCounts?.captioned ?? 0) === 0 ? "No selected image has a caption."
+                  : "Every selected caption has a current answer.")
                 : "No captioned images.")
               : <><span className="rail-count" style={{ color: "var(--fg)" }}>{inScope.toLocaleString()}</span> caption{inScope === 1 ? "" : "s"} to check.</>}
           </div>

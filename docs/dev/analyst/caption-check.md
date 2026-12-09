@@ -243,14 +243,13 @@ estimate is a count before the start and a time left while running.
   the "Which images" filters, which both modes share (the user's ruling of 2026-12-09).
   Its provider and model come from `CheckModelPicker` and the `useCheckChoice` hook, below.
 - **Its four options** map onto the start's modes: *Unchecked or changed* is the default
-  `needs_check`; *Selected* sends `image_ids` with `recheck_all`, so every selected caption
-  is asked, answered or not (the user's ruling of 2026-12-09, unlike the gallery dialog,
-  whose box starts off); *Answered "no"* is `answered_no`; *Re-check all* is `recheck_all`.
+  `needs_check`; *Selected* sends `image_ids`, and `recheck_all` only when its Ask again box is
+  ticked, as the gallery dialog does (the user's ruling of 2026-12-09); *Answered "no"* is `answered_no`; *Re-check all* is `recheck_all`.
   The subfolder goes with every option but Selected; the score floor and skip flags with
   all four. The choice is `CAPTION_CHECK_SCOPE_KEY`, per browser.
 - **The counts** are two `POST /captioning/check/preview` calls with the filters, debounced:
   one over the dataset (`needs_check`, `answered_no`, `captioned` count three options) and
-  one over the selection (its `captioned`). Both are keyed under `["caption-counts", datasetId]`
+  one over the selection (its `needs_check`, or `captioned` with Ask again). Both are keyed under `["caption-counts", datasetId]`
   rather than `["images", datasetId]`, which a running caption job invalidates per image; a
   check's end and a followed caption job's end recount them.
   The time left is the job's own rate since the first running event the panel saw, read in a

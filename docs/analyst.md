@@ -103,7 +103,8 @@ Run it from the Captioning page in **Check captions** mode (the switch at the to
    passed are listed as buttons above the model box.
 3. **Pick which images**, in the **Which images** section:
    - **Unchecked or changed**: the captions never checked, and the ones edited since.
-   - **Selected**: every caption you selected in the gallery, answered or not.
+   - **Selected**: the captions you selected in the gallery. As in the gallery's dialog,
+     ones that already have a current answer are skipped unless you tick **Ask again**.
    - **Answered "no"**: only the captions whose current answer is "no", for example to ask
      again after fixing them.
    - **Re-check all**: every captioned image.

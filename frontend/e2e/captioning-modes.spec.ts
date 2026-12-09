@@ -138,8 +138,13 @@ test('check mode: each option\'s request, and "Answered no" counting only the no
     expect(no.exclude_flags).toEqual(['is_blurry'])
     expect(no.image_ids).toBeUndefined()
 
-    // Selected asks about every selected caption, answered or not.
+    // Selected works as the gallery dialog does: both selected captions are answered, so
+    // nothing is asked until Ask again is ticked.
     await panel.getByRole('radio', { name: /^Selected/ }).check()
+    await expect(count).toHaveText('Every selected caption has a current answer.')
+    await expect(panel.getByText('Off: those 2 are skipped, 0 are asked.')).toBeVisible()
+    await expect(panel.getByRole('button', { name: 'Check captions', exact: true })).toBeDisabled()
+    await panel.getByTestId('check-mode-again').check()
     await expect(count).toHaveText('2 captions to check.')
     const sel = await start()
     expect(sel.image_ids).toHaveLength(2)

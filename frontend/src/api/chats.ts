@@ -289,6 +289,9 @@ export class SendRefused extends Error {
   }
 }
 
+/** The longest the reply stream may send nothing at all, keep-alives included. */
+const STREAM_IDLE_MS = 60_000;
+
 /** Open a reply's event stream: `POST …/messages` to send, or `GET …/stream` to pick a
  *  running reply back up. `EventSource` cannot send a body, so this is `fetch` and a
  *  stream reader. Resolves once the stream ends; a refusal throws `SendRefused`. */
@@ -316,18 +319,35 @@ export async function openReplyStream(
   onOpen?.();
   const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
   let buffer = "";
-  for (;;) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    buffer += value;
-    // Events end with a blank line; sse-starlette writes CRLF.
-    const blocks = buffer.split(/\r?\n\r?\n/);
-    buffer = blocks.pop() ?? "";
-    for (const block of blocks) {
-      const parsed = parseEvent(block);
-      if (parsed) onEvent(parsed);
+  // A stream that goes quiet without erroring (a proxy holding the socket open) would
+  // leave the composer on "Stop" for good. The server pings every 15 s (sse-starlette's
+  // default), so a minute without one byte, keep-alive included, means it is gone.
+  let stalled = false;
+  let idle: ReturnType<typeof setTimeout> | undefined;
+  const arm = () => {
+    clearTimeout(idle);
+    idle = setTimeout(() => { stalled = true; void reader.cancel(); }, STREAM_IDLE_MS);
+  };
+  arm();
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      arm();
+      buffer += value;
+      // Events end with a blank line; sse-starlette writes CRLF.
+      const blocks = buffer.split(/\r?\n\r?\n/);
+      buffer = blocks.pop() ?? "";
+      for (const block of blocks) {
+        const parsed = parseEvent(block);
+        if (parsed) onEvent(parsed);
+      }
     }
+  } finally {
+    clearTimeout(idle);
   }
+  // The caller reads this as a lost connection and reconciles from the server.
+  if (stalled) throw new Error("The reply stream went quiet");
   const tail = parseEvent(buffer);
   if (tail) onEvent(tail);
 }

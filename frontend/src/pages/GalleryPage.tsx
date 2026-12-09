@@ -150,6 +150,27 @@ function loadSavedState(datasetId: string) {
   return null;
 }
 
+/** What `gallery-state-${datasetId}` is written from, in the component's own shapes. */
+interface GalleryViewState {
+  page: number; sortIdx: number; captionedFilter: boolean | undefined; qualityFilter: QualityFilter;
+  licenseFilter: string; labelFilter: string[]; labelMatch: "any" | "all"; labelMissing: boolean;
+  search: string; detectionLabel: string; scoreFilters: ScoreFilter[]; activeSubfolder: string | undefined;
+  frameVideoId: string | undefined; expandedPaths: Set<string>; linkFilter: FilterLink | null; pins: FilterKey[];
+}
+
+/** The blob's one writer, shared by the debounced save, the unmount flush and Reset. It
+ *  writes the **whole** key and never merges with what is stored, so a field missing here
+ *  is deleted on every write — which is why there is one of it rather than a literal per
+ *  call site that had to be kept identical by hand. */
+function writeSavedState(datasetId: string, s: GalleryViewState, scrollTop: number) {
+  try {
+    localStorage.setItem(
+      `gallery-state-${datasetId}`,
+      JSON.stringify({ page: s.page, sortIdx: s.sortIdx, captionedFilter: s.captionedFilter ?? "all", qualityFilter: s.qualityFilter, licenseFilter: s.licenseFilter, labelFilter: s.labelFilter, labelMatch: s.labelMatch, labelMissing: s.labelMissing, search: s.search, detectionLabel: s.detectionLabel, scoreFilters: s.scoreFilters, scrollTop, activeSubfolder: s.activeSubfolder ?? null, frameVideoId: s.frameVideoId ?? "", expandedPaths: [...s.expandedPaths], linkFilter: s.linkFilter, pins: s.pins }),
+    );
+  } catch {}
+}
+
 export default function GalleryPage() {
   const datasetId = usePaneDatasetId();
   const qc = useQueryClient();
@@ -176,8 +197,8 @@ export default function GalleryPage() {
   const [page, setPage] = useState(saved?.page ?? 1);
   const [sortIdx, setSortIdx] = useState(saved?.sortIdx ?? getGalleryDefaultSort());
   // `"all"` in the blob is a remembered "any caption" and wins over the Settings default,
-  // as every other remembered filter does; `null` (older blobs, and Reset) means never
-  // chosen, so the default applies. Writing `null` for "all" let the default replace a
+  // as every other remembered filter does; `null` (older blobs) means never chosen, so
+  // the default applies. Reset writes the Settings default as a value, not `null`. Writing `null` for "all" let the default replace a
   // deliberate choice on the next mount, which emptied a deep link's grid on the way
   // back from the detail view when the default was "Uncaptioned only".
   const [captionedFilter, setCaptionedFilter] = useState<boolean | undefined>(
@@ -429,10 +450,6 @@ export default function GalleryPage() {
   // ruling 7). Layout, like `expandedPaths`, not a filter: it feeds no debounce, no
   // `filterParams` and no query key, and neither the `?filter=` link nor Reset touches it.
   const [pins, setPins] = useState<FilterKey[]>(() => sanitizePins(saved?.pins));
-  // Bumped by Reset, and in the persist effect's deps, so a Reset always rewrites the blob —
-  // even on a view already at its defaults, where no other dep would move and the old
-  // `scrollTop` would otherwise survive in it.
-  const [resetTick, setResetTick] = useState(0);
   const [createChildOf, setCreateChildOf] = useState<string | null>(null);
   const [newChildName, setNewChildName] = useState("");
   // Right-click menu on a named subfolder row. Rendered with the other overlays, not
@@ -445,7 +462,7 @@ export default function GalleryPage() {
 
   const sortOpt = SORT_OPTIONS[sortIdx];
   const isCustomOrder = sortOpt.sort === "sort_order";
-  const liveStateRef = useRef({ page, sortIdx, captionedFilter, qualityFilter, licenseFilter, labelFilter, labelMatch, labelMissing, search, detectionLabel, scoreFilters, activeSubfolder, frameVideoId, expandedPaths, linkFilter, pins });
+  const liveStateRef = useRef<GalleryViewState>({ page, sortIdx, captionedFilter, qualityFilter, licenseFilter, labelFilter, labelMatch, labelMissing, search, detectionLabel, scoreFilters, activeSubfolder, frameVideoId, expandedPaths, linkFilter, pins });
   liveStateRef.current = { page, sortIdx, captionedFilter, qualityFilter, licenseFilter, labelFilter, labelMatch, labelMissing, search, detectionLabel, scoreFilters, activeSubfolder, frameVideoId, expandedPaths, linkFilter, pins };
   const [showRenumberConfirm, setShowRenumberConfirm] = useState(false);
   const prevSortIdxRef = useRef(sortIdx);
@@ -579,10 +596,10 @@ export default function GalleryPage() {
   // Hand-rolled rather than useDebouncedPersist because `scrollTop` must be sampled
   // at flush time; the window is the same shared constant either way.
   //
-  // This and the unmount flush below each `JSON.stringify` a *full literal* and never
-  // merge with what is stored, so a field present in one and missing from the other is
-  // silently deleted on whichever path runs. Keep the two literals identical, field for
-  // field. The dep array is not optional either: `applyScoreFilter` calls `resetPage()`,
+  // This and the unmount flush below both go through `writeSavedState`, which writes the
+  // whole key and never merges, so a field `GalleryViewState` lacks is deleted on every
+  // write; the type is what makes a forgotten field a compile error rather than a silent
+  // loss. The dep array is not optional either: `applyScoreFilter` calls `resetPage()`,
   // a no-op on `page` when it is already 1, so adding the first chip moves no *other*
   // dep — without `scoreFilters` here the write would only ever be scheduled by some
   // unrelated later change or by the unmount flush, and a reload (this page has no
@@ -590,28 +607,17 @@ export default function GalleryPage() {
   useEffect(() => {
     if (!datasetId) return;
     const t = setTimeout(() => {
-      const scrollTop = scrollRef.current?.scrollTop ?? 0;
-      localStorage.setItem(
-        `gallery-state-${datasetId}`,
-        JSON.stringify({ page, sortIdx, captionedFilter: captionedFilter ?? "all", qualityFilter, licenseFilter, labelFilter, labelMatch, labelMissing, search, detectionLabel, scoreFilters, scrollTop, activeSubfolder: activeSubfolder ?? null, frameVideoId: frameVideoId ?? "", expandedPaths: [...expandedPaths], linkFilter, pins })
-      );
+      writeSavedState(datasetId, { page, sortIdx, captionedFilter, qualityFilter, licenseFilter, labelFilter, labelMatch, labelMissing, search, detectionLabel, scoreFilters, activeSubfolder, frameVideoId, expandedPaths, linkFilter, pins }, scrollRef.current?.scrollTop ?? 0);
     }, PERSIST_DEBOUNCE_MS);
     return () => clearTimeout(t);
-  }, [datasetId, page, sortIdx, captionedFilter, qualityFilter, licenseFilter, labelFilter, labelMatch, labelMissing, search, detectionLabel, scoreFilters, activeSubfolder, frameVideoId, expandedPaths, linkFilter, pins, resetTick]);
+  }, [datasetId, page, sortIdx, captionedFilter, qualityFilter, licenseFilter, labelFilter, labelMatch, labelMissing, search, detectionLabel, scoreFilters, activeSubfolder, frameVideoId, expandedPaths, linkFilter, pins]);
 
   // Save precise scroll position + current state on unmount via ref — avoids stale localStorage reads
   // and the debounce gap where a <350ms navigation would otherwise lose state changes.
   useEffect(() => {
     return () => {
       if (!datasetId) return;
-      const scrollTop = scrollRef.current?.scrollTop ?? 0;
-      const { page, sortIdx, captionedFilter, qualityFilter, licenseFilter, labelFilter, labelMatch, labelMissing, search, detectionLabel, scoreFilters, activeSubfolder, frameVideoId, expandedPaths, linkFilter, pins } = liveStateRef.current;
-      try {
-        localStorage.setItem(
-          `gallery-state-${datasetId}`,
-          JSON.stringify({ page, sortIdx, captionedFilter: captionedFilter ?? "all", qualityFilter, licenseFilter, labelFilter, labelMatch, labelMissing, search, detectionLabel, scoreFilters, scrollTop, activeSubfolder: activeSubfolder ?? null, frameVideoId: frameVideoId ?? "", expandedPaths: [...expandedPaths], linkFilter, pins })
-        );
-      } catch {}
+      writeSavedState(datasetId, liveStateRef.current, scrollRef.current?.scrollTop ?? 0);
     };
   }, [datasetId]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -1355,20 +1361,43 @@ export default function GalleryPage() {
 
   const resetPage = () => { setPage(1); dropScrollRestore(); };
 
-  // The blob is rewritten, never removed: it also holds `pins` and `expandedPaths`, which
-  // are layout rather than filters, and a `removeItem` on a view already at its defaults
-  // moved no persist dep, so nothing wrote them back and a reload lost them. `resetTick`
-  // schedules the rewrite whatever else did or did not change.
+  // The blob is written at once with the cleared state, never removed. It used to be
+  // `removeItem`d, leaving the debounced save to write it back 350 ms later: a reload in
+  // that window (this page has no `pagehide` listener) found no blob at all and lost the
+  // pins and the tree's open branches with the filters.
   const handleResetFilters = () => {
-    setResetTick((n) => n + 1);
-    setPage(1);
-    setSortIdx(getGalleryDefaultSort());
-    setCaptionedFilter(getGalleryDefaultCaptionFilter());
-    setQualityFilter(getGalleryDefaultQualityFilter() as QualityFilter);
-    setLicenseFilter("");
-    setLabelFilter([]);
-    setLabelMatch("any");
-    setLabelMissing(false);
+    const cleared: GalleryViewState = {
+      page: 1,
+      sortIdx: getGalleryDefaultSort(),
+      captionedFilter: getGalleryDefaultCaptionFilter(),
+      qualityFilter: getGalleryDefaultQualityFilter() as QualityFilter,
+      licenseFilter: "",
+      labelFilter: [],
+      labelMatch: "any",
+      labelMissing: false,
+      search: "",
+      detectionLabel: "",
+      scoreFilters: [],
+      activeSubfolder: undefined,
+      frameVideoId: undefined,
+      linkFilter: null,
+      // `expandedPaths` and `pins` are deliberately kept. They ride in the same blob, but
+      // they are the tree's shape and the row's layout, not filters — collapsing the tree
+      // or unpinning is not what "reset sort and filters" promises. The score form's draft
+      // state (`showAddScore`, `draftField`, `draftMin`, `draftMax`) is left alone for the
+      // mirror-image reason: it is form state, not a filter, and is not persisted either.
+      expandedPaths,
+      pins,
+    };
+    if (datasetId) writeSavedState(datasetId, cleared, 0);
+    setPage(cleared.page);
+    setSortIdx(cleared.sortIdx);
+    setCaptionedFilter(cleared.captionedFilter);
+    setQualityFilter(cleared.qualityFilter);
+    setLicenseFilter(cleared.licenseFilter);
+    setLabelFilter(cleared.labelFilter);
+    setLabelMatch(cleared.labelMatch);
+    setLabelMissing(cleared.labelMissing);
     // Both halves of each debounced pair, together. Clearing only the committed value
     // leaves the input non-empty, so 350 ms later the debounce re-commits the old query
     // and fires `setPage(1)` — Reset undoing itself, in PM-012's silhouette. And these
@@ -1378,15 +1407,10 @@ export default function GalleryPage() {
     setSearch("");
     setDetectionLabelInput("");
     setDetectionLabel("");
-    setScoreFilters([]);
-    setActiveSubfolder(undefined);
-    setFrameVideoId(undefined);
-    setLinkFilter(null);
-    // `expandedPaths` and `pins` are deliberately not reset. They ride in the same blob,
-    // but they are the tree's shape and the row's layout, not filters — collapsing the tree
-    // or unpinning is not what "reset sort and filters" promises. The score form's draft state (`showAddScore`, `draftField`, `draftMin`, `draftMax`) is
-    // left alone for the mirror-image reason: it is form state, not a filter, and is not
-    // persisted either.
+    setScoreFilters(cleared.scoreFilters);
+    setActiveSubfolder(cleared.activeSubfolder);
+    setFrameVideoId(cleared.frameVideoId);
+    setLinkFilter(cleared.linkFilter);
     dropScrollRestore();
     // Immediate, unlike the deep-link paths: this is a direct gesture and wants
     // feedback now, not once the new page renders.

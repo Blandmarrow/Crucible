@@ -352,8 +352,8 @@ test('a malformed stored score filter is dropped', async ({ page, request }) => 
 })
 
 // Persisting the three turned a cosmetic omission in `handleResetFilters` into a visible
-// one: it removes the blob, so a filter it forgets is re-written into a fresh blob by the
-// debounced persist 350 ms later and Reset undoes itself on screen. The delayed half of
+// one: a filter it forgets stays in state, the debounced persist writes it back over the
+// cleared blob 350 ms later, and Reset undoes itself on screen. The delayed half of
 // this test is the one that fails in that case — and clearing only the *committed* half of
 // a debounced pair fails it the same way, since the input's own timer re-commits.
 test('Reset sort and filters clears all three and they stay cleared', async ({ page, request }) => {

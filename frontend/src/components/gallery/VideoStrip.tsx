@@ -160,6 +160,8 @@ export default function VideoStrip({ datasetId }: { datasetId: string | undefine
       if (showExtract || showDeleteConfirm) return;
       if (imageSelectionCount > 0) return;
       const target = e.target as HTMLElement;
+      // Inside a menu or a panel (the filter row's Filters, Add images), as SelectionToolbar.
+      if (target.closest?.('[role="menu"], [role="dialog"]')) return;
       if (
         target.tagName === "INPUT" || target.tagName === "TEXTAREA" ||
         target.tagName === "SELECT" || target.tagName === "VIDEO" || target.isContentEditable

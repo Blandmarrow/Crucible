@@ -8,7 +8,7 @@ Available from: the **Gallery** item on any dataset page.
 
 - Gallery view with search (filename or caption text), pagination, and sort. The search box has a **×** to clear it in one click
 - **The filter row** keeps the search box, the sort and the caption filter (All / Captioned only / Uncaptioned) in view. Every other filter — quality flag, license, source video, detected objects, labels and scores — is behind the **Filters** button, which counts the ones that are on (*Filters · 2*). A filter that is on shows on the row as a chip; its **×** turns it off, and **Clear all** turns them all off while leaving the search, the sort and the caption filter alone
-- **Pin a filter you use often.** Each filter in the **Filters** panel has **Pin to row**, which puts its own control on the row, next to the caption filter, so you can change it without opening the panel; click **Pinned** to put it back. Pins belong to one dataset, so each dataset's row can show the filters that matter there, and none are pinned to start with
+- **Pin a filter you use often.** Each filter in the **Filters** panel has **Pin to row**, which puts its own control on the row, next to the caption filter, so you can change it without opening the panel; click **Pin to row** again (it shows a ✓ while pinned) to put it back. Pins belong to one dataset, so each dataset's row can show the filters that matter there, and none are pinned to start with
 - **Your filters are remembered per dataset** — the search text, the score chips, the detected-object label, every dropdown and your pins come back as you left them when you return from an image, switch pages, or reopen Crucible entirely, along with the page you were on. **Reset sort and filters**, at the foot of the **Filters** panel, clears everything but the pins
 - Filter by caption status, quality flags, score ranges (multi-chip — add any number of field + min/max conditions combined as AND), and detected object label. In a dataset that holds videos, the **Source video** filter narrows the grid to the frames one video produced — wherever you have since moved or renamed them (see [Frame extraction](video-extraction.md#while-it-runs-and-afterwards))
 - Arriving from a [Health](analyst.md) finding's **Open in gallery**, the gallery shows exactly that finding's images: its other filters are cleared, and a filter no toolbar control can show (a caption length, a resolution, a missing score) appears as a chip you can remove
@@ -38,7 +38,7 @@ Two entries are for video frames:
 - **Video timeline** — frames in the order they appear in their source video, earliest first
 - **Shot order** — frames grouped by the shot they were cut from, in shot order
 
-Both are the natural way to review a triage extraction pass, and unlike browsing by subfolder they keep working after you have moved or renamed the frames. Images that did not come from a video sort to the end. Pair either with the **Frames from** filter to see one video's frames on their own → [Frame extraction](video-extraction.md#while-it-runs-and-afterwards).
+Both are the natural way to review a triage extraction pass, and unlike browsing by subfolder they keep working after you have moved or renamed the frames. Images that did not come from a video sort to the end. Pair either with the **Source video** filter to see one video's frames on their own → [Frame extraction](video-extraction.md#while-it-runs-and-afterwards).
 
 ## Manual Image Ordering
 

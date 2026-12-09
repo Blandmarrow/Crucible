@@ -90,10 +90,13 @@ export default function FiltersPanel({
               <section key={s.key} aria-label={s.title} style={{ display: "flex", flexDirection: "column", gap: 6, minWidth: 0 }}>
                 <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                   <strong style={{ fontSize: 12.5, fontWeight: 600 }}>{s.title}</strong>
+                  {/* A toggle keeps one name and reports its state through `aria-pressed`.
+                      The name starts with the visible words, so voice control can say them,
+                      and then names the filter, since every section has the same button. */}
                   <button
                     type="button"
                     aria-pressed={s.pinned}
-                    aria-label={`Pin ${s.title} to row`}
+                    aria-label={`Pin to row: ${s.title}`}
                     title={s.pinned ? "Shown on the filter row; click to move it back in here" : "Show this filter on the row, for this dataset"}
                     onClick={() => onTogglePin(s.key)}
                     style={{
@@ -104,7 +107,7 @@ export default function FiltersPanel({
                       whiteSpace: "nowrap",
                     }}
                   >
-                    {s.pinned ? "Pinned ✓" : "Pin to row"}
+                    {s.pinned && <span aria-hidden>✓ </span>}Pin to row
                   </button>
                 </div>
                 {s.pinned

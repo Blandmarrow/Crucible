@@ -17,7 +17,7 @@ gallery's label filter control itself is `docs/dev/gallery/filters.md` § Galler
 | `src/hooks/useLabels.ts` | `useLabels`: `useQuery(["labels"], staleTime 5 min)` + memoized `byId`/`byHotkey`, and `isLoaded` (the query's `isSuccess`) for the bounds checks below. `useAssignImageLabels(imageId)`: the one assign mutation for a single image, shared by the hotkeys and the detail panel — see § Hotkeys |
 | `src/components/settings/LabelsPanel.tsx` | The Settings tab body — the 20-colour palette, inline rename, hotkey capture, up/down reorder, delete via `ConfirmDialog` naming `usage_count` |
 | `src/components/settings/HotkeyCaptureButton.tsx` | Captures the next keypress while focused |
-| `src/components/common/LabelPicker.tsx` | `LabelCheckList` (searchable checkbox list + `footer` slot) and `LabelPicker` (the same behind a trigger). The one control behind all four picking surfaces — see `docs/dev/menus-popovers.md` § Anchored popovers, including why `placement` is not a style choice |
+| `src/components/common/LabelPicker.tsx` | `LabelCheckList` (searchable checkbox list + `footer` slot) and `LabelPicker` (the same behind a trigger). The one control behind all five picking surfaces (the gallery's Filters panel draws `LabelCheckList` in place, the row's pinned Labels the picker) — see `docs/dev/menus-popovers.md` § Anchored popovers, including why `placement` is not a style choice |
 | `src/components/image/LabelsPanel.tsx` | Detail-page block: removable chips + an inline `LabelPicker`, one `assign` per tick through `useAssignImageLabels` |
 | `src/components/gallery/LabelsBulkModal.tsx` | Dumb modal (form state only) with *Add* and *Remove* `LabelCheckList`s |
 | `src/utils/keyboard.ts` | `isTextEntryTarget(e)`, adopted by both of `ImageDetailPage`'s pre-existing keydown effects |
@@ -54,18 +54,21 @@ it straight back into the blob it just cleared.
 
 `GalleryPage` persistence needs **six** edits, because the filter blob is
 hand-rolled there rather than using `useDebouncedPersist`: the inline type in
-`loadSavedState`, the `useState` seed that reads it, `liveStateRef` (both lines),
-the debounced write (the `JSON.stringify` literal **and** the dep array — a field
-whose own change moves no other dep is otherwise only written by the unmount
-flush, and a reload drops it), the unmount blob (the destructure **and** its
-literal), and `handleResetFilters`. Neither write site merges with what is
-stored, so a field present in one literal and missing from the other is deleted
-on whichever path runs. See `docs/dev/persistence.md`.
+`loadSavedState`, the `useState` seed that reads it, the `GalleryViewState`
+interface, the `JSON.stringify` literal in `writeSavedState` (the blob's one
+writer, shared by the debounced save, the unmount flush and Reset), the debounced
+save's dep array (a field whose own change moves no other dep is otherwise only
+written by the unmount flush, and a reload drops it), and `handleResetFilters`'
+`cleared` value. The writer never merges with what is stored, so a field missing
+from its literal is deleted on every write. The interface types `liveStateRef`,
+the debounced save's object and `cleared`, so once it has the field the compiler
+flags those three; the literal, the dep array and the read side it cannot see.
+See `docs/dev/persistence.md`.
 
 **A debounced field is two of those seeds, not one.** `search` and
 `detectionLabel` each commit out of a `*Input` draft through a 350 ms timer whose
 only bail-out is `input === committed`, so a restore must seed **both halves**
-from the one stored value, and every clear (Reset filters, the input's ×) must
+from the one stored value, and every clear (Reset filters, Clear all, the chip's or the input's ×) must
 clear both together. Seeding or clearing one half leaves the pair unequal, which
 is exactly the state that makes the timer fire on mount and throw away the
 restored page — PM-012, in `docs/dev/postmortems.md`. Persist only the committed

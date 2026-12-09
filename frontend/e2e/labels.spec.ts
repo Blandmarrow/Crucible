@@ -92,7 +92,7 @@ test('create a label, bulk-apply it, filter by it, then toggle it off with the h
   // autofocus its search box — a panel that opened on top of the page and closes on
   // Escape can take the keyboard. Asserted so the inline assertion above cannot be
   // "fixed" by dropping the autofocus outright.
-  await (await openFilters(page)).getByRole('button', { name: 'Pin Labels to row' }).click()
+  await (await openFilters(page)).getByRole('button', { name: 'Pin to row: Labels' }).click()
   await page.keyboard.press('Escape')
   await expect(page.getByRole('dialog', { name: 'Filters' })).toHaveCount(0)
   await page.getByRole('button', { name: 'Filter by label' }).click()

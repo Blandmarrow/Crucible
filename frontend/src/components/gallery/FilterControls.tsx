@@ -277,10 +277,11 @@ export function ScoreAddForm({
   }
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === "Enter") onApply();
-    if (e.key === "Escape") { e.stopPropagation(); onCancel(); }
   };
   return (
-    <div style={{ display: "flex", alignItems: "center", gap: 4, flexWrap: "wrap" }}>
+    // Escape is caught on the wrapper, so the field select is covered as well as the inputs.
+    <div style={{ display: "flex", alignItems: "center", gap: 4, flexWrap: "wrap" }}
+      onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); onCancel(); } }}>
       <select className="select" style={{ width: "auto" }} value={field} onChange={(e) => onField(e.target.value)}
         aria-label="Score field">
         {SCORE_FIELDS.map((f) => <option key={f.value} value={f.value}>{f.label}</option>)}

@@ -97,7 +97,9 @@ export default function AddImagesMenu({
           </Item>
           <Item
             title="Import a folder of images into this dataset"
-            onClick={() => { setOpen(false); onImport(); }}
+            // Focus goes to the trigger first: the import dialog records what had focus
+            // as the place to hand it back, and this item is about to unmount.
+            onClick={() => { triggerRef.current?.focus(); setOpen(false); onImport(); }}
           >
             Import folder…
           </Item>

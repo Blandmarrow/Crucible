@@ -74,7 +74,7 @@ test('a pin shows the real control on the row, survives a reload and stays with 
   await expect(page.getByTestId('gallery-tile')).toHaveCount(1)
 
   const panel = await openFilters(page)
-  const pin = panel.getByRole('button', { name: 'Pin Quality to row' })
+  const pin = panel.getByRole('button', { name: 'Pin to row: Quality' })
   await expect(pin).toHaveAttribute('aria-pressed', 'false')
   await pin.click()
   await expect(pin).toHaveAttribute('aria-pressed', 'true')
@@ -100,40 +100,43 @@ test('a pin shows the real control on the row, survives a reload and stays with 
   await expect(page.getByTestId('gallery-tile')).toHaveCount(1)
   await expect(page.getByRole('combobox', { name: 'Quality', exact: true })).toHaveCount(0)
   const panelB = await openFilters(page)
-  await expect(panelB.getByRole('button', { name: 'Pin Quality to row' })).toHaveAttribute('aria-pressed', 'false')
+  await expect(panelB.getByRole('button', { name: 'Pin to row: Quality' })).toHaveAttribute('aria-pressed', 'false')
 })
 
-// Reset used to `removeItem` the whole blob and let the next persist write it back. On a
-// view already at its defaults no persist dep moved, so nothing did, and a reload lost
-// the pins (and the subfolder tree's open branches) with it.
-test('Reset sort and filters keeps the pins, even on a view already at its defaults', async ({ page, request }) => {
+// Reset used to `removeItem` the whole blob and leave the debounced save to write it back
+// 350 ms later. A reload inside that window (the page has no `pagehide` listener) found no
+// blob at all and lost the pins with the filters. Now Reset writes the cleared state at once.
+test('Reset sort and filters keeps the pins, and a reload straight after it keeps the reset', async ({ page, request }) => {
   test.setTimeout(30_000 + PERSIST_DEBOUNCE_MS * 10)
   const ds = await createDatasetViaApi(request, `filter-row-reset-${Date.now()}`)
-  await uploadViaApi(request, ds.id, 'a.png')
+  for (const n of ['keep-a.png', 'other-b.png']) await uploadViaApi(request, ds.id, n)
   await page.goto(`/datasets/${ds.id}/gallery`)
-  await expect(page.getByTestId('gallery-tile')).toHaveCount(1)
+  await expect(page.getByTestId('gallery-tile')).toHaveCount(2)
 
-  await (await openFilters(page)).getByRole('button', { name: 'Pin Objects to row' }).click()
+  await (await openFilters(page)).getByRole('button', { name: 'Pin to row: Objects' }).click()
   await page.keyboard.press('Escape')
   const objects = page.getByPlaceholder('Objects: cat, dog…')
   await expect(objects).toBeVisible()
-  await page.waitForTimeout(PERSIST_DEBOUNCE_MS * 3)
-
-  // Nothing is engaged, so Reset changes no filter at all.
-  await (await openFilters(page)).getByRole('button', { name: 'Reset sort and filters' }).click()
-  await page.waitForTimeout(PERSIST_DEBOUNCE_MS * 3)
-  expect(await blob(page, ds.id)).toMatchObject({ pins: ['objects'] })
-  await page.reload()
-  await expect(objects).toBeVisible()
-
-  // With a filter engaged, Reset clears it and leaves the control where it is.
   await objects.fill('cat')
-  await expect(filtersButton(page)).toHaveText(/^Filters · 1$/)
+  await page.getByPlaceholder('Search filename or caption…').fill('keep')
+  await expect(page.getByTestId('gallery-tile')).toHaveCount(0)
+  await page.waitForTimeout(PERSIST_DEBOUNCE_MS * 3)
+  expect(await blob(page, ds.id)).toMatchObject({ pins: ['objects'], detectionLabel: 'cat', search: 'keep' })
+
+  // Reset, then reload at once, well inside the debounce window.
   await (await openFilters(page)).getByRole('button', { name: 'Reset sort and filters' }).click()
+  expect(await blob(page, ds.id)).toMatchObject({ pins: ['objects'], detectionLabel: '', search: '' })
+  await page.reload()
+  // Pinned still, and still reset: no filter came back from the old blob.
+  await expect(objects).toBeVisible()
   await expect(objects).toHaveValue('')
+  await expect(page.getByPlaceholder('Search filename or caption…')).toHaveValue('')
+  await expect(page.getByTestId('gallery-tile')).toHaveCount(2)
+
+  // And the debounce has nothing to put back afterwards (PM-012).
   await page.waitForTimeout(PERSIST_DEBOUNCE_MS * 3)
   await expect(objects).toHaveValue('')
-  expect(await blob(page, ds.id)).toMatchObject({ pins: ['objects'], detectionLabel: '' })
+  expect(await blob(page, ds.id)).toMatchObject({ pins: ['objects'], detectionLabel: '', search: '' })
 })
 
 test('a blob from before pins existed reads as no pins', async ({ page, request }) => {

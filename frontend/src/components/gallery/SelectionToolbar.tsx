@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useRef } from "react";
+import { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Trash2, X, Sparkles, Star, FolderInput, ArrowRightFromLine, ScanSearch, Pencil, Maximize2, Palette, Copy, Combine, Crop, ScrollText, Scissors, RefreshCw, Tags, Eraser, SquareSplitHorizontal, ScanEye } from "lucide-react";
 import { useOpenBeside } from "../../hooks/useOpenBeside";
@@ -25,6 +25,11 @@ import { detectionApi } from "../../api/detection";
 import CheckCaptionsDialog from "../captioning/CheckCaptionsDialog";
 import ConfirmDialog from "../common/ConfirmDialog";
 import ModalShell from "../common/ModalShell";
+import MenuButton from "../common/MenuButton";
+import type { ContextMenuAction } from "../common/ContextMenu";
+import CustomizeBarDialog from "./CustomizeBarDialog";
+import { BAR_ACTIONS, BAR_ACTION_LABELS, type BarActionId } from "./selectionBarActions";
+import { useSelectionBarChoice } from "../../hooks/useSelectionBarChoice";
 import MoveToDatasetModal from "../common/MoveToDatasetModal";
 import LabelsBulkModal from "./LabelsBulkModal";
 import SetProvenanceModal from "./SetProvenanceModal";
@@ -51,6 +56,29 @@ import { invalidateDatasetContentScope } from "../../constants/queryKeys";
 // The overlay every inline toolbar dialog shares. `z-50` is the tier
 // `ConfirmDialog` uses too; the Delete-key guard below keeps the two from stacking.
 const TOOLBAR_OVERLAY = "fixed inset-0 z-50 flex items-center justify-center bg-black/60";
+
+// One class for the bar's buttons and for the hidden copies that measure them, so a
+// measured width is the width the button will take. `inline-flex`, not `flex`: the
+// measuring row is a zero-width block, where a block-level button would shrink to it.
+const BAR_BTN = "btn-secondary btn-sm inline-flex items-center gap-1.5 whitespace-nowrap shrink-0";
+// The gap between the bar's buttons, in px (`gap-2`), counted in the fit.
+const BAR_GAP = 8;
+// The More trigger's widest label, measured so its width is reserved whatever N is.
+const MORE_PROBE = "More · 88";
+const MORE_KEY = "__more";
+const MORE_COMPACT_PROBE = "⋯ 88";
+const MORE_COMPACT_KEY = "__more_compact";
+// Below this bar width the bar goes compact: no dataset badges, More as "⋯ N" and an
+// icon-only Delete, so the count, More, Delete and × still fit a pane at its 15%
+// minimum instead of Delete and × being cut off at the pane's edge.
+const COMPACT_BELOW_PX = 420;
+
+interface BarActionDef {
+  icon: ReactNode;
+  onClick: () => void;
+  disabled?: boolean;
+  title?: string;
+}
 
 function resolveModelId(base: string, providerModel: string): string {
   if (base.startsWith("openai_compat:") && providerModel) return `${base}:${providerModel}`;
@@ -540,18 +568,29 @@ export default function SelectionToolbar({ datasetId, subfolders = [] }: Props) 
     },
   });
 
+  const {
+    choice, loaded: barChoiceLoaded, failed: barChoiceFailed, retry: retryBarChoice,
+    save: saveBarChoice, reset: resetBarChoice,
+  } = useSelectionBarChoice();
+  const [showCustomize, setShowCustomize] = useState(false);
+
   // Every modal this toolbar can open, so the window-level Delete handler below
   // cannot stack a delete confirm on top of one. `showLabels` was the omission
   // this list was written for; `showProvenance`, `showMoveDataset` and
   // `showCopyDataset` were already missing for the same reason — the list is
   // hand-maintained, so a new modal state belongs here in the same edit.
-  const anyModalOpen = showCaption || showCheck || showScore || showDetect || showBulkEdit || showUpscale || showLut || showCropDetect || showInpaint || showReextract || showThumbnails || showMoveSubfolder || showMoveDataset || showCopyDataset || showProvenance || showLabels || showDeleteConfirm;
+  // `showCustomize` matters more than most: its ↑/↓ are buttons, which the
+  // handler's text-field check does not skip.
+  const anyModalOpen = showCaption || showCheck || showScore || showDetect || showBulkEdit || showUpscale || showLut || showCropDetect || showInpaint || showReextract || showThumbnails || showMoveSubfolder || showMoveDataset || showCopyDataset || showProvenance || showLabels || showDeleteConfirm || showCustomize;
 
   useEffect(() => {
     if (count === 0) return;
     function onKeyDown(e: KeyboardEvent) {
       if (e.key !== "Delete") return;
       const target = e.target as HTMLElement;
+      // A press inside an open menu (the bar's More) is not a request to delete: the
+      // confirm would open under the menu, and the first Escape close only the menu.
+      if (target.closest?.('[role="menu"]')) return;
       if (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable) return;
       if (anyModalOpen) return;
       e.preventDefault();
@@ -561,144 +600,261 @@ export default function SelectionToolbar({ datasetId, subfolders = [] }: Props) 
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [count, anyModalOpen]);
 
+  // ── The bar's actions ────────────────────────────────────────────────────────
+  // One table, so an action renders the same whether it lands on the bar or in More.
+  // Only the buttons move: each action's modal and its state stay below, so an action
+  // opened from More is the same dialog as one opened from the bar.
+  const compareTitle =
+    count < 2 ? "Select two or more images to compare"
+    : count > COMPARE_MAX ? `Compare takes up to ${COMPARE_MAX} images`
+    : "Compare the selection: side by side, or as a grid past four (in the next pane in split view)";
+  const actionDefs: Record<BarActionId, BarActionDef> = {
+    caption: { icon: <Sparkles size={14} />, onClick: () => setShowCaption(true) },
+    "check-captions": {
+      icon: <ScanEye size={14} />, onClick: () => setShowCheck(true),
+      title: "Ask a vision model whether each caption matches its image",
+    },
+    score: { icon: <Star size={14} />, onClick: () => setShowScore(true) },
+    edit: { icon: <Pencil size={14} />, onClick: () => setShowBulkEdit(true) },
+    labels: { icon: <Tags size={14} />, onClick: () => setShowLabels(true), title: "Add or remove labels across the selection" },
+    "move-to": { icon: <FolderInput size={14} />, onClick: () => { setShowMoveSubfolder(true); setMoveSubfolderTarget(""); } },
+    compare: {
+      icon: <SquareSplitHorizontal size={14} />,
+      disabled: count < 2 || count > COMPARE_MAX,
+      title: compareTitle,
+      // Selection order, which is the order the images were picked; it may span
+      // datasets, and so may the comparison.
+      onClick: () => { const ids = [...selectedIds]; openBeside(compareUrl(ids), compareView(ids)); },
+    },
+    "merge-tags": {
+      icon: <Combine size={14} />, onClick: () => mergeTagsMutation.mutate(),
+      disabled: mergeTagsMutation.isPending,
+      title: "Drop redundant tags (e.g. 'tail' when 'long tail' is present)",
+    },
+    upscale: { icon: <Maximize2 size={14} />, onClick: () => setShowUpscale(true) },
+    lut: { icon: <Palette size={14} />, onClick: () => setShowLut(true) },
+    detect: { icon: <ScanSearch size={14} />, onClick: () => setShowDetect(true) },
+    crop: { icon: <Crop size={14} />, onClick: () => setShowCropDetect(true), title: "Crop to detected subjects" },
+    "remove-wm": {
+      icon: <Eraser size={14} />, onClick: () => setShowInpaint(true),
+      title: "Paint detected regions out of the selected images (watermark removal)",
+    },
+    // Offered whatever the selection holds rather than gated on lineage: the store
+    // holds ids only, and a selection can span pages and datasets, so any client-side
+    // gate would be wrong for exactly the selections that matter. The preview endpoint
+    // does the honest accounting instead.
+    "re-extract": {
+      icon: <Scissors size={14} />, onClick: () => setShowReextract(true),
+      title: "Re-cut video frames from their source at full resolution",
+    },
+    thumbnails: {
+      icon: <RefreshCw size={14} />, onClick: () => setShowThumbnails(true),
+      title: "Re-cut the preview thumbnails for the selected images",
+    },
+    provenance: { icon: <ScrollText size={14} />, onClick: () => setShowProvenance(true), title: "Set source, URL, license and attribution" },
+    "move-to-dataset": { icon: <ArrowRightFromLine size={14} />, onClick: () => setShowMoveDataset(true) },
+    "copy-to-dataset": { icon: <Copy size={14} />, onClick: () => setShowCopyDataset(true) },
+  };
+
+  // ── What fits ────────────────────────────────────────────────────────────────
+  // The shown actions take the bar in the user's order until one does not fit; it
+  // and every shown action after it go to More under "Didn't fit". A smaller action
+  // further down is not squeezed in ahead of it, so the order on the bar is always a
+  // prefix of the user's order. Widths come from a hidden copy of every button, read
+  // once per mount and again if one resizes (a web font arriving); the space comes from
+  // the middle of the bar, whose width does not depend on what it holds (`flex: 1 1 0`
+  // with a fixed `min-width`, More's own width), so showing fewer buttons cannot change
+  // the answer and loop. Compact mode is decided from the whole bar's width, which is
+  // the column's and so independent of the bar's contents too.
+  const barRef = useRef<HTMLDivElement>(null);
+  const midRef = useRef<HTMLDivElement>(null);
+  const measureRef = useRef<HTMLDivElement>(null);
+  const widthsRef = useRef(new Map<string, number>());
+  const shownRef = useRef<BarActionId[]>(choice.shown);
+  // Kept current for `recompute`, which the ResizeObserver calls with no props in
+  // hand. A layout effect rather than a render-time write; it runs before the ones
+  // below, which read it.
+  useLayoutEffect(() => { shownRef.current = choice.shown; });
+  const [fit, setFit] = useState(Infinity);
+  const [compact, setCompact] = useState(false);
+  // The middle box never gets narrower than More, so More can never spill over Delete.
+  const [moreWidths, setMoreWidths] = useState({ full: 0, compact: 0 });
+
+  const recompute = useCallback(() => {
+    const mid = midRef.current;
+    const bar = barRef.current;
+    if (!mid || !bar) return;
+    const isCompact = bar.clientWidth < COMPACT_BELOW_PX;
+    setCompact(isCompact);
+    const widths = widthsRef.current;
+    let room = mid.clientWidth - (widths.get(isCompact ? MORE_COMPACT_KEY : MORE_KEY) ?? 0);
+    let n = 0;
+    for (const id of shownRef.current) {
+      const w = (widths.get(id) ?? 0) + BAR_GAP;
+      if (w > room) break;
+      room -= w;
+      n += 1;
+    }
+    setFit(n);
+  }, []);
+
+  const barMounted = count > 0;
+  useLayoutEffect(() => {
+    if (!barMounted) return;
+    const bar = barRef.current;
+    const mid = midRef.current;
+    const measure = measureRef.current;
+    if (!bar || !mid || !measure) return;
+    const copies = [...measure.querySelectorAll<HTMLElement>("[data-measure]")];
+    const readWidths = () => {
+      for (const el of copies) widthsRef.current.set(el.dataset.measure!, el.offsetWidth);
+      const w = widthsRef.current;
+      setMoreWidths({ full: w.get(MORE_KEY) ?? 0, compact: w.get(MORE_COMPACT_KEY) ?? 0 });
+    };
+    readWidths();
+    recompute();
+    const ro = new ResizeObserver(() => { readWidths(); recompute(); });
+    ro.observe(bar);
+    ro.observe(mid);
+    // Each copy, not their zero-size box: a web font arriving resizes the copies only.
+    for (const el of copies) ro.observe(el);
+    return () => ro.disconnect();
+  }, [barMounted, recompute]);
+
+  // A failed read leaves the defaults showing and Customize off (an edit then would
+  // overwrite the saved choice unseen). The query's observer lives as long as the
+  // gallery, so each new selection is the moment to try again.
+  useEffect(() => {
+    if (barMounted && barChoiceFailed) void retryBarChoice();
+  }, [barMounted, barChoiceFailed, retryBarChoice]);
+
+  // A change to the choice (Customize, or another pane's) re-runs the fit at once.
+  const shownKey = choice.shown.join(",");
+  useLayoutEffect(() => { recompute(); }, [shownKey, recompute]);
+
   if (count === 0) return null;
+
+  const onBar = choice.shown.slice(0, fit);
+  const didntFit = choice.shown.slice(fit);
+  const shownSet = new Set(choice.shown);
+  const hidden = choice.order.filter((id) => !shownSet.has(id));
+  const toMenu = (id: BarActionId): ContextMenuAction => {
+    const a = actionDefs[id];
+    return { label: BAR_ACTION_LABELS[id], icon: a.icon, onClick: a.onClick, disabled: a.disabled, title: a.title };
+  };
+  const inMore = didntFit.length + hidden.length;
 
   return (
     <>
-      {/* Sticky inside the gallery's scroll area, not `fixed` to the window —
-          which is what the call site's comment always claimed. `fixed` covered
-          whatever sat in the bottom ~90 px of the pane, and with a short grid
-          that is the pagination row: the bar floated over "Next →" and swallowed
-          the click. Sticky drops into the flow *below* the content when there is
-          little of it and pins to the bottom once there is enough to scroll, so
-          it can never cover either. It also centres on the pane rather than on
-          the window, which is the split-view behaviour anyone would expect. */}
-      {/* Wraps onto more rows rather than running past the pane: twenty-odd
-          actions in one unbreakable row made `w-fit` wider than the pane, and the
-          scroll container then scrolled sideways to reach the end of the bar. */}
-      <div className="sticky bottom-6 z-40 mx-auto mt-6 w-fit max-w-full card flex flex-wrap items-center justify-center gap-x-3 gap-y-2 px-4 py-3 shadow-xl">
-        <span className="text-sm font-medium text-accent-text">{count} selected</span>
-        {datasetGroups.length > 0 && (
-          <div className="flex items-center gap-1">
-            {datasetGroups.map(({ id, name, count: cnt, isCurrent }) => (
-              <span
-                key={id}
-                className={`badge ${isCurrent ? "badge-solid" : "badge-warn"}`}
-                title={isCurrent ? name : `From a different dataset: ${name}`}
-              >
-                {name}{datasetGroups.length > 1 || !isCurrent ? ` ×${cnt}` : ""}
-              </span>
-            ))}
-          </div>
-        )}
-        <div className="w-px h-4 bg-line-2" />
+      {/* Docked below the grid as the gallery's last row, never over it (review pass
+          ruling 6): the floating bar it replaces covered the images at the bottom of
+          the pane. One row that never wraps; what does not fit goes to More. */}
+      <div
+        ref={barRef}
+        className={`flex items-center ${compact ? "gap-2 px-3" : "gap-3 px-4"} py-2`}
+        style={{ position: "relative", flexShrink: 0, background: "var(--surface-1)", borderTop: "1px solid var(--line-2)" }}
+        role="region"
+        aria-label="Selection actions"
+      >
+        {/* The count, Delete and × never shrink, and the middle box never gets narrower
+            than More; in a narrow pane the dataset badges are what give way. */}
+        <span className="text-sm font-medium text-accent-text whitespace-nowrap shrink-0">{count} selected</span>
+          {!compact && datasetGroups.length > 0 && (
+            <div className="flex items-center gap-1 overflow-hidden" style={{ maxWidth: 240, minWidth: 0, flex: "0 1 auto" }}>
+              {datasetGroups.map(({ id, name, count: cnt, isCurrent }) => (
+                <span
+                  key={id}
+                  className={`badge ${isCurrent ? "badge-solid" : "badge-warn"}`}
+                  style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", minWidth: 0 }}
+                  title={isCurrent ? name : `From a different dataset: ${name}`}
+                >
+                  {name}{datasetGroups.length > 1 || !isCurrent ? ` ×${cnt}` : ""}
+                </span>
+              ))}
+            </div>
+          )}
+        <div className="w-px h-4 bg-line-2 shrink-0" />
 
-        <button
-          className="btn-secondary btn-sm flex items-center gap-1.5"
-          disabled={count < 2 || count > COMPARE_MAX}
-          title={
-            count < 2 ? "Select two or more images to compare"
-            : count > COMPARE_MAX ? `Compare takes up to ${COMPARE_MAX} images`
-            : "Compare the selection: side by side, or as a grid past four (in the next pane in split view)"
-          }
-          // Selection order, which is the order the images were picked; it may
-          // span datasets, and so may the comparison.
-          onClick={() => { const ids = [...selectedIds]; openBeside(compareUrl(ids), compareView(ids)); }}
+        <div ref={midRef} className="flex items-center gap-2" style={{ flex: "1 1 0", minWidth: compact ? moreWidths.compact : moreWidths.full }}>
+          {onBar.map((id) => {
+            const a = actionDefs[id];
+            return (
+              <button key={id} className={BAR_BTN} onClick={a.onClick} disabled={a.disabled} title={a.title}>
+                {a.icon} {BAR_ACTION_LABELS[id]}
+              </button>
+            );
+          })}
+          <MenuButton
+            label={compact ? (inMore > 0 ? `⋯ ${inMore}` : "⋯") : inMore > 0 ? `More · ${inMore}` : "More"}
+            triggerAriaLabel={inMore > 0 ? `More · ${inMore}` : "More"}
+            className={BAR_BTN}
+            placement="above"
+            title="More actions, and Customize bar…"
+            groups={[
+              { heading: "Didn't fit", actions: didntFit.map(toMenu) },
+              { heading: "More actions", actions: hidden.map(toMenu) },
+              {
+                actions: [{
+                  label: "Customize bar…",
+                  onClick: () => setShowCustomize(true),
+                  disabled: !barChoiceLoaded,
+                  title: barChoiceLoaded ? "Choose which actions show on the bar, and their order"
+                    : barChoiceFailed ? "Couldn't load your saved bar, so the defaults are showing. Select again to retry."
+                    : "Loading your saved bar…",
+                }],
+              },
+            ]}
+          />
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            className="btn-danger btn-sm inline-flex items-center gap-1.5"
+            onClick={() => setShowDeleteConfirm(true)}
+            aria-label="Delete"
+            title={compact ? "Delete the selected images" : undefined}
+          >
+            <Trash2 size={14} />{!compact && " Delete"}
+          </button>
+          <button className="btn-ghost btn-sm p-1" onClick={clear} title="Clear selection" aria-label="Clear selection">
+            <X size={14} />
+          </button>
+        </div>
+
+        {/* The measuring copies: hidden from sight, pointer and assistive tech alike. A
+            zero-width block, so the copies keep their natural widths without widening
+            anything around them. */}
+        <div
+          ref={measureRef}
+          aria-hidden="true"
+          inert
+          style={{ position: "absolute", left: 0, top: 0, width: 0, height: 0, overflow: "hidden", visibility: "hidden", pointerEvents: "none", whiteSpace: "nowrap" }}
         >
-          <SquareSplitHorizontal size={14} /> Compare
-        </button>
-        <button className="btn-secondary btn-sm flex items-center gap-1.5" onClick={() => setShowBulkEdit(true)}>
-          <Pencil size={14} /> Edit
-        </button>
-        <button
-          className="btn-secondary btn-sm flex items-center gap-1.5"
-          onClick={() => mergeTagsMutation.mutate()}
-          disabled={mergeTagsMutation.isPending}
-          title="Drop redundant tags (e.g. 'tail' when 'long tail' is present)"
-        >
-          <Combine size={14} /> Merge tags
-        </button>
-        <button className="btn-secondary btn-sm flex items-center gap-1.5" onClick={() => setShowUpscale(true)}>
-          <Maximize2 size={14} /> Upscale
-        </button>
-        <button className="btn-secondary btn-sm flex items-center gap-1.5" onClick={() => setShowLut(true)}>
-          <Palette size={14} /> LUT
-        </button>
-        <button className="btn-secondary btn-sm flex items-center gap-1.5" onClick={() => setShowCaption(true)}>
-          <Sparkles size={14} /> Caption
-        </button>
-        <button
-          className="btn-secondary btn-sm flex items-center gap-1.5"
-          onClick={() => setShowCheck(true)}
-          title="Ask a vision model whether each caption matches its image"
-        >
-          <ScanEye size={14} /> Check captions
-        </button>
-        <button className="btn-secondary btn-sm flex items-center gap-1.5" onClick={() => setShowScore(true)}>
-          <Star size={14} /> Score
-        </button>
-        <button className="btn-secondary btn-sm flex items-center gap-1.5" onClick={() => setShowDetect(true)}>
-          <ScanSearch size={14} /> Detect
-        </button>
-        <button className="btn-secondary btn-sm flex items-center gap-1.5" onClick={() => setShowCropDetect(true)} title="Crop to detected subjects">
-          <Crop size={14} /> Crop
-        </button>
-        <button
-          className="btn-secondary btn-sm flex items-center gap-1.5"
-          onClick={() => setShowInpaint(true)}
-          title="Paint detected regions out of the selected images (watermark removal)"
-        >
-          <Eraser size={14} /> Remove WM
-        </button>
-        {/* Rendered unconditionally like the other fourteen actions rather than
-            gated on lineage: the store holds ids only, and a selection can span
-            pages and datasets, so any client-side gate would be wrong for exactly
-            the selections that matter. The preview endpoint does the honest
-            accounting instead. */}
-        <button
-          className="btn-secondary btn-sm flex items-center gap-1.5"
-          onClick={() => setShowReextract(true)}
-          title="Re-cut video frames from their source at full resolution"
-        >
-          <Scissors size={14} /> Re-extract
-        </button>
-        <button
-          className="btn-secondary btn-sm flex items-center gap-1.5"
-          onClick={() => setShowThumbnails(true)}
-          title="Re-cut the preview thumbnails for the selected images"
-        >
-          <RefreshCw size={14} /> Thumbnails
-        </button>
-        <button className="btn-secondary btn-sm flex items-center gap-1.5" onClick={() => { setShowMoveSubfolder(true); setMoveSubfolderTarget(""); }}>
-          <FolderInput size={14} /> Move to
-        </button>
-        <button
-          className="btn-secondary btn-sm flex items-center gap-1.5"
-          onClick={() => setShowLabels(true)}
-          title="Add or remove labels across the selection"
-        >
-          <Tags size={14} /> Labels
-        </button>
-        <button
-          className="btn-secondary btn-sm flex items-center gap-1.5"
-          onClick={() => setShowProvenance(true)}
-          title="Set source, URL, license and attribution"
-        >
-          <ScrollText size={14} /> Set source/license
-        </button>
-        <button className="btn-secondary btn-sm flex items-center gap-1.5" onClick={() => setShowMoveDataset(true)}>
-          <ArrowRightFromLine size={14} /> Move to Dataset
-        </button>
-        <button className="btn-secondary btn-sm flex items-center gap-1.5" onClick={() => setShowCopyDataset(true)}>
-          <Copy size={14} /> Copy to Dataset
-        </button>
-        <button className="btn-danger btn-sm flex items-center gap-1.5" onClick={() => setShowDeleteConfirm(true)}>
-          <Trash2 size={14} /> Delete
-        </button>
-        <button className="btn-ghost btn-sm p-1" onClick={clear} title="Clear selection">
-          <X size={14} />
-        </button>
+          {BAR_ACTIONS.map(({ id, label }) => (
+            <span key={id} data-measure={id} className={BAR_BTN}>
+              {actionDefs[id].icon} {label}
+            </span>
+          ))}
+          <span data-measure={MORE_KEY} className={BAR_BTN}>
+            {MORE_PROBE}
+            <svg width="10" height="10" viewBox="0 0 16 16" />
+          </span>
+          <span data-measure={MORE_COMPACT_KEY} className={BAR_BTN}>
+            {MORE_COMPACT_PROBE}
+            <svg width="10" height="10" viewBox="0 0 16 16" />
+          </span>
+        </div>
       </div>
+
+      {showCustomize && (
+        <CustomizeBarDialog
+          choice={choice}
+          overflow={new Set(didntFit)}
+          onChange={saveBarChoice}
+          onReset={resetBarChoice}
+          onClose={() => setShowCustomize(false)}
+        />
+      )}
 
       {/* Check captions dialog: this pane's dataset only, like Caption/Score. */}
       {showCheck && (

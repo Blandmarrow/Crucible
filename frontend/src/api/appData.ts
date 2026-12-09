@@ -44,6 +44,9 @@ export const CAPTIONING_WORKFLOW_PATH = "/app-data/captioning-workflow";
 /** Under `/api/v1`, for `writeToServer`: the Runs page saves its form as it changes. */
 export const RUN_FORM_PATH = "/app-data/run-form";
 
+/** Under `/api/v1`, for `writeToServer`: the gallery selection bar's chosen actions. */
+export const SELECTION_BAR_PATH = "/app-data/selection-bar";
+
 /** The one-time carry-over waits at most this long. The shared axios client sets no
  *  timeout, and every query for this data waits on the import. */
 const LEGACY_IMPORT_TIMEOUT_MS = 15_000;
@@ -99,6 +102,16 @@ export const appDataApi = {
       // The SPA catch-all can answer with 200 HTML, which must not read as "never saved".
       if (typeof r.data !== "object" || r.data === null || !("value" in r.data)) {
         throw new Error("Unexpected run form response");
+      }
+      return r.data.value;
+    }),
+  /** The gallery selection bar's choice; `null` means never saved, so the defaults show.
+   *  Left `unknown`: `hydrateSelectionBar` is what makes sense of it. */
+  getSelectionBar: () =>
+    client.get<{ value: unknown }>(SELECTION_BAR_PATH).then((r) => {
+      // The SPA catch-all can answer with 200 HTML, which must not read as "never saved".
+      if (typeof r.data !== "object" || r.data === null || !("value" in r.data)) {
+        throw new Error("Unexpected selection bar response");
       }
       return r.data.value;
     }),

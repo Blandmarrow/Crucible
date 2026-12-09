@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { createDatasetViaApi, uploadViaApi } from './helpers'
+import { clickBarAction, createDatasetViaApi, uploadViaApi } from './helpers'
 
 // The whole label journey in one pass, because every step depends on the one
 // before it: the vocabulary has to exist before anything can be applied, and the
@@ -36,7 +36,7 @@ test('create a label, bulk-apply it, filter by it, then toggle it off with the h
   await page.getByTestId('select-all-btn').click()
   await expect(page.getByText('2 selected')).toBeVisible()
 
-  await page.getByRole('button', { name: 'Labels', exact: true }).click()
+  await clickBarAction(page, 'Labels')
   const modal = page.getByRole('dialog', { name: 'Edit labels' })
   await expect(modal).toBeVisible()
   await modal.getByRole('group', { name: 'Labels to add' }).getByRole('checkbox', { name }).check()
@@ -52,7 +52,7 @@ test('create a label, bulk-apply it, filter by it, then toggle it off with the h
   // The apply above clears the selection, so this starts from nothing.
   await page.getByTestId('select-b.png').click()
   await expect(page.getByText('1 selected')).toBeVisible()
-  await page.getByRole('button', { name: 'Labels', exact: true }).click()
+  await clickBarAction(page, 'Labels')
   await expect(modal).toBeVisible()
   await modal.getByRole('group', { name: 'Labels to remove' }).getByRole('checkbox', { name }).check()
   await modal.getByRole('button', { name: 'Apply' }).click()

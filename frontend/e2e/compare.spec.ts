@@ -1,5 +1,5 @@
 import { test, expect, type Locator, type Page } from '@playwright/test'
-import { createDatasetViaApi, uploadViaApi } from './helpers'
+import { clickBarAction, createDatasetViaApi, uploadViaApi } from './helpers'
 
 // The Compare page (#130, docs/dev/gallery/compare.md): reached from the selection
 // toolbar, linked zoom across panes, an id list kept in the URL, and — in split
@@ -30,7 +30,7 @@ test('Compare opens the selection side by side with linked zoom', async ({ page,
   const { ds, names } = await seedThree(request, 'compare')
   await page.goto(`/datasets/${ds.id}/gallery`)
   await selectAllIn(page, 3)
-  await page.getByRole('button', { name: 'Compare', exact: true }).click()
+  await clickBarAction(page, 'Compare')
 
   await expect(page).toHaveURL(/\/compare\?ids=/)
   const panes = page.getByTestId('compare-pane')
@@ -128,7 +128,7 @@ test('more than four open as a grid; ticked ones compare side by side; both expo
   for (const n of ['a', 'b', 'c', 'd', 'e']) await uploadViaApi(request, ds.id, `${n}.png`)
   await page.goto(`/datasets/${ds.id}/gallery`)
   await selectAllIn(page, 5)
-  await page.getByRole('button', { name: 'Compare', exact: true }).click()
+  await clickBarAction(page, 'Compare')
 
   // Five is more than Side by side shows, so the set opens as a grid.
   const grid = page.getByTestId('compare-grid')
@@ -183,13 +183,13 @@ test('a new set picked from inside the old one opens as a new set, not a removal
   const right = page.getByTestId('pane-leaf').nth(1)
 
   await selectAllIn(left, 5)
-  await left.getByRole('button', { name: 'Compare', exact: true }).click()
+  await clickBarAction(left, 'Compare')
   await expect(right.getByTestId('compare-grid').getByRole('button')).toHaveCount(5)
 
   await left.getByTestId('select-all-btn').click() // Deselect all
   for (const n of names.slice(0, 3)) await left.getByTestId(`select-${n}`).click()
   await expect(left.getByText('3 selected')).toBeVisible()
-  await left.getByRole('button', { name: 'Compare', exact: true }).click()
+  await clickBarAction(left, 'Compare')
   await expect(right.getByTestId('compare-pane')).toHaveCount(3)
   await expect(right.getByTestId('compare-grid')).toHaveCount(0)
 })
@@ -206,7 +206,7 @@ test('a pane can label its image, and delete it', async ({ page, request }) => {
   try {
   await page.goto(`/datasets/${ds.id}/gallery`)
   await selectAllIn(page, 3)
-  await page.getByRole('button', { name: 'Compare', exact: true }).click()
+  await clickBarAction(page, 'Compare')
   const panes = page.getByTestId('compare-pane')
   await expect(panes).toHaveCount(3)
 
@@ -297,7 +297,7 @@ test('Back returns to the gallery, after edits to the set and from a fresh tab',
   // removal replaces its history entry rather than adding one).
   await page.goto(`/datasets/${ds.id}/gallery`)
   await selectAllIn(page, 3)
-  await page.getByRole('button', { name: 'Compare', exact: true }).click()
+  await clickBarAction(page, 'Compare')
   await expect(page.getByTestId('compare-pane')).toHaveCount(3)
   await page.getByRole('button', { name: `Remove ${names[2]} from the comparison` }).click()
   await expect(page.getByTestId('compare-pane')).toHaveCount(2)
@@ -326,7 +326,7 @@ test('in split view, Compare opens in the neighbouring pane and the gallery stay
   const right = leaves.nth(1)
 
   await selectAllIn(left, 3)
-  await left.getByRole('button', { name: 'Compare', exact: true }).click()
+  await clickBarAction(left, 'Compare')
 
   await expect(right.getByTestId('compare-pane')).toHaveCount(3)
   await expect(left.getByTestId('gallery-tile')).toHaveCount(3)

@@ -1,5 +1,5 @@
 import { test, expect, type APIRequestContext, type Page } from '@playwright/test'
-import { createDatasetViaApi, uploadViaApi } from './helpers'
+import { clickBarAction, createDatasetViaApi, uploadViaApi } from './helpers'
 
 // A selection spans split-view panes (`selectionStore.datasetByImageId`), and the
 // batch endpoints act on every id they are given — so a toolbar action fired from
@@ -61,7 +61,7 @@ test('a cross-dataset move to a third dataset empties both source panes', async 
   await uploadViaApi(request, b.id, 'b1.png')
 
   const { left, right } = await splitWithBothSelected(page, a.id, b.id)
-  await left.getByRole('button', { name: 'Move to Dataset' }).click()
+  await clickBarAction(left, 'Move to Dataset')
   const dialog = page.getByRole('dialog', { name: 'Move images to dataset' })
   await dialog.getByRole('button', { name: new RegExp(`split-mv-C-${stamp}`) }).click()
   await dialog.getByRole('button', { name: 'Move', exact: true }).click()
@@ -83,7 +83,7 @@ test('a cross-dataset move to a subfolder moves each image within its own datase
   await uploadViaApi(request, b.id, 'b1.png')
 
   const { left } = await splitWithBothSelected(page, a.id, b.id)
-  await left.getByRole('button', { name: 'Move to', exact: true }).click()
+  await clickBarAction(left, 'Move to')
   await page.getByPlaceholder(/characters\/poses/).fill('sorted')
   await page.getByRole('button', { name: 'Move', exact: true }).click()
   await expect(page.getByText('Moved 2 images to "sorted"')).toBeVisible()

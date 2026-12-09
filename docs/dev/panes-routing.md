@@ -9,7 +9,7 @@ modal conventions in `docs/dev/styling.md`.
 
 ### Layout
 
-**Sidebar** uses `useMatch("/datasets/:datasetId/*")` (not `useParams`) to detect the active dataset, because the Sidebar renders outside the `<Routes>` tree and `useParams` would always return `{}` there.
+**Sidebar** uses `useMatch("/datasets/:datasetId/*")` (not `useParams`) to detect the active dataset, because the Sidebar renders outside the `<Routes>` tree and `useParams` would always return `{}` there. In split view the URL follows the first pane (`FirstPaneUrl`, § Split view pane manager), so this is the first pane's dataset.
 
 ### Split view pane manager
 
@@ -35,12 +35,12 @@ All tree mutations (`splitNode`, `closeNode`, `updateLeafView`, `updateSplitSize
 | `usePaneDatasetId()` | Returns `ctx?.view.datasetId ?? useParams().datasetId` — works both inside and outside pane mode |
 | `usePaneImageId()` | Same pattern for `imageId` |
 | `usePaneVideoId()` | Same pattern for `videoId` |
-| `usePaneGallerySubfolder()` | Same idea for `subfolder`, except the routed-mode source is `useSearchParams().get("subfolder")` rather than a route param — a subfolder is a filter, not an identity, so there is no route segment for it. **Not a `??` chain, unlike the three rows above**: inside a pane it returns `ctx.view.subfolder` and stops. `usePaneNavigate`'s `go` sets the pane view *or* calls `navigate(url)`, never both, so in split view the URL still carries whatever was routed before the split — falling through to it would apply one pane's deep link to its neighbour, and applying one resets that gallery to page 1. `""` is a real value (the dataset root); `undefined` means no link asked for anything. `GalleryPage` applies it once per *change* so a deep link never fights the sidebar — see `docs/dev/video/ui.md` |
+| `usePaneGallerySubfolder()` | Same idea for `subfolder`, except the routed-mode source is `useSearchParams().get("subfolder")` rather than a route param — a subfolder is a filter, not an identity, so there is no route segment for it. **Not a `??` chain, unlike the three rows above**: inside a pane it returns `ctx.view.subfolder` and stops. `usePaneNavigate`'s `go` sets the pane view, and only the first pane's moves the URL, by path alone, so in split view the URL can still carry a query string routed before the split — falling through to it would apply one pane's deep link to its neighbour, and applying one resets that gallery to page 1. `""` is a real value (the dataset root); `undefined` means no link asked for anything. `GalleryPage` applies it once per *change* so a deep link never fights the sidebar — see `docs/dev/video/ui.md` |
 | `usePaneGallerySourceVideo()` | The lineage sibling of the row above, with the same pane-wins-outright rule: `ctx.view.sourceVideoId` inside a pane, `useSearchParams().get("source_video_id")` outside. Gallery-only, a deep-link target for "every frame this video produced". Unlike `subfolder`, `""` carries no meaning — the value is an opaque uuid. `routeToView` parses the pathname only, which is exactly why the query string carries it in routed mode. See `docs/dev/video/ui.md` |
 | `usePaneGalleryFilter()` | The gallery's `?filter=` deep link (M12) with the same pane-wins-outright rule — `ctx.view.filter` inside a pane, `?filter=` outside — plus `consume()`, which strips it from the URL (`replace`) or clears it from the view once applied. Unlike its two siblings it is consumed, because it replaces every gallery filter and would otherwise re-apply on the next mount. See `docs/dev/gallery/state.md` § The `?filter=` deep link |
 | `usePaneCompareIds()` | The Compare page's id list: `ctx.view.compareIds` inside a pane, the comma-separated `?ids=` outside, with the same pane-wins-outright rule as the two rows above. Unlike them it is the page's identity, not a one-shot deep link: `ComparePage` writes the list back as panes are removed or reordered. See `docs/dev/gallery/compare.md` |
 | `useOpenBeside()` | Opens a page in the **neighbouring** pane, `neighbourLeafId(layout, paneId)`: the first leaf of the other half of the split holding the caller, which then becomes active. With one pane, or outside split view, it is `go`. Compare uses it so the gallery that asked stays on screen, and Compare's own Open button uses it for the detail view |
-| `usePaneNavigate()` | Returns `{ go(url, view, opts?), back(fallbackView) }`. **Inside a pane**: calls `paneStore.setView(paneId, view)`. **Outside**: calls `navigate(url, { replace: opts?.replace })`. `opts.replace` is therefore a no-op inside a pane, which has no history of its own; `ImageDetailPage`'s cross-page arrow navigation passes it so the browser history does not fill with one entry per image. All intra-app navigation that may occur inside a pane MUST use this hook; raw `navigate()` calls change the URL and trigger `RouteSyncer` which only updates pane 1. |
+| `usePaneNavigate()` | Returns `{ go(url, view, opts?), back(fallbackView) }`. **Inside a pane**: calls `paneStore.setView(paneId, view, opts)`; in the first pane the store also moves the URL (`FirstPaneUrl`, below), so `opts.replace` applies there and nowhere else, since the other panes have no history of their own. **Outside**: calls `navigate(url, { replace: opts?.replace })`. `ImageDetailPage`'s cross-page arrow navigation passes it so the browser history does not fill with one entry per image. All intra-app navigation that may occur inside a pane MUST use this hook; raw `navigate()` calls change the URL and trigger `RouteSyncer` which only updates pane 1. |
 
 **Components** (`frontend/src/components/pane/`):
 
@@ -91,6 +91,12 @@ gallery case.
 
 - `MainContent` renders `<PaneContainer node={layout}>` when `paneStore.enabled`, otherwise the normal `<Routes>` tree.
 - `RouteSyncer` (child of `BrowserRouter`) uses `useEffect` on `location.pathname` to call `syncFromRoute()` when pane mode is active — keeps the primary pane in sync with sidebar/URL navigation.
+- `FirstPaneUrl` is the other direction. When the store changes the first pane's view (`setView` on it, from a click inside the pane, its header's pickers or a page's own update, or `closePane` making another pane first), it calls the navigator `FirstPaneUrl` registers with `setFirstPaneNavigator`, which moves the URL to `viewToPath(view)` (on the same path it only replaces a changed
+  query, Compare's ids). `RouteSyncer` skips the one path change the navigator just made
+  (`paneEcho`): the pane already shows it, and a sync would strip a deep link before the
+  page applied it, or seed the routed chat over the one the pane picked when closing the
+  first pane promotes a chat pane. `usePaneNavigate`'s `back` replaces the history entry
+  rather than adding one. The Sidebar reads the active dataset from the URL (§ Layout), so before this a dataset opened inside the first pane left it on the previous one, and a reload put the pane back there. `routeToView` and `viewToPath` live together in `utils/paneRoute.ts`.
 - Toggle: `<Columns2>` icon button in `TopBar` calls `paneStore.toggleEnabled()`.
 
 #### The layout survives a reload
@@ -113,8 +119,11 @@ so a chat pinned beside the work comes back after a reload (`docs/dev/analyst/ch
   key, and may not know the same pages.
 - **The first pane still follows the route.** `RouteSyncer` overwrites the first leaf from
   the URL as usual, so after a reload it shows what the address bar says, and the other
-  panes show what they did. The route carries no chat id, so `updateFirstLeaf` keeps the
-  leaf's `chatId` when the sync leaves it on the same page and dataset, and `RouteSyncer`
+  panes show what they did. The route carries only the path, so when the sync leaves the
+  leaf where it is (same page, dataset, image and video) `updateFirstLeaf` keeps what is the
+  page's identity, its `chatId` and Compare's ids, and drops the one-shot targets, as a
+  reload does: kept, a remounted gallery would apply its link again (PM-012). A `chatId`
+  the sync brings still wins, and `RouteSyncer`
   seeds it from `chatStore.openChat` for the routed chat page as split view turns on.
 
 **Settings and Logs step outside split view.** They have no `PageType`, so with split
@@ -148,7 +157,7 @@ Two rules, neither of which any tool enforces:
 - **Add a page by adding a line to `lazyPages.ts`** — never by importing the page directly in a consumer. A direct `import GalleryPage from "./pages/GalleryPage"` compiles, lints and tests clean while silently folding that page back into the index chunk. The only symptom is a fatter `index` bundle in `npm run build` output.
 - **Both consumers import from that module**, never from a second copy. `App.tsx` (single-view `<Routes>`) and `components/pane/PageRenderer.tsx` (split view) must resolve a given page to the *same* lazy component identity, or toggling a pane between single- and split-view remounts the page from a second chunk and loses its state.
 
-**A *routed* page touches six sites**, not just `lazyPages.ts` — the checklist, as `video-detail` exercised it: `pages/lazyPages.ts`; `App.tsx`'s lazy import and its `<Route>`; `PageRenderer`'s switch; `contexts/PaneContext.tsx` (the `PageType` union, plus any id the page needs — `videoId`); `routeToView` in `App.tsx`, where a `/datasets/:id/…` sub-route regex must sit **above** the generic dataset-page match, which would otherwise also match; and the id accessor, `usePaneVideoId` in `hooks/usePaneDatasetId.ts`. Miss one and the page works in single view but not in a pane, or the reverse.
+**A *routed* page touches six sites**, not just `lazyPages.ts` — the checklist, as `video-detail` exercised it: `pages/lazyPages.ts`; `App.tsx`'s lazy import and its `<Route>`; `PageRenderer`'s switch; `contexts/PaneContext.tsx` (the `PageType` union, plus any id the page needs — `videoId`); `routeToView` in `utils/paneRoute.ts`, where a `/datasets/:id/…` sub-route regex must sit **above** the generic dataset-page match, which would otherwise also match (and `viewToPath` beside it, the reverse, for a page whose URL is not `/datasets/:id/<page>`); and the id accessor, `usePaneVideoId` in `hooks/usePaneDatasetId.ts`. Miss one and the page works in single view but not in a pane, or the reverse.
 
 A page that must also be **pickable** from a pane's page selector touches a seventh:
 `PaneHeader`'s `PAGE_OPTIONS` (and `NEEDS_DATASET`, if it takes one) — which is why

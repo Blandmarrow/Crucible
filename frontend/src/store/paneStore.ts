@@ -30,7 +30,9 @@ interface PaneStore {
   setEnabled: (v: boolean) => void;
   splitPane: (paneId: string, direction: "horizontal" | "vertical") => void;
   closePane: (paneId: string) => void;
-  setView: (paneId: string, view: PaneView) => void;
+  /** Set a pane's view. For the first pane, the routed one, the URL follows
+   *  (`setFirstPaneNavigator`); `opts.replace` replaces the history entry. */
+  setView: (paneId: string, view: PaneView, opts?: { replace?: boolean }) => void;
   setActivePaneId: (id: string) => void;
   updateSizes: (splitId: string, sizes: [number, number]) => void;
   syncFromRoute: (view: PaneView) => void;
@@ -111,12 +113,24 @@ function updateSplitSizes(tree: PaneTree, splitId: string, sizes: [number, numbe
   };
 }
 
+function sameLocation(a: PaneView, b: PaneView): boolean {
+  return a.page === b.page && a.datasetId === b.datasetId && a.imageId === b.imageId && a.videoId === b.videoId;
+}
+
 function updateFirstLeaf(tree: PaneTree, view: PaneView): PaneTree {
   if (tree.type === "leaf") {
-    // The route carries no chat id: a sync that leaves the pane on the same chat page
-    // (a reload, the same link again) keeps the chat it was showing.
-    const same = tree.view.page === view.page && tree.view.datasetId === view.datasetId;
-    return { ...tree, view: { ...view, chatId: view.chatId ?? (same ? tree.view.chatId : undefined) } };
+    // The route carries only the path. A sync that leaves the pane where it is (a
+    // reload, Back to the same page, the same link again) keeps what the path cannot
+    // say and is the page's identity: the chat, Compare's ids. A chat id the sync does
+    // bring (RouteSyncer's seed) still wins. The one-shot deep-link targets go, as on
+    // a reload, or a remounted gallery would apply its link again (PM-012). The URL
+    // change `FirstPaneUrl` makes itself never gets here: RouteSyncer skips it.
+    if (sameLocation(tree.view, view)) {
+      const kept: PaneView = { ...tree.view, chatId: view.chatId ?? tree.view.chatId };
+      for (const k of ONE_SHOT) delete kept[k];
+      return { ...tree, view: kept };
+    }
+    return { ...tree, view };
   }
   return {
     ...tree,
@@ -125,6 +139,19 @@ function updateFirstLeaf(tree: PaneTree, view: PaneView): PaneTree {
       tree.children[1],
     ],
   };
+}
+
+// ── The routed pane's URL ─────────────────────────────────────────────────────
+
+/** Moves the URL to a view. App registers it from inside the router (`FirstPaneUrl`). */
+type FirstPaneNavigator = (view: PaneView, replace: boolean) => void;
+let firstPaneNavigator: FirstPaneNavigator | null = null;
+
+/** The first pane is the routed one: the URL decides what it shows (`RouteSyncer`),
+ *  and when the store changes it the URL must follow, or the Sidebar, which reads the
+ *  dataset from the URL, shows the previous one. */
+export function setFirstPaneNavigator(fn: FirstPaneNavigator | null): void {
+  firstPaneNavigator = fn;
 }
 
 // ── Store ─────────────────────────────────────────────────────────────────────
@@ -152,18 +179,25 @@ export const usePaneStore = create<PaneStore>((set, get) => ({
       return { layout: newLayout, activePaneId: newLeafId };
     }),
 
-  closePane: (paneId) =>
-    set((s) => {
-      const leaf = findLeaf(s.layout, paneId);
-      if (!leaf) return s;
-      const newLayout = closeNode(s.layout, paneId);
-      if (!newLayout) return s; // last pane, can't close
-      const newActiveId = s.activePaneId === paneId ? firstLeafId(newLayout) : s.activePaneId;
-      return { layout: newLayout, activePaneId: newActiveId };
-    }),
+  closePane: (paneId) => {
+    const s = get();
+    if (!findLeaf(s.layout, paneId)) return;
+    const newLayout = closeNode(s.layout, paneId);
+    if (!newLayout) return; // last pane, can't close
+    const newActiveId = s.activePaneId === paneId ? firstLeafId(newLayout) : s.activePaneId;
+    set({ layout: newLayout, activePaneId: newActiveId });
+    // Closing the first pane makes another one the routed pane: the URL moves to it.
+    if (s.enabled && firstLeafId(s.layout) === paneId) {
+      const next = findLeaf(newLayout, firstLeafId(newLayout));
+      if (next) firstPaneNavigator?.(next.view, true);
+    }
+  },
 
-  setView: (paneId, view) =>
-    set((s) => ({ layout: updateLeafView(s.layout, paneId, view) })),
+  setView: (paneId, view, opts) => {
+    const s = get();
+    set({ layout: updateLeafView(s.layout, paneId, view) });
+    if (s.enabled && paneId === firstLeafId(s.layout)) firstPaneNavigator?.(view, !!opts?.replace);
+  },
 
   setActivePaneId: (id) => set({ activePaneId: id }),
 

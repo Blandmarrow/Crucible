@@ -107,3 +107,95 @@ test('on the routed chat page the button opens nothing, and the chat carries int
   await page.reload()
   await expect(page.getByTestId('pane-leaf').first().getByLabel('Chat title')).toHaveValue('First chat')
 })
+
+// The first pane is the routed one. A dataset opened inside it (a card on its Datasets
+// page, its header's dataset picker) moves the URL, so the sidebar, which reads the
+// dataset from the URL, follows it, and a reload keeps it there.
+test('the sidebar follows a dataset opened in the first pane', async ({ page, request }) => {
+  const one = await createDatasetViaApi(request, `e2e-beside-one-${Date.now()}`)
+  const two = await createDatasetViaApi(request, `e2e-beside-two-${Date.now()}`)
+  // Only the sidebar links to a dataset's Stats page.
+  const sidebarOn = (id: string) => page.locator(`a[href="/datasets/${id}/stats"]`)
+
+  await page.goto(`/datasets/${one.id}/gallery`)
+  await page.getByRole('button', { name: 'Open the analyst beside this page' }).click()
+  const panes = page.getByTestId('pane-leaf')
+  await expect(panes).toHaveCount(2)
+
+  // The first pane goes to Datasets from its own header, then opens the other dataset.
+  await panes.nth(0).getByRole('combobox').first().selectOption('datasets')
+  await expect(page).toHaveURL(/\/datasets$/)
+  await expect(sidebarOn(one.id)).toHaveCount(0)
+  await panes.nth(0).getByTestId(`dataset-card-${two.id}`).getByRole('heading').click()
+  await expect(page).toHaveURL(new RegExp(`/datasets/${two.id}/gallery$`))
+  await expect(sidebarOn(two.id)).toBeVisible()
+  // The chat beside stays on its own dataset.
+  await expect(panes.nth(1).getByRole('combobox').nth(1)).toHaveValue(one.id)
+
+  // The first pane's dataset picker moves the URL too.
+  await panes.nth(0).getByRole('combobox').nth(1).selectOption(one.id)
+  await expect(page).toHaveURL(new RegExp(`/datasets/${one.id}/gallery$`))
+  await expect(sidebarOn(one.id)).toBeVisible()
+  await panes.nth(0).getByRole('combobox').nth(1).selectOption(two.id)
+  await expect(sidebarOn(two.id)).toBeVisible()
+
+  // A reload rebuilds the first pane from the URL, which now names the dataset the pane
+  // showed (before the fix it still named the first one, and the pane went back there).
+  await page.waitForTimeout(400) // the layout is saved a moment after the last change
+  await page.reload()
+  await expect(panes).toHaveCount(2)
+  await expect(panes.nth(0).getByRole('combobox').nth(1)).toHaveValue(two.id)
+  await expect(sidebarOn(two.id)).toBeVisible()
+})
+
+// Closing the first pane makes the chat pane the routed one. The URL moves to it, and
+// that move is not synced back: a sync would seed the chat last opened in routed mode
+// over the one this pane picked.
+test('closing the first pane leaves the chat beside on its own chat', async ({ page, request }) => {
+  const ds = await createDatasetViaApi(request, `e2e-beside-close-${Date.now()}`)
+  for (const title of ['First chat', 'Second chat']) {
+    const r = await request.post(`/api/v1/datasets/${ds.id}/chats`, { data: { title } })
+    expect(r.status(), await r.text()).toBe(201)
+  }
+  // Routed mode remembers "First chat" as this dataset's open chat.
+  await page.goto(`/datasets/${ds.id}/chat`)
+  await page.getByRole('button', { name: /^First chat/ }).click()
+  await expect(page.getByLabel('Chat title')).toHaveValue('First chat')
+
+  await page.goto(`/datasets/${ds.id}/gallery`)
+  await page.getByRole('button', { name: 'Open the analyst beside this page' }).click()
+  const panes = page.getByTestId('pane-leaf')
+  await expect(panes).toHaveCount(2)
+  await panes.nth(1).getByRole('button', { name: /^Second chat/ }).click()
+  await expect(panes.nth(1).getByLabel('Chat title')).toHaveValue('Second chat')
+
+  await panes.nth(0).getByTitle('Close pane').click()
+  await expect(panes).toHaveCount(1)
+  await expect(page).toHaveURL(new RegExp(`/datasets/${ds.id}/chat$`))
+  await expect(panes.nth(0).getByLabel('Chat title')).toHaveValue('Second chat')
+})
+
+// A finding's "Open in gallery" in the first pane carries a one-shot filter link. The
+// URL moving to the gallery must not strip it before the gallery applies it.
+test('a filter link opened in the first pane survives its own URL change', async ({ page, request }) => {
+  const ds = await createDatasetViaApi(request, `e2e-beside-link-${Date.now()}`)
+  const short = await uploadViaApi(request, ds.id, 'short.png')
+  const long = await uploadViaApi(request, ds.id, 'long.png')
+  const listed = await (await request.get('/api/v1/images/', { params: { dataset_id: ds.id } })).json()
+  const idOf = (name: string) => listed.find((i: { filename: string }) => i.filename === name).id
+  await request.put(`/api/v1/captions/image/${idOf(short)}`, { data: { caption_text: 'fox' } })
+  await request.put(`/api/v1/captions/image/${idOf(long)}`, {
+    data: { caption_text: 'a red fox standing in deep snow beside a frozen river at dusk' },
+  })
+
+  await page.goto(`/datasets/${ds.id}/health`)
+  await page.getByRole('button', { name: 'Ask the analyst' }).click()
+  const panes = page.getByTestId('pane-leaf')
+  await expect(panes).toHaveCount(2)
+  await panes.nth(0).getByTestId('finding-short_captions')
+    .getByRole('button', { name: 'Open in gallery: Very short captions' }).click()
+
+  await expect(page).toHaveURL(new RegExp(`/datasets/${ds.id}/gallery$`))
+  await expect(panes.nth(0).getByTestId('link-filter')).toContainText('Very short captions')
+  await expect(panes.nth(0).locator('img[src*="/thumbnail"]')).toHaveCount(1)
+})

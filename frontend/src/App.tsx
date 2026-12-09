@@ -1,5 +1,5 @@
 import { useEffect, Suspense } from "react";
-import { BrowserRouter, Routes, Route, Navigate, useLocation } from "react-router";
+import { BrowserRouter, Routes, Route, Navigate, useLocation, useNavigate } from "react-router";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "react-hot-toast";
 
@@ -32,8 +32,8 @@ import ErrorBoundary from "./components/common/ErrorBoundary";
 import ErrorConsole from "./components/common/ErrorConsole";
 import LegacyConflictsDialog from "./components/common/LegacyConflictsDialog";
 import FileDropGuard from "./components/common/FileDropGuard";
-import { usePaneStore } from "./store/paneStore";
-import type { PaneView, PageType } from "./contexts/PaneContext";
+import { setFirstPaneNavigator, usePaneStore } from "./store/paneStore";
+import { routeToView, viewToPath } from "./utils/paneRoute";
 import { useChatStore } from "./store/chatStore";
 
 /** Shared fallback while a lazily-loaded page chunk is in flight. */
@@ -45,42 +45,62 @@ const queryClient = new QueryClient({
   },
 });
 
-function routeToView(pathname: string): PaneView {
-  // Both of these must stay above dsPageMatch: /datasets/x/image/y also matches
-  // the generic pattern, which would yield an invalid `page: "image"`.
-  const dsImageMatch = pathname.match(/^\/datasets\/([^/]+)\/image\/([^/]+)/);
-  if (dsImageMatch) return { page: "image-detail", datasetId: dsImageMatch[1], imageId: dsImageMatch[2] };
-  const dsVideoMatch = pathname.match(/^\/datasets\/([^/]+)\/video\/([^/]+)/);
-  if (dsVideoMatch) return { page: "video-detail", datasetId: dsVideoMatch[1], videoId: dsVideoMatch[2] };
-  const dsPageMatch = pathname.match(/^\/datasets\/([^/]+)\/([^/]+)/);
-  if (dsPageMatch) {
-    const seg = dsPageMatch[2] as PageType;
-    return { page: seg as PageType, datasetId: dsPageMatch[1] };
-  }
-  if (pathname.startsWith("/booru")) return { page: "booru" };
-  if (pathname.startsWith("/file-browser")) return { page: "file-browser" };
-  // The ids live in the query string, which this function never sees, so a pane
-  // synced from a routed /compare opens empty and says so (docs/dev/gallery/compare.md).
-  if (pathname.startsWith("/compare")) return { page: "compare" };
-  return { page: "datasets" };
-}
-
 /** Pages with no pane form (no `PageType`): split view steps aside for them, or they
  *  could not be reached at all while it is on, and a restored layout keeps it on. */
 function isRoutedOnly(pathname: string): boolean {
   return /^\/(settings|logs)(\/|$)/.test(pathname);
 }
 
+/** The path `FirstPaneUrl` last moved the URL to. The first pane already shows it, so
+ *  `RouteSyncer` lets that one change pass without a sync, which would otherwise seed
+ *  the routed chat over the one the pane picked. */
+let paneEcho: string | null = null;
+
+/** "/datasets/x/" and "/datasets/x" are one page. */
+function trimPath(path: string): string {
+  return path.replace(/\/+$/, "") || "/";
+}
+
 function RouteSyncer() {
   const location = useLocation();
   const { enabled, syncFromRoute } = usePaneStore();
   useEffect(() => {
+    const echo = paneEcho;
+    paneEcho = null;
+    if (echo !== null && trimPath(location.pathname) === echo) return;
     if (!enabled || isRoutedOnly(location.pathname)) return;
     const view = routeToView(location.pathname);
     // The routed chat page's chat, carried into its pane as split view takes over.
     if (view.page === "chat" && view.datasetId) view.chatId = useChatStore.getState().openChat[view.datasetId];
     syncFromRoute(view);
   }, [location.pathname, enabled, syncFromRoute]);
+  return null;
+}
+
+/** The other half of `RouteSyncer`. The first pane is the routed one, so when the store
+ *  changes its view (a click inside it, its header's pickers, closing the pane before
+ *  it) the URL follows. Without this the Sidebar, which reads the dataset from the URL,
+ *  stayed on the previous dataset, and a reload put the pane back there. A view on the
+ *  path the URL already shows changes nothing here: what differs is state the route
+ *  does not carry. */
+function FirstPaneUrl() {
+  const navigate = useNavigate();
+  useEffect(() => {
+    setFirstPaneNavigator((view, replace) => {
+      const to = viewToPath(view);
+      if (!to) return;
+      const path = to.split("?")[0];
+      if (path === trimPath(window.location.pathname)) {
+        // The same page: only the query can differ (Compare's ids, kept current as
+        // panes are removed). Replace it; the path, and so RouteSyncer, is unmoved.
+        if (to.includes("?") && to !== path + window.location.search) navigate(to, { replace: true });
+        return;
+      }
+      paneEcho = path;
+      navigate(to, replace ? { replace: true } : undefined);
+    });
+    return () => setFirstPaneNavigator(null);
+  }, [navigate]);
   return null;
 }
 
@@ -132,6 +152,7 @@ export default function App() {
     <QueryClientProvider client={queryClient}>
       <BrowserRouter>
         <RouteSyncer />
+        <FirstPaneUrl />
         <FileDropGuard />
         <div style={{ "--sidebar-w": "240px", display: "grid", gridTemplateColumns: "var(--sidebar-w) 1fr", height: "100vh", overflow: "hidden" } as any}>
           <Sidebar />

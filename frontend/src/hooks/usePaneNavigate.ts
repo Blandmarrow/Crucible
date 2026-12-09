@@ -9,11 +9,12 @@ export function usePaneNavigate() {
   const ctx = usePaneContext();
   const setView = usePaneStore((s) => s.setView);
 
-  // Navigate to a page — updates pane view when inside a pane, URL when not
+  // Navigate to a page — updates pane view when inside a pane, URL when not. In the
+  // first pane the store moves the URL too (`setFirstPaneNavigator`), with `replace`.
   const go = useCallback(
     (url: string, view: PaneView, opts?: { replace?: boolean }) => {
       if (ctx) {
-        setView(ctx.paneId, view);
+        setView(ctx.paneId, view, opts);
       } else {
         navigate(url, opts?.replace ? { replace: true } : undefined);
       }
@@ -25,7 +26,9 @@ export function usePaneNavigate() {
   const back = useCallback(
     (fallbackView: PaneView) => {
       if (ctx) {
-        setView(ctx.paneId, fallbackView);
+        // Replace: Back in the first pane must not add a history entry the browser's
+        // own Back would then return to.
+        setView(ctx.paneId, fallbackView, { replace: true });
       } else {
         navigate(-1);
       }

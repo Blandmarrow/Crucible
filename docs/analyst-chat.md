@@ -131,6 +131,25 @@ The bar only warns: you can still send. Its figure is an estimate, so it can be 
 either way. A reply that [looks things up](#tools) can need more room than the bar shows;
 hover over it to see how much. To make room, start a new chat, or turn categories off in **What gets sent**.
 
+### How much of the conversation is sent
+
+Each message also sends the conversation so far, as much as fits. With a known context size,
+Crucible fits the earlier messages into the room left after the instructions, the facts
+about the dataset and the reply, keeping a little spare, and splits that room with the
+results of any [lookups](#tools). The newest messages always go: your question and the two
+exchanges before it. Older ones are left out first, and **What gets sent** says how many,
+and what set the limit:
+
+- **A free provider** gets as much as its context holds, up to about 96,000 characters,
+  since a long conversation slows a local model on every message.
+- **A billed provider** gets up to 24,000 characters by default, since you pay for them on
+  every message, whether or not its context size is known. Change it under **History for
+  billed providers** in Settings → [Analyst](llm-providers.md#analyst).
+- **A free provider whose context size is unknown** gets 24,000 characters, as before.
+
+The newest messages go even when they are longer than the limit, so a few very long
+messages can make one send bigger than it.
+
 Crucible asks the server for the context size. llama.cpp, Strata and LM Studio (once the
 model is loaded) report it. Most remote providers, and Ollama, report none, so the line says
 the size is unknown: type it under **Context size** in Settings → [LLM Providers](llm-providers.md#llm-providers).

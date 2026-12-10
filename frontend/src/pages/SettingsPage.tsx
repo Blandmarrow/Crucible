@@ -55,6 +55,7 @@ const DEFAULTS: Thresholds = {
   analyst_daily_budget_tokens: 1_000_000,
   analyst_dataset_notes_chars: 4000,
   analyst_app_notes_chars: 2000,
+  analyst_billed_history_chars: 24_000,
 };
 
 interface ThresholdField {

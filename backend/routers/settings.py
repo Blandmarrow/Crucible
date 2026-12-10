@@ -8,6 +8,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.database import get_db
 from backend.models.threshold_settings import ThresholdSettings
 from backend.schemas.openai_provider import MAX_CONCURRENT_REQUESTS
+from backend.services.analyst_context import (
+    BILLED_HISTORY_DEFAULT_CHARS,
+    BILLED_HISTORY_MAX_CHARS,
+    BILLED_HISTORY_MIN_CHARS,
+)
 from backend.schemas import mask_secret
 from backend.services.notes_service import (
     APP_NOTES_CAP_CHARS,
@@ -48,6 +53,7 @@ class ThresholdsOut(BaseModel):
     analyst_daily_budget_tokens: int = 1_000_000
     analyst_dataset_notes_chars: int = DATASET_NOTES_CAP_CHARS
     analyst_app_notes_chars: int = APP_NOTES_CAP_CHARS
+    analyst_billed_history_chars: int = BILLED_HISTORY_DEFAULT_CHARS
 
     model_config = {"from_attributes": True}
 
@@ -74,6 +80,9 @@ class ThresholdsUpdate(BaseModel):
     # The notes caps, in characters per scope (notes_service.cap_for).
     analyst_dataset_notes_chars: int | None = Field(default=None, ge=NOTES_CAP_MIN, le=NOTES_CAP_MAX)
     analyst_app_notes_chars: int | None = Field(default=None, ge=NOTES_CAP_MIN, le=NOTES_CAP_MAX)
+    # History and one turn's tool results for a billed provider (analyst_context.size_budgets).
+    analyst_billed_history_chars: int | None = Field(
+        default=None, ge=BILLED_HISTORY_MIN_CHARS, le=BILLED_HISTORY_MAX_CHARS)
 
     @field_validator("versioning_mode")
     @classmethod

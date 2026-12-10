@@ -49,6 +49,12 @@ export interface ContextManifest {
   history_withheld: number;
   total_chars: number;
   estimated_tokens: number;
+  /** What this send may carry, in characters (docs/dev/analyst/chat.md § Sizing to
+   *  the window); null on a manifest stored before it was sized. */
+  history_budget_chars?: number | null;
+  tool_turn_chars?: number | null;
+  tool_result_chars?: number | null;
+  sizing?: "default" | "window" | "billed cap" | "local ceiling" | null;
   note_numbers: Record<string, string[]>;
   /** The tools the request offered (phase 3); absent on a reply stored before them. */
   tools_offered?: string[];

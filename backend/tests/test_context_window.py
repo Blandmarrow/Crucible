@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from backend.services import chat_runner, context_window, run_service
+from backend.services import analyst_context, chat_runner, context_window, run_service
 from backend.tests.conftest import API, api_env, png_bytes, run, upload_image
 from backend.tests.fake_llm import LENGTH_TEXT, FakeLLM
 
@@ -332,7 +332,7 @@ def test_the_preview_places_the_send_in_the_window(tmp_path):
 
 def test_tool_results_are_shown_but_do_not_make_a_send_tight():
     provider = SimpleNamespace(max_tokens=1000)
-    tool_room = chat_runner.estimate_tokens(chat_runner.TOOL_TURN_MAX_CHARS)
+    tool_room = chat_runner.estimate_tokens(analyst_context.TOOL_TURN_MAX_CHARS)
     # An 8k model: room for the request and Max tokens, not for the tool results too.
     window = context_window.ContextWindow(8192, "server", "")
     plain = chat_runner.context_status(3000, provider, window, tools_offered=False)

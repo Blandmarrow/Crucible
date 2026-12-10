@@ -52,8 +52,9 @@ from backend.schemas.chat import (
     ContextMessage,
 )
 from backend.schemas.health import Finding, HealthReport
-from backend.schemas.openai_provider import default_privacy, provider_privacy
+from backend.schemas.openai_provider import default_privacy, provider_is_billed, provider_privacy
 from backend.services import health_service, notes_service
+from backend.services.threshold_service import get_thresholds
 from backend.services.dataset_service import (
     _image_validator,
     _stats_cache_get,
@@ -67,7 +68,8 @@ CAPTION_SAMPLE_SIZE = 20
 CAPTION_MAX_CHARS = 300
 # Tags in the Tags category (the caption pass keeps `health_service.TOP_TAGS`).
 TOP_TAGS_SENT = 30
-# The conversation so far, newest kept first, within this many characters.
+# The conversation so far, newest kept first, within this many characters, when the
+# model's context window is unknown; a known window sizes it (`size_budgets`).
 HISTORY_MAX_CHARS = 24_000
 # The character estimate of a token count, used before a call and when a server
 # reports no usage.
@@ -76,6 +78,25 @@ CHARS_PER_TOKEN = 4
 # A tool's result (M12 phase 3), and one item of dataset text in it.
 TOOL_RESULT_MAX_CHARS = 6_000
 TOOL_ITEM_MAX_CHARS = CAPTION_MAX_CHARS
+# A reply's tool results in one turn: once they reach this, the model is told to answer.
+TOOL_TURN_MAX_CHARS = 24_000
+
+# Sizing to the window (follow-up batch A; docs/dev/analyst/chat.md § Sizing to the
+# window). The estimate is characters ÷ 4 and runs low on tag-style text, so only this
+# share of the window is planned for.
+USABLE_WINDOW_SHARE = 0.85
+# The most history, and tool results in one turn, for a free provider whatever its window:
+# a long prompt costs a local model time on every turn. Picked with the trials script.
+LOCAL_CEILING_CHARS = 96_000
+# A billed provider's, a setting (`ThresholdSettings.analyst_billed_history_chars`).
+BILLED_HISTORY_DEFAULT_CHARS = 24_000
+BILLED_HISTORY_MIN_CHARS = 6_000
+BILLED_HISTORY_MAX_CHARS = 400_000
+# However small the room, a tool turn and a tool result keep this much, and history its
+# newest messages: the new question and the two exchanges before it.
+TOOL_TURN_MIN_CHARS = 6_000
+TOOL_RESULT_MIN_CHARS = 1_500
+HISTORY_FLOOR_MESSAGES = 5
 # The categories that are dataset text, placed inside the data block. Identity and notes
 # are the user's own words: cleaned, but outside it, as in the context.
 DATA_CATEGORIES = frozenset({"tags", "captions", "file_names", "sources"})
@@ -200,6 +221,56 @@ class ContextBuild:
     # The `tools` a request offers (phase 3): empty unless the chat's model passed the
     # tool-call probe, and then only the tools this privacy allows.
     tools: list[dict] = field(default_factory=list)
+    # How much history and tool results this send may carry (`size_budgets`).
+    sizing: "Sizing | None" = None
+
+
+@dataclass(frozen=True)
+class Sizing:
+    """How much one send may carry, in characters (follow-up batch A)."""
+
+    history_chars: int
+    tool_turn_chars: int
+    tool_result_chars: int
+    # "default" (the window is unknown), "window", or which cap held it: "billed cap" or
+    # "local ceiling".
+    source: str
+
+
+def default_sizing() -> Sizing:
+    """Read at call time, so a test that patches a constant changes the default."""
+    return Sizing(HISTORY_MAX_CHARS, TOOL_TURN_MAX_CHARS, TOOL_RESULT_MAX_CHARS, "default")
+
+
+def size_budgets(
+    window: int | None, *, fixed_chars: int, max_tokens: int, tools_offered: bool,
+    billed: bool, billed_cap: int,
+) -> Sizing:
+    """History, and with tools a turn's tool results, get the room `USABLE_WINDOW_SHARE`
+    of the window leaves once the system prompt and context (`fixed_chars`, the tool
+    schemas included) and the reply's Max tokens are taken, split evenly when tools are
+    offered, as the two fixed sizes were equal. One tool result is a quarter of the turn,
+    as before. A billed provider is capped at `billed_cap`, a free one at
+    `LOCAL_CEILING_CHARS`. It sizes only: nothing refuses a send because of it.
+
+    With the window unknown, a free provider keeps the fixed sizes, and a billed one takes
+    `billed_cap` for both: most remote APIs report no window, and the setting is how the
+    user sizes what they pay for."""
+    if not window or window <= 0:
+        if not billed:
+            return default_sizing()
+        if not tools_offered:
+            return Sizing(billed_cap, TOOL_TURN_MAX_CHARS, TOOL_RESULT_MAX_CHARS, "billed cap")
+        return Sizing(billed_cap, billed_cap, max(billed_cap // 4, TOOL_RESULT_MIN_CHARS), "billed cap")
+    room_tokens = int(window * USABLE_WINDOW_SHARE) - math.ceil(fixed_chars / CHARS_PER_TOKEN) - int(max_tokens)
+    room = max(0, room_tokens * CHARS_PER_TOKEN)
+    cap = billed_cap if billed else LOCAL_CEILING_CHARS
+    share = room // 2 if tools_offered else room
+    history = min(share, cap)
+    turn = max(min(share, cap), TOOL_TURN_MIN_CHARS) if tools_offered else TOOL_TURN_MAX_CHARS
+    result = max(turn // 4, TOOL_RESULT_MIN_CHARS) if tools_offered else TOOL_RESULT_MAX_CHARS
+    source = "window" if share <= cap else ("billed cap" if billed else "local ceiling")
+    return Sizing(history, turn, result, source)
 
 
 @dataclass
@@ -584,12 +655,14 @@ def _sample_section(rows: list[tuple[str, str]], captions: bool, names: bool) ->
 
 def render_tool_result(
     title: str, items: list[ContextItem], privacy: dict[str, bool], *, error: str | None = None,
+    max_chars: int | None = None,
 ) -> ToolRender:
     """A tool's items as the text the model gets: **the tools' privacy filter**, as
     `build_context` is the context's. An item whose category is off is left out and
     counted; a label whose category is off is dropped from its line. Dataset and user
     text goes through `_clean`, and tags, captions, file names and sources sit inside the data
-    block. The result stops at `TOOL_RESULT_MAX_CHARS`, saying how much was cut.
+    block. The result stops at `max_chars` (the send's `Sizing.tool_result_chars`, or
+    `TOOL_RESULT_MAX_CHARS`), saying how much was cut.
 
     `title` and `error` are Crucible's words about the call; `error` is cleaned anyway,
     since it may quote an argument the model sent."""
@@ -601,7 +674,8 @@ def render_tool_result(
     data: list[str] = []
     sent: set[str] = set()
     withheld: dict[str, int] = {}
-    budget = TOOL_RESULT_MAX_CHARS - len(title) - len(DATA_OPEN) - len(DATA_CLOSE) - 200
+    cap = max_chars or TOOL_RESULT_MAX_CHARS
+    budget = cap - len(title) - len(DATA_OPEN) - len(DATA_CLOSE) - 200
     cut = 0
     for item in items:
         if item.category not in PRIVACY_CATEGORIES or item.category in RESERVED_CATEGORIES:
@@ -635,7 +709,7 @@ def render_tool_result(
         lines.append("Not shared in this chat: " + ", ".join(
             f"{n} {_CATEGORY_NOUNS[c]}" for c, n in sorted(withheld.items())) + ".")
     if cut:
-        lines.append(f"({cut} more items not shown: a tool result is capped at {TOOL_RESULT_MAX_CHARS:,} characters.)")
+        lines.append(f"({cut} more items not shown: a tool result is capped at {cap:,} characters.)")
     text = "\n".join(lines)
     return ToolRender(
         text=text, categories=sorted(sent), chars=len(text), withheld=withheld, cut=cut,
@@ -655,10 +729,11 @@ def _sent_then(m: ChatMessage) -> set[str]:
 
 
 def _history(
-    messages: list[ChatMessage], budget: int, privacy: dict[str, bool]
+    messages: list[ChatMessage], budget: int, privacy: dict[str, bool], floor: int = HISTORY_FLOOR_MESSAGES,
 ) -> tuple[list[ContextMessage], int, int, int]:
-    """The conversation, newest first within `budget` characters, then put back in
-    order with same-role neighbours merged (a user turn whose reply failed would
+    """The conversation, newest first within `budget` characters, the newest `floor`
+    usable messages whatever their size, then put back in order with same-role
+    neighbours merged (a user turn whose reply failed would
     otherwise sit next to the following one, which strict chat templates refuse).
 
     **An assistant reply written while a category now off was shared is withheld**,
@@ -683,7 +758,7 @@ def _history(
     used = 0
     for m in reversed(usable):
         size = len(text_of(m))
-        if used + size > budget and kept:
+        if used + size > budget and len(kept) >= max(floor, 1):
             break
         kept.append(m)
         used += size
@@ -705,10 +780,14 @@ def _history(
 # --- The one entry point -------------------------------------------------------------
 
 
-async def build_context(db: AsyncSession, chat: Chat, *, draft: str = "") -> ContextBuild:
+async def build_context(
+    db: AsyncSession, chat: Chat, *, draft: str = "", window: int | None = None,
+) -> ContextBuild:
     """The messages the next send for `chat` would use, and the manifest of what they
     carry. `draft` is a message not yet stored (the preview's); the send path stores
-    the user's message first and passes none."""
+    the user's message first and passes none. `window` is the model's context size,
+    which sizes history and tool results (`size_budgets`); the preview and the send
+    detect it before calling, the same way."""
     ds = await db.get(Dataset, chat.dataset_id)
     provider = await db.get(OpenAIProvider, chat.provider_id) if chat.provider_id else None
     privacy, source = effective_privacy(provider, chat)
@@ -773,7 +852,21 @@ async def build_context(db: AsyncSession, chat: Chat, *, draft: str = "") -> Con
         prompt += "\n\n" + analyst_actions.prompt_section()
     system = prompt + "\n\n# Context\n\n" + "\n\n".join(blocks)
 
-    history, kept, dropped, withheld = _history(history_rows, HISTORY_MAX_CHARS, privacy)
+    if provider is None:
+        sizing = default_sizing()
+    else:
+        sizing = size_budgets(
+            window, fixed_chars=len(system) + (len(json.dumps(tools)) if tools else 0),
+            max_tokens=provider.max_tokens, tools_offered=bool(tools), billed=provider_is_billed(provider),
+            billed_cap=(await get_thresholds(db)).analyst_billed_history_chars,
+        )
+    # The preview's draft is the send's newest stored message, stored as typed: it counts
+    # against the history and its floor here as it will there.
+    pending = bool(draft.strip())
+    history, kept, dropped, withheld = _history(
+        history_rows, sizing.history_chars - (len(draft) if pending else 0), privacy,
+        floor=HISTORY_FLOOR_MESSAGES - (1 if pending else 0),
+    )
     messages = [ContextMessage(role="system", content=system), *history]
     if draft.strip():
         if messages[-1].role == "user":
@@ -797,6 +890,10 @@ async def build_context(db: AsyncSession, chat: Chat, *, draft: str = "") -> Con
         history_withheld=withheld,
         total_chars=total_chars,
         estimated_tokens=math.ceil(total_chars / CHARS_PER_TOKEN),
+        history_budget_chars=sizing.history_chars,
+        tool_turn_chars=sizing.tool_turn_chars if tools else None,
+        tool_result_chars=sizing.tool_result_chars if tools else None,
+        sizing=sizing.source,
         note_numbers=note_numbers,
         field_values=_field_values(ds, privacy),
         tools_offered=[t["function"]["name"] for t in tools],
@@ -809,4 +906,5 @@ async def build_context(db: AsyncSession, chat: Chat, *, draft: str = "") -> Con
         findings_summary=summary if privacy["numbers"] else None,
         image_count=image_count if privacy["numbers"] else None,
         tools=tools,
+        sizing=sizing,
     )

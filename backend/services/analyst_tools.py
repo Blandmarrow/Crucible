@@ -522,9 +522,11 @@ def _validation_message(exc: ValidationError) -> str:
 
 async def run_tool(
     db: AsyncSession, ds: Dataset, name: str, arguments: str, privacy: dict[str, bool],
+    max_chars: int | None = None,
 ) -> ToolRender:
-    """Run one tool call and render its result through the privacy filter. Never raises
-    for anything the model sent; an unexpected failure is logged and reported as one."""
+    """Run one tool call and render its result through the privacy filter, at most
+    `max_chars` (the send's `Sizing.tool_result_chars`). Never raises for anything the
+    model sent; an unexpected failure is logged and reported as one."""
     title = f"Result of {name}" if name in TOOLS else "Result of the tool call"
     tool = TOOLS.get(name)
     if tool is None:
@@ -549,4 +551,4 @@ async def run_tool(
     except Exception:  # noqa: BLE001 — the model gets an error, the log gets the detail
         logger.error("Analyst tool %s failed for dataset %s", name, ds.id, exc_info=True)
         return render_tool_result(title, [], privacy, error="The tool failed inside Crucible; see the log.")
-    return render_tool_result(title, outcome.items, privacy, error=outcome.error)
+    return render_tool_result(title, outcome.items, privacy, error=outcome.error, max_chars=max_chars)

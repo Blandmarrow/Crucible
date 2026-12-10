@@ -152,9 +152,12 @@ larger than the scope and every pick is in range.
 
 ## History
 
-The history keeps the newest messages within `HISTORY_MAX_CHARS`, skips failed and empty
-replies, never opens on an assistant turn, and merges two same-role turns in a row (a user
-message whose reply failed sits next to the next one, which strict templates refuse).
+The history keeps the newest messages within the send's history budget (§ Sizing to the
+window), and always its newest `HISTORY_FLOOR_MESSAGES` (5: the new question and the two
+exchanges before it) whatever their size. It skips failed and empty replies, never opens on
+an assistant turn, and merges two same-role turns in a row (a user message whose reply
+failed sits next to the next one, which strict templates refuse). The preview's draft is the
+send's newest stored message, so it counts against the budget and the floor there too.
 
 **An earlier reply written while a category now off was shared is withheld**: its text is
 replaced by `WITHHELD_REPLY` and counted in the manifest's `history_withheld`. A reply quotes
@@ -180,6 +183,47 @@ licence as the context showed them, which a `set` proposal's accept compares aga
 ([proposals.md](proposals.md) § Settings and dismissals). A proposal's "remove open_item 3" is resolved against the manifest
 of the reply that made it (phase 2d), not against the notes as they are later.
 
+## Sizing to the window
+
+Follow-up batch A; rulings in decision 21's batch A amendment. `size_budgets` decides how
+much history, and with tools a turn's tool results, one send carries, from the model's
+context window (`context_window.detect`, [sending.md](sending.md) § The context window).
+The preview and the send both detect the window **before** `build_context` and pass it in,
+so the two size alike; the window is cached for 30 s, and if it changed between them, the
+stored manifest says what the send used.
+
+- **Unknown window**: a free provider keeps the fixed sizes, `HISTORY_MAX_CHARS`,
+  `TOOL_TURN_MAX_CHARS` (24,000 each) and `TOOL_RESULT_MAX_CHARS` (6,000), read at call time
+  (`default_sizing`), so a test that patches one changes the default. A billed provider takes
+  the billed setting for history and the tool turn: most remote APIs report no window, and
+  the setting would otherwise do nothing for them.
+- **Known window**: `USABLE_WINDOW_SHARE` (85%) of it is planned for, since the estimate
+  is characters ÷ 4 and runs low on tag-style text. The room is what is left once the system
+  prompt and context, the tool schemas and the reply's Max tokens are taken. With tools
+  offered, history and the tool turn split it evenly, as the two fixed sizes were equal; one
+  tool result is a quarter of the turn, as before. Without tools, history takes it all.
+- **Caps**: a billed provider (`provider_is_billed`) at the setting
+  `ThresholdSettings.analyst_billed_history_chars` (Settings → Analyst, 24,000 by default,
+  6,000 to 400,000), since every character is paid for on every turn; a free one at
+  `LOCAL_CEILING_CHARS` (96,000), since a long prompt costs a local model time on every
+  turn. The ceiling is provisional until the trials script's `--history-chars` mode picks
+  it ([trials.md](trials.md)).
+- **Floors**: the tool turn keeps `TOOL_TURN_MIN_CHARS` (6,000) and a result
+  `TOOL_RESULT_MIN_CHARS` (1,500) however small the room, and history its floor of five
+  messages, whatever their size: three long questions can carry a billed send past its
+  setting. A small window can therefore still overflow: sizing never refuses a send, and
+  the overflow wording names it ([sending.md](sending.md) § The context window).
+- **What the turn can add**: the turn's cap is checked before each round, and a round's
+  calls share what the turn has left (`chat_runner.result_cap`): each result gets the
+  smaller of its cap and its share, never under the floor. A round can then pass the turn's
+  cap only by five floor-sized results (7,500 characters). Before this, one round of five
+  full results could add 1.25 turns on top of a turn just under its cap.
+
+The manifest records `history_budget_chars`, `tool_turn_chars`, `tool_result_chars` (null
+without tools) and `sizing`: `default`, `window`, `billed cap` or `local ceiling`. "What gets
+sent" names which one held the history. `_execute` takes the turn's cap from the send's
+`Sizing`, and `render_tool_result` a result's, through `analyst_tools.run_tool(max_chars=)`.
+
 ## Routes
 
 `backend/routers/chats.py`:
@@ -191,8 +235,8 @@ of the reply that made it (phase 2d), not against the notes as they are later.
   manifest the next send would use, the `budget` figures for it, and `context`: how the
   send sits in the model's context window (`window`, `source`, `prompt`, `reply_reserve`,
   `tool_reserve` and `state`: `ok`, `tight`, `over` or `unknown`), null with no provider.
-  `tight` reads Max tokens alone (`reply_reserve`). `tool_reserve`, `TOOL_TURN_MAX_CHARS` ÷ 4
-  when tools are offered, is what later tool rounds may add; it is shown, not counted, since
+  `tight` reads Max tokens alone (`reply_reserve`). `tool_reserve`, the send's tool turn
+  (§ Sizing to the window) ÷ 4 when tools are offered, is what later tool rounds may add; it is shown, not counted, since
   on an 8k model it would make every chat `tight` from the first message. See
   [sending.md](sending.md) § The context window.
 - Sending, resuming and cancelling a reply: [sending.md](sending.md) § Events and § Cancel,

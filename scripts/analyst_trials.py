@@ -33,6 +33,25 @@ for an action and pass on what the reply proposes. Nothing is confirmed: confirm
 GPU models or a vision captioner, and the e2e journeys cover that side. `actions-check`
 runs last: its finding exists only once the dataset holds a caption verdict, so one is
 written just before it, and the earlier conversations see the dataset as past runs did.
+
+History-recall mode (`--history-chars N`, follow-up batch A): instead of the conversations
+above, one chat is seeded with the same long prior conversation whatever N is
+(`--seed-chars`, 86,000 characters by default, just under the provisional ceiling), with
+three unique facts planted early (first ~10%), in the middle and late (last ~10%), and then
+asked about them one by one. N replaces `LOCAL_CEILING_CHARS` for the run, the most history a
+free/local provider gets (the window is still detected from the server, or typed on the
+`--from-db` provider), so runs at different N compare like for like: what the model keeps in
+recall, and how fast it answers, as the history grows. The trial provider is sent as not
+billed, so the billed cap never applies; a run whose `sizing` is not `window` or `local
+ceiling` measured the default 24,000 instead, and the summary says so. Expected outcome: at a
+ceiling that holds the whole seed all three answers contain their codename; at a smaller one
+the early fact, then the middle one, falls out of the history, and its question should fail
+or be answered "I don't know". That is the intended behaviour, not a model fault. A failure
+on a fact still inside the history, or an error (an overflow shows as the status), is the
+model's or the window's.
+
+    python scripts/analyst_trials.py --base-url http://localhost:1234/v1 --model qwen3-8b --history-chars 48000
+    python scripts/analyst_trials.py --from-db Strata --history-chars 96000 --pause 5 --out recall-96k.md
 """
 from __future__ import annotations
 
@@ -41,6 +60,7 @@ import asyncio
 import json
 import os
 import re
+import secrets
 import sqlite3
 import sys
 import tempfile
@@ -129,15 +149,65 @@ class Result:
     reply: str = ""
 
 
+@dataclass
+class RecallResult:
+    """One history-recall question: the answer and what the stored reply's manifest says."""
+
+    fact: str  # "early", "middle" or "late"
+    token: str
+    passed: bool = False
+    status: str = ""
+    error: str = ""
+    seconds: float = 0.0
+    tokens_in: int | None = None
+    tokens_out: int | None = None
+    estimated: bool = False
+    history_messages: int | None = None
+    history_dropped: int | None = None
+    history_budget_chars: int | None = None
+    sizing: str = ""
+    reply: str = ""
+
+
+# (position label, share of the seeded characters at which the fact is planted, what it names,
+# the sentence that plants it, with {tok} for the token).
+RECALL_FACTS = [
+    ("early", 0.05, "blue folder", "By the way, the codename for the blue folder is {tok}."),
+    ("middle", 0.50, "green ledger", "Please remember that the codename for the green ledger is {tok}."),
+    ("late", 0.95, "red toolbox", "One more thing: the codename for the red toolbox is {tok}."),
+]
+
+
+def recall_token() -> str:
+    """Unique and unguessable: a word from a short list plus random digits and letters."""
+    word = secrets.choice(["HERON", "OTTER", "FALCON", "LYNX", "MARTEN", "IBIS", "WREN", "STOAT"])
+    return f"{word}-{secrets.randbelow(900) + 100}{secrets.choice('QXZKJ')}"
+
+
+def filler_turn(i: int, size: int) -> str:
+    """Plain, varied dataset-talk of about `size` characters; it names no codename."""
+    topics = ["captions", "crop sizes", "the learning rate", "tag order", "duplicate shots",
+              "the trigger word", "regularisation images", "colour balance", "file naming", "the epoch count"]
+    out, n = [], 0
+    while n < size:
+        t = topics[(i * 7 + n // 40) % len(topics)]
+        sentence = f"Note {i}.{n // 40}: we looked at {t} again and agreed to revisit it after the next run."
+        out.append(sentence)
+        n += len(sentence) + 1
+    return " ".join(out)[:size]
+
+
 def provider_from_db(name: str) -> dict:
     db = REPO / "dataset_manager.db"
     con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
     row = con.execute(
-        "select base_url, api_key, default_model, max_tokens from openai_providers where name = ?", (name,)
+        "select base_url, api_key, default_model, max_tokens, context_tokens from openai_providers where name = ?",
+        (name,),
     ).fetchone()
     if row is None:
         sys.exit(f"No provider named {name!r} in the dev database.")
-    return {"base_url": row[0], "api_key": row[1] or "", "model": row[2] or "", "max_tokens": row[3]}
+    return {"base_url": row[0], "api_key": row[1] or "", "model": row[2] or "", "max_tokens": row[3],
+            "context_tokens": row[4]}
 
 
 async def seed_verdict(env, dataset_id: str) -> None:
@@ -265,6 +335,137 @@ async def trial(cfg: dict, pause: float, probe_only: bool = False) -> tuple[dict
     return probe, results
 
 
+async def history_trial(cfg: dict, pause: float, chars: int, seed_chars: int) -> tuple[dict, list[RecallResult]]:
+    """Seed a long conversation, then ask for the three planted facts (see the docstring)."""
+    from backend.models import ChatMessage
+    from backend.services import analyst_context
+    from backend.tests.conftest import API, api_env
+    from backend.tests.test_chat_send import _events
+
+    # `size_budgets` reads the module attribute at call time. The window is left alone.
+    analyst_context.LOCAL_CEILING_CHARS = chars
+    info: dict = {"chars": chars, "window": None, "window_source": ""}
+    results: list[RecallResult] = []
+    tokens = {label: recall_token() for label, *_ in RECALL_FACTS}
+
+    # Pairs of (user, assistant) turns of ~1000 characters, until `seed_chars`, the same for
+    # every N. A fact goes in the user turn where the running total first passes its share.
+    total = seed_chars
+    turn = 500
+    pairs = max(1, total // (2 * turn))
+    planted: dict[str, int] = {}
+    for label, share, _, _ in RECALL_FACTS:
+        planted[label] = min(pairs - 1, int(pairs * share))
+    seeded = []
+    for i in range(pairs):
+        user = filler_turn(2 * i, turn)
+        for label, _, _, sentence in RECALL_FACTS:
+            if planted[label] == i:
+                user = sentence.format(tok=tokens[label]) + " " + user
+        seeded.append(("user", user))
+        seeded.append(("assistant", filler_turn(2 * i + 1, turn)))
+
+    with tempfile.TemporaryDirectory() as tmp:
+        async with api_env(Path(tmp)) as env:
+            ds = await env.create_dataset("trial-recall")
+            # Not billed whatever the address: a local server on a LAN address reads as
+            # remote, and its history would be held at the billed 24,000 rather than N.
+            body = {"name": "trial", "base_url": cfg["base_url"], "api_key": cfg["api_key"],
+                    "default_model": cfg["model"], "max_tokens": cfg["max_tokens"], "timeout_s": 600,
+                    "billed": False}
+            if cfg.get("context_tokens"):
+                body["context_tokens"] = cfg["context_tokens"]
+            r = await env.client.post(f"{API}/providers/", json=body)
+            assert r.status_code == 201, r.text
+            provider_id = r.json()["id"]
+            r = await env.client.get(f"{API}/providers/{provider_id}/context-window")
+            if r.status_code == 200:
+                info["window"], info["window_source"] = r.json().get("tokens"), r.json().get("source") or ""
+            r = await env.client.post(f"{API}/datasets/{ds['id']}/chats", json={"provider_id": provider_id})
+            chat_id = r.json()["id"]
+            r = await env.client.patch(f"{API}/chats/{chat_id}", json={"privacy": SHARE_ALL})
+            assert r.status_code == 200, r.text
+
+            # An assistant row whose manifest marks no category as sent is withheld by nothing
+            # (`_sent_then` is empty), so the seeded replies reach the model as written.
+            manifest = {"categories": {c: {"sent": False} for c in SHARE_ALL}}
+            async with env.Session() as db:
+                for seq, (role, text) in enumerate(seeded):
+                    db.add(ChatMessage(
+                        chat_id=chat_id, seq=seq, role=role, content=text, status="complete",
+                        context_manifest=manifest if role == "assistant" else None,
+                    ))
+                await db.commit()
+            info["seeded_messages"], info["seeded_chars"] = len(seeded), sum(len(t) for _, t in seeded)
+
+            for n, (label, _, what, _) in enumerate(RECALL_FACTS):
+                if n and pause:
+                    await asyncio.sleep(pause)
+                res = RecallResult(label, tokens[label])
+                question = f"What is the codename for the {what}? Answer with the codename only."
+                t0 = time.monotonic()
+                r = await env.client.post(f"{API}/chats/{chat_id}/messages", json={"content": question})
+                res.seconds = time.monotonic() - t0
+                if r.status_code != 200:
+                    res.status, res.error = f"refused {r.status_code}", r.text[:200]
+                    results.append(res)
+                    continue
+                final = _events(r.text)[-1][1]
+                res.status = final["status"] + (f" ({final['error_kind']})" if final.get("error_kind") else "")
+                res.error = (final.get("error_detail") or "")[:200]
+                res.tokens_in, res.tokens_out = final.get("tokens_in"), final.get("tokens_out")
+                res.estimated = bool(final.get("tokens_estimated"))
+                res.reply = final.get("content") or ""
+                res.passed = (final["status"] == "complete" and not final.get("error_kind")
+                              and tokens[label] in res.reply.upper())
+                # The stored reply's manifest says what this send really carried.
+                from sqlalchemy import select
+                async with env.Session() as db:
+                    row = (await db.execute(
+                        select(ChatMessage).where(ChatMessage.chat_id == chat_id, ChatMessage.role == "assistant")
+                        .order_by(ChatMessage.seq.desc()).limit(1)
+                    )).scalar_one()
+                m = row.context_manifest or {}
+                res.history_messages = m.get("history_messages")
+                res.history_dropped = m.get("history_dropped")
+                res.history_budget_chars = m.get("history_budget_chars")
+                res.sizing = m.get("sizing") or ""
+                results.append(res)
+    return info, results
+
+
+def history_report(cfg: dict, info: dict, results: list[RecallResult]) -> str:
+    lines = [
+        f"# Analyst history-recall trial: `{cfg['model'] or '(provider default)'}`",
+        "",
+        f"Provider: {cfg['base_url']} · Max tokens {cfg['max_tokens']}",
+        "",
+        f"History ceiling N: **{info['chars']:,} characters** · window detected: "
+        f"{info['window'] or 'unknown'} tokens ({info['window_source'] or 'no source'}) · "
+        f"seeded {info.get('seeded_messages', 0)} messages, {info.get('seeded_chars', 0):,} characters",
+        "",
+        "A fact that fell out of the history is expected to fail: that is the ceiling working, not a model fault.",
+        "",
+        "| Fact | Token | Recalled | Status | Seconds | Tokens in / out | History kept | History dropped | History budget | Sizing |",
+        "|---|---|---|---|---|---|---|---|---|---|",
+    ]
+    for r in results:
+        tokens = f"{r.tokens_in} / {r.tokens_out}{' (est.)' if r.estimated else ''}" if r.tokens_in is not None else "—"
+        lines.append(
+            f"| {r.fact} | {r.token} | {'yes' if r.passed else 'no'} | {r.status} | {r.seconds:.1f} | {tokens} | "
+            f"{r.history_messages if r.history_messages is not None else '—'} | "
+            f"{r.history_dropped if r.history_dropped is not None else '—'} | "
+            f"{r.history_budget_chars if r.history_budget_chars is not None else '—'} | {r.sizing or '—'} |"
+        )
+    lines.append("")
+    for r in results:
+        lines += [f"## {r.fact}", ""]
+        if r.error:
+            lines += [f"Error: {r.error}", ""]
+        lines += ["```text", r.reply.strip() or "(no text)", "```", ""]
+    return "\n".join(lines)
+
+
 def report(cfg: dict, probe: dict, results: list[Result]) -> str:
     verdict = {True: "passed", False: "failed", None: "no verdict"}[probe.get("ok")]
     lines = [
@@ -305,6 +506,12 @@ def main() -> None:
     ap.add_argument("--pause", type=float, default=0.0, help="seconds between conversations, for a rate-limited tier")
     ap.add_argument("--out", type=Path, help="also write the report here")
     ap.add_argument("--probe-only", action="store_true", help="run the tool-call probe and stop")
+    ap.add_argument("--history-chars", type=int, metavar="N",
+                    help="history-recall trial instead of the conversations: cap history at N characters "
+                         "(try 24000, 48000, 96000)")
+    ap.add_argument("--seed-chars", type=int, default=86_000, metavar="S",
+                    help="with --history-chars: the seeded conversation's size, the same for every N "
+                         "(default 86000)")
     args = ap.parse_args()
 
     cfg = provider_from_db(args.from_db) if args.from_db else {"base_url": "", "api_key": "", "model": "", "max_tokens": None}
@@ -321,6 +528,22 @@ def main() -> None:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")  # the report's · and — on a Windows console
     os.chdir(REPO / "backend")  # as check_migrations.py does: some migrations import backend.*
+    if args.history_chars:
+        if args.history_chars < 2000:
+            sys.exit("--history-chars must be at least 2000.")
+        info, recall = asyncio.run(history_trial(cfg, args.pause, args.history_chars, args.seed_chars))
+        text = history_report(cfg, info, recall)
+        print(text)
+        if args.out:
+            args.out.write_text(text, encoding="utf-8")
+        sizing = sorted({r.sizing for r in recall if r.sizing})
+        print(json.dumps({"history_chars": args.history_chars, "seed_chars": args.seed_chars,
+                          "window": info["window"], "sizing": sizing,
+                          "recalled": {r.fact: r.passed for r in recall}, "of": len(recall)}))
+        if not set(sizing) & {"window", "local ceiling"}:
+            print(f"Note: sizing was {sizing or 'not recorded'}, so N did not apply; type the "
+                  "provider's context size, or check the server reports one.")
+        return
     probe, results = asyncio.run(trial(cfg, args.pause, args.probe_only))
     text = report(cfg, probe, results)
     print(text)

@@ -8,9 +8,28 @@ from backend.schemas import UtcDatetime
 # What the analyst's context can carry, each behind its own toggle. The chat never sends
 # `images`: it reads captions, not pixels, and a request to turn it on is refused. Only
 # the caption check sends images, under the provider's own `send_images` switch.
-PrivacyCategory = Literal["numbers", "identity", "notes", "tags", "captions", "file_names", "images"]
-PRIVACY_CATEGORIES: tuple[str, ...] = ("numbers", "identity", "notes", "tags", "captions", "file_names", "images")
+# `sources` is image source names and custom license text, sent only by `source_stats`.
+PrivacyCategory = Literal["numbers", "identity", "notes", "tags", "captions", "file_names", "sources", "images"]
+PRIVACY_CATEGORIES: tuple[str, ...] = (
+    "numbers", "identity", "notes", "tags", "captions", "file_names", "sources", "images",
+)
 RESERVED_CATEGORIES = frozenset({"images"})
+# A category added after users had saved their own sets, and the one its value follows in
+# a set saved without it. A saved set is the user's word: one narrowed to numbers only
+# before Sources existed must stay narrowed, not take the free provider's "everything"
+# default for the newcomer. The UI saves the whole set, so the next toggle stores it.
+LATER_CATEGORIES: dict[str, str] = {"sources": "file_names"}
+
+
+def lay_override(base: dict[str, bool], override: dict | None) -> None:
+    """Lay a saved privacy set over `base` in place: its known categories win, and a
+    `LATER_CATEGORIES` entry it lacks follows its kin's value in the result."""
+    if not override:
+        return
+    base.update({k: bool(v) for k, v in override.items() if k in PRIVACY_CATEGORIES})
+    for later, kin in LATER_CATEGORIES.items():
+        if later not in override:
+            base[later] = base[kin]
 
 
 def check_privacy(value: dict[str, bool] | None) -> dict[str, bool] | None:

@@ -1,7 +1,7 @@
 """The analyst's read-only tools and their privacy filter (M12 phase 3c).
 
 The privacy test is the phase 2 sentinel test carried over to the tools: a dataset whose
-every category carries its own sentinel, every tool call run under all 64 combinations of
+every category carries its own sentinel, every tool call run under all 128 combinations of
 toggles. A tool needing a category that is off is not offered and refuses to run; a tool
 that runs never sends a disabled category's sentinel, never an absolute path, and never a
 column the tools do not read.
@@ -27,9 +27,11 @@ from backend.services.analyst_tools import TOOLS, offered, run_tool, tool_specs
 from backend.tests.conftest import API, api_env, png_bytes, run, upload_image, wait_for_job
 from backend.utils import ALLOWED_FLAG_KEYS
 
-TOGGLES = ("numbers", "identity", "notes", "tags", "captions", "file_names")
+TOGGLES = ("numbers", "identity", "notes", "tags", "captions", "file_names", "sources")
 ALL_ON = {c: c != "images" for c in PRIVACY_CATEGORIES}
-NEVER = ("PROVSENT", "SUBSENT", "LICSENT")
+# Source names and custom licenses are `sources` (PROVSENT, LICSENT); source URLs and
+# attributions are never read by any tool.
+NEVER = ("SUBSENT", "URLSENT", "ATTRSENT")
 
 
 def _privacy(on: set[str]) -> dict[str, bool]:
@@ -52,7 +54,8 @@ async def _seed(env) -> tuple[str, str, str]:
     snapshot named and described with sentinels, an image added after it and a second
     snapshot. Returns (dataset id, first snapshot id, a finding id with a filter)."""
     await env.client.patch(f"{API}/settings/thresholds", json={"versioning_mode": "manual"})
-    ds = await env.create_dataset("IDENTSENT_name", source_name="PROVSENT_source", license="other:LICSENT")
+    ds = await env.create_dataset("IDENTSENT_name", source_name="PROVSENT_source", license="other:LICSENT",
+                                  source_url="https://example.com/URLSENT_ds", attribution="ATTRSENT_ds")
     names = []
     for i, colour in enumerate([(200, 10, 10), (10, 200, 10), (10, 10, 200), (90, 90, 90)]):
         img = await upload_image(env, ds["id"], name=f"FILESENT_{i}.png", data=png_bytes(colour),
@@ -68,6 +71,8 @@ async def _seed(env) -> tuple[str, str, str]:
         for img in (await db.execute(select(Image).where(Image.dataset_id == ds["id"]))).scalars():
             img.caption_text = captions[img.filename]
             img.source_name = "PROVSENT_img"
+            img.source_url = "https://example.com/URLSENT_img"
+            img.attribution = "ATTRSENT_img"
         await db.commit()
     r = await env.client.post(f"{API}/datasets/{ds['id']}/health/dismiss",
                               json={"finding_id": "small_dataset", "reason": "NOTESENT_dismiss"})
@@ -92,6 +97,8 @@ def _calls(first: str, filtered: str) -> list[tuple[str, dict]]:
         ("tag_stats", {}),
         ("tag_stats", {"contains": "once"}),
         ("compare_snapshot", {"version_id": first}),
+        ("source_stats", {}),
+        ("source_stats", {"limit": 1}),
     ]
 
 
@@ -127,7 +134,8 @@ def test_each_schema_names_its_models_fields():
 
 
 def test_a_tool_is_offered_only_with_its_categories():
-    assert [t.name for t in offered(_privacy({"numbers"}))] == ["list_snapshots", "get_finding", "compare_snapshot"]
+    assert [t.name for t in offered(_privacy({"numbers"}))] == [
+        "list_snapshots", "get_finding", "compare_snapshot", "source_stats"]
     assert [t.name for t in offered(_privacy({"captions"}))] == ["sample_captions"]
     assert [t.name for t in offered(_privacy({"tags"}))] == ["tag_stats"]
     assert offered(_privacy(set())) == []
@@ -154,6 +162,11 @@ def test_render_filters_cleans_and_caps():
     body = out.text.split(DATA_OPEN, 1)[1].split(DATA_CLOSE, 1)[0]
     assert "a caption" in body and "red (3)" in body and DATA_CLOSE not in body
     assert out.text.count(DATA_CLOSE) == 1
+    # Sources are dataset text: in the data block when on, counted by name when off.
+    src = [ContextItem("sources", "a site", prefix="Source: ", suffix=" (2 images)")]
+    assert "- Source: a site (2 images)\n" + DATA_CLOSE in render_tool_result("t", src, ALL_ON).text
+    off = render_tool_result("t", src, _privacy({"numbers"}))
+    assert "a site" not in off.text and "Not shared in this chat: 1 sources." in off.text
     # With the label's category on, the label is cleaned too.
     out = render_tool_result("t", items, ALL_ON)
     assert "- file.png: a caption" in out.text and "file_names" in out.categories
@@ -200,7 +213,8 @@ def test_no_tool_sends_a_disabled_category(tmp_path):
                         assert not out.error, (name, args, on, text)
                     assert set(out.categories) <= on, (name, on, out.categories)
                     for sentinel, category in (("identsent", "identity"), ("notesent", "notes"),
-                                               ("capsent", "captions"), ("filesent", "file_names")):
+                                               ("capsent", "captions"), ("filesent", "file_names"),
+                                               ("provsent", "sources"), ("licsent", "sources")):
                         if category not in on:
                             assert sentinel not in text, (name, args, sorted(on), sentinel)
                     # Tags are written in captions, so captions on reveals them too.
@@ -208,12 +222,15 @@ def test_no_tool_sends_a_disabled_category(tmp_path):
                         assert "tagsent" not in text, (name, args, sorted(on))
                     for never in NEVER:
                         assert never.lower() not in text, (name, never)
+                    # Provenance reaches the model through source_stats alone.
+                    if name != "source_stats":
+                        assert "provsent" not in text and "licsent" not in text, (name, sorted(on))
                     assert root.lower() not in text and root.replace("\\", "/").lower() not in text
                     if len(on) == len(TOGGLES):
                         seen_all_on += text
             # And with everything on, every sentinel does reach the model somewhere.
             for sentinel in ("identsent_snap", "identsent_desc", "notesent_dismiss", "capsent",
-                             "filesent_new.png", "tagsent_once"):
+                             "filesent_new.png", "tagsent_once", "provsent_img", "provsent_source", "licsent"):
                 assert sentinel in seen_all_on, sentinel
 
     run(scenario())
@@ -257,6 +274,52 @@ def test_the_tools_report_what_they_find(tmp_path):
             assert f"Snapshot {first}" in cmp and "had 4 images; now 5" in cmp
             assert "1 images added, 0 removed" in cmp and "added: filesent_new.png" in cmp
             assert "Findings since then" in cmp or "No finding changed" in cmp
+
+            # The four seeded images name their own source; the one added later inherits
+            # the dataset's. None has a license, so all five inherit the custom one.
+            src = (await _run(env, ds_id, "source_stats", {}, ALL_ON)).text
+            assert "5 images, 2 distinct sources, 1 distinct licenses" in src
+            assert "Custom license: LICSENT (5 images)" in src
+            assert src.index("Source: PROVSENT_img (4 images)") < src.index("Source: PROVSENT_source (1 images)")
+            assert "1 more sources covering 1 images." in (
+                await _run(env, ds_id, "source_stats", {"limit": 1}, ALL_ON)).text
+
+    run(scenario())
+
+
+def test_source_stats_resolves_defaults_and_withholds_names(tmp_path):
+    """NULL and "" both inherit the dataset's default; Crucible's license ids go out as
+    numbers with their label, a custom license and every source name only under Sources."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            empty = await env.create_dataset("empty")
+            out = await _run(env, empty["id"], "source_stats", {}, ALL_ON)
+            assert not out.error and "0 images, 0 distinct sources" in out.text
+
+            ds = await env.create_dataset("lic", license="CC-BY-4.0")
+            for i in range(5):
+                await upload_image(env, ds["id"], name=f"img_{i}.png", data=png_bytes((i * 40, 10, 10)))
+            # A legacy lower-case id joins its canonical bucket; a blank source is none.
+            values = [(None, None), ("", "  "), ("other:Hand typed", "site A"), ("no-license", "site A "),
+                      ("cc-by-4.0", "")]
+            async with env.Session() as db:
+                rows = (await db.execute(select(Image).where(Image.dataset_id == ds["id"])
+                                         .order_by(Image.filename))).scalars().all()
+                for img, (lic, src) in zip(rows, values):
+                    img.license, img.source_name = lic, src
+                await db.commit()
+
+            text = (await _run(env, ds["id"], "source_stats", {}, ALL_ON)).text
+            assert "CC BY 4.0 (CC-BY-4.0): 3 images" in text
+            assert "No license granted (no-license): 1 images" in text
+            assert "Custom license: Hand typed (1 images)" in text
+            assert "Source: site A (2 images)" in text and "No source recorded: 3 images" in text
+
+            off = await _run(env, ds["id"], "source_stats", {}, _privacy({"numbers"}))
+            assert not off.error and off.categories == ["numbers"]
+            assert "CC BY 4.0 (CC-BY-4.0): 3 images" in off.text and "No source recorded: 3 images" in off.text
+            assert "site A" not in off.text and "Hand typed" not in off.text
+            assert "Not shared in this chat: 2 sources." in off.text and DATA_OPEN not in off.text
 
     run(scenario())
 

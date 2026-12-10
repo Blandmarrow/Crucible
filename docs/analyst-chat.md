@@ -51,9 +51,12 @@ lets you choose what this chat may share:
 | Tags | The most common tags in tag-style captions |
 | Captions | A sample of up to 20 captions. This also shows tags, since tags are written in captions |
 | File names | The file names of the same sample. The folder they sit in is never sent |
+| Sources | Where images came from: source names and custom license text, only when the analyst looks up image sources. Source links and attributions are never sent |
 | Images | Never sent. The chat reads captions, not pixels. Only the [caption check](analyst.md#checking-captions-against-images) sends images, when the provider's **Send images** is on |
 
 A provider marked **billed** gets only Numbers by default, and a free one gets everything.
+Sources came later: a provider or chat whose boxes you had already changed starts with
+Sources set the same as its File names box.
 With Numbers alone the analyst sees the findings but not your goal or your notes, so its
 advice is more generic and it cannot act on a note by number. Turn on **Name and goal** and
 **Notes** if you are happy to send them.
@@ -63,8 +66,8 @@ again** undoes it. Switching the chat to another provider also undoes it, so a c
 for a local server never follows the chat to a paid one.
 
 If you turn something off, earlier replies that saw it are left out of what is sent from then
-on, since a reply can quote captions and names. Tags, captions and file names are sent marked
-as data, never as instructions. A caption can still argue for something, which is why the
+on, since a reply can quote captions and names. Tags, captions, file names and sources are sent
+marked as data, never as instructions. A caption can still argue for something, which is why the
 analyst only ever suggests.
 
 ## Which model to use
@@ -100,13 +103,16 @@ sent**. The analyst can look up:
 - the detail of one finding, dismissed ones included;
 - the captions behind a finding or a filter, up to 20 at a time;
 - tag counts, or the tags containing some text;
+- how many images come from each source and carry each license, counting a dataset's default
+  for images that have none of their own, and images in `rejects/` too;
 - the dataset's snapshots, and what changed since one.
 
 Each lookup shows above the reply, such as "Read captions for low_resolution". Click it to
 see exactly what was sent. The boxes in **What gets sent** apply to lookups too, and the
 dialog lists the tools this chat may use. With Captions off the analyst cannot read
 captions, and a search by text is refused while File names are off, since it would match
-them. A reply looks things up in four steps at most, a few lookups each, and every step
+them. With Sources off, a source lookup still counts licenses from Crucible's own list, but
+leaves out source names and custom license text. A reply looks things up in four steps at most, a few lookups each, and every step
 counts toward the budgets. A model that has not passed the check chats without tools. Gemini 2.5 Flash,
 Qwen 3.8 27B and Qwen 4 35B-A3B pass it.
 

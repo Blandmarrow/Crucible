@@ -180,6 +180,11 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
   (`muse-glimmer-30b` in LM Studio, found 2026-12-10; record:
   `docs/dev/analyst/caption-check-job.md` § The logprobs probe). Reproduce in the app first;
   whether it blocks the final PR is the user's call.
+- [x] The `source_stats` tool and a Sources privacy toggle: image counts by resolved source
+  and license, found missing in a live chat on 2026-12-10. The user's rulings of that day: a
+  tool only, no context section; Sources follows the billed default like the other boxes
+  (record: `docs/dev/analyst/tool-registry.md`, `docs/dev/analyst/chat.md` § The categories):
+  PR #225 into `feat/analyst`, 2026-12-10.
 - [ ] The final PR from `feat/analyst` to `main`, with the user docs complete.
 
 ## Waiting

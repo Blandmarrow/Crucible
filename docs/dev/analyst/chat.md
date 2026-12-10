@@ -47,6 +47,13 @@ What a chat may send is decided by, in order:
 3. **The chat's override**, `chats.privacy`, laid on top by
    `analyst_context.effective_privacy`. With no provider, the billed defaults apply.
 
+**A category added later follows its kin in a set saved without it.** Both overrides are laid
+on by `schemas.chat.lay_override`. A saved set that lacks a `LATER_CATEGORIES` entry
+(`sources`, added 2026-12-10) gives it the value of its kin (`file_names`), not the default:
+the UI saves the whole set, so every set saved before Sources lacks it, and the free default
+would have switched Sources on in a set the user had narrowed to numbers only. With no saved
+set the default applies as for any category. The next toggle saves the newcomer outright.
+
 **A chat's override never outlives the server it was chosen for.** A "send everything" picked
 for a local server must not follow the chat to a paid one, so three paths clear it:
 
@@ -110,6 +117,7 @@ What each category sends:
 | `tags` | The top 30 tags over tag-style captions, the ones in nearly every caption, examples used once |
 | `captions` | A sample of up to 20 captions, each cut to 300 characters |
 | `file_names` | The sample's base file names |
+| `sources` | Nothing in the context: only the `source_stats` tool sends it, as source names and custom (`other:`) license text ([tool-registry.md](tool-registry.md)). Source URLs and attributions are never sent |
 
 Five rules hold the filter together:
 
@@ -118,11 +126,11 @@ Five rules hold the filter together:
   words or fixed labels. `tag_everywhere` and `tags_once` carry tag names there, and tag names
   belong to `tags`. A new finding that puts dataset text in `numbers` is dropped by default,
   not leaked; add its key to an allowlist only if the text is Crucible's own.
-- **Tags, captions and file names are untrusted.** They come from scrapers, sidecars and
+- **Tags, captions, file names and sources are untrusted.** They come from scrapers, sidecars and
   captioners, so they sit in one `<dataset-data>` block that the prompt calls data. A caption
   can still argue for an action, which is why every proposal and action waits for the user.
 - **Every string Crucible did not write goes through `_clean`**: the name, the goal, notes,
-  tags, captions and file names. It folds the text to one line, so it cannot forge a heading
+  tags, captions, file names and sources. It folds the text to one line, so it cannot forge a heading
   or list item. It applies NFKC (fullwidth `＜` becomes `<`) and drops format characters (a
   zero-width space hides the delimiter from a match). It swaps `<` and `>` for `‹ ›` and
   breaks the delimiter's name however it is spelled, so data can neither close the block nor
@@ -191,12 +199,13 @@ of the reply that made it (phase 2d), not against the notes as they are later.
 ## Tests
 
 - `backend/tests/test_analyst_context.py`. The privacy test seeds a sentinel string in every
-  category, and an earlier reply that quotes them all. It builds the context under all 64
+  category, and an earlier reply that quotes them all. It builds the context under all 128
   combinations of toggles, once through the chat's override and once through the
   provider's. A disabled category's sentinel must be absent, an enabled one's present, and
   the earlier reply withheld unless everything is on. Two things must never appear: the
   datasets folder's absolute path, in either spelling, and sentinels in columns the context
-  does not read (provenance, licence, subfolder). Both tag findings fire, so the `numbers`
+  does not read (provenance, licence, subfolder): Sources has no context section, so its
+  manifest entry is never sent. Both tag findings fire, so the `numbers`
   allowlist is exercised. Also covered: delimiter tricks (zero-width, fullwidth, entity,
   Unicode hyphen), newlines in the goal and a file name, the sample, the delta, note
   numbering and the history rules.

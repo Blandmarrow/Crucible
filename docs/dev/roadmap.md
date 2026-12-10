@@ -37,7 +37,7 @@ restates its stages.
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done.
 
-1. **The review's doc corrections and the four queued splits are this PR** into
+1. **The review's doc corrections and the four queued splits are PR #223** into
    `feat/analyst`, from `docs/m12-corrections`, Opus-reviewed. Merge once CI is green and the
    user agrees. Only the roadmap's own seam is left in `docs/dev/pending-splits.md`.
 2. **The review pass's wrap-up**, its own small PR: fold the plan's rulings into an
@@ -169,7 +169,7 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
     and shutdown, `docs/dev/analyst/actions.md` § The job): PR #222 into `feat/analyst`,
     2026-12-10.
   - [x] The doc corrections, with the four queued doc splits (record: the boxes' own notes;
-    `docs/dev/roadmap-archive/splits-executed.md`): this PR into `feat/analyst`, 2026-12-10.
+    `docs/dev/roadmap-archive/splits-executed.md`): PR #223 into `feat/analyst`, 2026-12-10.
 - [ ] The final PR from `feat/analyst` to `main`, with the user docs complete.
 
 ## Waiting

@@ -275,7 +275,7 @@ Shipped, and not mentioned where a user would look:
 
 - [x] `docs/dev/roadmap.md` § Later says one docs seam is queued; `docs/dev/pending-splits.md`
   holds four (`README.md`, `docs/captioning.md`, `docs/dev/analyst/caption-check.md` and the
-  roadmap itself). Fixed: this PR ran all but the roadmap's.
+  roadmap itself). Fixed: PR #223 ran all but the roadmap's.
 - Decision 21 still lacks the review pass's rulings. That is the roadmap's open wrap-up box,
   not drift.
 

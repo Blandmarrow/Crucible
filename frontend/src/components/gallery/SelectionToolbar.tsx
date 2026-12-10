@@ -776,7 +776,7 @@ export default function SelectionToolbar({ datasetId, subfolders = [] }: Props) 
           )}
         <div className="w-px h-4 bg-line-2 shrink-0" />
 
-        <div ref={midRef} className="flex items-center gap-2" style={{ flex: "1 1 0", minWidth: compact ? moreWidths.compact : moreWidths.full }}>
+        <div ref={midRef} className="flex items-center justify-center gap-2" style={{ flex: "1 1 0", minWidth: compact ? moreWidths.compact : moreWidths.full }}>
           {onBar.map((id) => {
             const a = actionDefs[id];
             return (

@@ -37,7 +37,7 @@ restates its stages.
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done.
 
-1. **The caption check's temperature is a PR** into `feat/analyst`, from
+1. **The caption check's temperature is PR #224** into `feat/analyst`, from
    `fix/check-temperature`: the call sends none, by the user's ruling of 2026-12-10,
    live-checked on Strata. Merge once CI is green and the user agrees.
 2. **The review pass's wrap-up**, its own small PR: fold the plan's rulings into an
@@ -172,9 +172,10 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
     2026-12-10.
   - [x] The doc corrections, with the four queued doc splits (record: the boxes' own notes;
     `docs/dev/roadmap-archive/splits-executed.md`): PR #223 into `feat/analyst`, 2026-12-10.
-- [ ] The caption check sends no temperature, so the model's own setting applies (the user's
+- [x] The caption check sends no temperature, so the model's own setting applies (the user's
   ruling of 2026-12-10, in decision 21's amendment of that day; record:
-  `docs/dev/analyst/caption-check-job.md` § The job), live-checked on Strata.
+  `docs/dev/analyst/caption-check-job.md` § The job), live-checked on Strata: PR #224 into
+  `feat/analyst`, 2026-12-10.
 - [ ] The final PR from `feat/analyst` to `main`, with the user docs complete.
 
 ## Waiting

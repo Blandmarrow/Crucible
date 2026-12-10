@@ -60,7 +60,8 @@ without the route remounting.
 
 ## The layout
 
-The review pass's ruling 3 (`docs/dev/review-pass-plan/README.md`), from the user's mockup.
+The review pass's ruling 3 (`docs/dev/decisions/21-dataset-analyst.md`'s amendment of
+2026-12-09), from the user's mockup.
 Top to bottom: the header ("Checked …" from `computed_at` via `formatTimeAgo`, Check again,
 Ask the analyst); `SummaryTiles`; `GoalCard`; then two flex columns, the findings (grow 999,
 basis 560 px) and `NotesRail` (grow 1, basis 340 px, no max width), so the rail stays near its

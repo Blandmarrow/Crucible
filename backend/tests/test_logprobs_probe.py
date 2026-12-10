@@ -245,6 +245,23 @@ def test_a_4xx_on_the_plain_request_is_a_stored_failure(fake_llm, tmp_path):
     run(scenario())
 
 
+def test_a_rejection_keeps_the_servers_own_reason(fake_llm, tmp_path):
+    """Gemini's OpenAI-compatible endpoint wraps its 400 in a list, which the openai SDK
+    does not read: the stored detail must still carry Google's message, not a bare code."""
+    gemini = [{"error": {"code": 400, "status": "INVALID_ARGUMENT",
+                         "message": 'Invalid JSON payload received. Unknown name "logprobs": Cannot find field.'}}]
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            p = await _provider(env)
+            fake_llm.replies.extend([Reply(status=400, error=gemini), Reply(status=400, error=gemini)])
+            r = await _probe(env, p["id"])
+            assert r.status_code == 200 and r.json()["ok"] is False
+            assert 'Unknown name "logprobs"' in r.json()["detail"]
+
+    run(scenario())
+
+
 def test_a_server_error_is_no_verdict(fake_llm, tmp_path):
     async def scenario():
         async with api_env(tmp_path) as env:

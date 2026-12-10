@@ -193,7 +193,7 @@ class Reply:
     tool_calls: list[ToolCall] | None = None
     usage: bool = True  # False: no usage, even when the request asks for it
     status: int = 200
-    error: dict | None = None  # the OpenAI-shaped body of a non-200
+    error: dict | list | None = None  # the body of a non-200: OpenAI-shaped, or Gemini's list
     chunk_size: int = 8  # characters per streamed content chunk
     chunk_delay: float = 0.0
     stall_after: int | None = None  # content chunks streamed before a stall (capped at all of them)

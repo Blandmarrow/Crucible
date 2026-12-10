@@ -48,6 +48,24 @@ class NoChoices(Exception):
     """The server's reply had no choices."""
 
 
+def _status_text(exc: openai.APIStatusError) -> str:
+    """`str(exc)`, plus the server's own message where the SDK left it out. Gemini's
+    OpenAI-compatible endpoint wraps its error in a list (`[{"error": {"message": …}}]`),
+    which the SDK does not read, so the stored detail was a bare "Error code: 400" with
+    Google's reason ("Unknown name "logprobs"") thrown away."""
+    text = str(exc)
+    body = getattr(exc, "body", None)
+    if isinstance(body, list) and body:
+        body = body[0]
+    message = None
+    if isinstance(body, dict):
+        error = body.get("error", body)
+        message = error.get("message") if isinstance(error, dict) else error
+    if isinstance(message, str) and message.strip() and message not in text:
+        text = f"{text}: {message.strip()[:300]}"
+    return text
+
+
 async def _record_usage(cfg, response, estimate_in: int) -> None:
     from backend.database import AsyncSessionLocal
 
@@ -97,7 +115,7 @@ async def ask(cfg, model: str, url: str, text: str, extra: dict | None, cap: int
                 if own:
                     await client.close()
     except openai.APIStatusError as exc:
-        message = chat_runner.scrub(str(exc), cfg.api_key)
+        message = chat_runner.scrub(_status_text(exc), cfg.api_key)
         refused = 400 <= exc.status_code < 500
         if exc.status_code in (400, 422):
             raise Rejected(message) from exc

@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 
+import pytest
 from sqlalchemy import select
 
 from backend.models import ChatMessage, Image, LlmUsage
@@ -107,6 +108,12 @@ def test_usage_counts_hidden_reasoning_as_output():
     # A server without a total keeps its completion count.
     assert usage_tokens(U(prompt_tokens=16, completion_tokens=57, total_tokens=None)) == (16, 57)
     assert usage_tokens(U()) == (None, None)
+    # A total smaller than the prompt, or a negative count: never a negative output,
+    # which would lower the sum a billed budget is held to.
+    assert usage_tokens(U(prompt_tokens=900, completion_tokens=None, total_tokens=40)) == (900, 0)
+    assert usage_tokens(U(prompt_tokens=900, completion_tokens=57, total_tokens=40)) == (900, 57)
+    assert usage_tokens(U(prompt_tokens=16, completion_tokens=-5, total_tokens=None)) == (16, 0)
+    assert usage_tokens(U(prompt_tokens=-900, completion_tokens=10, total_tokens=None)) == (0, 10)
 
 
 def test_finding_references_and_the_related_strip(fake_llm, tmp_path):
@@ -461,6 +468,79 @@ def test_startup_sweep_and_dataset_delete_mid_reply(fake_llm, tmp_path):
     run(scenario())
 
 
+@pytest.mark.parametrize("what", ["chat", "dataset"])
+def test_a_delete_waits_for_a_send_that_is_still_starting(fake_llm, tmp_path, monkeypatch, what):
+    """A send inside `_start` has no run to stop yet. The delete used to go ahead, and the
+    send then failed on its own INSERT into a chat that was gone."""
+    real = chat_runner.context_window.detect
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds, _p, chat_id = await _setup(env)
+            inside, release = asyncio.Event(), asyncio.Event()
+
+            async def held(provider, model):
+                inside.set()
+                await release.wait()
+                return await real(provider, model)
+
+            monkeypatch.setattr(chat_runner.context_window, "detect", held)
+            fake_llm.replies.append(_slow_reply())
+            sending = asyncio.create_task(_send(env, chat_id, "Go"))
+            await asyncio.wait_for(inside.wait(), 5)
+            url = f"{API}/chats/{chat_id}" if what == "chat" else f"{API}/datasets/{ds['id']}"
+            deleting = asyncio.create_task(env.client.delete(url))
+            await asyncio.sleep(0.3)
+            assert not deleting.done()  # it waits for the send to settle
+            release.set()
+            r, _events = await sending
+            assert r.status_code == 200, r.text
+            assert (await deleting).status_code == 204
+            assert chat_runner.active_for_chat(chat_id) is None and not chat_runner._starting
+            assert not chat_runner._deleting_chats and not chat_runner._deleting_datasets
+            async with env.Session() as db:
+                assert (await db.execute(select(ChatMessage))).scalars().all() == []
+
+    run(scenario())
+
+
+@pytest.mark.parametrize("what", ["chat", "dataset"])
+def test_a_send_is_refused_while_its_chat_is_being_deleted(fake_llm, tmp_path, monkeypatch, what):
+    """The delete stops the reply it found, then awaits its own DELETE. A send that began
+    in between had nothing waiting for it: it failed on its INSERT, or ran a billed call
+    against rows the cascade was about to remove."""
+    real_stop = chat_runner._stop
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds, _p, chat_id = await _setup(env)
+            stopping, release = asyncio.Event(), asyncio.Event()
+
+            async def held(run_, *, by_user):
+                await real_stop(run_, by_user=by_user)
+                stopping.set()
+                await release.wait()
+
+            monkeypatch.setattr(chat_runner, "_stop", held)
+            fake_llm.replies.append(_slow_reply())
+            run_ = await _start_direct(env, chat_id)
+            await _until(lambda: len(run_.text) > 10)
+            url = f"{API}/chats/{chat_id}" if what == "chat" else f"{API}/datasets/{ds['id']}"
+            deleting = asyncio.create_task(env.client.delete(url))
+            await asyncio.wait_for(stopping.wait(), 5)
+            # The first reply is stopped and the delete has not committed: the gap.
+            r, _events = await _send(env, chat_id, "Again")
+            assert r.status_code == 409 and r.json()["detail"] == chat_runner.DELETING_MSG
+            assert len(fake_llm.requests) == 1
+            release.set()
+            assert (await deleting).status_code == 204
+            assert not chat_runner._deleting_chats and not chat_runner._deleting_datasets
+            async with env.Session() as db:
+                assert (await db.execute(select(ChatMessage))).scalars().all() == []
+
+    run(scenario())
+
+
 def test_shutdown_marks_replies_interrupted(fake_llm, tmp_path):
     async def scenario():
         async with api_env(tmp_path) as env:
@@ -557,6 +637,38 @@ def test_a_caption_stop_drops_requests_still_waiting_for_a_slot(fake_llm, tmp_pa
             assert job["status"] == "cancelled", job
             assert len(fake_llm.requests) == 1
             assert (job.get("result_data") or {}).get("failed_count", 0) == 0
+            await run_.task
+
+    run(scenario())
+
+
+def test_a_caption_stop_with_every_request_waiting_still_ends_cancelled(fake_llm, tmp_path, monkeypatch):
+    """One image, so its request has started and waits for the slot: nothing is left
+    unstarted, `calls.stopped` stays False, and the job used to end `completed` with the
+    image skipped and uncounted. An automated run then moved on to its next stage."""
+    monkeypatch.setattr(chat_runner, "IDLE_S", 1.5)
+    monkeypatch.setattr(llm_limiter, "STOP_POLL_S", 0.05)
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds, prov, chat_id = await _setup(env, max_concurrent=1)
+            (img,) = (await env.client.get(f"{API}/images/", params={"dataset_id": ds["id"]})).json()
+            fake_llm.replies.append(Reply(text=FAKE_REPLY, stall_after=1))
+            run_ = await _start_direct(env, chat_id)
+            await _until(lambda: len(fake_llm.requests) == 1 and run_.text)
+
+            r = await env.client.post(f"{API}/captioning/run", json={
+                "dataset_id": ds["id"], "image_ids": [img["id"]],
+                "model": f"openai_compat:{prov['id']}:fake-vision", "overwrite": True,
+            })
+            job_id = r.json()["job_id"]
+            await asyncio.sleep(0.3)
+            assert (await env.client.delete(f"{API}/jobs/{job_id}")).status_code == 204
+            job = await wait_for_job(env, job_id)
+            assert job["status"] == "cancelled", job
+            assert len(fake_llm.requests) == 1
+            async with env.Session() as db:
+                assert (await db.get(Image, img["id"])).caption_text in ("", None)
             await run_.task
 
     run(scenario())

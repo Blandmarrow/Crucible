@@ -26,7 +26,8 @@ the user's rulings 15 and 16 of 2026-12-08. What each action does is in
   setup, the style per model and the models a card offers, for `caption_uncaptioned`.
 - `backend/models/chat.py::ChatAction`, migration `e3a7c5d1f9b2`.
 - `backend/routers/chats.py`: `GET /chats/{id}/actions/{aid}/preview`,
-  `POST …/confirm` with `{expected_count, choice}`, and `POST …/reject` and `…/undo`.
+  `POST …/confirm` with `{expected_count, choice, detail}` and an optional `label` for the
+  job, and `POST …/reject` and `…/undo`.
 - `frontend/src/components/chat/ActionList.tsx`: the card; the types, calls and `stripBlocks`
   are in `frontend/src/api/chats.ts`.
 - `backend/schemas/chat.py`: `ActionOut` (on every `ChatMessageOut` as `actions`, with a computed
@@ -53,6 +54,11 @@ forgiving about form and strict about meaning, as the notes parser is:
   hyphen, so "move to rejects" reads as `move_to_rejects`.
 - **Strict**: an unknown action, extra words after the finding, or a line with no finding
   is dropped. A repeated line is kept once.
+- **Linear in the line's length.** The reply is a model's text, so it is not trusted, and
+  stdlib `re` holds the GIL. `_line_re` and `_bare_re` never put two patterns that both
+  match spaces side by side: `\s*(?::\s*|\s+)` tried a run of spaces at every split, and
+  took 13.6 s on 40,000 of them (measured 2026-12-09), with the whole server stopped. The
+  notes parser's `_TEXT` was measured the same day and is linear as written.
 - **One exception to the strict rule (ruling 17, 4e)**: an action named alone is read as its one
   finding when it takes exactly one, so `caption_uncaptioned` reads as `uncaptioned` and
   `delete_duplicate_copies` as `duplicates`. Gemini 2.5 Flash wrote the bare name in the
@@ -80,9 +86,8 @@ hold half a block. A parsed line is stored as a pending action only when all of 
 `count_at_proposal` is the action's own count of its scope then, never `finding.count`: a
 duplicates finding counts groups, and its action deletes copies.
 
-**The stored reply keeps its block**; `note_proposals.strip_blocks` removes both fences for
-the backend's own use, and the frontend's `stripBlocks` hides both from the displayed text,
-even mid-stream.
+**The stored reply keeps its block**, and the frontend's `stripBlocks` hides both fences
+from the displayed text, even mid-stream. The backend has no stripper: it shows no reply.
 
 ## The registry
 
@@ -116,7 +121,10 @@ two that make it `stale`:
 
 1. A finding gone since (fixed, dismissed, no longer computed) makes the row `stale`, 409.
 2. The choice: every key the card asked for, each value one the server offered, a missing
-   one filled from its default; anything else is a 422.
+   one filled from its default; anything else is a 422. That includes a choice that has
+   gone since the card was shown (Keep best after the last scored group went). The status
+   makes no difference to the card, which reloads its preview after any answer
+   (`onSettled` in `ActionList.tsx`), so the M12 review's request for a 409 here was dropped.
 3. Versioning off is a 409 (`VERSIONING_OFF_MSG`); so is a busy dataset
    (`ensure_not_busy`), and so is an earlier action like this one still in flight
    (`IN_FLIGHT_MSG`, § Two actions on one finding). The preview lists all three.
@@ -130,7 +138,8 @@ two that make it `stale`:
    `note_proposals._claim` does. The row is the idempotency key: a double click or a second
    pane gets the 409, and the action runs once.
 6. An `analyst_action` job is created with the choice and the `detail` the card showed in
-   its config, its id stored on the row, and enqueued.
+   its config, its id stored on the row, and enqueued. Its label is the request's `label`,
+   or "Analyst: " and the card's title; the card sends none.
 
 **Reject** marks a pending action `rejected`. **Undo** puts a rejected one back to pending,
 and nothing else: an action that ran has no undo in the chat, because its snapshot on the
@@ -159,6 +168,14 @@ Versions page is the undo.
 `_end`, from a fresh session, once that one has closed. A failed action fails its job too, so
 the job list agrees with the card; a forced stop is caught as `BaseException` and recorded
 under `asyncio.shield`, with `STOPPED_MSG` rather than an empty `CancelledError`.
+
+**A `partial` action's job ends `completed`**, since `_run` returns normally, so
+`_note_partial` writes the job's `result_data`: the action's own result with `failed_count`
+(`Outcome.not_done`, the images left undone) and `failure_summary` (the action's error).
+Those are the two keys the Logs page's amber line reads (`docs/dev/frontend/jobs.md`);
+without them the job list showed a clean success for a delete that left files behind
+(PM-023). It runs after `_end` and cannot fail the job: the action's row already holds the
+outcome.
 
 ### Stopping the job
 
@@ -212,8 +229,11 @@ since a retry would run an action without its card. The snapshot's own progress 
 out on this job's id.
 
 **The startup sweep**: `main.py` calls `analyst_actions.mark_interrupted` beside the chat
-sweep. An action left `running` by a crash becomes `failed`, pointing at its snapshot, since
-its job did not survive the restart.
+sweep. An action left `running` by a crash becomes `failed`, since its job did not survive
+the restart. One with a `version_id` is pointed at its snapshot. One without had not started
+its work, since the id is committed before `execute` runs (an action still queued at the
+restart is the usual case), so it says nothing was done (`INTERRUPTED_EARLY_MSG`) and names
+no snapshot.
 
 ## The card
 
@@ -267,7 +287,7 @@ snapshot's restore takes it away.
 ## Tests
 
 `backend/tests/test_chat_actions.py`: the parser (forgiving forms, the malformed corpus, a
-repeated line, other fences, the count cap); `strip_blocks` on both fences; an actions reply
+repeated line, other fences, the count cap, a long run of spaces read in linear time); an actions reply
 storing pending actions, with the prompt section and `actions_offered`; nothing offered or
 stored with `numbers` off; only active findings the reply saw kept; a cut-off reply proposing
 nothing; confirm taking the snapshot before the score job is asked for; a double confirm
@@ -277,8 +297,9 @@ snapshot running nothing, and the snapshot asked for complete and marked as the 
 a refusal from the action keeping the snapshot; the checks and the pre-selected model per
 finding; checks that changed since the card refused; a score job that queues nothing ending
 the action stale; a queued action cancelled, and versioning turned off while it waits; not
-retryable; the startup sweep; a chat deleted while its job waits; and the analyst snapshot
-read back from the versions routes; and confirm refusing checks that changed since the card. The score job itself is replaced by a recorder there,
+retryable; the startup sweep, with and without a snapshot; a chat deleted while its job waits; and the analyst snapshot
+read back from the versions routes; confirm refusing checks that changed since the card; and
+confirm taking a label for its job. The score job itself is replaced by a recorder there,
 since a real one would load models.
 
 The same file covers the stop and the in-flight guard: a stop pressed during the snapshot,

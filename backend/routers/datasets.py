@@ -201,10 +201,13 @@ async def delete_dataset(dataset_id: str, db: AsyncSession = Depends(get_db)):
     # folder out from under the job (GPT-015).
     ensure_not_busy(dataset_id)
     # An analyst reply still streaming would write to chat rows the cascade removes.
-    await chat_runner.cancel_dataset(dataset_id)
-    folder = Path(ds.folder_path)
-    await db.delete(ds)
-    await db.commit()
+    async with chat_runner.deleting(dataset_id=dataset_id):
+        # Again: stopping a reply can wait on a send that is still starting, and a
+        # versioning job may have taken the dataset meanwhile.
+        ensure_not_busy(dataset_id)
+        folder = Path(ds.folder_path)
+        await db.delete(ds)
+        await db.commit()
     remove_dataset_dir(folder)
 
 

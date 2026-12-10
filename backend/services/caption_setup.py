@@ -8,10 +8,12 @@ decision 21's amendment of 2026-12-05), so this module is the server's reader of
 and of the two rules the page applies around it: which style a model takes, and which
 models a choice may offer (ruling 11).
 
-Three things here are hand-mirrors of frontend constants, each checked by
+Five things here are hand-mirrors of the frontend, each checked by
 `backend/tests/test_caption_setup.py`: `SETUP_DEFAULTS` (`CAPTIONING_WORKFLOW_DEFAULTS`
-in `constants/captioningWorkflow.ts`), and `STYLE_LABELS` with `style_family`
-(`constants/captionStyles.ts`). Change one side and the test names the other.
+in `constants/captioningWorkflow.ts`), `STYLE_LABELS` with `style_family`
+(`constants/captionStyles.ts`), and `takes_prompt` with the provider-model join in
+`parse_setup` (`takesPrompt` and `resolveModelId` in `constants/captionModels.ts`).
+Change one side and the test names the other.
 """
 from __future__ import annotations
 

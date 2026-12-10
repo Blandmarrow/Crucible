@@ -83,7 +83,8 @@ DATA_OPEN = "<dataset-data>"
 DATA_CLOSE = "</dataset-data>"
 # Fixed patterns, so stdlib `re` is safe here (CLAUDE.md § client-supplied regex).
 # The delimiter's name with any separator, after NFKC folded fullwidth letters to ASCII.
-_DELIMITER_NAME_RE = re.compile(r"dataset\W*data", re.IGNORECASE)
+# `[\W_]`, since `_` is a word character and `\W*` alone let `dataset_data` through.
+_DELIMITER_NAME_RE = re.compile(r"dataset[\W_]*data", re.IGNORECASE)
 
 # What stands in for an earlier reply written while a category now off was shared.
 WITHHELD_REPLY = (

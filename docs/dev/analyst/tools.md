@@ -28,6 +28,13 @@ arguments that are not JSON:
   id, or, with no id, a name when the last call already has its name and some arguments
   (a server that sends each call whole in one piece). A piece that only repeats the name
   is not a new call.
+- A piece with an `index` and no id starts a new call when it carries a name and its
+  call's arguments are already whole JSON: a server that sends each call whole, with no
+  id, all on index 0. Nothing but whitespace added to finished arguments leaves them JSON,
+  so it cannot be more of that call; they were glued into one call before. Unfinished
+  arguments are left to grow, for a server that repeats the name on every fragment, and a
+  piece whose arguments are only whitespace is the tail of the call before it. Arguments
+  nested past the parser's depth (`RecursionError`) count as unfinished.
 - A name sent again whole is not doubled, and a name sent growing (`cru`, then
   `crucible_echo`) is replaced, not appended.
 - A call that never got an id is given `call_<n>`, since the next request has to name the

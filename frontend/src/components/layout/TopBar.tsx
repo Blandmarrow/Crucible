@@ -56,6 +56,7 @@ const PAGE_LABELS: Record<string, string> = {
   export: "Export",
   image: "Image detail",
   comfy: "ComfyUI",
+  chat: "Analyst",
 };
 
 function Breadcrumbs() {

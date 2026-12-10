@@ -125,10 +125,11 @@ async def update_chat(chat_id: str, body: ChatUpdate, db: AsyncSession = Depends
 @router.delete("/chats/{chat_id}", status_code=204)
 async def delete_chat(chat_id: str, db: AsyncSession = Depends(get_db)):
     chat = await _get_chat(db, chat_id)
-    # A reply still streaming would otherwise write to rows the delete just removed.
-    await chat_runner.cancel_chat(chat_id)
-    await db.delete(chat)
-    await db.commit()
+    # A reply still streaming would otherwise write to rows the delete just removed, and
+    # so would a send that began while this route was stopping it.
+    async with chat_runner.deleting(chat_id=chat_id):
+        await db.delete(chat)
+        await db.commit()
 
 
 @router.post("/chats/{chat_id}/preview-context", response_model=PreviewOut)

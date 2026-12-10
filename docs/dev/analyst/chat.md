@@ -126,7 +126,9 @@ Five rules hold the filter together:
   or list item. It applies NFKC (fullwidth `＜` becomes `<`) and drops format characters (a
   zero-width space hides the delimiter from a match). It swaps `<` and `>` for `‹ ›` and
   breaks the delimiter's name however it is spelled, so data can neither close the block nor
-  open a fake one. A new kind of dataset text gets the same treatment.
+  open a fake one. "However" includes an underscore (`dataset_data`): `_` is a word
+  character, so the pattern is `[\W_]*`, not `\W*`. A new kind of dataset text gets the same
+  treatment.
 - **No absolute path is ever sent.** The sample reads `Image.filename` and `base_name` keeps
   only its last component, whatever the separator.
 - **Captions on also reveals tags**, since tags are written in captions. The property test

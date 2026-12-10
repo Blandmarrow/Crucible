@@ -201,12 +201,16 @@ function ChatView({ chat, datasetId, providers, onDeleted }: {
       await chatsApi.remove(chat.id);
     },
     onSuccess: () => {
+      // Out of the list first, so this view unmounts before its own queries are dropped:
+      // left mounted, its detail and preview queries refetch the deleted chat and 404.
+      qc.setQueryData<Chat[]>(chatsKey(datasetId), (old) => old?.filter((c) => c.id !== chat.id));
       onDeleted();
       qc.removeQueries({ queryKey: chatKey(chat.id) });
+      qc.removeQueries({ queryKey: chatPreviewKey(chat.id) });
       qc.invalidateQueries({ queryKey: chatsKey(datasetId) });
     },
     onError: (err) => {
-      unforgetStream(chat.id);
+      void unforgetStream(qc, datasetId, chat.id);
       toast.error(apiErrorDetail(err, "Could not delete the chat"));
     },
   });

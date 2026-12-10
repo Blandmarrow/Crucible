@@ -77,6 +77,30 @@ def test_buffer_keeps_calls_apart():
     b.add([_piece(0, "c", "cru", None)])
     b.add([_piece(0, None, "crucible_echo", "{}")])
     assert b.calls()[0].name == "crucible_echo"
+    # Whole calls with no id, every one on index 0: once a call's arguments are whole
+    # JSON, a piece with a name is the next call. They were glued into one call named
+    # `tool_atool_b` with arguments `{}{"x": 1}`.
+    b = ToolCallBuffer()
+    b.add([_piece(0, None, "tool_a", "{}")])
+    b.add([_piece(0, None, "tool_b", '{"x": 1}')])
+    b.add([_piece(0, None, "tool_b", '{"x": 2}')])
+    assert [(c.id, c.name, c.arguments) for c in b.calls()] == [
+        ("call_0", "tool_a", "{}"), ("call_1", "tool_b", '{"x": 1}'), ("call_2", "tool_b", '{"x": 2}')]
+    # A server that repeats the name on every fragment is still one call: its arguments
+    # are not whole until the last piece.
+    b = ToolCallBuffer()
+    b.add([_piece(0, None, "tool_a", '{"x"')])
+    b.add([_piece(0, None, "tool_a", ": 1}")])
+    b.add([_piece(0, None, "tool_a", None)])
+    assert [(c.name, c.arguments) for c in b.calls()] == [("tool_a", '{"x": 1}')]
+    # So is whitespace after whole arguments: still JSON, and no second call.
+    b.add([_piece(0, None, "tool_a", "\n")])
+    assert [(c.name, c.arguments) for c in b.calls()] == [("tool_a", '{"x": 1}\n')]
+    # Brackets nested past the parser's depth are unfinished arguments, not a crash.
+    b = ToolCallBuffer()
+    b.add([_piece(0, None, "tool_a", "[" * 100_000)])
+    b.add([_piece(0, None, "tool_a", "]")])
+    assert len(b.calls()) == 1
 
 
 def test_extra_content_is_kept_and_sent_back():

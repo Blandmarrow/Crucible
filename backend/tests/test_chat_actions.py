@@ -17,7 +17,6 @@ from backend.models import BackgroundJob, ChatAction, ChatMessage, DatasetVersio
 from backend.services import analyst_actions, job_retry, version_service
 from backend.services.analyst_actions import MAX_ACTIONS, parse
 from backend.services.dataset_busy import busy
-from backend.services.note_proposals import strip_blocks
 from backend.tests.conftest import API, api_env, png_bytes, run, upload_image, wait_for_job
 from backend.tests.fake_llm import ACTIONS_MALFORMED_TEXT, ACTIONS_TEXT, Reply
 from backend.tests.test_chat_send import _send, _setup
@@ -36,7 +35,6 @@ def test_the_parser_reads_well_formed_lines_forgivingly():
     )
     got = [(p.action, p.finding_id) for p in parse(text)]
     assert got == [("score", "unscored_aesthetic"), ("score", "stale_scores"), ("score", "unscored_technical")]
-    assert strip_blocks(text) == "Do these.\n\nThen look again."
 
 
 def test_the_parser_drops_what_it_cannot_read_and_caps_the_count():
@@ -82,10 +80,23 @@ def test_a_look_alike_letter_drops_its_line_not_the_reply():
     assert [(p.action, p.finding_id) for p in parse(text)] == [("score", "unscored_technical")]
 
 
-def test_strip_blocks_removes_both_fences():
-    text = "Agreed.\n\n```crucible-notes\nadd decision: x\n```\n\n" + ACTIONS_TEXT
-    assert "crucible" not in strip_blocks(text)
-    assert strip_blocks(text) == "Agreed.\n\nNothing here has been scored yet, so scoring comes first."
+def test_a_long_run_of_spaces_does_not_stall_the_parser():
+    # `\s*(?::\s*|\s+)` tried a run of spaces at every split: 13.6 s at 40,000 spaces on
+    # a matcher that holds the GIL, so one reply froze the whole server. Linear now; the
+    # bound is far above what a slow machine needs and far below the old cost.
+    import time
+
+    gap = " " * 40_000
+    lines = ["score" + gap + "!", "score" + gap + ":" + gap + "!", "score" + gap + "blurry" + gap + "!",
+             "caption_uncaptioned" + gap + "!", "move to rejects:" + gap + "[[finding:" + gap + "blurry" + gap + "!"]
+    text = "```crucible-actions\n" + "\n".join(lines) + "\n```"
+    began = time.perf_counter()
+    assert parse(text) == []
+    assert time.perf_counter() - began < 2.0
+    # The separators still read as they did: a colon, spaces, or both.
+    spaced = "```crucible-actions\nscore   :   blurry\nscore\tstale_scores .\ncaption_uncaptioned :\n```"
+    assert [(p.action, p.finding_id) for p in parse(spaced)] == [
+        ("score", "blurry"), ("score", "stale_scores"), ("caption_uncaptioned", "uncaptioned")]
 
 
 # --- Helpers ------------------------------------------------------------------
@@ -108,9 +119,9 @@ async def _preview(env, chat_id: str, aid: int) -> dict:
     return r.json()
 
 
-async def _confirm(env, chat_id: str, aid: int, count: int, choice: dict | None = None):
+async def _confirm(env, chat_id: str, aid: int, count: int, choice: dict | None = None, **more):
     return await env.client.post(f"{API}/chats/{chat_id}/actions/{aid}/confirm",
-                                 json={"expected_count": count, "choice": choice or {}})
+                                 json={"expected_count": count, "choice": choice or {}, **more})
 
 
 async def _action(env, aid: int) -> ChatAction:
@@ -543,15 +554,53 @@ def test_an_analyst_action_is_not_retryable(fake_llm, tmp_path, monkeypatch):
 def test_the_startup_sweep_fails_an_action_left_running(fake_llm, tmp_path):
     async def scenario():
         async with api_env(tmp_path) as env:
-            _ds, _prov, chat_id = await _setup(env)
+            ds, _prov, chat_id = await _setup(env)
             technical, aesthetic = await _actions_reply(env, chat_id)
             async with env.Session() as db:
                 (await db.get(ChatAction, technical["id"])).status = "running"
                 await db.commit()
             assert await analyst_actions.mark_interrupted() == 1
             a = await _action(env, technical["id"])
-            assert a.status == "failed" and "Versions page" in a.error
+            # Still queued at the restart: it took no snapshot, so it names none.
+            assert a.status == "failed" and a.error == analyst_actions.INTERRUPTED_EARLY_MSG
+            assert "Versions page" not in a.error
             assert (await _action(env, aesthetic["id"])).status == "pending"
+
+            # One that had taken its snapshot is sent to it.
+            async with env.Session() as db:
+                version = DatasetVersion(dataset_id=ds["id"], name="before", source="analyst_action")
+                db.add(version)
+                await db.flush()
+                row = await db.get(ChatAction, aesthetic["id"])
+                row.status, row.version_id = "running", version.id
+                await db.commit()
+            assert await analyst_actions.mark_interrupted() == 1
+            b = await _action(env, aesthetic["id"])
+            assert b.status == "failed" and "Check its snapshot on the Versions page" in b.error
+            assert (await _action(env, technical["id"])).error == analyst_actions.INTERRUPTED_EARLY_MSG
+
+    run(scenario())
+
+
+def test_confirm_takes_a_label_for_its_job(fake_llm, tmp_path, monkeypatch):
+    _record_score_jobs(monkeypatch)
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            _ds, _prov, chat_id = await _setup(env)
+            await _versioning(env, "auto")
+            technical, aesthetic = await _actions_reply(env, chat_id)
+            r = await _confirm(env, chat_id, technical["id"], 1, label="x" * 201)
+            assert r.status_code == 422, r.text
+            r = await _confirm(env, chat_id, technical["id"], 1, label="Nightly tidy")
+            assert r.status_code == 200, r.text
+            job = await wait_for_job(env, r.json()["job_id"])
+            assert job["label"] == "Nightly tidy"
+            # Without one, the card's title, as before.
+            r = await _confirm(env, chat_id, aesthetic["id"], 1, {"aesthetic_model": "laion"})
+            assert r.status_code == 200, r.text
+            job = await wait_for_job(env, r.json()["job_id"])
+            assert job["label"] == "Analyst: Score 1 image with no aesthetic score"
 
     run(scenario())
 

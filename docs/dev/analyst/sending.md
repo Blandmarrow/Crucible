@@ -24,7 +24,8 @@ them is [tool-loop.md](tool-loop.md).
    provider's default (422), a reply already being written in this chat (409), or a budget
    the send could pass (409, below). The chat goes into `_starting` straight after its
    check, with no await between, and leaves it once its run is registered. A double-click
-   gets a 409, never a second send whose rows collide on `seq`.
+   gets a 409, never a second send whose rows collide on `seq`. A delete waits for it
+   (§ Cancel, delete and shutdown).
 2. **Both rows before the call.** The user's message is stored, and the chat gets its title
    from it if it had none. Then `build_context` runs, and the assistant row is stored with
    `status="partial"`, the reply's `model`, its `context_manifest`, and the
@@ -63,7 +64,9 @@ and the message.
 as output, and not every server counts it in `completion_tokens`. Gemini 2.5 Flash, through
 its OpenAI-compatible endpoint, reported 57 completion tokens with a total of 833 for a
 16-token prompt (2026-11-19). Read alone, `completion_tokens` would have under-counted the
-budget about tenfold.
+budget about tenfold. Neither number goes below 0: a server whose total is smaller than its
+prompt count, or that reports a negative count, would otherwise lower the sum a billed
+budget is held to.
 
 **A reasoning model needs room in Max tokens.** The thinking comes out of the same
 `max_tokens`. The live check (2026-11-19) shows it. With a limit of 1,024, Gemini 2.5 Flash
@@ -229,7 +232,19 @@ figures as `budget`, so the composer can warn before Send.
   task nor swallows one aimed at the caller (PM-027).
 - Deleting a chat (`DELETE /chats/{id}`) or a dataset (`DELETE /datasets/{id}`) first stops
   its replies, through `cancel_chat` and `cancel_dataset`. Otherwise the task would write
-  to rows the delete removed. Their usage stays, with `chat_id` NULL.
+  to rows the delete removed. Their usage stays, with `chat_id` NULL. **Both wait for a send
+  that is still starting** (`_starts_settled`): a send inside `_start` has no run to stop
+  yet, and a delete that went ahead took the chat from under it, so the send failed on its
+  own INSERT with a 500. Each `_starting` entry carries an event set when `start` leaves;
+  by then the run is in `_runs` to be stopped, or the send was refused and stored nothing.
+- **The two routes delete inside `chat_runner.deleting(...)`**, which marks the chat or the
+  dataset before its first await, stops the replies, and keeps the mark until the route has
+  committed. `start` refuses a marked chat with a 409 (`DELETING_MSG`). Stopping alone left
+  a gap: a send that began after the stop and before the commit either failed on its INSERT
+  or ran a billed call against rows the cascade was about to remove. The page can cause it,
+  since Send comes back on as soon as the delete is asked for. `delete_dataset` also calls
+  `ensure_not_busy` a second time inside the block, because the stop can now wait on a
+  starting send and a versioning job may have taken the dataset meanwhile.
 - At shutdown, `lifespan` calls `stop_all`: each reply ends `error: interrupted`, with what
   it used recorded. At startup, `mark_interrupted` turns any `partial` row a crash left into
   the same, beside the job queue's own sweep.
@@ -253,7 +268,12 @@ overlapped anyway. A job's `InOrderCalls` bound is unchanged and still sets its 
 - **A caption Stop drops requests still waiting for a slot.** The caption calls pass the
   job's cancel flag as `stop`. A request still queued when Stop comes raises `SlotSkipped`
   and is never sent, and both finish loops skip it without counting a failure. Without
-  this, Stop would be followed, minutes later, by requests queued behind a chat.
+  this, Stop would be followed, minutes later, by requests queued behind a chat. **Each
+  loop notes the skip** (`stop_skipped`) and ends the job `cancelled` on it, as
+  `caption_check` does. `InOrderCalls.stopped` alone misses the case where every request
+  had already started and the last ones were waiting for a slot: the job then ended
+  `completed` with those images skipped and uncounted, and an automated run moved on to its
+  next stage.
 - **Not covered:** Ollama, which has no provider row and keeps its own per-job bound, and
   ComfyUI prompt generation (`prompt_generator`), which builds its own client.
 - **Paid-call counting.** A caption request waiting for a slot has already been started as
@@ -266,7 +286,7 @@ overlapped anyway. A job's `InOrderCalls` bound is unchanged and still sets its 
 `backend/tests/test_chat_send.py`, against `fake_llm`, covers:
 
 - the stream and what is stored, the history on a second send, references and the strip;
-- hidden reasoning counted as output (`usage_tokens`);
+- hidden reasoning counted as output, never below 0 (`usage_tokens`);
 - an estimated usage, `length`, a 429 recording nothing, and a 401 whose key never reaches
   a row, an event or Crucible's log;
 - an idle timeout keeping its text and usage, and the refusals storing nothing;
@@ -276,10 +296,11 @@ overlapped anyway. A job's `InOrderCalls` bound is unchanged and still sets its 
 - a Stop while the reply is being stored, and a store that fails;
 - a billed request cut short before any answer recorded, a free one not;
 - a reply finishing with nobody listening, and a late listener resuming mid-reply;
-- the startup sweep, a dataset deleted mid-reply, and shutdown;
+- the startup sweep, a dataset deleted mid-reply, a chat or a dataset deleted while a send
+  is still starting, a send refused while its chat or dataset is being deleted, and shutdown;
 - a restricted chat's request to the provider carrying no disabled category;
-- a chat and a caption job queuing on one provider slot, and a caption Stop dropping the
-  requests still queued.
+- a chat and a caption job queuing on one provider slot, a caption Stop dropping the
+  requests still queued, and one with every request already waiting still ending `cancelled`.
 
 `backend/tests/test_context_window.py` covers the context window: the detection order,
 LM Studio's loaded and trained sizes, `/health` never read, the cache and `forget`, the

@@ -312,6 +312,7 @@ export default function CheckCaptionsMode({ datasetId, selectedIds, filters, fol
             type="text"
             placeholder="Job label (optional)"
             aria-label="Check job label"
+            maxLength={200}
             value={jobLabel}
             onChange={(e) => setJobLabel(e.target.value)}
             title="Optional name shown in the job queue"

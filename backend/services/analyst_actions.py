@@ -13,10 +13,12 @@ an unknown action or finding, or a finding the action does not take, is dropped.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import contextvars
 import hashlib
 import logging
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
 
@@ -53,6 +55,7 @@ VERSIONING_OFF_MSG = "Versioning is off. Every analyst action takes a snapshot f
 CHANGED_MSG = "This suggestion has changed since; reload the chat."
 STOPPED_MSG = "The action was stopped before it finished. Check its snapshot on the Versions page."
 STOPPED_EARLY_MSG = "The action was stopped before it changed anything. Nothing was done."
+INTERRUPTED_EARLY_MSG = "Crucible stopped before this action changed anything. Nothing was done."
 IN_FLIGHT_MSG = ("An earlier action like this one still has a job waiting or running on this dataset. "
                  "Confirm this one once that job has finished.")
 
@@ -67,6 +70,8 @@ class Outcome:
     status: str  # done | partial | failed, or stale when nothing was left to act on
     result: dict = field(default_factory=dict)
     error: str | None = None
+    # How many images a `partial` left undone: its job's `failed_count` (`_note_partial`).
+    not_done: int = 0
 
 
 @dataclass(frozen=True)
@@ -405,7 +410,41 @@ def _rank_best(group: list[dict]) -> list[dict]:
     return sorted(group, key=lambda m: (m["aesthetic_score"] is None, -(m["aesthetic_score"] or 0.0)))
 
 
+# The plans one `_one_scan` block has worked out, by dataset; None outside a block.
+_dup_plans: contextvars.ContextVar[dict[str, _DupPlan] | None] = contextvars.ContextVar("_dup_plans", default=None)
+
+
+@contextlib.contextmanager
+def _one_scan() -> Iterator[None]:
+    """Inside the block, `_dup_plan` scans a dataset's duplicate groups once and hands the
+    same plan to every caller. A card's choices, detail and refusals each ask for it, and
+    without this one preview ran the whole group scan three times, and a confirm three
+    more.
+
+    Only for code that changes no duplicate in between: a preview, a confirm up to its
+    queued job, and the job's reads before its delete. The plan is dropped with the
+    block, never kept on the session, so the next request scans again."""
+    if _dup_plans.get() is not None:
+        yield  # an outer block already holds the plans
+        return
+    token = _dup_plans.set({})
+    try:
+        yield
+    finally:
+        _dup_plans.reset(token)
+
+
 async def _dup_plan(db: AsyncSession, dataset_id: str) -> _DupPlan:
+    held = _dup_plans.get()
+    if held is not None and dataset_id in held:
+        return held[dataset_id]
+    plan = await _scan_dup_plan(db, dataset_id)
+    if held is not None:
+        held[dataset_id] = plan
+    return plan
+
+
+async def _scan_dup_plan(db: AsyncSession, dataset_id: str) -> _DupPlan:
     from backend.routers.quality import get_duplicates
 
     groups = (await get_duplicates(dataset_id, db))["groups"]
@@ -512,9 +551,10 @@ async def _dup_execute(
     one that would not delete is kept, and so is its group (`resolve_duplicates`)."""
     from backend.routers.quality import DuplicateResolve, resolve_duplicates
 
-    if await _dup_detail(db, dataset_id, f) != confirmed:
-        return _changed("deleted")
-    plan = await _dup_plan(db, dataset_id)
+    with _one_scan():
+        if await _dup_detail(db, dataset_id, f) != confirmed:
+            return _changed("deleted")
+        plan = await _dup_plan(db, dataset_id)
     if plan.rootless:
         return Outcome("failed", error=_rootless_msg(plan.rootless) + " Nothing was deleted.")
     mode = choice.get("keep", "first")
@@ -530,7 +570,7 @@ async def _dup_execute(
     if deleted == len(delete):
         return Outcome("done", result=result)
     error = _dup_shortfall(len(delete), deleted, in_use, failed)
-    return Outcome("partial" if deleted else "failed", result=result, error=error)
+    return Outcome("partial" if deleted else "failed", result=result, error=error, not_done=len(delete) - deleted)
 
 
 def _dup_shortfall(planned: int, deleted: int, in_use: int, failed: int) -> str:
@@ -937,13 +977,18 @@ def _line_re() -> re.Pattern:
     # The name ends at a word boundary, and a colon or spaces separate it from the finding.
     # ASCII only: under IGNORECASE alone `ſ` matches `s` and `ı` matches `i`, and such a
     # name, lowercased, is in no registry.
-    return re.compile(rf"^(?P<action>{_names()})\b\s*(?::\s*|\s+){_FINDING}\s*\.?$", re.IGNORECASE | re.ASCII)
+    # One run of spaces is matched by one `\s*` or `\s+`, never by two side by side: with
+    # `\s*(?::\s*|\s+)` a long run before something that is no finding was tried at every
+    # split, quadratic in its length on a matcher that holds the GIL (3.6 s at 20,000
+    # spaces, measured 2026-12-09). The text is a model's reply, so it is not trusted.
+    return re.compile(rf"^(?P<action>{_names()})\b(?:\s*:\s*|\s+){_FINDING}\s*\.?$", re.IGNORECASE | re.ASCII)
 
 
 def _bare_re() -> re.Pattern:
     # An action named alone, as a model writes one that takes a single finding (Gemini 2.5
     # Flash in the 4e trials wrote `caption_uncaptioned`).
-    return re.compile(rf"^(?P<action>{_names()})\s*:?\s*\.?$", re.IGNORECASE | re.ASCII)
+    # `(?::\s*)?`, not `:?\s*`: see `_line_re` on two runs of spaces side by side.
+    return re.compile(rf"^(?P<action>{_names()})\s*(?::\s*)?\.?$", re.IGNORECASE | re.ASCII)
 
 
 def parse(text: str) -> list[ParsedAction]:
@@ -1076,6 +1121,11 @@ async def _in_flight(db: AsyncSession, dataset_id: str, a: ChatAction, *, handed
 
 async def preview(db: AsyncSession, chat: Chat, a: ChatAction) -> dict:
     """What confirming would do now, for the card. Changes nothing."""
+    with _one_scan():
+        return await _preview(db, chat, a)
+
+
+async def _preview(db: AsyncSession, chat: Chat, a: ChatAction) -> dict:
     from backend.schemas.chat import ActionOut
 
     action = ACTIONS.get(a.action)
@@ -1144,6 +1194,11 @@ async def confirm(db: AsyncSession, chat: Chat, a: ChatAction, body: ActionConfi
     versioning is off, the dataset is busy or an earlier action like it is in flight,
     recount, claim the row, queue the job.
     Every refusal leaves the row `pending`, but a finding gone since makes it `stale`."""
+    with _one_scan():
+        return await _confirm(db, chat, a, body)
+
+
+async def _confirm(db: AsyncSession, chat: Chat, a: ChatAction, body: ActionConfirm) -> ChatAction:
     from backend.workers.job_queue import job_queue
 
     if a.status != "pending":
@@ -1182,7 +1237,8 @@ async def confirm(db: AsyncSession, chat: Chat, a: ChatAction, body: ActionConfi
     a.choice = choice or None
     title = action.title(f.id, n)
     job = BackgroundJob(
-        job_type=JOB_TYPE, label=f"Analyst: {title}"[:200], dataset_id=chat.dataset_id, total_items=n,
+        job_type=JOB_TYPE, label=(body.label or f"Analyst: {title}")[:200], dataset_id=chat.dataset_id,
+        total_items=n,
         config={"action_id": a.id, "chat_id": chat.id, "action": a.action, "finding_id": a.finding_id,
                 "choice": choice, "detail": detail},
     )
@@ -1263,10 +1319,35 @@ def _job(action_id: int, title: str):
         if outcome is None:
             return  # the chat was deleted while the job waited
         await _end(action_id, outcome.status, result=outcome.result, error=outcome.error)
+        if outcome.status == "partial":
+            await _note_partial(job_id, outcome)
         if outcome.status == "failed":
             raise RuntimeError(outcome.error or "The action failed.")
 
     return _run
+
+
+async def _note_partial(job_id: str, outcome: Outcome) -> None:
+    """A `partial` action returns normally, so its job ends `completed`; without
+    `result_data` the Logs page showed a clean success for a delete that left files behind
+    (PM-023). The two keys its amber line reads go on the job's row.
+
+    After `_end`, and unable to change the outcome: the action's row already says
+    `partial`, and a job failed here would say the action did nothing."""
+    from backend.database import AsyncSessionLocal
+
+    try:
+        async with AsyncSessionLocal() as s:
+            job = await s.get(BackgroundJob, job_id)
+            if job is not None:
+                job.result_data = {
+                    **outcome.result,
+                    "failed_count": max(outcome.not_done, 1),
+                    "failure_summary": (outcome.error or "The action left some images undone.")[:300],
+                }
+                await s.commit()
+    except Exception:
+        logger.warning("analyst action job %s: could not record its partial outcome", job_id, exc_info=True)
 
 
 async def _attempt(action_id: int, title: str, job_id: str) -> Outcome | None:
@@ -1366,11 +1447,18 @@ async def mark_interrupted() -> int:
     from backend.database import AsyncSessionLocal
 
     async with AsyncSessionLocal() as s:
-        res = await s.execute(
-            update(ChatAction).where(ChatAction.status == "running").values(
-                status="failed", updated_at=datetime.utcnow(),
-                error="Crucible stopped before this action finished. Check its snapshot on the Versions page.",
+        total = 0
+        # With no snapshot stored the action had not started its work: the snapshot's id
+        # is committed before `execute` runs. So there is no snapshot to send the user to.
+        for has_snapshot, error in (
+            (True, "Crucible stopped before this action finished. Check its snapshot on the Versions page."),
+            (False, INTERRUPTED_EARLY_MSG),
+        ):
+            taken = ChatAction.version_id.is_not(None) if has_snapshot else ChatAction.version_id.is_(None)
+            res = await s.execute(
+                update(ChatAction).where(ChatAction.status == "running", taken)
+                .values(status="failed", updated_at=datetime.utcnow(), error=error)
             )
-        )
+            total += res.rowcount or 0
         await s.commit()
-        return res.rowcount or 0
+        return total

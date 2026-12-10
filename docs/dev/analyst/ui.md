@@ -106,8 +106,13 @@ unless a key wants a better label.
 
 The dismiss dialog is a `ModalShell`; a failed dismiss keeps it open with a toast. In the
 notes editor, a new note's text is cleared only once the server accepts it (a 422 past the
-cap keeps it), and an edit re-seeds its draft from the item each time it opens, so a stale
-draft from another pane is never saved back over a newer edit. Restore in
+cap keeps it), and an edit's editor closes only then too, so a refused edit keeps what was
+typed. `onEdit` returns `update.mutateAsync`'s promise for that: one mutation serves every
+row, and a `mutate` callback runs only for its latest call, so a row saved just before
+another would never close. An editor left open must not send twice, so a blur is ignored
+while the row's save is in flight, and again on text the server has just refused; Enter
+retries it. An edit re-seeds its draft from the item each time it opens, so a
+stale draft from another pane is never saved back over a newer edit. Restore in
 the Dismissed list removes the dismissal note, which is what un-dismissing is.
 
 ## The notes rail

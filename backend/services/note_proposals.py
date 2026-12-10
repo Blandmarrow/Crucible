@@ -72,16 +72,6 @@ class ParsedOp:
     text: str | None = None
 
 
-def strip_blocks(text: str) -> str:
-    """The reply without its blocks, the notes block and the actions block alike. The
-    frontend strips the same way for display; the stored reply keeps them, as the model
-    wrote it."""
-    from backend.services.analyst_actions import BLOCK_RE as ACTIONS_BLOCK_RE
-
-    text = ACTIONS_BLOCK_RE.sub("", BLOCK_RE.sub("", text))
-    return re.sub(r"\n{3,}", "\n\n", text).strip()
-
-
 def parse(text: str) -> list[ParsedOp]:
     """Every well-formed line of every `crucible-notes` block, in order."""
     out: list[ParsedOp] = []

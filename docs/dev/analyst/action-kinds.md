@@ -75,7 +75,14 @@ were found rather than how many go, and a note counts the roots Keep best would 
 - **The status follows the counts**: a file in use or one that would not delete is kept, with
   its group, by `resolve_duplicates`; the action is then `partial`, or `failed` with nothing
   deleted. `_dup_shortfall` words it, and counts a row gone before the delete, which
-  `resolve_duplicates` skips without counting.
+  `resolve_duplicates` skips without counting. A `partial` also reaches the Logs page, through
+  the job's `result_data` ([actions.md](actions.md) § The job).
+- **One scan of the groups per request** (`_one_scan`). The card's choices, detail and
+  refusals each ask `_dup_plan`, and so do confirm and the job's checks before its delete;
+  each used to run the whole group scan again, three times for one preview. Inside a
+  `_one_scan` block the plan is worked out once per dataset and dropped when the block ends.
+  It is never kept on the session, so the next request scans again, and a block must not
+  span anything that changes a duplicate.
 
 A finished file action's `result.summary` is a sentence the card shows ("Moved 12 images to
 rejects/ and flagged them.").
@@ -181,9 +188,10 @@ The shared machinery's tests are in [actions.md](actions.md) § Tests.
 a move filing, flagging and restoring; *Keep best* keeping the best-scored image and skipping
 the unscored and mixed-model groups, and a restore bringing the files back; *Keep first*;
 *Keep best* not offered with nothing scored, and keeping a root that scored highest; the
-rootless refusal; a file in use ending `partial`, and the shortfall's wording; the video and
-edit warnings; a scope over the cap refused; and, for each action, other images behind the
-same numbers at job time left alone.
+rootless refusal; a file in use ending `partial` with the job's `result_data` saying so, and
+the shortfall's wording; a preview, a confirm and the job each scanning the groups once; the
+video and edit warnings; a scope over the cap refused; and, for each action, other images
+behind the same numbers at job time left alone.
 
 `backend/tests/test_chat_caption_action.py` covers 4d: a real caption job against the fake
 LLM, with the saved prompt sent, ruling 10's overrides in the job's config, a captioned image

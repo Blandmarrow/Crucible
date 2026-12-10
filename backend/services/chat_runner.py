@@ -32,6 +32,7 @@ API key is loaded from the provider row at send time and never enters a log line
 event or a stored row; an error message is scrubbed of it. See docs/dev/analyst/sending.md.
 """
 import asyncio
+import contextlib
 import json
 import logging
 import math
@@ -144,9 +145,21 @@ class _Run:
 
 # message id -> its run, while the reply is being written.
 _runs: dict[int, _Run] = {}
+@dataclass
+class _Starting:
+    dataset_id: str
+    # Set when `start` has left: its run is registered by then, or the send was refused.
+    done: asyncio.Event = field(default_factory=asyncio.Event)
+
+
 # Chats with a send between its refusal checks and its run being registered: `start`
 # awaits several times in that window, and a double-click must not slip a second send in.
-_starting: set[str] = set()
+# A delete waits for it too (`_starts_settled`).
+_starting: dict[str, _Starting] = {}
+# Chats and datasets a delete route is working on (`deleting`): `start` refuses them.
+_deleting_chats: set[str] = set()
+_deleting_datasets: set[str] = set()
+DELETING_MSG = "This chat is being deleted."
 
 
 def active_for_chat(chat_id: str) -> _Run | None:
@@ -286,14 +299,18 @@ async def start(db: AsyncSession, chat: Chat, content: str) -> _Run:
     model = chat.model or provider.default_model
     if not model:
         raise HTTPException(422, "Choose a model for this chat, or set the provider's default model.")
+    if chat.id in _deleting_chats or chat.dataset_id in _deleting_datasets:
+        raise HTTPException(409, DELETING_MSG)
     if chat.id in _starting or active_for_chat(chat.id) is not None:
         raise HTTPException(409, "A reply is still being written in this chat. Wait for it or stop it first.")
-    # No await between the check above and this line, so two sends cannot both pass it.
-    _starting.add(chat.id)
+    # No await between the checks above and this line, so two sends cannot both pass
+    # them, and a delete that begins after it finds this send in `_starting`.
+    marker = _starting[chat.id] = _Starting(chat.dataset_id)
     try:
         return await _start(db, chat, content, provider, model)
     finally:
-        _starting.discard(chat.id)
+        _starting.pop(chat.id, None)
+        marker.done.set()
 
 
 async def _start(db: AsyncSession, chat: Chat, content: str, provider: OpenAIProvider, model: str) -> _Run:
@@ -765,15 +782,51 @@ async def cancel(message_id: int) -> bool:
     return True
 
 
+async def _starts_settled(markers: list[_Starting]) -> None:
+    """Wait for sends that are still starting. A send inside `_start` has no run to stop
+    yet, and a delete that went ahead took the chat from under it: the send then failed
+    on its own INSERT, a 500. Once it has settled, its run is in `_runs` to be stopped,
+    or it was refused and stored nothing."""
+    for marker in markers:
+        await marker.done.wait()
+
+
 async def cancel_chat(chat_id: str) -> None:
+    """Stop the chat's reply, one still starting included."""
+    await _starts_settled([m for c, m in _starting.items() if c == chat_id])
     for run in [r for r in _runs.values() if r.chat_id == chat_id]:
         await _stop(run, by_user=True)
 
 
 async def cancel_dataset(dataset_id: str) -> None:
-    """Stop every reply in a dataset's chats before the dataset is deleted."""
+    """Stop every reply in a dataset's chats, one still starting included."""
+    await _starts_settled([m for m in _starting.values() if m.dataset_id == dataset_id])
     for run in [r for r in _runs.values() if r.dataset_id == dataset_id]:
         await _stop(run, by_user=True)
+
+
+@contextlib.asynccontextmanager
+async def deleting(*, chat_id: str | None = None, dataset_id: str | None = None):
+    """Hold a chat, or every chat of a dataset, closed to new sends while a route deletes
+    it: stop what is running or starting, then let the route delete and commit inside the
+    block.
+
+    Stopping alone leaves a gap. `cancel_chat` waits on the replies it found, and the
+    route then awaits its own delete; a send that begins in between has nothing waiting
+    for it, and either fails on its INSERT once the delete commits, or commits first and
+    runs a billed call against rows the cascade is about to remove. The mark goes in
+    before the first await, so a send has either reached `_starting` already, and is
+    waited for, or is refused with a 409."""
+    marks, key = (_deleting_chats, chat_id) if chat_id is not None else (_deleting_datasets, dataset_id)
+    marks.add(key)
+    try:
+        if chat_id is not None:
+            await cancel_chat(chat_id)
+        else:
+            await cancel_dataset(dataset_id)
+        yield
+    finally:
+        marks.discard(key)
 
 
 async def stop_all() -> None:

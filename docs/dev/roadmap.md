@@ -37,7 +37,7 @@ restates its stages.
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done.
 
-1. **The review pass's wrap-up is PR #PRNUM** into `feat/analyst`, from
+1. **The review pass's wrap-up is PR #227** into `feat/analyst`, from
    `docs/review-pass-wrapup`: decision 21's amendment of 2026-12-09, the rulings' rationale
    in the topic files, and both transient folders deleted. Merge once CI is green and the
    user agrees.
@@ -161,10 +161,10 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
     (record: `docs/dev/gallery/filters.md` § The filter row): PR #220 into `feat/analyst`,
     2026-12-09.
   - [x] The wrap-up: the rulings into decision 21's amendment of 2026-12-09, their rationale
-    into the topic files, the plan folder retired: PR #PRNUM into `feat/analyst`, 2026-12-10.
+    into the topic files, the plan folder retired: PR #227 into `feat/analyst`, 2026-12-10.
 - [x] The branch review of 2026-12-09, at commit `035de0f`: six fixes before the final PR,
   then its smaller code items and doc corrections. Its findings file was deleted with every
-  box ticked, in the wrap-up's PR #PRNUM; each fix's record is its topic file.
+  box ticked, in the wrap-up's PR #227; each fix's record is its topic file.
   - [x] The six fixes, each with its test, and finding 6 by the user's ruling of 2026-12-09
     (record: `docs/dev/analyst/actions.md` § Stopping the job, § Two actions on one finding;
     `docs/dev/analyst/chat-ui.md` § Open beside): PR #221 into `feat/analyst`, 2026-12-10.

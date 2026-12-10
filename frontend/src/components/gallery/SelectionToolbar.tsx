@@ -680,6 +680,11 @@ export default function SelectionToolbar({ datasetId, subfolders = [] }: Props) 
   const [compact, setCompact] = useState(false);
   // The middle box never gets narrower than More, so More can never spill over Delete.
   const [moreWidths, setMoreWidths] = useState({ full: 0, compact: 0 });
+  // How far the buttons move off the middle box's centre so they centre on the whole
+  // bar, as the gallery's top toolbar does. The count and badges on the left are
+  // usually wider than Delete and × on the right, which puts the box's own centre to
+  // the right of the bar's.
+  const [shift, setShift] = useState(0);
 
   const recompute = useCallback(() => {
     const mid = midRef.current;
@@ -697,6 +702,15 @@ export default function SelectionToolbar({ datasetId, subfolders = [] }: Props) 
       n += 1;
     }
     setFit(n);
+    // What is left of `room` is the box's free space. Half of it on either side is
+    // as far as the buttons can move without leaving the box, so they never run into
+    // the count or Delete; a full bar has none and stays as it was. Read from the
+    // two boxes' positions, never the buttons', so the shift cannot feed back into it.
+    const b = bar.getBoundingClientRect();
+    const m = mid.getBoundingClientRect();
+    const want = (b.left + b.width / 2) - (m.left + m.width / 2);
+    const limit = Math.max(0, room) / 2;
+    setShift(Math.round(Math.max(-limit, Math.min(limit, want))));
   }, []);
 
   const barMounted = count > 0;
@@ -776,7 +790,10 @@ export default function SelectionToolbar({ datasetId, subfolders = [] }: Props) 
           )}
         <div className="w-px h-4 bg-line-2 shrink-0" />
 
-        <div ref={midRef} className="flex items-center justify-center gap-2" style={{ flex: "1 1 0", minWidth: compact ? moreWidths.compact : moreWidths.full }}>
+        <div ref={midRef} className="flex items-center justify-center" style={{ flex: "1 1 0", minWidth: compact ? moreWidths.compact : moreWidths.full }}>
+          {/* `left`, not a transform: a transform would become the containing block of
+              any fixed-position menu inside. */}
+          <div className="flex items-center gap-2" style={{ position: "relative", left: shift, flex: "0 0 auto" }}>
           {onBar.map((id) => {
             const a = actionDefs[id];
             return (
@@ -806,6 +823,7 @@ export default function SelectionToolbar({ datasetId, subfolders = [] }: Props) 
               },
             ]}
           />
+          </div>
         </div>
 
         <div className="flex items-center gap-2 shrink-0">

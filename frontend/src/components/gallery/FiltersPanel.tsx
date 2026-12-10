@@ -25,7 +25,7 @@ export interface FilterSection {
  * measures outside-clicks against is deliberately left `position: static`, so the panel's
  * `left: 0`, `top: 100%` and `width: min(640px, 100%)` resolve against the nearest
  * positioned ancestor — `GalleryPage`'s filter group, which is `position: relative`. The
- * panel then opens under the whole row, and as wide as the pane allows: in a narrow split
+ * panel then opens under the filters, and no wider than they are: in a narrow split
  * pane the grid below drops to one column with no measuring. The toolbar sets no
  * `overflow`, so nothing clips it (`docs/dev/menus-popovers.md` § placement).
  */

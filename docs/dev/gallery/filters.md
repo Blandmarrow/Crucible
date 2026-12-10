@@ -9,14 +9,16 @@ shared `GET /images/` param contract in `docs/dev/image-filters.md`; this sectio
 side only.
 
 **The toolbar is two flex groups, not one wrapping row**, so a growing filter side cannot
-displace the actions: a filter group (`flex: 1 1 700px`, `minWidth: 0`, `position: relative`)
-and an action group (`marginLeft: auto`, `flex: 0 0 auto`: Select all, Renumber, **Add
-images**, led by a **Subfolder** button that opens the create-subfolder input while the
-dataset has no subfolders, and so no subfolder sidebar). Both numbers matter. `minWidth: 0` lets the filters shrink instead of shoving the
-actions off the row. The 700 px basis decides the *line break* — flex breaks lines on the
-basis, not on the grown width — so a smaller one let the actions hold row 1 at every width and
-squeezed the filters into a 400 px column four rows deep beside a blank band. The
-`position: relative` is the Filters panel's positioning box (§ The filter row).
+displace the actions: a filter group (`flex: 0 1 auto`, `minWidth: 0`, `position: relative`)
+and an action group (`flex: 0 0 auto`: Select all, Renumber, **Add images**, led by a
+**Subfolder** button that opens the create-subfolder input while the dataset has no
+subfolders, and so no subfolder sidebar). The row centres both groups as one cluster, and
+each centres its own wrapped lines. `minWidth: 0` lets the filters shrink instead of shoving
+the actions off the row. The `auto` basis decides the *line break* — flex breaks lines on the
+basis, not on the grown width — so the groups share row 1 only when both fit at full width;
+a small fixed basis (420) once let the actions hold row 1 at every width and squeezed the
+filters into a 400 px column four rows deep. The `position: relative` is the Filters panel's
+positioning box (§ The filter row).
 
 ### The filter row
 

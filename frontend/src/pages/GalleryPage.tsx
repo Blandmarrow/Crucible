@@ -1891,27 +1891,24 @@ export default function GalleryPage() {
       {/* Toolbar. Two independent groups rather than one long wrapping row: the
           filter side grows every time a facet is added, and in a single row that
           growth pushed the Upload/Import/Rescan cluster onto a second line while
-          the space to its right sat empty. Now the left group absorbs the wrap
-          and the right group keeps row 1 until it genuinely cannot. */}
+          the space to its right sat empty. Both groups sit at their natural width,
+          centred as one cluster; when they no longer fit side by side the actions
+          drop to their own centred row and the filters wrap within theirs. */}
       <div style={{
         padding: "14px 28px", borderBottom: "1px solid var(--line)",
-        display: "flex", alignItems: "flex-start", gap: 10, flexWrap: "wrap",
+        display: "flex", alignItems: "flex-start", justifyContent: "center", gap: 10, flexWrap: "wrap",
         background: "var(--surface-1)", flexShrink: 0,
       }}>
-        {/* Filters. Two numbers matter here. `minWidth: 0` is load-bearing —
-            without it the group refuses to shrink below its content and shoves
-            the action group off the row. The 700 px basis is what decides the
-            *line break*: flex breaks lines on the basis, not on the grown width,
-            so a small one (420) let the actions keep row 1 at every width and
-            squeezed the filters into a 400 px column four rows deep with a blank
-            band beside it. At 700 the two groups share row 1 only when the row is
-            genuinely wide enough for both; below that the filters take the whole
-            row and the actions drop to their own, still right-aligned.
+        {/* Filters. `minWidth: 0` is load-bearing — without it the group refuses to
+            shrink below its content and shoves the action group off the row. The
+            `auto` basis is what decides the *line break*: flex breaks lines on the
+            basis, so the groups share row 1 only when both fit at full width (a small
+            fixed basis once squeezed the filters into a narrow column four rows deep).
             `position: relative` makes this group the Filters panel's positioning box,
-            so the panel opens under the whole row and no wider than it. */}
+            so the panel opens under the filters and no wider than them. */}
         <div style={{
-          flex: "1 1 700px", minWidth: 0, position: "relative",
-          display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap",
+          flex: "0 1 auto", minWidth: 0, position: "relative",
+          display: "flex", alignItems: "center", justifyContent: "center", gap: 10, flexWrap: "wrap",
         }}>
           {/* The wrapper carries the sizing, not the input: `.search-wrap` is
               `inline-flex`, so a percentage width on the input would resolve
@@ -2003,13 +2000,12 @@ export default function GalleryPage() {
           )}
         </div>
 
-        {/* Actions. `marginLeft: auto` right-aligns the group and `flex: 0 0 auto`
-            keeps it at its natural width, so the filter group is the one that
-            gives ground; it wraps within itself before the outer row breaks. */}
+        {/* Actions. `flex: 0 0 auto` keeps the group at its natural width, so the
+            filter group is the one that gives ground. */}
         <div style={{
-          marginLeft: "auto", flex: "0 0 auto",
+          flex: "0 0 auto",
           display: "flex", alignItems: "center", gap: 10,
-          flexWrap: "wrap", justifyContent: "flex-end",
+          flexWrap: "wrap", justifyContent: "center",
         }}>
           {subfolders.length === 0 && !showCreateSubfolder && (
             <button

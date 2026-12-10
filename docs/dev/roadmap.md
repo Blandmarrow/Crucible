@@ -168,12 +168,12 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
   - [x] The six fixes, each with its test, and finding 6 by the user's ruling of 2026-12-09
     (record: `docs/dev/analyst/actions.md` § Stopping the job, § Two actions on one finding;
     `docs/dev/analyst/chat-ui.md` § Open beside): PR #221 into `feat/analyst`, 2026-12-10.
-  - [x] The smaller code items, with three of the review's claims found to be no fault and two boxes left open for
-    the user (record: the boxes' own notes; `docs/dev/analyst/sending.md` § Cancel, delete
+  - [x] The smaller code items, with three of the review's claims found to be no fault (record:
+    `docs/dev/analyst/sending.md` § Cancel, delete
     and shutdown, `docs/dev/analyst/actions.md` § The job): PR #222 into `feat/analyst`,
     2026-12-10.
-  - [x] The doc corrections, with the four queued doc splits (record: the boxes' own notes;
-    `docs/dev/roadmap-archive/splits-executed.md`): PR #223 into `feat/analyst`, 2026-12-10.
+  - [x] The doc corrections, with the four queued doc splits (record: the topic files each
+    correction touched; `docs/dev/roadmap-archive/splits-executed.md`): PR #223 into `feat/analyst`, 2026-12-10.
 - [x] The caption check sends no temperature, so the model's own setting applies (the user's
   ruling of 2026-12-10, in decision 21's amendment of that day; record:
   `docs/dev/analyst/caption-check-job.md` § The job), live-checked on Strata: PR #224 into

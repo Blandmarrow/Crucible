@@ -80,13 +80,14 @@ deletes its entry below and adds a paragraph to the top of that record.
 - **New file:** docs/dev/decisions/21-dataset-analyst-phases.md (a `# Title` naming decision
   21, an intro saying these are its amendments for phases 3 to 5, linked from
   `docs/dev/decisions.md`'s § 21 stub, since `SPLIT_INDEXES` requires the link)
-- **Why here:** 6 words over on 2026-12-10, from the review pass's amendment, on
+- **Why here:** 21 words over on 2026-12-10, from the review pass's amendment, on
   `feat/analyst` only. The three phases are built and closed, while the later amendments
   (the context meter, the review pass, the temperature, the follow-ups) are where batches A
-  to H keep adding rulings. Leaves about 2,050 and 1,460 words, both under 60%. Run it as
+  to H keep adding rulings. Leaves about 2,050 and 1,460 words, both under 60% (2,100), the first by only about 50
+  words: if the record has grown past 2,100 by then, move the context meter's amendment too. Run it as
   the first step of whichever batch next amends decision 21.
 - **Watch for:** the record has no headings (decision records are bulleted fields), so the
-  checker cannot name this seam itself. Four docs cite "decision 21's phase 4 amendment" or
-  "phase 5 amendment" by name (grep those phrases), and code, tests and docs cite "ruling N"
+  checker cannot name this seam itself. Four docs and `backend/scripts/caption_agreement.py` cite
+  "decision 21's phase 4 amendment" or "phase 5 amendment" by name (grep those phrases), and code, tests and docs cite "ruling N"
   of phases 4 and 5: they stay right only if the numbers move unchanged and the pointers
   name the new file.

@@ -192,9 +192,12 @@ feature is done on `feat/analyst`. Amended since, by the user:
   first.
 - For phase 5 (2026-12-06 to 08): the caption check, images sent only to providers with
   Send images on, Gemma 4 31B with thinking off recommended.
+- 2026-12-08 for the chat's context meter: it warns and never blocks, with one typed
+  context size per provider.
 - 2026-12-09 for the review pass: the URL follows the first pane, the notes limits are
   settings, the Health page's layout, the Captioning page's Write and Check modes, the
   caption check's scope and entry points, the docked selection bar and the tidy filter row.
+- 2026-12-10: the caption check sends no temperature, so the model's own setting applies.
 - 2026-12-10 for follow-ups not yet built: the chat sees images, attached or asked for; a
   label action with its own Undo and no snapshot; a "look for X" vision action; a setting to
   skip the action snapshot, which duplicate deletion ignores; and more for the analyst to

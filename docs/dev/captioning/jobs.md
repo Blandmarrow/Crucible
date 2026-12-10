@@ -75,8 +75,8 @@ mode is `CAPTIONING_MODE_KEY`, per browser. Check mode is `CheckCaptionsMode`
   "Which images" one). The model picker and the pipeline's step card live in
   `components/captioning/` (`StepModelPicker`, `PipelineStepCard`); prompt presets are
   `components/caption/PresetChips.tsx`, directly above the prompt, in step 1 and in each
-  step card, and never behind a fold of their own (the user's ruling). **More** holds target resolution, the tag threshold and
-  object detection; **Pipeline** holds the extra steps. The run rail (`cap-rail`, right of
+  step card, and never behind a fold of their own (the user's ruling). **More** holds target resolution (outside a pipeline), the
+  tag threshold and object detection; **Pipeline** holds the extra steps. The run rail (`cap-rail`, right of
   the settings, above them on a narrow pane) holds the count, the run button, live
   progress and Last run.
 - **"Which images"** is `components/captioning/WhichImages.tsx`, shared with Check mode.

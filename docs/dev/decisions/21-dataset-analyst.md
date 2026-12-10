@@ -244,13 +244,14 @@
        findings grouped by severity, the notes in a right-hand rail, dismissed findings
        folded last (`docs/dev/analyst/ui.md` § The layout).
     4. **The Captioning page has Write and Check modes**, with foldable sections, preset
-       chips above the prompt and never folded, and a run rail
+       chips above the prompt and never behind a fold of their own, and a run rail
        (`docs/dev/captioning/jobs.md` § The page's two modes).
     5. **Check captions takes captioning's scope options** plus "Answered no", and starts
        from the gallery's selection bar and the image detail page
-       (`docs/dev/analyst/caption-check-job.md` § The job).
+       (`docs/dev/analyst/caption-check-job.md` § The job; the entry points,
+       `docs/dev/analyst/caption-check-panel.md` § The panel).
     6. **The selection bar docks below the grid**, customizable, saved on the server and one
-       for all datasets (`docs/dev/frontend/core.md`).
+       for all datasets (`docs/dev/frontend/core.md` § Frontend state).
     7. **The filter row is tidied** behind "Filters · N", with pins per dataset
        (`docs/dev/gallery/filters.md` § The filter row).
     8. **Both modes share the "Which images" values** per dataset; only the option is per

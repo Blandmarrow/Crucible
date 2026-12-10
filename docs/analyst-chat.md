@@ -45,7 +45,7 @@ lets you choose what this chat may share:
 
 | Category | What it shares |
 |---|---|
-| Numbers | Counts, distributions and the findings |
+| Numbers | Counts, distributions, the findings, the target resolution and the default licence (a custom licence only as "a custom licence") |
 | Name and goal | The dataset's name and what it is for |
 | Notes | This dataset's notes and About me |
 | Tags | The most common tags in tag-style captions |
@@ -145,8 +145,9 @@ budget. Deleting a chat does not give its tokens back to the day.
 
 ## Suggested notes and actions
 
-A reply can suggest changes to the notes, or an action for a finding, as cards under it.
-Nothing changes until you accept or confirm one → [details](analyst-suggestions.md).
+A reply can suggest changes to the notes, a new goal, target resolution or default licence,
+a finding to dismiss, or an action for a finding, as cards under it. Nothing changes until
+you accept or confirm one → [details](analyst-suggestions.md).
 
 ## When a reply goes wrong
 

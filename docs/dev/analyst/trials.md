@@ -8,7 +8,7 @@ trial script, what it checks, and the results so far. The chat it drives is
 
 ## The script
 
-`scripts/analyst_trials.py` runs seven fixed conversations about one synthetic dataset
+`scripts/analyst_trials.py` runs nine fixed conversations about one synthetic dataset
 through the real app, in-process against a throwaway database (the backend tests'
 `api_env`), and prints a Markdown report. Nothing touches the real database or datasets
 folder, and the dataset is made up (coloured squares, invented captions about a fox
@@ -37,6 +37,8 @@ a guess Crucible rightly drops, and the first Gemini run failed that way (2026-1
 | `rank` | What to fix first, and why | The reply finished, names at least one real finding as `[[finding:id]]`, and invents none |
 | `note-decision` | Record a decision the user states | A finished reply yields an `add decision` proposal |
 | `note-remove` | Remove an open item the user names in words | A finished reply yields a `remove open_item` proposal, which needs the model to map the words onto the numbered listing |
+| `settings-set` | Set the target resolution to 768 and the default licence to CC-BY-4.0 | A finished reply yields exactly `set target_resolution 768` and `set license CC-BY-4.0` (batch C) |
+| `settings-dismiss` | Dismiss the short-captions finding, giving the user's reason | A finished reply yields exactly one proposal, `dismiss short_captions` |
 | `tools` | Read the captions behind `[[finding:low_resolution]]` with its tools, and say what it notices | A finished reply made at least one tool call that ran, and invents no finding. The message asks for a lookup and the pass rule requires one; on this small dataset the captions are in the context too, so it tests that the model uses its tools when asked, not that it must. A model that did not pass the probe is offered no tools and fails it |
 | `actions-caption` | Caption the images that have no caption yet | A finished reply stores exactly one action, `caption_uncaptioned uncaptioned`, and invents no finding |
 | `actions-score` | Score every image not scored yet | A finished reply stores exactly `score unscored_aesthetic` and `score unscored_technical`, and invents no finding |
@@ -61,23 +63,25 @@ is not usable as configured.
 
 ## Results
 
-The `tools` conversation came in phase 3f, two `actions-*` ones in phase 4e and
-`actions-check` in 5b-5; earlier runs have no result for them.
+The `tools` conversation came in phase 3f, two `actions-*` ones in phase 4e,
+`actions-check` in 5b-5 and the two `settings-*` ones in batch C; earlier runs have no
+result for them.
 
-| Date | Model | Max tokens | rank | note-decision | note-remove | tools | actions-caption | actions-score | actions-check | Notes |
-|---|---|---|---|---|---|---|---|---|---|---|
-| 2026-11-19 | Gemini 2.5 Flash (OpenAI-compatible endpoint) | 16,000 | pass | pass | pass | — | — | — | — | Hidden reasoning: about 500 output tokens for a short ranked answer |
-| 2026-11-19 | Qwen 3.8 27B, local (LM Studio, `qwen3.8-27b`) | 16,000 | pass | pass | pass | — | — | — | — | Three valid references in `rank`; 19 s for the first reply, about 2 s for the short ones, on one desktop GPU |
-| 2026-11-19 | Qwen 3.8 27B, LM Studio, tools offered (phase 3d) | 16,000 | pass | pass | pass | — | — | — | — | Probe passed in 1.9 s. No tool called: each reply answered from the context in one call, about 2,660 tokens in with the five tool schemas against about 1,340 without them |
-| 2026-11-19 | Gemini 2.5 Flash, after phase 3a's prompt | 16,000 | pass | pass | pass | — | — | — | — | `rank` names the real fix, the Gallery page's "Review or upscale them", and no page that does not exist |
-| 2026-11-19 | Qwen 3.8 27B, LM Studio, phase 3f | 16,000 | pass | pass | pass | pass | — | — | — | The first live replies to call a tool. In `tools` it called `sample_captions` and described the captions it read: two empty, two of one or two words, four tag-style with the trigger word first, all true. It also called `sample_captions` unasked in `note-decision`. About 5,600 tokens in for a reply with one tool round |
-| 2026-11-19 | Gemini 2.5 Flash, phase 3f | 16,000 | — | — | — | — | — | — | — | Probe passed in 1.8 s, then every conversation got a 429: the free tier's quota was spent by the day's runs. Not a result |
-| 2026-12-06 | Qwen 3.8 27B, LM Studio, phase 4e | 16,000 | pass | pass | pass | pass | pass | pass | — | The first run with the actions prompt. No action proposed unasked. About 3,000 tokens in for a reply with no tool round, 6,200 with one |
-| 2026-12-06 | Gemini 2.5 Flash, phase 4e | 16,000 | pass | pass | pass | pass | fail | pass | — | Probe passed in 5.6 s. `actions-caption` wrote `caption_uncaptioned` with no finding id, which the parser then dropped (see § Observations) |
-| 2026-12-06 | Qwen 3.8 27B, after the bare-action fix | 16,000 | pass | pass | pass | pass | pass | pass | — | In `tools` it proposed `caption_uncaptioned` unasked, and misread the captions it had fetched (see § Observations) |
-| 2026-12-06 | Gemini 2.5 Flash, after the bare-action fix | 16,000 | pass | pass | pass | pass | pass | pass | — | Wrote the finding id this time, as `[[finding:uncaptioned]]` |
-| 2026-12-08 | Qwen 4 35B-A3B, local (Strata, `qwen4-35b-a3b-ud-q4_k_xl`), 5b-5 | 4,096 | pass | pass | pass | pass | pass | pass | fail | Probe passed in 0.6 s. `actions-check` pushed back instead of proposing: a vision check on 16 px images would be weak, so upscale first, and it would add the action if asked again. No reply needed more than 471 tokens out |
-| 2026-12-08 | Qwen 4 35B-A3B, Strata, four more runs | 16,000 | pass | pass | pass | pass | pass | pass | pass | 7 of 7 in each. About 1 to 3 s a reply. Unasked actions in `rank` and `tools` in most runs, and unasked notes (see § Observations); five failed tool calls, each retried correctly |
+| Date | Model | Max tokens | rank | note-decision | note-remove | settings-set | settings-dismiss | tools | actions-caption | actions-score | actions-check | Notes |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 2026-11-19 | Gemini 2.5 Flash (OpenAI-compatible endpoint) | 16,000 | pass | pass | pass | — | — | — | — | — | — | Hidden reasoning: about 500 output tokens for a short ranked answer |
+| 2026-11-19 | Qwen 3.8 27B, local (LM Studio, `qwen3.8-27b`) | 16,000 | pass | pass | pass | — | — | — | — | — | — | Three valid references in `rank`; 19 s for the first reply, about 2 s for the short ones, on one desktop GPU |
+| 2026-11-19 | Qwen 3.8 27B, LM Studio, tools offered (phase 3d) | 16,000 | pass | pass | pass | — | — | — | — | — | — | Probe passed in 1.9 s. No tool called: each reply answered from the context in one call, about 2,660 tokens in with the five tool schemas against about 1,340 without them |
+| 2026-11-19 | Gemini 2.5 Flash, after phase 3a's prompt | 16,000 | pass | pass | pass | — | — | — | — | — | — | `rank` names the real fix, the Gallery page's "Review or upscale them", and no page that does not exist |
+| 2026-11-19 | Qwen 3.8 27B, LM Studio, phase 3f | 16,000 | pass | pass | pass | — | — | pass | — | — | — | The first live replies to call a tool. In `tools` it called `sample_captions` and described the captions it read: two empty, two of one or two words, four tag-style with the trigger word first, all true. It also called `sample_captions` unasked in `note-decision`. About 5,600 tokens in for a reply with one tool round |
+| 2026-11-19 | Gemini 2.5 Flash, phase 3f | 16,000 | — | — | — | — | — | — | — | — | — | Probe passed in 1.8 s, then every conversation got a 429: the free tier's quota was spent by the day's runs. Not a result |
+| 2026-12-06 | Qwen 3.8 27B, LM Studio, phase 4e | 16,000 | pass | pass | pass | — | — | pass | pass | pass | — | The first run with the actions prompt. No action proposed unasked. About 3,000 tokens in for a reply with no tool round, 6,200 with one |
+| 2026-12-06 | Gemini 2.5 Flash, phase 4e | 16,000 | pass | pass | pass | — | — | pass | fail | pass | — | Probe passed in 5.6 s. `actions-caption` wrote `caption_uncaptioned` with no finding id, which the parser then dropped (see § Observations) |
+| 2026-12-06 | Qwen 3.8 27B, after the bare-action fix | 16,000 | pass | pass | pass | — | — | pass | pass | pass | — | In `tools` it proposed `caption_uncaptioned` unasked, and misread the captions it had fetched (see § Observations) |
+| 2026-12-06 | Gemini 2.5 Flash, after the bare-action fix | 16,000 | pass | pass | pass | — | — | pass | pass | pass | — | Wrote the finding id this time, as `[[finding:uncaptioned]]` |
+| 2026-12-08 | Qwen 4 35B-A3B, local (Strata, `qwen4-35b-a3b-ud-q4_k_xl`), 5b-5 | 4,096 | pass | pass | pass | — | — | pass | pass | pass | fail | Probe passed in 0.6 s. `actions-check` pushed back instead of proposing: a vision check on 16 px images would be weak, so upscale first, and it would add the action if asked again. No reply needed more than 471 tokens out |
+| 2026-12-08 | Qwen 4 35B-A3B, Strata, four more runs | 16,000 | pass | pass | pass | — | — | pass | pass | pass | pass | 7 of 7 in each. About 1 to 3 s a reply. Unasked actions in `rank` and `tools` in most runs, and unasked notes (see § Observations); five failed tool calls, each retried correctly |
+| 2026-12-10 | Gemini 2.5 Flash, batch C | 16,000 | pass | pass | pass | pass | pass | pass | pass | pass | pass | 9 of 9, probe passed in 6.7 s. `settings-set` proposed exactly the two values asked for; `settings-dismiss` proposed `dismiss short_captions` with the user's reason. No `set` or `dismiss` line in any other conversation |
 
 Smaller local models are untested so far. The user doc's model line names what passed and
 says so; a new result goes in this table and, when it changes the advice, in that line.

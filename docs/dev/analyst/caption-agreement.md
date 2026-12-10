@@ -4,7 +4,7 @@
 caption that describes its image from one that does not. 5b, the caption check, was built on
 the strength of it ([caption-check.md](caption-check.md)). This file covers the harness, the
 test sets, the results and what they mean for 5b. The user's rulings are decision 21's phase 5
-amendment ([../decisions/21-dataset-analyst.md](../decisions/21-dataset-analyst.md)); the
+amendment ([../decisions/21-dataset-analyst-phases.md](../decisions/21-dataset-analyst-phases.md)); the
 family hub is [../analyst.md](../analyst.md).
 
 ## The harness

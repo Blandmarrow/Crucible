@@ -72,26 +72,42 @@ export interface ToolCall {
   chars: number;
 }
 
-/** One change to the notes a reply proposed (docs/dev/analyst/proposals.md). */
+export type NoteSection = "preference" | "decision" | "open_item" | "about_me";
+export type SettingField = "goal" | "target_resolution" | "license";
+
+/** One change a reply proposed: to the notes, to a dataset field (`set`), or a
+ *  finding's dismissal (docs/dev/analyst/proposals.md). */
 export interface Proposal {
   id: number;
   seq: number;
-  op: "add" | "edit" | "remove";
-  section: "preference" | "decision" | "open_item" | "about_me";
-  /** Edit and remove: the note the reply's numbering named, and its text then. */
+  op: "add" | "edit" | "remove" | "set" | "dismiss";
+  /** A note section; for `set`, the field; for `dismiss`, "dismissal". */
+  section: NoteSection | SettingField | "dismissal";
+  /** Edit and remove: the note the reply's numbering named, and its text then.
+   *  Set: the field's value when the reply was stored ("" when unset). */
   target_item_id: string | null;
   target_text: string | null;
-  /** Add and edit: the proposed text. */
+  /** Add and edit: the proposed text. Set: the value. Dismiss: the reason. */
   new_text: string | null;
+  /** Dismiss: the finding. */
+  finding_id: string | null;
+  /** Set on the licence: images using the default when the reply was stored. */
+  count_at_proposal: number | null;
   status: "pending" | "accepted" | "rejected" | "stale";
   applied_item_id: string | null;
 }
 
-export const NOTE_SECTION_LABELS: Record<Proposal["section"], string> = {
+export const NOTE_SECTION_LABELS: Record<NoteSection, string> = {
   preference: "Preferences",
   decision: "Decisions",
   open_item: "Open items",
   about_me: "About me",
+};
+
+export const SETTING_FIELD_LABELS: Record<SettingField, string> = {
+  goal: "the goal",
+  target_resolution: "the target resolution",
+  license: "the default licence",
 };
 
 export type ActionStatus = "pending" | "rejected" | "running" | "done" | "partial" | "failed" | "stale";

@@ -111,7 +111,7 @@ What each category sends:
 
 | Category | What it sends |
 |---|---|
-| `numbers` | Counts, distributions, the target resolution, the active findings with their ids, the dismissed ones by id and count, and "since your last reply" |
+| `numbers` | Counts, distributions, the target resolution, the default licence (a custom one only as "a custom licence", never its text; [proposals.md](proposals.md) § Settings and dismissals), the active findings with their ids, the dismissed ones by id and count, and "since your last reply" |
 | `identity` | The dataset's name and goal |
 | `notes` | Dataset notes and About me, numbered per section; a dismissal shows as a preference naming its finding |
 | `tags` | The top 30 tags over tag-style captions, the ones in nearly every caption, examples used once |
@@ -175,7 +175,9 @@ the tokens (`CHARS_PER_TOKEN`, 4), and `note_numbers`: per section, the note ids
 the context numbered them. Phase 3 adds `tools_offered`, the tools the request offered, and
 `tool_calls`, how many the reply made; a reply's tools merge the categories they sent into
 its `categories` as they run ([tool-loop.md](tool-loop.md)). Phase 4 adds `actions_offered`,
-the actions the prompt offered, empty with `numbers` off ([actions.md](actions.md)). A proposal's "remove open_item 3" is resolved against the manifest
+the actions the prompt offered, empty with `numbers` off ([actions.md](actions.md)). Batch C adds `field_values`, the goal, target resolution and default
+licence as the context showed them, which a `set` proposal's accept compares against
+([proposals.md](proposals.md) § Settings and dismissals). A proposal's "remove open_item 3" is resolved against the manifest
 of the reply that made it (phase 2d), not against the notes as they are later.
 
 ## Routes

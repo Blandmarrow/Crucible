@@ -283,12 +283,17 @@ async def dismiss(
     reason: str,
     permanent: bool,
     fingerprint: dict,
+    actor: str = "user",
+    chat_id: str | None = None,
+    commit: bool = True,
 ) -> DatasetNoteItem:
     """Write the dismissal as a `preference` item, replacing any live one for the same
     finding, so a finding never has two reasons.
 
     The cap is judged once, over the swap: a replacement no longer than what it replaces
-    goes through even in a scope over its cap (docs/dev/analyst/notes.md § The caps)."""
+    goes through even in a scope over its cap (docs/dev/analyst/notes.md § The caps).
+    `actor`, `chat_id` and `commit=False` are for an accepted chat proposal, which
+    commits the dismissal with its own status (docs/dev/analyst/proposals.md)."""
     olds = (await db.execute(
         select(DatasetNoteItem).where(
             DatasetNoteItem.dataset_id == dataset_id,
@@ -299,7 +304,7 @@ async def dismiss(
     text = reason.strip() or f"Dismissed the health finding “{title}”."
     await _ensure_fits(db, DatasetNoteItem, dataset_id, len(text), removing=sum(len(o.text) for o in olds))
     for old in olds:
-        await remove_item(db, old, commit=False)
+        await remove_item(db, old, actor=actor, chat_id=chat_id, commit=False)
     await db.flush()
     return await add_item(
         db,
@@ -310,6 +315,9 @@ async def dismiss(
         finding_id=finding_id,
         fingerprint=fingerprint,
         permanent=permanent,
+        actor=actor,
+        chat_id=chat_id,
+        commit=commit,
         cap_checked=True,
     )
 

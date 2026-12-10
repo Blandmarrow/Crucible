@@ -10,7 +10,7 @@ health findings. The probe and the job that asks are in
 [caption-check-job.md](caption-check-job.md); the UI that runs and shows it, and 5b-5's live
 check with a real model, are in [caption-check-panel.md](caption-check-panel.md). Why VQAScore and which model is recommended are in
 [caption-agreement.md](caption-agreement.md); the user's rulings, numbered as the code cites them, are
-[decision 21's phase 5 amendment](../decisions/21-dataset-analyst.md). The chat action that
+[decision 21's phase 5 amendment](../decisions/21-dataset-analyst-phases.md). The chat action that
 runs it, `check_captions` (5b-4), is in [action-kinds.md](action-kinds.md#check_captions).
 
 ## Storage

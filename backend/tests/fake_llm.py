@@ -34,6 +34,7 @@ What it models:
   order. Otherwise a marker in the **last user message** picks a preset (`PRESETS`),
   so a browser spec chooses one through the prompt text alone: `[[fake:refusal]]`,
   `[[fake:empty]]`, `[[fake:length]]`, `[[fake:notes]]`, `[[fake:notes-malformed]]`,
+  `[[fake:settings]]`, `[[fake:settings-malformed]]`,
   `[[fake:actions]]`, `[[fake:actions-malformed]]`, `[[fake:caption-action]]`,
   `[[fake:check-action]]`, `[[fake:tool]]`, `[[fake:no-usage]]`, `[[fake:no]]` (a caption
   check's "no", with logprobs, for the one image whose caption carries it),
@@ -111,6 +112,25 @@ NOTES_MALFORMED_TEXT = (
     "???\n"
     "add\n"
 )  # misspelt op, a word for a number, junk, an op with no text, and no closing fence
+SETTINGS_TEXT = (
+    "Agreed: I would record those.\n\n"
+    "```crucible-notes\n"
+    "set goal: A LoRA of the character Pip.\n"
+    "set target_resolution: 1024\n"
+    "set license: CC-BY-4.0\n"
+    "dismiss small_dataset: It is a test set; its size does not matter.\n"
+    "```\n"
+)
+SETTINGS_MALFORMED_TEXT = (
+    "```crucible-notes\n"
+    "set name: Pip\n"
+    "set target_resolution: 20\n"
+    "set license: my own licence\n"
+    "dismiss small_dataset\n"
+    "dismiss not_a_finding: no such finding\n"
+    "```\n"
+)  # an unknown field, a resolution out of range, free text for a licence, a dismissal with
+# no reason, and a finding the context never showed
 
 ACTIONS_TEXT = (
     "Nothing here has been scored yet, so scoring comes first.\n\n"
@@ -261,6 +281,8 @@ PRESETS: dict[str, Callable[[dict], Reply]] = {
     "no": lambda _b: Reply(text="no", logprobs=NO_LOGPROBS),
     "notes": lambda _b: Reply(text=NOTES_TEXT),
     "notes-malformed": lambda _b: Reply(text=NOTES_MALFORMED_TEXT),
+    "settings": lambda _b: Reply(text=SETTINGS_TEXT),
+    "settings-malformed": lambda _b: Reply(text=SETTINGS_MALFORMED_TEXT),
     "actions": lambda _b: Reply(text=ACTIONS_TEXT),
     "actions-malformed": lambda _b: Reply(text=ACTIONS_MALFORMED_TEXT),
     "caption-action": lambda _b: Reply(text=CAPTION_ACTION_TEXT),

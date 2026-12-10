@@ -5,7 +5,7 @@ findings it takes, its scope and count, its choices, its refusals and warnings, 
 `execute` calls and how its status follows the counts. The machinery every action shares,
 the block and its parser, the registry, preview and confirm, the `analyst_action` job and the
 card, is [actions.md](actions.md); the user's rulings are
-[decision 21](../decisions/21-dataset-analyst.md)'s amendment of 2026-12-05; the family hub is
+[decision 21](../decisions/21-dataset-analyst-phases.md)'s amendment of 2026-12-05; the family hub is
 [../analyst.md](../analyst.md).
 
 ## `score`

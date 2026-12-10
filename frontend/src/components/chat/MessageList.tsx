@@ -165,7 +165,7 @@ function Reply({ chatId, datasetId, liveNotes, onAskForNotes, row, stream, findi
       )}
       {!writing && m && <Ending message={m} />}
 
-      {!writing && <ProposalList chatId={chatId} datasetId={datasetId} proposals={proposals} liveNotes={liveNotes} />}
+      {!writing && <ProposalList chatId={chatId} datasetId={datasetId} proposals={proposals} liveNotes={liveNotes} findings={findings} />}
       {!writing && <ActionList chatId={chatId} datasetId={datasetId} actions={actions} onShowImages={onShowImages} />}
       {!writing && onAskForNotes && m?.status === "complete" && proposals.length === 0 && (
         <button className="btn sm ghost" style={{ marginTop: 8 }} onClick={onAskForNotes} title="Ask the analyst to write what you agreed as suggested notes">

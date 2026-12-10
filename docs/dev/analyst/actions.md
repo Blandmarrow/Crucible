@@ -5,7 +5,7 @@ becomes an action on one finding's images that runs only when the user confirms 
 always after a snapshot. This file covers the block and its parser, which actions are kept,
 the `chat_actions` table, the registry, preview, confirm, reject and undo, the
 `analyst_action` job and the startup sweep, and the card that confirms it. The user's rulings, and why
-this is a block and not a tool, are [decision 21](../decisions/21-dataset-analyst.md)'s
+this is a block and not a tool, are [decision 21](../decisions/21-dataset-analyst-phases.md)'s
 amendment of 2026-12-05; the notes block this one is
 modelled on is [proposals.md](proposals.md); the context that lists the findings is
 [chat.md](chat.md); the family hub is [../analyst.md](../analyst.md).

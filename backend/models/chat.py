@@ -32,7 +32,7 @@ from backend.database import Base
 
 CHAT_ROLES = ("user", "assistant")
 MESSAGE_STATUSES = ("complete", "partial", "cancelled", "error")
-PROPOSAL_OPS = ("add", "edit", "remove")
+PROPOSAL_OPS = ("add", "edit", "remove", "set", "dismiss")
 PROPOSAL_STATUSES = ("pending", "accepted", "rejected", "stale")
 ACTION_STATUSES = ("pending", "rejected", "running", "done", "partial", "failed", "stale")
 
@@ -144,8 +144,9 @@ class ChatToolCall(Base):
 
 
 class ChatProposal(Base):
-    """One change to the notes that a reply proposed in its `crucible-notes` block,
-    waiting for the user (docs/dev/analyst/proposals.md).
+    """One change that a reply proposed in its `crucible-notes` block, waiting for the
+    user: to the notes, to the dataset's goal, target resolution or default licence, or a
+    finding's dismissal (docs/dev/analyst/proposals.md).
 
     `target_item_id` has no foreign key: it names an item in either note table, and an
     item gone since is exactly what makes a proposal `stale`. `applied_item_id` and
@@ -161,17 +162,27 @@ class ChatProposal(Base):
     # Order within the reply's block.
     seq: Mapped[int] = mapped_column(Integer, nullable=False)
     op: Mapped[str] = mapped_column(String(16), nullable=False)
-    # A dataset section (`preference`, `decision`, `open_item`) or `about_me`.
+    # A dataset section (`preference`, `decision`, `open_item`) or `about_me`; for `set`,
+    # the dataset field (`PROPOSAL_FIELDS`); for `dismiss`, `dismissal`.
     section: Mapped[str] = mapped_column(String(32), nullable=False)
     # Edit and remove: the item the reply's numbering pointed at, and its text then.
+    # Set: the field's value when the reply was stored ("" when unset).
     target_item_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     target_text: Mapped[str | None] = mapped_column(Text, nullable=True)
-    # Add and edit: the proposed text.
+    # Add and edit: the proposed text. Set: the proposed value. Dismiss: the reason.
     new_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Dismiss: the finding it dismisses.
+    finding_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # Set on the licence: images using the dataset's default when the reply was stored,
+    # which the card shows, as an action's `count_at_proposal`.
+    count_at_proposal: Mapped[int | None] = mapped_column(Integer, nullable=True)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending", server_default="pending")
     # Once accepted: the item it added or changed, and an edit's or removal's text before.
+    # Set: the field's value before. Dismiss: the dismissal note it added, and the live
+    # dismissal it replaced (a resurfaced finding's), which undo restores.
     applied_item_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     applied_before: Mapped[str | None] = mapped_column(Text, nullable=True)
+    replaced_item_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False

@@ -205,4 +205,5 @@ feature is done on `feat/analyst`. Amended since, by the user:
   dismissal proposals, upscaling).
 
 Full record:
-[decisions/21-dataset-analyst.md](decisions/21-dataset-analyst.md).
+[decisions/21-dataset-analyst.md](decisions/21-dataset-analyst.md). The amendments for phases 3 to 5 are in
+[decisions/21-dataset-analyst-phases.md](decisions/21-dataset-analyst-phases.md).

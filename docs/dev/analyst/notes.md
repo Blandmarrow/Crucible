@@ -82,6 +82,10 @@ finding never has two reasons. Removing the note undoes the dismissal. Restoring
 dismissal while a newer one is live is a 409, for the same reason. Dismissals count toward
 the dataset's cap like any other note, since the analyst reads them.
 
+`notes_service.dismiss` defaults to the user, committing. An accepted chat proposal passes
+`actor="llm"`, its chat's id and `commit=False`, so the dismissal commits with the
+proposal's status ([proposals.md](proposals.md) § Settings and dismissals).
+
 ## Routes
 
 `backend/routers/notes.py`. Each scope has list (`include_deleted` optional; the response

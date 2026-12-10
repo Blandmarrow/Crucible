@@ -40,6 +40,7 @@ from dataclasses import dataclass, field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.licenses import LICENSE_IDS, license_label
 from backend.models import Chat, ChatMessage, Dataset, Image, OpenAIProvider
 from backend.models.notes import AppNoteItem, DatasetNoteItem
 from backend.schemas.chat import (
@@ -153,8 +154,39 @@ remove open_item 3
 
 The sections are preference, decision, open_item and about_me. Edit and remove use the \
 item numbers in the notes listing. The user approves each change, and nothing changes \
-until they do. Suggest notes only when there is something worth keeping.\
+until they do. Suggest notes only when there is something worth keeping.
+
 """.replace("{fix_pages}", ", ".join([*health_service.FIX_PAGES.values(), *OTHER_PAGES]))
+
+# `set` and `dismiss` lines in the same block (follow-up batch C), offered only for what
+# the context shows: the goal with `identity`, the rest with `numbers`, as the actions are
+# offered only with `numbers`. `note_proposals.store` drops a line for anything else.
+_SETTINGS_LINES = (
+    ("identity", "goal", "set goal: A LoRA of the character Pip, full body and close-ups."),
+    ("numbers", "target resolution", "set target_resolution: 1024"),
+    ("numbers", "default licence", "set license: CC-BY-4.0"),
+    ("numbers", None, "dismiss tag_everywhere: The tag is the trigger word."),
+)
+
+
+def settings_prompt(privacy: dict[str, bool]) -> str | None:
+    """The system prompt's paragraph on `set` and `dismiss`, for the categories on."""
+    lines = [(field, example) for cat, field, example in _SETTINGS_LINES if privacy.get(cat)]
+    if not lines:
+        return None
+    sets = [f for f, _ in lines if f]
+    parts = []
+    if sets:
+        parts.append("set the dataset's " + (", ".join(sets[:-1]) + " or " + sets[-1] if len(sets) > 1 else sets[0]))
+    if len(sets) < len(lines):
+        parts.append("dismiss a finding with the reason it is fine")
+    text = (
+        "When the user agrees, the same block can also " + ", or ".join(parts) + ":\n\n"
+        "```crucible-notes\n" + "\n".join(e for _, e in lines) + "\n```"
+    )
+    if privacy.get("numbers"):
+        text += "\n\nA licence is one of: " + ", ".join(sorted(LICENSE_IDS, key=str.lower)) + "."
+    return text
 
 
 @dataclass
@@ -349,6 +381,30 @@ def _delta_text(prev: ChatMessage | None, summary: list[dict], image_count: int)
     return "## Since your last reply\n" + "; ".join(changes) + "."
 
 
+def _field_values(ds: Dataset, privacy: dict[str, bool]) -> dict[str, str]:
+    """The fields a `set` proposal may change, as this context shows them: the goal with
+    `identity`, the target resolution and default licence with `numbers`. Recorded in the
+    manifest, never sent: a custom licence's text is kept here for the comparison only."""
+    out: dict[str, str] = {}
+    if privacy["identity"]:
+        out["goal"] = ds.goal or ""
+    if privacy["numbers"]:
+        out["target_resolution"] = str(ds.target_resolution) if ds.target_resolution else ""
+        out["license"] = ds.license or ""
+    return out
+
+
+def _default_license(value: str | None) -> str:
+    """The dataset's default licence as the numbers section states it. A vocabulary id
+    and its label are Crucible's own words; a custom licence is text the user typed, so
+    only its presence is stated."""
+    if not value:
+        return "not set (images without their own licence have none)"
+    if value in LICENSE_IDS:
+        return f"{value} ({license_label(value)})"
+    return "a custom licence (its text is not shared)"
+
+
 def _numbers_section(ds: Dataset, report: HealthReport, stats: dict, delta: str | None) -> _Section:
     lines: list[str] = []
     total = int(stats.get("image_count") or 0)
@@ -359,6 +415,7 @@ def _numbers_section(ds: Dataset, report: HealthReport, stats: dict, delta: str 
         f"Target resolution: {target}px short side"
         + ("" if ds.target_resolution else " (the default; the dataset sets none)") + "."
     )
+    lines.append(f"Default licence: {_default_license(ds.license)}.")
     if stats.get("avg_width") and stats.get("avg_height"):
         lines.append(f"Average size: {round(stats['avg_width'])}×{round(stats['avg_height'])}px.")
     for label, key in (
@@ -707,7 +764,11 @@ async def build_context(db: AsyncSession, chat: Chat, *, draft: str = "") -> Con
     from backend.services import analyst_actions
 
     actions = analyst_actions.offered() if privacy["numbers"] else []
-    prompt = SYSTEM_PROMPT + ("\n\n" + TOOLS_PROMPT if tools else "")
+    prompt = SYSTEM_PROMPT
+    if settings := settings_prompt(privacy):
+        prompt += "\n\n" + settings
+    if tools:
+        prompt += "\n\n" + TOOLS_PROMPT
     if actions:
         prompt += "\n\n" + analyst_actions.prompt_section()
     system = prompt + "\n\n# Context\n\n" + "\n\n".join(blocks)
@@ -737,6 +798,7 @@ async def build_context(db: AsyncSession, chat: Chat, *, draft: str = "") -> Con
         total_chars=total_chars,
         estimated_tokens=math.ceil(total_chars / CHARS_PER_TOKEN),
         note_numbers=note_numbers,
+        field_values=_field_values(ds, privacy),
         tools_offered=[t["function"]["name"] for t in tools],
         actions_offered=actions,
     )

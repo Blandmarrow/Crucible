@@ -176,6 +176,9 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
   ruling of 2026-12-10, in decision 21's amendment of that day; record:
   `docs/dev/analyst/caption-check-job.md` § The job), live-checked on Strata: PR #224 into
   `feat/analyst`, 2026-12-10.
+- [x] Bug: a chat deleted while its action's job took the snapshot failed the job on a stale
+  row; it now ends quietly, and two tests whose blocker never held now hold (record:
+  `docs/dev/analyst/actions.md` § The job): PR #226 into `feat/analyst`, 2026-12-10.
 - [ ] Bug: the yes/no read takes a channel-format model's restated question for its answer
   (`muse-glimmer-30b` in LM Studio, found 2026-12-10; record:
   `docs/dev/analyst/caption-check-job.md` § The logprobs probe). Reproduce in the app first;

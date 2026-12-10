@@ -622,15 +622,53 @@ def test_deleting_the_chat_while_the_job_waits_is_harmless(fake_llm, tmp_path, m
                 db.add(blocker)
                 await db.commit()
 
-            async def _hold(_job_id):
+            async def _hold(job_id):  # the queue passes it by name
                 await gate.wait()
 
             await job_queue.enqueue(blocker, _hold)
             r = await _confirm(env, chat_id, technical["id"], 1)
+            assert (await env.client.get(f"{API}/jobs/{r.json()['job_id']}")).json()["status"] == "pending"
             assert (await env.client.delete(f"{API}/chats/{chat_id}")).status_code == 204
             gate.set()
             job = await wait_for_job(env, r.json()["job_id"])
             assert job["status"] == "completed" and calls == []
+
+    run(scenario())
+
+
+def test_deleting_the_chat_while_the_snapshot_is_taken_ends_the_job_quietly(fake_llm, tmp_path, monkeypatch):
+    """The window the waiting test cannot reach: the job has loaded its action, and the
+    chat goes while the snapshot is taken. It ends as a chat deleted while it waited does,
+    completed with nothing done and the snapshot kept, not failed on an UPDATE of the row
+    the delete removed ("0 were matched")."""
+    from backend.models import Chat
+
+    calls = _record_score_jobs(monkeypatch)
+    real = version_service.create_snapshot
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds, _prov, chat_id = await _setup(env)
+            await _versioning(env, "auto")
+            technical, _ = await _actions_reply(env, chat_id)
+
+            async def snapshot_then_delete(*args, **kwargs):
+                version = await real(*args, **kwargs)
+                async with env.Session() as db:
+                    await db.delete(await db.get(Chat, chat_id))
+                    await db.commit()
+                return version
+
+            monkeypatch.setattr(version_service, "create_snapshot", snapshot_then_delete)
+            r = await _confirm(env, chat_id, technical["id"], 1)
+            assert r.status_code == 200, r.text
+            job = await wait_for_job(env, r.json()["job_id"])
+            assert job["status"] == "completed", job
+            assert calls == []
+            async with env.Session() as db:
+                assert await db.get(ChatAction, technical["id"]) is None
+                snaps = (await db.execute(select(DatasetVersion).where(DatasetVersion.dataset_id == ds["id"]))).scalars().all()
+                assert any(v.source == "analyst_action" for v in snaps)
 
     run(scenario())
 
@@ -656,12 +694,13 @@ def test_a_finding_fixed_while_the_job_waits_ends_it_stale(fake_llm, tmp_path, m
                 db.add(blocker)
                 await db.commit()
 
-            async def _hold(_job_id):
+            async def _hold(job_id):  # the queue passes it by name
                 await gate.wait()
 
             await job_queue.enqueue(blocker, _hold)
             r = await _confirm(env, chat_id, aesthetic["id"], 1, {"aesthetic_model": "laion"})
             assert r.status_code == 200, r.text
+            assert (await env.client.get(f"{API}/jobs/{r.json()['job_id']}")).json()["status"] == "pending"
             # Scored by hand before the action's turn comes.
             await _set_scores(env, ds["id"], [{"aesthetic_score": 5.0, "aesthetic_model": "laion"}])
             gate.set()

@@ -1385,8 +1385,18 @@ async def _attempt(action_id: int, title: str, job_id: str) -> Outcome | None:
                 )
             except version_service.SnapshotIncomplete as e:
                 raise _Refused(f"The snapshot could not save every file ({e}). Nothing was done.") from e
-            a.version_id = version.id
+            # A conditional UPDATE, not `a.version_id = ...`: a chat deleted since the row
+            # was loaded took the row with it, and the ORM's flush would fail the job on
+            # "0 rows matched". It ends as a chat deleted while the job waited does,
+            # quietly and with nothing done; the snapshot it already took stays.
+            stored = await s.execute(
+                update(ChatAction).where(ChatAction.id == action_id).values(version_id=version.id)
+                .execution_options(synchronize_session=False)
+            )
             await s.commit()
+            if stored.rowcount != 1:
+                return None
+            a.version_id = version.id
             ids = await action.ids(s, dataset_id, f)
         # The Stop button only raises a flag (`jobs.cancel_job`), and nothing below reads
         # it: an action that deletes would still delete, and one that queues a job would

@@ -76,7 +76,11 @@ and the 5b-4 action.
   (`THINKING_OFF`, `CAP_OFF`) or on (no fields, `CAP_THINKING`) as the probe recorded; a
   server that refuses the thinking-off fields with a 400 is asked without them for the rest
   of the job, but only once that plain request goes through: a 400 about one image (a
-  caption past the context) must not turn the fields off for the rest. **An answer cut off
+  caption past the context) must not turn the fields off for the rest. **No temperature is
+  sent**, so the server's own setting for the model applies (the user's ruling of
+  2026-12-10, in decision 21's amendment of that day): the score is read from the answer's
+  logprobs, which temperature does not move, and the measurement's fixed 0 only made a
+  thinking model think greedily, which Qwen's own guidance warns loops. **An answer cut off
   is asked once more at `RETRY_CAP_FACTOR` (4) times the cap** (ruling 10); still cut off, it fails as `cut_off` and stays unchecked, so a re-run
   asks it. The verdict is "no" only for a negative log-odds; `caption_match_model` is
   `config_label`'s `"<model> · thinking off · 768px"`, thinking on when the probe said so or

@@ -138,7 +138,9 @@ def test_a_pass_with_thinking_off(fake_llm, tmp_path):
             assert out["detail"].startswith("P(yes) 0.97") and "thinking off" in out["detail"]
             (sent,) = _chat(fake_llm)
             assert sent["logprobs"] is True and sent["top_logprobs"] == 20
-            assert sent["max_tokens"] == yn.CAP_OFF and sent["temperature"] == 0
+            assert sent["max_tokens"] == yn.CAP_OFF
+            # The server's own temperature applies (the user's ruling of 2026-12-10).
+            assert "temperature" not in sent
             for k, v in yn.THINKING_OFF.items():
                 assert sent[k] == v
             parts = sent["messages"][1]["content"]

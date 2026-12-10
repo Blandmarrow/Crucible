@@ -155,7 +155,7 @@ None of these six had a test that would catch it. Each fix landed with one, on
 - [x] A failed chat delete during a reply hides the reply until reload: `remove` in
   `frontend/src/pages/ChatPage.tsx` calls `forgetStream` before the DELETE, and `onError`
   never refetches the chat. (read)
-  Fixed: `unforgetStream` refetches and resumes (`docs/dev/analyst/chat-ui.md` § The stream
+  Fixed: `unforgetStream` refetches and resumes (`docs/dev/analyst/chat-stream.md` § The stream
   lives outside React). No journey covers the resumed reply.
 - [x] A deleted chat stays mounted until the list refetch lands, with 404s from its detail
   and preview queries (`frontend/src/pages/ChatPage.tsx`). (read)
@@ -203,69 +203,77 @@ None of these six had a test that would catch it. Each fix landed with one, on
 
 ## Developer doc corrections
 
-- [ ] `CLAUDE.md` § Data flow: "Three places enqueue a job body that lives outside a
+- [x] `CLAUDE.md` § Data flow: "Three places enqueue a job body that lives outside a
   router" is four; `confirm` in `backend/services/analyst_actions.py` enqueues `_job`.
-  CLAUDE.md is at 6,478 of 6,500 words, so the wording has to fit. (confirmed)
+  CLAUDE.md is at 6,478 of 6,500 words, so the wording has to fit. (confirmed) Fixed; CLAUDE.md is at 6,484 words.
 - [x] `docs/dev/frontend/invalidation.md`: the `IMAGE_MODIFYING_JOB_TYPES` list lacks
   `analyst_action`. (confirmed) Added with fix 5.
-- [ ] `docs/dev/backend-tests.md` § The fake LLM server: the marker list lacks
+- [x] `docs/dev/backend-tests.md` § The fake LLM server: the marker list lacks
   `context-full`, `overflow` and `check-action`; "Other paths are 404s" omits `/slots` and
-  `/props`, answered once `slots_n_ctx` is set.
-- [ ] `docs/dev/backend-infrastructure.md`: the startup sweep also runs
-  `analyst_actions.mark_interrupted()`. (confirmed)
-- [ ] `docs/dev/analyst/sending.md`: the "How a reply ends" table lacks the `budget` and
+  `/props`, answered once `slots_n_ctx` is set. Fixed.
+- [x] `docs/dev/backend-infrastructure.md`: the startup sweep also runs
+  `analyst_actions.mark_interrupted()`. (confirmed) Fixed.
+- [x] `docs/dev/analyst/sending.md`: the "How a reply ends" table lacks the `budget` and
   `tools` error kinds, which `docs/dev/analyst/chat-ui.md` names; and `FIRST_TOKEN_S` ends on
-  the first text *or tool-call* piece.
-- [ ] `docs/dev/analyst/tools.md`: `stream_chat` now takes `tool_choice` (the loop's last
+  the first text *or tool-call* piece. Fixed.
+- [x] `docs/dev/analyst/tools.md`: `stream_chat` now takes `tool_choice` (the loop's last
   round passes `"none"`); and `tools_ok` does not validate an entry, only
-  `OpenAIProviderOut` does.
-- [ ] `docs/dev/analyst/tool-registry.md`: "`list_snapshots` … takes no arguments"
-  contradicts its own table, which lists the optional `limit`.
-- [ ] `docs/dev/analyst/trials.md`: "§ What gets sent now" should be "§ What gets sent".
-- [ ] `docs/dev/analyst/proposals.md`: `notes-malformed` has four lines, not five, in a
-  block with no closing fence.
-- [ ] `docs/dev/analyst/chat-ui.md`: `useOpenChatBeside()` takes no argument and returns a
-  function of `datasetId`.
-- [ ] `docs/dev/analyst/chat.md`: the hostname check is `_is_remote`.
-- [ ] `docs/dev/analyst/health.md`: `ai_artifacts` has no matching setting, so its `numbers`
-  is empty.
-- [ ] `docs/dev/gallery/filters.md`: `_NULLS_LAST_SORT_FIELDS` also holds
+  `OpenAIProviderOut` does. Fixed.
+- [x] `docs/dev/analyst/tool-registry.md`: "`list_snapshots` … takes no arguments"
+  contradicts its own table, which lists the optional `limit`. Fixed.
+- [x] `docs/dev/analyst/trials.md`: "§ What gets sent now" should be "§ What gets sent". Fixed.
+- [x] `docs/dev/analyst/proposals.md`: `notes-malformed` has four lines, not five, in a
+  block with no closing fence. Fixed.
+- [x] `docs/dev/analyst/chat-ui.md`: `useOpenChatBeside()` takes no argument and returns a
+  function of `datasetId`. Fixed.
+- [x] `docs/dev/analyst/chat.md`: the hostname check is `_is_remote`. Fixed.
+- [x] `docs/dev/analyst/health.md`: `ai_artifacts` has no matching setting, so its `numbers`
+  is empty. Fixed.
+- [x] `docs/dev/gallery/filters.md`: `_NULLS_LAST_SORT_FIELDS` also holds
   `caption_match_logodds`, the "Caption match ↑" sort is not mentioned, and the row's action
-  group also shows a Subfolder button when the dataset has no subfolders.
-- [ ] `docs/dev/menus-popovers.md`: the selection bar's More has eighteen entries in three
-  groups with two headings, not three headings.
-- [ ] `docs/dev/persistence.md`: the list of e2e specs importing from `src/` is out of date,
-  and `useDebouncedPersist` returns `rebaseline`, not `void`. Both predate the branch.
+  group also shows a Subfolder button when the dataset has no subfolders. Fixed.
+- [x] `docs/dev/menus-popovers.md`: the selection bar's More has eighteen entries in three
+  groups with two headings, not three headings. Fixed, counting
+  **Customize bar…** too: nineteen entries in three groups, two of them headed.
+- [x] `docs/dev/persistence.md`: the list of e2e specs importing from `src/` is out of date,
+  and `useDebouncedPersist` returns `rebaseline`, not `void`. Both predate the branch. Fixed: seven specs import from `src/`.
 
 ## User doc corrections
 
-- [ ] `docs/analyst.md`: "for now the Health page reminds you when there is none" predates
-  the chat, which reads the goal under **Name and goal**.
-- [ ] `docs/captioning.md`: the button is **Run captioning** (or **Run Pipeline (N steps)**),
+- [x] `docs/analyst.md`: "for now the Health page reminds you when there is none" predates
+  the chat, which reads the goal under **Name and goal**. Fixed; the Health page's
+  "No goal set" finding still stands, so the sentence keeps it.
+- [x] `docs/captioning.md`: the button is **Run captioning** (or **Run Pipeline (N steps)**),
   not "Run"; **Unload model**, not "Model unload"; and § Prompt Preset Manager never says
-  how to save or delete a preset chip.
-- [ ] `docs/gallery.md`: the sort list lacks **Caption match ↑**.
-- [ ] Six docs send the reader to a Detect, Remove WM or Upscale button on the selection
+  how to save or delete a preset chip. Fixed in the split that
+  moved § Model management to `docs/caption-models.md`.
+- [x] `docs/gallery.md`: the sort list lacks **Caption match ↑**. Fixed.
+- [x] Six docs send the reader to a Detect, Remove WM or Upscale button on the selection
   bar, which now sits under **More** unless added with **Customize bar…**:
   `docs/detection.md`, `docs/editing.md`, `docs/scoring.md`, `docs/style-similarity.md`,
   `docs/labels.md`, `docs/compare.md`. One sentence in `docs/gallery.md` listing what starts
-  under More would cover them.
+  under More would cover them. Only `docs/detection.md` and `docs/editing.md`
+  needed it: the other four point at Score, Labels and Compare, which are on the bar by
+  default. Both reworded, and `docs/gallery.md` lists what starts under More.
 
 Shipped, and not mentioned where a user would look:
 
-- [ ] `README.md`'s feature lists have no bullet for the Health page, the analyst chat, the
+- [x] `README.md`'s feature lists have no bullet for the Health page, the analyst chat, the
   Captioning page's Write and Check modes, the customizable selection bar or the Add images
-  menu. The Docs table rows exist.
-- [ ] `docs/features.md` has no row for checking captions.
-- [ ] `docs/gallery.md`'s detail-view bullet does not mention the caption check line and
-  button, covered only in `docs/analyst.md`.
-- [ ] `docs/analyst-chat.md` never says how to delete a chat.
+  menu. The Docs table rows exist. Settled the other way: § Features was
+  deleted (its queued split, the user's choice of 2026-12-10), since every bullet repeated a
+  topic doc; the Workflow chain gained the caption check, and `docs/features.md` the rows.
+- [x] `docs/features.md` has no row for checking captions. Added, with Write and Check modes,
+  the selection bar and Add images.
+- [x] `docs/gallery.md`'s detail-view bullet does not mention the caption check line and
+  button, covered only in `docs/analyst.md`. Fixed.
+- [x] `docs/analyst-chat.md` never says how to delete a chat. Fixed.
 
 ## Records
 
-- [ ] `docs/dev/roadmap.md` § Later says one docs seam is queued; `docs/dev/pending-splits.md`
+- [x] `docs/dev/roadmap.md` § Later says one docs seam is queued; `docs/dev/pending-splits.md`
   holds four (`README.md`, `docs/captioning.md`, `docs/dev/analyst/caption-check.md` and the
-  roadmap itself).
+  roadmap itself). Fixed: this PR ran all but the roadmap's.
 - Decision 21 still lacks the review pass's rulings. That is the roadmap's open wrap-up box,
   not drift.
 

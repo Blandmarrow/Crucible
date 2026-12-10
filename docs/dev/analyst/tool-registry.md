@@ -39,7 +39,7 @@ privacy holds back, whatever its handler does. An item has:
   category is off is dropped from its line, and the line still goes.
 - **Dataset and user text is cleaned** by `_clean`, as the context's is: one line, no
   format characters, NFKC-folded, no angle brackets, the delimiter's name broken.
-- **Tags, captions and file names sit inside one `<dataset-data>` block**, which the
+- **Tags, captions, file names and sources sit inside one `<dataset-data>` block**, which the
   system prompt calls data, never instructions. A line goes there when its category, or
   a label it shows, is one of `DATA_CATEGORIES`. Identity and notes are the user's own
   words: cleaned, but outside the block, as in the context.
@@ -83,6 +83,7 @@ a short error the model can act on; a raise is also logged. Nothing a tool does 
 | `sample_captions` | `finding_id`, or `filter` (a `FilterSpec`), or neither; `limit` ≤ 20 | captions | the finding's `filter_spec` or the filter, through `_apply_image_filters`; a stratified pick by caption length (`_stratified_positions`), seeded on the dataset and the filter | how many match and how many were picked (numbers); each caption (captions) with its base file name (file_names label) |
 | `tag_stats` | `contains`, `limit` ≤ 100 | tags | `health_service.caption_summary`'s `ranked`, its 500 most used tags | the tag-style and prose counts (numbers); each tag with its count (tags) |
 | `compare_snapshot` | `version_id` | numbers | the snapshot's `findings_summary` against the live report (`summary_changes`); `version_service.diff_versions` between it and the branch head | image counts then and now, each finding's change, images added, removed and changed, changes by column (numbers); the snapshot names (identity labels); up to 5 added and 5 removed file names (file_names) |
+| `source_stats` | `limit` ≤ 50 | numbers | `Image.source_name` and `Image.license` grouped per resolved value, the dataset's default coalesced in | image, source and license counts, each vocabulary license with its label, the no-source and no-license counts, the tail folded (numbers); each source name and custom license text (sources) |
 
 Notes on the choices:
 
@@ -107,6 +108,20 @@ Notes on the choices:
   reads every image state of both snapshots, which is fine for one call; 3d's cap on tool
   rounds bounds how often a reply can ask. The example file names are sorted, since the
   diff builds them from sets.
+- **`source_stats` needs only `numbers`, and sends names under `sources`.** A license
+  from Crucible's vocabulary (`licenses.LICENSE_IDS`) is its own words, so it goes out as
+  numbers with its label; a custom `other:` license and every source name are text a
+  scraper, sidecar or user wrote, so they are `sources` items, withheld and counted when
+  that toggle is off. Each carries a prefix ("Source: ", "Custom license: "), since the
+  filter gathers every data line into one block. It counts by the same coalesce as the
+  Stats page's license breakdown (`dataset_service._stats_license_stmt`), which agrees
+  with `licenses.resolve_provenance`: NULL and `""` inherit the dataset's default. One scan
+  groups by (source, license) pair through `_stats_scan`, for its index pin
+  (`test_stats_plan.py` reads its plan), and Python sums the two lists: licenses through
+  `licenses.normalize_license`, so a legacy `cc-by-4.0` joins its canonical bucket, and
+  source names stripped, so a blank one counts as none. It counts images under `rejects/` too, as Stats and the `no_license` finding do, and says
+  so. It never reads `source_url` or `attribution`: a URL can carry a token or a private
+  path, an attribution is often a person's name, and neither helps advice on sourcing.
 
 ## Adding a tool
 
@@ -115,17 +130,17 @@ Notes on the choices:
 3. Its `needs`: every category it cannot do without. A category it only sometimes sends
    (a label) need not be in `needs`; the filter handles it.
 4. Add calls to `_calls` in `test_analyst_tools.py`, so the sentinel test runs them
-   under all 64 combinations, and seed a sentinel for any new kind of text.
+   under all 128 combinations, and seed a sentinel for any new kind of text.
 
 ## Tests
 
 `backend/tests/test_analyst_tools.py`:
 
 - **The sentinel test**: a dataset with a sentinel in every category (a snapshot's name
-  and description, a dismissal reason, captions, tags, file names), and ten tool calls
-  under all 64 combinations of toggles. A tool needing an off category is not offered and
+  and description, a dismissal reason, captions, tags, file names, source names and a
+  custom license), and twelve tool calls under all 128 combinations of toggles. A tool needing an off category is not offered and
   refuses to run. One that runs sends no disabled category's sentinel, no absolute path,
-  and none of the provenance, licence or subfolder sentinels, and its `categories` are
+  and none of the source URL, attribution or subfolder sentinels, and its `categories` are
   all on. With everything on, every sentinel arrives somewhere.
 - The schemas against their models, and what each privacy offers.
 - The filter on its own: withheld counts, a dropped label, the data block, delimiter

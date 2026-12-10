@@ -239,3 +239,30 @@ def test_a_providers_own_override_does_not_follow_it_to_another_server(tmp_path)
             assert await patch(moved) == {"tags": True}
 
     run(scenario())
+
+
+def test_a_set_saved_before_sources_existed_keeps_its_narrowing():
+    """`sources` came after users had saved their own sets. A saved set without it takes
+    its File names value, not the free provider's "everything" default, so a set narrowed
+    to numbers only stays narrowed; a set with it, or no set at all, is unchanged."""
+    from types import SimpleNamespace
+
+    from backend.schemas.openai_provider import provider_privacy
+    from backend.services.analyst_context import effective_privacy
+
+    old = ("numbers", "identity", "notes", "tags", "captions", "file_names")
+    free = dict(billed=False, base_url="http://localhost:1/v1")
+
+    def prov(saved):
+        return provider_privacy(SimpleNamespace(**free, analyst_privacy=saved))
+
+    assert prov(None)["sources"] is True
+    assert prov({c: c == "numbers" for c in old})["sources"] is False
+    assert prov({c: True for c in old})["sources"] is True
+    assert prov({"tags": True})["sources"] is True  # File names is still the default
+    assert prov({"file_names": False, "sources": True})["sources"] is True  # said outright
+
+    row = SimpleNamespace(**free, analyst_privacy=None)
+    narrowed = SimpleNamespace(privacy={c: c == "numbers" for c in old})
+    assert effective_privacy(row, narrowed)[0]["sources"] is False
+    assert effective_privacy(row, None)[0]["sources"] is True

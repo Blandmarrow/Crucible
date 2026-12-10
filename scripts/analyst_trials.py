@@ -51,7 +51,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 
-SHARE_ALL = {c: True for c in ("numbers", "identity", "notes", "tags", "captions", "file_names")}
+SHARE_ALL = {c: True for c in ("numbers", "identity", "notes", "tags", "captions", "file_names", "sources")}
 FINDING_REF = re.compile(r"\[\[finding:([a-z0-9_]+)\]\]")
 
 GOAL = "An SDXL character LoRA of Pip, a red fox mascot, for illustrated children's books."

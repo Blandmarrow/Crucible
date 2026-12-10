@@ -569,7 +569,7 @@ def test_only_shared_categories_reach_the_provider(fake_llm, tmp_path):
                 await db.commit()
             await env.client.patch(f"{API}/chats/{chat_id}", json={"privacy": {
                 "numbers": True, "identity": False, "notes": False, "tags": False,
-                "captions": False, "file_names": False,
+                "captions": False, "file_names": False, "sources": False,
             }})
             await _send(env, chat_id, "Hi")
             sent = json.dumps(fake_llm.requests[-1]["json"])

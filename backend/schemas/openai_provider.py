@@ -3,7 +3,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_validator
 
 from backend.schemas import UtcDatetime, mask_secret
-from backend.schemas.chat import PRIVACY_CATEGORIES, RESERVED_CATEGORIES, check_privacy
+from backend.schemas.chat import PRIVACY_CATEGORIES, RESERVED_CATEGORIES, check_privacy, lay_override
 
 _LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "[::1]"}
 
@@ -56,7 +56,7 @@ def provider_privacy(row: object) -> dict[str, bool]:
     `provider_is_billed` picks. Flipping `billed` changes the defaults with no migration.
     `analyst_context.effective_privacy` lays a chat's own override on top of this."""
     out = default_privacy(provider_is_billed(row))
-    out.update(getattr(row, "analyst_privacy", None) or {})
+    lay_override(out, getattr(row, "analyst_privacy", None))
     for c in RESERVED_CATEGORIES:
         out[c] = False
     return out

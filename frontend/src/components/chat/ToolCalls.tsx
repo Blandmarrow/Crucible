@@ -44,6 +44,8 @@ function describeCall(name: string, raw: string): string {
     }
     case "compare_snapshot":
       return "Compared with a snapshot";
+    case "source_stats":
+      return "Counted images by source and license";
     default:
       return `Called ${quoted(name) ?? "a tool"}`;
   }

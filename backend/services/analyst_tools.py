@@ -2,7 +2,7 @@
 
 A model that passed the tool-call probe (`services/tool_probe.py`) can look things up
 during a reply: a finding in detail, captions behind a finding or a filter, tag counts,
-the snapshots, and what changed since one. Each tool is a `Tool` in `TOOLS`:
+image counts by source and license, the snapshots, and what changed since one. Each tool is a `Tool` in `TOOLS`:
 
 - **A hand-written JSON schema** for its arguments, plain types only (no `anyOf`, no
   `null`), since servers differ in how much JSON Schema they accept; and a pydantic model
@@ -28,6 +28,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend import licenses
 from backend.models import Dataset, Image
 from backend.models.versioning import DatasetVersion
 from backend.schemas.health import FilterSpec
@@ -42,7 +43,7 @@ from backend.services.analyst_context import (
     summary_changes,
     summary_of,
 )
-from backend.services.dataset_service import get_dataset_stats
+from backend.services.dataset_service import _stats_scan, get_dataset_stats
 from backend.utils import ALLOWED_FLAG_KEYS, CAPTION_MATCH_VALUES
 
 logger = logging.getLogger(__name__)
@@ -50,6 +51,7 @@ logger = logging.getLogger(__name__)
 SAMPLE_MAX = 20
 SNAPSHOTS_MAX = 20
 TAGS_MAX = 100
+SOURCES_MAX = 50
 DIFF_EXAMPLES = 5
 
 
@@ -332,6 +334,80 @@ async def _compare_snapshot(db: AsyncSession, ds: Dataset, args: CompareSnapshot
     return Outcome(items)
 
 
+# --- source_stats ------------------------------------------------------------------
+
+
+class SourceStatsArgs(_Args):
+    limit: int = Field(default=20, ge=1, le=SOURCES_MAX)
+
+
+def _source_license_stmt(dataset_id: str, subfolder: str | None, source_default: str | None,
+                         license_default: str | None):
+    """Images per (resolved source, resolved license) pair, in one scan: the image's own
+    value, or the dataset's default where it has none. The same coalesce as the Stats
+    page's license breakdown (`dataset_service._stats_license_stmt`), which agrees with
+    `licenses.resolve_provenance`: NULL and "" both inherit. Built through `_stats_scan`
+    for its index pin; `test_stats_plan.py` reads its plan."""
+    src = func.coalesce(func.nullif(Image.source_name, ""), source_default or "", "")
+    lic = func.coalesce(func.nullif(Image.license, ""), license_default or "", "")
+    return _stats_scan(
+        select(src.label("src"), lic.label("lic"), func.count(Image.id).label("n")), dataset_id, subfolder,
+    ).group_by(src, lic)
+
+
+def _ranked(counts: dict[str, int]) -> list[tuple[str, int]]:
+    return sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+
+
+def _tail(rows: list[tuple[str, int]], limit: int, noun: str) -> list[ContextItem]:
+    rest = rows[limit:]
+    if not rest:
+        return []
+    return [ContextItem("numbers", f"{len(rest)} more {noun} covering {sum(n for _, n in rest)} images.", own=True)]
+
+
+async def _source_stats(db: AsyncSession, ds: Dataset, args: SourceStatsArgs, privacy: dict) -> Outcome:
+    by_source: dict[str, int] = {}
+    by_license: dict[str, int] = {}
+    for row in await db.execute(_source_license_stmt(ds.id, None, ds.source_name, ds.license)):
+        n = int(row.n)
+        # Normalized as the license editor stores them (`normalize_license`), so a legacy
+        # "cc-by-4.0", "Other:x" or a blank value joins its canonical bucket.
+        by_source[(row.src or "").strip()] = by_source.get((row.src or "").strip(), 0) + n
+        lic = licenses.normalize_license(row.lic)
+        by_license[lic] = by_license.get(lic, 0) + n
+    sources, lics = _ranked(by_source), _ranked(by_license)
+    total = sum(by_source.values())
+    items = [ContextItem("numbers", (
+        f"{total} images, {sum(1 for v, _ in sources if v)} distinct sources, "
+        f"{sum(1 for v, _ in lics if v)} distinct licenses. An image with no source or license of its "
+        "own takes its dataset's. Images filed under rejects/ are counted."), own=True)]
+    if not total:
+        return Outcome(items)
+
+    # Crucible's own license vocabulary is sent as numbers; a custom license is text
+    # someone typed or a sidecar carried, so it is a source, behind its own toggle.
+    items.append(ContextItem("numbers", f"Licenses, most used first (top {min(args.limit, len(lics))}):", own=True))
+    for v, n in lics[:args.limit]:
+        if not v:
+            items.append(ContextItem("numbers", f"No license recorded: {n} images", own=True))
+        elif v in licenses.LICENSE_IDS:
+            items.append(ContextItem("numbers", f"{licenses.license_label(v)} ({v}): {n} images", own=True))
+        else:
+            text = v.removeprefix(licenses.OTHER_PREFIX)
+            items.append(ContextItem("sources", text, prefix="Custom license: ", suffix=f" ({n} images)"))
+    items += _tail(lics, args.limit, "licenses")
+
+    items.append(ContextItem("numbers", f"Sources, most used first (top {min(args.limit, len(sources))}):", own=True))
+    for v, n in sources[:args.limit]:
+        if not v:
+            items.append(ContextItem("numbers", f"No source recorded: {n} images", own=True))
+        else:
+            items.append(ContextItem("sources", v, prefix="Source: ", suffix=f" ({n} images)"))
+    items += _tail(sources, args.limit, "sources")
+    return Outcome(items)
+
+
 # --- The registry ------------------------------------------------------------------
 
 _LIMIT = {"type": "integer", "minimum": 1}
@@ -408,6 +484,18 @@ TOOLS: dict[str, Tool] = {t.name: t for t in (
         parameters=_object({"version_id": {"type": "string", "description": "A snapshot id from list_snapshots."}},
                            ("version_id",)),
         args=CompareSnapshotArgs, needs=frozenset({"numbers"}), handler=_compare_snapshot,
+    ),
+    # Needs numbers only: licenses from Crucible's vocabulary are its own words. Source
+    # names and custom license text are `sources` items, left out and counted when that
+    # toggle is off. Source URLs and attributions are never read.
+    Tool(
+        name="source_stats",
+        description="Image counts by source and by license, most used first, with dataset defaults applied "
+                    "where an image has none. Images under rejects/ are counted. Source URLs and "
+                    "attributions are not shown.",
+        parameters=_object({"limit": {**_LIMIT, "maximum": SOURCES_MAX,
+                                      "description": "How many sources and licenses to list (default 20)."}}),
+        args=SourceStatsArgs, needs=frozenset({"numbers"}), handler=_source_stats,
     ),
 )}
 

@@ -5,7 +5,7 @@ import type { FilterSpec } from "./health";
 /** What the analyst's context can carry, each behind its own toggle. The chat never
  *  sends `images` (it reads captions, not pixels), and the server refuses to turn it on;
  *  only the caption check sends images. Mirrors `backend/schemas/chat.py::PRIVACY_CATEGORIES`. */
-export const PRIVACY_CATEGORIES = ["numbers", "identity", "notes", "tags", "captions", "file_names", "images"] as const;
+export const PRIVACY_CATEGORIES = ["numbers", "identity", "notes", "tags", "captions", "file_names", "sources", "images"] as const;
 export type PrivacyCategory = (typeof PRIVACY_CATEGORIES)[number];
 export type Privacy = Partial<Record<PrivacyCategory, boolean>>;
 
@@ -16,6 +16,7 @@ export const PRIVACY_LABELS: Record<PrivacyCategory, { label: string; help: stri
   tags: { label: "Tags", help: "The most common tags in tag-style captions" },
   captions: { label: "Captions", help: "A sample of up to 20 captions (this also reveals tags)" },
   file_names: { label: "File names", help: "The sample's file names, never a folder path" },
+  sources: { label: "Sources", help: "Where images came from: source names and custom license text, never URLs or attributions" },
   images: { label: "Images", help: "Never sent: the chat reads captions, not pixels. The caption check sends images, under the provider's own switch" },
 };
 

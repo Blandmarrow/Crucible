@@ -30,7 +30,7 @@ from backend.services.analyst_context import (
 )
 from backend.tests.conftest import API, api_env, png_bytes, run, upload_image
 
-TOGGLES = ("numbers", "identity", "notes", "tags", "captions", "file_names")
+TOGGLES = ("numbers", "identity", "notes", "tags", "captions", "file_names", "sources")
 ALL_ON = {c: c != "images" for c in PRIVACY_CATEGORIES}
 # Sentinels in columns build_context never reads: they must never appear.
 NEVER = ("PROVSENT", "SUBSENT", "LICSENT")
@@ -147,8 +147,9 @@ def test_privacy_every_toggle_combination(tmp_path):
                 assert built.manifest.history_withheld == (0 if all(on.values()) else 1), label
 
                 assert built.manifest.privacy_source == ("provider" if via_provider else "chat")
+                # Sources have no context section: only the `source_stats` tool sends them.
                 for cat in TOGGLES:
-                    assert built.manifest.categories[cat].sent == on[cat], (label, cat)
+                    assert built.manifest.categories[cat].sent == (on[cat] and cat != "sources"), (label, cat)
                 assert built.manifest.categories["images"].sent is False
                 # The delta needs the summary, and the summary is a Numbers fact.
                 assert (built.findings_summary is not None) == on["numbers"], label
@@ -452,3 +453,16 @@ def test_a_note_longer_than_the_old_limit_reaches_the_model_whole(tmp_path):
             assert "TAILSENT" in _text(built)
 
     run(scenario())
+
+
+def test_the_frontend_lists_the_same_categories():
+    """`frontend/src/api/chats.ts` mirrors `PRIVACY_CATEGORIES`, in order, and gives each
+    a label: both toggle UIs map over it, so a category missing there has no box."""
+    from pathlib import Path
+
+    src =(Path(__file__).parents[2] / "frontend" / "src" / "api" / "chats.ts").read_text(encoding="utf-8")
+    listed = re.search(r"export const PRIVACY_CATEGORIES = \[([^\]]*)\]", src)
+    assert listed, "PRIVACY_CATEGORIES not found in chats.ts"
+    assert tuple(re.findall(r'"([a-z_]+)"', listed.group(1))) == PRIVACY_CATEGORIES
+    labels = src.split("export const PRIVACY_LABELS", 1)[1].split("};", 1)[0]
+    assert set(re.findall(r"^\s+([a-z_]+): \{ label:", labels, re.M)) == set(PRIVACY_CATEGORIES)

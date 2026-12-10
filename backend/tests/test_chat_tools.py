@@ -14,7 +14,7 @@ from backend.tests.conftest import API, api_env, png_bytes, run, upload_image
 from backend.tests.fake_llm import Reply, ToolCall
 from backend.tests.test_chat_send import SECRET, _events, _send, _start_direct, _until
 
-SHARE_ALL = {c: True for c in ("numbers", "identity", "notes", "tags", "captions", "file_names")}
+SHARE_ALL = {c: True for c in ("numbers", "identity", "notes", "tags", "captions", "file_names", "sources")}
 
 
 def _call(name: str, arguments: str = "{}", text: str = "") -> Reply:
@@ -82,7 +82,7 @@ def test_a_tool_round_trip(fake_llm, tmp_path):
 
             first, second = _chat_requests(fake_llm)
             assert _offered(first) == ["list_snapshots", "get_finding", "sample_captions", "tag_stats",
-                                       "compare_snapshot"]
+                                       "compare_snapshot", "source_stats"]
             assert first["tool_choice"] == "auto" and TOOLS_PROMPT[:40] in first["messages"][0]["content"]
             assistant, tool = second["messages"][-2:]
             assert assistant["tool_calls"][0]["function"]["name"] == "list_snapshots"
@@ -130,7 +130,7 @@ def test_privacy_decides_which_tools_are_offered(fake_llm, tmp_path):
             numbers_only = {c: c == "numbers" for c in SHARE_ALL}
             _ds, _p, chat_id = await _setup(env, privacy=numbers_only)
             await _send(env, chat_id, "Hi")
-            assert _offered(_chat_requests(fake_llm)[-1]) == ["list_snapshots", "get_finding", "compare_snapshot"]
+            assert _offered(_chat_requests(fake_llm)[-1]) == ["list_snapshots", "get_finding", "compare_snapshot", "source_stats"]
             captions_only = {c: c == "captions" for c in SHARE_ALL}
             await env.client.patch(f"{API}/chats/{chat_id}", json={"privacy": captions_only})
             await _send(env, chat_id, "Again")

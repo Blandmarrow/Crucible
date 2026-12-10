@@ -287,6 +287,14 @@
        `low_resolution`. "Look for X" ranks images first by a CLIP text search over the
        stored `clip_embedding`, so the vision model checks only the best matches; CLIP
        narrows and never decides, since phase 5 found it weak on a single detail.
+    8. **Caption edits get an Undo like the label action's.** The action records each
+       image's caption before and the `caption_hash` of the caption it wrote. Undo puts the
+       old caption back only where the hash still matches, and reports the rest as edited
+       since, by the user or any job. The hash answers whether the caption is still the
+       analyst's, which `captioned_by` cannot, since not every edit path sets it; the caption
+       check reads staleness the same way.
+    9. **These land on `feat/analyst` before the final PR.** M12 is not merged until they
+       are done, rather than shipping as it is with them as a milestone of their own.
 
     Rejected: keeping only the newest N analyst snapshots automatically; a snapshot before
     the label action.

@@ -45,7 +45,8 @@ docs included, until the whole feature is done.
    `docs/dev/review-pass-plan/`, and tick the box. The branch review's boxes are all ticked
    too, so the same PR can delete `docs/dev/m12-review/` and its `TRANSIENT_DIRS` entry, and
    tick that box.
-3. **Then the final PR from `feat/analyst` to `main`**, with the user docs complete:
+3. **Then the follow-up batches A to H under Now, and only then the final PR from
+   `feat/analyst` to `main`**, with the user docs complete:
    re-audit only the docs changed since the review, then `qa-smoke`. Archiving M12 there
    turns its words under Now into one Landed line, and clears the roadmap's split entry.
    CLAUDE.md is at 6,484 of 6,500 words.
@@ -189,40 +190,44 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
   (record: `docs/dev/analyst/tool-registry.md`, `docs/dev/analyst/chat.md` § The categories):
   PR #225 into `feat/analyst`, 2026-12-10.
 - [ ] Follow-ups from the review of 2026-12-10 of what the chat sees and does (rulings:
-  decision 21's amendment "images, labels, looking for a detail, and the action snapshot").
-  None is designed yet; whether any lands before the final PR is the user's call.
-  - [ ] The history budget scales with the context window. Today
+  decision 21's amendment "images, labels, looking for a detail, and the action snapshot"),
+  in eight batches. None is designed yet. A and C depend on nothing; then two chains,
+  B → D → E and B → F → G; H last. They land on `feat/analyst` before the final PR, by the
+  user's ruling of 2026-12-10: M12 is not merged until they are done.
+  - [ ] A, context sizing. The history budget scales with the context window. Today
     `analyst_context.HISTORY_MAX_CHARS` is a fixed 24,000 characters whatever the model, and
     the detected window (`docs/dev/analyst/sending.md` § The context window) sizes only the
     meter. The idea: history gets the room left once the system prompt and context, the
     reply's max tokens and, when tools are offered, the tool turn's allowance are taken; a
     floor keeps a few turns, and 24,000 stays when the size is unknown. A billed provider
     keeps 24,000 unless raised in Settings → Analyst; a local one gets a ceiling picked with
-    the trials script. It sizes history only and never refuses a send. Its ruling goes into
-    decision 21 when designed.
-  - [ ] Finding images: a tool that returns a filter's count as a gallery link chip, so the
-    app finds and the model picks the filter; paging on `sample_captions`, whose same filter
-    now always returns the same 20; the label and detection filters added to the tools'
-    filter; and the tool result and turn caps (`TOOL_RESULT_MAX_CHARS`,
-    `TOOL_TURN_MAX_CHARS`) scaled with the window, with the history budget above.
-  - [ ] The action snapshot setting (ruling 5): small and independent of the rest.
-  - [ ] The label action: create, apply and remove, with its own Undo and no snapshot
-    (rulings 2 and 3).
-  - [ ] Images in the chat, attached and through `view_images` (ruling 1), with a per-model
-    vision check.
-  - [ ] The "look for X" action (ruling 4), after the label action, since its matches become
-    a label; a CLIP text search ranks the candidates first (ruling 7).
-  - [ ] What the analyst sees, the small views (ruling 6): subfolders, label and detection
-    counts, `get_image`, edit history, captions by model, frames per video, and generated
-    images from the metadata already stored. `get_image` before images in the chat, which
-    leans on it.
-  - [ ] What the analyst does, the smaller actions (ruling 7): proposals to set the goal,
-    target resolution and default licence, and to dismiss a finding; an upscale action for
-    `low_resolution`.
-  - [ ] Caption edits as actions (ruling 7): find and replace, a trigger word, tag synonyms.
-    The largest gap in what it can help with.
-  - [ ] Content balance from the stored embeddings (ruling 6): its own later step.
-- [ ] The final PR from `feat/analyst` to `main`, with the user docs complete.
+    the trials script. It sizes history only and never refuses a send. The tool result and
+    turn caps (`TOOL_RESULT_MAX_CHARS`, `TOOL_TURN_MAX_CHARS`) scale the same way. Its
+    ruling goes into decision 21 when designed.
+  - [ ] B, the read tools (ruling 6). First, image numbers the server resolves, as it does
+    note numbers, which the label action, `get_image` and `view_images` all name images by.
+    Then `get_image`; a tool that returns a filter's count as a gallery link chip, so the app
+    finds and the model picks the filter; paging on `sample_captions`, whose same filter now
+    always returns the same 20; subfolder, label and detection filters; and the small views:
+    subfolder, label and detection counts, edit history, captions by model, frames per video,
+    and generated images from the metadata already stored, with prompts behind a privacy
+    category.
+  - [ ] C, proposals (ruling 7): set the goal, target resolution and default licence, and
+    dismiss a finding, on the note proposals' machinery rather than actions.
+  - [ ] D, the action framework and labels, after B: the snapshot setting (ruling 5); a
+    filter or image scope for an action; a per-action Undo; the label action, which creates,
+    applies and removes, with no snapshot (rulings 2 and 3); and an upscale action for
+    `low_resolution` (ruling 7).
+  - [ ] E, caption edits, after D (rulings 7 and 8): find and replace, a trigger word, tag
+    synonyms, on D's scope, with an Undo that skips a caption edited since.
+  - [ ] F, images in the chat, after B (ruling 1): the Images category unlocked, a
+    per-model vision check, `view_images`, attaching from the gallery and the detail page,
+    and an image sent once rather than with every turn's history.
+  - [ ] G, "look for X", after D and F (rulings 4 and 7): a CLIP text search ranks the
+    candidates, the vision yes/no job decides, and its matches become a label.
+  - [ ] H, content balance from the stored embeddings (ruling 6): the largest, and last.
+- [ ] The final PR from `feat/analyst` to `main`, with the user docs complete, after the
+  follow-up batches above.
 
 ## Waiting
 

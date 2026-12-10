@@ -231,3 +231,13 @@
 
     Rejected: blocking an over-window send like an over-budget one; a size per model;
     detecting Ollama unverified.
+  - **2026-12-10, by the user: the caption check sends no temperature.** The check's yes/no
+    call (`services/yes_no_call.py`, shared with the logprobs probe) sent a fixed
+    `temperature=0`, carried over from the measurement, which users could not change. Local
+    models such as Qwen want their own sampling settings, and their guidance warns that
+    greedy decoding loops in long thinking. The score is read from the answer's logprobs,
+    which temperature does not move, so the call now sends none and the server's setting
+    for the model applies, as captioning and the chat already did. The record is
+    `docs/dev/analyst/caption-check-job.md` § The job; the live check on Strata, which found
+    identical thinking-off scores and no flipped verdict with thinking on, is
+    `docs/dev/analyst/caption-check-panel.md` § Temperature, 2026-12-10.

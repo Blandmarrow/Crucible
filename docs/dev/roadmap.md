@@ -32,17 +32,19 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-10, doc corrections in review)
+## Next session (updated 2026-12-10, check temperature in review)
 
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done.
 
-1. **The review's doc corrections and the four queued splits are PR #223** into
-   `feat/analyst`, from `docs/m12-corrections`, Opus-reviewed. Merge once CI is green and the
-   user agrees. Only the roadmap's own seam is left in `docs/dev/pending-splits.md`.
+1. **The caption check's temperature is a PR** into `feat/analyst`, from
+   `fix/check-temperature`: the call sends none, by the user's ruling of 2026-12-10,
+   live-checked on Strata. Merge once CI is green and the user agrees.
 2. **The review pass's wrap-up**, its own small PR: fold the plan's rulings into an
    amendment of decision 21, move each part's durable rationale into its topic file, delete
-   `docs/dev/review-pass-plan/`, and tick the box.
+   `docs/dev/review-pass-plan/`, and tick the box. The branch review's boxes are all ticked
+   too, so the same PR can delete `docs/dev/m12-review/` and its `TRANSIENT_DIRS` entry, and
+   tick that box.
 3. **Then the final PR from `feat/analyst` to `main`**, with the user docs complete:
    re-audit only the docs changed since the review, then `qa-smoke`. Archiving M12 there
    turns its words under Now into one Landed line, and clears the roadmap's split entry.
@@ -170,6 +172,9 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
     2026-12-10.
   - [x] The doc corrections, with the four queued doc splits (record: the boxes' own notes;
     `docs/dev/roadmap-archive/splits-executed.md`): PR #223 into `feat/analyst`, 2026-12-10.
+- [ ] The caption check sends no temperature, so the model's own setting applies (the user's
+  ruling of 2026-12-10, in decision 21's amendment of that day; record:
+  `docs/dev/analyst/caption-check-job.md` § The job), live-checked on Strata.
 - [ ] The final PR from `feat/analyst` to `main`, with the user docs complete.
 
 ## Waiting

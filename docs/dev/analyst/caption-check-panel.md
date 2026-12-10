@@ -115,6 +115,23 @@ swapped between each other.
 
 No page error, console error or server traceback in any of it, and nothing needed a fix.
 
+### Temperature, 2026-12-10
+
+A scripted check for the ruling that the call sends no temperature
+([caption-check-job.md](caption-check-job.md) § The job), on the same Strata model: 24 of
+`test2`'s images, eight with swapped captions, each asked with temperature 0 and with none,
+thinking off and on.
+
+- **Thinking off**: every log-odds identical to two decimals both ways (−13.9 to +7.1), so
+  Strata reads logprobs before temperature applies and the score does not depend on it.
+- **Thinking on**: 24 of 24 right both ways, no answer cut off, 110 and 124 thinking tokens at
+  the median (262 and 248 at most). The log-odds moved by up to 4.8 (median 1.9), as the
+  thinking differed, with no verdict flipped.
+- So this sample showed no harm from temperature 0 either: thinking this short gives a loop no
+  room. The change removes the risk for long thinking rather than fixing a failure seen here;
+  the cut-offs the measurement saw were Qwen 3.8 27B in LM Studio
+  ([caption-agreement.md](caption-agreement.md)).
+
 ## Tests
 
 `test_caption_check_options.py` (the options route, `is_measured`, the shared warnings, the

@@ -86,8 +86,12 @@ async def ask(cfg, model: str, url: str, text: str, extra: dict | None, cap: int
                     raise CallFailed("The openai package is not installed on this server.", kind="unavailable")
             try:
                 sent = True
+                # No temperature, so the server's own setting for the model applies. The
+                # score is read from the answer's logprobs, which temperature does not
+                # change; a fixed 0 only made a thinking model think greedily, which some
+                # (Qwen) are documented to loop under (the user's ruling of 2026-12-10).
                 response = await client.chat.completions.create(
-                    model=model, messages=messages, max_tokens=cap, temperature=0,
+                    model=model, messages=messages, max_tokens=cap,
                     logprobs=True, top_logprobs=20, extra_body=extra or None)
             finally:
                 if own:

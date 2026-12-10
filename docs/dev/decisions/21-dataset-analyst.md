@@ -231,6 +231,37 @@
 
     Rejected: blocking an over-window send like an over-budget one; a size per model;
     detecting Ollama unverified.
+  - **2026-12-09, by the user: the review pass.** Rulings made against a clickable mockup
+    after the user reviewed `feat/analyst`, built in PRs #214 to #220. This list has its own
+    numbers, which the code, tests and docs cite as "review pass ruling N"; they are not
+    phase 4's or phase 5's.
+    1. **The URL follows the split view's first pane**, so the sidebar's dataset matches
+       it; landed first, on its own (`docs/dev/panes-routing.md` § Split view pane manager).
+    2. **The notes limits are settings** in Settings → Analyst, one per scope, defaulting to
+       4,000 and 2,000; one note follows the dataset limit, and a bar shows each provider's
+       context share (`docs/dev/analyst/notes.md` § The caps).
+    3. **The Health page's layout**: severity tiles that filter, the goal edited in place,
+       findings grouped by severity, the notes in a right-hand rail, dismissed findings
+       folded last (`docs/dev/analyst/ui.md` § The layout).
+    4. **The Captioning page has Write and Check modes**, with foldable sections, preset
+       chips above the prompt and never behind a fold of their own, and a run rail
+       (`docs/dev/captioning/jobs.md` § The page's two modes).
+    5. **Check captions takes captioning's scope options** plus "Answered no", and starts
+       from the gallery's selection bar and the image detail page
+       (`docs/dev/analyst/caption-check-job.md` § The job; the entry points,
+       `docs/dev/analyst/caption-check-panel.md` § The panel).
+    6. **The selection bar docks below the grid**, customizable, saved on the server and one
+       for all datasets (`docs/dev/frontend/core.md` § Frontend state).
+    7. **The filter row is tidied** behind "Filters · N", with pins per dataset
+       (`docs/dev/gallery/filters.md` § The filter row).
+    8. **Both modes share the "Which images" values** per dataset; only the option is per
+       mode.
+    9. **Check mode's Selected skips current answers unless Ask again is ticked**, as the
+       gallery dialog does (8 and 9: `docs/dev/analyst/caption-check-panel.md` § The panel).
+
+    Built as the mockup proposed, with no ruling: the bar's default actions, the Add images
+    menu, pins beside the filter values, the detail page's check on the last-picked model,
+    the context bar's quarter-window warning, and the finding cards' buttons.
   - **2026-12-10, by the user: the caption check sends no temperature.** The check's yes/no
     call (`services/yes_no_call.py`, shared with the logprobs probe) sent a fixed
     `temperature=0`, carried over from the measurement, which users could not change. Local

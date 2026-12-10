@@ -1,9 +1,11 @@
 import { test, expect } from '@playwright/test'
 import { createDatasetViaApi } from './helpers'
 
-// The M12 review's small frontend fixes (docs/dev/m12-review/README.md § Frontend):
-// the Analyst breadcrumb, a chat delete that fails and then one that works, a refused
-// note edit keeping its text, the check label's length limit, and the saved caption filter.
+// The M12 branch review's small frontend fixes: the Analyst breadcrumb
+// (docs/dev/panes-routing.md), a chat delete that fails and then one that works
+// (docs/dev/analyst/chat-stream.md), a refused note edit keeping its text
+// (docs/dev/analyst/ui.md), the check label's length limit, and the saved caption filter
+// (docs/dev/gallery/state.md).
 
 const LLM = `http://127.0.0.1:${process.env.E2E_LLM_PORT ?? '8197'}`
 

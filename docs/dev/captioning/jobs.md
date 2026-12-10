@@ -61,8 +61,10 @@ The frontend tracks all submitted job IDs in `submittedJobIds: string[]`; `submi
 
 ### The page's two modes
 
-`CaptioningPage` has a **Write** and a **Check** mode (the M12 review pass's step 4; its
-rulings are in `docs/dev/review-pass-plan/README.md` until the pass is folded into decision 21). Both stay mounted and the hidden one gets the
+`CaptioningPage` has a **Write** and a **Check** mode (review pass rulings 4, 8 and 9 in
+`docs/dev/decisions/21-dataset-analyst.md`'s amendment of 2026-12-09). The split gave the
+caption check a page of its own: its panel had been stacked under Live progress on an
+already crowded page. Both stay mounted and the hidden one gets the
 `hidden` attribute, so a job either follows is still followed while the other shows; the
 mode is `CAPTIONING_MODE_KEY`, per browser. Check mode is `CheckCaptionsMode`
 (`docs/dev/analyst/caption-check-panel.md` § The panel). The rest of this section is Write mode.
@@ -72,7 +74,11 @@ mode is `CAPTIONING_MODE_KEY`, per browser. Check mode is `CheckCaptionsMode`
   closed section shows a summary the page derives (`utils/captionScope.ts` builds the
   "Which images" one). The model picker and the pipeline's step card live in
   `components/captioning/` (`StepModelPicker`, `PipelineStepCard`); prompt presets are
-  `components/caption/PresetChips.tsx`, above the prompt, in step 1 and in each step card.
+  `components/caption/PresetChips.tsx`, directly above the prompt, in step 1 and in each
+  step card, and never behind a fold of their own (the user's ruling). **More** holds target resolution (outside a pipeline), the
+  tag threshold and object detection; **Pipeline** holds the extra steps. The run rail (`cap-rail`, right of
+  the settings, above them on a narrow pane) holds the count, the run button, live
+  progress and Last run.
 - **"Which images"** is `components/captioning/WhichImages.tsx`, shared with Check mode.
   The option is the mode's own (Write's `scope` stays in the server-saved workflow); the
   subfolder, score floor and skip flags are one set per dataset, the existing

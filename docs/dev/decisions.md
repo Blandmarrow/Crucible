@@ -184,15 +184,25 @@ Crucible computes a health report of findings, an optional goal and per-dataset 
 the LLM explains them and suggests actions; performing actions comes last, behind
 confirmation. Crucible enforces what the LLM sees, budgets are in tokens, the chat is tried
 in the split-view panes first, and nothing reaches `main`, docs included, until the whole
-feature is done on `feat/analyst`. Amended 2026-11-19 by the user for phase 3: a tool call
-is a row of its own table, earlier tool results are not resent, and the image filter
-builder stays put until M4 lands. Amended for phase 4 (2026-12-05 and 06: actions are a
-fenced block behind a card that snapshots first) and phase 5 (2026-12-06 to 08: the caption
-check, images sent only to providers with Send images on, Gemma 4 31B with thinking off
-recommended). Amended 2026-12-10 for follow-ups not yet built: the chat sees images,
-attached or asked for; a label action with its own Undo and no snapshot; a "look for X"
-vision action; a setting to skip the action snapshot, which duplicate deletion ignores; and
-more for the analyst to see (subfolders, labels, generated images and more) and do (caption
-edits, goal and dismissal proposals, upscaling).
+feature is done on `feat/analyst`. Amended since, by the user:
+
+- 2026-11-19 for phase 3: a tool call is a row of its own table, earlier tool results are
+  not resent, and the image filter builder stays put until M4 lands.
+- For phase 4 (2026-12-05 and 06): actions are a fenced block behind a card that snapshots
+  first.
+- For phase 5 (2026-12-06 to 08): the caption check, images sent only to providers with
+  Send images on, Gemma 4 31B with thinking off recommended.
+- 2026-12-08 for the chat's context meter: it warns and never blocks, with one typed
+  context size per provider.
+- 2026-12-09 for the review pass: the URL follows the first pane, the notes limits are
+  settings, the Health page's layout, the Captioning page's Write and Check modes, the
+  caption check's scope and entry points, the docked selection bar and the tidy filter row.
+- 2026-12-10: the caption check sends no temperature, so the model's own setting applies.
+- 2026-12-10 for follow-ups not yet built: the chat sees images, attached or asked for; a
+  label action with its own Undo and no snapshot; a "look for X" vision action; a setting to
+  skip the action snapshot, which duplicate deletion ignores; and more for the analyst to
+  see (subfolders, labels, generated images and more) and do (caption edits, goal and
+  dismissal proposals, upscaling).
+
 Full record:
 [decisions/21-dataset-analyst.md](decisions/21-dataset-analyst.md).

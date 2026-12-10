@@ -96,7 +96,7 @@ gallery case.
   (`paneEcho`): the pane already shows it, and a sync would strip a deep link before the
   page applied it, or seed the routed chat over the one the pane picked when closing the
   first pane promotes a chat pane. `usePaneNavigate`'s `back` pops the history entry when the one
-  before is the app's, and otherwise replaces it (the hook's row above). The Sidebar reads the active dataset from the URL (§ Layout), so before this a dataset opened inside the first pane left it on the previous one, and a reload put the pane back there. `routeToView` and `viewToPath` live together in `utils/paneRoute.ts`.
+  before is the app's, and otherwise replaces it (the hook's row above). The Sidebar reads the active dataset from the URL (§ Layout), and before this `usePaneNavigate`'s `go` only set the pane's view and never moved the URL, so a dataset opened inside the first pane left the Sidebar on the previous one, and a reload put the pane back there (review pass ruling 1, PR #214). `routeToView` and `viewToPath` live together in `utils/paneRoute.ts`.
 - Toggle: `<Columns2>` icon button in `TopBar` calls `paneStore.toggleEnabled()`.
 
 #### The layout survives a reload

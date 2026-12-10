@@ -70,3 +70,24 @@ deletes its entry below and adds a paragraph to the top of that record.
   left, each adding a ticked line, so archive at the final PR to `main` rather than now.
 - **Watch for:** if it is still over after that, § Waiting's M4 entries (about 500 words with
   "Unblocked when M4 merges") are the next seam, into the M4 rating plan's own folder.
+
+## docs/dev/decisions/21-dataset-analyst.md
+
+- **Moves:** the Amendments field's three built-phase entries, 2026-11-19 (phase 3, about
+  220 words), 2026-12-05 (phase 4, about 620) and 2026-12-06 to 08 (phase 5, about 620),
+  each word for word with its own "ruling N" numbering; the record keeps a one-line pointer
+  to them in its Amendments field.
+- **New file:** docs/dev/decisions/21-dataset-analyst-phases.md (a `# Title` naming decision
+  21, an intro saying these are its amendments for phases 3 to 5, linked from
+  `docs/dev/decisions.md`'s § 21 stub, since `SPLIT_INDEXES` requires the link)
+- **Why here:** 21 words over on 2026-12-10, from the review pass's amendment, on
+  `feat/analyst` only. The three phases are built and closed, while the later amendments
+  (the context meter, the review pass, the temperature, the follow-ups) are where batches A
+  to H keep adding rulings. Leaves about 2,050 and 1,460 words, both under 60% (2,100), the first by only about 50
+  words: if the record has grown past 2,100 by then, move the context meter's amendment too. Run it as
+  the first step of whichever batch next amends decision 21.
+- **Watch for:** the record has no headings (decision records are bulleted fields), so the
+  checker cannot name this seam itself. Four docs and `backend/scripts/caption_agreement.py` cite
+  "decision 21's phase 4 amendment" or "phase 5 amendment" by name (grep those phrases), and code, tests and docs cite "ruling N"
+  of phases 4 and 5: they stay right only if the numbers move unchanged and the pointers
+  name the new file.

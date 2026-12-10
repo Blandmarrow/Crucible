@@ -36,7 +36,9 @@ arguments that are not JSON:
   so it cannot be more of that call; they were glued into one call before. Unfinished
   arguments are left to grow, for a server that repeats the name on every fragment, and a
   piece whose arguments are only whitespace is the tail of the call before it. Arguments
-  nested past the parser's depth (`RecursionError`) count as unfinished.
+  nested past the parser's depth (`RecursionError`) count as unfinished. With neither id
+  nor index, a whole call sent with empty arguments still cannot be told from a name
+  fragment, and joins the call before it.
 - A name sent again whole is not doubled, and a name sent growing (`cru`, then
   `crucible_echo`) is replaced, not appended.
 - A call that never got an id is given `call_<n>`, since the next request has to name the

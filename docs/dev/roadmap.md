@@ -32,25 +32,24 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-10, check temperature in review)
+## Next session (updated 2026-12-10, review pass wrap-up in review)
 
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done.
 
-1. **The caption check's temperature is PR #224** into `feat/analyst`, from
-   `fix/check-temperature`: the call sends none, by the user's ruling of 2026-12-10,
-   live-checked on Strata. Merge once CI is green and the user agrees.
-2. **The review pass's wrap-up**, its own small PR: fold the plan's rulings into an
-   amendment of decision 21, move each part's durable rationale into its topic file, delete
-   `docs/dev/review-pass-plan/`, and tick the box. The branch review's boxes are all ticked
-   too, so the same PR can delete `docs/dev/m12-review/` and its `TRANSIENT_DIRS` entry, and
-   tick that box.
-3. **Then the follow-up batches A to H under Now, and only then the final PR from
-   `feat/analyst` to `main`**, with the user docs complete:
-   re-audit only the docs changed since the review, then `qa-smoke`. Archiving M12 there
-   turns its words under Now into one Landed line, and clears the roadmap's split entry.
-   CLAUDE.md is at 6,484 of 6,500 words.
-4. **Merge `main` into `feat/analyst` regularly**, running `python scripts/check_migrations.py`
+1. **The review pass's wrap-up is PR #227** into `feat/analyst`, from
+   `docs/review-pass-wrapup`: decision 21's amendment of 2026-12-09, the rulings' rationale
+   in the topic files, and both transient folders deleted. Merge once CI is green and the
+   user agrees.
+2. **Then the follow-up batches A to H under Now**, each designed before it is built. A
+   (context sizing) and C (proposals) depend on nothing; B starts both chains.
+3. **The `muse-glimmer-30b` yes/no bug under Now**: reproduce it in the app first; whether
+   it blocks the final PR is the user's call.
+4. **Only then the final PR from `feat/analyst` to `main`**, with the user docs complete:
+   re-audit only the docs changed since the branch review's commit `035de0f`, then
+   `qa-smoke`. Archiving M12 there turns its words under Now into one Landed line, and
+   clears the roadmap's split entry. CLAUDE.md is at 6,484 of 6,500 words.
+5. **Merge `main` into `feat/analyst` regularly**, running `python scripts/check_migrations.py`
    after each; migrations only on a throwaway database. The previous blocks are in
    [roadmap-archive/handoff-2026-12-10.md](roadmap-archive/handoff-2026-12-10.md).
 
@@ -136,10 +135,10 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
   § The context window; four rulings in decision 21's amendment of 2026-12-08), live-checked
   on Strata and LM Studio, with the Images box reworded: PR #212 into `feat/analyst`,
   2026-12-08.
-- [ ] The review pass of 2026-12-09: the sidebar in split view, notes limits as settings,
+- [x] The review pass of 2026-12-09: the sidebar in split view, notes limits as settings,
   Check captions from the gallery and image detail with captioning's scope options, the
   Captioning page's Write and Check modes, the Health page's layout, and the gallery's docked
-  selection bar and filter row (plan and the user's rulings: `docs/dev/review-pass-plan/README.md`),
+  selection bar and filter row (the user's rulings: decision 21's amendment of 2026-12-09),
   six PRs into `feat/analyst`.
   - [x] 1, the sidebar fix: the URL follows the first pane (record: `docs/dev/panes-routing.md`
     § Split view pane manager): PR #214 into `feat/analyst`, 2026-12-09.
@@ -150,7 +149,7 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
     § The job, `caption-check-panel.md` § The panel): PR #216 into `feat/analyst`, 2026-12-09.
   - [x] 4, the Captioning page's Write and Check modes, sharing one "Which images" block, with
     `POST /captioning/preview` behind the run rail's count (record: `docs/dev/captioning/jobs.md`
-    § The page's two modes; rulings 8 and 9 in the plan): PR #217 into `feat/analyst`, 2026-12-09.
+    § The page's two modes; rulings 8 and 9 in decision 21's amendment): PR #217 into `feat/analyst`, 2026-12-09.
   - [x] 5, the Health page's layout: severity tiles, the goal in place, grouped findings that
     fold, the notes rail, and "Info" for "Note" (record: `docs/dev/analyst/ui.md` § The layout,
     § The notes rail): PR #218 into `feat/analyst`, 2026-12-09.
@@ -161,18 +160,20 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
     filter shows its real control; none pinned by default), chips, and "Add images ▾"
     (record: `docs/dev/gallery/filters.md` § The filter row): PR #220 into `feat/analyst`,
     2026-12-09.
-  - [ ] The wrap-up: the rulings into decision 21, the plan folder retired.
-- [ ] The branch review of 2026-12-09: six fixes before the final PR, then its smaller code
-  items and doc corrections (findings, each with a box: `docs/dev/m12-review/README.md`).
+  - [x] The wrap-up: the rulings into decision 21's amendment of 2026-12-09, their rationale
+    into the topic files, the plan folder retired: PR #227 into `feat/analyst`, 2026-12-10.
+- [x] The branch review of 2026-12-09, at commit `035de0f`: six fixes before the final PR,
+  then its smaller code items and doc corrections. Its findings file was deleted with every
+  box ticked, in the wrap-up's PR #227; each fix's record is its topic file.
   - [x] The six fixes, each with its test, and finding 6 by the user's ruling of 2026-12-09
     (record: `docs/dev/analyst/actions.md` § Stopping the job, § Two actions on one finding;
     `docs/dev/analyst/chat-ui.md` § Open beside): PR #221 into `feat/analyst`, 2026-12-10.
-  - [x] The smaller code items, with three of the review's claims found to be no fault and two boxes left open for
-    the user (record: the boxes' own notes; `docs/dev/analyst/sending.md` § Cancel, delete
+  - [x] The smaller code items, with three of the review's claims found to be no fault (record:
+    `docs/dev/analyst/sending.md` § Cancel, delete
     and shutdown, `docs/dev/analyst/actions.md` § The job): PR #222 into `feat/analyst`,
     2026-12-10.
-  - [x] The doc corrections, with the four queued doc splits (record: the boxes' own notes;
-    `docs/dev/roadmap-archive/splits-executed.md`): PR #223 into `feat/analyst`, 2026-12-10.
+  - [x] The doc corrections, with the four queued doc splits (record: the topic files each
+    correction touched; `docs/dev/roadmap-archive/splits-executed.md`): PR #223 into `feat/analyst`, 2026-12-10.
 - [x] The caption check sends no temperature, so the model's own setting applies (the user's
   ruling of 2026-12-10, in decision 21's amendment of that day; record:
   `docs/dev/analyst/caption-check-job.md` § The job), live-checked on Strata: PR #224 into

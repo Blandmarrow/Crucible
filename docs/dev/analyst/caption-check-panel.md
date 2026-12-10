@@ -33,7 +33,9 @@ estimate is a count before the start and a time left while running.
   Its provider and model come from `CheckModelPicker` and the `useCheckChoice` hook, below.
 - **Its four options** map onto the start's modes: *Unchecked or changed* is the default
   `needs_check`; *Selected* sends `image_ids`, and `recheck_all` only when its Ask again box is
-  ticked, as the gallery dialog does (the user's ruling of 2026-12-09); *Answered "no"* is `answered_no`; *Re-check all* is `recheck_all`.
+  ticked, as the gallery dialog does (the user's ruling of 2026-12-09). An edited caption's
+  answer is stale, so it is asked either way; Ask again only repeats a question, which on a
+  billed provider is a paid call. *Answered "no"* is `answered_no`; *Re-check all* is `recheck_all`.
   The subfolder goes with every option but Selected; the score floor and skip flags with
   all four. The choice is `CAPTION_CHECK_SCOPE_KEY`, per browser.
 - **The counts** are two `POST /captioning/check/preview` calls with the filters, debounced:

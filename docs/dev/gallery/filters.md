@@ -24,8 +24,9 @@ positioning box (§ The filter row).
 
 The M12 review pass (ruling 7) tidied the row: **search, sort and the caption filter always
 stay on it**; the six filters in `FILTER_KEYS` (`constants/galleryOptions.ts`: quality,
-license, frames, objects, labels, scores) sit behind **Filters · N** (`FiltersPanel.tsx`), each
-with a **Pin to row** toggle; and Upload, Import folder and Rescan fold into **Add images**
+license, frames, objects, labels, scores) sit behind **Filters · N** (`FiltersPanel.tsx`), N
+counting the active ones, each with a **Pin to row** toggle whose pins are per dataset, kept
+in `gallery-state-<dataset id>` beside the filter values; and Upload, Import folder and Rescan fold into **Add images**
 (`AddImagesMenu.tsx`).
 
 - **One table describes the six.** `GalleryPage`'s `filterDefs` gives each key `available`
@@ -60,7 +61,8 @@ with a **Pin to row** toggle; and Upload, Import folder and Rescan fold into **A
   filter needs. **Never rename a key**: a pin stores it, and a renamed key silently unpins it.
 - **Add images** keeps the file input in the toolbar, not in its panel: the panel unmounts on
   close, and a chooser has to report back to a mounted input. Its upload destination,
-  `uploadSubfolder`, still follows the sidebar's subfolder.
+  `uploadSubfolder`, still follows the sidebar's subfolder, and the menu's own **Upload
+  into** select, drawn when the dataset has subfolders, changes it.
 
 ### Each control
 

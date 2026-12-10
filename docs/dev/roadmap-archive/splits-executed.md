@@ -9,6 +9,20 @@ entry's Watch-for missed. Newest first. These paragraphs were written in that fi
 "recorded above" in them means its intro and its queue entries. The lessons a future split
 needs are in the `doc-maintenance` skill, § Splitting an oversized doc.
 
+`docs/dev/decisions/21-dataset-analyst.md` was split on 2026-12-10 on `feat/analyst-proposals`, as
+the first step of follow-up batch C, which was about to amend it again. The Amendments field's three
+built-phase entries (phase 3 of 2026-11-19, phase 4 of 2026-12-05 and 06, phase 5 of 2026-12-06 to 08)
+moved word for word, with their "ruling N" numbers, to `docs/dev/decisions/21-dataset-analyst-phases.md`
+(a `# Title`, a status line, an intro and a link back), leaving one pointer line in the record and a
+link in `docs/dev/decisions.md`'s § 21. The measured counts were 2,087 words for the record, as the
+entry foresaw (about 50 under the 2,100 target, so it holds only one more short amendment before the
+context meter's entry is the next thing to move) and 1,554 for the new file. The seam held and was
+not re-cut. The entry's Watch-for named the four docs and the script that cite "phase 4 amendment" or
+"phase 5 amendment"; it missed that the citations are mostly "decision 21's amendment of 2026-12-05"
+and "of 2026-11-19" in the docs, tests and `docs/dev/analyst/tools.md`, so a grep on the phase phrases
+alone would not have found them. The inbound links and path citations were repointed; prose that only
+names an amendment stayed.
+
 Four splits were executed on 2026-12-10 on `docs/m12-corrections`, off `feat/analyst`, with
 the M12 review's doc corrections, by the user's choice to clear the queue before the final PR
 to `main`; the last two had not yet been tripped by an append. `docs/captioning.md` →

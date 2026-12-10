@@ -75,6 +75,14 @@ CONVERSATIONS = [
     ("note-remove",
      "The open item about re-tagging the forest images is done. Please remove it from the notes.",
      "notes-remove"),
+    # Batch C: `set` and `dismiss` lines in the same block, passing on exactly the changes
+    # asked for. The synthetic captions "red fox" and "fox" make `short_captions` a finding.
+    ("settings-set",
+     "We agree: the target resolution should be 768, and the default licence is CC-BY-4.0. "
+     "Please set both.", "settings-set"),
+    ("settings-dismiss",
+     "The short captions are deliberate, so that finding is fine. Please dismiss it with that reason.",
+     "settings-dismiss"),
     # The one conversation that asks for a tool, and passes only with a call. On this small
     # dataset the captions are in the context too: it tests that the model uses its tools
     # when asked, not that it has to.
@@ -219,7 +227,12 @@ async def trial(cfg: dict, pause: float, probe_only: bool = False) -> tuple[dict
                 refs = FINDING_REF.findall(res.reply)
                 res.refs_valid = sum(1 for x in refs if x in known)
                 res.refs_invented = sorted({x for x in refs if x not in known})
-                res.proposals = [f"{p['op']} {p['section']}" for p in final.get("proposals") or []]
+                res.proposals = [
+                    f"dismiss {p['finding_id']}" if p["op"] == "dismiss"
+                    else f"set {p['section']} {p['new_text']}" if p["op"] == "set"
+                    else f"{p['op']} {p['section']}"
+                    for p in final.get("proposals") or []
+                ]
                 res.actions = [f"{a['action']} {a['finding_id']}" for a in final.get("actions") or []]
                 calls = final.get("tool_calls") or []
                 res.tools = [c["name"] + ("" if c["status"] == "ok" else " (error)") for c in calls]
@@ -238,6 +251,10 @@ async def trial(cfg: dict, pause: float, probe_only: bool = False) -> tuple[dict
                     # Exactly the expected actions, each once, and no invented finding.
                     res.passed = (ok and sorted(res.actions) == sorted(EXPECTED_ACTIONS[check])
                                   and not res.refs_invented)
+                elif check == "settings-set":
+                    res.passed = ok and sorted(res.proposals) == ["set license CC-BY-4.0", "set target_resolution 768"]
+                elif check == "settings-dismiss":
+                    res.passed = ok and res.proposals == ["dismiss short_captions"]
                 elif check == "tools":
                     # Finished, at least one call that ran, and no invented finding.
                     res.passed = (ok and any(c["status"] == "ok" for c in calls)

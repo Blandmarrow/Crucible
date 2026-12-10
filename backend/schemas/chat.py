@@ -60,15 +60,18 @@ class ChatOut(BaseModel):
 
 
 class ProposalOut(BaseModel):
-    """One change a reply proposed to the notes (docs/dev/analyst/proposals.md)."""
+    """One change a reply proposed: to the notes, to a dataset field (`set`), or a
+    finding's dismissal (docs/dev/analyst/proposals.md)."""
 
     id: int
     seq: int
-    op: Literal["add", "edit", "remove"]
+    op: Literal["add", "edit", "remove", "set", "dismiss"]
     section: str
     target_item_id: str | None = None
     target_text: str | None = None
     new_text: str | None = None
+    finding_id: str | None = None
+    count_at_proposal: int | None = None
     status: Literal["pending", "accepted", "rejected", "stale"]
     applied_item_id: str | None = None
 
@@ -255,6 +258,10 @@ class ContextManifest(BaseModel):
     estimated_tokens: int = 0
     # Section -> the note item ids in the order the context numbered them (1-based).
     note_numbers: dict[str, list[str]] = Field(default_factory=dict)
+    # The dataset fields a `set` proposal may change, as the context showed them ("" when
+    # unset), only for the categories that showed them: what the reply saw, which a
+    # proposal's accept compares against (docs/dev/analyst/proposals.md).
+    field_values: dict[str, str] = Field(default_factory=dict)
     # The tools offered with this context (phase 3), by name; empty when the chat's model
     # has not passed the tool-call probe or its privacy offers none.
     tools_offered: list[str] = Field(default_factory=list)

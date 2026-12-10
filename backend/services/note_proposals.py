@@ -15,6 +15,10 @@ form and strict about meaning:
 Numbers are resolved against the reply's own `context_manifest.note_numbers`, the
 numbering the model was shown, never against the notes as they are now. An item gone
 by the time the user accepts makes the proposal `stale`.
+
+The same block also carries `set` (the dataset's goal, target resolution or default
+licence) and `dismiss` (a health finding, with a reason). A model may propose a change
+only to what its context showed it: `store` drops the line otherwise.
 """
 from __future__ import annotations
 
@@ -23,12 +27,15 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from fastapi import HTTPException
-from sqlalchemy import update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.licenses import LICENSE_IDS, normalize_license
+from backend.models import Dataset, Image
 from backend.models.chat import Chat, ChatMessage, ChatProposal
 from backend.models.notes import AppNoteItem, DatasetNoteItem
-from backend.services import notes_service
+from backend.schemas.dataset import GOAL_MAX_LEN, TARGET_RESOLUTION_MAX, TARGET_RESOLUTION_MIN
+from backend.services import health_service, notes_service
 
 # The block: the fence's info string, then everything to a closing fence at the start of
 # a line, or the end. A ``` inside a line does not close it.
@@ -55,7 +62,23 @@ _LINE_RES = {
     "edit": re.compile(rf"^edit\s+{_SECTION}\s+{_NUMBER}{_TEXT}$", re.IGNORECASE),
     "remove": re.compile(rf"^remove\s+{_SECTION}\s+{_NUMBER}\s*\.?$", re.IGNORECASE),
 }
+# `set FIELD value` and `dismiss FINDING reason`. ASCII, as the actions' lines: under
+# IGNORECASE alone `ſ` matches `s`, and such a name is in no list.
+_FIELD = r"(?P<field>target[ _-]+resolution|(?:default[ _-]+)?licen[cs]e|goal)\b"
+_SET_RE = re.compile(rf"^set\s+{_FIELD}{_TEXT}$", re.IGNORECASE | re.ASCII)
+# A finding written as `[[finding:id]]` or `finding:id` may be followed by a space or a
+# colon; a bare id needs the colon, or "dismiss duplicates found: ok" would read as the
+# finding `duplicates` with the reason "found: ok".
+# The two named forms are `analyst_actions._FINDING`'s first two.
+_NAMED_FINDING = r"(?:\[\[\s*finding\s*:\s*(?P<a>[a-z0-9_]+)\s*\]\]|finding\s*:\s*(?P<b>[a-z0-9_]+))"
+_DISMISS_RE = re.compile(
+    rf"^dismiss\s+(?:{_NAMED_FINDING}{_TEXT}|(?P<c>[a-z0-9_]+)\s*:\s*(?P<text2>[^\s:](?:.*\S)?))$",
+    re.IGNORECASE | re.ASCII,
+)
+_RESOLUTION_RE = re.compile(r"(?P<n>\d{1,6})\s*(?:px)?\.?", re.IGNORECASE)
 _LIST_MARKER = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+")
+# The longest reason the dismiss route takes (`schemas.health.DismissRequest`).
+DISMISS_REASON_MAX = 500
 
 # One reply's block is a handful of changes, not a rewrite of the notes. A note has no
 # length limit of its own beyond its scope's cap, which accept enforces (a 422 that leaves
@@ -67,9 +90,56 @@ MAX_TEXT_CHARS = notes_service.NOTES_CAP_MAX
 @dataclass
 class ParsedOp:
     op: str
+    # A note section; for `set`, the field; for `dismiss`, `dismissal`.
     section: str
     number: int | None = None
     text: str | None = None
+    finding_id: str | None = None
+
+
+def _set_value(field: str, raw: str) -> str | None:
+    """A `set` line's value as the field stores it, or None when it is not one the field
+    takes: a resolution out of range, a goal past its cap (dropped, never cut, since a cut
+    goal says something else), a licence outside the vocabulary. Free text is never a
+    licence here: a model would invent one."""
+    if field == "target_resolution":
+        m = _RESOLUTION_RE.fullmatch(raw)
+        if not m or not TARGET_RESOLUTION_MIN <= int(m.group("n")) <= TARGET_RESOLUTION_MAX:
+            return None
+        return str(int(m.group("n")))
+    if field == "goal":
+        return raw if len(raw) <= GOAL_MAX_LEN else None
+    for candidate in (raw, raw.rstrip(".")):
+        value = normalize_license(candidate.strip("`"))
+        if value in LICENSE_IDS:
+            return value
+    return None
+
+
+def _parse_line(line: str) -> ParsedOp | None:
+    for op, pattern in _LINE_RES.items():
+        m = pattern.match(line)
+        if not m:
+            continue
+        section = SECTION_ALIASES[re.sub(r"[ _-]+", " ", m.group("section").lower())]
+        groups = m.groupdict()
+        number = int(groups["n"]) if groups.get("n") else None
+        body = groups["text"].strip() if groups.get("text") else None
+        if body is not None:
+            body = body[:MAX_TEXT_CHARS]
+        return ParsedOp(op=op, section=section, number=number, text=body)
+    if m := _SET_RE.match(line):
+        name = re.sub(r"[ _-]+", " ", m.group("field").lower())
+        field = "target_resolution" if name == "target resolution" else "goal" if name == "goal" else "license"
+        value = _set_value(field, m.group("text").strip())
+        return None if value is None else ParsedOp(op="set", section=field, text=value)
+    if m := _DISMISS_RE.match(line):
+        reason = (m.group("text") or m.group("text2")).strip()
+        if len(reason) > DISMISS_REASON_MAX:
+            return None
+        fid = (m.group("a") or m.group("b") or m.group("c")).lower()
+        return ParsedOp(op="dismiss", section="dismissal", text=reason, finding_id=fid)
+    return None
 
 
 def parse(text: str) -> list[ParsedOp]:
@@ -80,35 +150,80 @@ def parse(text: str) -> list[ParsedOp]:
             line = _LIST_MARKER.sub("", raw).strip()
             if not line:
                 continue
-            for op, pattern in _LINE_RES.items():
-                m = pattern.match(line)
-                if not m:
-                    continue
-                section = SECTION_ALIASES[re.sub(r"[ _-]+", " ", m.group("section").lower())]
-                groups = m.groupdict()
-                number = int(groups["n"]) if groups.get("n") else None
-                body = groups["text"].strip() if groups.get("text") else None
-                if body is not None:
-                    body = body[:MAX_TEXT_CHARS]
-                out.append(ParsedOp(op=op, section=section, number=number, text=body))
-                break
+            parsed = _parse_line(line)
+            if parsed is not None:
+                out.append(parsed)
             if len(out) >= MAX_PROPOSALS:
                 return out
     return out
 
 
-async def store(db: AsyncSession, msg: ChatMessage) -> None:
+def _field_value(ds: Dataset, field: str) -> str:
+    """A `set` field's value as the proposals compare it: a string, "" when unset."""
+    if field == "target_resolution":
+        return str(ds.target_resolution) if ds.target_resolution else ""
+    return (ds.goal if field == "goal" else ds.license) or ""
+
+
+def _write_field(ds: Dataset, field: str, value: str) -> None:
+    if field == "target_resolution":
+        ds.target_resolution = int(value) if value else None
+    elif field == "goal":
+        ds.goal = value
+    else:
+        ds.license = value
+
+
+async def inheriting_count(db: AsyncSession, dataset_id: str) -> int:
+    """Images that take the dataset's default licence: no licence of their own."""
+    return int(await db.scalar(
+        select(func.count()).select_from(Image).where(
+            Image.dataset_id == dataset_id, func.coalesce(Image.license, "") == "",
+        )
+    ) or 0)
+
+
+async def store(db: AsyncSession, msg: ChatMessage, dataset_id: str) -> None:
     """Parse a finished reply's block into its pending proposals, resolving each number
     through the reply's own manifest. Lines whose numbers resolve to nothing are
-    dropped. Does not commit: the caller stores them with the reply."""
+    dropped, and so is a `set` or `dismiss` of something the reply's context did not
+    show. Does not commit: the caller stores them with the reply."""
     ops = parse(msg.content or "")
     if not ops:
         return
-    numbering = ((msg.context_manifest or {}).get("note_numbers") or {})
+    manifest = msg.context_manifest or {}
+    numbering = manifest.get("note_numbers") or {}
+    # The fields as the reply's context showed them, only those its privacy showed:
+    # `analyst_context._field_values`.
+    shown_fields = manifest.get("field_values") or {}
+    active: set[str] | None = None
+    seen_fields: set[str] = set()
+    seen_findings: set[str] = set()
     seq = 0
     for p in ops:
         target_id = target_text = None
-        if p.op in ("edit", "remove"):
+        count = None
+        if p.op == "set":
+            if p.section in seen_fields or p.section not in shown_fields:
+                continue
+            # The value the reply saw, not the value now: an edit by hand while the reply
+            # was written then makes the proposal stale rather than its baseline.
+            target_text = shown_fields[p.section]
+            if target_text == p.text:
+                continue
+            seen_fields.add(p.section)
+            if p.section == "license":
+                count = await inheriting_count(db, dataset_id)
+        elif p.op == "dismiss":
+            shown = {s.get("id") for s in (msg.findings_summary or []) if isinstance(s, dict)}
+            if active is None:
+                report = await health_service.get_health(db, dataset_id, write_back=False)
+                # A resurfaced finding is active again, so it can be dismissed again.
+                active = {f.id for f in (report.findings if report else [])}
+            if p.finding_id not in shown or p.finding_id not in active or p.finding_id in seen_findings:
+                continue
+            seen_findings.add(p.finding_id)
+        elif p.op in ("edit", "remove"):
             ids = numbering.get(p.section) or []
             if not p.number or p.number > len(ids):
                 continue
@@ -119,6 +234,7 @@ async def store(db: AsyncSession, msg: ChatMessage) -> None:
         msg.proposals.append(ChatProposal(
             seq=seq, op=p.op, section=p.section, target_item_id=target_id,
             target_text=target_text, new_text=p.text if p.op != "remove" else None,
+            finding_id=p.finding_id, count_at_proposal=count,
         ))
         seq += 1
 
@@ -172,8 +288,37 @@ async def _abandon(db: AsyncSession, pid: int, *, stale: bool, error: Exception)
 
 
 class _Stale(HTTPException):
-    def __init__(self) -> None:
-        super().__init__(409, "That note has been removed or changed since the reply; this suggestion is out of date.")
+    def __init__(self, detail: str = "That note has been removed or changed since the reply; this suggestion is out of date.") -> None:
+        super().__init__(409, detail)
+
+
+FIELD_CHANGED_MSG = "That setting has been changed since the reply; this suggestion is out of date."
+FINDING_GONE_MSG = "That finding is gone or has been dismissed since the reply; this suggestion is out of date."
+
+
+async def _accept_set(db: AsyncSession, chat: Chat, p: ChatProposal, pid: int) -> None:
+    ds = await db.get(Dataset, chat.dataset_id)
+    current = _field_value(ds, p.section) if ds is not None else None
+    if current is None or current != (p.target_text or ""):
+        await _abandon(db, pid, stale=True, error=_Stale(FIELD_CHANGED_MSG))
+    p.applied_before = current
+    _write_field(ds, p.section, p.new_text or "")
+
+
+async def _accept_dismiss(db: AsyncSession, chat: Chat, p: ChatProposal, pid: int) -> None:
+    report = await health_service.get_health(db, chat.dataset_id, write_back=False)
+    finding = next((f for f in (report.findings if report else []) if f.id == p.finding_id), None)
+    if finding is None:
+        await _abandon(db, pid, stale=True, error=_Stale(FINDING_GONE_MSG))
+    old = (await notes_service.live_dismissals(db, chat.dataset_id)).get(finding.id)
+    replaced = old.id if old is not None else None
+    item = await notes_service.dismiss(
+        db, chat.dataset_id, finding_id=finding.id, title=finding.title, reason=p.new_text or "",
+        # Not permanent: it comes back if the count more than doubles. To keep it for
+        # good, the user restores it on the Health page and dismisses it again for good.
+        permanent=False, fingerprint=finding.fingerprint, actor="llm", chat_id=chat.id, commit=False,
+    )
+    p.applied_item_id, p.replaced_item_id = item.id, replaced
 
 
 async def accept(db: AsyncSession, chat: Chat, p: ChatProposal) -> ChatProposal:
@@ -185,7 +330,11 @@ async def accept(db: AsyncSession, chat: Chat, p: ChatProposal) -> ChatProposal:
     model = _model(p.section)
     dataset_id = chat.dataset_id if model is DatasetNoteItem else None
     try:
-        if p.op == "add":
+        if p.op == "set":
+            await _accept_set(db, chat, p, pid)
+        elif p.op == "dismiss":
+            await _accept_dismiss(db, chat, p, pid)
+        elif p.op == "add":
             item = await notes_service.add_item(
                 db, model, section=p.section, text=p.new_text or "", dataset_id=dataset_id,
                 # A decision is dated when it is made, as the notes editor does.
@@ -216,35 +365,66 @@ async def reject(db: AsyncSession, p: ChatProposal) -> ChatProposal:
     return p
 
 
+async def _undo_set(db: AsyncSession, chat: Chat, field: str, value: str, before: str | None) -> None:
+    ds = await db.get(Dataset, chat.dataset_id)
+    if ds is None or _field_value(ds, field) != value:
+        raise HTTPException(409, "That setting has been changed since; change it by hand instead.")
+    _write_field(ds, field, before or "")
+
+
+async def _undo_dismiss(db: AsyncSession, chat: Chat, applied_id: str | None, reason: str, replaced_id: str | None) -> None:
+    """Remove the dismissal the proposal added, then restore the one it replaced, which
+    `restore_item` refuses while a newer one is live: hence the flush between."""
+    item = await db.get(DatasetNoteItem, applied_id) if applied_id else None
+    if item is None or item.deleted_at is not None or item.text != reason:
+        raise HTTPException(409, "That dismissal has been edited or removed since; change it on the Health page instead.")
+    await notes_service.remove_item(db, item, chat_id=chat.id, commit=False)
+    old = await db.get(DatasetNoteItem, replaced_id) if replaced_id else None
+    if old is not None and old.deleted_at is not None:
+        await db.flush()
+        await notes_service.restore_item(db, old, chat_id=chat.id, commit=False)
+
+
+async def _undo_note(db: AsyncSession, chat: Chat, op: str, section: str, applied_id: str | None,
+                     new_text: str, before: str | None) -> None:
+    item = await db.get(_model(section), applied_id) if applied_id else None
+    if op == "add":
+        if item is not None and item.deleted_at is None:
+            if item.text != new_text:
+                raise HTTPException(409, "That note has been edited since; remove it by hand instead.")
+            await notes_service.remove_item(db, item, chat_id=chat.id, commit=False)
+    elif op == "edit":
+        if item is None or item.deleted_at is not None or item.text != new_text:
+            raise HTTPException(409, "That note has changed since; edit it by hand instead.")
+        await notes_service.edit_item(db, item, text=before, chat_id=chat.id, commit=False)
+    else:  # remove
+        if item is None:
+            raise HTTPException(409, "That note no longer exists.")
+        if item.deleted_at is not None:
+            await notes_service.restore_item(db, item, chat_id=chat.id, commit=False)
+
+
 async def undo(db: AsyncSession, chat: Chat, p: ChatProposal) -> ChatProposal:
     """Back to pending. An accepted proposal's change is reversed first, as the user:
-    an add is removed, an edit put back, a removal restored. A note changed by hand
+    an add is removed, an edit put back, a removal restored, a setting put back, a
+    dismissal removed (and the one it replaced restored). Anything changed by hand
     since is left alone and the undo refused."""
     pid, was = p.id, p.status
     if was not in ("accepted", "rejected"):
         raise HTTPException(409, "Only an accepted or rejected suggestion can be undone.")
     op, section, applied_id = p.op, p.section, p.applied_item_id
-    new_text, before = (p.new_text or "").strip(), p.applied_before
+    new_text, before, replaced_id = (p.new_text or "").strip(), p.applied_before, p.replaced_item_id
     await _claim(db, p, was, "pending")
     if was == "accepted":
         try:
-            item = await db.get(_model(section), applied_id) if applied_id else None
-            if op == "add":
-                if item is not None and item.deleted_at is None:
-                    if item.text != new_text:
-                        raise HTTPException(409, "That note has been edited since; remove it by hand instead.")
-                    await notes_service.remove_item(db, item, chat_id=chat.id, commit=False)
-            elif op == "edit":
-                if item is None or item.deleted_at is not None or item.text != new_text:
-                    raise HTTPException(409, "That note has changed since; edit it by hand instead.")
-                await notes_service.edit_item(db, item, text=before, chat_id=chat.id, commit=False)
-            else:  # remove
-                if item is None:
-                    raise HTTPException(409, "That note no longer exists.")
-                if item.deleted_at is not None:
-                    await notes_service.restore_item(db, item, chat_id=chat.id, commit=False)
+            if op == "set":
+                await _undo_set(db, chat, section, new_text, before)
+            elif op == "dismiss":
+                await _undo_dismiss(db, chat, applied_id, new_text, replaced_id)
+            else:
+                await _undo_note(db, chat, op, section, applied_id, new_text, before)
         except HTTPException as e:
             await _abandon(db, pid, stale=False, error=e)
-    p.applied_item_id = p.applied_before = None
+    p.applied_item_id = p.applied_before = p.replaced_item_id = None
     await db.commit()
     return p

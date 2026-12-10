@@ -1,16 +1,19 @@
 # Note proposals
 
 Phase 2d of the analyst (M12): a reply can end with a `crucible-notes` block, and each line
-becomes a suggested change to the notes that the user accepts or rejects. This file covers
-the block's format and parser, the `chat_proposals` table, accept, reject and undo, and the
-chat columns on the notes. The notes themselves are [notes.md](notes.md); the context that
+becomes a suggested change to the notes that the user accepts or rejects. Follow-up batch C
+added two verbs to the same block: `set` for the dataset's goal, target resolution or
+default licence, and `dismiss` for a health finding. This file covers the block's format and
+parser, the `chat_proposals` table, accept, reject and undo, the settings and dismissals,
+and the chat columns on the notes. The notes themselves are [notes.md](notes.md); the context that
 numbers them is [chat.md](chat.md); the page that shows the suggestions is
 [chat-ui.md](chat-ui.md); the family hub is [../analyst.md](../analyst.md).
 
 ## Where things live
 
 - `backend/services/note_proposals.py`: the parser, `store`, `accept`, `reject`, `undo`.
-- `backend/models/chat.py::ChatProposal`, migration `8f55ae96965a`.
+- `backend/models/chat.py::ChatProposal`, migration `8f55ae96965a`; `finding_id`,
+  `count_at_proposal` and `replaced_item_id` came with `c7e2a9f4d1b3`.
 - `backend/routers/chats.py::act_on_proposal`: `POST /chats/{id}/proposals/{pid}/{action}`,
   where the action is `accept`, `reject` or `undo`, answering the `ProposalOut`.
 - `frontend/src/components/chat/ProposalList.tsx`, and `stripBlocks` and `ASK_FOR_NOTES`
@@ -105,6 +108,71 @@ Removing a dismissal note un-dismisses its finding, as removing it by hand does.
 says so on a pending removal of one, since the model sees the dismissal in its context and a
 caption could argue for removing it; the card's refresh invalidates the health report.
 
+## Settings and dismissals
+
+Batch C's two verbs share the block, the parser loop, `_claim` and `_abandon`; the rulings
+are decision 21's amendment of 2026-12-10, batch C.
+
+```text
+set goal: A LoRA of the character Pip, full body and close-ups.
+set target_resolution: 1024
+set license: CC-BY-4.0
+dismiss tag_everywhere: The tag is the trigger word.
+```
+
+**The parser is strict about values.** A field is `goal`, `target resolution` or
+`licence`/`license` (with or without `default`), in any spacing. A resolution is digits,
+optionally `px`, inside `TARGET_RESOLUTION_MIN..MAX`. A goal past `GOAL_MAX_LEN` is
+dropped rather than cut, since a cut goal says something else. A licence must normalise to
+a `LICENSE_IDS` entry: free text, which `normalize_license` would keep as `other:`, is
+dropped, since a model would invent one. `dismiss` names its finding as
+`[[finding:id]]` or `finding:id` followed by a space or a colon, or as a bare id followed
+by a colon only (`_DISMISS_RE`): without the colon, "dismiss duplicates found: ok" read as
+the finding `duplicates` with the reason "found: ok". The reason is at most
+`DISMISS_REASON_MAX` (500, the dismiss route's limit). There is no "clear" verb; clearing
+stays a hand edit.
+
+**The prompt offers only what the context shows** (`analyst_context.settings_prompt`): the
+`set goal` example with `identity`, the other three lines and the licence list with
+`numbers`, and no paragraph with neither, as the actions section needs `numbers`.
+
+**A model proposes only what its context showed it** (`store`):
+
+| Line | Kept only when |
+|---|---|
+| `set goal` | the manifest's `field_values` has `goal`: `identity` was sent, since the goal is in `_identity_section` |
+| `set target_resolution`, `set license` | `field_values` has the field: `numbers` was sent |
+| `dismiss X` | X is in the reply's `findings_summary` (so `numbers` was sent) and is active now: in the report's `findings`, which holds a resurfaced finding too |
+
+**The baseline is what the reply saw.** `build_context` records the fields its privacy
+showed in `ContextManifest.field_values` (`_field_values`: `""` when unset, the resolution
+as a string, a custom licence's full value, which is stored and never sent), and
+`target_text` is that value, not the field's value when the reply ends. A hand edit while
+the reply was written then makes the proposal stale at accept, where a baseline read at the
+end would have adopted the edit and let accept overwrite it. A value equal to the one shown
+is dropped, and so is a second line for the same field or finding (the first stands). A licence line also stores
+`count_at_proposal`, the images with no licence of their own, which take the default
+(`inheriting_count`), as an action stores its count.
+
+**The default licence is in the numbers section** (`analyst_context._default_license`), so
+`set license` has something to replace: a vocabulary id with its label, or "not set". A
+custom `other:` default is text the user typed, so the line says only that the dataset has
+a custom licence, whatever the privacy, and the text is never sent.
+
+**Accept.** A `set` is stale (409) when the field no longer reads `target_text`; otherwise
+`applied_before` records the value and the field is written, in the same commit as the
+status. The health and stats caches key on `ds.updated_at`, which the write bumps. A
+`dismiss` is stale when the finding is no longer active, which covers a dismissal written
+by hand since. Otherwise it calls `notes_service.dismiss` with `actor="llm"`, the chat's id
+and `commit=False`, taking the title and fingerprint from the report as the dismiss route
+does, never permanent. `applied_item_id` is the new note, and `replaced_item_id` the live
+dismissal it replaced, which only a resurfaced finding has. The cap's 422 leaves it pending.
+
+**Undo.** A `set` is refused (409) unless the field still reads the proposed value, and
+then `applied_before` goes back. A `dismiss` is refused unless its note is live and still
+reads the reason; the note is removed, flushed, and the replaced one restored, since
+`restore_item` refuses while a newer dismissal of the finding is live.
+
 ## The chat columns on the notes
 
 `dataset_note_items.source_chat_id`, `app_note_items.source_chat_id` and
@@ -121,10 +189,21 @@ an item gone since is exactly what `stale` reports.
 
 `ProposalList` renders a reply's proposals under its text: the section, the old text struck
 out for an edit or a removal, the new text, and Accept and Reject, or the outcome and Undo.
+A `set` row shows the field's old value struck out and the new one, from the dataset query
+`["dataset", id]`, the Health page's; it is out of date when that value no longer reads
+`target_text`. A licence row adds `count_at_proposal`. A `dismiss` row names the finding by
+its title, from the chat page's findings map; it is out of date once that finding is
+dismissed and not resurfaced, and for a resurfaced one it shows the reason it replaces
+struck out. The region is "Suggested notes" when every row is a note, and "Suggested
+changes" otherwise. A `set` awaits the dataset's refetch before the chat's, and a `dismiss`
+the report's: the other order showed an undone row as pending against the old value, out
+of date for a moment.
 A pending edit or removal whose note is no longer among the live notes
 (`datasetNotesKey`, `APP_NOTES_KEY`), or reads differently from `target_text`, shows as out
 of date with no buttons, as the server would refuse it. Each action invalidates the chat, the notes scope it touched, the health report
-and the preview, since the notes are context.
+and the preview, since the notes are context. A `set` invalidates the dataset instead of
+the notes, and a licence the whole provenance scope (`invalidateProvenanceScope`), since the
+default is the effective licence of every image without its own.
 
 **"Ask it to note this"** sits under the latest reply when it finished with no proposals. It
 sends `ASK_FOR_NOTES`, a narrow follow-up asking for the block alone, for a model that
@@ -140,5 +219,16 @@ agreed to something but wrote no block.
   an add is refused); `stale`; the cap; `about_me`
   going to the app notes; a cut-off reply proposing nothing; and deleting the chat keeping
   its notes with the links nulled.
+- `backend/tests/test_setting_proposals.py`: the `set` and `dismiss` parser, forgiving and
+  strict (the fake's `settings-malformed` corpus); the `settings` reply's four proposals
+  accepted and undone, the dismissal's actor and chat; lines dropped for what the context
+  did not show, for a value already held, and a second line for one field or finding; the
+  baseline taken from the context, so a hand edit during the reply goes stale; the prompt
+  offering each line only with its category; a setting changed by hand
+  never overwritten; a dismissal stale once the finding is dismissed by hand; a resurfaced
+  finding dismissed again and undo restoring the old reason; and the licence line, which
+  never carries a custom licence's text.
 - `frontend/e2e/chat-notes.spec.ts`: "Ask it to note this", then the notes reply's two
-  suggestions accepted, undone, rejected and accepted again, ending on the Health page.
+  suggestions accepted, undone, rejected and accepted again, ending on the Health page; and
+  the `settings` reply's target resolution accepted, undone and accepted again, ending on
+  the Health page's goal card.

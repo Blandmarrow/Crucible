@@ -63,153 +63,7 @@
   models turn out unable to use the output protocol, or users ask for one chat across
   several datasets.
 - **Amendments:**
-  - **2026-11-19, by the user: phase 3's tool calls.** Three rulings made while planning the
-    read-only tools, all built in PRs #189 to #194:
-    - **A tool call is a row of its own table, `chat_tool_calls`, hung off the reply**, not
-      `role=tool` rows in `chat_messages` as the plan first said. The reply row is stored
-      before the first call, so rows between it and the user's would move it mid-turn and
-      break resume, the "since your last reply" delta and the message count. One reply row
-      per turn stays true, and the transcript still replays exactly.
-    - **A later turn does not resend earlier tool results.** History carries the reply's
-      text only, and the model calls a tool again if it needs the data. That keeps the
-      context small for local models; and so that tool data cannot reach the model through
-      history after a privacy toggle goes off, each reply's manifest records the categories
-      its tools sent, which the history rule reads.
-    - **The image filter builder stays in `routers/images.py`.** `feat/m4-rating-port`
-      edits its body, so moving it into a service now would clash with the held branch; the
-      captions tool imports it late, and M8 stage 8 (split `images.py`) gives it a home.
-    - Rejected: `role=tool` rows; replaying earlier tool exchanges within the history
-      budget, withheld per category.
-  - **2026-12-05, with additions to 2026-12-06, by the user: phase 4's actions.** Built in
-    PRs #198 to #201 and 4e's wrap-up; the record is `docs/dev/analyst/actions.md` and
-    `action-kinds.md`. The numbers are the ones the code, tests and docs cite as "ruling N".
-    The design they sit in, from the plan merged as PR #197, makes a proposal a fenced
-    `crucible-actions` block, not a tool call: a block works for every model, where a tool
-    works only for one that passed the probe, and a proposal is a final output the model
-    never reads back.
-
-    Before 4a, 2026-12-05:
-
-    1. **Four actions**: `score` (`unscored_aesthetic`, `unscored_technical`,
-       `stale_scores`), `move_to_rejects` (the six flag findings), `delete_duplicate_copies`
-       (`duplicates`) and `caption_uncaptioned` (`uncaptioned`).
-    2. **A card may ask for a choice from a list the server gives**, never the model, and
-       confirm checks the choice against that list.
-    3. **An action's scope is a finding id only**, the finding's own `filter_spec`. This
-       narrows the first design's "finding ids or `FilterSpec`s": a `FilterSpec` parameter
-       waits until an action needs a scope no finding gives.
-    4. **Re-scoring stale images runs every check their scores came from**, since an image
-       loses its stale mark only when every score it holds is measured again in one job;
-       with no scores held, the technical check alone. The card lists the checks.
-    5. **The aesthetic model starts on the one most of the scope already used**; an
-       unscored scope starts on nothing.
-
-    Before 4c, 2026-12-06, on the two file actions:
-
-    6. **The survivor of a duplicate group is a card choice**, *Keep best* (pre-selected) or
-       *Keep first*, with the Quality page's rules for each.
-    7. **A reject keeps its folder under `rejects/`**, the run gate's shape, so it can be put
-       back by hand.
-    8. **A moved image is flagged `gate_rejected`** with the finding as its reason, so an
-       export and a folder's kept count leave it out.
-    9. **The health report's flag findings stop counting images under `rejects/`**, so the
-       analyst stops offering the same move.
-
-    Before 4d, 2026-12-06, on `caption_uncaptioned`:
-
-    10. **Captioning uses the Captioning page's saved setup**, with five parts that never
-        apply: the scope, `overwrite`, `rename_on_caption`, `delimiter_mode` (always
-        `overwrite`) and the extra pipeline steps. With nothing saved, the job's defaults.
-        The saved style is used where the model offers it, else the model's default; the
-        4d build kept it as it is for a model with no style list on the page (Ollama, a
-        provider), since the style also decides the tag handling after the reply.
-    11. **The captioning model list is the server's**: local captioners, WD14, what Ollama
-        reports then, and each provider at its `default_model`; a provider with no default
-        model is left off. The 4d build added a provider at the model the setup saved for
-        it, since that value is the user's.
-    12. **The card starts on the saved captioning model** when it is on the list.
-    13. **A remote or billed provider gets a warning on the card, and nothing more.**
-
-    While building 4b, 2026-12-06, on the card:
-
-    14. **A pending card on an older reply stays live**, since confirm recounts first.
-    15. **The finished card links the Versions page**, naming the snapshot, not one version.
-    16. **The card follows the job an action hands on to** (score or caption) and says how
-        it ended, failures within a completed job included.
-
-    From 4e's trials, 2026-12-06:
-
-    17. **An action named alone is read as its one finding** when it takes exactly one
-        (Gemini 2.5 Flash wrote `caption_uncaptioned` bare); one that takes several is still
-        dropped, since which was meant would be a guess.
-
-    Rejected: a `FilterSpec` parameter for now; a per-provider opt-in or call cap for a
-    remote or billed captioner; a free-text model name on the card.
-  - **2026-12-06 to 2026-12-08, by the user: phase 5's caption check.** Measured in 5a and a
-    second measurement (the record is `docs/dev/analyst/caption-agreement.md`), then built
-    in PRs #206 to #209 and 5b-5's wrap-up (`docs/dev/analyst/caption-check.md`). This list
-    has its own numbers, which the caption check's code, tests and docs cite as "ruling N";
-    they are not phase 4's.
-
-    Before 5a, 2026-12-06, on the measurement:
-
-    1. **The tag check is parked.** No dataset in the dev library has tag captions, and
-       tagging one with WD14 to test WD14 is circular. It reopens when a tag-captioned
-       dataset not made by WD14 exists.
-    2. **Gemini 2.5 Flash writes the edited captions**: about 100 caption texts go to Google,
-       never an image.
-    3. **VQAScore is measured only if a local server returns `logprobs` for a vision
-       model.** It did, once a thinking model had room to finish thinking.
-
-    After 5a's run, 2026-12-06:
-
-    4. **VQAScore's "no" answers are also read as a flag.** Superseded by ruling 5.
-    5. **VQAScore's score is read as written**, the probability of yes with its decimals,
-       since the bar was set on the score before the run. It passes narrowly; 5b shows the
-       "no" answers as its finding, stores the log-odds, and starts by measuring again.
-
-    Before 5b, 2026-12-07:
-
-    6. **Images go only to providers whose `send_images` switch is on**, on by default for a
-       local server and off for a remote one. The chat still never sends an image, and
-       captioning is not covered by the switch.
-    7. **The second measurement's box runs llama.cpp**, since its Strata then returned empty
-       `logprobs` (a later Strata returns them: 5b-5's live check read them from one).
-    8. **The second dataset is Warcraft**, read-only, with Gemini edits from caption text
-       only, as ruling 2.
-    9. **5b includes the `check_captions` chat action, and FG-CLIP 2 only if it clears its
-       own bar.** It failed on Warcraft, so it is not built.
-    10. **A token cap is raised, not reported as "unsure"**: a cut-off answer is asked once
-        more at four times the cap, and one still cut off stays unchecked.
-    11. **5b recommends Gemma 4 31B with thinking off and the plain question**, which
-        passed all three parts of the bar on `test2` and raised 7 false alarms in Warcraft's
-        596 reviewed captions.
-
-    While building 5b-1 and 5b-2, 2026-12-07, three rulings with no number: **a stale "no"
-    is not a "no"** to the `no` filter; **billing works like captioning**, with no token
-    budget and no `llm_usage` rows; and **a retry resumes**, keeping `recheck_all` and
-    asking only what the stopped job had not answered since it began.
-
-    For 5b-3 and 5b-4, 2026-12-08:
-
-    12. **The logprobs check runs from the panel as well as Settings**, so a vision model
-        that is not a provider's default can be checked.
-    13. **The verdict shows on the image detail page**, one line under the caption; no
-        gallery badge.
-    14. **The estimate is a count before the start and a time left while running**, from
-        the job's own rate.
-    15. **The `check_captions` card starts on the configuration most of the dataset's
-        current verdicts came from**, else on the measured one, else on nothing.
-    16. **The finished card gives the "no" count**, from the check job's own tallies.
-
-    5b-5's live check on 2026-12-08 ran an unmeasured local model (Qwen 4 35B-A3B on Strata)
-    through every part of it and needed no fix.
-
-    Rejected: CLIP-type models (Long-CLIP, FG-CLIP 2), which catch another image's caption
-    but not one wrong detail; FG-CLIP 2's swap check, which failed on Warcraft; Gemma 4 12B
-    and the negation wording, for their false alarms; sentence-by-sentence scoring, which
-    made every CLIP-type model worse; a column named `*_score`, which would enter the quality
-    job's stale-score rules; moving the image switch into `analyst_privacy`.
+  - **2026-11-19, 2026-12-05 to 06 and 2026-12-06 to 08, by the user: phases 3 to 5** (tool calls, actions, the caption check) are in [21-dataset-analyst-phases.md](21-dataset-analyst-phases.md).
   - **2026-12-08, by the user: the chat's context meter.** Four rulings made while planning
     it, before the final PR; the record is `docs/dev/analyst/sending.md` § The context window
     and `chat-stream.md` § The context meter:
@@ -329,3 +183,23 @@
 
     Rejected: keeping only the newest N analyst snapshots automatically; a snapshot before
     the label action.
+  - **2026-12-10, by the user: batch C, proposals for settings and dismissals.** The
+    design the user approved for ruling 7's proposals, built in follow-up batch C (record:
+    `docs/dev/analyst/proposals.md` § Settings and dismissals):
+    1. **One block, two verbs.** `set` (the goal, target resolution or default licence) and
+       `dismiss` (a finding, with a reason) go in the existing `crucible-notes` block, since
+       a small model learns one format more easily than two, and a dismissal is already a
+       note.
+    2. **Strict values.** A resolution in the dataset form's range; a goal no longer than
+       its cap, dropped rather than cut; a licence from the vocabulary only, never free
+       text; a dismissal needs a reason. No proposal clears a field.
+    3. **A model proposes only what its context showed it.** The goal needs the identity
+       category; the rest need numbers, and a dismissal names a finding the reply's context
+       listed that is still active. The default licence joins the numbers section for this;
+       a custom licence is stated only as "a custom licence", never its text.
+    4. **Accept checks the value the reply saw, and undo checks the value accept wrote**, as
+       note proposals do: a value changed by hand since is never overwritten. Undoing a
+       dismissal restores the one it replaced, which only a resurfaced finding has.
+    5. **A proposed dismissal is never permanent**; the user makes it permanent by hand.
+    6. **The licence card shows its reach**: the images using the default, counted when the
+       reply was stored, as an action counts its images.

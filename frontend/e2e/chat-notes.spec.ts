@@ -66,3 +66,46 @@ test('analyst chat: suggested notes are accepted, undone and rejected', async ({
     await request.delete(`/api/v1/providers/${providerId}`)
   }
 })
+
+test('analyst chat: a suggested setting is accepted, shown on the Health page, and undone', async ({ page, request }) => {
+  const name = `e2e-chat-settings-${Date.now()}`
+  const r = await request.post('/api/v1/providers/', {
+    data: { name, base_url: `${LLM}/v1`, default_model: 'fake-chat' },
+  })
+  expect(r.status(), await r.text()).toBeLessThan(300)
+  const providerId: string = (await r.json()).id
+  try {
+    const ds = await createDatasetViaApi(request, name)
+    await uploadViaApi(request, ds.id, 's1.png')
+    const created = await request.post(`/api/v1/datasets/${ds.id}/chats`, { data: { provider_id: providerId } })
+    expect(created.status(), await created.text()).toBe(201)
+    const dataset = async () => (await (await request.get(`/api/v1/datasets/${ds.id}`)).json()) as { goal: string; target_resolution: number | null }
+
+    await page.goto(`/datasets/${ds.id}/chat`)
+    const box = page.getByLabel('Message')
+    await box.fill('[[fake:settings]] Set it up')
+    await box.press('Enter')
+    const reply = page.getByTestId('chat-reply').last()
+    await expect(reply).toHaveAttribute('data-status', 'complete')
+    await expect(reply.getByRole('region', { name: 'Suggested changes' })).toBeVisible()
+    const resolution = reply.getByTestId('proposal').filter({ hasText: 'target resolution' })
+    await expect(resolution).toContainText('1024px short side')
+    await expect(reply.getByTestId('proposal').filter({ hasText: 'default licence' })).toContainText('1 image uses')
+
+    await resolution.getByRole('button', { name: 'Accept' }).click()
+    await expect(resolution).toHaveAttribute('data-status', 'accepted')
+    await expect.poll(async () => (await dataset()).target_resolution).toBe(1024)
+
+    await resolution.getByRole('button', { name: 'Undo' }).click()
+    await expect(resolution).toHaveAttribute('data-status', 'pending')
+    await expect.poll(async () => (await dataset()).target_resolution).toBeNull()
+
+    // Accepted again, the goal card on the Health page shows it.
+    await resolution.getByRole('button', { name: 'Accept' }).click()
+    await expect(resolution).toHaveAttribute('data-status', 'accepted')
+    await page.goto(`/datasets/${ds.id}/health`)
+    await expect(page.getByTestId('goal-card')).toContainText('target 1024 px')
+  } finally {
+    await request.delete(`/api/v1/providers/${providerId}`)
+  }
+})

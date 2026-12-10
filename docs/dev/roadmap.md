@@ -32,23 +32,24 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-10, review pass wrap-up in review)
+## Next session (updated 2026-12-10, batch C in review)
 
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done.
 
-1. **The review pass's wrap-up is PR #227** into `feat/analyst`, from
-   `docs/review-pass-wrapup`: decision 21's amendment of 2026-12-09, the rulings' rationale
-   in the topic files, and both transient folders deleted. Merge once CI is green and the
-   user agrees.
-2. **Then the follow-up batches A to H under Now**, each designed before it is built. A
-   (context sizing) and C (proposals) depend on nothing; B starts both chains.
+1. **Batch C is PR #228** into `feat/analyst`, from `feat/analyst-proposals`. Merge once CI
+   is green and the user agrees. Still to run, once a local model is loaded: the trials on
+   Qwen 4 (Strata) and a small LM Studio model, and a live accept and undo in the app.
+2. **Then batch A, context sizing**, planned with the user on 2026-12-10: usable room is
+   85% of the window; history and the tool turn split what the system prompt, context and
+   Max tokens leave; one tool result is a quarter of the tool turn; the newest five messages
+   always go; a billed provider is capped by a new Settings → Analyst value (24,000), a local
+   one by a ceiling the trials script picks at 24k, 48k and 96k. Its migration chains after
+   C's. Then B, which starts both chains.
 3. **The `muse-glimmer-30b` yes/no bug under Now**: reproduce it in the app first; whether
    it blocks the final PR is the user's call.
-4. **Only then the final PR from `feat/analyst` to `main`**, with the user docs complete:
-   re-audit only the docs changed since the branch review's commit `035de0f`, then
-   `qa-smoke`. Archiving M12 there turns its words under Now into one Landed line, and
-   clears the roadmap's split entry. CLAUDE.md is at 6,484 of 6,500 words.
+4. **Only then the final PR from `feat/analyst` to `main`**: re-audit the docs changed since
+   commit `035de0f`, then `qa-smoke`, and archive M12 into one Landed line.
 5. **Merge `main` into `feat/analyst` regularly**, running `python scripts/check_migrations.py`
    after each; migrations only on a throwaway database. The previous blocks are in
    [roadmap-archive/handoff-2026-12-10.md](roadmap-archive/handoff-2026-12-10.md).
@@ -213,8 +214,10 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
     subfolder, label and detection counts, edit history, captions by model, frames per video,
     and generated images from the metadata already stored, with prompts behind a privacy
     category.
-  - [ ] C, proposals (ruling 7): set the goal, target resolution and default licence, and
-    dismiss a finding, on the note proposals' machinery rather than actions.
+  - [x] C, proposals (ruling 7): set the goal, target resolution and default licence, and
+    dismiss a finding, on the note proposals' machinery rather than actions (record:
+    `docs/dev/analyst/proposals.md` § Settings and dismissals; rulings in decision 21's
+    batch C amendment): PR #228 into `feat/analyst`, 2026-12-10.
   - [ ] D, the action framework and labels, after B: the snapshot setting (ruling 5); a
     filter or image scope for an action; a per-action Undo; the label action, which creates,
     applies and removes, with no snapshot (rulings 2 and 3); and an upscale action for

@@ -727,7 +727,7 @@ async def _finish(
             # Only a reply that finished: a stopped or cut-off one may hold half a block.
             if status == "complete" and error_kind is None:
                 try:
-                    await note_proposals.store(s, msg)
+                    await note_proposals.store(s, msg, run.dataset_id)
                 except Exception:  # noqa: BLE001 — a reply without its proposals still stands
                     logger.warning("Could not read the note proposals of chat %s", run.chat_id, exc_info=True)
                     msg.proposals.clear()

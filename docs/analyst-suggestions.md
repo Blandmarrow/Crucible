@@ -1,8 +1,8 @@
-# Analyst Suggestions: Notes and Actions
+# Analyst Suggestions: Notes, Settings and Actions
 
 Besides answering, the [analyst chat](analyst-chat.md) can propose changes: edits to the
-dataset's notes, and actions on a health finding, such as scoring or captioning the images
-it names. Each proposal shows under the reply as a card, and nothing changes until you
+dataset's notes, a new goal, target resolution or default licence, a finding to dismiss,
+and actions on a health finding, such as scoring or captioning the images it names. Each proposal shows under the reply as a card, and nothing changes until you
 accept or confirm it. How the chat itself works, what it is sent and which model to use is
 in [Analyst Chat](analyst-chat.md). The notes and findings themselves are on the Health page,
 in [Dataset Analyst: Health and Notes](analyst.md).
@@ -23,6 +23,31 @@ that dismisses a health finding says that removing it brings the finding back.
 
 If the analyst agrees to something but suggests no notes, **Ask it to note this**, under the
 latest reply, asks it to write them. Deleting a chat keeps the notes it added.
+
+## Suggested settings and dismissals
+
+When you agree on them, the analyst can also suggest:
+
+- **a goal** for the dataset, or a new one;
+- **a target resolution**, the short side the health report checks images against;
+- **a default licence**, from Crucible's licence list. The card says how many images use the
+  default, counted when it was suggested. Changing the default changes their licence too, in
+  the gallery, the Stats page and the next export's credits;
+- **dismissing a finding**, with the reason it is fine. It works like
+  [dismissing it yourself](analyst.md#dismissing-a-finding): the reason becomes a note, and
+  the finding comes back if its count more than doubles. To keep it dismissed for good,
+  restore it on the Health page and dismiss it again with **for good** ticked. A finding
+  that came back can be dismissed again: the card shows the old reason it replaces.
+
+These cards work like suggested notes. A setting shows the old value struck out and the new
+one below it, and nothing changes until you accept. **Undo** puts the old value back, or removes
+the dismissal and brings back any earlier one it replaced. A value you have changed by hand
+since the reply was written is never overwritten, and the card shows as out of date.
+
+The analyst is offered these only for what its chat is shown, and suggests nothing else. It needs **Name and goal** in
+[What gets sent](analyst-chat.md#what-gets-sent) to suggest a goal, and **Numbers** to
+suggest the rest. A custom licence's text is never sent: the analyst is told
+only that the dataset has one.
 
 ## Suggested actions
 

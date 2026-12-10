@@ -1,7 +1,8 @@
 """Analyst actions on files (M12 phase 4c): `move_to_rejects` and
 `delete_duplicate_copies`, each confirmed from a card and run behind a snapshot, and the
 health report's flag findings leaving out `rejects/`. The user's rulings 6 to 9 of
-2026-12-06 are in decision 21's amendment of 2026-12-05; the record is
+2026-12-06 are in decision 21's amendment of 2026-12-05
+(`docs/dev/decisions/21-dataset-analyst-phases.md`); the record is
 docs/dev/analyst/action-kinds.md.
 """
 from datetime import datetime, timedelta

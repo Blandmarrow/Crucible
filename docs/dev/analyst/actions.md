@@ -155,7 +155,11 @@ Versions page is the undo.
    (§ Stopping the job).
 2. **Inside `busy(dataset, "analyst action")`**: the snapshot
    (`create_snapshot(..., source="analyst_action", require_complete=True)`), its id stored
-   on the row and committed, then the ids. The scope is therefore what the snapshot saw. A
+   on the row and committed, then the ids. The id goes in by a conditional `UPDATE`, not the
+   loaded row: a chat deleted during the snapshot took the row with it, and the ORM's flush
+   failed the job on "0 rows matched". A store that matches nothing ends the job as step 1
+   does, quietly, with the snapshot kept. A delete after that point does not stop the
+   action: it was confirmed, and `_end`'s update then matches nothing, harmlessly. The scope is therefore what the snapshot saw. A
    snapshot with a hole (`SnapshotIncomplete`, a locked file under PM-021 included) fails
    the action with nothing done.
 3. `busy` is released, since it is not reentrant and the service an action calls may check

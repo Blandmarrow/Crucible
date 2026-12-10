@@ -11,8 +11,10 @@ the loop extends is [sending.md](sending.md); the provider rows are
 
 ## Tool calls in the stream
 
-`backend/ml/chat_stream.py::stream_chat(..., tools=None)`. With `tools`, the request offers
-them with `tool_choice="auto"`. Without, the request carries neither key, so a provider
+`backend/ml/chat_stream.py::stream_chat(..., tools=None)`, which also takes `tool_choice`
+(`"auto"` by default). With `tools`, the request offers them with that choice; the loop passes
+`"none"` on its last round, once `MAX_TOOL_ROUNDS` or `TOOL_TURN_MAX_CHARS` is reached, and
+still sends the tools. Without `tools`, the request carries neither key, so a provider
 that was never probed sees exactly the phase 2 request.
 
 The OpenAI stream sends a call in pieces: the id and name first, then the arguments in
@@ -131,8 +133,9 @@ before storing. If the address or billing changed meanwhile, the stale verdict i
 returned but not stored. The stored dict is copied before it is changed (CLAUDE.md § Never
 mutate a loaded JSON column in place). Two probes of different models on one provider that
 finish within moments of each other can lose one verdict to the other's write; a re-probe
-puts it back. **A stored entry that does not validate is skipped**, by `tools_ok` and by
-`OpenAIProviderOut`, so a hand edit or an older shape never turns every provider listing
+puts it back. **A stored entry that does not validate is skipped by `OpenAIProviderOut`**
+(`_probe_entries` validates each with `ToolProbeEntry.model_validate`); `tools_ok` only reads
+a stored dict's `ok is True` and validates nothing. So a hand edit or an older shape never turns every provider listing
 into a 500.
 
 ## The fake LLM

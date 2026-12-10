@@ -46,7 +46,8 @@ small local one, so the parser is **forgiving about form and strict about meanin
   setting, so a long text is kept whole and accept judges it (`notes.md` § The caps).
 
 `backend/tests/fake_llm.py`'s `notes` and `notes-malformed` presets are the corpus: two
-well-formed adds, and five lines that must all be dropped.
+well-formed adds, and four lines that must all be dropped (a misspelt op, a word for a
+number, junk, and an op with no text) in a block with no closing fence.
 
 ## Numbers mean what the reply was shown
 

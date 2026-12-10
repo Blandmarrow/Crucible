@@ -3,7 +3,7 @@ import type { ContextFit } from "../../api/chats";
 const fmt = (n: number) => n.toLocaleString();
 
 /** How full the model's context window the next send would make it (the preview's
- *  `context`, docs/dev/analyst/chat-ui.md § The context meter). A warning only: Send
+ *  `context`, docs/dev/analyst/chat-stream.md § The context meter). A warning only: Send
  *  stays on whatever it says, since the estimate is characters ÷ 4 and a typed size can
  *  be stale. The bar's solid part is the request, its faint part the room kept for the
  *  reply: Max tokens. What tool results may add is in the tooltip, not the state. */

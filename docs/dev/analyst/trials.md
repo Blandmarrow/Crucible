@@ -92,7 +92,7 @@ says so; a new result goes in this table and, when it changes the advice, in tha
   Qwen has not been re-run.
 - **Under a billed provider's default privacy, the analyst cannot see the goal or the
   notes.** It asked what the goal was although one was set. That is the default working as
-  designed, and `docs/analyst-chat.md` § What gets sent now says what the analyst cannot know
+  designed, and `docs/analyst-chat.md` § What gets sent says what the analyst cannot know
   under it.
 - **A model leaves out a finding id that adds nothing.** Gemini 2.5 Flash wrote
   `caption_uncaptioned` alone, the action that takes one finding, and the parser dropped

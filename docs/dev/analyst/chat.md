@@ -37,7 +37,7 @@ What a chat may send is decided by, in order:
    `numbers` only, a free one every category. Billed is `provider_is_billed`, so ticking the
    provider's `billed` box changes the defaults with no migration. That box is also how a
    paid service reached through a `localhost` tunnel gets treated as remote: `is_remote` is
-   a hostname check and would call it local.
+   a hostname check (`_is_remote` in `schemas/openai_provider.py`) and would call it local.
 2. **The provider's override**, `openai_providers.analyst_privacy`, a partial
    `{category: bool}`. `provider_privacy(row)` lays it over the defaults, and
    `OpenAIProviderOut` returns both the stored value and the result

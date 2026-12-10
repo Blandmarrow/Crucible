@@ -80,8 +80,8 @@ Max tokens.
 provider's `timeout_s` is tuned for one caption, and a healthy chat reply can stream for
 minutes, so the chat has two limits of its own instead of one total:
 
-- **`FIRST_TOKEN_S`** (180 s): until the first text arrives, covering a long prompt on a slow
-  local model.
+- **`FIRST_TOKEN_S`** (180 s): until the first text **or tool-call piece** arrives, covering
+  a long prompt on a slow local model.
 - **`IDLE_S`** (60 s): the longest the stream may then go quiet.
 
 Each limit is an `asyncio.wait_for` around one step of the stream; a test shortens them by
@@ -97,6 +97,8 @@ How a reply ends:
 | `finish_reason: "length"` well under Max tokens | `complete`, or `error` with no text | `context_full` (§ The context window) |
 | Finished with no text | `error` | `empty` |
 | The server refused a request too big for its context | `error` | `context` (§ The context window) |
+| A later tool round (after the first) whose next call could pass a budget is not started | `complete`, or `error` with no text yet | `budget`, with the stop message as the detail |
+| The answer is empty and the model still asked for tool calls after the limit | `error` | `tools` ("The model kept asking for tools after its limit and wrote no answer.") |
 | A failure | `error` | `prompt_generator._classify`'s `transient`, `rejected` or `fatal` |
 | A time limit | `error` | `timeout`; the text so far is kept |
 | The user's Stop | `cancelled` | none; the text so far is kept |
@@ -115,7 +117,7 @@ provider snapshot `_Provider` keeps the key out of its `repr`.
 ## The context window
 
 How many tokens one request may hold. The chat uses it for the composer's meter
-([chat-ui.md](chat-ui.md) § The context meter) and for the wording of a reply that
+([chat-stream.md](chat-stream.md) § The context meter) and for the wording of a reply that
 outgrew it. Nothing refuses a send because of it: the estimate is characters ÷ 4, and a
 typed size can be stale (the user's ruling of 2026-12-08).
 

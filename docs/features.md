@@ -9,7 +9,7 @@ The order images travel through the app:
 | Step | Topic | |
 |---|---|---|
 | 1 | Create datasets and group them into categories; upload, import or rescan images into them | [Datasets](datasets.md) |
-| 1 | Browse, filter, select and sort a dataset's images | [Gallery](gallery.md) |
+| 1 | Browse, filter, select and sort a dataset's images; add images from the gallery's **Add images** menu; act on a selection from a bar you can customize | [Gallery](gallery.md) |
 | 1 | File images into subfolders; rename and re-nest them | [Subfolders](subfolders.md) |
 | 1 | Generate images with your own ComfyUI workflow | [ComfyUI Generation](comfyui.md) |
 | 1 | Fill a ComfyUI queue: paste, import or generate prompts, file each row in a folder, reuse prompts from a shared library, duplicate plans and copy rows between them, by menu or drag and drop | [ComfyUI Queue](comfy-queue.md) |
@@ -17,12 +17,14 @@ The order images travel through the app:
 | 1–7 | Run a plan end to end in one press: fill, generate, score, caption, export, repeating until every folder holds enough images that pass a quality gate; check it first with a dry run, and keep its settings as shareable recipes | [Automated Runs](runs.md) · [Setting up a run](run-setup.md) · [Repeating a run](repeating-runs.md) |
 | 1 | Hold videos as sources for frame extraction | [Videos](video.md) |
 | 1 | Extract frames from videos, shot by shot | [Frame Extraction](video-extraction.md) |
-| 2 | Caption with local ML models or any OpenAI-compatible API | [AI Captioning](captioning.md) |
+| 2 | Caption with local ML models or any OpenAI-compatible API, from the Captioning page's Write mode | [AI Captioning](captioning.md) |
+| 2 | Pick a captioning model, and what to do when images come back uncaptioned | [Caption Models](caption-models.md) |
 | 2 | Mark images with a shared vocabulary of labels — a second axis alongside subfolders | [Labels](labels.md) |
 | 3 | Score for aesthetics, technical quality, watermarks and NSFW | [Quality Scoring](scoring.md) |
 | 3 | Compare images against reference images for style, read as a percentile | [Style Similarity](style-similarity.md) |
 | 3 | Review and clear the duplicate groups a scoring run found | [Duplicate Resolution](duplicates.md) |
 | 3 | Check a dataset's health: what is wrong with it, which images, and the page that fixes it; keep notes on the dataset; ask an AI analyst about it | [Dataset Analyst](analyst.md) |
+| 3 | Check each caption against its image with a vision model, from the Captioning page's Check mode, a gallery selection or the image's own page | [Checking captions](analyst.md#checking-captions-against-images) |
 | 3 | Compare images side by side with linked zoom, to pick a keeper or judge an edit; export a contact sheet | [Compare](compare.md) |
 | 4 | Detect and segment objects; crop to subject; locate watermarks | [Object Detection](detection.md) |
 | 5 | Batch-edit captions, crops, resizes; upscale and LUT color grade | [Batch Editing & Image Processing](editing.md) |
@@ -38,7 +40,7 @@ The order images travel through the app:
 | Datasets | [datasets.md](datasets.md) |
 | Gallery, image detail, Compare | [gallery.md](gallery.md) · [subfolders.md](subfolders.md) · [compare.md](compare.md) |
 | Videos strip, video detail | [video.md](video.md) · [video-extraction.md](video-extraction.md) · [video-reextract.md](video-reextract.md) |
-| Captioning | [captioning.md](captioning.md) |
+| Captioning | [captioning.md](captioning.md) · [caption-models.md](caption-models.md) · [analyst.md](analyst.md#checking-captions-against-images) |
 | Score images | [scoring.md](scoring.md) · [reading-scores.md](reading-scores.md) · [style-similarity.md](style-similarity.md) · [duplicates.md](duplicates.md) |
 | Stats | [statistics.md](statistics.md) |
 | Health | [analyst.md](analyst.md) |

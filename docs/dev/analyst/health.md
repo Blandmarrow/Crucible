@@ -50,7 +50,7 @@ Images only: videos are sources and get no findings. An empty dataset reports on
 | `captions_unchecked` | info | a caption check has run and a captioned image has no verdict or a stale one, as `caption_match=needs_check` reads it | — |
 | `low_resolution` | warn | short side under the target | `target_resolution`, else `DEFAULT_TARGET_SHORT_SIDE` (1024) |
 | `aspect_ratio_spread` | info | at least 3 images in buckets each under 5% of the images | `AR_SPARSE_BUCKET_FRACTION`, `AR_SPARSE_MIN_IMAGES` |
-| `blurry`, `noisy`, `uniform`, `watermarked`, `nsfw`, `ai_artifacts` | warn or info | the stored quality flag is set, outside `rejects/` | the matching setting, reported in `numbers` |
+| `blurry`, `noisy`, `uniform`, `watermarked`, `nsfw`, `ai_artifacts` | warn or info | the stored quality flag is set, outside `rejects/` | the matching setting, reported in `numbers`; `ai_artifacts` has none, so its `numbers` is empty |
 | `duplicates` | warn | a duplicate group exists | the duplicate setting, reported |
 | `unscored_aesthetic`, `unscored_technical` | info | no `aesthetic_score` / `blur_score` | — |
 | `stale_scores` | warn | `scores_stale` is set | — |

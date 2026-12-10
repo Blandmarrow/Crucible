@@ -1,6 +1,6 @@
 # Caption failures
 
-This file covers how a failed caption is counted, named and kept durable: the progress events and the `caption_summary` event, `BackgroundJob.result_data` and `failure_summary`, the `done_items` write and what a failed or hard-cancelled job counts, the empty-caption guard, HTTP 429 and the Ollama timeout. The loops that produce these failures, and the requests in flight, are in `docs/dev/captioning/jobs.md` (§ Requests in flight); the `openai_compat:` provider rows and their client are in `docs/dev/llm-providers.md`. The user-facing side is `docs/captioning.md` § When images come back uncaptioned.
+This file covers how a failed caption is counted, named and kept durable: the progress events and the `caption_summary` event, `BackgroundJob.result_data` and `failure_summary`, the `done_items` write and what a failed or hard-cancelled job counts, the empty-caption guard, HTTP 429 and the Ollama timeout. The loops that produce these failures, and the requests in flight, are in `docs/dev/captioning/jobs.md` (§ Requests in flight); the `openai_compat:` provider rows and their client are in `docs/dev/llm-providers.md`. The user-facing side is `docs/caption-models.md` § When images come back uncaptioned.
 
 ### Progress and the durable failure record
 

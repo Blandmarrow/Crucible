@@ -272,6 +272,21 @@
        default. Off, an action runs without one, and the refusal while versioning is off
        lifts with it. **`delete_duplicate_copies` snapshots whatever the setting says**, as
        the one action that deletes files.
+    6. **The analyst sees more**: per-subfolder counts and a subfolder filter; label counts
+       and detection counts by class; a `get_image` tool with everything about one image; how
+       many images were upscaled, cropped or resized (`processing_history`); captions by the
+       model that wrote them (`captioned_by`); frames per source video; and generated against
+       other images, from what is already stored (`generation_metadata`, the ComfyUI
+       synthetic stamp, the `ai_artifacts` flag), worded as "at least N generated", since
+       missing metadata is no proof an image is real. Prompts are dataset text and go behind
+       a privacy category. Content balance, grouping images by their stored embeddings, is
+       its own later step.
+    7. **The analyst does more**: caption edits (find and replace, a trigger word added or
+       removed, tag synonyms merged); proposals to set the goal, target resolution and
+       default licence, and to dismiss a finding; and an upscale action for
+       `low_resolution`. "Look for X" ranks images first by a CLIP text search over the
+       stored `clip_embedding`, so the vision model checks only the best matches; CLIP
+       narrows and never decides, since phase 5 found it weak on a single detail.
 
     Rejected: keeping only the newest N analyst snapshots automatically; a snapshot before
     the label action.

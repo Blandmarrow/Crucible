@@ -211,7 +211,17 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
   - [ ] Images in the chat, attached and through `view_images` (ruling 1), with a per-model
     vision check.
   - [ ] The "look for X" action (ruling 4), after the label action, since its matches become
-    a label.
+    a label; a CLIP text search ranks the candidates first (ruling 7).
+  - [ ] What the analyst sees, the small views (ruling 6): subfolders, label and detection
+    counts, `get_image`, edit history, captions by model, frames per video, and generated
+    images from the metadata already stored. `get_image` before images in the chat, which
+    leans on it.
+  - [ ] What the analyst does, the smaller actions (ruling 7): proposals to set the goal,
+    target resolution and default licence, and to dismiss a finding; an upscale action for
+    `low_resolution`.
+  - [ ] Caption edits as actions (ruling 7): find and replace, a trigger word, tag synonyms.
+    The largest gap in what it can help with.
+  - [ ] Content balance from the stored embeddings (ruling 6): its own later step.
 - [ ] The final PR from `feat/analyst` to `main`, with the user docs complete.
 
 ## Waiting

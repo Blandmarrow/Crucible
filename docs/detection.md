@@ -4,10 +4,11 @@ Locate and segment objects in your images — to crop to a subject, to build los
 training, or to find watermarks. Four models are available: Florence-2 (bounding boxes),
 NudeNet (body parts), Grounded SAM 2.1, and SAM 3 (segmentation masks).
 
-Available from: the **Detect** button in the gallery selection toolbar, the Image Detail page,
+Available from: **Detect** in the gallery selection bar's **More** menu (or on the bar, if you
+add it with **More → Customize bar…**), the Image Detail page,
 and the **Detections** tab on the Bulk Edit page.
 
-Detection runs in the background: the **Detect** dialog closes as soon as the job is queued (progress shows in the global job bar at the top), so you can immediately open it again and queue another run — jobs run one after another. This works on both the gallery **Detect** button and the Image Detail page.
+Detection runs in the background: the **Detect** dialog closes as soon as the job is queued (progress shows in the global job bar at the top), so you can immediately open it again and queue another run — jobs run one after another. This works from both the gallery's **Detect** and the Image Detail page.
 
 ## Florence-2 (bounding boxes)
 
@@ -16,7 +17,7 @@ Detection runs in the background: the **Detect** dialog closes as soon as the jo
 | **Object Detection** (`<OD>`) | Fixed-vocabulary detection — finds categories the model was trained on, no prompt needed |
 | **Phrase Grounding** (`<CAPTION_TO_PHRASE_GROUNDING>`) | Draws boxes around noun phrases in a text prompt; use "Use caption as prompt" to automatically ground each image's own caption |
 
-Available from the **Detect** button in SelectionToolbar, and from the Object Detection section on the Captioning page when a Florence-2 model is selected.
+Available from **Detect** in the gallery selection bar's **More** menu, and from the Object Detection section on the Captioning page when a Florence-2 model is selected.
 
 ## NudeNet (body-part detection)
 
@@ -98,4 +99,4 @@ Batch-crop images to their detections — useful for turning full scenes into ti
 - Same **Replace** / **New file** (`{stem}_crop{ext}`) output modes as upscaling. In **New file** mode you can also choose a **destination subfolder** for the cropped copies — *Same as source* (default), the dataset root, an existing subfolder, or a new one you name — making it easy to keep crops separate from originals (the choice is a logical label; no files are moved)
 - A completion toast reports how many images were cropped, skipped (no detections), unchanged (detection already spans the full image), or failed. When some failed, it names up to three of them and the first reason, and the **Logs** page keeps that line after you reload
 
-Available from: the **Crop** button in SelectionToolbar, the **Crop to Subject** tab on the Bulk Edit page, and the **Crop to Subject** button in the Image Detail page toolbar next to Crop/Upscale/LUT (single image; shown only when the image has detections, and its label chips show only that image's labels). When a crop **replaces** the image (any replace-mode crop — manual, replace + upscale, batch aspect crop, or Crop to Subject), the image's existing detections are automatically remapped into the new crop frame so their boxes/masks still line up; detections that fall entirely outside the crop are dropped. This remap is **geometric, not label-scoped**: the label you crop to only picks the crop rectangle — afterwards *every* detection that still overlaps the crop is kept, not just the one you cropped to. A whole-image detection (e.g. a `background` mask covering `[0,0]–[1,1]`) therefore survives as a full-frame detection on the crop; delete it by hand if you don't want it (detections are regenerable). **New-file** crops instead leave the original and its detections untouched and create a fresh image with **no** detections — re-run detection on it if you need boxes.
+Available from: **Crop** in the gallery selection bar's **More** menu, the **Crop to Subject** tab on the Bulk Edit page, and the **Crop to Subject** button in the Image Detail page toolbar next to Crop/Upscale/LUT (single image; shown only when the image has detections, and its label chips show only that image's labels). When a crop **replaces** the image (any replace-mode crop — manual, replace + upscale, batch aspect crop, or Crop to Subject), the image's existing detections are automatically remapped into the new crop frame so their boxes/masks still line up; detections that fall entirely outside the crop are dropped. This remap is **geometric, not label-scoped**: the label you crop to only picks the crop rectangle — afterwards *every* detection that still overlaps the crop is kept, not just the one you cropped to. A whole-image detection (e.g. a `background` mask covering `[0,0]–[1,1]`) therefore survives as a full-frame detection on the crop; delete it by hand if you don't want it (detections are regenerable). **New-file** crops instead leave the original and its detections untouched and create a fresh image with **no** detections — re-run detection on it if you need boxes.

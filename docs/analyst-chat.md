@@ -18,7 +18,8 @@ chat, and the layout comes back after a reload.
 **Start a chat** with the button on the Analyst page, or **New chat** beside the list of this
 dataset's chats. At the top of a chat, pick the provider and the model. A blank model means
 the provider's default model. The first message you send names the chat; click the name to
-change it.
+change it. To delete a chat, open it and click the bin icon at the right of its header;
+the chat's messages go for good, while the notes it led to stay.
 
 Type in the box at the bottom. **Enter** sends, and **Shift+Enter** starts a new line. The reply
 appears as it is written. **Stop** ends it early and keeps what arrived. Leaving the page does

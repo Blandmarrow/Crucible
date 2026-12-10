@@ -80,8 +80,8 @@ handler stream both in-process and over a socket:
   so a stalled stream does not block other requests.
 
 It answers `/models` and `/chat/completions`, with or without a `/v1` prefix, plain and
-streamed (with the usage chunk when `stream_options.include_usage` asks for it). Other
-paths are 404s, LM Studio's own `/api/v1/models` included, so a run never takes its unload
+streamed (with the usage chunk when `stream_options.include_usage` asks for it). Once a test sets `slots_n_ctx` it also answers `/slots` and `/props`, as llama.cpp
+reports its context window. Other paths are 404s, LM Studio's own `/api/v1/models` included, so a run never takes its unload
 branch against the fake. Usage counts message text, not image bytes. Every request is recorded in `requests`
 with its headers and parsed body, which is what a privacy test reads; e2e specs read the
 same record from `GET /_fake/requests`.
@@ -94,8 +94,9 @@ after `[[fake:tool]]` the marker is still the last user message, and would call 
 again forever. **A request offering the probe's tool, `crucible_echo`, calls it** with the
 word its prompt asks for, so the tool-call probe passes against the served fake, where e2e
 cannot script replies. Otherwise a `[[fake:…]]` marker in the last user message picks a preset, so a browser spec
-chooses through prompt text alone: `refusal`, `empty`, `length`, `notes`,
-`notes-malformed`, `actions`, `actions-malformed`, `caption-action`, `tool`, `no-usage`, `no`
+chooses through prompt text alone: `refusal`, `empty`, `length`, `context-full`
+(a `length` stop at exactly `max_tokens`), `overflow` (a 400 `exceed_context_size_error`), `notes`,
+`notes-malformed`, `actions`, `actions-malformed`, `caption-action`, `check-action`, `tool`, `no-usage`, `no`
 (a caption check's "no", with logprobs, so a marker inside one image's caption answers that
 image alone), `slow`, `stall`, `429`, `500` and `401`. An unknown
 marker is a 400 naming it. `slow` and `stall` work on plain requests too, which matters

@@ -23,8 +23,8 @@ on the Health page itself with **Edit** in its Goal box:
 
 - **Goal**: what the dataset is for, in your own words, such as "SDXL style LoRA of
   watercolour landscapes". It is separate from the description, which usually says where the
-  images came from. The analyst will read it; for now the Health page reminds you when there
-  is none.
+  images came from. The [analyst chat](analyst-chat.md) reads it, under **Name and goal** in
+  **What gets sent**, and the Health page reminds you when there is none.
 - **Target resolution**: the short side, in pixels, the dataset trains at, from 64 to 16384.
   Leave it blank to use 1024. The "below the target resolution" finding checks against it.
 

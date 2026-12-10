@@ -176,6 +176,10 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
   ruling of 2026-12-10, in decision 21's amendment of that day; record:
   `docs/dev/analyst/caption-check-job.md` § The job), live-checked on Strata: PR #224 into
   `feat/analyst`, 2026-12-10.
+- [ ] Bug: the yes/no read takes a channel-format model's restated question for its answer
+  (`muse-glimmer-30b` in LM Studio, found 2026-12-10; record:
+  `docs/dev/analyst/caption-check-job.md` § The logprobs probe). Reproduce in the app first;
+  whether it blocks the final PR is the user's call.
 - [ ] The final PR from `feat/analyst` to `main`, with the user docs complete.
 
 ## Waiting

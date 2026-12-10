@@ -194,9 +194,9 @@ export const usePaneStore = create<PaneStore>((set, get) => ({
   },
 
   setView: (paneId, view, opts) => {
-    const s = get();
-    set({ layout: updateLeafView(s.layout, paneId, view) });
-    if (s.enabled && paneId === firstLeafId(s.layout)) firstPaneNavigator?.(view, !!opts?.replace);
+    const routed = isRoutedPane(paneId);
+    set((s) => ({ layout: updateLeafView(s.layout, paneId, view) }));
+    if (routed) firstPaneNavigator?.(view, !!opts?.replace);
   },
 
   setActivePaneId: (id) => set({ activePaneId: id }),
@@ -356,6 +356,13 @@ export function neighbourLeafId(tree: PaneTree, leafId: string): string | null {
   const [first, second] = parent.children;
   const other = first.type === "leaf" && first.id === leafId ? second : first;
   return firstLeafId(other);
+}
+
+/** The routed pane: the first leaf while split view is on, the one whose view moves the
+ *  URL (`FirstPaneUrl`), and so the only one with a browser history of its own. */
+export function isRoutedPane(paneId: string): boolean {
+  const s = usePaneStore.getState();
+  return s.enabled && firstLeafId(s.layout) === paneId;
 }
 
 /** A pane's view as the store holds it now, ahead of any render still pending:

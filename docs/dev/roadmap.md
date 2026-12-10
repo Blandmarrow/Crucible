@@ -39,9 +39,9 @@ docs included, until the whole feature is done.
 
 1. **The review's smaller code items are PR #222** into `feat/analyst`, from
    `fix/m12-review-small`, Opus-reviewed and fixed. Merge once CI is green and the user
-   agrees. Two of its boxes stay open for the user's word
-   (`docs/dev/m12-review/README.md` § Frontend): the saved caption filter, narrowed rather
-   than closed, and Back in the first pane, left as it is.
+   agrees. The user ruled on its last two boxes on 2026-12-10
+   (`docs/dev/m12-review/README.md` § Frontend): the saved caption filter's narrower fix
+   stands, and Back now pops when the entry before is the app's.
 2. **Then the review's doc corrections**, one PR (boxes in the same file). The
    `docs/captioning.md` split runs first, since the corrections touch that file;
    `docs/dev/analyst/caption-check.md` and `docs/dev/analyst/chat-ui.md` are split by the

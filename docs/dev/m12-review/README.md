@@ -179,7 +179,7 @@ None of these six had a test that would catch it. Each fix landed with one, on
   `frontend/src/utils/filterLink.ts`). Latent: nothing emits `false` today.
   `docs/dev/gallery/state.md`'s "by construction they never overlap" falls with it. (read)
   Fixed: the control's `true` is spread after the chip (`docs/dev/gallery/state.md`).
-- [ ] The branch saves `captionedFilter: "all"` in `gallery-state-*`; `main`'s reader passes
+- [x] The branch saves `captionedFilter: "all"` in `gallery-state-*`; `main`'s reader passes
   any non-null value through as the filter. It bites only when `main` reads a blob the branch
   wrote for the same dataset id (a rollback, or two installs on one browser origin with a
   copied database). (confirmed)
@@ -187,12 +187,16 @@ None of these six had a test that would catch it. Each fix landed with one, on
   when a default would otherwise replace the choice, since an unconditional `null` brings
   back the bug `"all"` was added for (`docs/dev/gallery/state.md`). The user's ruling of
   2026-12-10 was to stop saving `"all"`, so the box stays open until they say whether the
-  narrower fix stands.
-- [ ] The page's own Back in the first pane replaces rather than pops, leaving a duplicate
+  narrower fix stands. The user kept the narrower fix on 2026-12-10: `main` reads `"all"`
+  once M12 merges, while the outright fix would bring the bug back for good.
+- [x] The page's own Back in the first pane replaces rather than pops, leaving a duplicate
   browser history entry (`frontend/src/hooks/usePaneNavigate.ts`). (read)
   Not changed: the replace is deliberate (`docs/dev/panes-routing.md`, PR #214), and a pop
   through `navigate(-1)` leaves the app when the page was opened by a deep link or a reload.
-  Open until the user drops it or asks for a guarded pop.
+  The user asked for a guarded pop on 2026-12-10. Fixed: `back` pops where the URL follows the
+  page and React Router's `history.state.idx` shows an entry of the app's before it, and
+  replaces otherwise; a deep link outside split view, which used to pop out of the app, now
+  lands on the gallery (`docs/dev/panes-routing.md`).
 - [x] `PAGE_LABELS` in `frontend/src/components/layout/TopBar.tsx` has no `chat`, so the
   breadcrumb reads "chat" on the Analyst page. (read)
   Fixed (`docs/dev/panes-routing.md`).

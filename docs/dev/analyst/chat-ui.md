@@ -1,4 +1,4 @@
-# The chat page and the Analyst settings tab (frontend)
+# The chat page (frontend)
 
 Phase 2c of the analyst (M12): the browser side of the chat. It covers `ChatPage` and its
 components, routing, open beside, how a reply is rendered and the tool calls it shows. The
@@ -7,7 +7,7 @@ the Settings → Analyst tab and the controls that save as you use them are in
 [chat-settings.md](chat-settings.md). The routes it calls are [chat.md](chat.md) (chats,
 privacy, `build_context`, the preview) and [sending.md](sending.md) (sending, the events,
 cancel, budgets); the family hub is [../analyst.md](../analyst.md). How a user reads the page
-is `docs/analyst-chat.md`, and the Settings → Analyst tab `docs/llm-providers.md` § Analyst.
+is `docs/analyst-chat.md`.
 
 ## Files and query keys
 

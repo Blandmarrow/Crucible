@@ -118,7 +118,7 @@ Presets are saved in the app rather than your browser, so they are the same in e
 
 On the Captioning page, the **Presets** row above the prompt box holds one chip per saved preset:
 
-- Click a chip to load its model, style and prompt. A toast says `Loaded "name"`.
+- Click a chip to load its style and prompt; the model stays as it is. A toast says `Loaded "name"`.
 - Click **+ Save current as preset**, type a name in the **Preset name…** box and press **OK** or Enter. A toast says "Preset saved". **Cancel** or Esc backs out. In a pipeline step's card, the button is greyed out until the step has a model.
 - Click the **×** on a chip to delete that preset. There is no confirmation.
 

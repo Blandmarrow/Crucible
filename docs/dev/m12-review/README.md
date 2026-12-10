@@ -254,7 +254,9 @@ None of these six had a test that would catch it. Each fix landed with one, on
   `docs/labels.md`, `docs/compare.md`. One sentence in `docs/gallery.md` listing what starts
   under More would cover them. Only `docs/detection.md` and `docs/editing.md`
   needed it: the other four point at Score, Labels and Compare, which are on the bar by
-  default. Both reworded, and `docs/gallery.md` lists what starts under More.
+  default. Both reworded, and `docs/gallery.md` lists what starts under More. The Opus read
+  found three more the review missed, `docs/provenance.md`, `docs/tag-consolidation.md` and
+  `docs/video-reextract.md`; fixed too.
 
 Shipped, and not mentioned where a user would look:
 

@@ -146,7 +146,7 @@ labelled "Analyst: …" and tagged `analyst_action_id`. Like `caption_uncaptione
 `done` once the job is queued; `result.check_job_id` is what the card follows. An empty id
 list ends it `stale` before the start, as a job that finds nothing left to check does. The
 check itself, its scope (`needs_check`), who may run it and its outcome, is
-[caption-check.md](caption-check.md). The finding appears only once the dataset holds a
+[caption-check-job.md](caption-check-job.md) § The job. The finding appears only once the dataset holds a
 verdict, so the action continues a check rather than starting the first one.
 
 - **The model is a choice from `caption_check.check_options`**, the panel's own list, cut to

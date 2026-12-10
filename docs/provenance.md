@@ -133,7 +133,7 @@ worth knowing, all deliberate:
 ## Labeling images you already have
 
 Select images in the gallery and use **Set source/license** in the selection
-toolbar. Each field has three modes:
+bar's **More** menu. Each field has three modes:
 
 - **Keep** — leave it exactly as it is.
 - **Set** — write this value onto every selected image.

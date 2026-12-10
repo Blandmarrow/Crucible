@@ -188,6 +188,16 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
   tool only, no context section; Sources follows the billed default like the other boxes
   (record: `docs/dev/analyst/tool-registry.md`, `docs/dev/analyst/chat.md` § The categories):
   PR #225 into `feat/analyst`, 2026-12-10.
+- [ ] Follow-up, raised 2026-12-10: the chat's history budget scales with the context window.
+  Today `analyst_context.HISTORY_MAX_CHARS` is a fixed 24,000 characters whatever the model,
+  and the detected window (`docs/dev/analyst/sending.md` § The context window) sizes only the
+  meter. The idea: history gets the room left once the system prompt and context, the reply's
+  max tokens and, when tools are offered, the tool turn's allowance are taken; a floor keeps
+  a few turns, and 24,000 stays when the size is unknown. A billed provider keeps 24,000
+  unless raised in Settings → Analyst; a local one gets a ceiling picked with the trials
+  script. It sizes history only and never refuses a send. Not designed yet: the analyst has
+  more to discuss first, and whether it lands before the final PR is the user's call. A
+  ruling goes into decision 21 as an amendment.
 - [ ] The final PR from `feat/analyst` to `main`, with the user docs complete.
 
 ## Waiting

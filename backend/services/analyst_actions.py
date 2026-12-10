@@ -708,7 +708,7 @@ async def _caption_execute(
 
 
 # --- check_captions --------------------------------------------------------------------
-# Phase 5b-4 (docs/dev/analyst/caption-check.md): the caption check the Captioning page's
+# Phase 5b-4 (docs/dev/analyst/caption-check-job.md, caption-check-panel.md): the caption check the Captioning page's
 # panel runs, on the finding's images. The model is a card choice from the providers that
 # may receive images and the models that passed their logprobs probe; the user's ruling 15
 # of 2026-12-08 starts the card on the configuration most of the dataset's current
@@ -733,7 +733,7 @@ class _CheckOption:
 
 
 # `config_label`'s thinking part. A model probed with thinking off can still think on some
-# images, and the job then labels that verdict thinking on (caption-check.md § The job):
+# images, and the job then labels that verdict thinking on (caption-check-job.md § The job):
 # one option makes both labels, so ruling 15's match reads a verdict by model and side.
 _THINKING_PART = re.compile(r" · thinking (?:on|off)(?= · |$)")
 

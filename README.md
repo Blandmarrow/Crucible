@@ -24,7 +24,7 @@ Every step from raw images to a training-ready export, in order:
 
 1. **Import or Generate** — pull images from local folders (with subfolder organization, an optional native "Browse…" picker, and `.txt` caption sidecars), or browse your filesystem and import directly; source and license are captured as you import — typed into the import dialog, or read from scraper sidecars and EXIF → [details](docs/datasets.md#getting-images-in), [provenance](docs/provenance.md) — or generate them from scratch by queueing prompts against your own ComfyUI workflow → [details](docs/comfyui.md) — or add videos as sources and extract frames from them, shot by shot → [details](docs/video.md)
 2. **Organize** — group datasets into named categories; drag onto a category sidebar or section to reassign, and switch between card and compact-row density → [details](docs/datasets.md) — then cut across the subfolder tree with a shared vocabulary of labels → [details](docs/labels.md)
-3. **Caption** — batch-caption with local ML models (Florence-2, PaliGemma-2, JoyCaption, WD14, Ollama) or any OpenAI-compatible API → [details](docs/captioning.md)
+3. **Caption** — batch-caption with local ML models (Florence-2, PaliGemma-2, JoyCaption, WD14, Ollama) or any OpenAI-compatible API → [details](docs/captioning.md), [which model](docs/caption-models.md) — then check each caption against its image with a vision model → [details](docs/analyst.md#checking-captions-against-images)
 4. **Score & Curate** — score every image across aesthetic, technical, watermark, NSFW, and style-similarity metrics, then filter by search, quality flags, score ranges, and detected object labels → [details](docs/scoring.md) — and check each dataset's health: what is wrong, which images, and the page that fixes it, with an AI analyst to talk it through → [details](docs/analyst.md)
 5. **Refine** — consolidate tags, batch-edit captions/crops/resizes, upscale, LUT color grade, detect & segment objects, remove watermarks, and reorder manually → [details](docs/editing.md)
 6. **Version** — capture named snapshots and branches, and restore any prior state → [details](docs/versioning.md)
@@ -34,61 +34,7 @@ Every step from raw images to a training-ready export, in order:
 
 ## Features
 
-### Dataset management
-- **Organize** datasets into named categories, browsed from a category sidebar or collapsible sections, in card or compact-row density → [details](docs/datasets.md)
-- **Import** images from local folders into named datasets with subfolder organization, an optional native "Browse…" folder picker, and optional import of `.txt` caption sidecars → [details](docs/datasets.md#getting-images-in)
-- **Rename and re-nest** a gallery subfolder from its right-click menu or by dragging one row onto another — the whole subtree follows, and the files inside keep their names → [details](docs/subfolders.md#renaming-and-re-nesting-a-subfolder)
-- **Sync** a dataset with its folder on disk — rescan to register images and pick up `.txt` captions added outside the app, import captions from a folder, or auto-rescan on open → [details](docs/datasets.md#getting-images-in)
-- **Hold videos** alongside a dataset's images as sources for frame extraction — stored and counted separately, browsable in a strip above the image grid with poster frames, an inline player, rename, and delete from the strip or the video's own page (experimental). A codec the browser cannot play says so plainly instead of claiming the file is corrupt — extraction reads the file directly and is unaffected → [details](docs/video.md)
-- **Extract frames** from one video or several at once — preview the clip, drag a crop over a letterbox matte, trim the head and tail, then cut one or more frames per detected shot into a subfolder of ordinary images you can score, caption and export. A **Source video** gallery filter finds everything one video produced however far curation has since moved it, and the technical scorer's **brightness** metric separates the usable frames from the fades to black → [details](docs/video-extraction.md)
-- **Re-extract the keepers at full resolution** once you have curated the small triage frames — Crucible seeks back to the exact moment each frame came from and cuts it again from the original video, replaying the same crop and deinterlacer, as JPEG or lossless PNG. Frames edited in place since are skipped rather than silently overwritten → [details](docs/video-reextract.md)
-
-### Image generation
-- **Generate** images into a dataset by queueing prompts against your own ComfyUI workflow — pin the parameters you want to vary, build a queue of prompts (write them by hand, import them, or generate them with an LLM), give each row its own destination folder so one run builds a whole folder structure, and every output is imported automatically with metadata and optional captions → [details](docs/comfyui.md), [the queue](docs/comfy-queue.md)
-- **Reuse prompts** from a global prompt library shared across every dataset and plan → [details](docs/comfy-queue.md#prompt-library)
-- **Describe a dataset once** — axes of characters, places or anything else, variation pieces like camera angle, and scenarios that combine them alone or in pairs — and a blueprint expands it into a foldered ComfyUI queue, writing every prompt from a template so each character reads the same everywhere → [details](docs/comfy-structured.md)
-- **Run a plan end to end** in one press — fill the blueprint's short folders, generate, score, caption and export, stage by stage, with pause, resume and cancel; optionally repeat, rejecting images that fail a quality gate, until every folder is full, within hard caps you can raise to carry on; check a run first with a dry run, take a snapshot before it, and save its settings as recipes → [details](docs/runs.md)
-
-### Captioning
-- **Caption** images in batch using local ML models (Florence-2, PaliGemma-2, JoyCaption, WD14, Ollama) or any OpenAI-compatible API — or drag a `.txt` file onto an image to set its caption → [details](docs/captioning.md)
-- **Caption by hand** with help from the rest of the dataset — the image detail view's **Other captions** section shows how images that share its tags, detected objects or look were captioned, with one-click copy and a button that adds the tags yours lacks, **Check tags on Danbooru** flags renamed, rare or unknown tags with a one-click replacement, and **Synonym suggestions** (off by default, turned on in Settings) show other words for a selected word, grouped by meaning with short definitions, from an offline English dictionary → [details](docs/gallery.md#browsing-images)
-- **Check captions against their images** — a vision model on a provider you allow to receive images is asked whether each caption describes its image; the "no" answers show on the image, in a gallery sort and in the dataset's health report → [details](docs/analyst.md#checking-captions-against-images)
-
-### Quality & curation
-- **Score** every image across aesthetic, technical, watermark, NSFW, and style similarity metrics — aesthetic scoring offers a choice of two models (LAION over CLIP, or Aesthetic Predictor V2.5 over SigLIP), and records which one produced each score. Scores save as a run goes, so **Score what's missing** finishes a run that stopped partway. Style similarity ranks a dataset against reference images, reading DINOv2 at a middle layer by default, and reads as a **percentile** on every gallery card and on the image detail page, since the raw cosine's scale depends on which embedding model, layer and blend produced it → [details](docs/scoring.md) · [style similarity](docs/style-similarity.md)
-- **Compare** images side by side — select two or more in the gallery and press **Compare**, or compare an image with your selection or its neighbours from its own page; zoom and pan move every pane together, matched by region so an original lines up with its upscale, with each image's size, format and aesthetic score underneath; or lay two over each other and swipe, flip or difference between them; more than four open as a grid, and any comparison exports as a contact sheet. Label or delete from a pane, or open a duplicate group from the Score images page and keep the one you choose. In split view it opens beside the gallery → [details](docs/compare.md)
-- **Filter & curate** via search, quality flags, score ranges, and detected object labels — the filters you use most can be pinned to the gallery's filter row and the rest wait behind one **Filters** button, and every filter is remembered per dataset, so leaving the gallery and coming back (or restarting) lands you back on the view you were working in → [details](docs/gallery.md)
-- **Label images** with a small shared vocabulary — a second axis of organisation alongside subfolders, so "usable for FX work" can cut across every subject folder. Apply one at a time, with a single keypress while arrowing through a folder, or in bulk across a whole filtered selection; then filter the gallery, or an export, on it. Labels never touch captions and never appear in an exported `.txt` → [details](docs/labels.md)
-
-### Object detection
-- **Detect** objects with Florence-2 bounding-box detection, NudeNet body-part detection, Grounded SAM 2.1 (SAM2 + Grounding DINO) segmentation masks with text or point prompts, or SAM 3 open-vocabulary text-prompt segmentation (SAM/Grounded text prompts accept several comma-separated phrases in one run); detection runs in the background so you can queue several runs at once → [details](docs/detection.md)
-- **Manage detections** — rename, delete, merge, hand-draw new boxes (optionally SAM-segmented), and point-refine masks per image; run or bulk-delete detections by label/model/score across the dataset from the Bulk Edit page → [details](docs/detection.md#managing-detections)
-- **Crop to detected subject** — batch-crop images to their detection boxes (union or largest, padding %, aspect-ratio snap) → [details](docs/detection.md#crop-to-detected-subject)
-- **Remove watermarks** — paint detected regions out of the image with LaMa inpainting, instead of cropping them off; run a `watermark` detection pass first, then remove. The first run downloads a ~196 MB model → [details](docs/editing.md#watermark-removal)
-
-### Editing & processing
-- **Batch edit** captions, crops, and renames across any selection, or clear every caption in a dataset, subfolder or selection → [details](docs/editing.md)
-- **Consolidate tags** — merge semantically similar tags or phrases (e.g. `car` / `automobile`) dataset-wide with a preview, and drop redundant wording (`tail` when `long tail` is present) per-image or across a selection; works on booru tags and natural-language captions alike → [details](docs/tag-consolidation.md)
-- **Process** images with ML upscaling — including 1× restoration models (denoise, deblur, JPEG-artifact removal) — LUT color grading, and LaMa watermark removal → [details](docs/editing.md#image-processing)
-- **Regenerate thumbnails** across a dataset or a selection, for when an upscale, LUT, crop or frame re-extraction leaves gallery previews out of date → [details](docs/editing.md#batch-operations)
-- **Reorder** images manually with drag-and-drop; lock a custom sequence and renumber files to match — export always follows the custom order → [details](docs/gallery.md#manual-image-ordering)
-
-### Versioning & export
-- **Version** datasets with named snapshots and branches — restore any prior state → [details](docs/versioning.md)
-- **Export** to Kohya, AI Toolkit, or plain folder format with per-export filtering and resizing → [details](docs/export.md)
-- **Track source & license** per image and per dataset — captured automatically from scraper sidecars and EXIF, filterable in the gallery and at export, written out as `CREDITS.md` / `licenses.csv` → [details](docs/provenance.md), [licenses and credits](docs/licenses.md)
-
-### Workspace & tooling
-- **Statistics** — inspect dataset composition with caption-length, token, resolution, and score histograms, plus CSV export → [details](docs/statistics.md)
-- **Split view** — run any pages side-by-side in independently scrollable panes → [details](docs/workspace.md#split-view)
-- **Browse** your filesystem, preview generation metadata, and import directly into datasets → [details](docs/file-browser.md)
-- **Look up** booru tags to build tag vocabularies for your training subjects → [details](docs/workspace.md#booru-tag-lookup)
-- **Logs** — review job history (status, duration, errors) and captured JS runtime errors; a persistent overlay auto-surfaces errors without navigating away → [details](docs/workspace.md#logs)
-- **Light or dark** — a low-glare grey light mode beside the default dark one, or follow your computer's setting → [details](docs/settings.md#ui-behavior)
-- **Keyboard-drivable dialogs** — Esc closes, Tab cycles within the dialog, focus returns where it came from, and screen readers announce them as dialogs → [details](docs/workspace.md#dialogs)
-- **Automatic database backups** — launching integrity-checks the database and keeps the five most recent timestamped copies beside it, at most one per 15 minutes → [details](docs/server.md#database-backups)
-
-All long-running operations run in a background job queue and stream real-time progress to the UI via SSE.
+Every feature has its own page. The [feature index](docs/features.md) lists them in workflow order and by sidebar page, and the [Docs](#docs) table below links each one.
 
 ---
 
@@ -326,6 +272,7 @@ Start at the [feature index](docs/features.md), or jump straight to a topic:
 | Setting up a run | [docs/run-setup.md](docs/run-setup.md) |
 | Repeating a run | [docs/repeating-runs.md](docs/repeating-runs.md) |
 | AI Captioning | [docs/captioning.md](docs/captioning.md) |
+| Caption Models — which to pick, and when images come back uncaptioned | [docs/caption-models.md](docs/caption-models.md) |
 | Quality Scoring | [docs/scoring.md](docs/scoring.md) |
 | Reading Your Scores — flags, stale scores, the aesthetic model | [docs/reading-scores.md](docs/reading-scores.md) |
 | Style Similarity | [docs/style-similarity.md](docs/style-similarity.md) |

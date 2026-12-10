@@ -32,28 +32,22 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-10, smaller code items in review)
+## Next session (updated 2026-12-10, doc corrections in review)
 
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done.
 
-1. **The review's smaller code items are PR #222** into `feat/analyst`, from
-   `fix/m12-review-small`, Opus-reviewed and fixed. Merge once CI is green and the user
-   agrees. The user ruled on its last two boxes on 2026-12-10
-   (`docs/dev/m12-review/README.md` § Frontend): the saved caption filter's narrower fix
-   stands, and Back now pops when the entry before is the app's.
-2. **Then the review's doc corrections**, one PR (boxes in the same file). The
-   `docs/captioning.md` split runs first, since the corrections touch that file;
-   `docs/dev/analyst/caption-check.md` and `docs/dev/analyst/chat-ui.md` are split by the
-   next session that appends to either (seams in `docs/dev/pending-splits.md`).
-3. **The review pass's wrap-up**, its own small PR: fold the plan's rulings into an
+1. **The review's doc corrections and the four queued splits are PR #223** into
+   `feat/analyst`, from `docs/m12-corrections`, Opus-reviewed. Merge once CI is green and the
+   user agrees. Only the roadmap's own seam is left in `docs/dev/pending-splits.md`.
+2. **The review pass's wrap-up**, its own small PR: fold the plan's rulings into an
    amendment of decision 21, move each part's durable rationale into its topic file, delete
    `docs/dev/review-pass-plan/`, and tick the box.
-4. **Then the final PR from `feat/analyst` to `main`**, with the user docs complete:
+3. **Then the final PR from `feat/analyst` to `main`**, with the user docs complete:
    re-audit only the docs changed since the review, then `qa-smoke`. Archiving M12 there
-   turns its words under Now into one Landed line. CLAUDE.md is nearly full, 6,478 of 6,500
-   words, and the review's one correction to it has to fit.
-5. **Merge `main` into `feat/analyst` regularly**, running `python scripts/check_migrations.py`
+   turns its words under Now into one Landed line, and clears the roadmap's split entry.
+   CLAUDE.md is at 6,484 of 6,500 words.
+4. **Merge `main` into `feat/analyst` regularly**, running `python scripts/check_migrations.py`
    after each; migrations only on a throwaway database. The previous blocks are in
    [roadmap-archive/handoff-2026-12-10.md](roadmap-archive/handoff-2026-12-10.md).
 
@@ -123,16 +117,16 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
     - [x] 5b-1, storage and providers (record: `docs/dev/analyst/caption-check.md`; a stale
       "no" is not a "no", the user's ruling of 2026-12-07): PR #206 into `feat/analyst`,
       2026-12-07.
-    - [x] 5b-2, the job and the findings (record: `docs/dev/analyst/caption-check.md` § The
+    - [x] 5b-2, the job and the findings (record: `docs/dev/analyst/caption-check-job.md` § The
       job; three rulings of 2026-12-07 there): PR #207 into `feat/analyst`, 2026-12-07.
-    - [x] 5b-3, the UI (record: `docs/dev/analyst/caption-check.md` § The panel; rulings 12
+    - [x] 5b-3, the UI (record: `docs/dev/analyst/caption-check-panel.md` § The panel; rulings 12
       to 14 of 2026-12-08 in decision 21's phase 5 amendment): PR #208 into `feat/analyst`, 2026-12-08.
     - [x] 5b-4, the `check_captions` chat action (record: `docs/dev/analyst/action-kinds.md`
       § `check_captions`; rulings 15 and 16 of 2026-12-08 in decision 21's phase 5 amendment): PR #209 into
       `feat/analyst`, 2026-12-08.
     - [x] 5b-5, trials and wrap-up: the live check with Qwen 4 on Strata, the `actions-check`
       trial, decision 21's phase 5 amendment and the plan folder retired (record:
-      `docs/dev/analyst/caption-check.md` § The live check, `trials.md`): PR #210 into
+      `docs/dev/analyst/caption-check-panel.md` § The live check, `trials.md`): PR #210 into
       `feat/analyst`, 2026-12-08.
 - [x] The chat's context meter, and wording that names a context overflow as one (the user's
   call of 2026-12-08, to land before the final PR; record: `docs/dev/analyst/sending.md`
@@ -149,8 +143,8 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
   - [x] 2, notes limits as settings, with each provider's context share in Settings → Analyst
     (record: `docs/dev/analyst/notes.md` § The caps): PR #215 into `feat/analyst`, 2026-12-09.
   - [x] 3, Check captions' scope options, the preview count, and its start from the gallery's
-    selection bar and the image detail page (record: `docs/dev/analyst/caption-check.md`
-    § The job, § The panel): PR #216 into `feat/analyst`, 2026-12-09.
+    selection bar and the image detail page (record: `docs/dev/analyst/caption-check-job.md`
+    § The job, `caption-check-panel.md` § The panel): PR #216 into `feat/analyst`, 2026-12-09.
   - [x] 4, the Captioning page's Write and Check modes, sharing one "Which images" block, with
     `POST /captioning/preview` behind the run rail's count (record: `docs/dev/captioning/jobs.md`
     § The page's two modes; rulings 8 and 9 in the plan): PR #217 into `feat/analyst`, 2026-12-09.
@@ -174,7 +168,8 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
     the user (record: the boxes' own notes; `docs/dev/analyst/sending.md` § Cancel, delete
     and shutdown, `docs/dev/analyst/actions.md` § The job): PR #222 into `feat/analyst`,
     2026-12-10.
-  - [ ] The doc corrections.
+  - [x] The doc corrections, with the four queued doc splits (record: the boxes' own notes;
+    `docs/dev/roadmap-archive/splits-executed.md`): PR #223 into `feat/analyst`, 2026-12-10.
 - [ ] The final PR from `feat/analyst` to `main`, with the user docs complete.
 
 ## Waiting
@@ -310,8 +305,8 @@ Each line links the record that holds the full text.
   ([throughput-plan/README.md § T6](throughput-plan/README.md#t6--fetch-model-weights-off-the-gpu-thread-parked)),
   and the plan's untimed
   [open questions](throughput-plan/README.md#open-questions-for-later).
-- One docs seam is queued in [pending-splits.md](pending-splits.md), `README.md`'s
-  § Features deletion.
+- One docs seam is queued in [pending-splits.md](pending-splits.md): this file's own M12
+  record, archived at the final PR to `main`.
 - `model_manager._load_aesthetic_sync`'s first-run check looks for CLIP in
   `openai/clip-vit-large-patch14`, but open_clip loads it from
   `timm/vit_large_patch14_clip_224.openai`. Only the "Downloading…" progress message is
@@ -422,7 +417,8 @@ Each line links the record that holds the full text.
   built), closed when #212 merged and the five doc splits went to review. Record:
   [roadmap-archive/handoff-2026-12-09.md](roadmap-archive/handoff-2026-12-09.md).
 - **Handoff notes, 10 December 2026**: the Next session block of 2026-12-10 (six fixes in
-  review), closed when #221 merged and the smaller code items went to review. Record:
+  review), closed when #221 merged, and its successor, closed when #222 merged and the doc
+  corrections went to review. Record:
   [roadmap-archive/handoff-2026-12-10.md](roadmap-archive/handoff-2026-12-10.md).
 - **Executed doc splits** (2026-12-09): the history of every split carried out from
   `pending-splits.md`'s queue, moved out of that file when it went over budget. Record:

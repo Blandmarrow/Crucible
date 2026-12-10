@@ -212,7 +212,7 @@
     job's stale-score rules; moving the image switch into `analyst_privacy`.
   - **2026-12-08, by the user: the chat's context meter.** Four rulings made while planning
     it, before the final PR; the record is `docs/dev/analyst/sending.md` § The context window
-    and `chat-ui.md` § The context meter:
+    and `chat-stream.md` § The context meter:
     1. **The meter warns and never blocks.** It goes red, and Send still works: the estimate
        is characters ÷ 4, and a typed size can be stale, so a refusal would stop sends that
        fit.

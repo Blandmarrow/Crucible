@@ -86,8 +86,8 @@ a short error the model can act on; a raise is also logged. Nothing a tool does 
 
 Notes on the choices:
 
-- **`list_snapshots` comes first and takes no arguments**: the e2e suite's
-  `[[fake:tool]]` calls the first tool offered with `{}`.
+- **`list_snapshots` comes first and takes one optional `limit`** (default 10, at most 20),
+  so the `{}` that the e2e suite's `[[fake:tool]]` sends to the first tool offered is valid.
 - **`sample_captions` uses the images router's filter builder**, imported late inside
   the handler. `feat/m4-rating-port` edits that function's body, so moving it now would
   clash; M8 stage 8 (split `images.py`) gives it a service home. A filter it refuses

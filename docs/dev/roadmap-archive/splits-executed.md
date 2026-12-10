@@ -9,6 +9,22 @@ entry's Watch-for missed. Newest first. These paragraphs were written in that fi
 "recorded above" in them means its intro and its queue entries. The lessons a future split
 needs are in the `doc-maintenance` skill, § Splitting an oversized doc.
 
+Four splits were executed on 2026-12-10 on `docs/m12-corrections`, off `feat/analyst`, with
+the M12 review's doc corrections, by the user's choice to clear the queue before the final PR
+to `main`; the last two had not yet been tripped by an append. `docs/captioning.md` →
+`docs/caption-models.md` was **re-cut on execution** as its Watch-for foresaw: § Building on
+the current caption went too (1,511 + 1,376, the page half at 60.4%). Its Watch-for named
+README, `docs/features.md`, `docs/llm-providers.md` and `docs/settings.md` as linking moved
+anchors; none did, and it missed the two that do, `docs/run-setup.md` and
+`docs/dev/captioning/failures.md`. `README.md`'s § Features was deleted rather than moved
+(3,680 → 2,119): nothing in it was missing from a topic doc, and it was about 1,620 words, not
+the 1,150 recorded. `docs/dev/analyst/caption-check.md` held as recorded (1,047 + 1,341 job +
+1,388 panel); its Watch-for missed `docs/dev/backend-infrastructure.md`'s link labelled with the
+old file, and about ten code comments. `docs/dev/analyst/chat-ui.md` was **re-cut**: the recorded
+seam left about 60%, so § The context meter went to `chat-stream.md` with the stream (1,803 +
+1,296 stream + 775 settings); its § Tests paragraphs had to be cut by sentence, and
+`sending.md` and `actions.md` turned out to cite only sections that stayed.
+
 Five splits were executed on 2026-12-09 on `docs/split-five` (PR #213), off `feat/analyst`, by the
 user's choice not to wait for `main`: every overflow came from M12 work, and `main` held
 all three dev files under budget with no commits touching them. `docs/settings.md` →

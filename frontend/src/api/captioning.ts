@@ -109,7 +109,7 @@ export interface CheckModel {
   thinking: "off" | "on" | null;
   checked_at: string;
   detail: string;
-  /** The configuration the check was measured with (docs/dev/analyst/caption-check.md). */
+  /** The configuration the check was measured with (docs/dev/analyst/caption-check-panel.md). */
   measured: boolean;
 }
 

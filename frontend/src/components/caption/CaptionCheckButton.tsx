@@ -26,7 +26,7 @@ const isEnd = (s: string | undefined) => s === "completed" || s === "failed" || 
 
 /** "Check this caption" / "Check again" on the image detail page: asks the remembered
  *  vision model about this one image. With no ready model it opens the Captioning page
- *  to pick one. See docs/dev/analyst/caption-check.md. */
+ *  to pick one. See docs/dev/analyst/caption-check-panel.md. */
 export default function CaptionCheckButton({ datasetId, imageId, hasCaption, dirty, hasCurrentVerdict }: Props) {
   const choice = useCheckChoice();
   const { go } = usePaneNavigate();

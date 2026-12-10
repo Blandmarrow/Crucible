@@ -315,7 +315,7 @@ const CHECKING: JobWords = {
     };
     const checked = count(data.checked);
     const no = count(data.no);
-    // Rows written while their question was out are left unchecked (caption-check.md § The job).
+    // Rows written while their question was out are left unchecked (caption-check-job.md § The job).
     const changed = count(data.changed);
     const parts: string[] = [];
     if (checked > 0 && no > 0) parts.push(`${no} of ${checked} ${checked === 1 ? "caption" : "captions"} may not match.`);

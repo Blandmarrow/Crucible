@@ -15,7 +15,7 @@ import { apiErrorDetail } from "../utils/apiError";
 
 /** A reply being written, as the browser sees it. Lives here rather than in a
  *  component, so the stream survives a pane remount, a pane move or leaving the page
- *  (`docs/dev/analyst/chat-ui.md` § The stream lives outside React). */
+ *  (`docs/dev/analyst/chat-stream.md` § The stream lives outside React). */
 export interface ChatStream {
   chatId: string;
   datasetId: string;

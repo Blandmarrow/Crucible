@@ -5,7 +5,7 @@ import { apiErrorDetail } from "../../utils/apiError";
 
 /** Whether one model on one provider returns the token logprobs the caption check reads,
  *  and the button that checks it (`POST /providers/{id}/probe-logprobs`,
- *  docs/dev/analyst/caption-check.md § The logprobs probe). Used on Settings → LLM
+ *  docs/dev/analyst/caption-check-job.md § The logprobs probe). Used on Settings → LLM
  *  Providers for a provider's default model, and in the Captioning page's Check captions
  *  panel for the model picked there.
  *

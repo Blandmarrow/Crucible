@@ -12,7 +12,7 @@ dataset dialogs and the card badge. The report and the routes they call are
 | `frontend/src/pages/HealthPage.tsx` | The page's layout (§ The layout): header, tiles, goal card, the findings grouped by severity, resolved, the folded Dismissed list, and the notes rail |
 | `frontend/src/components/health/SummaryTiles.tsx`, `GoalCard.tsx`, `NotesRail.tsx`, `DismissDialog.tsx` | The severity tiles and their filter, the goal edited in place with the snapshot line, the notes column and its meter, the dismiss dialog |
 | `frontend/src/components/health/FindingCard.tsx` | One finding as a card, shared with the chat's related-findings strip (`compact` there); `severity.ts` holds the labels, group headings, hints, badge classes and colours |
-| `frontend/src/components/health/notesShare.ts` | `CHARS_PER_TOKEN` and `NOTES_WARN_SHARE`, shared by the notes rail and Settings → Analyst (`chat-ui.md` § Settings → Analyst) |
+| `frontend/src/components/health/notesShare.ts` | `CHARS_PER_TOKEN` and `NOTES_WARN_SHARE`, shared by the notes rail and Settings → Analyst (`chat-settings.md` § Settings → Analyst) |
 | `frontend/src/components/health/useFindingActions.ts`, `useHealthReport.ts` | The "Open in gallery" and fix navigation, and the report's query, both shared with the chat (`chat-ui.md`) |
 | `frontend/src/components/health/NotesEditor.tsx` | One scope of notes, as sections of items: add, edit in place, reorder, remove with an Undo toast |
 | `frontend/src/components/common/FilteredImagesModal.tsx` | A finding's images ("Show images"), shared with the Stats page's bar click-through (`docs/dev/statistics-panels.md`) |

@@ -4,7 +4,7 @@ import { formatTimeAgo } from "../../utils/duration";
 /** The caption check's answer for one image (M12 5b-3), under the caption editor:
  *  "Caption check: no (−2.31) · <model> · 3 hours ago", and "stale" once the saved
  *  caption or the pixels changed since it was made. Nothing when the image has never been
- *  checked. See docs/dev/analyst/caption-check.md § The panel. */
+ *  checked. See docs/dev/analyst/caption-check-panel.md § The panel. */
 export default function CaptionCheckLine({ image }: { image: ImageDetail }) {
   if (!image.caption_match_verdict) return null;
   const no = image.caption_match_verdict === "no";

@@ -2,7 +2,7 @@
 
 Operations that act on many images at once, and the ML-based image processing tools.
 
-Available from: the selection toolbar in the gallery, the **Bulk Edit** sidebar item, and the Image Detail page toolbar.
+Available from: the selection bar in the gallery, the **Bulk Edit** sidebar item, and the Image Detail page toolbar. Most of the selection bar's tools here start under its **More** menu; **More → Customize bar…** puts any of them on the bar itself ([details](gallery.md#browsing-images)).
 
 ## Batch Operations
 
@@ -17,14 +17,14 @@ Bulk score, upscale, LUT, detect, detection-crop, watermark-removal, thumbnail r
 - **Batch LUT** — apply a LUT to selected images with a chosen intensity
 - **Batch detect** — run Florence-2 object detection or phrase grounding, NudeNet body-part detection, or Grounded SAM 2.1 / SAM 3 text-prompt segmentation on the selection
 - **Crop to detected subject** — batch-crop selected images to their detection boxes with padding and aspect-ratio snap → [details](detection.md#crop-to-detected-subject)
-- **Remove watermark** (the **Remove WM** button) — paint the selection's detected regions out of the images entirely, instead of cropping them off → [details](#watermark-removal)
+- **Remove watermark** (**Remove WM** on the selection bar) — paint the selection's detected regions out of the images entirely, instead of cropping them off → [details](#watermark-removal)
 - **Edit captions** — **Prepend** or **Append** text, **Remove** a piece of text, **Find & Replace**, or **Clear** every caption in scope, from the **Edit** button in the selection toolbar or the captions tab of the Bulk Edit page (which adds the subfolder and quality-flag filters). **Clear** asks you to confirm first, then empties each caption and deletes its `.txt` file; it can't be undone unless a [snapshot](versioning.md) holds the captions. Whatever leaves a caption empty — Clear, a Remove or Find & Replace that removes everything, or blanking a caption by hand — deletes its `.txt` rather than leaving an empty file
 - **Caption find-replace** — regex-capable search-and-replace across caption text for a whole dataset or a selection. A pattern that is not a valid regular expression is reported as **Invalid regex: …** and changes nothing; the dialog stays open with your pattern and selection so you can fix it. "No captions matched" only ever means a valid pattern found nothing
 - **Merge tags** — drop redundant tags within each selected caption (e.g. `tail` when `long tail` is present) and collapse exact duplicates; also available per-image from the detail view → [details](tag-consolidation.md)
 - **Set source/license** — write source name, source URL, license, and attribution across the selection. Each field has its own mode: **Keep** (leave it alone), **Set** (write this value), or **Inherit** (clear it so the image follows its dataset default) → [details](provenance.md)
 - **Re-extract frames** — re-cut selected video frames from their source at full resolution, replacing the triage-sized files in place → [details](video-reextract.md)
 - **Bulk rename** — rename matching images to a sequential base name pattern (`{slug}_001.ext`, `_002`, …)
-- **Regenerate thumbnails** — re-cut the small preview the gallery draws for every image in the scope. Use it when an upscale, LUT, crop or frame re-extraction reported that some previews are out of date: those images are already correct on disk, only the preview is stale. Available from the **Thumbnails** tab on the Bulk Edit page and the **Thumbnails** button in the selection toolbar. If the disk is too full to write them, the run is refused up front with a message rather than failing image by image
+- **Regenerate thumbnails** — re-cut the small preview the gallery draws for every image in the scope. Use it when an upscale, LUT, crop or frame re-extraction reported that some previews are out of date: those images are already correct on disk, only the preview is stale. Available from the **Thumbnails** tab on the Bulk Edit page and **Thumbnails** on the selection bar. If the disk is too full to write them, the run is refused up front with a message rather than failing image by image
 - **Bulk delete** — remove selected images from the dataset and disk
 
 ## Image Processing
@@ -42,7 +42,7 @@ ML-based image upscaling via the [`spandrel`](https://github.com/chaiNNer-org/sp
 - BMP, GIF, TIFF and AVIF cannot be written back, so the result is saved as **PNG** and the image is renamed to match — same as LUT grading. If a file of that name is already sitting in the folder untracked, the image is skipped (the job carries on) rather than overwriting it
 - The run reports how many images it upscaled, skipped and failed when it finishes. When some failed, it names up to three of them and the first reason, and the **Logs** page keeps that line after you reload. If it could not rebuild some of the small gallery previews — usually because the disk is full or the `thumbnails/` folder is read-only — the upscaled images are still correct and saved, and you get a separate warning saying how many previews are out of date. **Bulk Edit → Thumbnails** repairs them
 
-Available from: the **Upscale** button in the ImageDetailPage toolbar, the **Upscale** modal in SelectionToolbar, and the **Upscale** tab on the Bulk Edit page.
+Available from: the **Upscale** button in the ImageDetailPage toolbar, **Upscale** on the gallery selection bar, and the **Upscale** tab on the Bulk Edit page.
 
 ### LUT Color Grading
 
@@ -52,7 +52,7 @@ Apply 3D colour look-up tables (`.cube` or `.3dl`) to images:
 - Same **Replace** / **New file** output modes as upscaling
 - Like upscaling, the run reports how many images it graded, skipped and failed, and warns separately if some gallery previews could not be rebuilt — the graded images are still correct, and **Bulk Edit → Thumbnails** repairs the previews
 
-Available from: the **LUT** button in the ImageDetailPage toolbar (mutually exclusive with Crop and Upscale), the **LUT** modal in SelectionToolbar, and the **Apply LUT** tab on the Bulk Edit page.
+Available from: the **LUT** button in the ImageDetailPage toolbar (mutually exclusive with Crop and Upscale), **LUT** on the gallery selection bar, and the **Apply LUT** tab on the Bulk Edit page.
 
 ### Watermark removal
 
@@ -60,7 +60,7 @@ Paints a detected region out of the image and fills it in with plausible surroun
 
 **It is a two-step flow, and the first step is detection.** This tool does not look for anything — it paints out what a detection run already found:
 
-1. Run a detection pass over the images: **Detect** in the selection toolbar (or the Detections panel on a single image), using SAM 3 or Grounded SAM 2.1 with the text prompt `watermark`, or Florence-2 phrase grounding. Tick **sync watermark flag** so the flagged images are easy to find afterwards.
+1. Run a detection pass over the images: **Detect** on the selection bar (or the Detections panel on a single image), using SAM 3 or Grounded SAM 2.1 with the text prompt `watermark`, or Florence-2 phrase grounding. Tick **sync watermark flag** so the flagged images are easy to find afterwards.
 2. Check what it found, then run **Remove Watermark**. Leave the label chips unselected to paint out every detection, or pick specific labels.
 
 Options and behaviour:
@@ -72,7 +72,7 @@ Options and behaviour:
 - BMP, GIF, TIFF and AVIF cannot be written back, so the result is saved as **PNG** and the image renamed to match — same as upscaling and LUT grading
 - Like those, the run reports how many images it painted, skipped and failed (naming the failed files and why), and warns separately if some gallery previews could not be rebuilt. Skips are reported by reason: *no detections* is the detection pass finding nothing to paint, while *name already taken* means an untracked file already occupies the `.png` the result would be saved as — that image is left completely alone
 
-Available from: the **Remove Watermark** button in the Image Detail page toolbar (shown once the image has detections) and the **Remove WM** modal in the selection toolbar.
+Available from: the **Remove Watermark** button in the Image Detail page toolbar (shown once the image has detections) and **Remove WM** on the gallery selection bar.
 
 ### Crop
 

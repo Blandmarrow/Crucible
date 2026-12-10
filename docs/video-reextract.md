@@ -12,7 +12,8 @@ back to that moment in the original file and decodes it fresh, replaying the sam
 deinterlacer the first pass used. The frames are replaced in place: same images, same
 subfolder, same captions and scores, just bigger.
 
-Three places offer it: select frames in the gallery and press **Re-extract**; open a single
+Three places offer it: select frames in the gallery and press **Re-extract**, under the
+selection bar's **More**; open a single
 frame and use the **re-extract** link on the line that names its source video; or, on a
 video's page, use the scissors beside any row under **Extracted frames** to do a whole
 batch at once.

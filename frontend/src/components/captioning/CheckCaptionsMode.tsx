@@ -54,7 +54,7 @@ export interface SharedFilters {
  *  `POST /captioning/check`. Only providers with Send images on are offered
  *  (`GET /captioning/check/options`), and a model must pass the logprobs check, run here or
  *  in Settings, before Start is enabled. The "Which images" filters are the page's, shared
- *  with Write mode. See docs/dev/analyst/caption-check.md § The panel. */
+ *  with Write mode. See docs/dev/analyst/caption-check-panel.md § The panel. */
 export default function CheckCaptionsMode({ datasetId, selectedIds, filters, fold }: {
   datasetId: string;
   /** The gallery selection, already narrowed to this dataset. */

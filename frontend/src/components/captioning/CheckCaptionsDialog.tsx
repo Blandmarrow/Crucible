@@ -21,7 +21,7 @@ interface Props {
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 /** "Check captions" from the gallery's selection toolbar: asks the remembered vision model
- *  whether each selected caption matches its image. See docs/dev/analyst/caption-check.md. */
+ *  whether each selected caption matches its image. See docs/dev/analyst/caption-check-panel.md. */
 export default function CheckCaptionsDialog({ datasetId, imageIds, overlayClassName, datasetBreakdown, onClose }: Props) {
   const choice = useCheckChoice();
   const { options, providers, provider, model, ready } = choice;

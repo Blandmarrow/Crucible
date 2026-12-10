@@ -65,7 +65,7 @@ The frontend tracks all submitted job IDs in `submittedJobIds: string[]`; `submi
 rulings are in `docs/dev/review-pass-plan/README.md` until the pass is folded into decision 21). Both stay mounted and the hidden one gets the
 `hidden` attribute, so a job either follows is still followed while the other shows; the
 mode is `CAPTIONING_MODE_KEY`, per browser. Check mode is `CheckCaptionsMode`
-(`docs/dev/analyst/caption-check.md` § The panel). The rest of this section is Write mode.
+(`docs/dev/analyst/caption-check-panel.md` § The panel). The rest of this section is Write mode.
 
 - **Fold sections.** The settings are `FoldSection`s whose open state is
   `CAPTIONING_SECTIONS_KEY`, through `hooks/useFoldState.ts`, both modes in one blob. A

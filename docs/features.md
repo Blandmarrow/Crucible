@@ -9,7 +9,7 @@ The order images travel through the app:
 | Step | Topic | |
 |---|---|---|
 | 1 | Create datasets and group them into categories; upload, import or rescan images into them | [Datasets](datasets.md) |
-| 1 | Browse, filter, select and sort a dataset's images | [Gallery](gallery.md) |
+| 1 | Browse, filter, select and sort a dataset's images; add images from the gallery's **Add images** menu; act on a selection from a bar you can customize; reorder by hand | [Gallery](gallery.md) |
 | 1 | File images into subfolders; rename and re-nest them | [Subfolders](subfolders.md) |
 | 1 | Generate images with your own ComfyUI workflow | [ComfyUI Generation](comfyui.md) |
 | 1 | Fill a ComfyUI queue: paste, import or generate prompts, file each row in a folder, reuse prompts from a shared library, duplicate plans and copy rows between them, by menu or drag and drop | [ComfyUI Queue](comfy-queue.md) |
@@ -17,15 +17,18 @@ The order images travel through the app:
 | 1–7 | Run a plan end to end in one press: fill, generate, score, caption, export, repeating until every folder holds enough images that pass a quality gate; check it first with a dry run, and keep its settings as shareable recipes | [Automated Runs](runs.md) · [Setting up a run](run-setup.md) · [Repeating a run](repeating-runs.md) |
 | 1 | Hold videos as sources for frame extraction | [Videos](video.md) |
 | 1 | Extract frames from videos, shot by shot | [Frame Extraction](video-extraction.md) |
-| 2 | Caption with local ML models or any OpenAI-compatible API | [AI Captioning](captioning.md) |
+| 2 | Caption with local ML models or any OpenAI-compatible API, from the Captioning page's Write mode | [AI Captioning](captioning.md) |
+| 2 | Caption by hand with help: other images' captions, a Danbooru tag check and synonym suggestions | [Gallery: the detail view](gallery.md#browsing-images) |
+| 2 | Pick a captioning model, and what to do when images come back uncaptioned | [Caption Models](caption-models.md) |
 | 2 | Mark images with a shared vocabulary of labels — a second axis alongside subfolders | [Labels](labels.md) |
 | 3 | Score for aesthetics, technical quality, watermarks and NSFW | [Quality Scoring](scoring.md) |
 | 3 | Compare images against reference images for style, read as a percentile | [Style Similarity](style-similarity.md) |
 | 3 | Review and clear the duplicate groups a scoring run found | [Duplicate Resolution](duplicates.md) |
 | 3 | Check a dataset's health: what is wrong with it, which images, and the page that fixes it; keep notes on the dataset; ask an AI analyst about it | [Dataset Analyst](analyst.md) |
+| 3 | Check each caption against its image with a vision model, from the Captioning page's Check mode, a gallery selection or the image's own page | [Checking captions](analyst.md#checking-captions-against-images) |
 | 3 | Compare images side by side with linked zoom, to pick a keeper or judge an edit; export a contact sheet | [Compare](compare.md) |
 | 4 | Detect and segment objects; crop to subject; locate watermarks | [Object Detection](detection.md) |
-| 5 | Batch-edit captions, crops, resizes; upscale and LUT color grade | [Batch Editing & Image Processing](editing.md) |
+| 5 | Batch-edit captions, crops, resizes; upscale, LUT color grade and remove watermarks; regenerate thumbnails | [Batch Editing & Image Processing](editing.md) |
 | 5 | Re-cut curated video frames from their source at full resolution | [Re-extracting Frames](video-reextract.md) |
 | 5 | Merge synonymous and redundant tags across a dataset | [Tag Consolidation](tag-consolidation.md) |
 | 6 | Snapshot, branch, diff, and restore dataset state | [Dataset Versioning](versioning.md) |
@@ -38,7 +41,7 @@ The order images travel through the app:
 | Datasets | [datasets.md](datasets.md) |
 | Gallery, image detail, Compare | [gallery.md](gallery.md) · [subfolders.md](subfolders.md) · [compare.md](compare.md) |
 | Videos strip, video detail | [video.md](video.md) · [video-extraction.md](video-extraction.md) · [video-reextract.md](video-reextract.md) |
-| Captioning | [captioning.md](captioning.md) |
+| Captioning | [captioning.md](captioning.md) · [caption-models.md](caption-models.md) · [analyst.md](analyst.md#checking-captions-against-images) |
 | Score images | [scoring.md](scoring.md) · [reading-scores.md](reading-scores.md) · [style-similarity.md](style-similarity.md) · [duplicates.md](duplicates.md) |
 | Stats | [statistics.md](statistics.md) |
 | Health | [analyst.md](analyst.md) |
@@ -61,7 +64,7 @@ The order images travel through the app:
 | Source & license provenance — where images came from, how licenses are inherited and captured | [provenance.md](provenance.md) |
 | Licenses and credits — the license list, commercial-use and attribution rules, and the `CREDITS.md` / `licenses.csv` an export writes | [licenses.md](licenses.md) |
 | Statistics dashboard — histograms, tag frequency, detection audit, CSV export | [statistics.md](statistics.md) |
-| Settings reference — all ten tabs | [settings.md](settings.md) · [llm-providers.md](llm-providers.md) · [labels.md](labels.md) |
+| Settings reference — all ten tabs, the light and dark themes among them | [settings.md](settings.md) · [llm-providers.md](llm-providers.md) · [labels.md](labels.md) |
 | Background jobs, hardware meters, split view, dialog keyboard behavior, logs, booru lookup | [workspace.md](workspace.md) |
 | Starting the server, restart & shutdown, database backups | [server.md](server.md) |
 

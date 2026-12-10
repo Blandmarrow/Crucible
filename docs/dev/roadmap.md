@@ -32,27 +32,25 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-10, batch C in review)
+## Next session (updated 2026-12-10, batch A in review)
 
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done.
 
-1. **Batch C is PR #228** into `feat/analyst`, from `feat/analyst-proposals`. Merge once CI
-   is green and the user agrees. Still to run, once a local model is loaded: the trials on
-   Qwen 4 (Strata) and a small LM Studio model, and a live accept and undo in the app.
-2. **Then batch A, context sizing**, planned with the user on 2026-12-10: usable room is
-   85% of the window; history and the tool turn split what the system prompt, context and
-   Max tokens leave; one tool result is a quarter of the tool turn; the newest five messages
-   always go; a billed provider is capped by a new Settings → Analyst value (24,000), a local
-   one by a ceiling the trials script picks at 24k, 48k and 96k. Its migration chains after
-   C's. Then B, which starts both chains.
-3. **The `muse-glimmer-30b` yes/no bug under Now**: reproduce it in the app first; whether
+1. **Batch A is PR #229** into `feat/analyst`, from `feat/analyst-context-sizing`. Merge once
+   CI is green and the user agrees.
+2. **Deferred until the GPU is free** (the user's call of 2026-12-10): batch C's trials on
+   Qwen 4 (Strata) and a small LM Studio model, with a live accept and undo in the app; and
+   batch A's recall trial, `scripts/analyst_trials.py --history-chars` at 24k, 48k and 96k on
+   the same two models, which fixes `LOCAL_CEILING_CHARS` (`docs/dev/analyst/trials.md`
+   § History recall). Neither blocks B.
+3. **Then batch B, the read tools**, which starts both chains (B → D → E, B → F → G).
+4. **The `muse-glimmer-30b` yes/no bug under Now**: reproduce it in the app first; whether
    it blocks the final PR is the user's call.
-4. **Only then the final PR from `feat/analyst` to `main`**: re-audit the docs changed since
-   commit `035de0f`, then `qa-smoke`, and archive M12 into one Landed line.
-5. **Merge `main` into `feat/analyst` regularly**, running `python scripts/check_migrations.py`
-   after each; migrations only on a throwaway database. The previous blocks are in
-   [roadmap-archive/handoff-2026-12-10.md](roadmap-archive/handoff-2026-12-10.md).
+5. **Only then the final PR from `feat/analyst` to `main`**: re-audit the docs changed since
+   commit `035de0f`, then `qa-smoke`, and archive M12 into one Landed line. Merge `main` into
+   `feat/analyst` regularly, with `python scripts/check_migrations.py` after each. The
+   previous blocks are in [roadmap-archive/handoff-2026-12-10.md](roadmap-archive/handoff-2026-12-10.md).
 
 ## Now
 
@@ -196,16 +194,10 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
   in eight batches. None is designed yet. A and C depend on nothing; then two chains,
   B → D → E and B → F → G; H last. They land on `feat/analyst` before the final PR, by the
   user's ruling of 2026-12-10: M12 is not merged until they are done.
-  - [ ] A, context sizing. The history budget scales with the context window. Today
-    `analyst_context.HISTORY_MAX_CHARS` is a fixed 24,000 characters whatever the model, and
-    the detected window (`docs/dev/analyst/sending.md` § The context window) sizes only the
-    meter. The idea: history gets the room left once the system prompt and context, the
-    reply's max tokens and, when tools are offered, the tool turn's allowance are taken; a
-    floor keeps a few turns, and 24,000 stays when the size is unknown. A billed provider
-    keeps 24,000 unless raised in Settings → Analyst; a local one gets a ceiling picked with
-    the trials script. It sizes history only and never refuses a send. The tool result and
-    turn caps (`TOOL_RESULT_MAX_CHARS`, `TOOL_TURN_MAX_CHARS`) scale the same way. Its
-    ruling goes into decision 21 when designed.
+  - [x] A, context sizing: history and tool results sized to the context window, a billed
+    cap in Settings → Analyst (record: `docs/dev/analyst/chat.md` § Sizing to the window;
+    rulings in decision 21's batch A amendment): PR #229 into `feat/analyst`, 2026-12-10.
+    The recall trial that fixes `LOCAL_CEILING_CHARS` is deferred under Next session.
   - [ ] B, the read tools (ruling 6). First, image numbers the server resolves, as it does
     note numbers, which the label action, `get_image` and `view_images` all name images by.
     Then `get_image`; a tool that returns a filter's count as a gallery link chip, so the app

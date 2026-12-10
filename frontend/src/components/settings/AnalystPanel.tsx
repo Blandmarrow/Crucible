@@ -27,6 +27,7 @@ export default function AnalystPanel() {
       </p>
       <Budgets />
       <NotesLimits />
+      <BilledHistory />
       <ProviderPrivacy />
       <div style={{ fontSize: 12, color: "var(--fg-mute)" }}>
         <strong style={{ color: "var(--fg)" }}>Reasoning models need room.</strong> A model that thinks
@@ -179,6 +180,64 @@ function NotesLimits() {
       )}
       <div style={{ display: "grid", gap: 8 }}>
         {providers?.map((p) => <NotesShare key={p.id} provider={p} tokens={tokens} />)}
+      </div>
+    </section>
+  );
+}
+
+const MIN_HISTORY = 6_000;
+const MAX_HISTORY = 400_000;
+const clampHistory = (n: number) => Math.min(MAX_HISTORY, Math.max(MIN_HISTORY, Math.round(n)));
+
+/** The most history a billed provider is sent (docs/dev/analyst/chat.md § Sizing to the
+ *  window). A free provider needs no setting: its context window sizes it. */
+function BilledHistory() {
+  const qc = useQueryClient();
+  const uid = useId();
+  const { data: thresholds } = useQuery({ queryKey: ["settings", "thresholds"], queryFn: settingsApi.getThresholds, staleTime: 60_000 });
+  const [draft, setDraft] = useState<number | null>(null);
+  const value = draft ?? thresholds?.analyst_billed_history_chars ?? 24_000;
+  const changed = !!thresholds && value !== thresholds.analyst_billed_history_chars;
+
+  const save = useMutation({
+    mutationFn: () => settingsApi.updateThresholds({ analyst_billed_history_chars: value }),
+    onSuccess: (data) => {
+      qc.setQueryData(["settings", "thresholds"], data);
+      setDraft(null);
+      // A chat's preview shows how much history it keeps.
+      qc.invalidateQueries({ queryKey: ["chat-preview"] });
+      toast.success("History size saved");
+    },
+    onError: (err) => toast.error(apiErrorDetail(err, "Could not save the history size")),
+  });
+
+  return (
+    <section>
+      <h3 style={{ fontSize: 13, fontWeight: 600, margin: "0 0 4px" }}>History for billed providers</h3>
+      <p style={{ fontSize: 12, color: "var(--fg-mute)", margin: "0 0 10px" }}>
+        How much of the conversation so far a billed provider is sent with each message, and how much a
+        reply's tool lookups may add. More history means the analyst remembers more of a long chat, and
+        each message costs more. A free provider is sized by its model's context window instead.
+      </p>
+      <div style={{ display: "flex", gap: 16, flexWrap: "wrap", alignItems: "flex-end" }}>
+        <div>
+          <label className="label" htmlFor={`${uid}-history`}>Characters</label>
+          <NumberField
+            id={`${uid}-history`}
+            className="input"
+            min={MIN_HISTORY}
+            max={MAX_HISTORY}
+            step={1000}
+            value={value}
+            clamp={clampHistory}
+            onCommit={setDraft}
+            style={{ width: 160 }}
+          />
+        </div>
+        <span style={{ fontSize: 12, color: "var(--fg-mute)", paddingBottom: 8 }}>
+          about {Math.round(value / 4).toLocaleString()} tokens
+        </span>
+        <button className="btn primary" disabled={!changed || save.isPending} onClick={() => save.mutate()}>Save</button>
       </div>
     </section>
   );

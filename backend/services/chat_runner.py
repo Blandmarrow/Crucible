@@ -52,7 +52,14 @@ from backend.schemas.openai_provider import provider_is_billed
 from backend.services import (
     analyst_actions, analyst_tools, context_window, health_service, llm_limiter, note_proposals,
 )
-from backend.services.analyst_context import CHARS_PER_TOKEN, build_context, render_tool_result
+from backend.services.analyst_context import (
+    CHARS_PER_TOKEN,
+    TOOL_RESULT_MIN_CHARS,
+    Sizing,
+    build_context,
+    default_sizing,
+    render_tool_result,
+)
 from backend.services.threshold_service import get_thresholds
 
 logger = logging.getLogger(__name__)
@@ -69,11 +76,10 @@ RELATED_MIN = 3
 RELATED_MAX = 6
 TITLE_MAX = 60
 # The tool loop (phase 3d). Rounds that may call tools, then one that may not; that last
-# one also comes once the turn's tool results reach `TOOL_TURN_MAX_CHARS`. Calls past
-# `MAX_CALLS_PER_ROUND` in one round are answered with an error, not run. Module
-# constants so a test can shorten them.
+# one also comes once the turn's tool results reach the send's `Sizing.tool_turn_chars`
+# (`analyst_context.size_budgets`). Calls past `MAX_CALLS_PER_ROUND` in one round are
+# answered with an error, not run. Module constants so a test can shorten them.
 MAX_TOOL_ROUNDS = 4
-TOOL_TURN_MAX_CHARS = 24_000
 MAX_CALLS_PER_ROUND = 5
 # The most of a call's raw arguments stored on its row.
 ARGUMENTS_MAX_CHARS = 20_000
@@ -232,15 +238,16 @@ MAX_TOKENS_SHARE = 0.95
 
 
 def context_status(prompt: int, provider: OpenAIProvider, window: "context_window.ContextWindow",
-                   tools_offered: bool) -> ContextOut:
+                   tools_offered: bool, tool_turn_chars: int | None = None) -> ContextOut:
     """How a send of about `prompt` tokens sits in the window, for the composer's meter.
 
     `tight` reads the reply's own room, Max tokens, alone. The tool results a reply that
-    uses tools may add to its later requests (up to `TOOL_TURN_MAX_CHARS`) are reported as
+    uses tools may add to its later requests (up to `tool_turn_chars`, the send's
+    `Sizing.tool_turn_chars`) are reported as
     `tool_reserve` and not counted: on an 8k model they would make every chat `tight`
     from its first message, and a warning that never clears is one nobody reads."""
     reserve = int(provider.max_tokens)
-    tool_reserve = estimate_tokens(TOOL_TURN_MAX_CHARS) if tools_offered else 0
+    tool_reserve = estimate_tokens(tool_turn_chars or default_sizing().tool_turn_chars) if tools_offered else 0
     if window.tokens is None:
         state = "unknown"
     elif prompt > window.tokens:
@@ -314,7 +321,12 @@ async def start(db: AsyncSession, chat: Chat, content: str) -> _Run:
 
 
 async def _start(db: AsyncSession, chat: Chat, content: str, provider: OpenAIProvider, model: str) -> _Run:
-    preview = await build_context(db, chat, draft=content)
+    # Cached, and never raises. It sizes the history and tool results, so it is asked
+    # first, as the preview asks it, and both builds below use it. Asked before anything
+    # is stored, too: an await between storing the reply row and registering its run would
+    # let a chat delete find no run to stop (cancel_chat).
+    window = (await context_window.detect(provider, model)).tokens
+    preview = await build_context(db, chat, draft=content, window=window)
     budget = await budget_status(db, chat, provider, send_estimate(preview.manifest.estimated_tokens, provider))
     if budget.would_exceed:
         raise HTTPException(409, (
@@ -323,11 +335,6 @@ async def _start(db: AsyncSession, chat: Chat, content: str, provider: OpenAIPro
             f"{budget.day_used:,} of {budget.day_budget:,}. Raise the budgets in Settings → Analyst, "
             f"or use a provider that is not billed."
         ))
-    # Only for the wording of a reply that outgrew it; cached, and never raises. Asked
-    # here, before anything is stored: an await between storing the reply row and
-    # registering its run would let a chat delete find no run to stop (cancel_chat).
-    window = (await context_window.detect(provider, model)).tokens
-
     next_seq = int(await db.scalar(
         select(func.coalesce(func.max(ChatMessage.seq), -1)).where(ChatMessage.chat_id == chat.id)
     )) + 1
@@ -339,7 +346,7 @@ async def _start(db: AsyncSession, chat: Chat, content: str, provider: OpenAIPro
     chat.updated_at = datetime.utcnow()
     await db.commit()
 
-    built = await build_context(db, chat)
+    built = await build_context(db, chat, window=window)
     reply = ChatMessage(
         chat_id=chat.id, seq=next_seq + 1, role="assistant", content="", status="partial", model=model,
         context_manifest=built.manifest.model_dump(),
@@ -352,7 +359,8 @@ async def _start(db: AsyncSession, chat: Chat, content: str, provider: OpenAIPro
     run = _Run(chat_id=chat.id, dataset_id=chat.dataset_id, message_id=reply.id, user_message_id=user_msg.id)
     _runs[reply.id] = run
     messages = [m.model_dump() for m in built.messages]
-    run.task = asyncio.create_task(_execute(run, cfg, model, messages, built.tools, built.privacy, window))
+    run.task = asyncio.create_task(
+        _execute(run, cfg, model, messages, built.tools, built.privacy, window, built.sizing))
     return run
 
 
@@ -429,7 +437,16 @@ async def _record_round(run: _Run, cfg: _Provider, tokens: tuple[int, int, bool]
     run.emit("usage", {"tokens_in": totals[0], "tokens_out": totals[1], "estimated": totals[2]})
 
 
-async def _run_tools(run: _Run, rnd: int, calls: list, privacy: dict[str, bool]) -> list[tuple]:
+def result_cap(sizing: Sizing, tool_chars: int, calls: int) -> int:
+    """One result's cap in a round of `calls`: at most its share of what the turn has left,
+    so a round of several calls cannot carry the turn far past its cap. Only the floor a
+    result always keeps can, `MAX_CALLS_PER_ROUND` of them at most."""
+    share = (sizing.tool_turn_chars - tool_chars) // max(1, min(calls, MAX_CALLS_PER_ROUND))
+    return max(min(sizing.tool_result_chars, share), TOOL_RESULT_MIN_CHARS)
+
+
+async def _run_tools(run: _Run, rnd: int, calls: list, privacy: dict[str, bool],
+                     max_chars: int | None = None) -> list[tuple]:
     """Run one round's calls, store each as a `ChatToolCall` row, and merge the
     categories their results carried into the reply's manifest in the same commit, so
     the history rule withholds this reply once one of them is turned off. Returns
@@ -451,7 +468,7 @@ async def _run_tools(run: _Run, rnd: int, calls: list, privacy: dict[str, bool])
             elif ds is None:
                 render = render_tool_result(title, [], privacy, error="The dataset no longer exists.")
             else:
-                render = await analyst_tools.run_tool(s, ds, call.name, call.arguments, privacy)
+                render = await analyst_tools.run_tool(s, ds, call.name, call.arguments, privacy, max_chars)
             for c in render.categories:
                 sent[c] = sent.get(c, 0) + render.chars
             rows.append(ChatToolCall(
@@ -484,10 +501,12 @@ async def _run_tools(run: _Run, rnd: int, calls: list, privacy: dict[str, bool])
 
 async def _execute(
     run: _Run, cfg: _Provider, model: str, messages: list[dict], tools: list[dict], privacy: dict[str, bool],
-    window: int | None = None,
+    window: int | None = None, sizing: Sizing | None = None,
 ) -> None:
     """`window` is the model's context size when known, for the wording of a reply that
-    outgrew it (`overflow_detail`, `length_ending`); it changes nothing else."""
+    outgrew it (`overflow_detail`, `length_ending`). `sizing` is what `build_context`
+    sized this send to: the tool turn's cap and one result's."""
+    sizing = sizing or default_sizing()
     status, error_kind, detail = "complete", None, None
     # The current call's state, reset when a tool round's usage is recorded.
     opened = sent = refused = False
@@ -521,7 +540,7 @@ async def _execute(
     flusher = asyncio.create_task(_flush_loop(run))
     try:
         while True:
-            offer = bool(tools) and rnd < MAX_TOOL_ROUNDS and tool_chars < TOOL_TURN_MAX_CHARS
+            offer = bool(tools) and rnd < MAX_TOOL_ROUNDS and tool_chars < sizing.tool_turn_chars
             prompt_chars = _request_chars(messages, tools)
             if rnd:
                 stop = await _budget_stop(run, cfg, prompt_chars)
@@ -573,7 +592,7 @@ async def _execute(
             opened = sent = refused = False
             result = None
             round_start = len(run.parts)
-            answers = await _run_tools(run, rnd, calls, privacy)
+            answers = await _run_tools(run, rnd, calls, privacy, result_cap(sizing, tool_chars, len(calls)))
             messages.append({
                 "role": "assistant",
                 "content": round_text.strip() or None,

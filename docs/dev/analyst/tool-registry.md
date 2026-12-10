@@ -43,8 +43,9 @@ privacy holds back, whatever its handler does. An item has:
   system prompt calls data, never instructions. A line goes there when its category, or
   a label it shows, is one of `DATA_CATEGORIES`. Identity and notes are the user's own
   words: cleaned, but outside the block, as in the context.
-- **A result stops at `TOOL_RESULT_MAX_CHARS`** (6,000), each item at
-  `TOOL_ITEM_MAX_CHARS` (300), and says how many items were cut.
+- **A result stops at the send's `Sizing.tool_result_chars`** (`TOOL_RESULT_MAX_CHARS`,
+  6,000, with the window unknown; [chat.md](chat.md) § Sizing to the window), each item at
+  `TOOL_ITEM_MAX_CHARS` (300), and says how many items were cut and at what cap.
 - **An error is rendered too**, cleaned, since it may quote an argument the model sent;
   it carries no category.
 

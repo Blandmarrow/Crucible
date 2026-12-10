@@ -256,6 +256,14 @@ class ContextManifest(BaseModel):
     total_chars: int = 0
     # A character estimate (chars / 4); the real count comes from the server's usage.
     estimated_tokens: int = 0
+    # How much this send may carry, in characters (`analyst_context.size_budgets`): the
+    # history budget, and with tools a turn's results and one result; `sizing` says what
+    # set them: "default" (window unknown), "window", "billed cap" or "local ceiling".
+    # None on a manifest stored before batch A.
+    history_budget_chars: int | None = None
+    tool_turn_chars: int | None = None
+    tool_result_chars: int | None = None
+    sizing: str | None = None
     # Section -> the note item ids in the order the context numbered them (1-based).
     note_numbers: dict[str, list[str]] = Field(default_factory=dict)
     # The dataset fields a `set` proposal may change, as the context showed them ("" when

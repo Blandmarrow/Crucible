@@ -13,7 +13,7 @@ the loop extends is [sending.md](sending.md); the provider rows are
 
 `backend/ml/chat_stream.py::stream_chat(..., tools=None)`, which also takes `tool_choice`
 (`"auto"` by default). With `tools`, the request offers them with that choice; the loop passes
-`"none"` on its last round, once `MAX_TOOL_ROUNDS` or `TOOL_TURN_MAX_CHARS` is reached, and
+`"none"` on its last round, once `MAX_TOOL_ROUNDS` or the send's tool turn cap is reached, and
 still sends the tools. Without `tools`, the request carries neither key, so a provider
 that was never probed sees exactly the phase 2 request.
 

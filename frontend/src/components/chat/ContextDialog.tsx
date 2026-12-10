@@ -6,10 +6,25 @@ import {
   PRIVACY_CATEGORIES,
   PRIVACY_LABELS,
   type Chat,
+  type ContextManifest,
   type ContextPreview,
   type Privacy,
   type PrivacyCategory,
 } from "../../api/chats";
+
+/** What sized the history, after its message count: the model's window, a cap, or the
+ *  fixed size when the window is unknown (docs/dev/analyst/chat.md § Sizing to the window). */
+function historySize(m: ContextManifest): string {
+  const chars = m.history_budget_chars;
+  if (chars == null || !m.sizing) return "";
+  const n = chars.toLocaleString();
+  switch (m.sizing) {
+    case "window": return ` (up to ${n} characters, sized to the model's context)`;
+    case "billed cap": return ` (up to ${n} characters, the billed limit in Settings → Analyst)`;
+    case "local ceiling": return ` (up to ${n} characters, the most sent to a local model)`;
+    default: return ` (up to ${n} characters; the model's context size is unknown)`;
+  }
+}
 
 /** What this chat may send, and exactly what the next send would send. The preview is
  *  `POST /chats/{id}/preview-context`, which calls the same `build_context` as a real
@@ -122,6 +137,7 @@ export default function ContextDialog({ chat, preview, loading, busy, provider, 
         <p style={{ fontSize: 12, color: "var(--fg-mute)", margin: "0 0 8px" }}>
           About {preview.manifest.estimated_tokens.toLocaleString()} tokens ({preview.manifest.total_chars.toLocaleString()} characters).
           History: {preview.manifest.history_messages} message{preview.manifest.history_messages === 1 ? "" : "s"}
+          {historySize(preview.manifest)}
           {preview.manifest.history_dropped ? `, ${preview.manifest.history_dropped} older left out for length` : ""}
           {preview.manifest.history_withheld
             ? `, ${preview.manifest.history_withheld} earlier repl${preview.manifest.history_withheld === 1 ? "y" : "ies"} withheld because they saw something now off`

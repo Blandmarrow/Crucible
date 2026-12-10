@@ -137,15 +137,17 @@ async def preview_context(chat_id: str, body: PreviewRequest, db: AsyncSession =
     """Exactly what the next send would use (the same `build_context` call), where the
     budgets stand for it, and how it sits in the model's context window."""
     chat = await _get_chat(db, chat_id)
-    built = await build_context(db, chat, draft=body.draft)
     provider = await db.get(OpenAIProvider, chat.provider_id) if chat.provider_id else None
+    # Before the build, as the send asks it: the window sizes the history the build keeps.
+    window = await context_window.detect(provider, chat.model or provider.default_model or None) if provider else None
+    built = await build_context(db, chat, draft=body.draft, window=window.tokens if window else None)
     estimate = chat_runner.send_estimate(built.manifest.estimated_tokens, provider)
     budget = await chat_runner.budget_status(db, chat, provider, estimate)
     context = None
     if provider is not None:
-        window = await context_window.detect(provider, chat.model or provider.default_model or None)
         context = chat_runner.context_status(
-            built.manifest.estimated_tokens, provider, window, tools_offered=bool(built.tools))
+            built.manifest.estimated_tokens, provider, window, tools_offered=bool(built.tools),
+            tool_turn_chars=built.manifest.tool_turn_chars)
     return PreviewOut(messages=built.messages, manifest=built.manifest, privacy=built.privacy, budget=budget,
                       context=context)
 

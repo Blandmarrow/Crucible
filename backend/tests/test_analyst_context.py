@@ -22,6 +22,7 @@ from backend.services.analyst_context import (
     CAPTION_SAMPLE_SIZE,
     DATA_CLOSE,
     DATA_OPEN,
+    HISTORY_FLOOR_MESSAGES,
     WITHHELD_REPLY,
     _history,
     _stratified_positions,
@@ -350,10 +351,22 @@ def test_history_merges_skips_and_trims():
     assert (kept, dropped, withheld) == (3, 1, 0)
 
     long = [_msg(0, "user", "a" * 50), _msg(1, "assistant", "b" * 50, sent=()), _msg(2, "user", "c" * 50)]
-    out, kept, dropped, _w = _history(long, 120, ALL_ON)
+    out, kept, dropped, _w = _history(long, 120, ALL_ON, floor=1)
     # The oldest user turn goes, and then the reply that would open the history.
     assert [m.content[0] for m in out] == ["c"]
     assert (kept, dropped) == (1, 2)
+
+
+def test_history_keeps_its_floor_whatever_the_budget():
+    """The new question and the two exchanges before it go even past the budget (batch
+    A): a tiny window must not leave the model without the conversation it answers."""
+    rows = [_msg(i, "user" if i % 2 == 0 else "assistant", f"{i}" * 1000, sent=()) for i in range(9)]
+    out, kept, dropped, _w = _history(rows, 0, ALL_ON)
+    assert (kept, dropped) == (HISTORY_FLOOR_MESSAGES, 9 - HISTORY_FLOOR_MESSAGES)
+    assert [m.content[0] for m in out] == ["4", "5", "6", "7", "8"]
+    # Within the budget, it keeps more than the floor.
+    _out, kept, _d, _w = _history(rows, 7000, ALL_ON)
+    assert kept == 7
 
 
 def test_history_withholds_replies_written_under_wider_privacy():

@@ -203,3 +203,24 @@
     5. **A proposed dismissal is never permanent**; the user makes it permanent by hand.
     6. **The licence card shows its reach**: the images using the default, counted when the
        reply was stored, as an action counts its images.
+  - **2026-12-10, by the user: batch A, the history sized to the context window.** The
+    design the user approved, built in follow-up batch A (record:
+    `docs/dev/analyst/chat.md` § Sizing to the window):
+    1. **Plan for 85% of the window**, since the estimate is characters ÷ 4 and runs low
+       on tag-style text.
+    2. **History and the tool turn split the room evenly** once the system prompt, context
+       and Max tokens are taken, and one tool result is a quarter of the turn: the fixed
+       sizes' own proportions, so there are no new ratios to tune.
+    3. **The newest five messages always go** (the new question and the two exchanges
+       before it), whatever the window. Sizing never refuses a send. A round of tool calls
+       shares what the turn has left, so it cannot carry the turn far past its cap.
+    4. **A billed provider is capped by one setting** in Settings → Analyst (24,000
+       characters by default), one for all billed providers, since billing is per token
+       and one figure is easier to reason about. A free provider is capped by a ceiling
+       the trials pick (96,000 until they do), not a setting.
+    5. **An unknown window keeps the fixed sizes for a free provider**, 24,000 for history
+       and the tool turn. A billed one takes the setting, since most remote APIs report no
+       window and the setting would otherwise do nothing for them.
+    6. **The preview and the send detect the window before building and size alike**; the
+       manifest records what a send used, so a window that changed between the two leaves
+       the record true.

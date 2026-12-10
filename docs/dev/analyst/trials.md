@@ -61,6 +61,26 @@ heads the report; the report lists each reply's tool calls.
 fails, which is the point: a reasoning model that needs more room than the provider allows
 is not usable as configured.
 
+## History recall
+
+`--history-chars N` runs a different trial, for picking `LOCAL_CEILING_CHARS` ([chat.md](chat.md)
+§ Sizing to the window): it sets the ceiling to N, seeds one chat with the same earlier
+turns whatever N is (`--seed-chars`, 86,000 characters by default), holding three random
+codenames (early, middle and late), then asks for each in turn. Each row records whether the reply had the codename, the seconds,
+the tokens, and the stored manifest's history kept, dropped, budget and `sizing`. At a
+ceiling that holds the whole seed all three come back; at a smaller one the early codename,
+then the middle one, has left the history, so missing it is the design working, not the
+model failing. The provider is sent as not billed, and `--from-db` copies a typed context
+size. The ceiling applies only with a window: with none, `sizing` reads `default`, the
+budget is 24,000, and the summary line says N did not apply. The trial offers no tools, so
+history gets the whole room. Run it at 24,000, 48,000 and 96,000 on each local model, and take the largest that
+keeps recall without a large slowdown. Not yet run (2026-12-10): the GPU was in use.
+
+```text
+python scripts/analyst_trials.py --from-db Strata --history-chars 48000 --pause 5 --out recall-48k.md
+python scripts/analyst_trials.py --base-url http://localhost:1234/v1 --model <model> --history-chars 24000 --out recall-24k.md
+```
+
 ## Results
 
 The `tools` conversation came in phase 3f, two `actions-*` ones in phase 4e,

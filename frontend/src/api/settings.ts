@@ -24,6 +24,9 @@ export interface Thresholds {
   /** The notes limits in characters (500-100,000): one dataset's notes, and "About me". */
   analyst_dataset_notes_chars: number;
   analyst_app_notes_chars: number;
+  /** The most history, and tool results in one turn, sent to a billed provider, in
+   *  characters (6,000-400,000). A free provider is sized by its context window. */
+  analyst_billed_history_chars: number;
 }
 
 /** One secret as the server reports it: never the plaintext, only a mask and its origin. */

@@ -8,7 +8,7 @@ import asyncio
 from sqlalchemy import select
 
 from backend.models import ChatMessage, ChatToolCall, Image, LlmUsage
-from backend.services import chat_runner
+from backend.services import analyst_context, chat_runner
 from backend.services.analyst_context import TOOLS_PROMPT
 from backend.tests.conftest import API, api_env, png_bytes, run, upload_image
 from backend.tests.fake_llm import Reply, ToolCall
@@ -168,7 +168,9 @@ def test_the_round_cap_ends_with_a_call_that_may_not_use_tools(fake_llm, tmp_pat
 
 
 def test_the_result_size_cap_stops_offering_tools(fake_llm, tmp_path, monkeypatch):
-    monkeypatch.setattr(chat_runner, "TOOL_TURN_MAX_CHARS", 10)
+    # The fake LLM reports no window, so the send takes the default sizing, read at call
+    # time from this constant (`analyst_context.default_sizing`).
+    monkeypatch.setattr(analyst_context, "TOOL_TURN_MAX_CHARS", 10)
 
     async def scenario():
         async with api_env(tmp_path) as env:

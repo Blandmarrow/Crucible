@@ -26,8 +26,10 @@ them is [tool-loop.md](tool-loop.md).
    check, with no await between, and leaves it once its run is registered. A double-click
    gets a 409, never a second send whose rows collide on `seq`. A delete waits for it
    (§ Cancel, delete and shutdown).
-2. **Both rows before the call.** The user's message is stored, and the chat gets its title
-   from it if it had none. Then `build_context` runs, and the assistant row is stored with
+2. **Both rows before the call.** The window is detected first, as the preview detects it,
+   since it sizes the history and tool results ([chat.md](chat.md) § Sizing to the window).
+   The user's message is stored, and the chat gets its title from it if it had none. Then
+   `build_context` runs with that window, and the assistant row is stored with
    `status="partial"`, the reply's `model`, its `context_manifest`, and the
    `findings_summary`/`image_count` that the next reply's delta reads. The context is
    built after the user row is stored, so it is in the history; the preview passes it as
@@ -117,8 +119,9 @@ provider snapshot `_Provider` keeps the key out of its `repr`.
 ## The context window
 
 How many tokens one request may hold. The chat uses it for the composer's meter
-([chat-stream.md](chat-stream.md) § The context meter) and for the wording of a reply that
-outgrew it. Nothing refuses a send because of it: the estimate is characters ÷ 4, and a
+([chat-stream.md](chat-stream.md) § The context meter), for the wording of a reply that
+outgrew it, and to size the history and tool results ([chat.md](chat.md) § Sizing to the
+window). Nothing refuses a send because of it: the estimate is characters ÷ 4, and a
 typed size can be stale (the user's ruling of 2026-12-08).
 
 **Where the size comes from: `services/context_window.detect(provider, model)`.** It never

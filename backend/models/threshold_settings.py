@@ -36,6 +36,10 @@ class ThresholdSettings(Base):
     # app-wide "About me". Read by notes_service.cap_for, bounded by its NOTES_CAP_MIN/MAX.
     analyst_dataset_notes_chars: Mapped[int] = mapped_column(Integer, nullable=False, server_default="4000")
     analyst_app_notes_chars: Mapped[int] = mapped_column(Integer, nullable=False, server_default="2000")
+    # The most chat history, and tool results in one turn, sent to a billed provider, in
+    # characters (follow-up batch A). A free provider is sized by its context window alone,
+    # up to analyst_context.LOCAL_CEILING_CHARS. Read by analyst_context.size_budgets.
+    analyst_billed_history_chars: Mapped[int] = mapped_column(Integer, nullable=False, server_default="24000")
 
     # Secrets, editable from Settings -> API Keys. The column names MUST equal the
     # backend.config.Settings field names of the same secrets: secrets_service uses one

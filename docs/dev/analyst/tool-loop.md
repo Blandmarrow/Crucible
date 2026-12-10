@@ -53,7 +53,9 @@ the model is a **round**:
    followed by an empty answer is `error: empty`, its text kept.
 
 **The caps.** `MAX_TOOL_ROUNDS` (4) rounds may call tools. After them, or once the turn's
-tool results reach `TOOL_TURN_MAX_CHARS` (24,000), one last round runs under
+tool results reach the send's tool turn cap (`Sizing.tool_turn_chars`: 24,000 with the
+window unknown, otherwise sized to it, [chat.md](chat.md) § Sizing to the window), one last
+round runs under
 `tool_choice="none"`, with the tools still sent: some servers refuse a request whose
 history holds tool messages but which offers no tools. A model that asks for tools
 anyway and writes nothing ends with `error_kind="tools"`. In one round, calls past

@@ -189,5 +189,8 @@ is a row of its own table, earlier tool results are not resent, and the image fi
 builder stays put until M4 lands. Amended for phase 4 (2026-12-05 and 06: actions are a
 fenced block behind a card that snapshots first) and phase 5 (2026-12-06 to 08: the caption
 check, images sent only to providers with Send images on, Gemma 4 31B with thinking off
-recommended). Full record:
+recommended). Amended 2026-12-10 for follow-ups not yet built: the chat sees images,
+attached or asked for; a label action with its own Undo and no snapshot; a "look for X"
+vision action; and a setting to skip the action snapshot, which duplicate deletion ignores.
+Full record:
 [decisions/21-dataset-analyst.md](decisions/21-dataset-analyst.md).

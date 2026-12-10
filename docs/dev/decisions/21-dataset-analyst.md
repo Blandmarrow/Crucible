@@ -241,3 +241,37 @@
     `docs/dev/analyst/caption-check-job.md` § The job; the live check on Strata, which found
     identical thinking-off scores and no flipped verdict with thinking on, is
     `docs/dev/analyst/caption-check-panel.md` § Temperature, 2026-12-10.
+  - **2026-12-10, by the user: images, labels, looking for a detail, and the action
+    snapshot.** Rulings made in a review of what the chat sees and does, none built yet; the
+    follow-up boxes are in `docs/dev/roadmap.md` under M12:
+    1. **The chat sees images, both ways**: the user attaches images to a message (from the
+       gallery's selection, the image detail page, or dropped on the chat), and a model asks
+       to look through a `view_images` tool (a finding, a filter, or images it met in a tool
+       result). The Images category stops being reserved and follows the defaults: off for a
+       billed provider, on for a free one, and only where the provider's `send_images` is on.
+       This replaces the 2026-12-08 wording that the chat never sends images. Left to design:
+       a cap per turn, sending an image once rather than with every turn's history, and a
+       per-model vision check like the tool-call probe.
+    2. **A label action**: it may create a label (global, so the card says so), apply it, and
+       remove a label from images.
+       Its scope is a filter, or images the model met in a tool result, named by a number the
+       server resolves as it does note numbers, so the model still writes no path or id. This
+       is the case phase 4's ruling 3 waited for: a scope no finding gives. The card shows the
+       count and thumbnails before Confirm.
+    3. **The label action takes no snapshot.** Its card has its own Undo, which removes the
+       label only from images the action added it to, puts it back only on images the action
+       took it from, and deletes a label the action created only if nothing else uses it by
+       then. A user who wants a snapshot takes one. The
+       key invariant that every analyst action snapshots first is reworded when this lands.
+    4. **A "look for X" action**: a vision model asked a yes/no question ("does this image
+       show X?") about every image in the dataset or a filter, as a background job on the
+       caption check's machinery (`services/yes_no_call.py`), confirmed like any action since
+       it costs time or money. Its matches can become a label. It covers a visual detail the
+       captions never mention, which no filter can find.
+    5. **A setting, "Take a snapshot before each action"**, in Settings → Analyst, on by
+       default. Off, an action runs without one, and the refusal while versioning is off
+       lifts with it. **`delete_duplicate_copies` snapshots whatever the setting says**, as
+       the one action that deletes files.
+
+    Rejected: keeping only the newest N analyst snapshots automatically; a snapshot before
+    the label action.

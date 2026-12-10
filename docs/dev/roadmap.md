@@ -188,16 +188,30 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
   tool only, no context section; Sources follows the billed default like the other boxes
   (record: `docs/dev/analyst/tool-registry.md`, `docs/dev/analyst/chat.md` § The categories):
   PR #225 into `feat/analyst`, 2026-12-10.
-- [ ] Follow-up, raised 2026-12-10: the chat's history budget scales with the context window.
-  Today `analyst_context.HISTORY_MAX_CHARS` is a fixed 24,000 characters whatever the model,
-  and the detected window (`docs/dev/analyst/sending.md` § The context window) sizes only the
-  meter. The idea: history gets the room left once the system prompt and context, the reply's
-  max tokens and, when tools are offered, the tool turn's allowance are taken; a floor keeps
-  a few turns, and 24,000 stays when the size is unknown. A billed provider keeps 24,000
-  unless raised in Settings → Analyst; a local one gets a ceiling picked with the trials
-  script. It sizes history only and never refuses a send. Not designed yet: the analyst has
-  more to discuss first, and whether it lands before the final PR is the user's call. A
-  ruling goes into decision 21 as an amendment.
+- [ ] Follow-ups from the review of 2026-12-10 of what the chat sees and does (rulings:
+  decision 21's amendment "images, labels, looking for a detail, and the action snapshot").
+  None is designed yet; whether any lands before the final PR is the user's call.
+  - [ ] The history budget scales with the context window. Today
+    `analyst_context.HISTORY_MAX_CHARS` is a fixed 24,000 characters whatever the model, and
+    the detected window (`docs/dev/analyst/sending.md` § The context window) sizes only the
+    meter. The idea: history gets the room left once the system prompt and context, the
+    reply's max tokens and, when tools are offered, the tool turn's allowance are taken; a
+    floor keeps a few turns, and 24,000 stays when the size is unknown. A billed provider
+    keeps 24,000 unless raised in Settings → Analyst; a local one gets a ceiling picked with
+    the trials script. It sizes history only and never refuses a send. Its ruling goes into
+    decision 21 when designed.
+  - [ ] Finding images: a tool that returns a filter's count as a gallery link chip, so the
+    app finds and the model picks the filter; paging on `sample_captions`, whose same filter
+    now always returns the same 20; the label and detection filters added to the tools'
+    filter; and the tool result and turn caps (`TOOL_RESULT_MAX_CHARS`,
+    `TOOL_TURN_MAX_CHARS`) scaled with the window, with the history budget above.
+  - [ ] The action snapshot setting (ruling 5): small and independent of the rest.
+  - [ ] The label action: create, apply and remove, with its own Undo and no snapshot
+    (rulings 2 and 3).
+  - [ ] Images in the chat, attached and through `view_images` (ruling 1), with a per-model
+    vision check.
+  - [ ] The "look for X" action (ruling 4), after the label action, since its matches become
+    a label.
 - [ ] The final PR from `feat/analyst` to `main`, with the user docs complete.
 
 ## Waiting

@@ -242,3 +242,31 @@ def test_a_model_removed_before_the_job_upscales_nothing(fake_llm, tmp_path, mon
             assert calls == []
 
     run(scenario())
+
+
+def test_images_already_at_the_target_are_left_out(fake_llm, tmp_path, monkeypatch):
+    # A filter can hold an image past the target: upscaling it only to shrink it back
+    # would overwrite it smaller or lossier than it was (the Opus review of PR #240).
+    _models(tmp_path, monkeypatch, "4x_test.pth")
+    calls = _record(monkeypatch)
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            from backend.tests.conftest import png_bytes, upload_image
+            from backend.tests.test_chat_label_action import _filter_number
+
+            ds, _prov, chat_id = await _setup(env)
+            await _versioning(env, "auto")
+            big = await upload_image(env, ds["id"], name="big.png", data=png_bytes(size=(1600, 1200)))
+            f = await _filter_number(env, chat_id, {})
+            a = await _upscale_card(env, fake_llm, chat_id, f"upscale filter:{f}")
+            assert a["count_at_proposal"] == 1 and a["title"] == "Upscale 1 image"
+            p = await _preview(env, chat_id, a["id"])
+            assert big["id"] not in p["sample_ids"] and len(p["sample_ids"]) == 1
+            assert any("already at the target are left out" in n for n in p["detail"]["notes"])
+            r = await _confirm(env, chat_id, a["id"], 1, detail=p["detail"], snapshot=True)
+            assert r.status_code == 200, r.text
+            await wait_for_job(env, r.json()["job_id"])
+            assert big["id"] not in calls[0]["image_ids"] and len(calls[0]["image_ids"]) == 1
+
+    run(scenario())

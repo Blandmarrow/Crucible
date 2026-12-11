@@ -178,6 +178,8 @@ class ActionPreviewOut(BaseModel):
     # meaning the card shows both buttons. `snapshot_refusal` is the versioning-off
     # message for a value whose one plan is a snapshot.
     snapshot_key: str | None = None
+    # The value of that choice that overwrites the originals ("replace").
+    snapshot_asks: str | None = None
     snapshot_plans: dict[str, list[bool]] | None = None
     snapshot_refusal: str | None = None
     versioning_mode: str

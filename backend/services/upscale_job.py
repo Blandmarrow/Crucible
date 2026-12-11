@@ -70,7 +70,8 @@ async def start_upscale_job(
         suffix=lambda: scale_suffix(model_path),
         process=_process,
         history_op="upscale",
-        history_params={"model": Path(model_path).name},
+        history_params={"model": Path(model_path).name,
+                        **({"target_short_side": target_short_side} if target_short_side else {})},
     )
     await job_queue.enqueue(job, run_image_edit_job, image_ids=image_ids, replace=replace, spec=spec)
     return job

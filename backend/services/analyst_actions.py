@@ -1198,12 +1198,30 @@ async def _short_sides(db: AsyncSession, ids: list[str]) -> list[int]:
     return out
 
 
+async def _upscale_ids(db: AsyncSession, dataset_id: str, s: Scope) -> list[str]:
+    """The scope's images whose short side is below the target, in the scope's order. A
+    finding's are all below it already; a filter or image scope can hold images past it,
+    and upscaling one only to shrink it back would be a lossy round trip (the Opus review
+    of PR #240)."""
+    ids = await _filter_ids(db, dataset_id, s)
+    target, _own = await _upscale_target(db, dataset_id)
+    below: set[str] = set()
+    for chunk in chunked(ids, 900):
+        below.update((await db.execute(select(Image.id).where(
+            Image.id.in_(chunk), func.min(Image.width, Image.height) < target))).scalars().all())
+    return [i for i in ids if i in below]
+
+
+async def _upscale_count(db: AsyncSession, dataset_id: str, s: Scope) -> int:
+    return len(await _upscale_ids(db, dataset_id, s))
+
+
 async def _upscale_choices(db: AsyncSession, dataset_id: str, s: Scope) -> list[ChoiceOut]:
     models = _upscale_models()
     if not models:
         return []
     target, _own = await _upscale_target(db, dataset_id)
-    sides = await _short_sides(db, await _filter_ids(db, dataset_id, s))
+    sides = await _short_sides(db, await _upscale_ids(db, dataset_id, s))
     options = []
     for m in models:
         scale = m.get("scale")
@@ -1240,7 +1258,8 @@ async def _upscale_detail(db: AsyncSession, dataset_id: str, s: Scope) -> dict:
     notes = [f"Each result is shrunk so its short side is {target} px, {whose}, never enlarged past "
              "what the model made."]
     if s.kind != "finding":
-        notes.insert(0, f"The images: {s.words()}.")
+        notes.insert(0, f"The images: {s.words()}, those with a short side under {target} px; any "
+                        "already at the target are left out.")
     return {"target_short_side": target, "verb": "upscale", "notes": notes}
 
 
@@ -1255,8 +1274,8 @@ async def _upscale_execute(db: AsyncSession, dataset_id: str, s: Scope, ids: lis
                                        "upscaled; ask again.")
     target = int(confirmed.get("target_short_side") or (await _upscale_target(db, dataset_id))[0])
     replace = choice.get("mode") == "replace"
-    # The request the Upscale page would send, so a retry from the Logs page rebuilds the
-    # same job, tagged as this action's work (`_in_flight`).
+    # The request the Upscale page would send, tagged as this action's work (`_in_flight`).
+    # `batch_upscale` has no retry handler, so the Logs page offers no Retry for it.
     body = UpscaleRunRequest(dataset_id=dataset_id, image_ids=ids, model_path=picked["path"], replace=replace,
                              target_short_side=target)
     job = await upscale_job.start_upscale_job(
@@ -1334,6 +1353,8 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
         choices=_upscale_choices,
         detail=_upscale_detail,
         refusals=_upscale_refusals,
+        scope_count=_upscale_count,
+        scope_ids=_upscale_ids,
         scopes=frozenset({"finding", "filter", "images"}),
         queues_job=True,
         asks=("mode", "replace"),
@@ -1790,6 +1811,7 @@ async def _preview(db: AsyncSession, chat: Chat, a: ChatAction) -> dict:
         "detail": await action.detail_for(db, chat.dataset_id, s),
         "snapshot": snapshot,
         "snapshot_key": action.asks[0] if action.asks else None,
+        "snapshot_asks": action.asks[1] if action.asks else None,
         "snapshot_plans": plans,
         "snapshot_refusal": _versioning_off_msg(action) if plans is not None and mode == "off" else None,
         "refusals": refusals,
@@ -2069,6 +2091,7 @@ async def _attempt(action_id: int, title: str, job_id: str, snapshot: bool) -> O
         action = ACTIONS[a.action]
         if snapshot and await _versioning_mode(s) == "off":
             way_out = ("" if action.snapshot == "always" else
+                       " Turn it back on and ask again." if action.asks is not None else
                        " Turn it back on, or turn off \"Take a snapshot before each action\" in "
                        "Settings \u2192 Analyst, and ask again.")
             raise _Refused("Versioning was turned off before the action ran. Nothing was done." + way_out)

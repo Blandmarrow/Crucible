@@ -157,7 +157,7 @@ function ActionCard({ chatId, datasetId, action: a, onShowImages }: {
           ) : (
             <button className="btn sm primary" aria-describedby={titleId} disabled={off}
               onClick={() => preview && confirm.mutate({ p: preview, snapshot: plans[0] })}>
-              {preview?.snapshot_key && plans[0] === false && pickedValue(preview, picked) === "replace"
+              {preview?.snapshot_key && plans[0] === false && pickedValue(preview, picked) === preview.snapshot_asks
                 ? `${capitalize(verb)} without a snapshot` : "Confirm"}
             </button>
           );
@@ -257,14 +257,14 @@ const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 /** What the card says about the snapshot, for the choice picked now. */
 function SnapshotPlan({ preview: p, picked }: { preview: ActionPreview; picked: Record<string, string> }) {
   const plans = snapshotPlans(p, picked);
-  const replacing = !!p.snapshot_key && pickedValue(p, picked) === "replace";
+  const replacing = !!p.snapshot_key && pickedValue(p, picked) === p.snapshot_asks;
   let words: string;
   let warn = false;
   if (plans.length === 0) {
     words = p.snapshot_refusal ?? "Versioning is off.";
     warn = true;
   } else if (plans.length === 2) {
-    words = "Take a snapshot first? Without one, the originals are overwritten for good.";
+    words = "Take a snapshot first? Without one, this action cannot be undone from the Versions page.";
   } else if (plans[0]) {
     words = `A snapshot is taken first, so you can restore what it changes.${
       p.versioning_mode === "manual" ? " It reads every file first, so a large dataset waits on it." : ""}`;

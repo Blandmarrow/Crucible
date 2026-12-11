@@ -95,6 +95,8 @@ def upscale_image_sync(
             img = ImageOps.exif_transpose(img)
             if img.mode != "RGB":
                 img = img.convert("RGB")
+            # The floor for `target_short_side`: an upscale never ends smaller than it began.
+            src_short_side = min(img.size)
 
             arr = np.array(img, dtype=np.float32) / 255.0  # HWC [0,1]
             tensor = torch.from_numpy(arr).permute(2, 0, 1).unsqueeze(0).to(device)  # NCHW
@@ -119,7 +121,10 @@ def upscale_image_sync(
     if target_width or target_height:
         result_img = _resize_to_target(result_img, target_width, target_height)
     if target_short_side:
-        result_img = _shrink_to_short_side(result_img, target_short_side)
+        # Never below the source's own short side: an image already past the target (a
+        # filter scope can hold one, and a 1x restoration model never enlarges) would
+        # otherwise be overwritten smaller than it was (the Opus review of PR #240).
+        result_img = _shrink_to_short_side(result_img, max(target_short_side, src_short_side))
 
     out_path = src if replace else dest
     fmt, out_path = normalize_image_format(Path(src).suffix, out_path)

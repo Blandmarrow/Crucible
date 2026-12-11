@@ -185,6 +185,8 @@ export interface ActionPreview {
    *  buttons. `snapshot_refusal` is shown for a value whose one plan is a snapshot while
    *  versioning is off. */
   snapshot_key: string | null;
+  /** The value of that choice that overwrites the originals ("replace"). */
+  snapshot_asks: string | null;
   snapshot_plans: Record<string, boolean[]> | null;
   snapshot_refusal: string | null;
   versioning_mode: string;

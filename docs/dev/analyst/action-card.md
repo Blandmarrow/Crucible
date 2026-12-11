@@ -73,5 +73,6 @@ plans for the value picked now (`snapshotPlans`). Two show "Snapshot, then upsca
 "Upscale without a snapshot", the verb from the detail; one plan of no snapshot on Replace
 names that on its single button, and with versioning off the line warns, in warning colour,
 that the originals cannot be recovered; a value whose one plan is a snapshot while
-versioning is off shows `snapshot_refusal` and no button. The upscale job it hands on is
+versioning is off shows `snapshot_refusal` and a disabled Confirm. Which value overwrites
+the originals is the server's `snapshot_asks`, never a name the card assumes. The upscale job it hands on is
 followed like the others (`UPSCALING`, `result.upscale_job_id`).

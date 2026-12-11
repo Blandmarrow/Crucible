@@ -85,21 +85,3 @@ deletes its entry below and adds a paragraph to the top of that record.
   heading inside § What gets sent), and `docs/analyst-suggestions.md` links
   `#what-gets-sent`. § Which model to use names **Check tool support**, so it wants a link
   to the new file's § Tools. Add a README Docs-table row.
-
-## docs/dev/analyst/actions.md
-
-- **Moves:** § The job, with § Stopping the job and § Two actions on one finding (about
-  1,090 words), to `action-job.md`; § The card (about 600) to `action-card.md`
-- **New file:** docs/dev/analyst/action-job.md, "The action job": what runs between Confirm
-  and the outcome; docs/dev/analyst/action-card.md, "The action card": how the chat shows
-  and refreshes an action. Both rows go in `docs/dev/analyst.md`'s routing table, not
-  CLAUDE.md, which sits at its own budget.
-- **Why here:** 347 words over on 2026-12-11, after batch D1's § The snapshot setting and its review. What
-  stays (the block, the registry, preview and confirm, the setting, tests) is the contract an
-  action is written against, about 2,050 words, under 60%. The job alone leaves about 2,650,
-  which is not. Batch D2 appends scopes, inline actions and Undo here, so split first, at
-  D2's start.
-- **Watch for:** `§ The job`, `§ Stopping the job`, `§ Two actions on one finding` and
-  `§ The card` are cited from `action-kinds.md`, `chat-ui.md` and the code's comments and
-  docstrings; grep `actions.md` and `§` before and after. The tests paragraph names the stop
-  and in-flight tests, which then belong with the job.

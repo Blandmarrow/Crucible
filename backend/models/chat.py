@@ -246,7 +246,15 @@ class ChatAction(Base):
     # Order within the reply's block.
     seq: Mapped[int] = mapped_column(Integer, nullable=False)
     action: Mapped[str] = mapped_column(String(32), nullable=False)
-    finding_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    # What the action acts on (follow-up batch D): a finding (`finding_id`), a filter the
+    # chat numbered (`scope_refs={"filter": n}`) or images it numbered
+    # (`scope_refs={"images": [n, ...]}`), named by numbers so the model still writes no
+    # path or id. `finding_id` is NULL for the other two.
+    scope_kind: Mapped[str] = mapped_column(String(16), nullable=False, default="finding", server_default="finding")
+    finding_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    scope_refs: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
+    # The action's one argument from the reply, cleaned: a label action's label name.
+    arg: Mapped[str | None] = mapped_column(String(64), nullable=True)
     count_at_proposal: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     choice: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending", server_default="pending")
@@ -291,3 +299,29 @@ class LlmUsage(Base):
     # Whether the provider counted as billed at call time; only billed calls meet a budget.
     billed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+class ChatActionChange(Base):
+    """What an action that keeps its own undo changed, one row per change (follow-up batch
+    D, decision 21's batch D amendment, ruling 4): the label actions record each label
+    they added to or took from an image, and a label they created; E's caption edits will
+    record each caption's text before and the hash of the one they wrote. Undo reads
+    these and nothing else, so it reverses exactly what the action did.
+
+    **No foreign key to the image or the label**, as the labels mirror has none: a
+    snapshot restore can bring an image back under its old id, and a label deleted
+    since must not take the record with it. The action cascades.
+    """
+
+    __tablename__ = "chat_action_changes"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    action_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("chat_actions.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    # `label_added`, `label_removed`, `label_created`; later `caption`.
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    image_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    label_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    before: Mapped[str | None] = mapped_column(Text, nullable=True)
+    after_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)

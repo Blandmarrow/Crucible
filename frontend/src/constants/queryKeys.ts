@@ -129,8 +129,9 @@ export function invalidateDatasetContentScope(qc: QueryClient, datasetId: string
 /**
  * Every query whose data depends on which labels are attached to which images.
  *
- * There are four writers — the Settings vocabulary panel, the detail-page panel,
- * the detail-view hotkey and the gallery's bulk toolbar — which is exactly the
+ * There are five writers — the Settings vocabulary panel, the detail-page panel,
+ * the detail-view hotkey, the gallery's bulk toolbar and the analyst's label
+ * actions (their Confirm and Undo, `ActionList`) — which is exactly the
  * drift this file exists to prevent. A label write moves the vocabulary itself
  * (`["labels"]`, including every `usage_count`), the grid rows that carry the
  * dots (`["images", datasetId]`), the open detail pane (`["image"]`), the chip

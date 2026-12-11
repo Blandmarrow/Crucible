@@ -5,7 +5,7 @@ import { createDatasetViaApi, uploadViaApi } from './helpers'
 // reply: `score unscored_technical` and `score unscored_aesthetic`. Confirmed with
 // versioning on, an action takes a snapshot, queues its score job and shows both; with
 // versioning off, the card says why and Confirm stays off. See
-// docs/dev/analyst/actions.md § The card.
+// docs/dev/analyst/action-card.md § The card.
 //
 // The score job itself needs torch, which the e2e runner does not have, so it may fail
 // here: the journey checks the card *reports* the job's end, whichever it is. The

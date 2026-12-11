@@ -117,7 +117,7 @@ export const SETTING_FIELD_LABELS: Record<SettingField, string> = {
   license: "the default licence",
 };
 
-export type ActionStatus = "pending" | "rejected" | "running" | "done" | "partial" | "failed" | "stale";
+export type ActionStatus = "pending" | "rejected" | "running" | "done" | "partial" | "failed" | "stale" | "undone";
 
 /** One action a reply proposed, run only when the user confirms it, after a snapshot
  *  unless the user's setting says not (docs/dev/analyst/actions.md). */
@@ -125,7 +125,14 @@ export interface Action {
   id: number;
   seq: number;
   action: string;
-  finding_id: string;
+  /** What it acts on: a finding, a filter number or image numbers (batch D). */
+  scope_kind: "finding" | "filter" | "images";
+  finding_id: string | null;
+  scope_refs: { filter?: number; images?: number[] } | null;
+  /** A label action's label name. */
+  arg: string | null;
+  /** Done, by an action with its own Undo (the label actions). */
+  undoable: boolean;
   /** The heading at the count the reply proposed; a pending card's preview has the
    *  count as it is now. */
   title: string;
@@ -167,6 +174,12 @@ export interface ActionPreview {
   choices: ActionChoice[];
   /** `score`: `{checks: string[]}`; any action may add `notes: string[]`, shown as they are. */
   detail: Record<string, unknown>;
+  /** The card's thumbnails: the first 12 images, or all of an image scope (at most 100). */
+  sample_ids: string[];
+  /** Crucible's words for a filter or image scope ("filter 3"); null for a finding. */
+  scope_words: string | null;
+  /** The action has its own Undo on the card, and takes no snapshot. */
+  undo: boolean;
   versioning_mode: string;
   /** Whether confirming now would take a snapshot first: the Settings → Analyst setting,
    *  or always for the action that deletes files. Sent back with Confirm. */

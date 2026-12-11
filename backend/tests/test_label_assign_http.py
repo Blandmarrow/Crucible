@@ -9,6 +9,7 @@ client-side set that can go stale and `useSelectionStore` spans datasets.
 """
 from backend.models import Image, Label
 from backend.routers import images as images_router
+from backend.services import label_service
 from backend.tests.conftest import API, api_env, run
 
 
@@ -169,14 +170,14 @@ def test_a_600_image_assign_crosses_a_chunk_boundary(tmp_path, monkeypatch):
     rows.
     """
     async def scenario():
-        from backend.routers import labels as labels_router
 
         async with api_env(tmp_path) as env:
             ds = await env.create_dataset("d")
             ids = await _seed(env, ds["id"], 600)
             fx = await _label(env, "fx")
             reject = await _label(env, "reject")
-            monkeypatch.setattr(labels_router, "ROWS_PER_STATEMENT", 101)
+            # The chunking lives in the service the route and the analyst share.
+            monkeypatch.setattr(label_service, "ROWS_PER_STATEMENT", 101)
 
             r = await env.client.post(
                 f"{API}/labels/assign", json={"image_ids": ids, "add": [fx, reject]}
@@ -210,13 +211,12 @@ def test_a_repeated_label_id_does_not_blow_the_bind_ceiling(tmp_path, monkeypatc
     is shrunk here so the arithmetic is visible without a 20,000-entry body.
     """
     async def scenario():
-        from backend.routers import labels as labels_router
 
         async with api_env(tmp_path) as env:
             ds = await env.create_dataset("d")
             ids = await _seed(env, ds["id"], 20)
             fx = await _label(env, "fx")
-            monkeypatch.setattr(labels_router, "ROWS_PER_STATEMENT", 10)
+            monkeypatch.setattr(label_service, "ROWS_PER_STATEMENT", 10)
 
             r = await env.client.post(
                 f"{API}/labels/assign", json={"image_ids": ids, "add": [fx] * 50}

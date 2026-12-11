@@ -17,6 +17,7 @@ import asyncio
 import contextlib
 import contextvars
 import hashlib
+import json
 import logging
 import re
 from collections.abc import Awaitable, Callable, Iterator
@@ -27,7 +28,7 @@ from fastapi import HTTPException
 from sqlalchemy import and_, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.models import BackgroundJob, Chat, ChatAction, ChatMessage, Image
+from backend.models import BackgroundJob, Chat, ChatAction, ChatActionChange, ChatMessage, Image
 from backend.schemas.chat import ActionConfirm, ChoiceOptionOut, ChoiceOut
 from backend.schemas.health import Finding
 from backend.services import health_service
@@ -46,11 +47,28 @@ BLOCK_RE = re.compile(
     re.DOTALL | re.IGNORECASE | re.MULTILINE,
 )
 _LIST_MARKER = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+")
+# The most image numbers one line may name; more is a filter's job (batch D, ruling 2).
+MAX_SCOPE_IMAGES = 100
 # `[[finding:id]]`, `finding:id` or a bare id; the id as `health_service` writes them.
 _FINDING = r"(?:\[\[\s*finding\s*:\s*(?P<a>[a-z0-9_]+)\s*\]\]|finding\s*:\s*(?P<b>[a-z0-9_]+)|(?P<c>[a-z0-9_]+))"
+# `[[filter:3]]` or `filter:3`, a number the chat gave out (batch D, ruling 2).
+_FILTER = r"(?:\[\[\s*filter\s*:\s*(?P<f1>\d{1,6})\s*\]\]|filter\s*:\s*(?P<f2>\d{1,6}))"
+# `images:4,7,12` (or `image:4`, spaces allowed), or `[[image:4]] [[image:7]]`.
+# Between two numbers the separator is a comma or a space, **never nothing**: with an
+# optional separator `\d{1,6}` twice in a row can split one run of digits any number of
+# ways, and 101 numbers took minutes to refuse (found by this file's test, 2026-12-11).
+# Between chips it may be nothing, since the brackets mark where each ends. Neither puts
+# two runs of spaces side by side (see `_line_re`).
+_IMG_CHIP = r"\[\[\s*image\s*:\s*\d{1,6}\s*\]\]"
+_IMAGES = (rf"(?P<imgs>images?\s*:\s*\d{{1,6}}(?:(?:\s*,\s*|\s+)\d{{1,6}}){{0,{MAX_SCOPE_IMAGES - 1}}}"
+           rf"|{_IMG_CHIP}(?:\s*(?:,\s*)?{_IMG_CHIP}){{0,{MAX_SCOPE_IMAGES - 1}}})")
+# A label action's name in quotes, straight or curly: no quote or line break inside.
+_ARG = r"[\"\u201c](?P<arg>[^\"\u201c\u201d\r\n]{1,64})[\"\u201d]"
 
 # One reply proposes a few actions, not a plan of work.
 MAX_ACTIONS = 5
+# A pending card's thumbnails; an image scope shows all of its (at most 100).
+SAMPLE_IDS = 12
 
 VERSIONING_OFF_MSG = ("Versioning is off, and this action takes a snapshot first. Turn versioning on in Settings, "
                       "or turn off \"Take a snapshot before each action\" in Settings \u2192 Analyst.")
@@ -84,6 +102,41 @@ class Outcome:
     not_done: int = 0
 
 
+@dataclass
+class Scope:
+    """What an action acts on (decision 21's batch D amendment, ruling 2): a finding, a
+    filter the chat numbered, or images it numbered, plus the action's one argument (a
+    label action's name). Resolved against the chat each time, so the numbers mean what
+    the chat gave out and an image gone since drops out.
+
+    Built from a row without resolving (`from_row`) it names itself for a title; only a
+    resolved one carries the finding, the spec or the image ids."""
+    kind: str  # finding | filter | images
+    finding_id: str | None = None
+    refs: dict | None = None
+    arg: str | None = None
+    finding: Finding | None = None
+    spec: dict | None = None
+    image_ids: list[str] | None = None
+
+    @classmethod
+    def from_row(cls, a: ChatAction) -> "Scope":
+        return cls(kind=a.scope_kind or "finding", finding_id=a.finding_id, refs=a.scope_refs, arg=a.arg)
+
+    def words(self) -> str:
+        """Crucible's words for the scope, never the model's: "filter 3", "images 4, 7 and 12"."""
+        if self.kind == "filter":
+            return f"filter {(self.refs or {}).get('filter')}"
+        if self.kind == "images":
+            ns = [str(n) for n in (self.refs or {}).get("images") or []]
+            return "image " + ns[0] if len(ns) == 1 else "images " + ", ".join(ns[:-1]) + " and " + ns[-1]
+        return f"the finding {self.finding_id}"
+
+    def same_as(self, a: ChatAction) -> bool:
+        return (a.scope_kind or "finding") == self.kind and a.finding_id == self.finding_id \
+            and (a.scope_refs or None) == (self.refs or None) and a.arg == self.arg
+
+
 @dataclass(frozen=True)
 class Action:
     """One action the analyst can propose. A closed registry, like
@@ -109,7 +162,18 @@ class Action:
       the finding is refused while the first is in flight (`_in_flight`).
     - `snapshot`: "setting" takes one when the user's setting says so (on by default);
       "always" takes one whatever it says, for the action that deletes files (ruling 5
-      of 2026-12-10). Decided by `_snapshot_plan` and pinned at confirm.
+      of 2026-12-10); "never" for an action with its own `undo`. Decided by
+      `_snapshot_plan` and pinned at confirm.
+    - `scopes`: what a line may name (batch D, ruling 2). An action that takes only
+      `finding` gets the `Finding` in each callable, as before; one that takes more gets
+      the `Scope`, and its `title` is `title(scope, n)`.
+    - `clean_arg`: an action that takes a quoted argument cleans it at `store`; None
+      drops the line. `needs`: privacy categories that must be on for the prompt to
+      offer it (a label name is a tag, ruling 3).
+    - `inline`: runs inside confirm's request, with no job and no snapshot, for work of
+      milliseconds that the one-worker queue would hold behind a long job (ruling 3).
+    - `undo`: reverses exactly what the action recorded in `chat_action_changes`
+      (ruling 4); the card offers it once the action is `done`.
     """
     name: str
     findings: frozenset[str]
@@ -123,21 +187,43 @@ class Action:
     refusals: Callable[[AsyncSession, str, Finding], Awaitable[list[str]]] | None = None
     queues_job: bool = False
     snapshot: str = "setting"
+    scopes: frozenset[str] = frozenset({"finding"})
+    clean_arg: Callable[[AsyncSession, str], Awaitable[str | None]] | None = None
+    needs: frozenset[str] = frozenset()
+    inline: bool = False
+    undo: Callable[..., Awaitable[dict]] | None = None
 
-    async def count(self, db: AsyncSession, dataset_id: str, f: Finding) -> int:
-        return await (self.scope_count or _filter_count)(db, dataset_id, f)
+    @property
+    def scoped(self) -> bool:
+        """Takes more than a finding, so its callables get the `Scope`."""
+        return self.scopes != frozenset({"finding"})
 
-    async def ids(self, db: AsyncSession, dataset_id: str, f: Finding) -> list[str]:
-        return await (self.scope_ids or _filter_ids)(db, dataset_id, f)
+    def _x(self, s: Scope):
+        return s if self.scoped else s.finding
 
-    async def choices_for(self, db: AsyncSession, dataset_id: str, f: Finding) -> list[ChoiceOut]:
-        return await self.choices(db, dataset_id, f) if self.choices else []
+    def title_for(self, s: Scope, n: int) -> str:
+        return self.title(s, n) if self.scoped else self.title(s.finding_id, n)
 
-    async def detail_for(self, db: AsyncSession, dataset_id: str, f: Finding) -> dict:
-        return await self.detail(db, dataset_id, f) if self.detail else {}
+    async def count(self, db: AsyncSession, dataset_id: str, s: Scope) -> int:
+        return await (self.scope_count or _filter_count)(db, dataset_id, self._x(s))
 
-    async def refusals_for(self, db: AsyncSession, dataset_id: str, f: Finding) -> list[str]:
-        return await self.refusals(db, dataset_id, f) if self.refusals else []
+    async def ids(self, db: AsyncSession, dataset_id: str, s: Scope) -> list[str]:
+        return await (self.scope_ids or _filter_ids)(db, dataset_id, self._x(s))
+
+    async def choices_for(self, db: AsyncSession, dataset_id: str, s: Scope) -> list[ChoiceOut]:
+        return await self.choices(db, dataset_id, self._x(s)) if self.choices else []
+
+    async def detail_for(self, db: AsyncSession, dataset_id: str, s: Scope) -> dict:
+        detail = await self.detail(db, dataset_id, self._x(s)) if self.detail else {}
+        if self.scoped:
+            # Exactly which images, as the file actions pin theirs: a filter's count can
+            # stay the same while its images change, and the work must be on the images
+            # the card showed.
+            detail = {**detail, "scope_key": _ids_key(await self.ids(db, dataset_id, s))}
+        return detail
+
+    async def refusals_for(self, db: AsyncSession, dataset_id: str, s: Scope) -> list[str]:
+        return await self.refusals(db, dataset_id, self._x(s)) if self.refusals else []
 
 
 # --- Scope -------------------------------------------------------------------------------
@@ -146,25 +232,35 @@ class Action:
 # amendment of 2026-11-19).
 
 
-def _params(dataset_id: str, f: Finding):
+def _spec(x: Finding | Scope) -> dict:
+    if isinstance(x, Scope):
+        return dict(x.spec or {}) if x.finding is None else x.finding.filter_spec.model_dump(exclude_none=True)
+    return x.filter_spec.model_dump(exclude_none=True)
+
+
+def _params(dataset_id: str, x: Finding | Scope):
     from backend.schemas.image import ImageIdsParams
 
-    return ImageIdsParams(dataset_id=dataset_id, **f.filter_spec.model_dump(exclude_none=True))
+    return ImageIdsParams(dataset_id=dataset_id, **_spec(x))
 
 
-def _filtered(query, dataset_id: str, f: Finding):
+def _filtered(query, dataset_id: str, f: Finding | Scope):
     from backend.routers.images import _apply_image_filters
 
     return _apply_image_filters(query, _params(dataset_id, f))
 
 
-async def _filter_count(db: AsyncSession, dataset_id: str, f: Finding) -> int:
+async def _filter_count(db: AsyncSession, dataset_id: str, f: Finding | Scope) -> int:
+    if isinstance(f, Scope) and f.kind == "images":
+        return len(f.image_ids or [])
     return int(await db.scalar(_filtered(select(func.count(Image.id)), dataset_id, f)) or 0)
 
 
-async def _filter_ids(db: AsyncSession, dataset_id: str, f: Finding) -> list[str]:
+async def _filter_ids(db: AsyncSession, dataset_id: str, f: Finding | Scope) -> list[str]:
     from backend.routers.images import _ordered_ids_query
 
+    if isinstance(f, Scope) and f.kind == "images":
+        return list(f.image_ids or [])
     return list((await db.execute(_ordered_ids_query(_params(dataset_id, f)))).scalars().all())
 
 
@@ -174,7 +270,7 @@ def _cap() -> int:
     return SELECT_ALL_ID_CAP
 
 
-def _plural(n: int, word: str) -> str:
+def _plural(n: int, word: str = "image") -> str:
     return f"{n} {word}{'' if n == 1 else 's'}"
 
 
@@ -881,6 +977,187 @@ async def _check_execute(
     return Outcome("done", result={"images": len(ids), "model": picked.label, "check_job_id": res["job_id"]})
 
 
+# --- add_label and remove_label (batch D2) ----------------------------------------------
+# Rulings 2 and 3 of 2026-12-10 and the batch D amendment: on a finding, a filter or
+# images the chat numbered; run at confirm with no job and no snapshot; their own Undo,
+# from `chat_action_changes`. Through `label_service`, the code `POST /labels/assign` runs.
+
+
+def _add_label_title(s: Scope, n: int) -> str:
+    return f'Add the label "{s.arg}" to {_plural(n)}'
+
+
+def _remove_label_title(s: Scope, n: int) -> str:
+    return f'Remove the label "{s.arg}" from {_plural(n)}'
+
+
+async def _clean_new_label(db: AsyncSession, name: str) -> str | None:
+    """A name the label rules accept, existing or not: blank or too long drops the line.
+    An existing label is named in its own spelling, as labels match case-insensitively."""
+    from backend.services import label_service
+
+    try:
+        clean = label_service.clean_label_name(name)
+    except HTTPException:
+        return None
+    label = await label_service.label_by_name(db, clean)
+    return label.name if label is not None else clean
+
+
+async def _clean_existing_label(db: AsyncSession, name: str) -> str | None:
+    """An existing label's own spelling; a name no label has drops the line."""
+    from backend.services import label_service
+
+    label = await label_service.label_by_name(db, name)
+    return label.name if label is not None else None
+
+
+async def _with_label(db: AsyncSession, ids: list[str], label_id: str) -> set[str]:
+    """Which of `ids` carry the label."""
+    from backend.models.label import ImageLabel
+
+    out: set[str] = set()
+    for chunk in chunked(ids, 900):
+        out.update((await db.execute(select(ImageLabel.image_id).where(
+            ImageLabel.image_id.in_(chunk), ImageLabel.label_id == label_id))).scalars().all())
+    return out
+
+
+async def _remove_label_ids(db: AsyncSession, dataset_id: str, s: Scope) -> list[str]:
+    """The scope's images that carry the label: only those can lose it."""
+    from backend.services import label_service
+
+    ids = await _filter_ids(db, dataset_id, s)
+    label = await label_service.label_by_name(db, s.arg or "")
+    if label is None or not ids:
+        return []
+    have = await _with_label(db, ids, label.id)
+    return [i for i in ids if i in have]
+
+
+async def _remove_label_count(db: AsyncSession, dataset_id: str, s: Scope) -> int:
+    return len(await _remove_label_ids(db, dataset_id, s))
+
+
+async def _label_scope_note(db: AsyncSession, s: Scope) -> list[str]:
+    if s.kind == "filter":
+        from backend.services import analyst_refs
+
+        return [f"The images: {s.words()}, {analyst_refs.describe_filter(s.spec or {})}."]
+    if s.kind == "images":
+        return [f"The images: {s.words()}."]
+    return []
+
+
+async def _add_label_detail(db: AsyncSession, dataset_id: str, s: Scope) -> dict:
+    from backend.services import label_service
+
+    label = await label_service.label_by_name(db, s.arg or "")
+    notes = await _label_scope_note(db, s)
+    if label is None:
+        notes.append(f'Creates the new label "{s.arg}". Labels are shared by all datasets.')
+    else:
+        already = len(await _with_label(db, await _filter_ids(db, dataset_id, s), label.id))
+        if already:
+            notes.append(f"{_plural(already)} already {'has' if already == 1 else 'have'} it, and "
+                         f"{'is' if already == 1 else 'are'} left as {'it is' if already == 1 else 'they are'}.")
+    return {"label_id": label.id if label is not None else "new", "notes": notes}
+
+
+async def _remove_label_detail(db: AsyncSession, dataset_id: str, s: Scope) -> dict:
+    from backend.services import label_service
+
+    label = await label_service.label_by_name(db, s.arg or "")
+    return {"label_id": label.id if label is not None else None, "notes": await _label_scope_note(db, s)}
+
+
+def _label_changed(confirmed: dict, label_id: str) -> bool:
+    return confirmed.get("label_id") not in (None, label_id)
+
+
+async def _add_label_execute(db: AsyncSession, dataset_id: str, s: Scope, ids: list[str], choice: dict, *,
+                             action_id: int, confirmed: dict) -> Outcome:
+    from backend.services import label_service
+
+    label = await label_service.label_by_name(db, s.arg or "")
+    created = label is None
+    if created:
+        if confirmed.get("label_id") != "new":
+            return Outcome("failed", error="The label was deleted since the card was shown. Nothing was done.")
+        label = await label_service.create_label_row(db, label_service.clean_label_name(s.arg or ""))
+        db.add(ChatActionChange(action_id=action_id, kind="label_created", label_id=label.id))
+    elif _label_changed(confirmed, label.id):
+        return Outcome("failed", error="The label changed since the card was shown. Nothing was done.")
+    res = await label_service.assign(db, ids, [label.id], [], record=True)
+    db.add_all(ChatActionChange(action_id=action_id, kind="label_added", image_id=i, label_id=lid)
+               for i, lid in res.added_pairs)
+    summary = f'Added the label "{label.name}" to {_plural(res.added)}'
+    if len(res.images) > res.added:
+        summary += f"; {len(res.images) - res.added} already had it"
+    summary += "." + (f' The label "{label.name}" is new.' if created else "")
+    return Outcome("done", result={"label_id": label.id, "label": label.name, "added": res.added,
+                                   "created": created, "summary": summary})
+
+
+async def _remove_label_execute(db: AsyncSession, dataset_id: str, s: Scope, ids: list[str], choice: dict, *,
+                                action_id: int, confirmed: dict) -> Outcome:
+    from backend.services import label_service
+
+    label = await label_service.label_by_name(db, s.arg or "")
+    if label is None or _label_changed(confirmed, label.id):
+        return Outcome("failed", error="The label changed since the card was shown. Nothing was done.")
+    res = await label_service.assign(db, ids, [], [label.id], record=True)
+    db.add_all(ChatActionChange(action_id=action_id, kind="label_removed", image_id=i, label_id=lid)
+               for i, lid in res.removed_pairs)
+    return Outcome("done", result={"label_id": label.id, "label": label.name, "removed": res.removed,
+                                   "summary": f'Removed the label "{label.name}" from {_plural(res.removed)}.'})
+
+
+async def _label_undo(db: AsyncSession, chat: Chat, a: ChatAction) -> dict:
+    """Ruling 3 of 2026-12-10, exactly: take the label off only the images the action
+    put it on, put it back only on the images the action took it from (and still in this
+    chat's dataset), and delete a label the action created only if nothing uses it by
+    then. A label edited by hand since is left as it is: an image the user took it off
+    is not touched, and nothing outside the record is."""
+    from backend.models.label import Label
+    from backend.services import label_service
+
+    rows = (await db.execute(select(ChatActionChange).where(ChatActionChange.action_id == a.id))).scalars().all()
+    # An add that found the label on every image recorded nothing, but its result still
+    # names the label: "deleted since" would be false.
+    label_id = next((r.label_id for r in rows if r.label_id), None) or (a.result or {}).get("label_id")
+    label = await db.get(Label, label_id) if label_id else None
+    if label is None:
+        return {"undo_summary": "The label was deleted since, so there was nothing to take back."}
+    added = [r.image_id for r in rows if r.kind == "label_added" and r.image_id]
+    removed = [r.image_id for r in rows if r.kind == "label_removed" and r.image_id]
+    taken = put = 0
+    if added:
+        taken = (await label_service.assign(db, added, [], [label.id])).removed
+    if removed:
+        here = list((await db.execute(select(Image.id).where(
+            Image.id.in_(removed), Image.dataset_id == chat.dataset_id))).scalars().all())
+        if here:
+            put = (await label_service.assign(db, here, [label.id], [])).added
+    deleted = False
+    if any(r.kind == "label_created" for r in rows) and await label_service.usage_count(db, label.id) == 0:
+        await db.delete(label)
+        deleted = True
+    parts = []
+    if added:
+        parts.append(f'Took the label "{label.name}" off {_plural(taken)}')
+        if taken < len(added):
+            parts[-1] += f" ({len(added) - taken} no longer had it)"
+    if removed:
+        parts.append(f'put it back on {_plural(put)}' if added else f'Put the label "{label.name}" back on {_plural(put)}')
+        if put < len(removed):
+            parts[-1] += f" ({len(removed) - put} had it again or are gone)"
+    summary = "; ".join(parts) + "." if parts else "There was nothing to take back."
+    if deleted:
+        summary += " The label it created is deleted, since nothing else uses it."
+    return {"undo_summary": summary, "undo_label_deleted": deleted}
+
+
 ACTIONS: dict[str, Action] = {a.name: a for a in (
     Action(
         name="score",
@@ -936,40 +1213,90 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
         refusals=_check_refusals,
         queues_job=True,
     ),
+    Action(
+        name="add_label",
+        findings=frozenset(),
+        prompt="add a label to images, creating it if no label has that name; labels are shared by all "
+               "datasets. The user can undo it from the card",
+        title=_add_label_title,
+        execute=_add_label_execute,
+        detail=_add_label_detail,
+        scopes=frozenset({"finding", "filter", "images"}),
+        clean_arg=_clean_new_label,
+        needs=frozenset({"tags"}),
+        inline=True,
+        snapshot="never",
+        undo=_label_undo,
+    ),
+    Action(
+        name="remove_label",
+        findings=frozenset(),
+        prompt="remove an existing label from images that have it. The user can undo it from the card",
+        title=_remove_label_title,
+        execute=_remove_label_execute,
+        detail=_remove_label_detail,
+        scope_count=_remove_label_count,
+        scope_ids=_remove_label_ids,
+        scopes=frozenset({"finding", "filter", "images"}),
+        clean_arg=_clean_existing_label,
+        needs=frozenset({"tags"}),
+        inline=True,
+        snapshot="never",
+        undo=_label_undo,
+    ),
 )}
 
 
-def action_title(name: str, finding_id: str, n: int) -> str:
+def action_title(name: str, finding_id: str | None, n: int, scope: Scope | None = None) -> str:
     """An action's card heading; an action no longer in the registry reads as its name."""
     action = ACTIONS.get(name)
-    return action.title(finding_id, n) if action else name
+    if action is None:
+        return name
+    return action.title_for(scope or Scope("finding", finding_id=finding_id), n)
 
 
-def offered() -> list[str]:
-    """The actions a system prompt offers, by name."""
-    return list(ACTIONS)
+def offered(privacy: dict[str, bool] | None = None) -> list[str]:
+    """The actions a system prompt offers, by name: those whose `needs` the chat's
+    privacy allows (a label name is a tag, so the label actions need Tags)."""
+    return [n for n, a in ACTIONS.items() if privacy is None or all(privacy.get(c) for c in a.needs)]
 
 
-def prompt_section() -> str:
-    """The system prompt's action section, from the registry: added only when the
-    `numbers` category is on, since without it the model saw no findings to act on."""
+def prompt_section(names: list[str] | None = None) -> str:
+    """The system prompt's action section, from the registry and only for the actions
+    offered: added only when the `numbers` category is on, since without it the model
+    saw no findings to act on."""
+    actions = [ACTIONS[n] for n in (names if names is not None else list(ACTIONS)) if n in ACTIONS]
+    first = actions[0]
+    example = f"{first.name} {sorted(first.findings)[0]}" if first.findings else f"{first.name} filter:1"
     lines = [
-        "You can also suggest an action that Crucible runs on a finding's images. End your "
-        "reply with one block like this, one action and one finding id per line, the id "
-        "written even when the action takes only one finding:",
+        "You can also suggest an action that Crucible runs on a finding's images, or on a "
+        "filter or images a tool gave a number. End your reply with one block like this, one "
+        "action and what it acts on per line, a finding id written even when the action takes "
+        "only one finding:",
         "",
         "```crucible-actions",
-        f"{next(iter(ACTIONS))} {sorted(next(iter(ACTIONS.values())).findings)[0]}",
+        example,
         "```",
         "",
-        "The actions, and the findings each one takes:",
+        "The actions, and what each one takes:",
     ]
-    for a in ACTIONS.values():
-        lines.append(f"- {a.name}: {a.prompt}. Findings: {', '.join(sorted(a.findings))}.")
+    for a in actions:
+        takes = []
+        if a.findings:
+            takes.append("findings " + ", ".join(sorted(a.findings)))
+        elif "finding" in a.scopes:
+            takes.append("any finding id")
+        if "filter" in a.scopes:
+            takes.append("a filter number a tool gave, as filter:3")
+        if "images" in a.scopes:
+            takes.append(f"image numbers a tool gave, as images:4,7,12 (at most {MAX_SCOPE_IMAGES})")
+        arg = ' Write the label name in quotes before what it acts on, as add_label "needs review" filter:3.' \
+            if a.clean_arg is not None else ""
+        lines.append(f"- {a.name}: {a.prompt}. Takes {'; or '.join(takes)}.{arg}")
     lines += [
         "",
         f"At most {MAX_ACTIONS} per reply. Nothing runs until the user confirms it. Suggest an action "
-        "only when the user wants that finding fixed.",
+        "only when the user wants that done.",
     ]
     return "\n".join(lines)
 
@@ -980,7 +1307,11 @@ def prompt_section() -> str:
 @dataclass(frozen=True)
 class ParsedAction:
     action: str
-    finding_id: str
+    finding_id: str | None
+    scope_kind: str = "finding"
+    # A filter's number, or the image numbers in the order written.
+    numbers: tuple[int, ...] = ()
+    arg: str | None = None
 
 
 def _names() -> str:
@@ -996,7 +1327,11 @@ def _line_re() -> re.Pattern:
     # `\s*(?::\s*|\s+)` a long run before something that is no finding was tried at every
     # split, quadratic in its length on a matcher that holds the GIL (3.6 s at 20,000
     # spaces, measured 2026-12-09). The text is a model's reply, so it is not trusted.
-    return re.compile(rf"^(?P<action>{_names()})\b(?:\s*:\s*|\s+){_FINDING}\s*\.?$", re.IGNORECASE | re.ASCII)
+    # After the name, an optional quoted argument and then the target: a filter or image
+    # numbers, tried before the bare finding id, which would otherwise read `filter` as one.
+    return re.compile(
+        rf"^(?P<action>{_names()})\b(?:\s*:\s*|\s+)(?:{_ARG}\s*(?::\s*)?)?(?:{_FILTER}|{_IMAGES}|{_FINDING})\s*\.?$",
+        re.IGNORECASE | re.ASCII)
 
 
 def _bare_re() -> re.Pattern:
@@ -1022,7 +1357,21 @@ def parse(text: str) -> list[ParsedAction]:
                 continue
             if m := line_re.match(line):
                 action = re.sub(r"[ _-]+", "_", m.group("action").lower())
-                fid = (m.group("a") or m.group("b") or m.group("c")).lower()
+                arg = m.group("arg")
+                if m.group("f1") or m.group("f2"):
+                    p = ParsedAction(action, None, "filter", (int(m.group("f1") or m.group("f2")),), arg)
+                elif m.group("imgs"):
+                    # The digits after the word or inside each chip; `\d+` cannot backtrack.
+                    nums = tuple(dict.fromkeys(int(n) for n in re.findall(r"\d+", m.group("imgs"))))
+                    p = ParsedAction(action, None, "images", nums, arg)
+                else:
+                    fid = (m.group("a") or m.group("b") or m.group("c")).lower()
+                    p = ParsedAction(action, fid, arg=arg)
+                if p not in out:
+                    out.append(p)
+                if len(out) >= MAX_ACTIONS:
+                    return out
+                continue
             elif m := bare_re.match(line):
                 action = re.sub(r"[ _-]+", "_", m.group("action").lower())
                 known = ACTIONS.get(action)
@@ -1048,10 +1397,52 @@ async def _active(db: AsyncSession, dataset_id: str) -> dict[str, Finding]:
     return {f.id: f for f in (report.findings if report else []) if f.filter_spec is not None}
 
 
+async def _scope_from(db: AsyncSession, chat_id: str, dataset_id: str, kind: str, finding_id: str | None,
+                      numbers: list[int], arg: str | None, active: dict[str, Finding]) -> Scope | None:
+    """Resolve what a line or a row names, against the chat and the dataset as they are now.
+    None when it names nothing any more: a finding gone or dismissed, a filter number the
+    chat never gave out, or image numbers none of which still resolve."""
+    if kind == "finding":
+        f = active.get(finding_id or "")
+        return Scope("finding", finding_id=finding_id, arg=arg, finding=f) if f is not None else None
+    from backend.services import analyst_refs
+
+    if kind == "filter":
+        spec = await analyst_refs.resolve_filter(db, chat_id, numbers[0]) if numbers else None
+        return Scope("filter", refs={"filter": numbers[0]}, arg=arg, spec=spec) if spec is not None else None
+    if kind == "images":
+        found = await analyst_refs.resolve_images(db, chat_id, dataset_id, numbers)
+        if not found:
+            return None
+        # The numbers stored are the ones that resolved here, sorted: a number never given
+        # out is not kept to be named on the card, and the order the model wrote is no
+        # part of what the images are. One gone later drops out of the ids then.
+        return Scope("images", refs={"images": sorted(n for n, _i in found)}, arg=arg,
+                     image_ids=[i for _n, i in found])
+    return None
+
+
+async def _resolve(db: AsyncSession, chat: Chat, a: ChatAction) -> Scope | None:
+    """The row's scope as it is now, or None (the card is out of date)."""
+    kind = a.scope_kind or "finding"
+    active = await _active(db, chat.dataset_id) if kind == "finding" else {}
+    refs = a.scope_refs or {}
+    numbers = [refs["filter"]] if kind == "filter" else list(refs.get("images") or [])
+    return await _scope_from(db, chat.id, chat.dataset_id, kind, a.finding_id, numbers, a.arg, active)
+
+
 async def store(db: AsyncSession, msg: ChatMessage, dataset_id: str) -> None:
     """Parse a finished reply's block into its pending actions. Kept only when the
-    prompt offered the action, the action takes the finding, and the finding was in the
-    reply's own `findings_summary` (what its context showed) and is still active.
+    prompt offered the action and the action takes that kind of scope, and then:
+
+    - a finding must be one the action takes (any, for one with no `findings` of its
+      own, as the label actions), in the reply's own `findings_summary`
+      (what its context showed), and still active;
+    - a filter or image number must be one this chat gave out, with at least one image
+      still in the dataset (an image number gone since drops out of the list);
+    - an action that takes an argument needs one its `clean_arg` accepts, and one that
+      takes none must have none.
+
     Does not commit: the caller stores them with the reply."""
     offered_now = set(((msg.context_manifest or {}).get("actions_offered")) or [])
     if not offered_now or msg.findings_summary is None:
@@ -1060,17 +1451,40 @@ async def store(db: AsyncSession, msg: ChatMessage, dataset_id: str) -> None:
     if not parsed:
         return
     seen = {s.get("id") for s in msg.findings_summary if isinstance(s, dict)}
-    active = await _active(db, dataset_id)
+    # A repeat after cleaning ("Keep" and "keep", images 4,7 and 7,4) is one card, as a
+    # repeated line is in `parse`.
+    stored: set[tuple] = set()
+    active = await _active(db, dataset_id) if any(p.scope_kind == "finding" for p in parsed) else {}
     seq = 0
     for p in parsed:
         action = ACTIONS.get(p.action)
-        f = active.get(p.finding_id)
-        if action is None or p.action not in offered_now or p.finding_id not in action.findings:
+        if action is None or p.action not in offered_now or p.scope_kind not in action.scopes:
             continue
-        if p.finding_id not in seen or f is None:
+        # An action with no `findings` of its own (a label action) takes any finding.
+        if p.scope_kind == "finding" and (
+                (action.findings and p.finding_id not in action.findings) or p.finding_id not in seen):
             continue
-        n = await action.count(db, dataset_id, f)
-        msg.actions.append(ChatAction(seq=seq, action=p.action, finding_id=p.finding_id, count_at_proposal=n))
+        arg = None
+        if action.clean_arg is not None:
+            arg = await action.clean_arg(db, p.arg) if p.arg else None
+            if arg is None:
+                continue
+        elif p.arg:
+            continue
+        scope = await _scope_from(db, msg.chat_id, dataset_id, p.scope_kind, p.finding_id, list(p.numbers), arg, active)
+        if scope is None:
+            continue
+        # Label names match whatever their case, so the name does too.
+        key = (p.action, scope.kind, scope.finding_id, json.dumps(scope.refs, sort_keys=True),
+               arg.casefold() if arg else None)
+        if key in stored:
+            continue
+        stored.add(key)
+        n = await action.count(db, dataset_id, scope)
+        msg.actions.append(ChatAction(
+            seq=seq, action=p.action, scope_kind=p.scope_kind, finding_id=p.finding_id, scope_refs=scope.refs,
+            arg=arg, count_at_proposal=n,
+        ))
         seq += 1
 
 
@@ -1106,6 +1520,8 @@ async def _snapshot_plan(db: AsyncSession, action: Action) -> bool:
 
     if action.snapshot == "always":
         return True
+    if action.snapshot == "never":
+        return False
     return bool((await get_thresholds(db)).analyst_snapshot_before_action)
 
 
@@ -1114,7 +1530,7 @@ def _versioning_off_msg(action: Action) -> str:
 
 
 async def _in_flight(db: AsyncSession, dataset_id: str, a: ChatAction, *, handed_on_only: bool = False) -> bool:
-    """Whether another action of `a`'s kind on `a`'s finding still has work waiting or
+    """Whether another action of `a`'s kind on `a`'s scope still has work waiting or
     running on the dataset: its own `analyst_action` job, or the job that one handed the
     work to (`extra_config={"analyst_action_id": ...}`, which a retry of that job carries
     on: `job_retry._carried`).
@@ -1142,10 +1558,12 @@ async def _in_flight(db: AsyncSession, dataset_id: str, a: ChatAction, *, handed
             others.add(other)
     if not others:
         return False
-    return bool(await db.scalar(
-        select(func.count(ChatAction.id))
-        .where(ChatAction.id.in_(others), ChatAction.action == a.action, ChatAction.finding_id == a.finding_id)
-    ))
+    # The same action on the same scope: compared here, since a scope's numbers are JSON.
+    mine = Scope.from_row(a)
+    rows = (await db.execute(
+        select(ChatAction).where(ChatAction.id.in_(others), ChatAction.action == a.action)
+    )).scalars().all()
+    return any(mine.same_as(r) for r in rows)
 
 
 async def preview(db: AsyncSession, chat: Chat, a: ChatAction) -> dict:
@@ -1154,18 +1572,48 @@ async def preview(db: AsyncSession, chat: Chat, a: ChatAction) -> dict:
         return await _preview(db, chat, a)
 
 
+async def _sample_ids(db: AsyncSession, dataset_id: str, action: Action, s: Scope, n: int) -> list[str]:
+    """A pending card's thumbnails, without the full id list a preview would otherwise
+    read every time any job ends (up to the id cap, for 12 pictures): every image of an
+    image scope (at most `MAX_SCOPE_IMAGES`), else the first `SAMPLE_IDS` of the filter,
+    shown even past the cap. An action with its own `scope_ids` (the duplicate delete,
+    `remove_label`) reads its own list."""
+    if n <= 0:
+        return []
+    if s.kind == "images":
+        return await action.ids(db, dataset_id, s)
+    if action.scope_ids is None:
+        from backend.routers.images import _ordered_ids_query
+
+        q = _ordered_ids_query(_params(dataset_id, action._x(s))).limit(SAMPLE_IDS)
+        return list((await db.execute(q)).scalars().all())
+    return (await action.ids(db, dataset_id, s))[:SAMPLE_IDS] if n <= _cap() else []
+
+
+def _gone_msg(a: ChatAction) -> str:
+    """Why a card is out of date, by what it named."""
+    kind = a.scope_kind or "finding"
+    if kind == "filter":
+        return "The filter this names is gone from the chat, so there is nothing to do."
+    if kind == "images":
+        return "None of the images this names is in the dataset any more, so there is nothing to do."
+    return "The finding is gone since this reply, so there is nothing to do."
+
+
 async def _preview(db: AsyncSession, chat: Chat, a: ChatAction) -> dict:
     from backend.schemas.chat import ActionOut
 
     action = ACTIONS.get(a.action)
     mode = await _versioning_mode(db)
-    f = (await _active(db, chat.dataset_id)).get(a.finding_id) if action else None
-    base = {"action": ActionOut.model_validate(a), "versioning_mode": mode}
-    if action is None or f is None:
-        return {**base, "title": action_title(a.action, a.finding_id, a.count_at_proposal), "count": 0, "stale": True,
+    s = await _resolve(db, chat, a) if action else None
+    base = {"action": ActionOut.model_validate(a), "versioning_mode": mode,
+            "undo": bool(action and action.undo)}
+    if action is None or s is None:
+        return {**base, "title": action_title(a.action, a.finding_id, a.count_at_proposal, Scope.from_row(a)),
+                "count": 0, "stale": True,
                 "snapshot": await _snapshot_plan(db, action) if action else True,
-                "refusals": ["The finding is gone since this reply, so there is nothing to do."]}
-    n = await action.count(db, chat.dataset_id, f)
+                "refusals": [_gone_msg(a)]}
+    n = await action.count(db, chat.dataset_id, s)
     snapshot = await _snapshot_plan(db, action)
     refusals = []
     if snapshot and mode == "off":
@@ -1181,14 +1629,18 @@ async def _preview(db: AsyncSession, chat: Chat, a: ChatAction) -> dict:
     if n == 0:
         refusals.append("No images match any more, so there is nothing to do.")
     else:
-        refusals += await action.refusals_for(db, chat.dataset_id, f)
+        refusals += await action.refusals_for(db, chat.dataset_id, s)
     return {
         **base,
-        "title": action.title(f.id, n),
+        "title": action.title_for(s, n),
         "count": n,
-        "filter_spec": f.filter_spec.model_dump(exclude_none=True),
-        "choices": await action.choices_for(db, chat.dataset_id, f),
-        "detail": await action.detail_for(db, chat.dataset_id, f),
+        # "Show images": a finding's or a filter's own spec; an image scope is shown by
+        # its thumbnails, all of them (at most MAX_SCOPE_IMAGES).
+        "filter_spec": _spec(s) if s.kind != "images" else None,
+        "sample_ids": await _sample_ids(db, chat.dataset_id, action, s, n),
+        "scope_words": None if s.kind == "finding" else s.words(),
+        "choices": await action.choices_for(db, chat.dataset_id, s),
+        "detail": await action.detail_for(db, chat.dataset_id, s),
         "snapshot": snapshot,
         "refusals": refusals,
     }
@@ -1236,10 +1688,10 @@ async def _confirm(db: AsyncSession, chat: Chat, a: ChatAction, body: ActionConf
     if a.status != "pending":
         raise HTTPException(409, CHANGED_MSG)
     action = ACTIONS.get(a.action)
-    f = (await _active(db, chat.dataset_id)).get(a.finding_id) if action else None
+    f = await _resolve(db, chat, a) if action else None
     if action is None or f is None:
         await _mark_stale(db, a.id)
-        raise HTTPException(409, "The finding is gone since this reply; this suggestion is out of date.")
+        raise HTTPException(409, _gone_msg(a).replace(", so there is nothing to do.", "; this suggestion is out of date."))
     choice = _check_choice(await action.choices_for(db, chat.dataset_id, f), body.choice)
     # The plan the card showed, or none: an action never runs with or without a snapshot
     # the card did not say.
@@ -1273,12 +1725,14 @@ async def _confirm(db: AsyncSession, chat: Chat, a: ChatAction, body: ActionConf
     await _claim(db, a, "pending", "running")
     a.choice = choice or None
     a.snapshot = snapshot
-    title = action.title(f.id, n)
+    title = action.title_for(f, n)
+    if action.inline:
+        return await _run_inline(db, chat, a, action, f, choice, detail)
     job = BackgroundJob(
         job_type=JOB_TYPE, label=(body.label or f"Analyst: {title}")[:200], dataset_id=chat.dataset_id,
         total_items=n,
         config={"action_id": a.id, "chat_id": chat.id, "action": a.action, "finding_id": a.finding_id,
-                "choice": choice, "detail": detail, "snapshot": snapshot},
+                "scope_kind": a.scope_kind, "choice": choice, "detail": detail, "snapshot": snapshot},
     )
     db.add(job)
     await db.flush()
@@ -1294,9 +1748,57 @@ async def reject(db: AsyncSession, a: ChatAction) -> ChatAction:
     return a
 
 
-async def undo(db: AsyncSession, a: ChatAction) -> ChatAction:
-    """Back to pending, from rejected only. A run action has no undo here: its snapshot
-    on the Versions page is the undo, where it took one."""
+async def _run_inline(db: AsyncSession, chat: Chat, a: ChatAction, action: Action, s: Scope,
+                      choice: dict, detail: dict) -> ChatAction:
+    """An `inline` action, inside confirm's request (batch D, ruling 3): the claim, the
+    work and its `chat_action_changes` rows, and the outcome commit together, so a
+    failure leaves the card pending with nothing done. No job and no snapshot: its
+    `undo` is the way back."""
+    try:
+        ids = await action.ids(db, chat.dataset_id, s)
+        if not ids:
+            raise HTTPException(409, "No images match any more, so there is nothing to do.")
+        outcome = await action.execute(db, chat.dataset_id, action._x(s), ids, choice, action_id=a.id,
+                                       confirmed=detail)
+    except BaseException:
+        await db.rollback()
+        raise
+    if outcome.status == "failed":
+        await db.rollback()
+        raise HTTPException(409, outcome.error or "The action could not run.")
+    await db.execute(
+        update(ChatAction).where(ChatAction.id == a.id)
+        .values(status=outcome.status, result=outcome.result or None, error=outcome.error, updated_at=datetime.utcnow())
+        .execution_options(synchronize_session=False)
+    )
+    await db.commit()
+    a.status, a.result, a.error = outcome.status, outcome.result or None, outcome.error
+    return a
+
+
+async def undo(db: AsyncSession, chat: Chat, a: ChatAction) -> ChatAction:
+    """Back to pending, from rejected. Or, for an action with its own `undo` (the label
+    actions), from done to undone: it reverses exactly what `chat_action_changes`
+    recorded, claimed with a conditional UPDATE so it runs once, and commits with it.
+    Any other action that ran has no undo here: its snapshot on the Versions page is the
+    undo, where it took one."""
+    action = ACTIONS.get(a.action)
+    if a.status == "done" and action is not None and action.undo is not None:
+        ensure_not_busy(chat.dataset_id)
+        await _claim(db, a, "done", "undone")
+        try:
+            undone = await action.undo(db, chat, a)
+        except BaseException:
+            await db.rollback()
+            raise
+        result = {**dict(a.result or {}), **undone}
+        await db.execute(
+            update(ChatAction).where(ChatAction.id == a.id)
+            .values(result=result, updated_at=datetime.utcnow()).execution_options(synchronize_session=False)
+        )
+        await db.commit()
+        a.status, a.result = "undone", result
+        return a
     if a.status != "rejected":
         raise HTTPException(409, "Only a rejected action can go back to pending. "
                                  "Restore the action's snapshot on the Versions page to undo one that ran, "
@@ -1414,9 +1916,10 @@ async def _attempt(action_id: int, title: str, job_id: str, snapshot: bool) -> O
                        " Turn it back on, or turn off \"Take a snapshot before each action\" in "
                        "Settings \u2192 Analyst, and ask again.")
             raise _Refused("Versioning was turned off before the action ran. Nothing was done." + way_out)
-        f = (await _active(s, dataset_id)).get(a.finding_id)
+        f = await _resolve(s, chat, a)
         if f is None:
-            return Outcome("stale", error="The finding was gone by the time the action ran. Nothing was done.")
+            return Outcome("stale", error=_gone_msg(a).replace(", so there is nothing to do.", " by the time the "
+                                                                "action ran. Nothing was done."))
         if action.queues_job and await _in_flight(s, dataset_id, a, handed_on_only=True):
             # Confirm refuses this, but two confirms at once can both pass its check.
             raise _Refused("An earlier action like this one had handed the same images to a job that has not "
@@ -1464,12 +1967,18 @@ async def _attempt(action_id: int, title: str, job_id: str, snapshot: bool) -> O
         _raise_if_stopped(job_id, snapshot=snapshot)
         if not ids:
             return Outcome("stale", error="No images matched by the time the action ran. Nothing was done.")
+        if action.scoped and confirmed.get("scope_key") not in (None, _ids_key(ids)):
+            # A filter's or a finding's images changed between confirm and the job: the
+            # work is on the images the card showed, or none.
+            raise _Refused("The images changed between confirming and the job running. Nothing was done; "
+                           "ask again.")
         if len(ids) > _cap():
             raise _Refused(f"{len(ids)} images is more than one action can take ({_cap()}). Nothing was done.")
         # `busy` is released before the action: it is not reentrant, and the service the
         # action calls may check it. Every other holder is a job on this same worker, so
         # nothing can take it in between.
-        return await action.execute(s, dataset_id, f, ids, choice, action_id=action_id, confirmed=confirmed)
+        return await action.execute(s, dataset_id, action._x(f), ids, choice, action_id=action_id,
+                                    confirmed=confirmed)
 
 
 async def settle_after_job(job_id: str, job_status: str, job_error: str | None = None) -> int:

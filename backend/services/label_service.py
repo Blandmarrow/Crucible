@@ -5,7 +5,12 @@ closest precedent for a small global vocabulary table). What lives here is
 everything with more than one call site — above all `label_filter_clause`, so the
 gallery filter and the export filter cannot drift into meaning different things.
 """
-from sqlalchemy import delete, exists, select
+from dataclasses import dataclass, field
+
+from fastapi import HTTPException
+from sqlalchemy import delete, exists, func, select
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.models.image import Image
@@ -152,3 +157,150 @@ async def set_labels(db: AsyncSession, wanted: dict[str, list[str]]) -> int:
     ]
     db.add_all(rows)
     return len(rows)
+
+
+# --- Writers shared by `routers/labels.py` and the analyst's label actions -----------------
+# The route and `analyst_actions`' `add_label`/`remove_label` call the same code, so the
+# chat can never label an image in a way the gallery could not (decision 21's batch D
+# amendment, ruling 3).
+
+NAME_MAX = 64
+DEFAULT_COLOR = "#6b7280"
+
+
+def clean_label_name(value: str) -> str:
+    name = (value or "").strip()
+    if not name:
+        raise HTTPException(400, "Label name cannot be blank")
+    if len(name) > NAME_MAX:
+        raise HTTPException(400, f"Label name cannot exceed {NAME_MAX} characters")
+    return name
+
+
+async def label_by_name(db: AsyncSession, name: str) -> Label | None:
+    """The label with this name, matched case-insensitively as the uniqueness rule is."""
+    return (await db.execute(select(Label).where(func.lower(Label.name) == name.strip().lower()))).scalars().first()
+
+
+async def assert_label_name_free(db: AsyncSession, name: str, exclude_id: str | None = None) -> None:
+    """Case-insensitive uniqueness — SQLite's default collation is case-sensitive,
+    so the column's `unique=True` alone would let "Reject" and "reject" coexist."""
+    q = select(Label.id).where(func.lower(Label.name) == name.lower())
+    if exclude_id:
+        q = q.where(Label.id != exclude_id)
+    if (await db.execute(q)).scalar_one_or_none() is not None:
+        raise HTTPException(409, f"A label named '{name}' already exists")
+
+
+async def create_label_row(db: AsyncSession, name: str, *, color: str = DEFAULT_COLOR,
+                           hotkey: str | None = None) -> Label:
+    """Add a label at the end of the order and flush, without committing: the route
+    commits through its `_commit_unique`, and the analyst's `add_label` commits it with
+    the assignment and the action's record, all or nothing. `name` is already cleaned;
+    a hotkey, when given, is checked by the caller."""
+    await assert_label_name_free(db, name)
+    next_order = ((await db.execute(select(func.max(Label.sort_order)))).scalar_one_or_none() or 0)
+    row = Label(name=name, color=color, hotkey=hotkey, sort_order=next_order + 1)
+    db.add(row)
+    try:
+        await db.flush()
+    except IntegrityError:
+        # A lost race with another create: the same 409 the pre-check gives.
+        await db.rollback()
+        detail = f"A label named '{name}' already exists"
+        if hotkey:
+            detail += f", or hotkey '{hotkey}' is already taken"
+        raise HTTPException(409, detail)
+    return row
+
+
+async def usage_count(db: AsyncSession, label_id: str) -> int:
+    """How many images carry the label, across every dataset."""
+    return int(await db.scalar(select(func.count()).select_from(ImageLabel).where(ImageLabel.label_id == label_id)) or 0)
+
+
+@dataclass
+class AssignResult:
+    images: list[str]
+    added: int
+    removed: int
+    # With `record`: exactly which (image, label) pairs this call added and removed.
+    added_pairs: list[tuple[str, str]] = field(default_factory=list)
+    removed_pairs: list[tuple[str, str]] = field(default_factory=list)
+
+
+async def _pairs(db: AsyncSession, image_ids: list[str], label_ids: list[str]) -> set[tuple[str, str]]:
+    out: set[tuple[str, str]] = set()
+    per = max(1, ROWS_PER_STATEMENT - len(label_ids))
+    for start in range(0, len(image_ids), per):
+        chunk = image_ids[start:start + per]
+        out.update((await db.execute(
+            select(ImageLabel.image_id, ImageLabel.label_id)
+            .where(ImageLabel.image_id.in_(chunk), ImageLabel.label_id.in_(label_ids))
+        )).tuples().all())
+    return out
+
+
+async def assign(db: AsyncSession, image_ids: list[str], add: list[str], remove: list[str], *,
+                 record: bool = False) -> AssignResult:
+    """Attach and/or detach labels across images: `POST /labels/assign`'s work once its
+    request checks pass, shared with the analyst's label actions. Does not commit.
+
+    Unknown label ids are a 400 (FK enforcement is on, so an unchecked one would be an
+    IntegrityError and a 500). Unknown *image* ids are skipped and `images` lists what
+    matched: a selection is a client-side set that can go stale. Every dataset the live
+    images touch must be idle (`guard_batch_datasets`): a restore's Pass 2c is an
+    authoritative replace, so an assign landing mid-restore would be lost without a word.
+
+    `add` and `remove` are de-duped before anything else, and that is execution-critical:
+    the chunk size is `ROWS_PER_STATEMENT // len(add)`, so a list repeating one id 20,000
+    times would build one INSERT past the 32,766 binds a stock Windows sqlite3.dll allows.
+    Idempotency comes from the `uq_image_label` constraint via `ON CONFLICT DO NOTHING`,
+    not a read-then-write. `record` reads the pairs first, for a caller that must undo
+    exactly what it changed."""
+    from backend.routers import images as images_router
+
+    add = list(dict.fromkeys(add))
+    remove = list(dict.fromkeys(remove))
+    wanted = list(dict.fromkeys([*add, *remove]))
+    if wanted:
+        known = set((await db.execute(select(Label.id).where(Label.id.in_(wanted)))).scalars().all())
+        missing = [lid for lid in wanted if lid not in known]
+        if missing:
+            raise HTTPException(400, f"Unknown label ids: {missing}")
+
+    image_ids = list(dict.fromkeys(image_ids))
+    live: list[str] = []
+    for start in range(0, len(image_ids), ROWS_PER_STATEMENT):
+        chunk = image_ids[start:start + ROWS_PER_STATEMENT]
+        live.extend((await db.execute(select(Image.id).where(Image.id.in_(chunk)))).scalars().all())
+    await images_router.guard_batch_datasets(db, live)
+
+    result = AssignResult(images=live, added=0, removed=0)
+    if not live:
+        return result
+    before = await _pairs(db, live, wanted) if record else set()
+    # Chunk on the **row** count (images x labels), not the image count.
+    if remove:
+        per_stmt = max(1, ROWS_PER_STATEMENT // len(remove))
+        for start in range(0, len(live), per_stmt):
+            chunk = live[start:start + per_stmt]
+            res = await db.execute(
+                delete(ImageLabel).where(ImageLabel.image_id.in_(chunk), ImageLabel.label_id.in_(remove))
+            )
+            result.removed += res.rowcount or 0
+    if add:
+        per_stmt = max(1, ROWS_PER_STATEMENT // len(add))
+        for start in range(0, len(live), per_stmt):
+            chunk = live[start:start + per_stmt]
+            values = [{"image_id": iid, "label_id": lid} for iid in chunk for lid in add]
+            res = await db.execute(
+                sqlite_insert(ImageLabel).values(values)
+                .on_conflict_do_nothing(index_elements=["image_id", "label_id"])
+            )
+            result.added += res.rowcount or 0
+    if record:
+        removing = set(remove)
+        result.removed_pairs = sorted(p for p in before if p[1] in removing)
+        result.added_pairs = [(i, lid) for i in live for lid in add if (i, lid) not in before]
+    return result

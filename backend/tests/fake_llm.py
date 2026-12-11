@@ -153,6 +153,12 @@ CHECK_ACTION_TEXT = (
     "check_captions [[finding:captions_unchecked]]\n"
     "```\n"
 )
+LABEL_ACTION_TEXT = (
+    "Mark the images with no caption so you can find them later.\n\n"
+    "```crucible-actions\n"
+    'add_label "needs review" [[finding:uncaptioned]]\n'
+    "```\n"
+)
 ACTIONS_MALFORMED_TEXT = (
     "I would fix these.\n\n"
     "```crucible-actions\n"
@@ -301,6 +307,7 @@ PRESETS: dict[str, Callable[[dict], Reply]] = {
     "actions-malformed": lambda _b: Reply(text=ACTIONS_MALFORMED_TEXT),
     "caption-action": lambda _b: Reply(text=CAPTION_ACTION_TEXT),
     "check-action": lambda _b: Reply(text=CHECK_ACTION_TEXT),
+    "label-action": lambda _b: Reply(text=LABEL_ACTION_TEXT),
     "tool": _first_tool,
     "refs": _ref_tools,
     "no-usage": lambda _b: Reply(usage=False),

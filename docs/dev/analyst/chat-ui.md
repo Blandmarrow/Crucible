@@ -17,7 +17,7 @@ is `docs/analyst-chat.md`.
 | `frontend/src/components/chat/MessageList.tsx` | The stored messages with the live reply laid over them, a reply's ending and cost, the related-findings strip |
 | `frontend/src/components/chat/ChatMarkdown.tsx` | A reply's text as markdown, with finding references as chips |
 | `frontend/src/components/chat/ProposalList.tsx` | A reply's suggested notes: [proposals.md](proposals.md) § The page |
-| `frontend/src/components/chat/ActionList.tsx` | A reply's suggested actions: [actions.md](actions.md) § The card |
+| `frontend/src/components/chat/ActionList.tsx` | A reply's suggested actions: [action-card.md](action-card.md) § The card |
 | `frontend/src/components/chat/Composer.tsx` | The message box, Send or Stop, the context meter and the budget line |
 | `frontend/src/components/chat/ContextMeter.tsx` | The context meter: [chat-stream.md](chat-stream.md) § The context meter |
 | `frontend/src/components/chat/ContextDialog.tsx` | "What gets sent": the chat's privacy toggles and the preview |
@@ -39,7 +39,7 @@ Query keys, from `api/chats.ts`:
   exactly what the next send would send.
 - `actionPreviewKey(chatId, actionId)`, `["chat-action-preview", chatId, id]`: a pending action
   card's preview. TopBar invalidates the `["chat-action-preview"]` prefix whenever any job ends:
-  [actions.md](actions.md) § The card.
+  [action-card.md](action-card.md) § The card.
 
 The findings come from the Health page's own query (`useHealthReport`, [ui.md](ui.md)), so a
 chat beside a Health pane shares one report.

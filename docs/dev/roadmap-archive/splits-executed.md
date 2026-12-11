@@ -9,6 +9,19 @@ entry's Watch-for missed. Newest first. These paragraphs were written in that fi
 "recorded above" in them means its intro and its queue entries. The lessons a future split
 needs are in the `doc-maintenance` skill, § Splitting an oversized doc.
 
+`docs/dev/analyst/actions.md` was split on 2026-12-11 on `feat/analyst-d2-scopes-labels`, as the
+first step of follow-up batch D2, which was about to add scopes, inline actions and Undo to it. § The
+job with § Stopping the job and § Two actions on one finding moved word for word to
+`docs/dev/analyst/action-job.md` (its subsections became `##` headings), with the Tests paragraph on
+the stop and in-flight tests; § The card moved to `docs/dev/analyst/action-card.md`. Both got a
+`# Title`, a status line and an intro, and a row each in `docs/dev/analyst.md`'s routing table rather
+than CLAUDE.md, which sits at its budget. The measured counts were 2,010 words left in `actions.md`
+(under the 2,100 target, as the entry foresaw), 1,313 for the job and 658 for the card. The seam held.
+Three intra-file `§` pointers became cross-file ones, and the Watch-for's list of citing files was
+right; it missed the roadmap's live records (PRs #199, #221, #222, #226), the e2e spec's and
+`ActionList.tsx`'s header comments, and `docs/dev/frontend/invalidation.md`, all found by grepping
+`actions.md` with each moved heading. The roadmap archive's older handoffs were left as written.
+
 `docs/dev/decisions/21-dataset-analyst.md` was split on 2026-12-10 on `feat/analyst-proposals`, as
 the first step of follow-up batch C, which was about to amend it again. The Amendments field's three
 built-phase entries (phase 3 of 2026-11-19, phase 4 of 2026-12-05 and 06, phase 5 of 2026-12-06 to 08)

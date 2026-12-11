@@ -82,7 +82,7 @@ class ProposalOut(BaseModel):
     model_config = {"from_attributes": True}
 
 
-ActionStatus = Literal["pending", "rejected", "running", "done", "partial", "failed", "stale"]
+ActionStatus = Literal["pending", "rejected", "running", "done", "partial", "failed", "stale", "undone"]
 
 
 class ActionOut(BaseModel):
@@ -91,7 +91,12 @@ class ActionOut(BaseModel):
     id: int
     seq: int
     action: str
-    finding_id: str
+    # What it acts on (batch D): a finding, a filter number or image numbers, with a
+    # label action's name in `arg` (docs/dev/analyst/actions.md § Scopes).
+    scope_kind: str = "finding"
+    finding_id: str | None = None
+    scope_refs: dict | None = None
+    arg: str | None = None
     count_at_proposal: int
     choice: dict | None = None
     status: ActionStatus
@@ -111,9 +116,19 @@ class ActionOut(BaseModel):
         """The card's heading at the count the reply proposed, so a card that is not
         pending needs no preview to name itself. The preview's own `title` uses the
         count as it is now."""
-        from backend.services.analyst_actions import action_title
+        from backend.services.analyst_actions import Scope, action_title
 
-        return action_title(self.action, self.finding_id, self.count_at_proposal)
+        scope = Scope(self.scope_kind, finding_id=self.finding_id, refs=self.scope_refs, arg=self.arg)
+        return action_title(self.action, self.finding_id, self.count_at_proposal, scope)
+
+    @computed_field
+    @property
+    def undoable(self) -> bool:
+        """Done, by an action with its own Undo (the label actions): the card offers it."""
+        from backend.services.analyst_actions import ACTIONS
+
+        action = ACTIONS.get(self.action)
+        return self.status == "done" and action is not None and action.undo is not None
 
 
 class ChoiceOptionOut(BaseModel):
@@ -152,6 +167,12 @@ class ActionPreviewOut(BaseModel):
     choices: list[ChoiceOut] = Field(default_factory=list)
     # Action-specific facts for the card, e.g. `{"checks": ["technical", "aesthetic"]}`.
     detail: dict = Field(default_factory=dict)
+    # The card's thumbnails: the first few images, or every one of an image scope.
+    sample_ids: list[str] = Field(default_factory=list)
+    # Crucible's words for a filter or image scope ("filter 3"); None for a finding.
+    scope_words: str | None = None
+    # The action has its own Undo on the card, so it takes no snapshot.
+    undo: bool = False
     versioning_mode: str
     # Whether confirming now would take a snapshot first: the user's setting, or always
     # for the action that deletes files. The card says which, and sends it back.

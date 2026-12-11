@@ -116,8 +116,10 @@ works it out again each time from the row, through `analyst_refs`, so a number m
 what this chat gave out ([refs.md](refs.md)).
 
 - **Stored only when it resolves.** A filter number the chat never gave out is dropped, and
-  so is an image list none of which is still in the dataset. One with some numbers gone
-  keeps them on the row and acts on the live ones; the card shows the count.
+  so is an image list none of which is still in the dataset. Of a list, only the numbers
+  that resolve are kept, sorted, so the card never names one the chat did not give out; one
+  gone later drops out of the ids then, and the card shows the count. A line that repeats
+  another once cleaned (`"Keep"` and `"keep"`, images 4,7 and 7,4) makes one card.
 - **Out of date** when it no longer resolves: a finding gone, a filter number gone from
   the chat, or no image left. A filter that matches nothing is out of date the same way
   an empty finding is.
@@ -207,7 +209,10 @@ no undo in the chat: its snapshot on the Versions page is the undo.
 
 **Preview** also returns the card's thumbnails (`sample_ids`: the first 12 images, or all of
 an image scope, which "Show images" cannot open), `scope_words` for a filter or image scope
-("filter 3"), and `undo`, whether the action has its own.
+("filter 3"), and `undo`, whether the action has its own. `_sample_ids` reads the 12 with a
+`LIMIT` rather than the full id list, since every pending card previews again whenever any
+job ends; past the id cap the card still shows them. An action with its own `scope_ids`
+reads its own list.
 
 ### The snapshot setting
 
@@ -230,7 +235,7 @@ the answer out for preview and confirm.
   forced stop (`STOPPED_NO_SNAPSHOT_MSG`) read it: with no snapshot there is none to send
   the user to. NULL, on a row confirmed before the setting existed, reads as a snapshot
   taken. The sweep's mark of work not begun is the snapshot's id where one was planned,
-  and the job's `started_at` where none was ([action-job.md](action-job.md) § The job, its startup sweep).
+  and the job's `started_at` where none was ([action-job.md](action-job.md) § The job, the startup sweep paragraph).
 
 ## Tests
 

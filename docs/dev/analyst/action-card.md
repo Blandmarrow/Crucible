@@ -64,4 +64,6 @@ snapshot's restore takes it away.
 image scope (`action-scope`). An image scope has no filter for "Show images", so it gets
 "Show all N" when it holds more than 12. A label action's snapshot line says Undo stands
 in for one; once it is `done` the card offers **Undo** (`ActionOut.undoable`), and an
-`undone` card shows the result's `undo_summary` (`action-undone`) beside what it did.
+`undone` card shows the result's `undo_summary` (`action-undone`) beside what it did. A
+label action's Confirm and Undo refresh the label views themselves (`invalidateLabelScope`)
+and every pending preview, since no job's end does it for them.

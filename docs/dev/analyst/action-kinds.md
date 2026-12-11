@@ -206,7 +206,12 @@ offered only while the chat's Tags category is on, since a label name is a tag.
   the action put it on, put it back only on the images it took it from (and still in the
   chat's dataset), and delete a label it created only if nothing uses it by then. An image
   the user took the label off since is not touched; a label deleted since leaves nothing to
-  do. The result's `undo_summary` says what it did.
+  do, and an add that found the label on every image says there was nothing to take back
+  (the label is found from the result when no change was recorded). The result's
+  `undo_summary` says what it did.
+- **The card refreshes what it changed.** With no job, TopBar's job-end refresh never fires,
+  so Confirm and Undo call `invalidateLabelScope` (the label vocabulary, the gallery's
+  dots, the chip counts, the export preview) and every pending card's preview.
 
 ## Tests
 
@@ -247,5 +252,6 @@ and Undo deleting it once unused, once only; Undo taking back only what the acti
 leaving an image labelled before and one the user changed since; remove and its Undo
 putting the label back only where it was taken; a busy dataset refusing confirm and Undo;
 a filter whose images changed while its count did not, refused; two confirms at once
-running once. The e2e journey `frontend/e2e/chat-label-action.spec.ts` confirms the card and
+running once; an add that changed nothing undone in those words; and a refusal after the
+claim (the new label already made) leaving the card pending with nothing kept. The e2e journey `frontend/e2e/chat-label-action.spec.ts` confirms the card and
 undoes it.

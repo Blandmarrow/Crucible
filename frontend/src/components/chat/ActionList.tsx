@@ -7,6 +7,7 @@ import { imagesApi } from "../../api/images";
 import { jobsApi } from "../../api/jobs";
 import { versioningApi } from "../../api/versioning";
 import { TERMINAL_JOB_STATUSES } from "../../constants/jobs";
+import { invalidateLabelScope } from "../../constants/queryKeys";
 import { useOpenBeside } from "../../hooks/useOpenBeside";
 import { useJobStore } from "../../store/jobStore";
 import { apiErrorDetail } from "../../utils/apiError";
@@ -67,6 +68,13 @@ function ActionCard({ chatId, datasetId, action: a, onShowImages }: {
     qc.invalidateQueries({ queryKey: chatKey(chatId) }),
     qc.invalidateQueries({ queryKey: actionPreviewKey(chatId, a.id) }),
   ]);
+  // A label action runs with no job, so TopBar's job-end refresh never fires for it: the
+  // card refreshes what it changed itself, and every other pending card's preview (a
+  // `remove_label` card for the same label counts again).
+  const labelsChanged = () => {
+    invalidateLabelScope(qc);
+    void qc.invalidateQueries({ queryKey: ["chat-action-preview"] });
+  };
   const confirm = useMutation({
     mutationFn: (p: ActionPreview) =>
       // The detail and the snapshot plan too: the server refuses either if it changed
@@ -75,12 +83,14 @@ function ActionCard({ chatId, datasetId, action: a, onShowImages }: {
         expected_count: p.count, choice: resolveChoice(p.choices, picked), detail: p.detail, snapshot: p.snapshot,
       }),
     onSettled: refresh,
+    onSuccess: (_out, p) => { if (p.undo) labelsChanged(); },
     // A count that changed since is refused: the refreshed preview shows the new one.
     onError: (err) => toast.error(apiErrorDetail(err, "Could not run the action")),
   });
   const act = useMutation({
     mutationFn: (verb: "reject" | "undo") => chatsApi.actOnAction(chatId, a.id, verb),
     onSettled: refresh,
+    onSuccess: (out) => { if (out.status === "undone") labelsChanged(); },
     onError: (err) => toast.error(apiErrorDetail(err, "Could not change the suggestion")),
   });
   const busy = confirm.isPending || act.isPending;

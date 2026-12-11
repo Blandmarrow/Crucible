@@ -135,6 +135,7 @@ def test_only_numbers_this_chat_gave_out_are_kept(fake_llm, tmp_path):
                 f'add_label "keep" filter:{f}',
                 'add_label "drop" filter:99',                       # never given out
                 f'add_label "some" images:{nums["b.png"]},77',      # 77 drops, b stays
+                f'add_label "Some" images:77,{nums["b.png"]}',      # the same card again
                 'add_label "none" images:77,78',                    # nothing resolves
                 f'score "x" filter:{f}',                            # score takes no name
                 f'score filter:{f}',                                # score takes no filter
@@ -143,7 +144,8 @@ def test_only_numbers_this_chat_gave_out_are_kept(fake_llm, tmp_path):
             got = [(a["action"], a["scope_kind"], a["arg"], a["scope_refs"], a["count_at_proposal"]) for a in actions]
             assert got == [
                 ("add_label", "filter", "keep", {"filter": f}, 3),
-                ("add_label", "images", "some", {"images": [nums["b.png"], 77]}, 1),
+                # Only the numbers that resolved are kept, so the card never names 77.
+                ("add_label", "images", "some", {"images": [nums["b.png"]]}, 1),
             ]
             assert actions[0]["title"] == 'Add the label "keep" to 3 images'
 
@@ -338,3 +340,47 @@ def test_a_stored_reply_keeps_scope_and_name_on_the_row(fake_llm, tmp_path):
             assert analyst_actions.ACTIONS["add_label"].inline
 
     run(scenario())
+
+
+def test_undo_of_an_add_that_changed_nothing_says_so(fake_llm, tmp_path):
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds, _prov, chat_id = await _setup(env)
+            lid = await _label(env, "keep")
+            await _assign(env, ds["id"], lid, ["a.png"])
+            (a,) = await _propose(env, fake_llm, chat_id, 'add_label "keep" uncaptioned')
+            p = await _preview(env, chat_id, a["id"])
+            r = await _confirm(env, chat_id, a["id"], 1, detail=p["detail"], snapshot=False)
+            assert r.status_code == 200, r.text
+            r = await _undo(env, chat_id, a["id"])
+            assert r.status_code == 200, r.text
+            assert r.json()["result"]["undo_summary"] == "There was nothing to take back."
+            assert await _labels_on(env, ds["id"], "keep") == ["a.png"]
+
+    run(scenario())
+
+
+def test_a_failure_after_the_claim_leaves_the_card_pending(fake_llm, tmp_path, monkeypatch):
+    from fastapi import HTTPException
+
+    from backend.services import label_service
+
+    async def refuse(*_a, **_k):
+        raise HTTPException(409, "Dataset is busy (restore). Try again when it finishes.")
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds, _prov, chat_id = await _setup(env)
+            (a,) = await _propose(env, fake_llm, chat_id, 'add_label "x" uncaptioned')
+            p = await _preview(env, chat_id, a["id"])
+            # The claim and the new label are made before the assignment refuses.
+            monkeypatch.setattr(label_service, "assign", refuse)
+            r = await _confirm(env, chat_id, a["id"], 1, detail=p["detail"], snapshot=False)
+            assert r.status_code == 409, r.text
+            assert (await _action(env, a["id"])).status == "pending"
+            async with env.Session() as db:
+                assert (await db.execute(select(Label).where(Label.name == "x"))).first() is None
+                assert (await db.execute(select(ChatActionChange))).first() is None
+
+    run(scenario())
+

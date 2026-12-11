@@ -198,6 +198,8 @@ async def create_label(body: LabelCreate, db: AsyncSession = Depends(get_db)):
     name = _clean_name(body.name)
     hotkey = _clean_hotkey(body.hotkey)
     color = _clean_color(body.color)
+    # The name first, then the hotkey, as before: the 409 names the name when both clash.
+    await _assert_name_free(db, name)
     if hotkey:
         await _assert_hotkey_free(db, hotkey)
     row = await label_service.create_label_row(db, name, color=color, hotkey=hotkey)

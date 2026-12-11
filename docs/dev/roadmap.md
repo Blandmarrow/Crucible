@@ -230,8 +230,10 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
     - [x] D1, the snapshot setting in Settings → Analyst, pinned at Confirm, and the card
       saying whether a snapshot will be taken (record: `docs/dev/analyst/actions.md` § The
       snapshot setting): PR #238 into `feat/analyst`, 2026-12-11.
-    - [ ] D2, filter and image scopes, `add_label` and `remove_label` run at Confirm, the
-      change-record table and their Undo, and thumbnails on every pending card.
+    - [x] D2, filter and image scopes, `add_label` and `remove_label` run at Confirm, the
+      change-record table and their Undo, and thumbnails on every pending card (record:
+      `docs/dev/analyst/actions.md` § Scopes, `action-kinds.md` § `add_label` and
+      `remove_label`): PR #239 into `feat/analyst`, 2026-12-11.
     - [ ] D3, the upscale action, shrinking to the target short side, with the two buttons
       when it replaces images and the setting is off.
     - [ ] D4, the trials with label and upscale conversations on local models, a live check

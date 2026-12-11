@@ -17,6 +17,7 @@ import asyncio
 import contextlib
 import contextvars
 import hashlib
+import json
 import logging
 import re
 from collections.abc import Awaitable, Callable, Iterator
@@ -269,7 +270,7 @@ def _cap() -> int:
     return SELECT_ALL_ID_CAP
 
 
-def _plural(n: int, word: str) -> str:
+def _plural(n: int, word: str = "image") -> str:
     return f"{n} {word}{'' if n == 1 else 's'}"
 
 
@@ -982,10 +983,6 @@ async def _check_execute(
 # from `chat_action_changes`. Through `label_service`, the code `POST /labels/assign` runs.
 
 
-def _plural(n: int, word: str = "image") -> str:
-    return f"{n} {word}" + ("" if n == 1 else "s")
-
-
 def _add_label_title(s: Scope, n: int) -> str:
     return f'Add the label "{s.arg}" to {_plural(n)}'
 
@@ -1126,7 +1123,9 @@ async def _label_undo(db: AsyncSession, chat: Chat, a: ChatAction) -> dict:
     from backend.services import label_service
 
     rows = (await db.execute(select(ChatActionChange).where(ChatActionChange.action_id == a.id))).scalars().all()
-    label_id = next((r.label_id for r in rows if r.label_id), None)
+    # An add that found the label on every image recorded nothing, but its result still
+    # names the label: "deleted since" would be false.
+    label_id = next((r.label_id for r in rows if r.label_id), None) or (a.result or {}).get("label_id")
     label = await db.get(Label, label_id) if label_id else None
     if label is None:
         return {"undo_summary": "The label was deleted since, so there was nothing to take back."}
@@ -1270,9 +1269,10 @@ def prompt_section(names: list[str] | None = None) -> str:
     first = actions[0]
     example = f"{first.name} {sorted(first.findings)[0]}" if first.findings else f"{first.name} filter:1"
     lines = [
-        "You can also suggest an action that Crucible runs on a finding's images. End your "
-        "reply with one block like this, one action and one finding id per line, the id "
-        "written even when the action takes only one finding:",
+        "You can also suggest an action that Crucible runs on a finding's images, or on a "
+        "filter or images a tool gave a number. End your reply with one block like this, one "
+        "action and what it acts on per line, a finding id written even when the action takes "
+        "only one finding:",
         "",
         "```crucible-actions",
         example,
@@ -1414,8 +1414,11 @@ async def _scope_from(db: AsyncSession, chat_id: str, dataset_id: str, kind: str
         found = await analyst_refs.resolve_images(db, chat_id, dataset_id, numbers)
         if not found:
             return None
-        # The numbers as stored are the ones given; those gone since drop out of the ids.
-        return Scope("images", refs={"images": list(numbers)}, arg=arg, image_ids=[i for _n, i in found])
+        # The numbers stored are the ones that resolved here, sorted: a number never given
+        # out is not kept to be named on the card, and the order the model wrote is no
+        # part of what the images are. One gone later drops out of the ids then.
+        return Scope("images", refs={"images": sorted(n for n, _i in found)}, arg=arg,
+                     image_ids=[i for _n, i in found])
     return None
 
 
@@ -1448,6 +1451,9 @@ async def store(db: AsyncSession, msg: ChatMessage, dataset_id: str) -> None:
     if not parsed:
         return
     seen = {s.get("id") for s in msg.findings_summary if isinstance(s, dict)}
+    # A repeat after cleaning ("Keep" and "keep", images 4,7 and 7,4) is one card, as a
+    # repeated line is in `parse`.
+    stored: set[tuple] = set()
     active = await _active(db, dataset_id) if any(p.scope_kind == "finding" for p in parsed) else {}
     seq = 0
     for p in parsed:
@@ -1468,6 +1474,12 @@ async def store(db: AsyncSession, msg: ChatMessage, dataset_id: str) -> None:
         scope = await _scope_from(db, msg.chat_id, dataset_id, p.scope_kind, p.finding_id, list(p.numbers), arg, active)
         if scope is None:
             continue
+        # Label names match whatever their case, so the name does too.
+        key = (p.action, scope.kind, scope.finding_id, json.dumps(scope.refs, sort_keys=True),
+               arg.casefold() if arg else None)
+        if key in stored:
+            continue
+        stored.add(key)
         n = await action.count(db, dataset_id, scope)
         msg.actions.append(ChatAction(
             seq=seq, action=p.action, scope_kind=p.scope_kind, finding_id=p.finding_id, scope_refs=scope.refs,
@@ -1560,6 +1572,24 @@ async def preview(db: AsyncSession, chat: Chat, a: ChatAction) -> dict:
         return await _preview(db, chat, a)
 
 
+async def _sample_ids(db: AsyncSession, dataset_id: str, action: Action, s: Scope, n: int) -> list[str]:
+    """A pending card's thumbnails, without the full id list a preview would otherwise
+    read every time any job ends (up to the id cap, for 12 pictures): every image of an
+    image scope (at most `MAX_SCOPE_IMAGES`), else the first `SAMPLE_IDS` of the filter,
+    shown even past the cap. An action with its own `scope_ids` (the duplicate delete,
+    `remove_label`) reads its own list."""
+    if n <= 0:
+        return []
+    if s.kind == "images":
+        return await action.ids(db, dataset_id, s)
+    if action.scope_ids is None:
+        from backend.routers.images import _ordered_ids_query
+
+        q = _ordered_ids_query(_params(dataset_id, action._x(s))).limit(SAMPLE_IDS)
+        return list((await db.execute(q)).scalars().all())
+    return (await action.ids(db, dataset_id, s))[:SAMPLE_IDS] if n <= _cap() else []
+
+
 def _gone_msg(a: ChatAction) -> str:
     """Why a card is out of date, by what it named."""
     kind = a.scope_kind or "finding"
@@ -1600,7 +1630,6 @@ async def _preview(db: AsyncSession, chat: Chat, a: ChatAction) -> dict:
         refusals.append("No images match any more, so there is nothing to do.")
     else:
         refusals += await action.refusals_for(db, chat.dataset_id, s)
-    ids = await action.ids(db, chat.dataset_id, s) if 0 < n <= _cap() else []
     return {
         **base,
         "title": action.title_for(s, n),
@@ -1608,7 +1637,7 @@ async def _preview(db: AsyncSession, chat: Chat, a: ChatAction) -> dict:
         # "Show images": a finding's or a filter's own spec; an image scope is shown by
         # its thumbnails, all of them (at most MAX_SCOPE_IMAGES).
         "filter_spec": _spec(s) if s.kind != "images" else None,
-        "sample_ids": ids if s.kind == "images" else ids[:SAMPLE_IDS],
+        "sample_ids": await _sample_ids(db, chat.dataset_id, action, s, n),
         "scope_words": None if s.kind == "finding" else s.words(),
         "choices": await action.choices_for(db, chat.dataset_id, s),
         "detail": await action.detail_for(db, chat.dataset_id, s),

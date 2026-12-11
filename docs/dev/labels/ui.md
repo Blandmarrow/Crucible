@@ -24,8 +24,9 @@ gallery's label filter control itself is `docs/dev/gallery/filters.md` § Galler
 
 The query key is a bare `["labels"]` with no dataset in it, because the
 vocabulary is app-wide. Writers call `invalidateLabelScope(qc)` from
-`constants/queryKeys.ts` rather than listing keys inline — there are four writers
-(Settings, the detail panel, the hotkey, the toolbar), which is exactly the drift
+`constants/queryKeys.ts` rather than listing keys inline — there are five writers
+(Settings, the detail panel, the hotkey, the toolbar, and the analyst chat's label
+actions in `ActionList`), which is exactly the drift
 that file exists to prevent. It takes **no `datasetId`** and invalidates every key
 at its bare prefix, matching `invalidateProvenanceScope`: the bulk assign it
 mostly serves labels a selection that can straddle datasets, so scoping to one

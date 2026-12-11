@@ -51,8 +51,11 @@ def upgrade() -> None:
 def downgrade() -> None:
     op.drop_index(op.f("ix_chat_action_changes_action_id"), table_name="chat_action_changes")
     op.drop_table("chat_action_changes")
-    # A filter or image action has no finding to fall back on: it goes with the column.
-    op.execute("DELETE FROM chat_actions WHERE finding_id IS NULL")
+    # A filter or image action has no finding to fall back on, and the label actions (any
+    # scope, and the `undone` status) are unknown to the code before this revision, whose
+    # status list would refuse the row and fail the whole chat's read: they all go.
+    op.execute("DELETE FROM chat_actions WHERE finding_id IS NULL OR action IN ('add_label', 'remove_label') "
+               "OR status = 'undone'")
     with op.batch_alter_table("chat_actions") as batch_op:
         batch_op.alter_column("finding_id", existing_type=sa.String(length=64), nullable=False)
         batch_op.drop_column("arg")

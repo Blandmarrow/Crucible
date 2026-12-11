@@ -32,16 +32,20 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-11, batch D designed)
+## Next session (updated 2026-12-11, batch D built but for D4)
 
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done, follow-up batches D to H included (ruling 9
-of 2026-12-10). Batch D was designed with the user on 2026-12-11; the rulings are decision
-21's batch D amendment, and the four PRs are its boxes under Now.
+of 2026-12-10). D1 to D3 are merged (PRs #238 to #240, each Opus-reviewed), and so is the
+yes/no fix (#237); the rulings are decision 21's batch D amendment.
 
-1. **Build D1**, the snapshot setting, on a branch off `feat/analyst`, then D2, D3 and D4
-   in order. Each gets an Opus review before it merges.
-2. **Merge `main` into `feat/analyst` regularly**, with `python scripts/check_migrations.py`
+1. **D4 needs the user's go first**: its trials (label and upscale conversations on Qwen 4
+   and Gemma 4 12B) and the live check in the app use the GPU, which the user has asked to
+   be free for them. Then add D4's "built with" notes to the batch D amendment and run the
+   doc audit. The upscale journey has no e2e test (the e2e backend reads the repo's real
+   models folder), so the live check is where it is seen working.
+2. **Then design batch E**, caption edits, on D's scopes and change records.
+3. **Merge `main` into `feat/analyst` regularly**, with `python scripts/check_migrations.py`
    after each. The previous blocks are in
    [roadmap-archive/handoff-2026-12-11.md](roadmap-archive/handoff-2026-12-11.md).
 

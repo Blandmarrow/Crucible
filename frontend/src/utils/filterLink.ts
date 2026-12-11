@@ -11,7 +11,7 @@ export interface FilterLink {
   spec: FilterSpec;
 }
 
-type Kind = "bool" | "int" | "num" | "str" | "flag" | "scoreField" | "captionMatch";
+type Kind = "bool" | "int" | "num" | "str" | "flag" | "scoreField" | "captionMatch" | "subfolder" | "labelIds";
 
 /** Every key a link may carry, and what its value must be. Closed: an unknown key or a
  *  wrong value rejects the whole link rather than half-applying it, since an ignored
@@ -31,6 +31,9 @@ export const FILTER_SPEC_KINDS: Record<keyof FilterSpec, Kind> = {
   license_missing: "bool",
   in_rejects: "bool",
   caption_match: "captionMatch",
+  subfolder: "subfolder",
+  label_filter: "labelIds",
+  detection_label_exact: "str",
 };
 
 /** `utils.ALLOWED_FLAG_KEYS` and `routers/images.py::_ALLOWED_SCORE_FIELDS`: a value
@@ -48,11 +51,28 @@ const CAPTION_MATCH_KEYS: readonly string[] = ["no", "unchecked", "stale", "need
 
 /** Keys that a toolbar control holds once a link is applied, so a chip never carries
  *  them (`license_missing: false` excepted: the licence select cannot say "has one"). */
-const CONTROL_KEYS = new Set(["captioned", "search", "quality_flag"]);
+const CONTROL_KEYS = new Set(["captioned", "search", "quality_flag", "subfolder", "label_filter"]);
 
 const LABEL_MAX = 200;
 // A bound well past any real count or pixel size, and inside SQLite's integer range.
 const INT_MAX = 1_000_000_000;
+
+/** A subfolder becomes a path filter: no `..` segment, no leading separator. "" is the root. */
+function validSubfolder(v: unknown): boolean {
+  if (typeof v !== "string" || v.length > 500) return false;
+  if (v.startsWith("/") || v.startsWith("\\")) return false;
+  return !v.split(/[\\/]/).includes("..");
+}
+
+/** `label_filter` as `ImageFilterParams` takes it: a JSON array of 1-50 label ids. */
+export function parseLabelIds(v: unknown): string[] | null {
+  if (typeof v !== "string" || v.length > 5000) return null;
+  let arr: unknown;
+  try { arr = JSON.parse(v); } catch { return null; }
+  if (!Array.isArray(arr) || arr.length < 1 || arr.length > 50) return null;
+  if (!arr.every((x) => typeof x === "string" && x.length >= 1 && x.length <= 64)) return null;
+  return arr as string[];
+}
 
 function valid(kind: Kind, v: unknown): boolean {
   switch (kind) {
@@ -62,6 +82,8 @@ function valid(kind: Kind, v: unknown): boolean {
     case "str": return typeof v === "string" && v.length <= 500;
     case "flag": return typeof v === "string" && QUALITY_FLAG_KEYS.includes(v);
     case "scoreField": return typeof v === "string" && SCORE_FIELD_KEYS.includes(v);
+    case "subfolder": return validSubfolder(v);
+    case "labelIds": return parseLabelIds(v) !== null;
     case "captionMatch": return typeof v === "string" && CAPTION_MATCH_KEYS.includes(v);
   }
 }

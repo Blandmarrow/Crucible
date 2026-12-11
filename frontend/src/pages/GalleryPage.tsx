@@ -1,7 +1,7 @@
 import { useState, useCallback, useEffect, useRef, useMemo, type CSSProperties, type ReactNode } from "react";
 import { ArrowRightFromLine, Copy, Edit2, Folder, FolderInput, Plus, Trash2 } from "lucide-react";
 import { usePaneDatasetId, usePaneGalleryFilter, usePaneGallerySourceVideo, usePaneGallerySubfolder } from "../hooks/usePaneDatasetId";
-import { decodeFilterLink, sanitizeFilterLink, type FilterLink } from "../utils/filterLink";
+import { decodeFilterLink, parseLabelIds, sanitizeFilterLink, type FilterLink } from "../utils/filterLink";
 import { filterSpecParams, type FilterSpec } from "../api/health";
 import { useQuery, useMutation, useQueryClient, keepPreviousData } from "@tanstack/react-query";
 import toast from "react-hot-toast";
@@ -402,7 +402,7 @@ export default function GalleryPage() {
     setAppliedFilter(linkedFilter);
     const link = decodeFilterLink(linkedFilter);
     if (link) {
-      const { captioned, search: q, quality_flag, license_missing, ...rest } = link.spec;
+      const { captioned, search: q, quality_flag, license_missing, subfolder, label_filter, ...rest } = link.spec;
       const extra: FilterSpec = { ...rest };
       // The licence select can say "missing" but not "has one".
       if (license_missing === false) extra.license_missing = false;
@@ -412,13 +412,15 @@ export default function GalleryPage() {
       // `sanitizeFilterLink` admits only the select's own flags, so this always fits.
       setQualityFilter((quality_flag ?? "") as QualityFilter);
       setLicenseFilter(license_missing === true ? MISSING_LICENSE : "");
-      setLabelFilter([]);
+      setLabelFilter(parseLabelIds(label_filter) ?? []);
       setLabelMatch("any");
       setLabelMissing(false);
       setDetectionLabelInput("");
       setDetectionLabel("");
       setScoreFilters([]);
-      setActiveSubfolder(undefined);
+      // Owned by the sidebar afterwards, like a `linkedSubfolder`; `appliedSubfolder` is left
+      // alone so this never re-triggers that link.
+      setActiveSubfolder(subfolder);
       setFrameVideoId(undefined);
       setLinkFilter(Object.keys(extra).length ? { label: link.label, spec: extra } : null);
       setPage(1);

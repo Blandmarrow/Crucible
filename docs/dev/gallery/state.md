@@ -71,13 +71,27 @@ which the block leaves in the chip. So the License control's `license_missing: t
 spread after the chip, and wins. Nothing writes that `false` today. **Reset filters** clears
 the chip too.
 
+**Subfolder, labels and the detection class.** Three more keys, added for the analyst chat's
+links. `subfolder` goes into `activeSubfolder` (sent to `GET /images/` as it is: `""` is the top-level folder only, since
+`sql_subtree` matches `subfolder == ""`, and a non-empty value is that folder and everything
+below it, exact and case-sensitive; a value with a `..` segment or a leading `/` or `\\` is refused,
+since it becomes a path filter). It does not touch `appliedSubfolder`, so the pane's
+`linkedSubfolder` machinery is left alone, and the sidebar owns the folder afterwards. A link
+with no `subfolder` still clears it. `label_filter` goes into `labelFilter` with `labelMatch`
+"any"; its kind, `labelIds`, is a string that parses (`parseLabelIds`) as a JSON array of 1 to
+50 non-empty strings of at most 64 characters, the wire form `GET /images/` takes, and anything
+else rejects the whole link. Both are in `CONTROL_KEYS`, so a chip restored from the blob never
+carries them. `detection_label_exact` is a plain `str` that rides the chip like the other
+leftovers, spread into `filterParams`.
+
 **Then consumed.** `subfolder` and `source_video_id` stay in the URL harmlessly, since applying
 them again is idempotent. This link resets every filter, so left in place it would be applied
 again on the next mount (back from the detail view) over what the user has since chosen. An
 effect therefore strips it, with `setSearchParams(..., {replace: true})` (no history entry), or
 clears `PaneView.filter`. A consumed link reads `undefined`, which resets the applied value, so
 the same finding opened again later applies again. `frontend/e2e/health.spec.ts` covers the
-chip, its removal, the strip surviving a reload, and a malformed link.
+chip, its removal, the strip surviving a reload, a malformed link, and the subfolder and label
+links (a bad `label_filter` is refused with the toast).
 
 The render-phase block calls `dropScrollRestore`, which reads a ref during render, like the two
 deep-link blocks above it; `react-hooks` lint reports all three (the lint backlog, which never

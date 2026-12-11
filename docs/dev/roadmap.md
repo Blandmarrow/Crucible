@@ -32,19 +32,18 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-11, local trials run)
+## Next session (updated 2026-12-11, Undo fix merged)
 
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done. The deferred trials ran on 2026-12-11:
 Qwen 4 on Strata and Gemma 4 12B in LM Studio passed 11 of 11, the recall trial kept
 `LOCAL_CEILING_CHARS` at 96,000, and batch C's accept and undo were checked live
-(`docs/dev/analyst/trials.md`, `docs/dev/analyst/proposals.md` § The live check).
+(`docs/dev/analyst/trials.md`, `docs/dev/analyst/proposals.md` § The live check). The
+one gap it found, an accepted suggestion's Undo the server would refuse, is fixed (PR #235).
 
 1. **Design batch D** with the user, the action framework and labels, on B's image and
    filter numbers; and the `muse-glimmer-30b` yes/no bug under Now, to reproduce first.
-2. **The user's call:** whether an accepted `set` row should hide its Undo once the field
-   has moved (`docs/dev/analyst/proposals.md` § The page), found in the live check.
-3. **Only then the final PR from `feat/analyst` to `main`**: re-audit the docs changed since
+2. **Only then the final PR from `feat/analyst` to `main`**: re-audit the docs changed since
    commit `035de0f`, then `qa-smoke`, and archive M12 into one Landed line. Merge `main` into
    `feat/analyst` regularly, with `python scripts/check_migrations.py` after each. The
    previous blocks are in [roadmap-archive/handoff-2026-12-11.md](roadmap-archive/handoff-2026-12-11.md).
@@ -181,6 +180,10 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
   (`muse-glimmer-30b` in LM Studio, found 2026-12-10; record:
   `docs/dev/analyst/caption-check-job.md` § The logprobs probe). Reproduce in the app first;
   whether it blocks the final PR is the user's call.
+- [x] An accepted suggestion offers Undo only when the server would take it: the user's call
+  of 2026-12-11, after the live check found the row offering an Undo that could only answer
+  409 (record: `docs/dev/analyst/proposals.md` § The page): PR #235 into `feat/analyst`,
+  2026-12-11.
 - [x] The `source_stats` tool and a Sources privacy toggle: image counts by resolved source
   and license, found missing in a live chat on 2026-12-10. The user's rulings of that day: a
   tool only, no context section; Sources follows the billed default like the other boxes

@@ -205,7 +205,8 @@ feature is done on `feat/analyst`. Amended since, by the user:
   dismissal proposals, upscaling).
 - 2026-12-11 for batch E: four caption edits (replace text, add or remove a trigger word,
   merge tags), literal and whole-word, run at Confirm with no snapshot and undone by caption
-  hash, with a new `all` scope and a "Whole words only" box on the Bulk Edit page.
+  hash, with a new `all` scope and a "Whole words only" box on the Bulk Edit page; on
+  2026-12-12, after the trials, `all` for the label actions too.
 
 Full record:
 [decisions/21-dataset-analyst.md](decisions/21-dataset-analyst.md). The amendments for phases 3 to 5 are in

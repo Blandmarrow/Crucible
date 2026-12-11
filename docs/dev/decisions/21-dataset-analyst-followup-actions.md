@@ -97,5 +97,7 @@ These are decision 21's amendments for the follow-up batches about what the chat
   further back in prose is moved rather than doubled. From E3's trials on Qwen 4 and Gemma 4
   12B, two prompt lines (a finding the user names is written as its id; the tag to keep may
   be new) and **`all` for the label actions too**, since a model asked to act on "every
-  image" wrote it for one; this widens ruling 6, which gave `all` to the caption edits only,
-  and stands until the user says otherwise.
+  image" wrote it for one. This widens ruling 6, which gave `all` to the caption edits only;
+  **the user confirmed it on 2026-12-12**, and kept every other action off `all`: scoring,
+  captioning, the caption check, upscaling and the two file actions run jobs, take snapshots
+  or delete files, and stay on their own findings.

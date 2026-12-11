@@ -38,14 +38,16 @@ This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `
 docs included, until the whole feature is done, follow-up batches D to H included (ruling 9
 of 2026-12-10). Batch E is done, PRs #243 to #246: four caption edits, trialled on Qwen 4
 (73 of 76) and Gemma 4 12B (74 of 76). E3 gave the label actions `all` too, widening
-ruling 6 until the user says otherwise.
+ruling 6, which the user confirmed on 2026-12-12.
 
-1. **Design batch F with the user**, images in the chat (ruling 1): the Images category, a
+1. **Merge PR #246** (E3) once its checks pass: the user's call of 2026-12-12 was to merge it
+   in the next session rather than watch it.
+2. **Design batch F with the user**, images in the chat (ruling 1): the Images category, a
    per-model vision check, `view_images`, attaching from the gallery and detail page, and
    an image sent once rather than with every turn's history. G waits on it.
-2. **Gemma 4 31B has no result**: beside a game it did not fit the graphics card. Retry at
+3. **Gemma 4 31B has no result**: beside a game it did not fit the graphics card. Retry at
    a 32k context only with the GPU free and the user's go, timing one request first.
-3. **Merge `main` into `feat/analyst` regularly**, with `python scripts/check_migrations.py`
+4. **Merge `main` into `feat/analyst` regularly**, with `python scripts/check_migrations.py`
    after each. The previous blocks are in
    [roadmap-archive/handoff-2026-12-11.md](roadmap-archive/handoff-2026-12-11.md).
 

@@ -88,10 +88,14 @@ function ProposalRow({ chatId, datasetId, proposal: p, liveNotes, findings }: {
         if (p.section === "license") invalidateProvenanceScope(qc);
         else qc.invalidateQueries({ queryKey: ["datasets"] });
       } else if (p.op !== "dismiss") {
-        qc.invalidateQueries({ queryKey: p.section === "about_me" ? APP_NOTES_KEY : datasetNotesKey(datasetId) });
+        // The notes first, for the same reason: an accepted edit read against the old
+        // notes would show as changed since, with no Undo, for a moment.
+        await qc.invalidateQueries({ queryKey: p.section === "about_me" ? APP_NOTES_KEY : datasetNotesKey(datasetId) });
       } else {
-        await qc.invalidateQueries({ queryKey: ["dataset-health", datasetId] });
-        qc.invalidateQueries({ queryKey: datasetNotesKey(datasetId) });
+        await Promise.all([
+          qc.invalidateQueries({ queryKey: ["dataset-health", datasetId] }),
+          qc.invalidateQueries({ queryKey: datasetNotesKey(datasetId) }),
+        ]);
       }
       await Promise.all([
         qc.invalidateQueries({ queryKey: chatKey(chatId) }),
@@ -117,6 +121,28 @@ function ProposalRow({ chatId, datasetId, proposal: p, liveNotes, findings }: {
   );
   // A resurfaced finding's dismissal is replaced by this one: show the reason that goes.
   const replaced = p.op === "dismiss" && p.status === "pending" && finding?.resurfaced ? finding.dismissal?.reason : undefined;
+  // An accepted change whose Undo the server would refuse (note_proposals.undo): the
+  // field or the note it wrote has been changed by hand since. A removal is never
+  // refused for a note this page can see, so it keeps its Undo; so does any row while
+  // the notes load.
+  const applied = p.applied_item_id ? liveNotes?.get(p.applied_item_id) : undefined;
+  const value = (p.new_text ?? "").trim();
+  const undoBlocked = p.status === "accepted" && (
+    field
+      ? !!dataset && fieldValue(dataset, field) !== value
+      : p.op === "remove" || !liveNotes
+        ? false
+        : p.op === "add"
+          ? !!applied && applied.text !== value
+          : !applied || applied.text !== value
+  );
+  const undoBlockedText = field
+    ? "That setting has been changed since; change it by hand instead."
+    : p.op === "dismiss"
+      ? "That dismissal has been edited or removed since; change it on the Health page instead."
+      : p.op === "add"
+        ? "That note has been edited since; remove it by hand instead."
+        : "That note has changed since; edit it by hand instead.";
   const stale = p.status === "stale" || changed;
   // Removing a dismissal brings its health finding back: say so on the card.
   const dismissal = p.op === "remove" && p.status === "pending" && !!target?.finding_id;
@@ -147,6 +173,7 @@ function ProposalRow({ chatId, datasetId, proposal: p, liveNotes, findings }: {
       className="card"
       data-testid="proposal"
       data-status={stale ? "stale" : p.status}
+      data-undoable={p.status === "accepted" ? String(!undoBlocked) : undefined}
       style={{ padding: "8px 12px", display: "flex", gap: 10, alignItems: "flex-start", opacity: muted ? 0.7 : 1 }}
     >
       <div style={{ flex: 1, minWidth: 0, fontSize: 12.5 }}>
@@ -173,6 +200,7 @@ function ProposalRow({ chatId, datasetId, proposal: p, liveNotes, findings }: {
           </div>
         )}
         {stale && <div style={{ fontSize: 11.5, color: "var(--warn)", marginTop: 3 }}>{staleText}</div>}
+        {undoBlocked && <div style={{ fontSize: 11.5, color: "var(--warn)", marginTop: 3 }}>{undoBlockedText}</div>}
       </div>
       <div style={{ display: "flex", gap: 6, alignItems: "center", flexShrink: 0 }}>
         {p.status === "pending" && !stale && (
@@ -186,7 +214,9 @@ function ProposalRow({ chatId, datasetId, proposal: p, liveNotes, findings }: {
             <span style={{ fontSize: 12, color: p.status === "accepted" ? "var(--good)" : "var(--fg-dim)" }}>
               {p.status === "accepted" ? DONE_LABEL[p.op] : "Rejected"}
             </span>
-            <button className="btn sm ghost" disabled={act.isPending} onClick={() => act.mutate("undo")}>Undo</button>
+            {!undoBlocked && (
+              <button className="btn sm ghost" disabled={act.isPending} onClick={() => act.mutate("undo")}>Undo</button>
+            )}
           </>
         )}
       </div>

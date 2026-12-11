@@ -199,10 +199,17 @@ changes" otherwise. A `set` awaits the dataset's refetch before the chat's, and 
 the report's: the other order showed an undone row as pending against the old value, out
 of date for a moment.
 
-**An accepted `set` row is not checked against the field.** A pending row goes out of date
-when the field moves, but an accepted one keeps its Undo button after a hand edit, and the
-server's 409 is the only sign. Found in the live check below; the toast reads well, so
-nothing is lost but a click.
+**An accepted row offers Undo only when the server would take it** (`undoBlocked`), the
+same rules as `undo`'s: a `set` while the field reads `new_text`; an `edit` or a `dismiss`
+while its applied note is live and reads `new_text`; an `add` unless its note is live and
+reads otherwise, since a note removed by hand since needs no undoing. A `remove` keeps its
+Undo: the server refuses one only for a note deleted outright, which the live notes cannot
+tell from a soft-deleted one. Otherwise the row keeps its outcome, drops the button, and
+shows the server's own refusal text, with `data-undoable="false"`; changed back, the
+button returns. Found in the live check below, where the row offered an Undo that could
+only answer 409. For the same reason a note proposal awaits the notes' refetch before the
+chat's, as a `set` awaits the dataset's: an accepted edit read against the old notes would
+show no Undo for a moment.
 A pending edit or removal whose note is no longer among the live notes
 (`datasetNotesKey`, `APP_NOTES_KEY`), or reads differently from `target_text`, shows as out
 of date with no buttons, as the server would refuse it. Each action invalidates the chat, the notes scope it touched, the health report
@@ -228,8 +235,8 @@ On a throwaway instance with Qwen 4 35B-A3B on Strata and the trials' synthetic 
   notes rail; Undo made it active again.
 - The resolution accepted again, then set to 896 behind it (through the API, as a hand edit
   in the dataset dialog would): Undo answered 409, the toast read "That setting has been
-  changed since; change it by hand instead.", and 896 stayed. The row kept its Undo button
-  (§ The page).
+  changed since; change it by hand instead.", and 896 stayed. The row still offered Undo,
+  which led to the rule in § The page.
 
 A finding chip whose finding has been resolved shows as plain text: with the licence set,
 the reply's `[[finding:no_license]]` read as its raw token until the Undo brought the finding
@@ -256,6 +263,7 @@ back: a finding the report no longer holds is an unknown id, which stays as type
   finding dismissed again and undo restoring the old reason; and the licence line, which
   never carries a custom licence's text.
 - `frontend/e2e/chat-notes.spec.ts`: "Ask it to note this", then the notes reply's two
-  suggestions accepted, undone, rejected and accepted again, ending on the Health page; and
-  the `settings` reply's target resolution accepted, undone and accepted again, ending on
-  the Health page's goal card.
+  suggestions accepted, undone, rejected and accepted again, the accepted note then edited
+  by hand, which takes its Undo away, ending on the Health page; and the `settings` reply's
+  target resolution accepted, undone and accepted again, its Undo gone while the field is
+  set by hand and back once it is set back, ending on the Health page's goal card.

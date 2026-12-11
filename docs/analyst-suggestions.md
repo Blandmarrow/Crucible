@@ -17,7 +17,7 @@ new text below it.
 **Nothing changes until you accept.** **Accept** applies one suggestion, **Reject** sets it
 aside, and **Undo** reverses either: an added note is removed again, a changed one is put
 back, a removed one returns. A note you have edited by hand since is not undone over your
-edit. A suggestion about a note you have since removed or reworded shows as out of date,
+edit: the card says so and offers no **Undo**. A suggestion about a note you have since removed or reworded shows as out of date,
 since accepting it would change something you have not seen. A suggestion to remove a note
 that dismisses a health finding says that removing it brings the finding back.
 
@@ -42,7 +42,9 @@ When you agree on them, the analyst can also suggest:
 These cards work like suggested notes. A setting shows the old value struck out and the new
 one below it, and nothing changes until you accept. **Undo** puts the old value back, or removes
 the dismissal and brings back any earlier one it replaced. A value you have changed by hand
-since the reply was written is never overwritten, and the card shows as out of date.
+since the reply was written is never overwritten, and the card shows as out of date. Once
+you change an accepted value or dismissal by hand, its card says so and offers no **Undo**;
+put the value back and the **Undo** returns.
 
 The analyst is offered these only for what its chat is shown, and suggests nothing else. It needs **Name and goal** in
 [What gets sent](analyst-chat.md#what-gets-sent) to suggest a goal, and **Numbers** to

@@ -21,7 +21,7 @@ test('analyst chat: suggested notes are accepted, undone and rejected', async ({
     const created = await request.post(`/api/v1/datasets/${ds.id}/chats`, { data: { provider_id: providerId } })
     expect(created.status(), await created.text()).toBe(201)
     const notes = async () =>
-      (await (await request.get(`/api/v1/datasets/${ds.id}/notes`)).json()).items as { section: string; text: string }[]
+      (await (await request.get(`/api/v1/datasets/${ds.id}/notes`)).json()).items as { id: string; section: string; text: string }[]
 
     await page.goto(`/datasets/${ds.id}/chat`)
     const box = page.getByLabel('Message')
@@ -57,9 +57,23 @@ test('analyst chat: suggested notes are accepted, undone and rejected', async ({
     await expect(suggestions.nth(1)).toHaveAttribute('data-status', 'rejected')
     expect((await notes()).length).toBe(0)
 
-    // Accepted again, the note is on the Health page with the others.
+    // Accepted again, then edited by hand: the server would refuse its Undo, so the row
+    // offers none and says why.
     await suggestions.nth(0).getByRole('button', { name: 'Accept' }).click()
     await expect(suggestions.nth(0)).toHaveAttribute('data-status', 'accepted')
+    await expect(suggestions.nth(0)).toHaveAttribute('data-undoable', 'true')
+    const added = (await notes()).find((n) => n.text.startsWith('Dropped images under 768px'))
+    expect(added).toBeTruthy()
+    const edited = await request.patch(`/api/v1/datasets/${ds.id}/notes/${added!.id}`, {
+      data: { text: 'Dropped images under 768px; the LoRA trains at 1024. Checked by hand.' },
+    })
+    expect(edited.status(), await edited.text()).toBe(200)
+    await page.reload()
+    await expect(suggestions.nth(0)).toHaveAttribute('data-undoable', 'false')
+    await expect(suggestions.nth(0).getByRole('button', { name: 'Undo' })).toHaveCount(0)
+    await expect(suggestions.nth(0)).toContainText('That note has been edited since')
+
+    // The note is on the Health page with the others.
     await page.goto(`/datasets/${ds.id}/health`)
     await expect(page.getByRole('region', { name: 'Decisions' }).getByTestId('note-item')).toContainText('Dropped images under 768px')
   } finally {
@@ -103,6 +117,23 @@ test('analyst chat: a suggested setting is accepted, shown on the Health page, a
     // Accepted again, the goal card on the Health page shows it.
     await resolution.getByRole('button', { name: 'Accept' }).click()
     await expect(resolution).toHaveAttribute('data-status', 'accepted')
+    await expect(resolution).toHaveAttribute('data-undoable', 'true')
+
+    // Changed by hand since, the row offers no Undo, as the server would refuse it;
+    // changed back, the Undo returns.
+    const setResolution = async (value: number) => {
+      const res = await request.patch(`/api/v1/datasets/${ds.id}`, { data: { target_resolution: value } })
+      expect(res.status(), await res.text()).toBe(200)
+      await page.reload()
+    }
+    await setResolution(896)
+    await expect(resolution).toHaveAttribute('data-undoable', 'false')
+    await expect(resolution.getByRole('button', { name: 'Undo' })).toHaveCount(0)
+    await expect(resolution).toContainText('That setting has been changed since')
+    await setResolution(1024)
+    await expect(resolution).toHaveAttribute('data-undoable', 'true')
+    await expect(resolution.getByRole('button', { name: 'Undo' })).toHaveCount(1)
+
     await page.goto(`/datasets/${ds.id}/health`)
     await expect(page.getByTestId('goal-card')).toContainText('target 1024 px')
   } finally {

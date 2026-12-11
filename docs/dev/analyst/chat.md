@@ -112,7 +112,7 @@ What each category sends:
 
 | Category | What it sends |
 |---|---|
-| `numbers` | Counts, distributions, the target resolution, the default licence (a custom one only as "a custom licence", never its text; [proposals.md](proposals.md) § Settings and dismissals), the active findings with their ids, the dismissed ones by id and count, and "since your last reply" |
+| `numbers` | Counts, distributions, the "Also here" line (how many subfolders, labels in use, images with detections, video frames and generated images, never a name: `analyst_breakdown.summary_line`, batch B), the target resolution, the default licence (a custom one only as "a custom licence", never its text; [proposals.md](proposals.md) § Settings and dismissals), the active findings with their ids, the dismissed ones by id and count, and "since your last reply" |
 | `identity` | The dataset's name and goal |
 | `notes` | Dataset notes and About me, numbered per section; a dismissal shows as a preference naming its finding |
 | `tags` | The top 30 tags over tag-style captions, the ones in nearly every caption, examples used once |

@@ -29,7 +29,7 @@ import random
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from types import SimpleNamespace
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from sqlalchemy import func, select
@@ -297,7 +297,8 @@ async def resolve_filter(
             names = [name for _id, name in vocabulary]
             near = sorted({m for miss in missing for m in difflib.get_close_matches(miss, names, n=3, cutoff=0.6)})
             items = [ContextItem("numbers", "No label is named " + ", ".join(repr(m) for m in missing) + (
-                f". {len(names)} labels exist." if names else ". There are no labels yet."))]
+                f". {len(names)} labels exist; breakdown(by=\"label\") lists those this dataset uses."
+                if names else ". There are no labels yet."))]
             if near:
                 items.append(ContextItem("numbers", "Close names, which a filter may use:", own=True))
                 items += [ContextItem("tags", name) for name in near]
@@ -765,6 +766,22 @@ async def _source_stats(db: AsyncSession, ds: Dataset, args: SourceStatsArgs, ct
     return Outcome(items)
 
 
+# --- breakdown ---------------------------------------------------------------------
+
+BREAKDOWN_MAX = 50
+
+
+class BreakdownArgs(_Args):
+    by: Literal["subfolder", "label", "detection_class", "edits", "captioned_by", "video_frames", "generated"]
+    limit: int = Field(default=20, ge=1, le=BREAKDOWN_MAX)
+
+
+async def _breakdown(db: AsyncSession, ds: Dataset, args: BreakdownArgs, ctx: ToolCtx) -> Outcome:
+    from backend.services import analyst_breakdown
+
+    return Outcome(await analyst_breakdown.breakdown(db, ds, args.by, args.limit))
+
+
 # --- The registry ------------------------------------------------------------------
 
 _LIMIT = {"type": "integer", "minimum": 1}
@@ -873,6 +890,21 @@ TOOLS: dict[str, Tool] = {t.name: t for t in (
         parameters=_object({"version_id": {"type": "string", "description": "A snapshot id from list_snapshots."}},
                            ("version_id",)),
         args=CompareSnapshotArgs, needs=frozenset({"numbers"}), handler=_compare_snapshot,
+    ),
+    # Needs numbers only, as get_image: each name goes out under its own category.
+    Tool(
+        name="breakdown",
+        description="Image counts by one thing: subfolder, label, detection_class (detected objects), edits "
+                    "(cropped, resized, upscaled...), captioned_by (the captioning model), video_frames (frames "
+                    "per source video), or generated (images that show signs of being AI-generated). Names "
+                    "found here can be used in a filter.",
+        parameters=_object({
+            "by": {"type": "string", "enum": ["subfolder", "label", "detection_class", "edits", "captioned_by",
+                                              "video_frames", "generated"],
+                   "description": "What to count by."},
+            "limit": {**_LIMIT, "maximum": BREAKDOWN_MAX, "description": "How many groups to list (default 20)."},
+        }, ("by",)),
+        args=BreakdownArgs, needs=frozenset({"numbers"}), handler=_breakdown,
     ),
     # Needs numbers only: licenses from Crucible's vocabulary are its own words. Source
     # names and custom license text are `sources` items, left out and counted when that

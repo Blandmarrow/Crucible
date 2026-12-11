@@ -89,6 +89,7 @@ with the call's row ([refs.md](refs.md) § Written by tools, committed by the lo
 | `get_image` | `image` (a number), or `file_name` (exact) | numbers | the image; its labels, detections by class, source video, resolved provenance | `[[image:N]]`, size, format, caption facts, the ten scores and `scores_stale`, quality flags, a duplicate's root by number, edits by op, the video time and shot, a licence from the vocabulary (numbers); `captioned_by`, cleaned (numbers); the file name, subfolder and video file name (file_names); the caption (captions); labels and detection classes (tags); source name and custom licence (sources); the prompt and negative prompt from `generation_metadata` (prompts) |
 | `tag_stats` | `contains`, `limit` ≤ 100 | tags | `health_service.caption_summary`'s `ranked`, its 500 most used tags | the tag-style and prose counts (numbers); each tag with its count (tags) |
 | `compare_snapshot` | `version_id` | numbers | the snapshot's `findings_summary` against the live report (`summary_changes`); `version_service.diff_versions` between it and the branch head | image counts then and now, each finding's change, images added, removed and changed, changes by column (numbers); the snapshot names (identity labels); up to 5 added file names, each still in the dataset after its `[[image:N]]`, and 5 removed (file_names) |
+| `breakdown` | `by` (one of seven views), `limit` ≤ 50 | numbers | `analyst_breakdown.breakdown`: per view, a group-by over the dataset's images, labels, detections, `processing_history` (`json_each`), `captioned_by`, source videos, or generation metadata and the synthetic licence | the total and each group's count (numbers); a subfolder or video file name (file_names); a label or detection class (tags); an edit's op and a captioning model, cleaned (numbers) |
 | `source_stats` | `limit` ≤ 50 | numbers | `Image.source_name` and `Image.license` grouped per resolved value, the dataset's default coalesced in | image, source and license counts, each vocabulary license with its label, the no-source and no-license counts, the tail folded (numbers); each source name and custom license text (sources) |
 
 Notes on the choices:
@@ -147,6 +148,17 @@ Notes on the choices:
   `generation_metadata`'s `raw` or workflow, `source_url`, `attribution` or `source_meta`;
   it hands `resolve_provenance` the four provenance columns only, since that function also
   reads `source_meta`, which is deferred, and a lazy load on an async session raises.
+- **`breakdown` is one tool with seven views**, not seven tools (decision 21's batch B
+  amendment): small models handle fewer tools better. It needs numbers only; each name
+  goes under its own category, so with Numbers alone it still answers with the counts. A
+  subfolder's count is the images directly in it; the video view also counts frames whose
+  video was deleted since (lineage NULLed, timestamp kept). **`generated` counts signs,
+  never verdicts**: "at least N" is generation metadata in the file
+  (`images._HAS_GENERATION_METADATA`'s test) or an effective `synthetic` licence (ComfyUI's
+  stamp, or the dataset's default), while `has_ai_artifacts` is the scorer's guess and is
+  reported on its own line, uncounted, and the result says no sign is no proof an image is
+  real. The same module's `summary_line` is the context's "Also here: …" line
+  ([chat.md](chat.md) § The categories).
 - **`count_images` is how a reply links to a set of images.** It numbers the filter, and
   the reply's `[[filter:N]]` becomes a chip that opens the gallery ([refs.md](refs.md)).
 - **`source_stats` needs only `numbers`, and sends names under `sources`.** A license
@@ -194,5 +206,7 @@ Notes on the choices:
 - The new filters through the tools, the raw keys refused, an unknown label, the chip's
   words, and paging (`test_the_new_filters_and_paging`, `test_stratified_page_spans_every_stratum`);
   the sentinel test gates each new filter on its category.
+- Each `breakdown` view's counts, a view under numbers alone, and the context's line
+  (`test_breakdown_counts_each_view`); the sentinel test runs the five views that name things.
 - `get_image` sending each detail under its own category, and with Numbers alone.
 - The numbering itself is `backend/tests/test_analyst_refs.py` ([refs.md](refs.md)).

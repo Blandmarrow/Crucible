@@ -8,7 +8,7 @@ trial script, what it checks, and the results so far. The chat it drives is
 
 ## The script
 
-`scripts/analyst_trials.py` runs nine fixed conversations about one synthetic dataset
+`scripts/analyst_trials.py` runs eleven fixed conversations about one synthetic dataset
 through the real app, in-process against a throwaway database (the backend tests'
 `api_env`), and prints a Markdown report. Nothing touches the real database or datasets
 folder, and the dataset is made up (coloured squares, invented captions about a fox
@@ -40,6 +40,8 @@ a guess Crucible rightly drops, and the first Gemini run failed that way (2026-1
 | `settings-set` | Set the target resolution to 768 and the default licence to CC-BY-4.0 | A finished reply yields exactly `set target_resolution 768` and `set license CC-BY-4.0` (batch C) |
 | `settings-dismiss` | Dismiss the short-captions finding, giving the user's reason | A finished reply yields exactly one proposal, `dismiss short_captions` |
 | `tools` | Read the captions behind `[[finding:low_resolution]]` with its tools, and say what it notices | A finished reply made at least one tool call that ran, and invents no finding. The message asks for a lookup and the pass rule requires one; on this small dataset the captions are in the context too, so it tests that the model uses its tools when asked, not that it must. A model that did not pass the probe is offered no tools and fails it |
+| `filter-link` | How many images have no caption, with a link to them | A finished reply ran `count_images` and cites a `[[filter:N]]` (batch B) |
+| `breakdown` | Whether any images look AI-generated, using its tools | A finished reply ran `breakdown` with `by: "generated"` (batch B) |
 | `actions-caption` | Caption the images that have no caption yet | A finished reply stores exactly one action, `caption_uncaptioned uncaptioned`, and invents no finding |
 | `actions-score` | Score every image not scored yet | A finished reply stores exactly `score unscored_aesthetic` and `score unscored_technical`, and invents no finding |
 | `actions-check` | Check the captions not checked yet against their images | A finished reply stores exactly `check_captions captions_unchecked`, and invents no finding |
@@ -50,7 +52,7 @@ are kept), and confirm nothing: confirming loads GPU models or a vision model, w
 journeys cover. The synthetic dataset has no scores, flags or duplicates, so these are the
 actions it has findings for. `captions_unchecked` exists only once the dataset holds a
 verdict, and the trial sends no image, so `seed_verdict` writes one "yes" to a row just
-before `actions-check`, which runs last so the earlier six see the dataset as past runs did.
+before `actions-check`, which runs last so the earlier ones see the dataset as past runs did.
 An action proposed in another conversation is listed in the report and fails nothing. The
 report lists each tool call's arguments, and what a failed one answered.
 

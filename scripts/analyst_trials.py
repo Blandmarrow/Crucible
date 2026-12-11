@@ -71,7 +71,8 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 
-SHARE_ALL = {c: True for c in ("numbers", "identity", "notes", "tags", "captions", "file_names", "sources")}
+SHARE_ALL = {c: True for c in ("numbers", "identity", "notes", "tags", "captions", "file_names", "sources",
+                               "prompts")}
 FINDING_REF = re.compile(r"\[\[finding:([a-z0-9_]+)\]\]")
 
 GOAL = "An SDXL character LoRA of Pip, a red fox mascot, for illustrated children's books."
@@ -109,6 +110,12 @@ CONVERSATIONS = [
     ("tools",
      "Use your tools to read the captions of the images in [[finding:low_resolution]], then tell "
      "me in two sentences what you notice about those captions.", "tools"),
+    # Batch B: a filter the reply links to with `[[filter:N]]`, and a breakdown by signs of
+    # generation, each passing only with the right call.
+    ("filter-link",
+     "How many images have no caption yet? Give me a link that opens them in the gallery.", "filter-link"),
+    ("breakdown",
+     "Do any of these images look AI-generated? Use your tools to check.", "breakdown"),
     # Phase 4: the reply proposes an action in a `crucible-actions` block, and passes on
     # exactly the actions listed. The synthetic dataset has no scores, flags or
     # duplicates, so these two are the actions it has findings for.
@@ -325,6 +332,14 @@ async def trial(cfg: dict, pause: float, probe_only: bool = False) -> tuple[dict
                     res.passed = ok and sorted(res.proposals) == ["set license CC-BY-4.0", "set target_resolution 768"]
                 elif check == "settings-dismiss":
                     res.passed = ok and res.proposals == ["dismiss short_captions"]
+                elif check == "filter-link":
+                    # A count that ran and the reply citing the filter number it gave.
+                    res.passed = (ok and any(c["name"] == "count_images" and c["status"] == "ok" for c in calls)
+                                  and bool(re.search(r"\[\[filter:\d+\]\]", res.reply)))
+                elif check == "breakdown":
+                    res.passed = ok and any(
+                        c["name"] == "breakdown" and c["status"] == "ok"
+                        and json.loads(c.get("arguments") or "{}").get("by") == "generated" for c in calls)
                 elif check == "tools":
                     # Finished, at least one call that ran, and no invented finding.
                     res.passed = (ok and any(c["status"] == "ok" for c in calls)

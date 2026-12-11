@@ -52,7 +52,7 @@ through are `docs/dev/image-filters.md`; the Stats cache and index pin the repor
 | `backend/services/caption_setup.py` | `docs/dev/analyst/action-kinds.md` § `caption_uncaptioned` |
 | `scripts/analyst_trials.py` | `docs/dev/analyst/trials.md` |
 | `backend/scripts/caption_agreement.py`, `backend/scripts/caption_agreement_report.md`, `backend/scripts/caption_agreement_report_5b.md` | `docs/dev/analyst/caption-agreement.md` |
-| `backend/services/analyst_tools.py`, `render_tool_result` and `ContextItem` in `backend/services/analyst_context.py` | `docs/dev/analyst/tool-registry.md` |
+| `backend/services/analyst_tools.py`, `backend/services/analyst_breakdown.py`, `render_tool_result` and `ContextItem` in `backend/services/analyst_context.py` | `docs/dev/analyst/tool-registry.md` |
 | `backend/services/analyst_refs.py`, `backend/models/chat.py` (`ChatRef`), `ChatDetail.refs`, `frontend/src/components/chat/chatRefIndex.ts` and `chatRefs.tsx` | `docs/dev/analyst/refs.md`; + `docs/dev/analyst/chat-ui.md` § Rendering a reply for the chips |
 | `Image.caption_match_*` and `caption_hash`, `utils.caption_match_clause`, `VersionImageState.caption_match`, `openai_providers.send_images` | `docs/dev/analyst/caption-check.md` |
 | `openai_providers.logprobs_probe`, `backend/services/logprobs_probe.py`, `backend/ml/yes_no_logprobs.py`, `backend/services/caption_check.py`, `backend/services/yes_no_call.py`, `frontend/src/components/providers/LogprobsCheck.tsx` | `docs/dev/analyst/caption-check-job.md` |

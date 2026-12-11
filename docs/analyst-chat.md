@@ -45,7 +45,7 @@ lets you choose what this chat may share:
 
 | Category | What it shares |
 |---|---|
-| Numbers | Counts, distributions, the findings, the target resolution and the default licence (a custom licence only as "a custom licence") |
+| Numbers | Counts, distributions, the findings, the target resolution and the default licence (a custom licence only as "a custom licence"), and how many subfolders, labels, detections, video frames and generated images there are, without their names |
 | Name and goal | The dataset's name and what it is for |
 | Notes | This dataset's notes and About me |
 | Tags | The most common tags in tag-style captions, and the labels and detected objects of an image the analyst looks at |
@@ -108,6 +108,10 @@ sent**. The analyst can look up:
 - everything about one image: its size, caption, scores, quality flags, edits, labels,
   detected objects, source and licence, and the prompts it was generated from;
 - tag counts, or the tags containing some text;
+- image counts by subfolder, label, detected object, in-place edit, captioning model or
+  source video, and how many images show signs of being generated. "At least" is meant:
+  an image with no sign may still be generated, since metadata is often stripped, and the
+  artifact scorer's guess is listed apart;
 - how many images come from each source and carry each license, counting a dataset's default
   for images that have none of their own, and images in `rejects/` too;
 - the dataset's snapshots, and what changed since one.

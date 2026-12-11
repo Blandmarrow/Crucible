@@ -173,6 +173,15 @@ class ActionPreviewOut(BaseModel):
     scope_words: str | None = None
     # The action has its own Undo on the card, so it takes no snapshot.
     undo: bool = False
+    # An action that asks about the snapshot (an in-place upscale with the setting off):
+    # the choice key it depends on, and per value of it the plans Confirm may send, two
+    # meaning the card shows both buttons. `snapshot_refusal` is the versioning-off
+    # message for a value whose one plan is a snapshot.
+    snapshot_key: str | None = None
+    # The value of that choice that overwrites the originals ("replace").
+    snapshot_asks: str | None = None
+    snapshot_plans: dict[str, list[bool]] | None = None
+    snapshot_refusal: str | None = None
     versioning_mode: str
     # Whether confirming now would take a snapshot first: the user's setting, or always
     # for the action that deletes files. The card says which, and sends it back.

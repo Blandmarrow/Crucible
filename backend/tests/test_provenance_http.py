@@ -573,7 +573,6 @@ def test_lut_and_upscale_derivatives_copy_provenance_over_the_async_session(tmp_
     async def scenario():
         async with api_env(tmp_path) as env:
             import backend.routers.lut as lut_router
-            import backend.routers.upscaling as upscale_router
             from backend.ml import lut_processor, upscaler
 
             def _fake_process(src, out_path, *a, **kw):
@@ -593,7 +592,6 @@ def test_lut_and_upscale_derivatives_copy_provenance_over_the_async_session(tmp_
             monkeypatch.setattr(lut_processor, "apply_lut_sync", _fake_process)
             monkeypatch.setattr(lut_router, "apply_lut_sync", _fake_process)
             monkeypatch.setattr(upscaler, "upscale_image_sync", _fake_process)
-            monkeypatch.setattr(upscale_router, "upscale_image_sync", _fake_process)
             monkeypatch.setattr(upscaler, "_detect_scale", lambda *a, **kw: 1)
 
             ds = await env.create_dataset("derive")

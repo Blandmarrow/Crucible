@@ -180,6 +180,15 @@ export interface ActionPreview {
   scope_words: string | null;
   /** The action has its own Undo on the card, and takes no snapshot. */
   undo: boolean;
+  /** An action that asks about the snapshot (an in-place upscale with the setting off):
+   *  the choice it depends on, and per value the plans Confirm may send; two means both
+   *  buttons. `snapshot_refusal` is shown for a value whose one plan is a snapshot while
+   *  versioning is off. */
+  snapshot_key: string | null;
+  /** The value of that choice that overwrites the originals ("replace"). */
+  snapshot_asks: string | null;
+  snapshot_plans: Record<string, boolean[]> | null;
+  snapshot_refusal: string | null;
   versioning_mode: string;
   /** Whether confirming now would take a snapshot first: the Settings → Analyst setting,
    *  or always for the action that deletes files. Sent back with Confirm. */

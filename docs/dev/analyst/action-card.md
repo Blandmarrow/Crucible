@@ -67,3 +67,12 @@ in for one; once it is `done` the card offers **Undo** (`ActionOut.undoable`), a
 `undone` card shows the result's `undo_summary` (`action-undone`) beside what it did. A
 label action's Confirm and Undo refresh the label views themselves (`invalidateLabelScope`)
 and every pending preview, since no job's end does it for them.
+
+**Two buttons where the card asks** (batch D3): for an action with `asks`, the card reads the
+plans for the value picked now (`snapshotPlans`). Two show "Snapshot, then upscale" and
+"Upscale without a snapshot", the verb from the detail; one plan of no snapshot on Replace
+names that on its single button, and with versioning off the line warns, in warning colour,
+that the originals cannot be recovered; a value whose one plan is a snapshot while
+versioning is off shows `snapshot_refusal` and a disabled Confirm. Which value overwrites
+the originals is the server's `snapshot_asks`, never a name the card assumes. The upscale job it hands on is
+followed like the others (`UPSCALING`, `result.upscale_job_id`).

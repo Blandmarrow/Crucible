@@ -54,7 +54,7 @@ only that the dataset has one.
 ## Suggested actions
 
 The analyst can also suggest an action for a finding. Each suggestion shows under the reply
-as a card, such as "Score 40 images with no technical score". There are seven:
+as a card, such as "Score 40 images with no technical score". There are eight:
 
 - **Score** the images that have no technical or aesthetic score, or whose scores are out of
   date because the images were edited since.
@@ -78,6 +78,15 @@ as a card, such as "Score 40 images with no technical score". There are seven:
   caption or pixels changed since. It runs the [caption check](analyst.md#checking-captions-against-images)
   from the Captioning page, and is suggested only once the dataset has been checked at
   least once. Answers already up to date are kept.
+- **Upscale** images below the dataset's target resolution, or ones the analyst names by
+  filter or by number. The card asks which upscale model to use, from the folder the
+  [Upscaling page](editing.md#upscaling) reads, and says how many images would still be short
+  of the target with each. **Replace the images** is picked; **Add upscaled copies** keeps
+  the originals, so the finding stays. Each result is shrunk so its short side is the
+  dataset's target resolution (1024 px if the dataset sets none), never more. If snapshots
+  before actions are turned off, a card that would replace images asks you each time:
+  **Snapshot, then upscale** or **Upscale without a snapshot**. With versioning off, only the
+  second is offered, and the card warns that the originals cannot be recovered.
 - **Add a label** to images, or **remove a label** from them. The analyst can name a
   finding's images, a filter it counted, or images it showed you, by the numbers on their
   chips. Adding a label no label has yet creates it, and the card says so: labels are shared

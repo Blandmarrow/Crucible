@@ -76,14 +76,14 @@ function ActionCard({ chatId, datasetId, action: a, onShowImages }: {
     void qc.invalidateQueries({ queryKey: ["chat-action-preview"] });
   };
   const confirm = useMutation({
-    mutationFn: (p: ActionPreview) =>
+    mutationFn: ({ p, snapshot }: { p: ActionPreview; snapshot: boolean }) =>
       // The detail and the snapshot plan too: the server refuses either if it changed
-      // since the card showed it.
+      // since the card showed it, and where the card asks, the button is the plan.
       chatsApi.confirmAction(chatId, a.id, {
-        expected_count: p.count, choice: resolveChoice(p.choices, picked), detail: p.detail, snapshot: p.snapshot,
+        expected_count: p.count, choice: resolveChoice(p.choices, picked), detail: p.detail, snapshot,
       }),
     onSettled: refresh,
-    onSuccess: (_out, p) => { if (p.undo) labelsChanged(); },
+    onSuccess: (_out, { p }) => { if (p.undo) labelsChanged(); },
     // A count that changed since is refused: the refreshed preview shows the new one.
     onError: (err) => toast.error(apiErrorDetail(err, "Could not run the action")),
   });
@@ -137,16 +137,31 @@ function ActionCard({ chatId, datasetId, action: a, onShowImages }: {
       )}
 
       <div style={{ display: "flex", gap: 6, alignItems: "center", justifyContent: "flex-end" }}>
-        {pending && !stale && (
-          <button
-            className="btn sm primary"
-            aria-describedby={titleId}
-            disabled={busy || !preview || preview.refusals.length > 0 || !choiceComplete(preview.choices, picked)}
-            onClick={() => preview && confirm.mutate(preview)}
-          >
-            Confirm
-          </button>
-        )}
+        {pending && !stale && (() => {
+          const plans = preview ? snapshotPlans(preview, picked) : [true];
+          const off = busy || !preview || preview.refusals.length > 0 || !choiceComplete(preview.choices, picked)
+            || plans.length === 0;
+          const verb = preview && typeof preview.detail.verb === "string" ? preview.detail.verb : "run";
+          // Two plans: the card asks, with no default (decision 21's batch D amendment, ruling 7).
+          return plans.length === 2 ? (
+            <>
+              <button className="btn sm primary" aria-describedby={titleId} disabled={off}
+                onClick={() => preview && confirm.mutate({ p: preview, snapshot: true })}>
+                Snapshot, then {verb}
+              </button>
+              <button className="btn sm primary" aria-describedby={titleId} disabled={off}
+                onClick={() => preview && confirm.mutate({ p: preview, snapshot: false })}>
+                {capitalize(verb)} without a snapshot
+              </button>
+            </>
+          ) : (
+            <button className="btn sm primary" aria-describedby={titleId} disabled={off}
+              onClick={() => preview && confirm.mutate({ p: preview, snapshot: plans[0] })}>
+              {preview?.snapshot_key && plans[0] === false && pickedValue(preview, picked) === preview.snapshot_asks
+                ? `${capitalize(verb)} without a snapshot` : "Confirm"}
+            </button>
+          );
+        })()}
         {pending && (
           <button className="btn sm ghost" aria-describedby={titleId} disabled={busy} onClick={() => act.mutate("reject")}>Reject</button>
         )}
@@ -215,18 +230,56 @@ function PendingBody({ preview: p, picked, onPick }: {
           </label>
         );
       })}
-      <div style={{ fontSize: 11.5, color: "var(--fg-mute)" }} data-testid="action-snapshot-plan">
-        {p.snapshot
-          ? `A snapshot is taken first, so you can restore what it changes.${
-            p.versioning_mode === "manual" ? " It reads every file first, so a large dataset waits on it." : ""}`
-          : p.undo
-            ? "No snapshot: once it has run, Undo on this card takes it back."
-            : "No snapshot will be taken: turned off in Settings → Analyst."}
-      </div>
+      <SnapshotPlan preview={p} picked={picked} />
       {p.refusals.map((r) => (
         <div key={r} style={{ color: "var(--warn)" }} data-testid="action-refusal">{r}</div>
       ))}
     </>
+  );
+}
+
+/** The snapshot plans Confirm may send for the choice picked now: one, or two when the
+ *  card asks; none when the one plan is a snapshot and versioning is off. */
+function snapshotPlans(p: ActionPreview, picked: Record<string, string>): boolean[] {
+  if (!p.snapshot_key || !p.snapshot_plans) return [p.snapshot];
+  const value = pickedValue(p, picked);
+  const plans = (value && p.snapshot_plans[value]) || [p.snapshot];
+  return plans.length === 1 && plans[0] && p.snapshot_refusal ? [] : plans;
+}
+
+function pickedValue(p: ActionPreview, picked: Record<string, string>): string | null {
+  const c = p.choices.find((x) => x.key === p.snapshot_key);
+  return c ? choiceValue(c, picked) : null;
+}
+
+const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+
+/** What the card says about the snapshot, for the choice picked now. */
+function SnapshotPlan({ preview: p, picked }: { preview: ActionPreview; picked: Record<string, string> }) {
+  const plans = snapshotPlans(p, picked);
+  const replacing = !!p.snapshot_key && pickedValue(p, picked) === p.snapshot_asks;
+  let words: string;
+  let warn = false;
+  if (plans.length === 0) {
+    words = p.snapshot_refusal ?? "Versioning is off.";
+    warn = true;
+  } else if (plans.length === 2) {
+    words = "Take a snapshot first? Without one, this action cannot be undone from the Versions page.";
+  } else if (plans[0]) {
+    words = `A snapshot is taken first, so you can restore what it changes.${
+      p.versioning_mode === "manual" ? " It reads every file first, so a large dataset waits on it." : ""}`;
+  } else if (p.undo) {
+    words = "No snapshot: once it has run, Undo on this card takes it back.";
+  } else if (replacing && p.versioning_mode === "off") {
+    words = "No snapshot can be taken with versioning off, so the originals cannot be recovered.";
+    warn = true;
+  } else {
+    words = "No snapshot will be taken: turned off in Settings → Analyst.";
+  }
+  return (
+    <div style={{ fontSize: 11.5, color: warn ? "var(--warn)" : "var(--fg-mute)" }} data-testid="action-snapshot-plan">
+      {words}
+    </div>
   );
 }
 
@@ -282,6 +335,7 @@ function Outcome({ datasetId, action: a }: { datasetId: string; action: Action }
   const scoreJobId = typeof a.result?.score_job_id === "string" ? a.result.score_job_id : null;
   const captionJobId = typeof a.result?.caption_job_id === "string" ? a.result.caption_job_id : null;
   const checkJobId = typeof a.result?.check_job_id === "string" ? a.result.check_job_id : null;
+  const upscaleJobId = typeof a.result?.upscale_job_id === "string" ? a.result.upscale_job_id : null;
   // What a file action did ("Moved 12 images to rejects/…"), in the server's words.
   const summary = typeof a.result?.summary === "string" ? a.result.summary : null;
   return (
@@ -298,6 +352,7 @@ function Outcome({ datasetId, action: a }: { datasetId: string; action: Action }
       {a.status === "done" && scoreJobId && <HandedOnJobLine jobId={scoreJobId} words={SCORING} />}
       {a.status === "done" && captionJobId && <HandedOnJobLine jobId={captionJobId} words={CAPTIONING} />}
       {a.status === "done" && checkJobId && <HandedOnJobLine jobId={checkJobId} words={CHECKING} />}
+      {a.status === "done" && upscaleJobId && <HandedOnJobLine jobId={upscaleJobId} words={UPSCALING} />}
       {(a.status === "done" || a.status === "undone") && summary && (
         <div role="status" style={{ color: "var(--good)" }} data-testid="action-summary">{summary}</div>
       )}
@@ -352,6 +407,11 @@ interface JobWords {
 const SCORING: JobWords = {
   noun: "scoring job", doing: "Scoring", finished: "Scoring finished.",
   stopped: "Scoring was stopped. Scores already written are kept.", testId: "action-score-job",
+};
+
+const UPSCALING: JobWords = {
+  noun: "upscale job", doing: "Upscaling", finished: "Upscaling finished.",
+  stopped: "Upscaling was stopped. Images already upscaled are kept.", testId: "action-upscale-job",
 };
 
 const CAPTIONING: JobWords = {

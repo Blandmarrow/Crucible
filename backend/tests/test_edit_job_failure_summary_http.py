@@ -27,11 +27,12 @@ def _broken_upscale(*_a, **_kw):
 
 def test_a_failed_upscale_records_why(tmp_path, monkeypatch):
     async def scenario():
-        import backend.routers.upscaling as upscale_router
+        from backend.ml import upscaler
 
         async with api_env(tmp_path) as env:
             _install_fake(monkeypatch)
-            monkeypatch.setattr(upscale_router, "upscale_image_sync", _broken_upscale)
+            # The job looks the name up on the upscaler module (services/upscale_job.py).
+            monkeypatch.setattr(upscaler, "upscale_image_sync", _broken_upscale)
             ds = await env.create_dataset("d")
             img = await upload_image(env, ds["id"], "shot.png", png_bytes())
 

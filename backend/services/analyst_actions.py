@@ -192,6 +192,9 @@ class Action:
     needs: frozenset[str] = frozenset()
     inline: bool = False
     undo: Callable[..., Awaitable[dict]] | None = None
+    # (choice key, value) that overwrites the originals, for which the card asks about the
+    # snapshot when the setting is off (`_snapshot_options`); with `snapshot="setting"`.
+    asks: tuple[str, str] | None = None
 
     @property
     def scoped(self) -> bool:
@@ -1158,6 +1161,113 @@ async def _label_undo(db: AsyncSession, chat: Chat, a: ChatAction) -> dict:
     return {"undo_summary": summary, "undo_label_deleted": deleted}
 
 
+# --- upscale (batch D3) ------------------------------------------------------------------
+# Ruling 7 of 2026-12-10 and the batch D amendment, rulings 6 and 7: the Upscale page's
+# own job (`upscale_job.start_upscale_job`), on `low_resolution`, a filter or images; the
+# model a card choice from the models folder; Replace pre-selected, Copy offered; each
+# result shrunk to the dataset's target short side; and, with the setting off, the card
+# asks whether to snapshot before it overwrites the originals.
+
+
+def _upscale_models() -> list[dict]:
+    from backend.config import settings
+    from backend.ml.upscaler import scan_upscale_models
+
+    return scan_upscale_models(settings.upscale_models_dir)
+
+
+async def _upscale_target(db: AsyncSession, dataset_id: str) -> tuple[int, bool]:
+    """The dataset's target short side, and whether it is the dataset's own (not the
+    health report's default)."""
+    from backend.models import Dataset
+
+    ds = await db.get(Dataset, dataset_id)
+    own = ds.target_resolution if ds is not None else None
+    return (own or health_service.DEFAULT_TARGET_SHORT_SIDE), own is not None
+
+
+def _upscale_title(s: Scope, n: int) -> str:
+    return f"Upscale {_plural(n)}" + (" below the target resolution" if s.kind == "finding" else "")
+
+
+async def _short_sides(db: AsyncSession, ids: list[str]) -> list[int]:
+    out: list[int] = []
+    for chunk in chunked(ids, 900):
+        rows = (await db.execute(select(Image.width, Image.height).where(Image.id.in_(chunk)))).all()
+        out.extend(min(w, h) for w, h in rows if w and h)
+    return out
+
+
+async def _upscale_choices(db: AsyncSession, dataset_id: str, s: Scope) -> list[ChoiceOut]:
+    models = _upscale_models()
+    if not models:
+        return []
+    target, _own = await _upscale_target(db, dataset_id)
+    sides = await _short_sides(db, await _filter_ids(db, dataset_id, s))
+    options = []
+    for m in models:
+        scale = m.get("scale")
+        if scale:
+            below = sum(1 for side in sides if side * scale < target)
+            note = (f"{scale}x: {_plural(below)} would still be below {target} px." if below
+                    else f"{scale}x: every image reaches {target} px.")
+        else:
+            note = "Its name does not say its scale, so how far it reaches is not known."
+        options.append(ChoiceOptionOut(value=m["path"], label=m["name"], note=note))
+    model = ChoiceOut(key="model", label="Upscale model", options=options,
+                      default=options[0].value if len(options) == 1 else None)
+    mode = ChoiceOut(key="mode", label="Write", default="replace", options=[
+        ChoiceOptionOut(value="replace", label="Replace the images",
+                        note="Each image is overwritten with its upscaled version."),
+        ChoiceOptionOut(value="copy", label="Add upscaled copies",
+                        note="A copy goes beside each image; the originals stay, and so does the finding."),
+    ])
+    return [model, mode]
+
+
+async def _upscale_refusals(db: AsyncSession, dataset_id: str, s: Scope) -> list[str]:
+    from backend.config import settings
+
+    if not _upscale_models():
+        return [f"No upscale model is installed. Put a .pth or .safetensors model in {settings.upscale_models_dir}, "
+                "then ask again."]
+    return []
+
+
+async def _upscale_detail(db: AsyncSession, dataset_id: str, s: Scope) -> dict:
+    target, own = await _upscale_target(db, dataset_id)
+    whose = "the dataset's target" if own else "the default target, since the dataset sets none"
+    notes = [f"Each result is shrunk so its short side is {target} px, {whose}, never enlarged past "
+             "what the model made."]
+    if s.kind != "finding":
+        notes.insert(0, f"The images: {s.words()}.")
+    return {"target_short_side": target, "verb": "upscale", "notes": notes}
+
+
+async def _upscale_execute(db: AsyncSession, dataset_id: str, s: Scope, ids: list[str], choice: dict, *,
+                           action_id: int, confirmed: dict) -> Outcome:
+    from backend.schemas.upscale import UpscaleRunRequest
+    from backend.services import upscale_job
+
+    picked = next((m for m in _upscale_models() if m["path"] == choice.get("model")), None)
+    if picked is None:
+        return Outcome("failed", error="The model you picked is no longer in the models folder. Nothing was "
+                                       "upscaled; ask again.")
+    target = int(confirmed.get("target_short_side") or (await _upscale_target(db, dataset_id))[0])
+    replace = choice.get("mode") == "replace"
+    # The request the Upscale page would send, so a retry from the Logs page rebuilds the
+    # same job, tagged as this action's work (`_in_flight`).
+    body = UpscaleRunRequest(dataset_id=dataset_id, image_ids=ids, model_path=picked["path"], replace=replace,
+                             target_short_side=target)
+    job = await upscale_job.start_upscale_job(
+        db, dataset_id=dataset_id, image_ids=ids, model_path=picked["path"], replace=replace,
+        config={**body.model_dump(), "analyst_action_id": action_id}, target_short_side=target,
+        label=f"Analyst: Upscale {_plural(len(ids))}",
+    )
+    return Outcome("done", result={"images": len(ids), "model": picked["name"],
+                                   "mode": "replace" if replace else "copy", "upscale_job_id": job.id})
+
+
 ACTIONS: dict[str, Action] = {a.name: a for a in (
     Action(
         name="score",
@@ -1212,6 +1322,21 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
         detail=_check_detail,
         refusals=_check_refusals,
         queues_job=True,
+    ),
+    Action(
+        name="upscale",
+        findings=frozenset({"low_resolution"}),
+        prompt="upscale images with a model from the user's upscale models folder, each result shrunk to the "
+               "dataset's target resolution; the user picks the model and whether to replace the images or "
+               "add copies",
+        title=_upscale_title,
+        execute=_upscale_execute,
+        choices=_upscale_choices,
+        detail=_upscale_detail,
+        refusals=_upscale_refusals,
+        scopes=frozenset({"finding", "filter", "images"}),
+        queues_job=True,
+        asks=("mode", "replace"),
     ),
     Action(
         name="add_label",
@@ -1513,16 +1638,29 @@ async def _versioning_mode(db: AsyncSession) -> str:
     return (await get_thresholds(db)).versioning_mode
 
 
-async def _snapshot_plan(db: AsyncSession, action: Action) -> bool:
-    """Whether confirming `action` now would take a snapshot first: always for the action
-    that deletes files, else the user's setting (Settings -> Analyst, on by default)."""
+async def _snapshot_options(db: AsyncSession, action: Action, choice: dict | None) -> list[bool]:
+    """The snapshot plans Confirm may send for `action` with `choice`: one, or two when the
+    card must ask (batch D's ruling 7). Always for the action that deletes files, never for
+    one with its own Undo, else the user's setting (Settings -> Analyst, on by default).
+    An `asks` action whose choice overwrites the originals (an in-place upscale) asks
+    instead when the setting is off: both buttons, neither a default, so a snapshot the
+    user does not want never fills the Versions page, and none is skipped by a quick click.
+    With versioning off only "without" is left, and the card warns."""
     from backend.services.threshold_service import get_thresholds
 
     if action.snapshot == "always":
-        return True
+        return [True]
     if action.snapshot == "never":
-        return False
-    return bool((await get_thresholds(db)).analyst_snapshot_before_action)
+        return [False]
+    setting = bool((await get_thresholds(db)).analyst_snapshot_before_action)
+    if action.asks is not None and not setting and (choice or {}).get(action.asks[0]) == action.asks[1]:
+        return [True, False] if await _versioning_mode(db) != "off" else [False]
+    return [setting]
+
+
+async def _snapshot_plan(db: AsyncSession, action: Action) -> bool:
+    """The plan when there is no choice to ask about: the one option."""
+    return (await _snapshot_options(db, action, None))[0]
 
 
 def _versioning_off_msg(action: Action) -> str:
@@ -1615,8 +1753,17 @@ async def _preview(db: AsyncSession, chat: Chat, a: ChatAction) -> dict:
                 "refusals": [_gone_msg(a)]}
     n = await action.count(db, chat.dataset_id, s)
     snapshot = await _snapshot_plan(db, action)
+    choices = await action.choices_for(db, chat.dataset_id, s)
+    # An action that asks has a plan per value of its choice: the card shows the one for
+    # the value picked, two buttons where there are two plans, and the versioning refusal
+    # only for a value whose one plan is a snapshot.
+    plans = None
+    if action.asks is not None:
+        key = action.asks[0]
+        c = next((c for c in choices if c.key == key), None)
+        plans = {o.value: await _snapshot_options(db, action, {key: o.value}) for o in c.options} if c else {}
     refusals = []
-    if snapshot and mode == "off":
+    if snapshot and mode == "off" and plans is None:
         refusals.append(_versioning_off_msg(action))
     try:
         ensure_not_busy(chat.dataset_id)
@@ -1639,9 +1786,12 @@ async def _preview(db: AsyncSession, chat: Chat, a: ChatAction) -> dict:
         "filter_spec": _spec(s) if s.kind != "images" else None,
         "sample_ids": await _sample_ids(db, chat.dataset_id, action, s, n),
         "scope_words": None if s.kind == "finding" else s.words(),
-        "choices": await action.choices_for(db, chat.dataset_id, s),
+        "choices": choices,
         "detail": await action.detail_for(db, chat.dataset_id, s),
         "snapshot": snapshot,
+        "snapshot_key": action.asks[0] if action.asks else None,
+        "snapshot_plans": plans,
+        "snapshot_refusal": _versioning_off_msg(action) if plans is not None and mode == "off" else None,
         "refusals": refusals,
     }
 
@@ -1694,10 +1844,16 @@ async def _confirm(db: AsyncSession, chat: Chat, a: ChatAction, body: ActionConf
         raise HTTPException(409, _gone_msg(a).replace(", so there is nothing to do.", "; this suggestion is out of date."))
     choice = _check_choice(await action.choices_for(db, chat.dataset_id, f), body.choice)
     # The plan the card showed, or none: an action never runs with or without a snapshot
-    # the card did not say.
-    snapshot = await _snapshot_plan(db, action)
-    if body.snapshot is not None and body.snapshot != snapshot:
+    # the card did not say. Where the card asks, the user's button is the plan.
+    options = await _snapshot_options(db, action, choice)
+    if body.snapshot is None:
+        if len(options) > 1:
+            raise HTTPException(409, "Pick whether to take a snapshot first.")
+        snapshot = options[0]
+    elif body.snapshot not in options:
         raise HTTPException(409, SNAPSHOT_CHANGED_MSG)
+    else:
+        snapshot = body.snapshot
     if snapshot and await _versioning_mode(db) == "off":
         raise HTTPException(409, _versioning_off_msg(action))
     ensure_not_busy(chat.dataset_id)

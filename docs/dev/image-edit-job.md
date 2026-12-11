@@ -1,7 +1,8 @@
 # Upscale and LUT job loop: output modes, the PNG fallback and the run's outcome
 
 This file covers `backend/services/image_edit_job.py`, the one job loop that `POST /upscaling/run`
-(`backend/routers/upscaling.py`) and `POST /lut/run` (`backend/routers/lut.py`) both enqueue:
+(through `backend/services/upscale_job.py`, which the analyst's `upscale` action shares) and
+`POST /lut/run` (`backend/routers/lut.py`) both enqueue:
 `run_image_edit_job` and its `EditSpec`, the new-file and replace output modes, the PNG fallback
 and the `info["out_path"]` it forces every caller to follow, the per-directory occupied-stem
 sets, the stored-path gate, chunked lookups and stats refresh, the counts the job writes to

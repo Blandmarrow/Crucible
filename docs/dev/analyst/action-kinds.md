@@ -1,6 +1,6 @@
 # Action kinds
 
-**Status: living.** What each of the analyst's seven actions does (M12 phases 4 and 5b, batch D2): the
+**Status: living.** What each of the analyst's eight actions does (M12 phases 4 and 5b, batches D2 and D3): the
 findings it takes, its scope and count, its choices, its refusals and warnings, what
 `execute` calls and how its status follows the counts. The machinery every action shares,
 the block and its parser, the registry, preview and confirm, the `analyst_action` job and the
@@ -181,6 +181,33 @@ verdict, so the action continues a check rather than starting the first one.
   in warning colour, and the images edited while their question was out, which were left
   unchecked.
 
+## `upscale`
+
+Batch D3, under ruling 7 of 2026-12-10 and decision 21's batch D amendment, rulings 6 and 7.
+It takes `low_resolution`, a filter or images ([actions.md](actions.md) § Scopes), and
+queues the Upscale page's own job through `upscale_job.start_upscale_job`, with a config
+that is the page's request (`UpscaleRunRequest`) plus `analyst_action_id`, so a retry from
+the Logs page rebuilds it and `_in_flight` counts it. Like the score action it is `done`
+once the job is queued, and `result.upscale_job_id` is what the card follows.
+
+- **The model is a card choice** from `scan_upscale_models` on the models folder, its value
+  the file's path; one model is pre-selected, more are not. Each option's note says, at the
+  scale its name gives, how many of the images would still fall short of the target. No
+  model installed is a refusal naming the folder, with no choice, so confirm answers with
+  the refusal. A model gone by job time fails the action with nothing upscaled.
+- **`mode` is Replace, pre-selected, or Copy**: copies go beside the originals, which then
+  still trip the finding.
+- **Each result is shrunk to the target short side**: the dataset's `target_resolution`,
+  or the health report's default (`DEFAULT_TARGET_SHORT_SIDE`), pinned in `detail`. A
+  512 px image through a 4x model would otherwise be 2048 px.
+- **The card asks about the snapshot** (`asks=("mode", "replace")`, [actions.md](actions.md)
+  § The snapshot setting): with the setting off and versioning on, an in-place upscale
+  offers "Snapshot, then upscale" and "Upscale without a snapshot", neither a default, and
+  confirm refuses a request that picks neither. With versioning off, only the second, and
+  the card warns that the originals cannot be recovered. With the setting on it snapshots
+  as any action does, and copies follow the setting. The user's call of 2026-12-11: a
+  forced snapshot would fill the Versions page.
+
 ## `add_label` and `remove_label`
 
 Batch D2, under rulings 2 and 3 of 2026-12-10 and decision 21's batch D amendment. Both
@@ -255,3 +282,10 @@ a filter whose images changed while its count did not, refused; two confirms at 
 running once; an add that changed nothing undone in those words; and a refusal after the
 claim (the new label already made) leaving the card pending with nothing kept. The e2e journey `frontend/e2e/chat-label-action.spec.ts` confirms the card and
 undoes it.
+
+`backend/tests/test_chat_upscale_action.py` covers D3, with the job replaced by a recorder
+since it needs torch: the shrink never enlarging; no model installed refused; the models
+offered with their reach, the target pinned and the job started with it; with the setting
+off, Replace asking and both buttons honoured, a confirm with neither refused; with
+versioning off only "without" left; the setting on with versioning off refused; Copy on a
+filter scope with two models; and a model removed before the job upscaling nothing.

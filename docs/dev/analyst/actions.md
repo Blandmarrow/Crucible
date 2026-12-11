@@ -219,9 +219,17 @@ reads its own list.
 Ruling 5 of 2026-12-10 and decision 21's batch D amendment, ruling 1.
 `ThresholdSettings.analyst_snapshot_before_action` ("Take a snapshot before each action" in
 Settings → Analyst, on by default) decides whether an action takes one. `Action.snapshot`
-says how it reads the setting: `"setting"` follows it, and `"always"` ignores it, which only
-`delete_duplicate_copies` sets, as the one action that deletes files. `_snapshot_plan` works
-the answer out for preview and confirm.
+says how it reads the setting: `"setting"` follows it, `"always"` ignores it, which only
+`delete_duplicate_copies` sets, as the one action that deletes files, and `"never"` is for an
+action with its own Undo. `_snapshot_options` works out the plans Confirm may send.
+
+**An action can ask** (batch D's ruling 7). `Action.asks` names a choice value that
+overwrites the originals (`("mode", "replace")` on `upscale`); with the setting off, that
+value has two plans, a snapshot or none, and the card shows a button for each with neither
+a default. Preview returns `snapshot_key` and a plan list per value of that choice
+(`snapshot_plans`), and `snapshot_refusal` for a value whose one plan is a snapshot while
+versioning is off, since which value is picked is the card's. Confirm refuses a request that
+sends no plan where there are two ("Pick whether to take a snapshot first").
 
 - **Pinned at confirm.** The plan goes to the job as `_job(..., snapshot=)`, and in its
   config and on the row (`ChatAction.snapshot`) for the record; the job never reads the

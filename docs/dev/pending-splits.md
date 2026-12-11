@@ -94,7 +94,7 @@ deletes its entry below and adds a paragraph to the top of that record.
   and the outcome; docs/dev/analyst/action-card.md, "The action card": how the chat shows
   and refreshes an action. Both rows go in `docs/dev/analyst.md`'s routing table, not
   CLAUDE.md, which sits at its own budget.
-- **Why here:** 241 words over on 2026-12-11, after batch D1's § The snapshot setting. What
+- **Why here:** 347 words over on 2026-12-11, after batch D1's § The snapshot setting and its review. What
   stays (the block, the registry, preview and confirm, the setting, tests) is the contract an
   action is written against, about 2,050 words, under 60%. The job alone leaves about 2,650,
   which is not. Batch D2 appends scopes, inline actions and Undo here, so split first, at

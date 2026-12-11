@@ -264,7 +264,12 @@ export default function GalleryPage() {
   // switching datasets is not one of them — `PageRenderer` keys this page on the
   // pane's dataset, so a new dataset arrives as a fresh mount with fresh refs.
   if (labelsLoaded && labelFilter.some((id) => !labelsById.has(id))) {
-    setLabelFilter(labelFilter.filter((id) => labelsById.has(id)));
+    const kept = labelFilter.filter((id) => labelsById.has(id));
+    setLabelFilter(kept);
+    // Emptied, the filter would show every image (a link from the analyst whose labels
+    // were deleted since, say): say so rather than pass that off as the labelled set.
+    // An id keeps the toast to one under StrictMode's second render.
+    if (!kept.length) toast.error("The labels this filter named have been deleted, so it no longer filters by label.", { id: "labels-deleted" });
     // `resetPage` itself is declared several hundred lines below, and a ref
     // bridging the two would still hold the *previous* render's closure here —
     // no-op on the first render, which is exactly when a restored blob is
@@ -398,9 +403,17 @@ export default function GalleryPage() {
   // cleared, since a finding promised exactly its images, not its images within
   // whatever this gallery was last filtered to. A link that fails validation is
   // ignored whole rather than half-applied.
+  // A link whose labels have all been deleted since would open every image, so with the
+  // labels known it is refused whole, like any link that cannot mean what it says.
+  // Unknown yet, the bounds check above catches it when they load.
+  const usableLink = (encoded: string): FilterLink | null => {
+    const link = decodeFilterLink(encoded);
+    if (!link || link.spec.label_filter === undefined || !labelsLoaded) return link;
+    return (parseLabelIds(link.spec.label_filter) ?? []).some((id) => labelsById.has(id)) ? link : null;
+  };
   if (linkedFilter !== undefined && appliedFilter !== linkedFilter) {
     setAppliedFilter(linkedFilter);
-    const link = decodeFilterLink(linkedFilter);
+    const link = usableLink(linkedFilter);
     if (link) {
       const { captioned, search: q, quality_flag, license_missing, subfolder, label_filter, ...rest } = link.spec;
       const extra: FilterSpec = { ...rest };
@@ -437,8 +450,11 @@ export default function GalleryPage() {
     if (linkedFilter === undefined || appliedFilter !== linkedFilter) return;
     // A refused link changed nothing; say so, or an unfiltered grid passes for the
     // finding's images (a link from a newer build with a key this one lacks, say).
-    if (!decodeFilterLink(linkedFilter)) toast.error("That link's filter could not be applied; showing the gallery as it was.");
+    if (!usableLink(linkedFilter)) toast.error("That link's filter could not be applied; showing the gallery as it was.");
     consumeLinkedFilter();
+    // `usableLink` reads the label vocabulary, which only matters on the render that
+    // applied the link; it is not a reason to run this again.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [linkedFilter, appliedFilter, consumeLinkedFilter]);
   const [showCreateSubfolder, setShowCreateSubfolder] = useState(false);
   const [newSubfolderName, setNewSubfolderName] = useState("");

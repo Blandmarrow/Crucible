@@ -230,4 +230,11 @@ test('subfolder and label links narrow the grid; a bad label_filter is refused',
 
   await page.goto(`/datasets/${ds.id}/gallery?filter=${filterLinkValue('Bad', { label_filter: 'not json' })}`)
   await expect(page.getByText("That link's filter could not be applied")).toBeVisible()
+
+  // A link whose labels were all deleted since must not open every image: refused when
+  // the labels are already known, or said so when they load after it applied.
+  const del = await request.delete(`/api/v1/labels/${label.id}`)
+  expect(del.ok(), await del.text()).toBeTruthy()
+  await page.goto(`/datasets/${ds.id}/gallery?filter=${filterLinkValue('Labelled', { label_filter: JSON.stringify([label.id]) })}`)
+  await expect(page.getByText(/could not be applied|labels this filter named have been deleted/)).toBeVisible()
 })

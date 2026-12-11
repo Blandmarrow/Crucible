@@ -98,9 +98,12 @@ Notes on the choices:
 - **The model's filter is a `ToolFilter`, not a `FilterSpec`** (batch B2). It names
   labels in words (`labels`, any case) and a detection class as `detection_class`, and
   `resolve_filter` turns them into the builder's `label_filter` ids and
-  `detection_label_exact`; the raw keys are refused, so a model never sends an id. An
-  unknown label name is an error listing the close ones. A subfolder is normalized and
-  refused with `..`. **The gate** (`_filter_refusal`) runs first: a subfolder needs file
+  `detection_label_exact`; the raw keys are refused, so a model never sends an id. Names
+  match by `casefold()` in Python, not SQLite's `lower()`, which folds ASCII only ("Ödland"
+  never matched itself), and a name that two labels share once folded keeps both. An
+  unknown name is answered, not refused, with the close names as `tags` items, so the
+  reply's manifest records the tags it was shown. A subfolder is normalized as stored
+  folders are (`utils._subfolder_parts`: separators, blanks, `.`) and refused with `..`. **The gate** (`_filter_refusal`) runs first: a subfolder needs file
   names and a label or class needs tags, for the reason `search` needs both, below.
   `count_images`'s line of words leaves those names out (`describe_filter` without
   `label_names`), so a numbers line never carries a tag or a file name; the chip names
@@ -109,8 +112,10 @@ Notes on the choices:
   shuffled once, seeded on the dataset, the filter and the stratum, and page p takes the
   p-th of each: pages never repeat an image, every page still spans short and long
   captions, and the same call gives the same images (before, the same filter always
-  gave the same 20, with no way to see others). Strata differ by one, so the last page
-  can be short; a page past the end is an error naming the count.
+  gave the same 20, with no way to see others). The strata depend on `limit`, which is in
+  the seed, so pages agree only at the same limit, and a filter whose count changes
+  between calls reshuffles; the tool tells the model to keep the limit. Strata differ by
+  one, so the last page can be short; a page past the end is an error naming the count.
 - **`sample_captions` uses the images router's filter builder**, imported late inside
   the handler. `feat/m4-rating-port` edits that function's body, so moving it now would
   clash; M8 stage 8 (split `images.py`) gives it a service home. A filter it refuses

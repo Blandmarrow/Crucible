@@ -8,6 +8,7 @@ column the tools do not read.
 """
 import itertools
 import json
+import re
 
 from sqlalchemy import select
 
@@ -468,19 +469,28 @@ def test_the_new_filters_and_paging(tmp_path):
             ds_id, _first, _f = await _seed(env)
             count = lambda args: _run(env, ds_id, "count_images", {"filter": args}, ALL_ON)  # noqa: E731
 
-            assert "1 images match" in (await count({"subfolder": "SUBSENT"})).text
-            assert "1 images match" in (await count({"subfolder": "/SUBSENT/"})).text
-            assert "4 images match" in (await count({"subfolder": ""})).text  # the top level only
-            assert "0 images match" in (await count({"subfolder": "subsent"})).text  # exact case
-            # Labels by name, any case; the words keep the names out of a numbers line.
-            labelled = (await count({"labels": ["labsent_LABEL"]})).text
-            assert "1 images match" in labelled and "with the labels given" in labelled
-            assert "LABSENT" not in labelled.split("The filter:", 1)[1]
-            assert "1 images match" in (await count({"detection_class": "DETSENT_class"})).text
-            assert "0 images match" in (await count({"detection_class": "DETSENT"})).text  # exact
+            def matched(out) -> int:
+                found = re.search(r"^- (\d+) images match", out.text, re.M)
+                assert found and not out.error, out.text
+                return int(found.group(1))
 
+            assert matched(await count({"subfolder": "SUBSENT"})) == 1
+            # Normalized as stored folders are: separators, blanks and `.` parts.
+            assert matched(await count({"subfolder": "/SUBSENT/"})) == 1
+            assert matched(await count({"subfolder": " ./SUBSENT "})) == 1
+            assert matched(await count({"subfolder": ""})) == 4  # the top level only
+            assert matched(await count({"subfolder": "subsent"})) == 0  # exact case
+            # Labels by name, any case; the words keep the names out of a numbers line.
+            labelled = await count({"labels": ["labsent_LABEL"]})
+            assert matched(labelled) == 1 and "with the labels given" in labelled.text
+            assert "LABSENT" not in labelled.text.split("The filter:", 1)[1]
+            assert matched(await count({"detection_class": "DETSENT_class"})) == 1
+            assert matched(await count({"detection_class": "DETSENT"})) == 0  # exact
+
+            # An unknown name answers with the close ones, as tags the reply has seen.
             missing = await count({"labels": ["LABSENT_lable"]})
-            assert missing.error and "No label is named" in missing.text and "LABSENT_label" in missing.text
+            assert not missing.error and "No label is named" in missing.text and "LABSENT_label" in missing.text
+            assert "tags" in missing.categories
             for raw in ({"label_filter": "[\"x\"]"}, {"detection_label_exact": "x"}):
                 bad = await count(raw)
                 assert bad.error and "detection_class" in bad.text, raw
@@ -503,7 +513,26 @@ def test_the_new_filters_and_paging(tmp_path):
             again = (await _run(env, ds_id, "sample_captions", {"limit": 2, "page": 2}, ALL_ON)).text
             assert {line.split("]]", 1)[0] for line in again.splitlines() if line.startswith("- [[image:")} == pages[1]
             past = await _run(env, ds_id, "sample_captions", {"limit": 2, "page": 4}, ALL_ON)
-            assert past.error and "past the end" in past.text
+            assert past.error and "5 images match the whole dataset, 3 pages of 2" in past.text
+
+            # A label whose name has a capital SQLite's lower() cannot fold, and a second
+            # spelling its ASCII-only unique index lets in: each name finds both.
+            async with env.Session() as db:
+                img = await db.scalar(select(Image).where(Image.dataset_id == ds_id, Image.filename == "filesent_0.png"))
+                one, two = Label(name="Ödland"), Label(name="ödland")
+                db.add_all([one, two])
+                await db.flush()
+                db.add(ImageLabel(image_id=img.id, label_id=one.id))
+                await db.commit()
+            assert matched(await count({"labels": ["Ödland"]})) == 1
+            assert matched(await count({"labels": ["ÖDLAND"]})) == 1
+
+            # A label deleted after a chip named it: the chip says so, and counts nothing.
+            async with env.Session() as db:
+                await db.delete(await db.get(Label, one.id))
+                await db.commit()
+            refs = (await env.client.get(f"{API}/chats/{await _chat(env, ds_id)}")).json()["refs"]
+            assert any('"a deleted label"' in f["label"] for f in refs["filters"])
 
     run(scenario())
 

@@ -50,7 +50,7 @@ from backend.services.analyst_context import (
     summary_of,
 )
 from backend.services.dataset_service import _stats_scan, get_dataset_stats
-from backend.utils import ALLOWED_FLAG_KEYS, CAPTION_MATCH_VALUES
+from backend.utils import ALLOWED_FLAG_KEYS, CAPTION_MATCH_VALUES, _subfolder_parts
 
 logger = logging.getLogger(__name__)
 
@@ -196,7 +196,8 @@ class ToolFilter(FilterSpec):
     model has; `resolve_filter` turns them into `label_filter`'s ids and
     `detection_label_exact`, which the model may not send itself."""
     search: str | None = Field(default=None, min_length=1, max_length=200)
-    subfolder: str | None = Field(default=None, max_length=512)
+    # 500, the gallery link's own cap (`filterLink.ts`), so every stored filter opens.
+    subfolder: str | None = Field(default=None, max_length=500)
     labels: list[Annotated[str, Field(min_length=1, max_length=64)]] | None = Field(
         default=None, min_length=1, max_length=LABELS_MAX)
     detection_class: str | None = Field(default=None, min_length=1, max_length=256)
@@ -257,34 +258,51 @@ def _filter_refusal(spec: ToolFilter | None, privacy: dict) -> str | None:
     return None
 
 
-async def resolve_filter(db: AsyncSession, spec: ToolFilter | None) -> tuple[FilterSpec | None, str | None]:
-    """The model's filter as a `FilterSpec` the filter builder takes: label names to ids
-    (any case), the detection class to `detection_label_exact`, the subfolder normalized.
-    Returns (spec, None) or (None, an error for the model). Call after `_filter_refusal`,
-    so a name in an error is one the chat shares."""
+async def resolve_filter(
+    db: AsyncSession, spec: ToolFilter | None,
+) -> tuple[FilterSpec | None, Outcome | None]:
+    """The model's filter as a `FilterSpec` the filter builder takes: label names to ids,
+    the detection class to `detection_label_exact`, the subfolder normalized as stored
+    folders are (`utils._subfolder_parts`). Returns (spec, None), or (None, the outcome to
+    answer with instead). Call after `_filter_refusal`, so the categories an answer
+    carries are ones the chat shares. An unknown label is answered with items rather
+    than an error, so that a name it suggests counts as a tag the reply has seen."""
     from backend.models import Label
 
     if spec is None:
         return None, None
     values = spec.model_dump(exclude_none=True, exclude={"labels", "detection_class"})
     if spec.subfolder is not None:
-        parts = [p for p in spec.subfolder.replace("\\", "/").split("/") if p]
+        parts = _subfolder_parts(spec.subfolder)
         if ".." in parts:
-            return None, "subfolder must not contain '..'."
+            return None, _fail("The filter was refused: subfolder must not contain '..'.")
         values["subfolder"] = "/".join(parts)
     if spec.labels is not None:
-        wanted = {n.strip().lower(): n for n in spec.labels}
-        rows = (await db.execute(select(Label.id, Label.name).where(
-            func.lower(Label.name).in_(list(wanted))))).all()
-        found = {name.lower(): label_id for label_id, name in rows}
-        missing = [orig for low, orig in wanted.items() if low not in found]
+        # Matched in Python: SQLite's lower() folds ASCII only, so "Ödland" would never
+        # match itself, and its unique index lets "Éclair" and "éclair" both exist; a
+        # name that matches several labels keeps them all.
+        vocabulary = (await db.execute(select(Label.id, Label.name).order_by(Label.name))).all()
+        by_fold: dict[str, list[str]] = {}
+        for label_id, name in vocabulary:
+            by_fold.setdefault(name.casefold(), []).append(label_id)
+        ids: set[str] = set()
+        missing = []
+        for wanted in spec.labels:
+            hit = by_fold.get(wanted.strip().casefold())
+            if hit:
+                ids.update(hit)
+            else:
+                missing.append(wanted)
         if missing:
-            names = (await db.execute(select(Label.name).order_by(Label.name))).scalars().all()
+            names = [name for _id, name in vocabulary]
             near = sorted({m for miss in missing for m in difflib.get_close_matches(miss, names, n=3, cutoff=0.6)})
-            hint = f" Close: {', '.join(near)}." if near else (
-                " There are no labels yet." if not names else " Call get_image or breakdown for the names.")
-            return None, f"No label is named {', '.join(repr(m) for m in missing)}.{hint}"
-        values["label_filter"] = json.dumps(sorted(found.values()))
+            items = [ContextItem("numbers", "No label is named " + ", ".join(repr(m) for m in missing) + (
+                f". {len(names)} labels exist." if names else ". There are no labels yet."))]
+            if near:
+                items.append(ContextItem("numbers", "Close names, which a filter may use:", own=True))
+                items += [ContextItem("tags", name) for name in near]
+            return None, Outcome(items)
+        values["label_filter"] = json.dumps(sorted(ids))
     if spec.detection_class is not None:
         values["detection_label_exact"] = spec.detection_class
     return FilterSpec(**values), None
@@ -343,9 +361,9 @@ async def _sample_captions(db: AsyncSession, ds: Dataset, args: SampleCaptionsAr
         refusal = _filter_refusal(spec, ctx.privacy)
         if refusal:
             return _fail(refusal)
-        spec, error = await resolve_filter(db, spec)
-        if error:
-            return _fail(error)
+        spec, instead = await resolve_filter(db, spec)
+        if instead is not None:
+            return instead
     params, spec_values = await _filter_params(ds, spec)
     if params is None:
         return _fail(spec_values)
@@ -354,9 +372,12 @@ async def _sample_captions(db: AsyncSession, ds: Dataset, args: SampleCaptionsAr
         if not n:
             return Outcome([ContextItem("numbers", f"No images match {scope}.", own=True)])
         k = min(args.limit, n)
-        picks, pages = stratified_page(n, k, args.page, f"{ds.id}:{json.dumps(spec_values, sort_keys=True)}")
+        # `k` is in the seed, as the strata depend on it: a page is the same page only
+        # for the same limit, which the tool's description asks the model to keep.
+        picks, pages = stratified_page(n, k, args.page, f"{ds.id}:{k}:{json.dumps(spec_values, sort_keys=True)}")
         if not picks:
-            return _fail(f"There are {pages} pages of {k} for {scope}; page {args.page} is past the end.")
+            return _fail(f"{n} images match {scope}, {pages} page{'s' if pages != 1 else ''} of {k}; "
+                         f"page {args.page} is past the end.")
         tokens = func.coalesce(Image.caption_token_count, 0)
         ranked = _apply_image_filters(
             select(Image.id, func.row_number().over(order_by=(tokens, Image.id)).label("rn")), params
@@ -371,7 +392,9 @@ async def _sample_captions(db: AsyncSession, ds: Dataset, args: SampleCaptionsAr
         select(Image.id, Image.filename, Image.caption_text).where(Image.id.in_(list(order))))).all(),
         key=lambda r: order[r[0]])
     numbers = await analyst_refs.number_images(db, ctx.chat_id, [r[0] for r in found])
-    paged = f" Page {args.page} of {pages}; a later page shows others." if pages > 1 else ""
+    shown = min(pages, PAGES_MAX)
+    paged = (f" Page {args.page} of {shown}; a later page with the same limit shows others."
+             if pages > 1 else "")
     items = [ContextItem(
         "numbers", f"{n} images match {scope}; {len(found)} sampled, spread across caption lengths.{paged}",
         own=True)]
@@ -397,9 +420,9 @@ async def _count_images(db: AsyncSession, ds: Dataset, args: CountImagesArgs, ct
     refusal = _filter_refusal(args.filter, ctx.privacy)
     if refusal:
         return _fail(refusal)
-    spec, error = await resolve_filter(db, args.filter)
-    if error:
-        return _fail(error)
+    spec, instead = await resolve_filter(db, args.filter)
+    if instead is not None:
+        return instead
     params, spec_values = await _filter_params(ds, spec)
     if params is None:
         return _fail(spec_values)
@@ -766,7 +789,7 @@ _FILTER_SCHEMA = _object({
     "license_missing": {"type": "boolean", "description": "true: images with no licence."},
     "in_rejects": {"type": "boolean",
                    "description": "true: only images filed under rejects/; false: leave them out."},
-    "subfolder": {"type": "string", "maxLength": 512,
+    "subfolder": {"type": "string", "maxLength": 500,
                   "description": "Images in this subfolder and every folder below it, exact case; \"\" is the "
                                  "top-level folder only."},
     "labels": {"type": "array", "items": {"type": "string", "maxLength": 64}, "minItems": 1,
@@ -808,7 +831,7 @@ TOOLS: dict[str, Tool] = {t.name: t for t in (
             "limit": {**_LIMIT, "maximum": SAMPLE_MAX, "description": "How many (default 20)."},
             "page": {**_LIMIT, "maximum": PAGES_MAX,
                      "description": "Which page (default 1). The same call always gives the same images; a "
-                                    "later page gives others."},
+                                    "later page with the same limit gives others."},
         }),
         args=SampleCaptionsArgs, needs=frozenset({"captions"}), handler=_sample_captions,
     ),

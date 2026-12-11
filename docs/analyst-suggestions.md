@@ -96,11 +96,21 @@ as a card, such as "Score 40 images with no technical score". There are eight:
   card takes the label off the images it added it to, or puts it back on the ones it took
   it from, and deletes a label it created if nothing else uses it. A label you changed by
   hand since is left as you left it.
+- **Replace text in captions**, or delete it. The analyst names the text to find and what
+  to put instead, and which images: a finding's, a filter it counted, images it showed you,
+  or **every image** in the dataset. It matches whole words only, and case matters, so
+  replacing "cat" leaves "category" and "Cat" alone; a deletion also tidies the commas it
+  leaves. The card counts only the captions that would change, and shows up to three of
+  them before and after. This is offered only while **Captions** is on under **What gets
+  sent**. It runs as soon as you confirm, without a snapshot: once it has run, **Undo** on
+  its card puts back every caption nobody has edited since, and says how many it left as
+  they are.
 
 **Nothing runs until you confirm.** The card shows:
 
 - how many images it would act on now, with small pictures of them, and **Show images** to
   see them (for images the analyst named by number, **Show all**);
+- for a caption edit, a few captions before and after, with the change marked;
 - which checks it runs (each loads a model). A technical score also re-checks duplicates
   across the whole dataset;
 - a choice, when one is needed. An aesthetic score asks which model to use. For

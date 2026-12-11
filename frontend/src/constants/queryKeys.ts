@@ -153,6 +153,23 @@ export function invalidateLabelScope(qc: QueryClient) {
   qc.invalidateQueries({ queryKey: ["label-counts"] });
 }
 
+/**
+ * Every query whose data depends on a dataset's caption text, for a writer that rewrites
+ * captions across many images it does not track one by one: the Bulk Edit form and the
+ * analyst's caption edits (their Confirm and Undo, `ActionList`). The grid and the stats
+ * and health aggregates are per dataset; the open detail pane's caption and image
+ * (`["caption"]`, `["image"]`) and the Other captions panel (`similarCaptionsScope`) are
+ * per image, so they go at their prefix.
+ */
+export function invalidateCaptionScope(qc: QueryClient, datasetId: string | undefined) {
+  for (const k of ["images", "dataset-stats", "tag-stats", "dataset-health", "score-values", "tag-cooccurrence"]) {
+    qc.invalidateQueries({ queryKey: [k, datasetId] });
+  }
+  qc.invalidateQueries({ queryKey: ["caption"] });
+  qc.invalidateQueries({ queryKey: ["image"] });
+  qc.invalidateQueries({ queryKey: similarCaptionsScope(datasetId) });
+}
+
 /** The declared (possibly empty) dataset categories held on the server. */
 export const DECLARED_CATEGORIES_QUERY_KEY = ["app-data", "categories"];
 

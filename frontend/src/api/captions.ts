@@ -7,6 +7,9 @@ export interface BulkEditRequest {
   text: string;
   replacement?: string;
   use_regex?: boolean;
+  /** Literal whole words, case-sensitive, for "remove" and "find_replace"; ignored with
+   *  `use_regex`. A deletion is tidied (empty comma segments go). */
+  whole_word?: boolean;
   image_ids?: string[];
   quality_flags?: string[];
   subfolder?: string;

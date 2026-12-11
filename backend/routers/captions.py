@@ -81,6 +81,7 @@ async def bulk_edit(dataset_id: str, body: BulkEditRequest, db: AsyncSession = D
             text=body.text,
             replacement=body.replacement,
             use_regex=body.use_regex,
+            whole_word=body.whole_word,
             image_ids=body.image_ids,
             quality_flags=body.quality_flags,
             subfolder=body.subfolder,

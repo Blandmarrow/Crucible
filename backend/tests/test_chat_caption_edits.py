@@ -1,0 +1,295 @@
+"""The analyst's caption-edit actions (M12 follow-up batch E): `replace_text "old" "new"
+<scope>`, a second quoted argument and the `all` scope; run at confirm with no job and no
+snapshot; the card's before and after examples; Undo by caption hash. The rulings are
+decision 21's batch E amendment and rulings 7 and 8 of 2026-12-10; the record is
+docs/dev/analyst/caption-edits.md.
+"""
+import time
+from pathlib import Path
+
+from fastapi import HTTPException
+from sqlalchemy import select
+
+from backend.models import ChatActionChange
+from backend.services import analyst_actions, caption_service
+from backend.services.analyst_actions import parse
+from backend.services.caption_service import replace_words, tidy_caption
+from backend.services.dataset_busy import busy
+from backend.tests.conftest import API, api_env, run
+from backend.tests.test_chat_actions import _action, _confirm, _preview
+from backend.tests.test_chat_file_actions import _images, _propose, _upload
+from backend.tests.test_chat_label_action import _filter_number, _numbers, _undo
+from backend.tests.test_chat_send import _setup
+
+
+def _blk(*lines: str) -> str:
+    return "```crucible-actions\n" + "\n".join(lines) + "\n```"
+
+
+# --- The text edit ------------------------------------------------------------
+
+
+def test_replace_words_is_literal_whole_word_and_case_sensitive():
+    assert replace_words("a cat, category, Cat", "cat", "dog") == "a dog, category, Cat"
+    assert replace_words("cat.cat", "cat", "dog") == "dog.dog"
+    # Nothing in the replacement is read as a template or a pattern.
+    assert replace_words("a cat", "cat", r"\1 $0") == r"a \1 $0"
+    assert replace_words("a (red) hat", "(red)", "blue") == "a blue hat"
+    assert replace_words("a.b axb", "a.b", "c") == "c axb"
+    # No match: byte for byte, untidied.
+    assert replace_words("a  cat ,, b", "dog", "x") == "a  cat ,, b"
+
+
+def test_a_deletion_is_tidied():
+    assert replace_words("red, cat, blue", "cat", "") == "red, blue"
+    assert replace_words("cat, red", "cat", "") == "red"
+    assert replace_words("red, cat", "cat", "") == "red"
+    assert replace_words("a cat sat", "cat", "") == "a sat"
+    assert tidy_caption("1,000 px, , sharp,") == "1,000 px, sharp"
+
+
+# --- The parser ---------------------------------------------------------------
+
+
+def test_the_parser_reads_two_arguments_and_all():
+    got = parse(_blk(
+        'replace_text "cat" "dog" all',
+        'replace text: “cat” “” filter:3',
+        'replace_text "a b" : "c" [[image:4]] [[image:7]]',
+        'replace_text "x" "y" uncaptioned',
+        'add_label "keep" all',
+    ))
+    assert [(p.action, p.scope_kind, p.finding_id, p.numbers, p.arg, p.arg2) for p in got] == [
+        ("replace_text", "all", None, (), "cat", "dog"),
+        ("replace_text", "filter", None, (3,), "cat", ""),
+        ("replace_text", "images", None, (4, 7), "a b", "c"),
+        ("replace_text", "finding", "uncaptioned", (), "x", "y"),
+        ("add_label", "all", None, (), "keep", None),
+    ]
+
+
+def test_the_parser_drops_malformed_arguments():
+    assert parse(_blk(
+        'replace_text "a" "b" "c" all',        # three arguments
+        'replace_text "" "b" all',             # an empty first
+        'replace_text "a" "' + "n" * 65 + '" all',
+        'replace_text "a" "b"',                # no scope
+        'replace_text "a" "b" all extra',
+    )) == []
+
+
+def test_two_arguments_and_long_runs_of_spaces_stay_linear():
+    gap = " " * 40_000
+    start = time.monotonic()
+    for line in ('replace_text "x"' + gap + '"y"' + gap + "!",
+                 'replace_text "x"' + gap + ":" + gap + '"y"' + gap + "all!",
+                 'replace_text' + gap + '"x" "y"' + gap):
+        assert parse(_blk(line)) == []
+    assert time.monotonic() - start < 2
+
+
+# --- Storing ------------------------------------------------------------------
+
+
+async def _caption(env, ds_id: str, per_name: dict[str, str]) -> None:
+    imgs = await _images(env, ds_id)
+    for name, text in per_name.items():
+        r = await env.client.put(f"{API}/captions/image/{imgs[name].id}", json={"caption_text": text})
+        assert r.status_code == 200, r.text
+
+
+async def _captions(env, ds_id: str) -> dict[str, str]:
+    return {n: img.caption_text for n, img in (await _images(env, ds_id)).items()}
+
+
+def _sidecar(img) -> str:
+    p = Path(img.file_path).with_suffix(".txt")
+    return p.read_text(encoding="utf-8") if p.exists() else ""
+
+
+def test_store_keeps_only_well_formed_caption_edits(fake_llm, tmp_path):
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds, _prov, chat_id = await _setup(env)
+            await _caption(env, ds["id"], {"a.png": "a cat"})
+            got = await _propose(env, fake_llm, chat_id,
+                                 'replace_text "cat" "dog" all',
+                                 'replace_text "Cat" "dog" all',     # case matters: another card
+                                 'replace_text "cat" "dog" all',     # a repeat: one card
+                                 'replace_text "cat" all',           # no replacement
+                                 'replace_text "cat" "cat" all',     # the same text twice
+                                 )
+            assert [(a["action"], a["arg"], a["arg2"], a["scope_kind"]) for a in got] == [
+                ("replace_text", "cat", "dog", "all"), ("replace_text", "Cat", "dog", "all")]
+            assert got[0]["title"] == 'Replace "cat" with "dog" in 1 caption'
+            assert got[1]["count_at_proposal"] == 0
+            assert got[0]["invalidates"] == "captions"
+            # A label action takes neither a second argument nor `all`.
+            assert await _propose(env, fake_llm, chat_id, 'add_label "a" "b" uncaptioned',
+                                  'add_label "a" all') == []
+
+    run(scenario())
+
+
+def test_the_caption_edits_need_captions(fake_llm, tmp_path):
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            _ds, _prov, chat_id = await _setup(env)
+            r = await env.client.patch(f"{API}/chats/{chat_id}", json={"privacy": {"captions": False}})
+            assert r.status_code == 200, r.text
+            body = (await env.client.post(f"{API}/chats/{chat_id}/preview-context", json={"draft": "hi"})).json()
+            assert "replace_text" not in body["manifest"]["actions_offered"]
+            assert "replace_text" not in body["messages"][0]["content"]
+            assert await _propose(env, fake_llm, chat_id, 'replace_text "a" "b" all') == []
+
+    run(scenario())
+
+
+def test_the_prompt_offers_all_and_the_arguments():
+    for tools in (False, True):
+        text = analyst_actions.prompt_section(["score", "replace_text"], tools=tools)
+        assert "all, for every image in the dataset" in text
+        assert 'replace_text "old words" "new words"' in text and '""' in text
+        # The label hint is the label actions' only.
+        assert "count_images with a labels filter" not in text
+
+
+# --- Running and undoing -------------------------------------------------------
+
+
+def test_replace_runs_at_confirm_and_undo_puts_back_only_unedited_captions(fake_llm, tmp_path):
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds, _prov, chat_id = await _setup(env)
+            await _upload(env, ds["id"], ["b.png", "c.png"])
+            await _caption(env, ds["id"], {"a.png": "a cat, category", "b.png": "cat", "c.png": "dog"})
+            (a,) = await _propose(env, fake_llm, chat_id, 'replace_text "cat" "kitten" all')
+            p = await _preview(env, chat_id, a["id"])
+            assert p["snapshot"] is False and p["undo"] is True and p["refusals"] == []
+            assert p["count"] == 2 and p["scope_words"] == "every image in the dataset"
+            assert p["filter_spec"] == {} and len(p["sample_ids"]) == 2
+            assert sorted((e["before"], e["after"]) for e in p["detail"]["examples"]) == [
+                ("a cat, category", "a kitten, category"), ("cat", "kitten")]
+            assert any("Whole words only" in n for n in p["detail"]["notes"])
+
+            r = await _confirm(env, chat_id, a["id"], 2, detail=p["detail"], snapshot=False)
+            assert r.status_code == 200, r.text
+            out = r.json()
+            assert out["status"] == "done" and out["job_id"] is None and out["version_id"] is None
+            assert out["undoable"] is True
+            assert out["result"]["summary"] == 'Replaced "cat" with "kitten" in 2 captions.'
+            assert await _captions(env, ds["id"]) == {"a.png": "a kitten, category", "b.png": "kitten",
+                                                      "c.png": "dog"}
+            imgs = await _images(env, ds["id"])
+            assert _sidecar(imgs["a.png"]) == "a kitten, category"
+
+            # b is edited by hand since: its caption is the user's now.
+            await _caption(env, ds["id"], {"b.png": "kitten, sitting"})
+            r = await _undo(env, chat_id, a["id"])
+            assert r.status_code == 200, r.text
+            assert r.json()["status"] == "undone"
+            assert r.json()["result"]["undo_summary"] == \
+                "Put back 1 caption; 1 was edited since and left as it is."
+            assert await _captions(env, ds["id"]) == {"a.png": "a cat, category", "b.png": "kitten, sitting",
+                                                      "c.png": "dog"}
+            imgs = await _images(env, ds["id"])
+            assert _sidecar(imgs["a.png"]) == "a cat, category"
+            assert (await _undo(env, chat_id, a["id"])).status_code == 409
+
+    run(scenario())
+
+
+def test_a_deletion_on_numbered_images_and_a_gone_image(fake_llm, tmp_path):
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds, _prov, chat_id = await _setup(env)
+            await _upload(env, ds["id"], ["b.png", "c.png"])
+            await _caption(env, ds["id"], {"a.png": "red, cat, blue", "b.png": "cat", "c.png": "cat"})
+            nums = await _numbers(env, chat_id, ds["id"], ["a.png", "b.png"])
+            (a,) = await _propose(env, fake_llm, chat_id,
+                                  f'replace_text "cat" "" images:{nums["a.png"]},{nums["b.png"]}')
+            p = await _preview(env, chat_id, a["id"])
+            assert p["title"] == 'Delete "cat" from 2 captions'
+            r = await _confirm(env, chat_id, a["id"], 2, detail=p["detail"], snapshot=False)
+            assert r.status_code == 200, r.text
+            assert await _captions(env, ds["id"]) == {"a.png": "red, blue", "b.png": "", "c.png": "cat"}
+            imgs = await _images(env, ds["id"])
+            assert not Path(imgs["b.png"].file_path).with_suffix(".txt").exists()
+
+            r = await env.client.delete(f"{API}/images/{imgs['b.png'].id}")
+            assert r.status_code in (200, 204), r.text
+            r = await _undo(env, chat_id, a["id"])
+            assert r.status_code == 200, r.text
+            assert r.json()["result"]["undo_summary"] == "Put back 1 caption; 1 image is gone."
+            assert (await _captions(env, ds["id"]))["a.png"] == "red, cat, blue"
+
+    run(scenario())
+
+
+def test_a_filter_scope_counts_only_captions_that_change(fake_llm, tmp_path):
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds, _prov, chat_id = await _setup(env)
+            await _upload(env, ds["id"], ["b.png"])
+            await _caption(env, ds["id"], {"a.png": "a cat", "b.png": "a dog"})
+            f = await _filter_number(env, chat_id, {"captioned": True})
+            (a,) = await _propose(env, fake_llm, chat_id, f'replace_text "cat" "kitten" filter:{f}')
+            p = await _preview(env, chat_id, a["id"])
+            assert p["count"] == 1 and p["scope_words"] == f"filter {f}"
+
+    run(scenario())
+
+
+def test_a_caption_changed_since_the_card_is_refused(fake_llm, tmp_path):
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds, _prov, chat_id = await _setup(env)
+            await _caption(env, ds["id"], {"a.png": "a cat"})
+            (a,) = await _propose(env, fake_llm, chat_id, 'replace_text "cat" "dog" all')
+            p = await _preview(env, chat_id, a["id"])
+            # The same image would still change, but not as the card showed.
+            await _caption(env, ds["id"], {"a.png": "the cat"})
+            r = await _confirm(env, chat_id, a["id"], 1, detail=p["detail"], snapshot=False)
+            assert r.status_code == 409 and "changed since the card" in r.json()["detail"]
+            assert (await _action(env, a["id"])).status == "pending"
+            assert (await _captions(env, ds["id"]))["a.png"] == "the cat"
+
+    run(scenario())
+
+
+def test_a_busy_dataset_refuses_and_leaves_the_card_pending(fake_llm, tmp_path):
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds, _prov, chat_id = await _setup(env)
+            await _caption(env, ds["id"], {"a.png": "a cat"})
+            (a,) = await _propose(env, fake_llm, chat_id, 'replace_text "cat" "dog" all')
+            p = await _preview(env, chat_id, a["id"])
+            with busy(ds["id"], "restore"):
+                r = await _confirm(env, chat_id, a["id"], 1, detail=p["detail"], snapshot=False)
+                assert r.status_code == 409 and "busy" in r.json()["detail"]
+            assert (await _action(env, a["id"])).status == "pending"
+            assert (await _captions(env, ds["id"]))["a.png"] == "a cat"
+
+    run(scenario())
+
+
+def test_a_failed_sidecar_write_leaves_the_card_pending_and_the_caption_alone(fake_llm, tmp_path, monkeypatch):
+    async def refuse(*_a, **_k):
+        raise HTTPException(409, "The disk said no.")
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds, _prov, chat_id = await _setup(env)
+            await _caption(env, ds["id"], {"a.png": "a cat"})
+            (a,) = await _propose(env, fake_llm, chat_id, 'replace_text "cat" "dog" all')
+            p = await _preview(env, chat_id, a["id"])
+            # The claim, the caption and its change record are staged before the write.
+            monkeypatch.setattr(caption_service, "_write_sidecars_async", refuse)
+            r = await _confirm(env, chat_id, a["id"], 1, detail=p["detail"], snapshot=False)
+            assert r.status_code == 409, r.text
+            assert (await _action(env, a["id"])).status == "pending"
+            assert (await _captions(env, ds["id"]))["a.png"] == "a cat"
+            async with env.Session() as db:
+                assert (await db.execute(select(ChatActionChange))).first() is None
+
+    run(scenario())

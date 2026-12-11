@@ -347,3 +347,35 @@ def test_an_edit_that_empties_a_caption_deletes_its_sidecar(tmp_path):
             assert not (await _row_sidecar(env, a["id"])).exists()
 
     run(scenario())
+
+
+def test_bulk_edit_whole_words_leaves_longer_words_and_tidies_a_deletion(tmp_path):
+    # "Whole words only" (decision 21's batch E amendment, ruling 3): the literal path
+    # matches inside words, so "cat" would turn "category" into "dogegory".
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("d")
+            a = await upload_image(env, ds["id"], "a.png", png_bytes((1, 1, 1)))
+            b = await upload_image(env, ds["id"], "b.png", png_bytes((2, 2, 2)))
+            await _caption(env, a["id"], "cat, category")
+            await _caption(env, b["id"], "concatenate")
+
+            url = f"{API}/captions/dataset/{ds['id']}/bulk-edit"
+            r = await env.client.post(url, json={"operation": "find_replace", "text": "cat",
+                                                 "replacement": "dog", "whole_word": True})
+            assert r.status_code == 200, r.text
+            assert r.json() == {"affected": 1, "skipped": 1}
+            assert await _db_caption(env, a["id"]) == "dog, category"
+            assert await _db_caption(env, b["id"]) == "concatenate"
+            assert _sidecar(env, a, ds).read_text(encoding="utf-8") == "dog, category"
+
+            r = await env.client.post(url, json={"operation": "remove", "text": "dog", "whole_word": True})
+            assert r.status_code == 200, r.text
+            assert await _db_caption(env, a["id"]) == "category"
+
+            # Without it, the literal path still matches inside words, as before.
+            r = await env.client.post(url, json={"operation": "find_replace", "text": "cat", "replacement": "dog"})
+            assert r.status_code == 200, r.text
+            assert await _db_caption(env, b["id"]) == "condogenate"
+
+    run(scenario())

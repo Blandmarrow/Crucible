@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import toast from "react-hot-toast";
 import { actionPreviewKey, chatKey, chatsApi, type Action, type ActionChoice, type ActionPreview } from "../../api/chats";
 import type { FilterSpec } from "../../api/health";
+import { imagesApi } from "../../api/images";
 import { jobsApi } from "../../api/jobs";
 import { versioningApi } from "../../api/versioning";
 import { TERMINAL_JOB_STATUSES } from "../../constants/jobs";
@@ -15,6 +16,7 @@ const ENDED: Partial<Record<Action["status"], string>> = {
   partial: "Done in part.",
   failed: "Failed.",
   stale: "Out of date: nothing was done.",
+  undone: "Undone.",
 };
 
 /** A reply's proposed actions, each a card that runs nothing until the user confirms,
@@ -85,7 +87,7 @@ function ActionCard({ chatId, datasetId, action: a, onShowImages }: {
 
   const stale = a.status === "stale" || (pending && !!preview?.stale);
   const title = pending && preview && !preview.stale ? preview.title : a.title;
-  const muted = a.status === "rejected" || stale;
+  const muted = a.status === "rejected" || a.status === "undone" || stale;
 
   return (
     <li
@@ -120,7 +122,7 @@ function ActionCard({ chatId, datasetId, action: a, onShowImages }: {
       )}
 
       {a.status === "running" && <RunningLine chatId={chatId} jobId={a.job_id} snapshot={a.snapshot !== false} />}
-      {(a.status === "done" || a.status === "partial" || a.status === "failed" || a.status === "stale") && (
+      {(a.status === "done" || a.status === "partial" || a.status === "failed" || a.status === "stale" || a.status === "undone") && (
         <Outcome datasetId={datasetId} action={a} />
       )}
 
@@ -144,6 +146,10 @@ function ActionCard({ chatId, datasetId, action: a, onShowImages }: {
             <button className="btn sm ghost" aria-describedby={titleId} disabled={busy} onClick={() => act.mutate("undo")}>Undo</button>
           </>
         )}
+        {/* A label action takes no snapshot: its own Undo reverses exactly what it did. */}
+        {a.undoable && (
+          <button className="btn sm ghost" aria-describedby={titleId} disabled={busy} onClick={() => act.mutate("undo")}>Undo</button>
+        )}
       </div>
     </li>
   );
@@ -162,6 +168,7 @@ function PendingBody({ preview: p, picked, onPick }: {
   const notes = Array.isArray(p.detail.notes) ? (p.detail.notes as unknown[]).filter((n): n is string => typeof n === "string") : [];
   return (
     <>
+      <Thumbnails preview={p} />
       {checks.length > 0 && (
         <div style={{ color: "var(--fg-mute)" }} data-testid="action-checks">
           Runs the {joinWords(checks)} check{checks.length === 1 ? "" : "s"}; each loads a model.
@@ -202,12 +209,38 @@ function PendingBody({ preview: p, picked, onPick }: {
         {p.snapshot
           ? `A snapshot is taken first, so you can restore what it changes.${
             p.versioning_mode === "manual" ? " It reads every file first, so a large dataset waits on it." : ""}`
-          : "No snapshot will be taken: turned off in Settings → Analyst."}
+          : p.undo
+            ? "No snapshot: once it has run, Undo on this card takes it back."
+            : "No snapshot will be taken: turned off in Settings → Analyst."}
       </div>
       {p.refusals.map((r) => (
         <div key={r} style={{ color: "var(--warn)" }} data-testid="action-refusal">{r}</div>
       ))}
     </>
+  );
+}
+
+/** The images a pending card would act on: the first few, and for an image scope (which
+ *  "Show images" cannot open, having no filter) every one behind "Show all". */
+function Thumbnails({ preview: p }: { preview: ActionPreview }) {
+  const [all, setAll] = useState(false);
+  if (!p.sample_ids.length) return null;
+  const shown = all ? p.sample_ids : p.sample_ids.slice(0, 12);
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+      {p.scope_words && <div style={{ color: "var(--fg-mute)" }} data-testid="action-scope">{p.scope_words}</div>}
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }} data-testid="action-thumbnails">
+        {shown.map((id) => (
+          <img key={id} src={imagesApi.thumbnailUrl(id)} alt="" loading="lazy"
+            style={{ width: 48, height: 48, objectFit: "cover", borderRadius: "var(--r-sm)", background: "var(--surface-2)" }} />
+        ))}
+      </div>
+      {!p.filter_spec && p.sample_ids.length > 12 && (
+        <button className="btn sm ghost" style={{ alignSelf: "flex-start" }} onClick={() => setAll((v) => !v)}>
+          {all ? "Show fewer" : `Show all ${p.sample_ids.length}`}
+        </button>
+      )}
+    </div>
   );
 }
 
@@ -244,7 +277,10 @@ function Outcome({ datasetId, action: a }: { datasetId: string; action: Action }
   return (
     <>
       {a.version_id && <SnapshotLine datasetId={datasetId} versionId={a.version_id} />}
-      {a.snapshot === false && a.status !== "stale" && (
+      {a.status === "undone" && typeof a.result?.undo_summary === "string" && (
+        <div role="status" style={{ color: "var(--fg-mute)" }} data-testid="action-undone">{a.result.undo_summary}</div>
+      )}
+      {a.snapshot === false && a.status !== "stale" && !a.undoable && a.status !== "undone" && (
         <div style={{ color: "var(--fg-mute)" }} data-testid="action-no-snapshot">
           No snapshot was taken (turned off in Settings → Analyst).
         </div>
@@ -252,10 +288,10 @@ function Outcome({ datasetId, action: a }: { datasetId: string; action: Action }
       {a.status === "done" && scoreJobId && <HandedOnJobLine jobId={scoreJobId} words={SCORING} />}
       {a.status === "done" && captionJobId && <HandedOnJobLine jobId={captionJobId} words={CAPTIONING} />}
       {a.status === "done" && checkJobId && <HandedOnJobLine jobId={checkJobId} words={CHECKING} />}
-      {a.status === "done" && summary && (
+      {(a.status === "done" || a.status === "undone") && summary && (
         <div role="status" style={{ color: "var(--good)" }} data-testid="action-summary">{summary}</div>
       )}
-      {a.status !== "done" && (
+      {a.status !== "done" && a.status !== "undone" && (
         <div role="status" style={{ color: a.status === "failed" ? "var(--bad)" : "var(--warn)" }} data-testid="action-outcome">
           {a.error || ENDED[a.status]}
         </div>

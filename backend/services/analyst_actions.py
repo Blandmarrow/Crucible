@@ -52,11 +52,14 @@ MAX_SCOPE_IMAGES = 100
 _FINDING = r"(?:\[\[\s*finding\s*:\s*(?P<a>[a-z0-9_]+)\s*\]\]|finding\s*:\s*(?P<b>[a-z0-9_]+)|(?P<c>[a-z0-9_]+))"
 # `[[filter:3]]` or `filter:3`, a number the chat gave out (batch D, ruling 2).
 _FILTER = r"(?:\[\[\s*filter\s*:\s*(?P<f1>\d{1,6})\s*\]\]|filter\s*:\s*(?P<f2>\d{1,6}))"
-# `images:4,7,12` (or `image:4`, spaces allowed), or `[[image:4]] [[image:7]]`. Each
-# separator is one `\s*` and an optional comma with its own `\s*` after it, never two
-# runs of spaces side by side (see `_line_re`).
+# `images:4,7,12` (or `image:4`, spaces allowed), or `[[image:4]] [[image:7]]`.
+# Between two numbers the separator is a comma or a space, **never nothing**: with an
+# optional separator `\d{1,6}` twice in a row can split one run of digits any number of
+# ways, and 101 numbers took minutes to refuse (found by this file's test, 2026-12-11).
+# Between chips it may be nothing, since the brackets mark where each ends. Neither puts
+# two runs of spaces side by side (see `_line_re`).
 _IMG_CHIP = r"\[\[\s*image\s*:\s*\d{1,6}\s*\]\]"
-_IMAGES = (rf"(?P<imgs>images?\s*:\s*\d{{1,6}}(?:\s*(?:,\s*)?\d{{1,6}}){{0,{MAX_SCOPE_IMAGES - 1}}}"
+_IMAGES = (rf"(?P<imgs>images?\s*:\s*\d{{1,6}}(?:(?:\s*,\s*|\s+)\d{{1,6}}){{0,{MAX_SCOPE_IMAGES - 1}}}"
            rf"|{_IMG_CHIP}(?:\s*(?:,\s*)?{_IMG_CHIP}){{0,{MAX_SCOPE_IMAGES - 1}}})")
 # A label action's name in quotes, straight or curly: no quote or line break inside.
 _ARG = r"[\"\u201c](?P<arg>[^\"\u201c\u201d\r\n]{1,64})[\"\u201d]"
@@ -992,13 +995,16 @@ def _remove_label_title(s: Scope, n: int) -> str:
 
 
 async def _clean_new_label(db: AsyncSession, name: str) -> str | None:
-    """A name the label rules accept, existing or not: blank or too long drops the line."""
+    """A name the label rules accept, existing or not: blank or too long drops the line.
+    An existing label is named in its own spelling, as labels match case-insensitively."""
     from backend.services import label_service
 
     try:
-        return label_service.clean_label_name(name)
+        clean = label_service.clean_label_name(name)
     except HTTPException:
         return None
+    label = await label_service.label_by_name(db, clean)
+    return label.name if label is not None else clean
 
 
 async def _clean_existing_label(db: AsyncSession, name: str) -> str | None:

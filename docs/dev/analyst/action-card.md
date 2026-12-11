@@ -58,3 +58,10 @@ the card reports it. `frontend/e2e/chat-caption-action.spec.ts` drives the capti
 against the `caption-action` reply, and there the job runs for real, since its model is the
 same fake provider: the card starts on the saved model, the caption is written, and the
 snapshot's restore takes it away.
+
+**Thumbnails and Undo** (batch D2): a pending card shows its images' thumbnails
+(`action-thumbnails`, the preview's `sample_ids`) under Crucible's words for a filter or
+image scope (`action-scope`). An image scope has no filter for "Show images", so it gets
+"Show all N" when it holds more than 12. A label action's snapshot line says Undo stands
+in for one; once it is `done` the card offers **Undo** (`ActionOut.undoable`), and an
+`undone` card shows the result's `undo_summary` (`action-undone`) beside what it did.

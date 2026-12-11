@@ -1,6 +1,6 @@
 # Action kinds
 
-**Status: living.** What each of the analyst's five actions does (M12 phases 4 and 5b): the
+**Status: living.** What each of the analyst's seven actions does (M12 phases 4 and 5b, batch D2): the
 findings it takes, its scope and count, its choices, its refusals and warnings, what
 `execute` calls and how its status follows the counts. The machinery every action shares,
 the block and its parser, the registry, preview and confirm, the `analyst_action` job and the
@@ -181,6 +181,33 @@ verdict, so the action continues a check rather than starting the first one.
   in warning colour, and the images edited while their question was out, which were left
   unchecked.
 
+## `add_label` and `remove_label`
+
+Batch D2, under rulings 2 and 3 of 2026-12-10 and decision 21's batch D amendment. Both
+take any finding, a filter the chat numbered or images it numbered ([actions.md](actions.md)
+§ Scopes), with the label's name in quotes: `add_label "needs review" filter:3`. They are
+offered only while the chat's Tags category is on, since a label name is a tag.
+
+- **Through the gallery's own code.** `label_service.assign` is the work of
+  `POST /labels/assign` (de-dup, unknown ids, `guard_batch_datasets`, the chunked writes),
+  moved out of the route so both call it; with `record=True` it also reports which
+  (image, label) pairs it added and removed. `label_service.create_label_row` makes a label
+  as the route's create does, flushed and not committed.
+- **`add_label` creates a name no label has.** The card says so ("Creates the new label…
+  Labels are shared by all datasets"), and its `detail` pins the label's id, or `new`. An
+  existing label is matched case-insensitively and stored in its own spelling. A note
+  counts the images that already carry it, which are left as they are.
+- **`remove_label` needs a label that exists**, or the line is dropped at `store`; its
+  count is only the scope's images that carry it, so a scope with none is out of date.
+- **Run at Confirm** (`inline`): no job and no snapshot, the claim, the assignment, the
+  `chat_action_changes` rows and the outcome in one commit. A busy dataset is a 409 that
+  leaves the card pending.
+- **Undo, exactly as ruling 3 says** (`_label_undo`): take the label off only the images
+  the action put it on, put it back only on the images it took it from (and still in the
+  chat's dataset), and delete a label it created only if nothing uses it by then. An image
+  the user took the label off since is not touched; a label deleted since leaves nothing to
+  do. The result's `undo_summary` says what it did.
+
 ## Tests
 
 The shared machinery's tests are in [actions.md](actions.md) § Tests.
@@ -214,3 +241,11 @@ and a thinking-on verdict counted for its model; nothing eligible refused with c
 refusal; a probe re-run before confirm and billing changed after it checking nothing; and
 never an empty id list. The e2e journey `frontend/e2e/chat-check-action.spec.ts` confirms
 the card on a "no", reads the count on the card, and restores.
+
+`backend/tests/test_chat_label_action.py` covers D2's label actions: add creating the label
+and Undo deleting it once unused, once only; Undo taking back only what the action did,
+leaving an image labelled before and one the user changed since; remove and its Undo
+putting the label back only where it was taken; a busy dataset refusing confirm and Undo;
+a filter whose images changed while its count did not, refused; two confirms at once
+running once. The e2e journey `frontend/e2e/chat-label-action.spec.ts` confirms the card and
+undoes it.

@@ -12,7 +12,7 @@ finding ids already follow. The tools that hand numbers out are
 
 - `backend/models/chat.py::ChatRef`, table `chat_refs` (migration `a3c9e5f1b7d2`).
 - `backend/services/analyst_refs.py`: `number_images`, `number_filter`, `resolve_image`,
-  `number_of`, `describe_filter` and `chat_refs`.
+  `resolve_filter`, `resolve_images`, `number_of`, `describe_filter` and `chat_refs`.
 - `ChatDetail.refs` on `GET /chats/{id}` (`backend/routers/chats.py`), read by
   `frontend/src/components/chat/chatRefIndex.ts` (the index) and `chatRefs.tsx` (the chips).
 
@@ -71,6 +71,14 @@ function does not know is shown as itself, never dropped. Given `label_names` (f
 chip the user reads; without them, as in `count_images`'s result, they say "in the
 subfolder given", since that line goes out as numbers and those names are file names and
 tags.
+
+## For an action
+
+Batch D2's filter and image scopes ([actions.md](actions.md) § Scopes) resolve through
+`resolve_filter`, a filter number to the spec the chat stored, and `resolve_images`, image
+numbers to the ids still in the dataset, in the order given and once each. Both answer
+only for numbers this chat gave out, and a number gone since drops out, so an action can
+name images the model met in a tool result and still write no id.
 
 ## For the page
 

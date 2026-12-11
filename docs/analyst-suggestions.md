@@ -54,7 +54,7 @@ only that the dataset has one.
 ## Suggested actions
 
 The analyst can also suggest an action for a finding. Each suggestion shows under the reply
-as a card, such as "Score 40 images with no technical score". There are five:
+as a card, such as "Score 40 images with no technical score". There are seven:
 
 - **Score** the images that have no technical or aesthetic score, or whose scores are out of
   date because the images were edited since.
@@ -78,10 +78,20 @@ as a card, such as "Score 40 images with no technical score". There are five:
   caption or pixels changed since. It runs the [caption check](analyst.md#checking-captions-against-images)
   from the Captioning page, and is suggested only once the dataset has been checked at
   least once. Answers already up to date are kept.
+- **Add a label** to images, or **remove a label** from them. The analyst can name a
+  finding's images, a filter it counted, or images it showed you, by the numbers on their
+  chips. Adding a label no label has yet creates it, and the card says so: labels are shared
+  by all your datasets. Removing a label acts only on the images that have it. These are
+  offered only while **Tags** is on under **What gets sent**, since a label name is a tag.
+  They run as soon as you confirm, without a snapshot: once one has run, **Undo** on its
+  card takes the label off the images it added it to, or puts it back on the ones it took
+  it from, and deletes a label it created if nothing else uses it. A label you changed by
+  hand since is left as you left it.
 
 **Nothing runs until you confirm.** The card shows:
 
-- how many images it would act on now, and **Show images** to see them;
+- how many images it would act on now, with small pictures of them, and **Show images** to
+  see them (for images the analyst named by number, **Show all**);
 - which checks it runs (each loads a model). A technical score also re-checks duplicates
   across the whole dataset;
 - a choice, when one is needed. An aesthetic score asks which model to use. For

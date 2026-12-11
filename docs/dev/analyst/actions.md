@@ -1,10 +1,13 @@
 # Actions
 
 Phase 4 of the analyst (M12): a reply can end with a `crucible-actions` block, and each line
-becomes an action on one finding's images that runs only when the user confirms it, after
-a snapshot unless the user's setting says not (§ The snapshot setting). This file covers the block and its parser, which actions are kept,
-the `chat_actions` table, the registry, preview, confirm, reject and undo, the
-`analyst_action` job and the startup sweep, and the card that confirms it. The user's rulings, and why
+becomes an action on a finding's images, a filter the chat numbered or images it numbered,
+that runs only when the user confirms it, after a snapshot unless the user's setting says
+not (§ The snapshot setting) or the action has its own Undo. This file covers the block
+and its parser, which actions are kept, scopes, the `chat_actions` table, the registry,
+preview, confirm, reject and undo, and the snapshot setting. The `analyst_action` job and
+the startup sweep are [action-job.md](action-job.md), and the card that confirms an action
+is [action-card.md](action-card.md). The user's rulings, and why
 this is a block and not a tool, are [decision 21](../decisions/21-dataset-analyst-phases.md)'s
 amendment of 2026-12-05; the notes block this one is
 modelled on is [proposals.md](proposals.md); the context that lists the findings is
@@ -13,7 +16,9 @@ modelled on is [proposals.md](proposals.md); the context that lists the findings
 4a built the backend with one action, `score`, and 4b the card. 4c added the two file
 actions, `move_to_rejects` and `delete_duplicate_copies`, under the user's rulings 6 to 9;
 4d added `caption_uncaptioned` under rulings 10 to 13, and 5b-4 `check_captions` under
-the user's rulings 15 and 16 of 2026-12-08. What each action does is in
+the user's rulings 15 and 16 of 2026-12-08. Batch D2 added filter and image scopes and the
+two label actions, `add_label` and `remove_label`, under decision 21's batch D amendment.
+What each action does is in
 [action-kinds.md](action-kinds.md); this file is the machinery they share.
 
 ## Where things live
@@ -25,7 +30,11 @@ the user's rulings 15 and 16 of 2026-12-08. What each action does is in
 - `backend/services/caption_setup.py`: the server's reader of the Captioning page's saved
   setup, the style per model and the models a card offers, for `caption_uncaptioned`.
 - `backend/models/chat.py::ChatAction`, migration `e3a7c5d1f9b2`; its `snapshot` column and
-  `ThresholdSettings.analyst_snapshot_before_action`, migration `e8b2d6f4a1c7`.
+  `ThresholdSettings.analyst_snapshot_before_action`, migration `e8b2d6f4a1c7`; its scope
+  columns (`scope_kind`, `scope_refs`, `arg`, a nullable `finding_id`) and
+  `ChatActionChange` (table `chat_action_changes`), migration `f3a9c7e5b2d4`.
+- `backend/services/analyst_refs.py`: `resolve_filter` and `resolve_images`, which a filter or
+  image scope resolves through ([refs.md](refs.md)).
 - `backend/routers/chats.py`: `GET /chats/{id}/actions/{aid}/preview`,
   `POST …/confirm` with `{expected_count, choice, detail}` and an optional `label` for the
   job, and `POST …/reject` and `…/undo`.
@@ -55,6 +64,14 @@ forgiving about form and strict about meaning, as the notes parser is:
   hyphen, so "move to rejects" reads as `move_to_rejects`.
 - **Strict**: an unknown action, extra words after the finding, or a line with no finding
   is dropped. A repeated line is kept once.
+- **A filter or image numbers** (batch D2) instead of a finding: `filter:3` or
+  `[[filter:3]]`, and `images:4,7,12` (or `image:4`, commas or spaces) or a run of
+  `[[image:N]]` chips, at most `MAX_SCOPE_IMAGES` (100) numbers; a longer list drops the
+  whole line rather than cutting it. A quoted argument may come first, straight or curly
+  quotes, up to 64 characters with no quote inside: `add_label "needs review" filter:3`.
+  Between two numbers the separator is a comma or a space and **never nothing**: with an
+  optional separator, `\d{1,6}` twice in a row can split one run of digits every way, and
+  101 numbers took minutes to refuse before the test caught it.
 - **Linear in the line's length.** The reply is a model's text, so it is not trusted, and
   stdlib `re` holds the GIL. `_line_re` and `_bare_re` never put two patterns that both
   match spaces side by side: `\s*(?::\s*|\s+)` tried a run of spaces at every split, and
@@ -90,6 +107,32 @@ duplicates finding counts groups, and its action deletes copies.
 **The stored reply keeps its block**, and the frontend's `stripBlocks` hides both fences
 from the displayed text, even mid-stream. The backend has no stripper: it shows no reply.
 
+## Scopes
+
+Batch D's ruling 2: a line may name a finding, a filter the chat numbered, or images it
+numbered, and each action declares which it takes (`Action.scopes`). `Scope` carries what
+was named and, once resolved, the finding, the filter's spec or the image ids; `_resolve`
+works it out again each time from the row, through `analyst_refs`, so a number means only
+what this chat gave out ([refs.md](refs.md)).
+
+- **Stored only when it resolves.** A filter number the chat never gave out is dropped, and
+  so is an image list none of which is still in the dataset. One with some numbers gone
+  keeps them on the row and acts on the live ones; the card shows the count.
+- **Out of date** when it no longer resolves: a finding gone, a filter number gone from
+  the chat, or no image left. A filter that matches nothing is out of date the same way
+  an empty finding is.
+- **Pinned to exactly its images.** An action that takes more than a finding adds a
+  `scope_key` (`_ids_key` of its ids) to its `detail`, so confirm refuses a filter whose
+  images changed while its count stayed the same, and the job refuses one that changed
+  after confirm, as the file actions pin theirs.
+- **An action that takes only findings is unchanged**: its callables still get the
+  `Finding` (`Action._x`), and its title is still `title(finding_id, n)`. One that takes
+  more gets the `Scope`, and its title is `title(scope, n)`; `ActionOut.title` builds the
+  scope from the row without resolving it.
+- **In D only the label actions take filter and image scopes**; the five earlier actions
+  stay on findings, since `move_to_rejects` and the duplicate delete depend on their
+  finding.
+
 ## The registry
 
 `ACTIONS` is closed, like `analyst_tools.TOOLS`. An `Action` holds the findings it takes, its
@@ -107,6 +150,17 @@ parallel path.
   as when a re-score between confirm and the job makes Keep best keep another image.
 - **`refusals`** are the action's own reasons it cannot run now, beside the shared ones.
   Preview lists them, and confirm answers the first as a 409 with the row left pending.
+- **`clean_arg`** accepts or drops a line's quoted argument at `store`, and an action
+  without one drops a line that has one. **`needs`** names privacy categories that must be
+  on for the prompt to offer the action: a label name is a tag, so the label actions need
+  Tags (`offered(privacy)`).
+- **`inline`** runs the action inside confirm's request, with no job and no snapshot
+  (`snapshot="never"`): the claim, the work, its change records and the outcome commit
+  together, and a failure rolls all of it back and leaves the card pending. For work of
+  milliseconds that the one-worker queue would hold behind a long caption job.
+- **`undo`** reverses exactly what the action recorded in `chat_action_changes` (ruling 4):
+  one row per change, with no foreign key to the image or the label, as the labels mirror
+  has none. An action with one offers Undo once it is `done` (`ActionOut.undoable`).
 
 Each action's own rules, `score`, `move_to_rejects`, `delete_duplicate_copies`,
 `caption_uncaptioned` and `check_captions`, are in [action-kinds.md](action-kinds.md).
@@ -146,9 +200,14 @@ two that make it `stale`:
    snapshot plan in its config, the plan and the job's id stored on the row, and enqueued. Its label is the request's `label`,
    or "Analyst: " and the card's title; the card sends none.
 
-**Reject** marks a pending action `rejected`. **Undo** puts a rejected one back to pending,
-and nothing else: an action that ran has no undo in the chat, because its snapshot on the
-Versions page is the undo.
+**Reject** marks a pending action `rejected`. **Undo** puts a rejected one back to pending.
+On a `done` action with its own `undo`, it claims the row `done` to `undone` and runs that
+undo in the same transaction, once, behind the busy guard. Any other action that ran has
+no undo in the chat: its snapshot on the Versions page is the undo.
+
+**Preview** also returns the card's thumbnails (`sample_ids`: the first 12 images, or all of
+an image scope, which "Show images" cannot open), `scope_words` for a filter or image scope
+("filter 3"), and `undo`, whether the action has its own.
 
 ### The snapshot setting
 
@@ -197,5 +256,11 @@ anyway, and refused with versioning off; a setting changed since the card refuse
 keeping the plan confirm pinned in both directions; the settle wording for an action with
 none, and the sweep's for every kind of row; a chat deleted as a no-snapshot job starts,
 running nothing; and a forced stop saying there is no snapshot.
+
+`backend/tests/test_chat_label_action.py` covers scopes and the parser's new forms: the
+quoted name and the three scopes read, the malformed forms dropped, long runs of spaces read
+in linear time; only numbers the chat gave out kept, and an image list keeping its live
+numbers; the label actions offered only with Tags on. The label actions' own tests are in
+[action-kinds.md](action-kinds.md) § Tests.
 
 The tests for each action's own rules are in [action-kinds.md](action-kinds.md) § Tests.

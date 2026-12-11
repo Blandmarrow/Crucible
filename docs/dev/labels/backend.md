@@ -105,6 +105,8 @@ drift into meaning different things.
 | `live_label_ids(db, candidate_ids)` | `restore_snapshot`, `duplicate_dataset` (snapshot branch) |
 | `copy_labels(db, id_map)` | `batch_copy_dataset`, `duplicate_dataset` (on-disk branch), and the five same-dataset derivative sites (`docs/dev/labels/consumers.md` § Versioning and cross-dataset hooks) |
 | `set_labels(db, wanted)` | `restore_snapshot` |
+| `assign(db, image_ids, add, remove, *, record)` | `POST /labels/assign`, and the analyst's `add_label`/`remove_label` and their Undo; `record=True` reports the pairs it changed |
+| `create_label_row(db, name, …)`, `clean_label_name`, `label_by_name`, `assert_label_name_free`, `usage_count` | `POST /labels/` (the route keeps the hotkey and colour checks), and the analyst's `add_label` |
 
 `ROWS_PER_STATEMENT = 8_000` is the chunk size, and it is a **row** count
 (images × labels), not an image count: three bind parameters per row against
@@ -179,6 +181,11 @@ The resolved live image ids then go through `images_router.guard_batch_datasets`
 must be idle — the guard `batch_resize` and `batch_crop` already have. Restore's
 Pass 2c is an authoritative replace, so an assign landing mid-restore would be
 discarded without a word; this answers the usual 409 instead.
+
+The execution below lives in `label_service.assign`, which the route calls once its
+request checks pass, so the analyst's label actions (`docs/dev/analyst/action-kinds.md`
+§ `add_label` and `remove_label`) write labels by the same code; `create_label_row` is the
+create route's insert, shared the same way.
 
 Execution: existence-filter the image ids, `delete(ImageLabel)` for the removes,
 then a SQLite `insert(...).on_conflict_do_nothing(index_elements=["image_id",

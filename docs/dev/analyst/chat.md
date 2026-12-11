@@ -49,7 +49,8 @@ What a chat may send is decided by, in order:
 
 **A category added later follows its kin in a set saved without it.** Both overrides are laid
 on by `schemas.chat.lay_override`. A saved set that lacks a `LATER_CATEGORIES` entry
-(`sources`, added 2026-12-10) gives it the value of its kin (`file_names`), not the default:
+(`sources`, added 2026-12-10, follows `file_names`; `prompts`, added 2026-12-11 in batch B,
+follows `captions`) gives it the value of its kin, not the default:
 the UI saves the whole set, so every set saved before Sources lacks it, and the free default
 would have switched Sources on in a set the user had narrowed to numbers only. With no saved
 set the default applies as for any category. The next toggle saves the newcomer outright.
@@ -116,8 +117,9 @@ What each category sends:
 | `notes` | Dataset notes and About me, numbered per section; a dismissal shows as a preference naming its finding |
 | `tags` | The top 30 tags over tag-style captions, the ones in nearly every caption, examples used once |
 | `captions` | A sample of up to 20 captions, each cut to 300 characters |
-| `file_names` | The sample's base file names |
-| `sources` | Nothing in the context: only the `source_stats` tool sends it, as source names and custom (`other:`) license text ([tool-registry.md](tool-registry.md)). Source URLs and attributions are never sent |
+| `file_names` | The sample's base file names. A tool also sends an image's subfolder under it (`get_image`), never in the context |
+| `sources` | Nothing in the context: only the `source_stats` and `get_image` tools send it, as source names and custom (`other:`) license text ([tool-registry.md](tool-registry.md)). Source URLs and attributions are never sent |
+| `prompts` | Nothing in the context: only `get_image` sends it, an image's prompt and negative prompt from `generation_metadata`. Prompts describe a dataset as closely as its captions, so they have their own box |
 
 Five rules hold the filter together:
 
@@ -126,11 +128,11 @@ Five rules hold the filter together:
   words or fixed labels. `tag_everywhere` and `tags_once` carry tag names there, and tag names
   belong to `tags`. A new finding that puts dataset text in `numbers` is dropped by default,
   not leaked; add its key to an allowlist only if the text is Crucible's own.
-- **Tags, captions, file names and sources are untrusted.** They come from scrapers, sidecars and
+- **Tags, captions, file names, sources and prompts are untrusted.** They come from scrapers, sidecars and
   captioners, so they sit in one `<dataset-data>` block that the prompt calls data. A caption
   can still argue for an action, which is why every proposal and action waits for the user.
 - **Every string Crucible did not write goes through `_clean`**: the name, the goal, notes,
-  tags, captions, file names and sources. It folds the text to one line, so it cannot forge a heading
+  tags, captions, file names, sources and prompts. It folds the text to one line, so it cannot forge a heading
   or list item. It applies NFKC (fullwidth `＜` becomes `<`) and drops format characters (a
   zero-width space hides the delimiter from a match). It swaps `<` and `>` for `‹ ›` and
   breaks the delimiter's name however it is spelled, so data can neither close the block nor
@@ -245,13 +247,13 @@ sent" names which one held the history. `_execute` takes the turn's cap from the
 ## Tests
 
 - `backend/tests/test_analyst_context.py`. The privacy test seeds a sentinel string in every
-  category, and an earlier reply that quotes them all. It builds the context under all 128
+  category, and an earlier reply that quotes them all. It builds the context under all 256
   combinations of toggles, once through the chat's override and once through the
   provider's. A disabled category's sentinel must be absent, an enabled one's present, and
   the earlier reply withheld unless everything is on. Two things must never appear: the
   datasets folder's absolute path, in either spelling, and sentinels in columns the context
-  does not read (provenance, licence, subfolder): Sources has no context section, so its
-  manifest entry is never sent. Both tag findings fire, so the `numbers`
+  does not read (provenance, licence, subfolder): Sources and Prompts have no context section, so their
+  manifest entries are never sent. Both tag findings fire, so the `numbers`
   allowlist is exercised. Also covered: delimiter tricks (zero-width, fullwidth, entity,
   Unicode hyphen), newlines in the goal and a file name, the sample, the delta, note
   numbering and the history rules.

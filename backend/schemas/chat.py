@@ -8,17 +8,21 @@ from backend.schemas import UtcDatetime
 # What the analyst's context can carry, each behind its own toggle. The chat never sends
 # `images`: it reads captions, not pixels, and a request to turn it on is refused. Only
 # the caption check sends images, under the provider's own `send_images` switch.
-# `sources` is image source names and custom license text, sent only by `source_stats`.
-PrivacyCategory = Literal["numbers", "identity", "notes", "tags", "captions", "file_names", "sources", "images"]
+# `sources` is image source names and custom license text, sent only by `source_stats` and
+# `get_image`. `prompts` is the generation prompts stored with an image, sent only by
+# `get_image`.
+PrivacyCategory = Literal[
+    "numbers", "identity", "notes", "tags", "captions", "file_names", "sources", "prompts", "images"
+]
 PRIVACY_CATEGORIES: tuple[str, ...] = (
-    "numbers", "identity", "notes", "tags", "captions", "file_names", "sources", "images",
+    "numbers", "identity", "notes", "tags", "captions", "file_names", "sources", "prompts", "images",
 )
 RESERVED_CATEGORIES = frozenset({"images"})
 # A category added after users had saved their own sets, and the one its value follows in
 # a set saved without it. A saved set is the user's word: one narrowed to numbers only
 # before Sources existed must stay narrowed, not take the free provider's "everything"
 # default for the newcomer. The UI saves the whole set, so the next toggle stores it.
-LATER_CATEGORIES: dict[str, str] = {"sources": "file_names"}
+LATER_CATEGORIES: dict[str, str] = {"sources": "file_names", "prompts": "captions"}
 
 
 def lay_override(base: dict[str, bool], override: dict | None) -> None:
@@ -201,8 +205,31 @@ class ChatMessageOut(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class ImageRefOut(BaseModel):
+    """An image number the chat gave out (docs/dev/analyst/refs.md). `image_id` and
+    `file_name` are None once the image has left the dataset."""
+    n: int
+    image_id: str | None = None
+    file_name: str | None = None
+
+
+class FilterRefOut(BaseModel):
+    """A filter number the chat gave out: the spec the gallery link opens, and
+    Crucible's own words for it (`analyst_refs.describe_filter`)."""
+    n: int
+    spec: dict
+    label: str
+
+
+class ChatRefsOut(BaseModel):
+    images: list[ImageRefOut] = Field(default_factory=list)
+    filters: list[FilterRefOut] = Field(default_factory=list)
+
+
 class ChatDetail(ChatOut):
     messages: list[ChatMessageOut]
+    # Every image and filter number the chat gave out, for the reply's chips.
+    refs: ChatRefsOut = Field(default_factory=ChatRefsOut)
 
 
 class ChatCreate(BaseModel):

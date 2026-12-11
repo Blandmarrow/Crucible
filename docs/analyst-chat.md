@@ -48,15 +48,16 @@ lets you choose what this chat may share:
 | Numbers | Counts, distributions, the findings, the target resolution and the default licence (a custom licence only as "a custom licence") |
 | Name and goal | The dataset's name and what it is for |
 | Notes | This dataset's notes and About me |
-| Tags | The most common tags in tag-style captions |
+| Tags | The most common tags in tag-style captions, and the labels and detected objects of an image the analyst looks at |
 | Captions | A sample of up to 20 captions. This also shows tags, since tags are written in captions |
-| File names | The file names of the same sample. The folder they sit in is never sent |
-| Sources | Where images came from: source names and custom license text, only when the analyst looks up image sources. Source links and attributions are never sent |
+| File names | The file names of the same sample, and the file name and subfolder of an image the analyst looks at. A full folder path is never sent |
+| Sources | Where images came from: source names and custom license text, only when the analyst looks up image sources or one image. Source links and attributions are never sent |
+| Prompts | The generation prompts stored with an image, only when the analyst looks at that image |
 | Images | Never sent. The chat reads captions, not pixels. Only the [caption check](analyst.md#checking-captions-against-images) sends images, when the provider's **Send images** is on |
 
 A provider marked **billed** gets only Numbers by default, and a free one gets everything.
-Sources came later: a provider or chat whose boxes you had already changed starts with
-Sources set the same as its File names box.
+Sources and Prompts came later: a provider or chat whose boxes you had already changed
+starts with Sources set the same as its File names box, and Prompts as its Captions box.
 With Numbers alone the analyst sees the findings but not your goal or your notes, so its
 advice is more generic and it cannot act on a note by number. Turn on **Name and goal** and
 **Notes** if you are happy to send them.
@@ -66,7 +67,7 @@ again** undoes it. Switching the chat to another provider also undoes it, so a c
 for a local server never follows the chat to a paid one.
 
 If you turn something off, earlier replies that saw it are left out of what is sent from then
-on, since a reply can quote captions and names. Tags, captions, file names and sources are sent
+on, since a reply can quote captions and names. Tags, captions, file names, sources and prompts are sent
 marked as data, never as instructions. A caption can still argue for something, which is why the
 analyst only ever suggests.
 
@@ -102,6 +103,9 @@ sent**. The analyst can look up:
 
 - the detail of one finding, dismissed ones included;
 - the captions behind a finding or a filter, up to 20 at a time;
+- how many images a filter selects;
+- everything about one image: its size, caption, scores, quality flags, edits, labels,
+  detected objects, source and licence, and the prompts it was generated from;
 - tag counts, or the tags containing some text;
 - how many images come from each source and carry each license, counting a dataset's default
   for images that have none of their own, and images in `rejects/` too;
@@ -110,11 +114,22 @@ sent**. The analyst can look up:
 Each lookup shows above the reply, such as "Read captions for low_resolution". Click it to
 see exactly what was sent. The boxes in **What gets sent** apply to lookups too, and the
 dialog lists the tools this chat may use. With Captions off the analyst cannot read
-captions, and a search by text is refused while File names are off, since it would match
-them. With Sources off, a source lookup still counts licenses from Crucible's own list, but
+captions, and a search by text, or looking an image up by its name, is refused while File
+names are off, since it would match them. Looking at one image leaves out whatever this chat
+does not share, and says how much it left out. With Sources off, a source lookup still counts licenses from Crucible's own list, but
 leaves out source names and custom license text. A reply looks things up in four steps at most, a few lookups each, and every step
 counts toward the budgets. A model that has not passed the check chats without tools. Gemini 2.5 Flash,
 Qwen 3.8 27B and Qwen 4 35B-A3B pass it.
+
+### Images and filters in a reply
+
+A lookup gives each image and filter it shows a number, and the reply can point at them.
+An image shows as a small thumbnail labelled "image 4": click it to open the image beside the
+chat. A filter shows as a link, such as "12 images · uncaptioned · Open in gallery", which
+opens exactly those images in the gallery beside the chat. The count is live, and the words
+are Crucible's own, so the link always says what it opens. The numbers last for the whole
+chat, so a later reply can point at an image from an earlier one. A number the analyst makes
+up stays as plain text, and an image that has since left the dataset shows as "gone".
 
 ## How full the context is
 

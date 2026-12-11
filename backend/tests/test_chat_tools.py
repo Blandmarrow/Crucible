@@ -81,8 +81,8 @@ def test_a_tool_round_trip(fake_llm, tmp_path):
             assert call["result_text"].startswith("Result of list_snapshots") and "No snapshots yet." in call["result_text"]
 
             first, second = _chat_requests(fake_llm)
-            assert _offered(first) == ["list_snapshots", "get_finding", "sample_captions", "tag_stats",
-                                       "compare_snapshot", "source_stats"]
+            assert _offered(first) == ["list_snapshots", "get_finding", "sample_captions", "count_images",
+                                       "get_image", "tag_stats", "compare_snapshot", "source_stats"]
             assert first["tool_choice"] == "auto" and TOOLS_PROMPT[:40] in first["messages"][0]["content"]
             assistant, tool = second["messages"][-2:]
             assert assistant["tool_calls"][0]["function"]["name"] == "list_snapshots"
@@ -130,7 +130,8 @@ def test_privacy_decides_which_tools_are_offered(fake_llm, tmp_path):
             numbers_only = {c: c == "numbers" for c in SHARE_ALL}
             _ds, _p, chat_id = await _setup(env, privacy=numbers_only)
             await _send(env, chat_id, "Hi")
-            assert _offered(_chat_requests(fake_llm)[-1]) == ["list_snapshots", "get_finding", "compare_snapshot", "source_stats"]
+            assert _offered(_chat_requests(fake_llm)[-1]) == ["list_snapshots", "get_finding", "count_images", "get_image",
+                                                                "compare_snapshot", "source_stats"]
             captions_only = {c: c == "captions" for c in SHARE_ALL}
             await env.client.patch(f"{API}/chats/{chat_id}", json={"privacy": captions_only})
             await _send(env, chat_id, "Again")

@@ -19,6 +19,7 @@ import Composer from "../components/chat/Composer";
 import ContextDialog from "../components/chat/ContextDialog";
 import MessageList from "../components/chat/MessageList";
 import { useFindingActions } from "../components/health/useFindingActions";
+import { ChatRefsProvider, useChatRefIndex } from "../components/chat/chatRefIndex";
 import { useHealthReport } from "../components/health/useHealthReport";
 
 /** The analyst chat (M12 phase 2): talk with an LLM about one dataset. Unkeyed in
@@ -149,6 +150,7 @@ function ChatView({ chat, datasetId, providers, onDeleted }: {
   const [showing, setShowing] = useState<{ title: string; filter_spec: FilterSpec | null } | null>(null);
 
   const { data: detail } = useQuery({ queryKey: chatKey(chat.id), queryFn: () => chatsApi.get(chat.id) });
+  const refIndex = useChatRefIndex(datasetId, detail?.refs);
   const { data: report } = useHealthReport(datasetId);
   // The notes as they are now, so a suggestion whose note has gone shows as out of date.
   const { data: datasetNotes } = useQuery({ queryKey: datasetNotesKey(datasetId), queryFn: () => notesApi.dataset(datasetId).list() });
@@ -266,6 +268,7 @@ function ChatView({ chat, datasetId, providers, onDeleted }: {
         </span>
       </header>
 
+      <ChatRefsProvider value={refIndex}>
       <MessageList
         chatId={chat.id}
         datasetId={datasetId}
@@ -279,6 +282,7 @@ function ChatView({ chat, datasetId, providers, onDeleted }: {
         onOpenGallery={openInGallery}
         onFix={openFix}
       />
+      </ChatRefsProvider>
 
       <Composer
         draft={draft}

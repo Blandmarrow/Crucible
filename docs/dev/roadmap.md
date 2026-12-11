@@ -32,25 +32,28 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-10, batch A in review)
+## Next session (updated 2026-12-11, batch B1 in review)
 
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done.
 
-1. **Batch A is PR #229** into `feat/analyst`, from `feat/analyst-context-sizing`. Merge once
-   CI is green and the user agrees.
-2. **Deferred until the GPU is free** (the user's call of 2026-12-10): batch C's trials on
+1. **Batch B1 is this branch's PR** into `feat/analyst`, from `feat/analyst-b1-refs`: image
+   and filter numbers, `get_image`, `count_images`, the chips and the Prompts category
+   (`docs/dev/analyst/refs.md`; rulings in decision 21's batch B amendment). Merge once the
+   Opus review's findings are fixed and CI is green.
+2. **Then B2, filters and paging**: subfolder, label and detection-class filters with their
+   privacy gate, the gallery link learning them, `sample_captions` paging. Then **B3**:
+   `breakdown`, the context line, trials. The plan is the batch B amendment.
+3. **Deferred until the GPU is free** (the user's call of 2026-12-10): batch C's trials on
    Qwen 4 (Strata) and a small LM Studio model, with a live accept and undo in the app; and
-   batch A's recall trial, `scripts/analyst_trials.py --history-chars` at 24k, 48k and 96k on
-   the same two models, which fixes `LOCAL_CEILING_CHARS` (`docs/dev/analyst/trials.md`
-   § History recall). Neither blocks B.
-3. **Then batch B, the read tools**, which starts both chains (B → D → E, B → F → G).
+   batch A's recall trial, `scripts/analyst_trials.py --history-chars` at 24k, 48k and 96k,
+   which fixes `LOCAL_CEILING_CHARS` (`docs/dev/analyst/trials.md` § History recall).
 4. **The `muse-glimmer-30b` yes/no bug under Now**: reproduce it in the app first; whether
    it blocks the final PR is the user's call.
 5. **Only then the final PR from `feat/analyst` to `main`**: re-audit the docs changed since
    commit `035de0f`, then `qa-smoke`, and archive M12 into one Landed line. Merge `main` into
    `feat/analyst` regularly, with `python scripts/check_migrations.py` after each. The
-   previous blocks are in [roadmap-archive/handoff-2026-12-10.md](roadmap-archive/handoff-2026-12-10.md).
+   previous blocks are in [roadmap-archive/handoff-2026-12-11.md](roadmap-archive/handoff-2026-12-11.md).
 
 ## Now
 
@@ -205,7 +208,14 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
     always returns the same 20; subfolder, label and detection filters; and the small views:
     subfolder, label and detection counts, edit history, captions by model, frames per video,
     and generated images from the metadata already stored, with prompts behind a privacy
-    category.
+    category. Designed with the user on 2026-12-11 (rulings: decision 21's batch B
+    amendment), in three PRs:
+    - [ ] B1, image and filter numbers per chat, `get_image`, `count_images`, the chips and
+      the Prompts category (record: `docs/dev/analyst/refs.md`): this branch's PR into
+      `feat/analyst`.
+    - [ ] B2, subfolder, label and detection-class filters, their privacy gate and the
+      gallery link, `sample_captions` paging.
+    - [ ] B3, `breakdown`, the context line and the trials.
   - [x] C, proposals (ruling 7): set the goal, target resolution and default licence, and
     dismiss a finding, on the note proposals' machinery rather than actions (record:
     `docs/dev/analyst/proposals.md` § Settings and dismissals; rulings in decision 21's

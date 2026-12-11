@@ -35,6 +35,7 @@ MESSAGE_STATUSES = ("complete", "partial", "cancelled", "error")
 PROPOSAL_OPS = ("add", "edit", "remove", "set", "dismiss")
 PROPOSAL_STATUSES = ("pending", "accepted", "rejected", "stale")
 ACTION_STATUSES = ("pending", "rejected", "running", "done", "partial", "failed", "stale")
+REF_KINDS = ("image", "filter")
 
 
 class Chat(Base):
@@ -141,6 +142,40 @@ class ChatToolCall(Base):
     categories: Mapped[list | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     chars: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+class ChatRef(Base):
+    """A number the chat gave an image or a filter, so the model can name either without
+    a path, an id or a filter of its own (M12 follow-up batch B, docs/dev/analyst/refs.md).
+
+    **Numbered per chat, not per reply**: history carries a reply's text but never its
+    tool results, so "image 12" from two turns back must still mean the same image. A tool
+    numbers an image the first time it shows it, and the same image keeps its number.
+
+    `key` is the image id, or for a filter its spec as canonical JSON, so a repeat gets the
+    same number. **No foreign key to the image**: a restore re-inserts a deleted image
+    under its old id, and the number then works again; until then it resolves to "no
+    longer in this dataset". The chat cascades.
+    """
+
+    __tablename__ = "chat_refs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    chat_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("chats.id", ondelete="CASCADE"), nullable=False
+    )
+    # `image` or `filter` (`REF_KINDS`); each kind counts from 1 on its own.
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    n: Mapped[int] = mapped_column(Integer, nullable=False)
+    key: Mapped[str] = mapped_column(Text, nullable=False)
+    # A filter's `FilterSpec`, as stored; NULL for an image.
+    filter_spec: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("chat_id", "kind", "n", name="uq_chat_refs_number"),
+        UniqueConstraint("chat_id", "kind", "key", name="uq_chat_refs_key"),
+    )
 
 
 class ChatProposal(Base):

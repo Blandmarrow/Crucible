@@ -1,0 +1,76 @@
+# Image and filter numbers
+
+**Status: living.** M12 follow-up batch B; rulings in decision 21's batch B amendment.
+How a chat numbers the images and filters its tools show, so a model names either by a
+number the server resolves, never by a path, an id or a filter of its own: the rule that
+note numbers ([proposals.md](proposals.md) § Numbers mean what the reply was shown) and
+finding ids already follow. The tools that hand numbers out are
+[tool-registry.md](tool-registry.md); the chips a reply draws from them are
+[chat-ui.md](chat-ui.md) § Rendering a reply.
+
+## Where things live
+
+- `backend/models/chat.py::ChatRef`, table `chat_refs` (migration `a3c9e5f1b7d2`).
+- `backend/services/analyst_refs.py`: `number_images`, `number_filter`, `resolve_image`,
+  `number_of`, `describe_filter` and `chat_refs`.
+- `ChatDetail.refs` on `GET /chats/{id}` (`backend/routers/chats.py`), read by
+  `frontend/src/components/chat/chatRefIndex.ts` (the index) and `chatRefs.tsx` (the chips).
+
+## Per chat, not per reply
+
+A note number is resolved against the reply that showed it, because notes are renumbered
+as they change. An image number cannot work that way: **history carries a reply's text but
+never its tool results** ([tool-loop.md](tool-loop.md) § What is stored, and what history
+sends), so "image 12" from two turns back must still mean the same image when the model
+cites it again, or when D's label action and F's `view_images` name it. So:
+
+- **Each kind counts from 1 per chat.** A tool numbers an image the first time it shows
+  it, and the same image keeps its number for the rest of the chat. `key` is the image id,
+  or for a filter its spec as canonical JSON (`filter_key`), so a filter written in another
+  order gets the same number.
+- **Only a number the chat gave out resolves.** A made-up number is an error for the
+  model ("This chat has no image 40"), so a model cannot reach an image by guessing.
+- **A number is checked against the chat's dataset** each time it resolves: an image moved
+  to another dataset reads as gone, as a deleted one does.
+- **There is no foreign key to the image**, for the reason the labels mirror has none
+  (`docs/dev/labels/consumers.md`): a snapshot restore re-inserts a deleted image under its
+  old id, and the number then works again. The chat cascades.
+
+## Written by tools, committed by the loop
+
+`number_images` and `number_filter` flush, never commit. `chat_runner._run_tools` commits
+the numbers in the same commit as the round's `ChatToolCall` rows, so a reply deleted
+mid-turn leaves no numbers behind, and a later call in the same round sees an earlier
+call's numbers. This is the one thing a tool writes; everything else it does is a read.
+
+Two numbers come from different places:
+
+- `sample_captions` and `compare_snapshot`'s added images number what they show.
+  `compare_snapshot`'s removed images have no row to name, so they get no number.
+- `get_image` numbers an image it was asked for by file name. A duplicate's root is named
+  by its number only if it already has one (`number_of`), so reading one image never
+  numbers another.
+
+## The filter's words
+
+`describe_filter(spec)` writes Crucible's words for a filter: "captioned · short side under
+768 px". The tool result shows them, and so does the chip, so **a chip always says what it
+opens**; the model never labels a link. A `search` in the spec is the model's text, so the
+tool sends the description as a cleaned `numbers` item rather than an `own` one. A key the
+function does not know is shown as itself, never dropped, so B2's new filter keys show up
+before their words are written.
+
+## For the page
+
+`chat_refs` returns every number the chat gave out: an image's id and file name (both None
+once it has left the dataset), a filter's spec and words. The page fetches them with the
+chat (`GET /chats/{id}`) and again on each `tool_result` event, so a number is known before
+the reply text that cites it arrives. The chips are in [chat-ui.md](chat-ui.md).
+
+## Tests
+
+`backend/tests/test_analyst_refs.py`: numbering per chat and per kind, the same number on a
+repeat, a filter in another key order, an image moved away and one deleted and restored
+under its old id, the cascade, the tools numbering what they show, the `refs` on
+`GET /chats/{id}`, and `describe_filter`'s words. The e2e journey is the second test in
+`frontend/e2e/chat-tools.spec.ts`.

@@ -5,7 +5,7 @@ import type { FilterSpec } from "./health";
 /** What the analyst's context can carry, each behind its own toggle. The chat never
  *  sends `images` (it reads captions, not pixels), and the server refuses to turn it on;
  *  only the caption check sends images. Mirrors `backend/schemas/chat.py::PRIVACY_CATEGORIES`. */
-export const PRIVACY_CATEGORIES = ["numbers", "identity", "notes", "tags", "captions", "file_names", "sources", "images"] as const;
+export const PRIVACY_CATEGORIES = ["numbers", "identity", "notes", "tags", "captions", "file_names", "sources", "prompts", "images"] as const;
 export type PrivacyCategory = (typeof PRIVACY_CATEGORIES)[number];
 export type Privacy = Partial<Record<PrivacyCategory, boolean>>;
 
@@ -13,10 +13,11 @@ export const PRIVACY_LABELS: Record<PrivacyCategory, { label: string; help: stri
   numbers: { label: "Numbers", help: "Counts, distributions and the findings" },
   identity: { label: "Name and goal", help: "The dataset's name and what it is for" },
   notes: { label: "Notes", help: "This dataset's notes and About me" },
-  tags: { label: "Tags", help: "The most common tags in tag-style captions" },
+  tags: { label: "Tags", help: "The most common tags in tag-style captions, and an image's labels and detections" },
   captions: { label: "Captions", help: "A sample of up to 20 captions (this also reveals tags)" },
-  file_names: { label: "File names", help: "The sample's file names, never a folder path" },
+  file_names: { label: "File names", help: "Images' file names and subfolders, never a full path" },
   sources: { label: "Sources", help: "Where images came from: source names and custom license text, never URLs or attributions" },
+  prompts: { label: "Prompts", help: "The generation prompts stored with an image, when the analyst looks one up" },
   images: { label: "Images", help: "Never sent: the chat reads captions, not pixels. The caption check sends images, under the provider's own switch" },
 };
 
@@ -213,8 +214,31 @@ export interface ChatMessage {
   created_at: string;
 }
 
+/** An image number the chat gave out (docs/dev/analyst/refs.md). `image_id` and
+ *  `file_name` are null once the image has left the dataset. */
+export interface ImageRef {
+  n: number;
+  image_id: string | null;
+  file_name: string | null;
+}
+
+/** A filter number the chat gave out: the spec the gallery opens, and Crucible's own
+ *  words for it. */
+export interface FilterRef {
+  n: number;
+  spec: FilterSpec;
+  label: string;
+}
+
+export interface ChatRefs {
+  images: ImageRef[];
+  filters: FilterRef[];
+}
+
 export interface ChatDetail extends Chat {
   messages: ChatMessage[];
+  /** Every image and filter number the chat gave out, for the reply's chips. */
+  refs: ChatRefs;
 }
 
 export interface Budget {

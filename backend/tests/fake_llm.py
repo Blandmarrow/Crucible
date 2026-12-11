@@ -36,7 +36,9 @@ What it models:
   `[[fake:empty]]`, `[[fake:length]]`, `[[fake:notes]]`, `[[fake:notes-malformed]]`,
   `[[fake:settings]]`, `[[fake:settings-malformed]]`,
   `[[fake:actions]]`, `[[fake:actions-malformed]]`, `[[fake:caption-action]]`,
-  `[[fake:check-action]]`, `[[fake:tool]]`, `[[fake:no-usage]]`, `[[fake:no]]` (a caption
+  `[[fake:check-action]]`, `[[fake:tool]]`, `[[fake:refs]]` (calls `sample_captions` and
+  `count_images`, whose answer quotes their numbered images and filter),
+  `[[fake:no-usage]]`, `[[fake:no]]` (a caption
   check's "no", with logprobs, for the one image whose caption carries it),
   `[[fake:slow]]`, `[[fake:stall]]`,
   `[[fake:429]]`, `[[fake:500]]`, `[[fake:401]]`, `[[fake:overflow]]` (llama.cpp's 400
@@ -249,6 +251,18 @@ def _first_tool(body: dict) -> Reply:
     return Reply(text="", tool_calls=[ToolCall(name)], finish_reason="tool_calls")
 
 
+def _ref_tools(body: dict) -> Reply:
+    """Call the two tools that number things, `sample_captions` and `count_images`, in one
+    round, for the chat's image and filter chips (docs/dev/analyst/refs.md)."""
+    offered = {(t.get("function") or {}).get("name") for t in body.get("tools") or [] if isinstance(t, dict)}
+    calls = [c for c in (ToolCall("sample_captions", "{}"),
+                         ToolCall("count_images", json.dumps({"filter": {"captioned": False}})))
+             if c.name in offered]
+    if not calls:
+        return Reply(text="[[fake:refs]] needs a request that offers sample_captions or count_images.")
+    return Reply(text="", tool_calls=calls, finish_reason="tool_calls")
+
+
 # The tool-call probe's tool (`services/tool_probe.py`) and how its prompt names the word.
 PROBE_TOOL = "crucible_echo"
 _PROBE_WORD_RE = re.compile(r"with the word '([^']*)'")
@@ -288,6 +302,7 @@ PRESETS: dict[str, Callable[[dict], Reply]] = {
     "caption-action": lambda _b: Reply(text=CAPTION_ACTION_TEXT),
     "check-action": lambda _b: Reply(text=CHECK_ACTION_TEXT),
     "tool": _first_tool,
+    "refs": _ref_tools,
     "no-usage": lambda _b: Reply(usage=False),
     "slow": lambda _b: Reply(text=FAKE_REPLY + " It arrives slowly, a few characters at a time.",
                              chunk_delay=0.15),
@@ -368,7 +383,13 @@ class FakeLLM:
         # without scripting. Ahead of the markers: the user's `[[fake:tool]]` is still
         # the last user message, and would call the tool again forever.
         if messages and messages[-1].get("role") == "tool":
-            return Reply(text="The tool returned: " + _text_of(messages[-1].get("content")))
+            # Every answer of the round, in order: one round can make several calls.
+            answers = []
+            for m in reversed(messages):
+                if m.get("role") != "tool":
+                    break
+                answers.append(_text_of(m.get("content")))
+            return Reply(text="The tool returned: " + "\n\n".join(reversed(answers)))
         last_user = next((m for m in reversed(messages) if m.get("role") == "user"), None)
         found = _MARKER_RE.search(_text_of((last_user or {}).get("content")))
         if found is None:

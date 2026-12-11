@@ -68,22 +68,27 @@ Each `Tool` in `TOOLS` has:
 - **`needs`**, the categories it reads. `offered(privacy)` keeps a tool only while all of
   them are on, and `tool_specs` is what a request offers. That is the first layer; the
   filter is the second.
-- **A read-only handler**, `(db, dataset, args, privacy) -> Outcome(items, error)`. The
-  privacy is for what a tool may *query* by (below); its output goes through the filter
-  whatever the handler does.
+- **A handler**, `(db, dataset, args, ctx) -> Outcome(items, error)`. `ctx` is a `ToolCtx`:
+  the chat's privacy, which is for what a tool may *query* by (below), since its output
+  goes through the filter whatever the handler does; and the chat's id, whose numbering a
+  tool gives images and filters ([refs.md](refs.md)).
 
-`run_tool(db, ds, name, arguments, privacy)` is the one entry point. An unknown tool, one
+`run_tool(db, ds, name, arguments, privacy, max_chars, *, chat_id)` is the one entry point. An unknown tool, one
 not offered under this privacy, arguments that are not a JSON object (nested deep enough
 to exhaust the parser included) or fail validation, and a handler that raises all become
-a short error the model can act on; a raise is also logged. Nothing a tool does writes to the database.
+a short error the model can act on; a raise is also logged. **The one thing a tool writes
+is the chat's numbering** (`analyst_refs`), flushed by the tool and committed by the loop
+with the call's row ([refs.md](refs.md) § Written by tools, committed by the loop).
 
 | Tool | Arguments | Needs | Reads | Sends |
 |---|---|---|---|---|
 | `list_snapshots` | `limit` ≤ 20 | numbers | `DatasetVersion` rows, the branch head (`health_service._baseline`) | id, date, image count, source, pinned, latest on the branch, findings recorded (numbers); name (identity label); description (identity) |
 | `get_finding` | `finding_id` | numbers | `health_service.find`, dismissed findings included | the finding's line and its count at the latest snapshot (numbers); the dismissal's date and count (numbers) and reason (notes); the tags in `tag_everywhere` and `tags_once` (tags) |
-| `sample_captions` | `finding_id`, or `filter` (a `FilterSpec`), or neither; `limit` ≤ 20 | captions | the finding's `filter_spec` or the filter, through `_apply_image_filters`; a stratified pick by caption length (`_stratified_positions`), seeded on the dataset and the filter | how many match and how many were picked (numbers); each caption (captions) with its base file name (file_names label) |
+| `sample_captions` | `finding_id`, or `filter` (a `FilterSpec`), or neither; `limit` ≤ 20 | captions | the finding's `filter_spec` or the filter, through `_apply_image_filters`; a stratified pick by caption length (`_stratified_positions`), seeded on the dataset and the filter | how many match and how many were picked (numbers); each caption (captions) after its `[[image:N]]`, with its base file name (file_names label) |
+| `count_images` | `filter` | numbers | the filter through `_apply_image_filters`, as `sample_captions` | the count and `[[filter:N]]` (numbers); `describe_filter`'s words, cleaned, since a `search` is the model's text (numbers) |
+| `get_image` | `image` (a number), or `file_name` (exact) | numbers | the image; its labels, detections by class, source video, resolved provenance | `[[image:N]]`, size, format, caption facts, the ten scores and `scores_stale`, quality flags, a duplicate's root by number, edits by op, the video time and shot, a licence from the vocabulary (numbers); `captioned_by`, cleaned (numbers); the file name, subfolder and video file name (file_names); the caption (captions); labels and detection classes (tags); source name and custom licence (sources); the prompt and negative prompt from `generation_metadata` (prompts) |
 | `tag_stats` | `contains`, `limit` ≤ 100 | tags | `health_service.caption_summary`'s `ranked`, its 500 most used tags | the tag-style and prose counts (numbers); each tag with its count (tags) |
-| `compare_snapshot` | `version_id` | numbers | the snapshot's `findings_summary` against the live report (`summary_changes`); `version_service.diff_versions` between it and the branch head | image counts then and now, each finding's change, images added, removed and changed, changes by column (numbers); the snapshot names (identity labels); up to 5 added and 5 removed file names (file_names) |
+| `compare_snapshot` | `version_id` | numbers | the snapshot's `findings_summary` against the live report (`summary_changes`); `version_service.diff_versions` between it and the branch head | image counts then and now, each finding's change, images added, removed and changed, changes by column (numbers); the snapshot names (identity labels); up to 5 added file names, each still in the dataset after its `[[image:N]]`, and 5 removed (file_names) |
 | `source_stats` | `limit` ≤ 50 | numbers | `Image.source_name` and `Image.license` grouped per resolved value, the dataset's default coalesced in | image, source and license counts, each vocabulary license with its label, the no-source and no-license counts, the tail folded (numbers); each source name and custom license text (sources) |
 
 Notes on the choices:
@@ -109,6 +114,16 @@ Notes on the choices:
   reads every image state of both snapshots, which is fine for one call; 3d's cap on tool
   rounds bounds how often a reply can ask. The example file names are sorted, since the
   diff builds them from sets.
+- **`get_image` needs only `numbers`; every other detail is an item in its own category**,
+  so with Numbers alone it still answers with the number, the size and the scores, and
+  says how much it left out. A subfolder is part of an image's path, so it goes under
+  `file_names` (the user's ruling of 2026-12-11); before batch B no tool sent one. A file
+  name lookup is refused while file names are off, as `search` is. It never reads
+  `generation_metadata`'s `raw` or workflow, `source_url`, `attribution` or `source_meta`;
+  it hands `resolve_provenance` the four provenance columns only, since that function also
+  reads `source_meta`, which is deferred, and a lazy load on an async session raises.
+- **`count_images` is how a reply links to a set of images.** It numbers the filter, and
+  the reply's `[[filter:N]]` becomes a chip that opens the gallery ([refs.md](refs.md)).
 - **`source_stats` needs only `numbers`, and sends names under `sources`.** A license
   from Crucible's vocabulary (`licenses.LICENSE_IDS`) is its own words, so it goes out as
   numbers with its label; a custom `other:` license and every source name are text a
@@ -131,21 +146,24 @@ Notes on the choices:
 3. Its `needs`: every category it cannot do without. A category it only sometimes sends
    (a label) need not be in `needs`; the filter handles it.
 4. Add calls to `_calls` in `test_analyst_tools.py`, so the sentinel test runs them
-   under all 128 combinations, and seed a sentinel for any new kind of text.
+   under all 256 combinations, and seed a sentinel for any new kind of text.
 
 ## Tests
 
 `backend/tests/test_analyst_tools.py`:
 
 - **The sentinel test**: a dataset with a sentinel in every category (a snapshot's name
-  and description, a dismissal reason, captions, tags, file names, source names and a
-  custom license), and twelve tool calls under all 128 combinations of toggles. A tool needing an off category is not offered and
-  refuses to run. One that runs sends no disabled category's sentinel, no absolute path,
-  and none of the source URL, attribution or subfolder sentinels, and its `categories` are
-  all on. With everything on, every sentinel arrives somewhere.
+  and description, a dismissal reason, captions, tags, file names, a subfolder, source
+  names and a custom license, a label, a detection class and generation prompts), and
+  sixteen tool calls under all 256 combinations of toggles. A tool needing an off category
+  is not offered and refuses to run. One that runs sends no disabled category's sentinel,
+  no absolute path, and none of the source URL, attribution or raw metadata sentinels, and
+  its `categories` are all on. With everything on, every sentinel arrives somewhere.
 - The schemas against their models, and what each privacy offers.
 - The filter on its own: withheld counts, a dropped label, the data block, delimiter
   tricks, the size cap, an `own` item outside numbers refused, an error cleaned.
 - Each tool's output on the seeded dataset, a sample repeating for the same call, and the
-  errors for bad calls: deep nesting, unbounded numbers, a NaN, an overlong search, and a
-  search while file names are off.
+  errors for bad calls: deep nesting, unbounded numbers, a NaN, an overlong search, a
+  search while file names are off, and an image number the chat never gave out.
+- `get_image` sending each detail under its own category, and with Numbers alone.
+- The numbering itself is `backend/tests/test_analyst_refs.py` ([refs.md](refs.md)).

@@ -1,7 +1,7 @@
 """The analyst's read-only tools and their privacy filter (M12 phase 3c).
 
 The privacy test is the phase 2 sentinel test carried over to the tools: a dataset whose
-every category carries its own sentinel, every tool call run under all 128 combinations of
+every category carries its own sentinel, every tool call run under all 256 combinations of
 toggles. A tool needing a category that is off is not offered and refuses to run; a tool
 that runs never sends a disabled category's sentinel, never an absolute path, and never a
 column the tools do not read.
@@ -12,7 +12,7 @@ import json
 from sqlalchemy import select
 
 from backend.config import settings
-from backend.models import Dataset, Image
+from backend.models import Chat, Dataset, Detection, Image, ImageLabel, Label
 from backend.schemas.chat import PRIVACY_CATEGORIES
 from backend.schemas.health import FilterSpec
 from backend.services.analyst_context import (
@@ -22,16 +22,21 @@ from backend.services.analyst_context import (
     ContextItem,
     render_tool_result,
 )
-from backend.services import analyst_tools
+from backend.services import analyst_refs, analyst_tools
 from backend.services.analyst_tools import TOOLS, offered, run_tool, tool_specs
 from backend.tests.conftest import API, api_env, png_bytes, run, upload_image, wait_for_job
 from backend.utils import ALLOWED_FLAG_KEYS
 
-TOGGLES = ("numbers", "identity", "notes", "tags", "captions", "file_names", "sources")
+TOGGLES = ("numbers", "identity", "notes", "tags", "captions", "file_names", "sources", "prompts")
 ALL_ON = {c: c != "images" for c in PRIVACY_CATEGORIES}
 # Source names and custom licenses are `sources` (PROVSENT, LICSENT); source URLs and
-# attributions are never read by any tool.
-NEVER = ("SUBSENT", "URLSENT", "ATTRSENT")
+# attributions are never read by any tool. A subfolder is a file name (SUBSENT), sent by
+# `get_image` only.
+NEVER = ("URLSENT", "ATTRSENT")
+# Each sentinel and the category that alone may carry it.
+SENTINELS = (("identsent", "identity"), ("notesent", "notes"), ("capsent", "captions"),
+             ("filesent", "file_names"), ("subsent", "file_names"), ("provsent", "sources"),
+             ("licsent", "sources"), ("labsent", "tags"), ("detsent", "tags"), ("promptsent", "prompts"))
 
 
 def _privacy(on: set[str]) -> dict[str, bool]:
@@ -68,11 +73,19 @@ async def _seed(env) -> tuple[str, str, str]:
         names[3]: "TAGSENT, " + ", ".join(f"TAGSENT_once{i:02d}" for i in range(22)),
     }
     async with env.Session() as db:
+        label = Label(name="LABSENT_label")
+        db.add(label)
+        await db.flush()
         for img in (await db.execute(select(Image).where(Image.dataset_id == ds["id"]))).scalars():
             img.caption_text = captions[img.filename]
             img.source_name = "PROVSENT_img"
             img.source_url = "https://example.com/URLSENT_img"
             img.attribution = "ATTRSENT_img"
+            if img.filename == names[3]:
+                img.generation_metadata = {"source": "a1111", "prompt": "PROMPTSENT_pos",
+                                           "negative_prompt": "PROMPTSENT_neg", "raw": "URLSENT_raw"}
+                db.add(ImageLabel(image_id=img.id, label_id=label.id))
+                db.add(Detection(image_id=img.id, label="DETSENT_class", bbox=[0, 0, 1, 1], model="m", task="t"))
         await db.commit()
     r = await env.client.post(f"{API}/datasets/{ds['id']}/health/dismiss",
                               json={"finding_id": "small_dataset", "reason": "NOTESENT_dismiss"})
@@ -86,6 +99,8 @@ async def _seed(env) -> tuple[str, str, str]:
 
 
 def _calls(first: str, filtered: str) -> list[tuple[str, dict]]:
+    # Image 4 is FILESENT_3, in the subfolder, with the label, detection and prompts
+    # (`_chat` numbers the seeded images in name order).
     return [
         ("list_snapshots", {}),
         ("get_finding", {"finding_id": "small_dataset"}),
@@ -99,13 +114,36 @@ def _calls(first: str, filtered: str) -> list[tuple[str, dict]]:
         ("compare_snapshot", {"version_id": first}),
         ("source_stats", {}),
         ("source_stats", {"limit": 1}),
+        ("count_images", {"filter": {"captioned": True}}),
+        ("count_images", {"filter": {"search": "park"}}),
+        ("get_image", {"image": 4}),
+        ("get_image", {"file_name": "FILESENT_3.png"}),
     ]
 
 
+async def _chat(env, ds_id: str) -> str:
+    """The dataset's one chat, made on first use, with its images numbered 1, 2, ... in
+    file name order, so a test can name them."""
+    async with env.Session() as db:
+        chat = await db.scalar(select(Chat).where(Chat.dataset_id == ds_id))
+        if chat is None:
+            chat = Chat(dataset_id=ds_id)
+            db.add(chat)
+            await db.flush()
+            ids = (await db.execute(select(Image.id).where(Image.dataset_id == ds_id)
+                                    .order_by(Image.filename))).scalars().all()
+            await analyst_refs.number_images(db, chat.id, list(ids))
+            await db.commit()
+        return chat.id
+
+
 async def _run(env, ds_id, name, args, privacy):
+    chat_id = await _chat(env, ds_id)
     async with env.Session() as db:
         ds = await db.get(Dataset, ds_id)
-        return await run_tool(db, ds, name, json.dumps(args), privacy)
+        out = await run_tool(db, ds, name, json.dumps(args), privacy, chat_id=chat_id)
+        await db.commit()
+        return out
 
 
 # --- The registry ------------------------------------------------------------------
@@ -135,7 +173,7 @@ def test_each_schema_names_its_models_fields():
 
 def test_a_tool_is_offered_only_with_its_categories():
     assert [t.name for t in offered(_privacy({"numbers"}))] == [
-        "list_snapshots", "get_finding", "compare_snapshot", "source_stats"]
+        "list_snapshots", "get_finding", "count_images", "get_image", "compare_snapshot", "source_stats"]
     assert [t.name for t in offered(_privacy({"captions"}))] == ["sample_captions"]
     assert [t.name for t in offered(_privacy({"tags"}))] == ["tag_stats"]
     assert offered(_privacy(set())) == []
@@ -203,18 +241,17 @@ def test_no_tool_sends_a_disabled_category(tmp_path):
                     out = await _run(env, ds_id, name, args, privacy)
                     # Lowercased: upload folds file names to lower case.
                     text = out.text.lower()
-                    # `search` matches file names too, so it is refused while they are off.
-                    searches = "search" in (args.get("filter") or {})
+                    # `search` matches file names too, so it is refused while they are off,
+                    # and so is looking an image up by its name.
+                    by_name = "search" in (args.get("filter") or {}) or "file_name" in args
                     if name not in names_offered:
                         assert out.error and "not available" in text, (name, on)
-                    elif searches and "file_names" not in on:
-                        assert out.error and "also matches file names" in text, (name, on)
+                    elif by_name and "file_names" not in on:
+                        assert out.error and "file names" in text, (name, on)
                     else:
                         assert not out.error, (name, args, on, text)
                     assert set(out.categories) <= on, (name, on, out.categories)
-                    for sentinel, category in (("identsent", "identity"), ("notesent", "notes"),
-                                               ("capsent", "captions"), ("filesent", "file_names"),
-                                               ("provsent", "sources"), ("licsent", "sources")):
+                    for sentinel, category in SENTINELS:
                         if category not in on:
                             assert sentinel not in text, (name, args, sorted(on), sentinel)
                     # Tags are written in captions, so captions on reveals them too.
@@ -222,15 +259,16 @@ def test_no_tool_sends_a_disabled_category(tmp_path):
                         assert "tagsent" not in text, (name, args, sorted(on))
                     for never in NEVER:
                         assert never.lower() not in text, (name, never)
-                    # Provenance reaches the model through source_stats alone.
-                    if name != "source_stats":
+                    # Provenance reaches the model through source_stats and get_image alone.
+                    if name not in ("source_stats", "get_image"):
                         assert "provsent" not in text and "licsent" not in text, (name, sorted(on))
                     assert root.lower() not in text and root.replace("\\", "/").lower() not in text
                     if len(on) == len(TOGGLES):
                         seen_all_on += text
             # And with everything on, every sentinel does reach the model somewhere.
             for sentinel in ("identsent_snap", "identsent_desc", "notesent_dismiss", "capsent",
-                             "filesent_new.png", "tagsent_once", "provsent_img", "provsent_source", "licsent"):
+                             "filesent_new.png", "tagsent_once", "provsent_img", "provsent_source", "licsent",
+                             "subsent", "labsent_label", "detsent_class", "promptsent_pos", "promptsent_neg"):
                 assert sentinel in seen_all_on, sentinel
 
     run(scenario())
@@ -272,7 +310,7 @@ def test_the_tools_report_what_they_find(tmp_path):
 
             cmp = (await _run(env, ds_id, "compare_snapshot", {"version_id": first}, ALL_ON)).text
             assert f"Snapshot {first}" in cmp and "had 4 images; now 5" in cmp
-            assert "1 images added, 0 removed" in cmp and "added: filesent_new.png" in cmp
+            assert "1 images added, 0 removed" in cmp and "added: [[image:" in cmp and "filesent_new.png" in cmp
             assert "Findings since then" in cmp or "No finding changed" in cmp
 
             # The four seeded images name their own source; the one added later inherits
@@ -343,20 +381,54 @@ def test_bad_calls_get_errors_not_exceptions(tmp_path):
                 ("sample_captions", {"filter": {"caption_tokens_min": 10**30}}, "caption_tokens_min"),
                 ("sample_captions", {"filter": {"short_side_max": 0}}, "short_side_max"),
                 ("sample_captions", {"filter": {"search": "x" * 201}}, "search"),
+                ("count_images", {}, "filter"),
+                ("get_image", {}, "one of them"),
+                ("get_image", {"image": 1, "file_name": "a.png"}, "one of them"),
+                ("get_image", {"image": 0}, "image"),
+                # A number the chat never gave out reaches nothing.
+                ("get_image", {"image": 999}, "This chat has no image 999"),
+                ("get_image", {"file_name": "nope.png"}, "No image in this dataset is named"),
             ]
             for name, args, words in cases:
                 out = await _run(env, ds_id, name, args, ALL_ON)
                 assert out.error and words in out.text, (name, args, out.text)
+            chat_id = await _chat(env, ds_id)
             async with env.Session() as db:
                 ds = await db.get(Dataset, ds_id)
                 for raw, words in (("{oops", "not valid JSON"), ("[1, 2]", "JSON object"), ("", ""),
                                    ("[" * 100_000, "not valid JSON")):
-                    out = await run_tool(db, ds, "list_snapshots", raw, ALL_ON)
+                    out = await run_tool(db, ds, "list_snapshots", raw, ALL_ON, chat_id=chat_id)
                     assert (out.error and words in out.text) if words else not out.error
-                out = await run_tool(db, ds, "sample_captions", '{"filter": {"max_score_lt": NaN}}', ALL_ON)
+                out = await run_tool(db, ds, "sample_captions", '{"filter": {"max_score_lt": NaN}}', ALL_ON,
+                                     chat_id=chat_id)
                 assert out.error and "max_score_lt" in out.text
                 # With file names shared, search works, wildcards and all.
-                out = await run_tool(db, ds, "sample_captions", '{"filter": {"search": "p_rk"}}', ALL_ON)
+                out = await run_tool(db, ds, "sample_captions", '{"filter": {"search": "p_rk"}}', ALL_ON,
+                                     chat_id=chat_id)
                 assert not out.error and "1 images match" in out.text
+
+    run(scenario())
+
+
+def test_get_image_sends_each_detail_under_its_own_category(tmp_path):
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds_id, _first, _f = await _seed(env)
+            full = (await _run(env, ds_id, "get_image", {"image": 4}, ALL_ON)).text
+            assert "[[image:4]]" in full and "filesent_3.png" in full and "In the subfolder: SUBSENT" in full
+            assert "Label: LABSENT_label" in full and "Detected: DETSENT_class (1)" in full
+            assert "Prompt: PROMPTSENT_pos" in full and "Negative prompt: PROMPTSENT_neg" in full
+            assert "generation metadata from an A1111-style tool" in full
+            assert "Source: PROVSENT_img" in full and "Custom licence: LICSENT" in full
+            assert "Not scored yet." in full and "has not been checked" in full
+            # Never the raw metadata, a URL or an attribution.
+            assert "URLSENT" not in full and "ATTRSENT" not in full
+
+            # Numbers only: every detail is left out and counted, the number stays.
+            bare = await _run(env, ds_id, "get_image", {"image": 4}, _privacy({"numbers"}))
+            assert not bare.error and bare.categories == ["numbers"] and "[[image:4]]" in bare.text
+            for gone in ("filesent", "SUBSENT", "LABSENT", "DETSENT", "PROMPTSENT", "PROVSENT", "CAPSENT"):
+                assert gone.lower() not in bare.text.lower(), gone
+            assert "Not shared in this chat:" in bare.text and "2 prompts" in bare.text
 
     run(scenario())

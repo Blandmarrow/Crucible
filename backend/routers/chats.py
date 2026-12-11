@@ -18,6 +18,7 @@ from backend.schemas.chat import (
     ActionPreviewOut,
     ChatCreate,
     ChatDetail,
+    ChatRefsOut,
     ChatMessageOut,
     ChatOut,
     ChatUpdate,
@@ -26,7 +27,7 @@ from backend.schemas.chat import (
     ProposalOut,
     SendRequest,
 )
-from backend.services import analyst_actions, chat_runner, context_window, note_proposals
+from backend.services import analyst_actions, analyst_refs, chat_runner, context_window, note_proposals
 from backend.services.analyst_context import build_context
 
 router = APIRouter(tags=["chats"])
@@ -91,7 +92,9 @@ async def get_chat(chat_id: str, db: AsyncSession = Depends(get_db)):
         select(ChatMessage).where(ChatMessage.chat_id == chat_id).order_by(ChatMessage.seq)
     )).scalars().all())
     base = _out(chat, len(messages))
-    return ChatDetail(**base.model_dump(), messages=[ChatMessageOut.model_validate(m) for m in messages])
+    refs = await analyst_refs.chat_refs(db, chat.id, chat.dataset_id)
+    return ChatDetail(**base.model_dump(), messages=[ChatMessageOut.model_validate(m) for m in messages],
+                      refs=ChatRefsOut.model_validate(refs))
 
 
 @router.patch("/chats/{chat_id}", response_model=ChatOut)

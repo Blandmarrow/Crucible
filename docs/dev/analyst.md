@@ -23,6 +23,7 @@ through are `docs/dev/image-filters.md`; the Stats cache and index pin the repor
 | [trials.md](analyst/trials.md) | The model trials: `scripts/analyst_trials.py`, its seven conversations and what passes, the results per model, what the trials showed |
 | [tools.md](analyst/tools.md) | Tool calls (phase 3): the stream's `tools` and `ToolCallBuffer`, the per-model tool-call probe, `tools_probe` and `tools_ok`, when a verdict is stored and when it is cleared |
 | [tool-registry.md](analyst/tool-registry.md) | The tools (phase 3c): `ContextItem` and `render_tool_result`, the tools' privacy filter; the registry, `offered`, `tool_specs` and `run_tool`; each tool and what it sends; adding a tool |
+| [refs.md](analyst/refs.md) | Image and filter numbers (batch B): `chat_refs`, numbered per chat rather than per reply, resolving and its dataset check, no image FK, `describe_filter`, the `refs` the page reads |
 | [tool-loop.md](analyst/tool-loop.md) | The tool loop (phase 3d): who gets tools, rounds and their caps, usage per round, the budget between rounds, `chat_tool_calls`, the manifest merge that history reads, the `tool_call` and `tool_result` events |
 | [chat-ui.md](analyst/chat-ui.md) | The chat page: files and query keys, routing, open beside, rendering a reply (markdown, no images, finding chips, the strip), tool calls |
 | [chat-stream.md](analyst/chat-stream.md) | The chat stream outside React (`chatStore`, `openReplyStream`, settling, dropped connections, resume, Stop, deleting mid-reply, which chat a page shows) and the context meter |
@@ -52,6 +53,7 @@ through are `docs/dev/image-filters.md`; the Stats cache and index pin the repor
 | `scripts/analyst_trials.py` | `docs/dev/analyst/trials.md` |
 | `backend/scripts/caption_agreement.py`, `backend/scripts/caption_agreement_report.md`, `backend/scripts/caption_agreement_report_5b.md` | `docs/dev/analyst/caption-agreement.md` |
 | `backend/services/analyst_tools.py`, `render_tool_result` and `ContextItem` in `backend/services/analyst_context.py` | `docs/dev/analyst/tool-registry.md` |
+| `backend/services/analyst_refs.py`, `backend/models/chat.py` (`ChatRef`), `ChatDetail.refs`, `frontend/src/components/chat/chatRefIndex.ts` and `chatRefs.tsx` | `docs/dev/analyst/refs.md`; + `docs/dev/analyst/chat-ui.md` § Rendering a reply for the chips |
 | `Image.caption_match_*` and `caption_hash`, `utils.caption_match_clause`, `VersionImageState.caption_match`, `openai_providers.send_images` | `docs/dev/analyst/caption-check.md` |
 | `openai_providers.logprobs_probe`, `backend/services/logprobs_probe.py`, `backend/ml/yes_no_logprobs.py`, `backend/services/caption_check.py`, `backend/services/yes_no_call.py`, `frontend/src/components/providers/LogprobsCheck.tsx` | `docs/dev/analyst/caption-check-job.md` |
 | `frontend/src/components/captioning/CheckCaptionsMode.tsx`, `CheckCaptionsDialog.tsx`, `CheckModelPicker.tsx`, `CaptionCheckButton.tsx`, `CaptionCheckLine.tsx`, `frontend/src/hooks/useCheckChoice.ts`, `GET /captioning/check/options` | `docs/dev/analyst/caption-check-panel.md` |

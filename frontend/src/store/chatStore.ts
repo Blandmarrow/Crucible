@@ -82,7 +82,7 @@ function drop(chatId: string, ac?: AbortController) {
   });
 }
 
-function onEvent(chatId: string, e: ReplyEvent) {
+function onEvent(qc: QueryClient, chatId: string, e: ReplyEvent) {
   const cur = useChatStore.getState().streams[chatId];
   if (!cur) return;
   switch (e.event) {
@@ -109,6 +109,9 @@ function onEvent(chatId: string, e: ReplyEvent) {
         toolCalls: [...cur.toolCalls, e.data],
         running: i < 0 ? cur.running : [...cur.running.slice(0, i), ...cur.running.slice(i + 1)],
       });
+      // The call may have numbered images or filters the reply is about to cite, so
+      // fetch the chat's numbers before the text that names them arrives.
+      void qc.invalidateQueries({ queryKey: chatKey(chatId) });
       break;
     }
     case "usage":
@@ -153,7 +156,7 @@ function run(qc: QueryClient, stream: ChatStream, url: string, method: "POST" | 
       await openReplyStream(
         url,
         { method, body, signal: ac.signal },
-        (e) => onEvent(stream.chatId, e),
+        (e) => onEvent(qc, stream.chatId, e),
         () => { opened = true; accept(true); },
       );
     } catch (err) {

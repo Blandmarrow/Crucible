@@ -468,7 +468,8 @@ async def _run_tools(run: _Run, rnd: int, calls: list, privacy: dict[str, bool],
             elif ds is None:
                 render = render_tool_result(title, [], privacy, error="The dataset no longer exists.")
             else:
-                render = await analyst_tools.run_tool(s, ds, call.name, call.arguments, privacy, max_chars)
+                render = await analyst_tools.run_tool(
+                    s, ds, call.name, call.arguments, privacy, max_chars, chat_id=run.chat_id)
             for c in render.categories:
                 sent[c] = sent.get(c, 0) + render.chars
             rows.append(ChatToolCall(

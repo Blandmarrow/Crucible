@@ -83,5 +83,30 @@ deletes its entry below and adds a paragraph to the top of that record.
 - **Watch for:** four inbound anchors move with it: `docs/llm-providers.md` links
   `#tools`, `#how-full-the-context-is` and `#how-much-of-the-conversation-is-sent` (a
   heading inside § What gets sent), and `docs/analyst-suggestions.md` links
-  `#what-gets-sent`. § Which model to use names **Check tool support**, so it wants a link
+  `#what-gets-sent`. § Which model to use names **Check tool support**, and since D4 links `#tools`, which becomes a link
   to the new file's § Tools. Add a README Docs-table row.
+
+## docs/dev/analyst/trials.md
+
+- **Moves:** § Results and § Observations (about 2,400 words on 2026-12-11)
+- **New file:** docs/dev/analyst/trial-results.md, a row in the `docs/dev/analyst.md` hub's routing table
+- **Why here:** trials.md would keep how the script runs and what passes (about 1,470 words),
+  which changes when a conversation is added; the results and observations grow with every
+  run, so they are a different reader's file.
+- **Watch for:** the results half lands near 68% of budget, over the 60% target: the wide
+  per-date table (runs before batch D, one run each) could go on to a roadmap-archive record.
+  `trials.md § Observations` and `§ Batch D, four runs each` are cited from
+  `docs/dev/analyst/actions.md`, `docs/dev/analyst/tool-loop.md` and decision 21's batch D
+  amendment.
+
+## docs/dev/decisions/21-dataset-analyst.md
+
+- **Moves:** the follow-up batches' amendments, from "2026-12-10, by the user: images,
+  labels, looking for a detail" through batch D (about 1,500 words on 2026-12-11)
+- **New file:** docs/dev/decisions/21-dataset-analyst-followups.md, as phases 3 to 5 went to
+  `21-dataset-analyst-phases.md`, with a one-line pointer left in the amendment list
+- **Why here:** those amendments are the follow-up batches A to H, which E to H will keep
+  adding to; the earlier ones are the chat's own rulings.
+- **Watch for:** the file has no `##` headings, only a bullet list; other docs cite "decision
+  21's batch X amendment" in prose, not by anchor, so grep for "batch . amendment" and
+  repoint those that name the file.

@@ -48,7 +48,14 @@ What each action does is in
 
 `prompt_section` writes the format from the registry, so the prompt can never offer an
 action the parser does not know: one action and one finding id per line, at most
-`MAX_ACTIONS` (5).
+`MAX_ACTIONS` (5). Three of its lines came from D4's trials ([trials.md](trials.md)
+§ Observations):
+
+- **Filter and image scopes only with tools** (`tools=`): without them nothing gives out a
+  number, so each action takes its findings alone, and a label action's example names one.
+- **"An action is not a tool"**, in every section: a model wrote `add_label` as a tool call.
+- **A label hint**, with tools and a label action offered: `count_images` with a labels
+  filter numbers a label's images, which `breakdown` by label does not.
 
 ```text
 score stale_scores

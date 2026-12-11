@@ -208,8 +208,8 @@ stored manifest says what the send used.
   `ThresholdSettings.analyst_billed_history_chars` (Settings → Analyst, 24,000 by default,
   6,000 to 400,000), since every character is paid for on every turn; a free one at
   `LOCAL_CEILING_CHARS` (96,000), since a long prompt costs a local model time on every
-  turn. The ceiling is provisional until the trials script's `--history-chars` mode picks
-  it ([trials.md](trials.md)).
+  turn. The trials script's `--history-chars` mode confirmed it on 2026-12-11 on two local
+  models ([trials.md](trials.md) § History recall).
 - **Floors**: the tool turn keeps `TOOL_TURN_MIN_CHARS` (6,000) and a result
   `TOOL_RESULT_MIN_CHARS` (1,500) however small the room, and history its floor of five
   messages, whatever their size: three long questions can carry a billed send past its

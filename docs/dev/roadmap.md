@@ -32,19 +32,18 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-11, batch B closed)
+## Next session (updated 2026-12-11, local trials run)
 
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
-docs included, until the whole feature is done. Batch B is merged (PRs #230 to #232) and
-live-checked in the app (`docs/dev/analyst/refs.md` § The live check).
+docs included, until the whole feature is done. The deferred trials ran on 2026-12-11:
+Qwen 4 on Strata and Gemma 4 12B in LM Studio passed 11 of 11, the recall trial kept
+`LOCAL_CEILING_CHARS` at 96,000, and batch C's accept and undo were checked live
+(`docs/dev/analyst/trials.md`, `docs/dev/analyst/proposals.md` § The live check).
 
-1. **Deferred until the GPU is free** (the user's call of 2026-12-10): the trials on Qwen 4
-   (Strata) and a small LM Studio model, now with batch B's two conversations, a live
-   accept and undo of batch C, and batch A's recall trial at 24k, 48k and 96k, which fixes
-   `LOCAL_CEILING_CHARS` (`docs/dev/analyst/trials.md`).
-2. **Then design batch D** with the user, the action framework and labels, on B's image and
-   filter numbers; and
-   the `muse-glimmer-30b` yes/no bug under Now, to reproduce first.
+1. **Design batch D** with the user, the action framework and labels, on B's image and
+   filter numbers; and the `muse-glimmer-30b` yes/no bug under Now, to reproduce first.
+2. **The user's call:** whether an accepted `set` row should hide its Undo once the field
+   has moved (`docs/dev/analyst/proposals.md` § The page), found in the live check.
 3. **Only then the final PR from `feat/analyst` to `main`**: re-audit the docs changed since
    commit `035de0f`, then `qa-smoke`, and archive M12 into one Landed line. Merge `main` into
    `feat/analyst` regularly, with `python scripts/check_migrations.py` after each. The
@@ -195,7 +194,8 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
   - [x] A, context sizing: history and tool results sized to the context window, a billed
     cap in Settings → Analyst (record: `docs/dev/analyst/chat.md` § Sizing to the window;
     rulings in decision 21's batch A amendment): PR #229 into `feat/analyst`, 2026-12-10.
-    The recall trial that fixes `LOCAL_CEILING_CHARS` is deferred under Next session.
+    The recall trial ran on 2026-12-11 on two local models and kept the ceiling at 96,000
+    (record: `docs/dev/analyst/trials.md` § History recall).
   - [x] B, the read tools (ruling 6). First, image numbers the server resolves, as it does
     note numbers, which the label action, `get_image` and `view_images` all name images by.
     Then `get_image`; a tool that returns a filter's count as a gallery link chip, so the app
@@ -213,12 +213,13 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
       `docs/dev/gallery/state.md`): PR #231 into `feat/analyst`, 2026-12-11.
     - [x] B3, `breakdown`, the context line and the trials (record:
       `docs/dev/analyst/tool-registry.md`, `trials.md`): PR #232 into `feat/analyst`,
-      2026-12-11. The trials ran on Gemini Flash only; a live check in the app is under
-      Next session.
+      2026-12-11. Live-checked in the app (`docs/dev/analyst/refs.md` § The live check),
+      and the trials run on Qwen 4 and Gemma 4 12B on 2026-12-11.
   - [x] C, proposals (ruling 7): set the goal, target resolution and default licence, and
     dismiss a finding, on the note proposals' machinery rather than actions (record:
     `docs/dev/analyst/proposals.md` § Settings and dismissals; rulings in decision 21's
-    batch C amendment): PR #228 into `feat/analyst`, 2026-12-10.
+    batch C amendment): PR #228 into `feat/analyst`, 2026-12-10. Live-checked on Qwen 4,
+    2026-12-11 (`docs/dev/analyst/proposals.md` § The live check).
   - [ ] D, the action framework and labels, after B: the snapshot setting (ruling 5); a
     filter or image scope for an action; a per-action Undo; the label action, which creates,
     applies and removes, with no snapshot (rulings 2 and 3); and an upscale action for

@@ -73,30 +73,34 @@ analyst only ever suggests.
 
 ## Which model to use
 
-The analyst has been tried on three models, with seven fixed conversations: ranking what to
-fix, recording a decision, removing an open item, looking up the captions behind a finding,
-and suggesting three actions (captioning the uncaptioned images, scoring the unscored ones,
-and checking the captions not checked yet). These passed:
+The analyst has been tried with eleven fixed conversations: ranking what to fix, recording a
+decision, removing an open item, changing two dataset settings, dismissing a finding,
+looking up the captions behind a finding, linking to a set of images, counting the images
+that show signs of being generated, and suggesting three actions (captioning the
+uncaptioned images, scoring the unscored ones, and checking the captions not checked yet).
+These passed:
 
-- **Gemini 2.5 Flash**, a hosted model, through its OpenAI-compatible address: the first
-  six. The caption check came later and has not been tried on it.
-- **Qwen 3.8 27B**, a local model in LM Studio: the first six, likewise.
-- **Qwen 4 35B-A3B**, a local model on a Strata server: all seven, in four runs out of five.
-  In the other run it asked before suggesting the caption check.
+- **Qwen 4 35B-A3B**, a local model on a Strata server: all eleven.
+- **Gemma 4 12B** (`gemma-4-12b-qat`), a smaller local model in LM Studio: all eleven. Its
+  replies are short, and it suggests only what you ask for.
+- **Gemini 2.5 Flash**, a hosted model, through its OpenAI-compatible address: ten of
+  eleven. Once it named a finding that does not exist when asked to dismiss one, so
+  nothing was suggested; the day before, it passed.
+- **Qwen 3.8 27B**, a local model in LM Studio, passed the conversations that existed when it
+  was tried, before the settings, dismissing and the two lookups were added.
 
-Two lookups came later: linking to a set of images, and counting the images that show
-signs of being generated. Gemini 2.5 Flash passed both; the local models have not been tried
-on them yet.
+Both local models also kept a long chat's earlier messages in mind as far back as Crucible
+sends them.
 
 A model sometimes suggests an action you did not ask for. Nothing runs until you confirm it,
 so Reject it and carry on.
 
-If you run a local model in LM Studio, load it with a context of about 32,000 tokens. A much
-larger context can overflow the graphics card's memory and make every reply far slower.
+If you run a local model in LM Studio, load it with a context of at least 32,000 tokens.
+Up to about 64,000 lets a long chat keep more of its history, if it still fits in the
+graphics card's memory: a context that does not fit makes every reply far slower.
 
-Smaller local models have not been tried yet. A model that reasons before it answers
-needs a generous Max tokens; all three above passed at 16,000 (Qwen 4's other run had
-4,096, and needed far less).
+A model that reasons before it answers needs a generous Max tokens; the models above passed
+at 16,000.
 
 ## Tools
 

@@ -41,7 +41,8 @@ since its address could carry data out.
 
 **What gets sent**, at the top of a chat, shows exactly what the next message sends and
 lets you choose what this chat may share. What each box covers, what the analyst can look up,
-and how much of the conversation fits are in [What the Analyst Sees](analyst-context.md).
+the image and filter links in a reply, how much of the conversation fits and the token
+budgets are in [What the Analyst Sees](analyst-context.md).
 
 ## Which model to use
 

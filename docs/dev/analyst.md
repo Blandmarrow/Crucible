@@ -84,7 +84,7 @@ Carried from the design plan when it was retired, none blocking:
 - **Panes or an overlay** for a chat visible at all times. Panes are the answer so far
   ("Open beside", `analyst/chat-ui.md`); decision 21 names the overlay as a revisit trigger.
 - **Which local models are good enough.** Gemini 2.5 Flash, Qwen 3.8 27B and Qwen 4 35B-A3B
-  pass the trials (`analyst/trials.md`); smaller local models are untested.
+  pass the trials (`analyst/trial-results.md`); smaller local models are untested.
 - **Whether the system prompt becomes user-editable** through the app-stored prompts (M5).
 - **Chats across several datasets** ("compare these two"): one dataset per chat until asked
   for, also a revisit trigger of decision 21's.

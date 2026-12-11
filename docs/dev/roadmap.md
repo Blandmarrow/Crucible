@@ -32,20 +32,20 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-11, batch D done)
+## Next session (updated 2026-12-11, batch E designed)
 
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done, follow-up batches D to H included (ruling 9
-of 2026-12-10). Batch D is merged, D4 as PR #242: trials four runs each on Qwen 4 and
-Gemma 4 12B, a live check, four prompt lines (`docs/dev/analyst/trials.md` § Batch D, four
-runs each).
+of 2026-12-10). Batch E is designed (decision 21's batch E amendment, in
+`docs/dev/decisions/21-dataset-analyst-followup-actions.md`) and E0, its doc splits, is
+PR #243.
 
-1. **Design batch E**, caption edits, with the user, on D's scopes and change records.
-2. **Before appending to `docs/dev/analyst/trials.md` or decision 21, split them**: both
-   are over budget, with seams queued in `docs/dev/pending-splits.md`.
-3. **Gemma 4 31B has no result**: beside a game it did not fit the graphics card. Retry at
+1. **Build E1** on `feat/analyst-e1-replace-text`, stacked on E0: the second quoted
+   argument, the `all` scope, `replace_text`, the shared caption-edit core, Undo by caption
+   hash, the card's examples and "Whole words only" (roadmap § Now, under E).
+2. **Gemma 4 31B has no result**: beside a game it did not fit the graphics card. Retry at
    a 32k context only with the GPU free and the user's go, timing one request first.
-4. **Merge `main` into `feat/analyst` regularly**, with `python scripts/check_migrations.py`
+3. **Merge `main` into `feat/analyst` regularly**, with `python scripts/check_migrations.py`
    after each. The previous blocks are in
    [roadmap-archive/handoff-2026-12-11.md](roadmap-archive/handoff-2026-12-11.md).
 

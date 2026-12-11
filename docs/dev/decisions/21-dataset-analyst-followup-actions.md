@@ -59,8 +59,8 @@ These are decision 21's amendments for the follow-up batches about what the chat
   `docs/dev/roadmap.md` under M12):
   1. **Four actions, one verb each**: `replace_text "old" "new"`, `add_trigger_word "w"`,
      `remove_trigger_word "w"` and `merge_tags "old" "new"`, as the label actions are two.
-     D4's trials found small models handle one clear verb per action well; one
-     `edit_captions` action with modes would add a sub-format to get wrong.
+     D4's models handled the one-verb label actions well; one `edit_captions`
+     action with modes would add a sub-format to get wrong.
   2. **A second quoted argument**, for `replace_text` and `merge_tags` only, under the same
      rules as the first: at most 64 characters, no quote inside. `replace_text`'s second may
      be `""`, which deletes the text (the user's choice).

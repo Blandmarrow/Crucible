@@ -26,7 +26,7 @@ Below the providers, the **Ollama** panel has one setting with its own Save butt
 
 ## Analyst
 
-Settings for the analyst chat on each dataset's Analyst page ([details](analyst-chat.md)):
+Settings for the analyst chat on each dataset's Analyst page ([using the chat](analyst-chat.md); [what it sends, and the budgets](analyst-context.md)):
 
 - Token budgets — per chat (default 200,000) and per day (default 1,000,000), at least 1,000 each, saved with **Save budgets**. Only a billed provider meets them. Before each message Crucible adds the context to a full-length reply, and refuses to send it if that could pass either budget
 - Notes limits — how many characters each dataset's notes may hold (default 4,000) and your About me notes (default 2,000), from 500 to 100,000 each, saved with **Save limits**. One note may be as long as its whole limit. Every chat sends the notes whole, so under the limits a bar for each provider shows what share of its default model's context full notes would take, about one token per four characters. It turns amber past a quarter, when little room is left for the findings and the reply. A provider whose context size is unknown says so; type one on the LLM Providers tab. Lowering a limit keeps notes already written: ones over it can be shortened or removed, but not added to

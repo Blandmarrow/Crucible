@@ -16,7 +16,7 @@ four runs each) and § Observations moved word for word to `docs/dev/analyst/tri
 stayed and about 2,450 moved (70%, over the 60% target, as the entry foresaw; the wide per-date table
 is the next seam). The seam held, and four `§ Observations` and `§ Batch D` pointers became
 cross-file. `docs/dev/decisions/21-dataset-analyst.md`: **the seam was re-cut.** The entry measured the
-follow-up amendments at about 1,500 words, but they had grown to 2,360 by then (67%), so they went to
+follow-up amendments at about 1,500 words, but they had grown to 2,267 by then (65%), so they went to
 two files along subsystem lines: the review of 2026-12-10 with batches A, B and C (what the chat sees)
 to `21-dataset-analyst-followups.md` (1,810 words), and batch D, then E (what the chat does) to
 `21-dataset-analyst-followup-actions.md` (658 before E's amendment). The record kept 1,401 words and

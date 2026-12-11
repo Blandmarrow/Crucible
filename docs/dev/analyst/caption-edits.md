@@ -81,24 +81,30 @@ differ only in case are two cards (`fold_args=False`), since caption text is cas
 images or `all`, while Captions is on. `clean_word` strips the word and refuses a blank one
 or one with a comma, which would split it into two tags. "Tag-style" is the health report's
 own test, `is_tag_like` (imported inside `caption_service`'s functions, since
-`similar_captions_service` imports `dataset_service`, which imports `caption_service`).
+`similar_captions_service` imports `dataset_service`, which imports `caption_service`), on a
+one-line caption: a multi-line caption takes the prose path, which keeps its lines, since
+splitting on commas alone glued tags across a line break (`_tag_style`, the Opus review of
+E2). Case matters in all three edits.
 
-- **Adding puts the word first** (ruling 5): a tag-style caption that has it further back has
-  it moved to the front, not doubled; one where it is first already is unchanged, and so is a
-  prose caption that starts with it. **An uncaptioned image is skipped**: a caption of the
-  word alone would take it out of the `uncaptioned` finding, and `caption_uncaptioned` would
-  then pass it by. The card's note counts the uncaptioned images it skips. Adding names no
-  needle, so it reads every caption in scope.
+- **Adding puts the word first** (ruling 5): a caption that has it as a comma-separated part
+  further back, tag-style or prose ("a woman in a park, zxc"), has it moved to the front, not
+  doubled; one where it is first already is unchanged, and so is a prose caption that starts
+  with it. **An uncaptioned image is skipped**: a caption of the word alone would take it out
+  of the `uncaptioned` finding, and `caption_uncaptioned` would then pass it by. The card's
+  note counts those as the Health page does (`caption_text` is `""`); a caption of spaces
+  alone is skipped too, uncounted. Adding names no needle, so it reads every caption in scope.
 - **Removing drops the word wherever it stands**: a whole tag from a tag-style caption
   (`zxc style` is another tag and stays), a whole word from prose through `replace_words`,
-  so the commas are tidied. Its needle is the word.
+  so the commas are tidied. Its needle is the word. A caption that was the word alone ends
+  empty, so its image becomes uncaptioned and its sidecar goes; Undo puts it back.
 
 ## `merge_tags`
 
 `merge_tags "old" "new" <scope>`, while Tags is on (ruling 7). `clean_merge` wants two tags,
 neither blank nor holding a comma, and not the same tag. **Tag-style captions only**
 (ruling 4): each caption holding `old` as a whole tag gets `new` instead, and one that held
-both keeps one, through `remap_tags`, the rewrite the Consolidate Tags apply uses
+both keeps one, through `remap_tags`, the rewrite the Consolidate Tags apply uses, which also
+keeps any other repeated tag once and rejoins with ", " (the card's note says so)
 (`docs/dev/tag-consolidation.md`). A prose caption is left alone, and the card's note counts
 those that mention `old` as a whole word. Its needle is `old`.
 

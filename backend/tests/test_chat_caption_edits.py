@@ -341,6 +341,12 @@ def test_a_trigger_word_goes_first_once_and_skips_the_uncaptioned():
     assert add_trigger("a photo of a cat", "zxc") == "zxc, a photo of a cat"
     assert add_trigger("zxc a photo of a cat", "zxc") == "zxc a photo of a cat"
     assert add_trigger("", "zxc") == "" and add_trigger("  ", "zxc") == "  "
+    # The Opus review of E2: prose with the word at its end had it twice.
+    assert add_trigger("a photo of a woman standing in a park at sunset, zxc", "zxc") == \
+        "zxc, a photo of a woman standing in a park at sunset"
+    # A multi-line caption keeps its lines, and the word is never doubled across them.
+    assert add_trigger("a, b,\nc, d", "zxc") == "zxc, a, b,\nc, d"
+    assert add_trigger("a, b\nzxc, d", "zxc") == "zxc, a, b\nd"
 
 
 def test_removing_a_trigger_word_takes_whole_tags_and_words_only():
@@ -348,6 +354,7 @@ def test_removing_a_trigger_word_takes_whole_tags_and_words_only():
     assert remove_trigger("a, zxc style, b", "zxc") == "a, zxc style, b"  # another tag
     assert remove_trigger("zxc, a photo of a dog sitting", "zxc") == "a photo of a dog sitting"
     assert remove_trigger("a, b", "zxc") == "a, b"
+    assert remove_trigger("a, b\nzxc, d", "zxc") == "a, b\nd"
 
 
 def test_a_merge_swaps_whole_tags_in_tag_style_captions_only():

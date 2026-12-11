@@ -303,12 +303,14 @@ def _first_arg(s: Scope) -> str | None:
 
 
 async def _uncaptioned(db: AsyncSession, dataset_id: str, s: Scope) -> int:
-    return sum(1 for _i, t in await _captions(db, dataset_id, s, None) if not t.strip())
+    """The scope's uncaptioned images, as the Health page counts them (`caption_text` is
+    ""); a caption of spaces alone is skipped too, but is no image the page counts."""
+    return sum(1 for _i, t in await _captions(db, dataset_id, s, None) if t == "")
 
 
 async def _add_notes(db: AsyncSession, dataset_id: str, s: Scope) -> list[str]:
-    notes = ["It goes first. A tag-style caption that has it further back has it moved to the front, "
-             "not doubled."]
+    notes = ["It goes first. A caption that has it further back has it moved to the front, not doubled. "
+             "Case matters."]
     n = await _uncaptioned(db, dataset_id, s)
     if n:
         notes.append(f"{_plural(n, 'uncaptioned image')} {'is' if n == 1 else 'are'} skipped, "
@@ -323,7 +325,7 @@ async def _remove_notes(db: AsyncSession, dataset_id: str, s: Scope) -> list[str
 
 async def _merge_notes(db: AsyncSession, dataset_id: str, s: Scope) -> list[str]:
     notes = ["Tag-style captions only, whole tags, and case matters; a caption that already has both "
-             "keeps one."]
+             "keeps one, and any other tag it repeats is kept once too."]
     old = s.arg or ""
     if old:
         pattern = _word_pattern(old)

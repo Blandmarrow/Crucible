@@ -249,15 +249,19 @@ function examplesOf(detail: Record<string, unknown>): Example[] {
     !!e && typeof (e as Example).before === "string" && typeof (e as Example).after === "string");
 }
 
-/** Where two texts differ: the common start and end, and the middle each has. */
-function splitChange(before: string, after: string): [string, string, string, string] {
+/** Where two texts differ: the common start and end, and the middle each has. By code
+ *  point, so an emoji is never split in half. */
+function splitChange(beforeText: string, afterText: string): [string, string, string, string] {
+  const before = Array.from(beforeText);
+  const after = Array.from(afterText);
   let p = 0;
   while (p < before.length && p < after.length && before[p] === after[p]) p++;
   let q = 0;
   while (q < before.length - p && q < after.length - p
          && before[before.length - 1 - q] === after[after.length - 1 - q]) q++;
-  return [before.slice(0, p), before.slice(p, before.length - q), after.slice(p, after.length - q),
-          before.slice(before.length - q)];
+  const join = (xs: string[]) => xs.join("");
+  return [join(before.slice(0, p)), join(before.slice(p, before.length - q)),
+          join(after.slice(p, after.length - q)), join(before.slice(before.length - q))];
 }
 
 /** A caption edit's examples, before and after with the changed middle marked: what

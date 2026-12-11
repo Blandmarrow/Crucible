@@ -12,10 +12,11 @@ action counts only the captions it would change, so the card's count, its pinned
 """
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.models import Chat, ChatAction, ChatActionChange, Image
@@ -32,6 +33,10 @@ EXAMPLE_CHARS = 400
 _LEAD = 120
 
 Transform = Callable[[str], str]
+# Builds an edit's transform for a scope, and the text a caption must contain for the edit
+# to change it (None when any caption might change), so SQL can skip the rest.
+Make = Callable[["Scope"], Transform]
+Needle = Callable[["Scope"], "str | None"]
 
 
 def _plural(n: int, word: str = "caption") -> str:
@@ -41,26 +46,49 @@ def _plural(n: int, word: str = "caption") -> str:
 # --- What an edit would change -----------------------------------------------------------
 
 
-async def _captions(db: AsyncSession, dataset_id: str, s: Scope) -> list[tuple[str, str]]:
-    """`(image id, caption)` for the scope's images, in the gallery's order."""
-    from backend.services.analyst_actions import _filter_ids
+async def _captions(db: AsyncSession, dataset_id: str, s: Scope, needle: str | None) -> list[tuple[str, str]]:
+    """`(image id, caption)` for the scope's images, in the gallery's order, narrowed in
+    SQL to captions containing `needle` where there is one. `instr` is case-sensitive, as
+    the edit is (a `LIKE` is not)."""
+    from backend.routers.images import _ordered_ids_query
+    from backend.services.analyst_actions import _params
 
-    ids = await _filter_ids(db, dataset_id, s)
-    found: dict[str, str] = {}
-    for chunk in chunked(ids, 900):
-        rows = await db.execute(select(Image.id, Image.caption_text).where(
-            Image.id.in_(chunk), Image.dataset_id == dataset_id))
-        found.update((i, t or "") for i, t in rows.all())
-    return [(i, found[i]) for i in ids if i in found]
+    narrow = func.instr(Image.caption_text, needle) > 0 if needle else None
+    if s.kind == "images":
+        ids = list(s.image_ids or [])
+        found: dict[str, str] = {}
+        for chunk in chunked(ids, 900):
+            q = select(Image.id, Image.caption_text).where(Image.id.in_(chunk), Image.dataset_id == dataset_id)
+            rows = await db.execute(q if narrow is None else q.where(narrow))
+            found.update((i, t or "") for i, t in rows.all())
+        return [(i, found[i]) for i in ids if i in found]
+    q = _ordered_ids_query(_params(dataset_id, s)).add_columns(Image.caption_text)
+    rows = await db.execute(q if narrow is None else q.where(narrow))
+    return [(i, t or "") for i, t in rows.all()]
 
 
-async def _changes(db: AsyncSession, dataset_id: str, s: Scope, tf: Transform) -> list[tuple[str, str, str]]:
-    """`(image id, before, after)` for each caption in the scope the edit would change."""
-    out = []
-    for image_id, before in await _captions(db, dataset_id, s):
-        after = tf(before)
-        if after != before:
-            out.append((image_id, before, after))
+async def _changes(db: AsyncSession, dataset_id: str, s: Scope, make: Make,
+                   needle: Needle) -> list[tuple[str, str, str]]:
+    """`(image id, before, after)` for each caption in the scope the edit would change.
+
+    Worked out once per request: a preview asks for the count, the detail, the ids and
+    the thumbnails, and confirm for most of them again, all on the one resolved `Scope`,
+    which carries the result (`Scope.cache`). The text work runs on the default pool, off
+    the event loop, since an edit with no needle reads every caption in scope."""
+    if make in s.cache:
+        return s.cache[make]
+    rows = await _captions(db, dataset_id, s, needle(s))
+    tf = make(s)
+
+    def work() -> list[tuple[str, str, str]]:
+        out = []
+        for image_id, before in rows:
+            after = tf(before)
+            if after != before:
+                out.append((image_id, before, after))
+        return out
+
+    s.cache[make] = out = await asyncio.get_running_loop().run_in_executor(None, work)
     return out
 
 
@@ -96,27 +124,31 @@ def _scope_note(s: Scope) -> list[str]:
 # --- The action's callables, built per edit ----------------------------------------------
 
 
-def counter(make: Callable[[Scope], Transform]):
+def _no_needle(_s: Scope) -> None:
+    return None
+
+
+def counter(make: Make, needle: Needle = _no_needle):
     async def count(db: AsyncSession, dataset_id: str, s: Scope) -> int:
-        return len(await _changes(db, dataset_id, s, make(s)))
+        return len(await _changes(db, dataset_id, s, make, needle))
     return count
 
 
-def ids_of(make: Callable[[Scope], Transform]):
+def ids_of(make: Make, needle: Needle = _no_needle):
     async def ids(db: AsyncSession, dataset_id: str, s: Scope) -> list[str]:
-        return [i for i, _b, _a in await _changes(db, dataset_id, s, make(s))]
+        return [i for i, _b, _a in await _changes(db, dataset_id, s, make, needle)]
     return ids
 
 
-def detailer(make: Callable[[Scope], Transform], notes: Callable[[Scope], list[str]]):
+def detailer(make: Make, notes: Callable[[Scope], list[str]], needle: Needle = _no_needle):
     async def detail(db: AsyncSession, dataset_id: str, s: Scope) -> dict:
-        changes = await _changes(db, dataset_id, s, make(s))
+        changes = await _changes(db, dataset_id, s, make, needle)
         return {"notes": _scope_note(s) + notes(s),
                 "examples": [_clip(b, a) for _i, b, a in changes[:EXAMPLES]]}
     return detail
 
 
-def executor(make: Callable[[Scope], Transform], summary: Callable[[Scope, int], str]):
+def executor(make: Make, summary: Callable[[Scope, int], str]):
     async def execute(db: AsyncSession, dataset_id: str, s: Scope, ids: list[str], choice: dict, *,
                       action_id: int, confirmed: dict) -> Outcome:
         """Write the edit to `ids`, the images confirm pinned, and record each change for
@@ -136,7 +168,8 @@ def executor(make: Callable[[Scope], Transform], summary: Callable[[Scope, int],
         if not changes:
             return Outcome("failed", error="No caption would change any more. Nothing was done.")
         return Outcome("done", result={"changed": len(changes), "summary": summary(s, len(changes))},
-                       sidecars=[(img.file_path, after) for img, _b, after in changes])
+                       sidecars=[(img.file_path, after) for img, _b, after in changes],
+                       sidecars_before=[(img.file_path, before) for img, before, _a in changes])
     return execute
 
 
@@ -167,7 +200,8 @@ async def caption_undo(db: AsyncSession, chat: Chat, a: ChatAction) -> dict:
             summary += f"; {_plural(gone, 'image')} {'is' if gone == 1 else 'are'} gone"
         summary += "."
     return {"undo_summary": summary, "undo_restored": len(changes), "undo_edited": edited, "undo_gone": gone,
-            "_sidecars": [(img.file_path, after) for img, _b, after in changes]}
+            "_sidecars": [(img.file_path, after) for img, _b, after in changes],
+            "_sidecars_before": [(img.file_path, b) for img, b, _a in changes]}
 
 
 # --- replace_text --------------------------------------------------------------------------
@@ -176,6 +210,10 @@ async def caption_undo(db: AsyncSession, chat: Chat, a: ChatAction) -> dict:
 def _replace_tf(s: Scope) -> Transform:
     old, new = s.arg or "", s.arg2 or ""
     return lambda text: replace_words(text, old, new)
+
+
+def _replace_needle(s: Scope) -> str | None:
+    return s.arg or None
 
 
 def replace_title(s: Scope, n: int) -> str:
@@ -206,7 +244,7 @@ async def clean_replace(db: AsyncSession, old: str, new: str | None) -> tuple[st
     return old, new
 
 
-replace_count = counter(_replace_tf)
-replace_ids = ids_of(_replace_tf)
-replace_detail = detailer(_replace_tf, _replace_notes)
+replace_count = counter(_replace_tf, _replace_needle)
+replace_ids = ids_of(_replace_tf, _replace_needle)
+replace_detail = detailer(_replace_tf, _replace_notes, _replace_needle)
 replace_execute = executor(_replace_tf, _replace_summary)

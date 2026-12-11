@@ -43,16 +43,20 @@ def _maybe_clear_ai_artifact(img: Image, caption_text: str | None) -> None:
 # A run of commas with nothing but spaces between them, as a deletion leaves ("a, , b").
 _EMPTY_SEGMENTS = re.compile(r",(?:\s*,)+")
 _SPACE_BEFORE_COMMA = re.compile(r"\s+,")
+# A comma left just before closing punctuation ("a cat, ." once "dog" goes).
+_COMMA_BEFORE_STOP = re.compile(r",\s*(?=[.!?;:])")
 _EDGE_COMMAS = re.compile(r"^[\s,]+|[\s,]+$")
 
 
 def tidy_caption(text: str) -> str:
     """Collapse runs of whitespace, empty comma segments and commas at either end, as a
-    deletion leaves them. A comma inside a number ("1,000") is untouched: only commas
-    with nothing between them go."""
+    deletion leaves them, in one line of text. A comma inside a number ("1,000") is
+    untouched: only commas with nothing between them go. Each run of spaces is cut to
+    one first, so the edge pattern only ever meets short runs and stays linear."""
     text = " ".join(text.split())
     text = _SPACE_BEFORE_COMMA.sub(",", text)
     text = _EMPTY_SEGMENTS.sub(",", text)
+    text = _COMMA_BEFORE_STOP.sub("", text)
     return _EDGE_COMMAS.sub("", text)
 
 
@@ -67,12 +71,19 @@ def _word_pattern(old: str) -> re.Pattern:
 
 def replace_words(text: str, old: str, new: str) -> str:
     """`text` with every whole-word, case-sensitive `old` replaced by `new` taken
-    literally (a callable, so nothing in `new` is read as a template), then tidied. A
-    caption with no match comes back unchanged, byte for byte."""
-    if not old or not text:
+    literally (a callable, so nothing in `new` is read as a template). Only a line that
+    held a match is tidied, so a multi-line caption keeps its other lines and its line
+    breaks as they were; a caption with no match comes back unchanged, byte for byte."""
+    if not old or not text or old not in text:
         return text
-    out, n = _word_pattern(old).subn(lambda _m: new, text)
-    return tidy_caption(out) if n else text
+    pattern = _word_pattern(old)
+    lines = text.split("\n")
+    changed = False
+    for i, line in enumerate(lines):
+        out, n = pattern.subn(lambda _m: new, line)
+        if n:
+            lines[i], changed = tidy_caption(out), True
+    return "\n".join(lines) if changed else text
 
 
 def apply_caption_edits(

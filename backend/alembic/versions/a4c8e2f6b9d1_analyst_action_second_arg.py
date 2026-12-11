@@ -30,9 +30,12 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     # The caption-edit actions are unknown to the code before this revision, which would
-    # refuse the rows and fail the whole chat's read: they go, with their change records
-    # (the FK cascades).
-    op.execute("DELETE FROM chat_actions WHERE action IN "
-               "('replace_text', 'add_trigger_word', 'remove_trigger_word', 'merge_tags')")
+    # refuse the rows and fail the whole chat's read: they go, with their change records.
+    # Those are deleted first and by hand: Alembic's engine does not turn SQLite's foreign
+    # keys on, so the cascade would not run.
+    edits = "('replace_text', 'add_trigger_word', 'remove_trigger_word', 'merge_tags')"
+    op.execute(f"DELETE FROM chat_action_changes WHERE action_id IN "
+               f"(SELECT id FROM chat_actions WHERE action IN {edits})")
+    op.execute(f"DELETE FROM chat_actions WHERE action IN {edits}")
     with op.batch_alter_table("chat_actions") as batch_op:
         batch_op.drop_column("arg2")

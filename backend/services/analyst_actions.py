@@ -115,6 +115,9 @@ class Outcome:
     # Caption sidecars an inline action's work rewrote, `(image path, text)`, written by
     # `_run_inline` after every row is staged and just before its commit (batch E).
     sidecars: list[tuple[str, str]] = field(default_factory=list)
+    # What those files held before, rewritten as a best effort when the write or the
+    # commit fails partway, so a file left ahead of its rolled-back row goes back.
+    sidecars_before: list[tuple[str, str]] = field(default_factory=list)
 
 
 @dataclass
@@ -134,6 +137,9 @@ class Scope:
     finding: Finding | None = None
     spec: dict | None = None
     image_ids: list[str] | None = None
+    # Work an action did on this resolved scope in this request, reused by the count, the
+    # detail, the ids and the thumbnails (a caption edit's changes, batch E). Never stored.
+    cache: dict = field(default_factory=dict, repr=False, compare=False)
 
     @classmethod
     def from_row(cls, a: ChatAction) -> "Scope":
@@ -2040,7 +2046,10 @@ async def _run_inline(db: AsyncSession, chat: Chat, a: ChatAction, action: Actio
 
     Caption sidecars (batch E) are written last, after every row is staged, so only the
     commit stands between the files and the rows that describe them, the order the Bulk
-    Edit route keeps; a failed write rolls the rows back with the card pending."""
+    Edit route keeps; a failed write rolls the rows back with the card pending, and the
+    files already written go back to what they held (`_put_back`)."""
+    outcome = None
+    writing = False
     try:
         ids = await action.ids(db, chat.dataset_id, s)
         if not ids:
@@ -2059,10 +2068,13 @@ async def _run_inline(db: AsyncSession, chat: Chat, a: ChatAction, action: Actio
         if outcome.sidecars:
             from backend.services.caption_service import _write_sidecars_async
 
+            writing = True
             await _write_sidecars_async(outcome.sidecars)
         await db.commit()
     except BaseException:
         await db.rollback()
+        if writing and outcome is not None:
+            await _put_back(outcome.sidecars_before)
         raise
     a.status, a.result, a.error = outcome.status, outcome.result or None, outcome.error
     await _after_inline(db, chat, action)
@@ -2081,7 +2093,22 @@ async def _after_inline(db: AsyncSession, chat: Chat, action: Action) -> None:
     try:
         await refresh_stats(db, chat.dataset_id)
     except Exception:
+        await db.rollback()
         logger.exception("Refreshing the stats after analyst action %s failed", action.name)
+
+
+async def _put_back(pairs: list[tuple[str, str]]) -> None:
+    """Best effort, after a failed write or commit: rewrite each sidecar with what it held
+    before, so none is left ahead of the row that rolled back. A failure here is logged;
+    the row is the record, and a rescan would otherwise read the edit back in."""
+    if not pairs:
+        return
+    from backend.services.caption_service import _write_sidecars_async
+
+    try:
+        await _write_sidecars_async(pairs)
+    except Exception:
+        logger.exception("Putting back %d caption sidecars after a failed action failed", len(pairs))
 
 
 async def undo(db: AsyncSession, chat: Chat, a: ChatAction) -> ChatAction:
@@ -2094,9 +2121,11 @@ async def undo(db: AsyncSession, chat: Chat, a: ChatAction) -> ChatAction:
     if a.status == "done" and action is not None and action.undo is not None:
         ensure_not_busy(chat.dataset_id)
         await _claim(db, a, "done", "undone")
+        writing, before = False, None
         try:
             undone = dict(await action.undo(db, chat, a))
             sidecars = undone.pop("_sidecars", None)
+            before = undone.pop("_sidecars_before", None)
             result = {**dict(a.result or {}), **undone}
             await db.execute(
                 update(ChatAction).where(ChatAction.id == a.id)
@@ -2106,10 +2135,13 @@ async def undo(db: AsyncSession, chat: Chat, a: ChatAction) -> ChatAction:
             if sidecars:
                 from backend.services.caption_service import _write_sidecars_async
 
+                writing = True
                 await _write_sidecars_async(sidecars)
             await db.commit()
         except BaseException:
             await db.rollback()
+            if writing:
+                await _put_back(before or [])
             raise
         a.status, a.result = "undone", result
         await _after_inline(db, chat, action)

@@ -180,8 +180,11 @@ parallel path.
   last (batch E): `Outcome.sidecars` are written after every row is staged and flushed,
   just before the commit, so a failed write still leaves the card pending; then
   `_after_inline` refreshes the stats of an action whose **`invalidates`** is "captions",
-  outside the transaction, since `refresh_stats` commits on its own. `invalidates`
-  ("labels" or "captions", on `ActionOut`) is also what the card refreshes.
+  outside the transaction, since `refresh_stats` commits on its own. A failure after the
+  write puts the files back (`_put_back`, from `Outcome.sidecars_before`). `invalidates`
+  ("labels" or "captions", on `ActionOut`) is also what the card refreshes. A resolved
+  `Scope` carries `cache`, so work one request repeats (the count, the detail, the ids) is
+  done once.
 - **`undo`** reverses exactly what the action recorded in `chat_action_changes` (ruling 4):
   one row per change, with no foreign key to the image or the label, as the labels mirror
   has none. An action with one offers Undo once it is `done` (`ActionOut.undoable`). It

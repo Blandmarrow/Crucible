@@ -46,6 +46,14 @@ def test_a_deletion_is_tidied():
     assert replace_words("red, cat", "cat", "") == "red"
     assert replace_words("a cat sat", "cat", "") == "a sat"
     assert tidy_caption("1,000 px, , sharp,") == "1,000 px, sharp"
+    assert replace_words("a cat, dog.", "dog", "") == "a cat."
+
+
+def test_only_a_line_with_a_match_is_tidied():
+    # The Opus review of E1: tidying the whole caption flattened its line breaks.
+    text = "a  cat\n\nsecond  paragraph"
+    assert replace_words(text, "cat", "dog") == "a dog\n\nsecond  paragraph"
+    assert replace_words("cat\n\nsecond paragraph cat", "cat", "dog") == "dog\n\nsecond paragraph dog"
 
 
 # --- The parser ---------------------------------------------------------------
@@ -291,5 +299,34 @@ def test_a_failed_sidecar_write_leaves_the_card_pending_and_the_caption_alone(fa
             assert (await _captions(env, ds["id"]))["a.png"] == "a cat"
             async with env.Session() as db:
                 assert (await db.execute(select(ChatActionChange))).first() is None
+
+    run(scenario())
+
+
+def test_a_write_that_fails_partway_puts_the_written_files_back(fake_llm, tmp_path, monkeypatch):
+    real = caption_service._write_sidecars_async
+    calls = []
+
+    async def first_then_fail(pairs):
+        calls.append(list(pairs))
+        if len(calls) == 1:
+            await real(pairs[:1])  # one file written, then the disk fails
+            raise HTTPException(409, "The disk said no.")
+        await real(pairs)
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds, _prov, chat_id = await _setup(env)
+            await _upload(env, ds["id"], ["b.png"])
+            await _caption(env, ds["id"], {"a.png": "a cat", "b.png": "the cat"})
+            (a,) = await _propose(env, fake_llm, chat_id, 'replace_text "cat" "dog" all')
+            p = await _preview(env, chat_id, a["id"])
+            monkeypatch.setattr(caption_service, "_write_sidecars_async", first_then_fail)
+            r = await _confirm(env, chat_id, a["id"], 2, detail=p["detail"], snapshot=False)
+            assert r.status_code == 409, r.text
+            assert len(calls) == 2  # the write, then the put-back
+            imgs = await _images(env, ds["id"])
+            assert {n: _sidecar(imgs[n]) for n in ("a.png", "b.png")} == {"a.png": "a cat", "b.png": "the cat"}
+            assert await _captions(env, ds["id"]) == {"a.png": "a cat", "b.png": "the cat"}
 
     run(scenario())

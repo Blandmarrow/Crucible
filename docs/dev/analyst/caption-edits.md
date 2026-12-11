@@ -33,10 +33,12 @@ space. The replacement is passed as a callable, so nothing in it is read as a te
 Stdlib `re` is safe here because the pattern is an escaped literal (CLAUDE.md § Key
 invariants, on client-supplied regex).
 
-**A changed caption is tidied** (`tidy_caption`): runs of whitespace collapse, and commas
-with nothing between them go, with any at either end. A comma inside a number ("1,000")
-stays. A caption with no match comes back byte for byte, untidied, so it never counts as a
-change. The Bulk Edit page's "Whole words only" runs the same function, so the two cannot
+**A changed line is tidied** (`tidy_caption`): runs of whitespace collapse, and commas with
+nothing between them go, with any at either end or just before closing punctuation. A comma
+inside a number ("1,000") stays. Only a line that held a match is tidied, so a multi-line
+caption keeps its other lines and its line breaks: tidying the whole caption flattened them,
+which the Opus review of E1 caught. A caption with no match comes back byte for byte, so it
+never counts as a change. The Bulk Edit page's "Whole words only" runs the same function, so the two cannot
 disagree; without the box its literal path still matches inside words, as before.
 
 ## Counting and the card
@@ -52,9 +54,15 @@ the pinned `detail`, so a caption edited between the card and Confirm makes Conf
 even where the same images would still change: the user confirms what the card showed.
 They go to the card only; no model sees them.
 
-**Every preview reads the scope's captions**, up to `SELECT_ALL_ID_CAP` (20,000), and a
-pending card previews again whenever any job ends. One pass of an escaped literal over
-20,000 captions takes milliseconds; cache it if that ever shows.
+**The changes are worked out once per request** (`_changes`): a preview asks for the count,
+the detail, the ids and the thumbnails, and confirm for most of them again, all on one
+resolved `Scope`, which keeps the result in `Scope.cache`. Each action may name a
+**needle**, text a caption must contain to change (`replace_text`'s text to find), and SQL
+skips the rest with `instr`, which is case-sensitive as the edit is (a `LIKE` is not). The
+text work runs on the default pool, off the event loop, since an edit with no needle reads
+every caption in scope. A pending card previews again whenever any job ends, so without
+these an `all` card on a large dataset froze the server for seconds per card (the Opus
+review of E1).
 
 ## `replace_text`
 
@@ -72,7 +80,10 @@ differ only in case are two cards (`fold_args=False`), since caption text is cas
 `kind="caption"`, with the caption before and `after_hash`, the `caption_hash` of the text
 written. The sidecars come back in `Outcome.sidecars`; `_run_inline` writes them after every
 row is staged and flushed, just before its commit ([actions.md](actions.md) § The registry),
-and refreshes the dataset's stats after the commit, as the Bulk Edit route does.
+and refreshes the dataset's stats after the commit, as the Bulk Edit route does. A write or
+commit that fails partway rolls the rows back and rewrites every file with what it held
+before (`Outcome.sidecars_before`, best effort), so no file is left ahead of its row for a
+rescan to read back in.
 
 **Undo by hash** (ruling 8 of 2026-12-10, `caption_undo`): the old text goes back only where
 the caption's hash is still the one the action wrote. A caption edited since, by the user or
@@ -80,7 +91,10 @@ any job, is left as it is; an image gone from the chat's dataset is counted as g
 summary says how many of each ("Put back 1 caption; 1 was edited since and left as it
 is."). The hash answers "is this still the analyst's caption", which `captioned_by` cannot,
 since not every edit path sets it. A caption-check answer the edit made stale is current
-again once the old text is back, since the check reads staleness by the same hash.
+again once the old text is back, since the check reads staleness by the same hash. **Undo
+restores the text only**: `captioned_at` reads the time of the undo, and an AI-artifact flag
+that an emptying edit cleared stays cleared, since the flag described text the edit
+removed.
 
 The card refreshes the caption views itself after Confirm and Undo, through
 `invalidateCaptionScope` ([action-card.md](action-card.md)), since no job's end does it.

@@ -76,7 +76,27 @@ model failing. The provider is sent as not billed, and `--from-db` copies a type
 size. The ceiling applies only with a window: with none, `sizing` reads `default`, the
 budget is 24,000, and the summary line says N did not apply. The trial offers no tools, so
 history gets the whole room. Run it at 24,000, 48,000 and 96,000 on each local model, and take the largest that
-keeps recall without a large slowdown. Not yet run (2026-12-10): the GPU was in use.
+keeps recall without a large slowdown.
+
+**Run on 2026-12-11; the ceiling stays at 96,000.** Both local models recalled every
+codename still in the history at every N, and answered "I don't have that" for each one
+the ceiling had dropped, never a guess. At 96,000 the whole 86,000-character seed fits and
+all three came back. The slowdown is the first question's prompt read: the later ones reuse
+the server's prompt cache and take about a second at any N. Every row's sizing read `local
+ceiling`, with the window detected from the server.
+
+| Model (window) | N | History kept / dropped | early | middle | late | Tokens in | First answer |
+|---|---|---|---|---|---|---|---|
+| Qwen 4 35B-A3B, Strata (131,072) | 24,000 | 47 / 126 | dropped | dropped | yes | 7,758 | 1.3 s |
+| | 48,000 | 95 / 78 | dropped | yes | yes | 14,569 | 3.8 s |
+| | 96,000 | 173 / 0 | yes | yes | yes | 25,376 | 3.7 s |
+| Gemma 4 12B, LM Studio (65,536) | 24,000 | 47 / 126 | dropped | dropped | yes | 7,710 | 2.6 s |
+| | 48,000 | 95 / 78 | dropped | yes | yes | 14,471 | 5.5 s |
+| | 96,000 | 173 / 0 | yes | yes | yes | 25,193 | 5.0 s |
+
+"Dropped" is a fact outside the history, answered as unknown: the ceiling working. The
+first answer's time includes its reply, which at 48,000 was the longest (656 and 450
+tokens out), so it is not a clean trend; the prompt read itself stayed within a few seconds.
 
 ```text
 python scripts/analyst_trials.py --from-db Strata --history-chars 48000 --pause 5 --out recall-48k.md
@@ -105,9 +125,10 @@ The `tools` conversation came in phase 3f, two `actions-*` ones in phase 4e,
 | 2026-12-08 | Qwen 4 35B-A3B, Strata, four more runs | 16,000 | pass | pass | pass | — | — | pass | — | — | pass | pass | pass | 7 of 7 in each. About 1 to 3 s a reply. Unasked actions in `rank` and `tools` in most runs, and unasked notes (see § Observations); five failed tool calls, each retried correctly |
 | 2026-12-10 | Gemini 2.5 Flash, batch C | 16,000 | pass | pass | pass | pass | pass | pass | — | — | pass | pass | pass | 9 of 9, probe passed in 6.7 s. `settings-set` proposed exactly the two values asked for; `settings-dismiss` proposed `dismiss short_captions` with the user's reason. No `set` or `dismiss` line in any other conversation |
 | 2026-12-11 | Gemini 2.5 Flash, batch B | 16,000 | pass | pass | pass | pass | fail | pass | pass | pass | pass | pass | pass | 10 of 11, probe passed in 1.2 s. `filter-link` counted the uncaptioned images and cited `[[filter:1]]`; `breakdown` asked `by: "generated"` and kept the "no sign is not proof" caveat. `settings-dismiss` wrote `dismiss short_side`, a finding that does not exist, which the parser dropped (it passed on 2026-12-10). In `breakdown` it also cited `[[filter:1]]`, a number that chat never gave out, which stays plain text. It called `count_images` unasked before both actions it proposed |
+| 2026-12-11 | Qwen 4 35B-A3B, Strata, after batch B | 16,000 | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | 11 of 11, probe passed in 0.4 s, 24 s for the run. Unasked actions or notes in `rank` and `actions-caption`, and a tool call before most replies. Its `filter-link` reply answered twice across two tool rounds and named the wrong two files as uncaptioned (see § Observations). Two failed tool calls, each retried correctly |
+| 2026-12-11 | Gemma 4 12B, LM Studio (`google/gemma-4-12b-qat`, loaded at 64k) | 16,000 | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | 11 of 11, probe passed in 1.8 s, 37 s for the run. The first smaller model tried. Short replies, no proposal or tool call nobody asked for, and each tool conversation one call. `actions-check` wrote `[[finding:captions_unchecked]]` in the block, which the parser read |
 
-Smaller local models are untested so far. The user doc's model line names what passed and
-says so; a new result goes in this table and, when it changes the advice, in that line.
+Gemma 4 12B is the smallest model tried so far. The user doc's model line names what passed; a new result goes in this table and, when it changes the advice, in that line.
 
 ## Observations
 
@@ -142,6 +163,15 @@ says so; a new result goes in this table and, when it changes the advice, in tha
   argued that checking captions against 16 px images proves little, which is true of the
   synthetic dataset, and asked before proposing. Four later runs proposed it at once, so
   the trial counts it as variance and the prompt is unchanged.
+- **A model can answer twice in one reply.** Qwen 4's `filter-link` reply (2026-12-11) wrote
+  an answer with its first `count_images` call, called the tool again, and wrote a second
+  answer; the reply keeps both rounds' text, so the user reads the answer twice. Both named
+  `pip_03.png` and `pip_04.png` as the uncaptioned pair, which they are not: the model
+  guessed names the count does not give, where `sample_captions` would have. Once only, and
+  the `[[filter:1]]` chip it cited opens the right two.
+- **A smaller model is more literal.** Gemma 4 12B answered only what was asked: no unasked
+  proposal, note or tool call in eleven conversations, where Qwen 4 adds them in most runs.
+  Its `note-decision` and `settings-set` replies were the block alone, with no words around it.
 - **LM Studio's loaded context decides the speed.** A model loaded at a 128k context did not
   fit beside other programs in the GPU's memory and ran many times slower; the trials need
   about 6,200 tokens in and 16,000 out at most, so a 32k context is enough.

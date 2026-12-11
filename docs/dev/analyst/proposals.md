@@ -198,6 +198,11 @@ struck out. The region is "Suggested notes" when every row is a note, and "Sugge
 changes" otherwise. A `set` awaits the dataset's refetch before the chat's, and a `dismiss`
 the report's: the other order showed an undone row as pending against the old value, out
 of date for a moment.
+
+**An accepted `set` row is not checked against the field.** A pending row goes out of date
+when the field moves, but an accepted one keeps its Undo button after a hand edit, and the
+server's 409 is the only sign. Found in the live check below; the toast reads well, so
+nothing is lost but a click.
 A pending edit or removal whose note is no longer among the live notes
 (`datasetNotesKey`, `APP_NOTES_KEY`), or reads differently from `target_text`, shows as out
 of date with no buttons, as the server would refuse it. Each action invalidates the chat, the notes scope it touched, the health report
@@ -208,6 +213,28 @@ default is the effective licence of every image without its own.
 **"Ask it to note this"** sits under the latest reply when it finished with no proposals. It
 sends `ASK_FOR_NOTES`, a narrow follow-up asking for the block alone, for a model that
 agreed to something but wrote no block.
+
+## The live check (2026-12-11)
+
+On a throwaway instance with Qwen 4 35B-A3B on Strata and the trials' synthetic Pip dataset
+(target 1024, no default licence), driven in a browser:
+
+- Asked to set the target resolution to 768 and the licence to CC-BY-4.0, the reply proposed
+  both under "Suggested changes", each with the old value struck out, and also a dismissal
+  nobody asked for. Accept wrote 768 and CC-BY-4.0, and the Health page's goal card read
+  "target 768 px"; Undo put back 1024 and no licence, and both rows went back to pending.
+- Asked to dismiss the short captions with a reason, it proposed `dismiss short_captions`.
+  Accept moved the finding under "Dismissed (1)", with the reason as a dismissal note in the
+  notes rail; Undo made it active again.
+- The resolution accepted again, then set to 896 behind it (through the API, as a hand edit
+  in the dataset dialog would): Undo answered 409, the toast read "That setting has been
+  changed since; change it by hand instead.", and 896 stayed. The row kept its Undo button
+  (§ The page).
+
+A finding chip whose finding has been resolved shows as plain text: with the licence set,
+the reply's `[[finding:no_license]]` read as its raw token until the Undo brought the finding
+back: a finding the report no longer holds is an unknown id, which stays as typed
+([chat-ui.md](chat-ui.md) § Rendering a reply).
 
 ## Tests
 

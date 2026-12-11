@@ -84,6 +84,10 @@ and checking the captions not checked yet). These passed:
 - **Qwen 4 35B-A3B**, a local model on a Strata server: all seven, in four runs out of five.
   In the other run it asked before suggesting the caption check.
 
+Two lookups came later: linking to a set of images, and counting the images that show
+signs of being generated. Gemini 2.5 Flash passed both; the local models have not been tried
+on them yet.
+
 A model sometimes suggests an action you did not ask for. Nothing runs until you confirm it,
 so Reject it and carry on.
 

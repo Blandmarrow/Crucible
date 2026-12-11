@@ -64,12 +64,29 @@ def _bounded_logodds(py: float | None, pn: float | None, floor: float | None) ->
     return math.log(py) - math.log(pn)
 
 
+# A model that writes its thinking into `content` in a channel format marks where the
+# answer starts with one of these (Harmony's final channel, and the `to=user` form of
+# `muse-glimmer-30b`). A marker spans several tokens, so it is matched on joined text.
+CHANNEL_MARKERS = ("to=user<|message|>", "<|channel|>final<|message|>")
+
+
+def _after_last_marker(text: str) -> int | None:
+    """The offset just past the last channel marker in `text`, or None."""
+    ends = [i + len(m) for m in CHANNEL_MARKERS if (i := text.rfind(m)) != -1]
+    return max(ends) if ends else None
+
+
 def read_yes_no(choice) -> YesNo:
     """Read one chat-completion choice (an openai SDK object or any look-alike)."""
     message = getattr(choice, "message", None)
     finish = getattr(choice, "finish_reason", None)
-    answer = (getattr(message, "content", None) or "").strip()[:20] or None
+    content = getattr(message, "content", None) or ""
     thought = bool(getattr(message, "reasoning_content", None))
+    marked = _after_last_marker(content)
+    if marked is not None:
+        content = content[marked:]
+        thought = True
+    answer = content.strip()[:20] or None
     logprobs = getattr(choice, "logprobs", None)
     tokens = list(getattr(logprobs, "content", None) or [])
     # A server that sends its thinking inline puts it before `</think>`; a yes or no in
@@ -77,6 +94,20 @@ def read_yes_no(choice) -> YesNo:
     ends = [n for n, t in enumerate(tokens) if "</think>" in (getattr(t, "token", "") or "")]
     if ends:
         tokens = tokens[ends[-1] + 1:]
+        thought = True
+    # The same for channel-format thinking: keep only the tokens that start at or after
+    # the end of the last marker in the joined token text.
+    texts = [getattr(t, "token", "") or "" for t in tokens]
+    cut = _after_last_marker("".join(texts))
+    if cut is not None:
+        start = 0
+        for n, text in enumerate(texts):
+            if start >= cut:
+                tokens = tokens[n:]
+                break
+            start += len(text)
+        else:
+            tokens = []
         thought = True
     if finish == "length":
         # Cut off at the token cap: whatever came out is not an answer.

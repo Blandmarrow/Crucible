@@ -91,6 +91,55 @@ def test_a_reply_without_logprobs_reads_as_none():
     assert yn.read_yes_no(_choice([])).logodds is None
 
 
+_FAVOUR_YES = [("yes", math.log(0.97)), ("no", math.log(0.03))]
+_FAVOUR_NO = [("no", math.log(0.97)), ("yes", math.log(0.03))]
+
+
+def _channel_tokens(open_marker, close_marker):
+    """Thinking that restates the question (its " yes" favours yes), then the marker split
+    across tokens, then the real answer."""
+    return [
+        *[_tok(t, [(t, -0.1)]) for t in open_marker],
+        _tok("Answer", [("Answer", -0.1)]), _tok(" with", [(" with", -0.1)]),
+        _tok(" one", [(" one", -0.1)]), _tok(" word", [(" word", -0.1)]), _tok(",", [(",", -0.1)]),
+        _tok(" yes", [(" yes", _FAVOUR_YES[0][1]), (" no", _FAVOUR_YES[1][1])]),
+        _tok(" or", [(" or", -0.1)]), _tok(" no", [(" no", -0.1)]), _tok(".", [(".", -0.1)]),
+        *[_tok(t, [(t, -0.1)]) for t in close_marker],
+        _tok("no", _FAVOUR_NO),
+    ]
+
+
+def test_channel_format_thinking_is_not_the_answer_muse_glimmer():
+    tokens = _channel_tokens(["to", "=self", "<|message|>"], ["to", "=user", "<|message|>"])
+    content = 'to=self<|message|>Answer with one word, yes or no.to=user<|message|>no'
+    r = yn.read_yes_no(_choice(tokens, content=content))
+    assert r.logodds is not None and r.logodds < 0
+    assert r.thought and yn.thinking_seen(r) and r.answer == "no"
+
+
+def test_harmony_final_channel_is_the_answer():
+    tokens = _channel_tokens(["<|channel|>", "analysis", "<|message|>"],
+                             ["<|end|>", "<|start|>", "assistant", "<|channel|>", "final", "<|message|>"])
+    content = ("<|channel|>analysis<|message|>Answer with one word, yes or no."
+               "<|end|><|start|>assistant<|channel|>final<|message|>no")
+    r = yn.read_yes_no(_choice(tokens, content=content))
+    assert r.logodds is not None and r.logodds < 0
+    assert r.thought and r.answer == "no"
+
+
+def test_a_reply_with_no_marker_reads_as_before():
+    r = yn.read_yes_no(_choice([_tok("yes", _FAVOUR_YES)], content="yes"))
+    assert r.logodds > 0 and not r.thought and r.answer == "yes"
+
+
+def test_the_later_of_think_close_and_a_marker_wins():
+    tokens = [_tok("yes", _FAVOUR_YES), _tok("</think>", [("</think>", -0.01)]),
+              _tok("yes", _FAVOUR_YES), _tok("to=user", [("to=user", -0.1)]),
+              _tok("<|message|>", [("<|message|>", -0.1)]), _tok("no", _FAVOUR_NO)]
+    r = yn.read_yes_no(_choice(tokens, content="</think>yesto=user<|message|>no"))
+    assert r.logodds < 0 and r.thought and r.answer == "no"
+
+
 def test_messages_carry_the_image_and_the_question():
     m = yn.messages("data:image/jpeg;base64,AAA", "a cat")
     assert m[0]["role"] == "system" and m[1]["content"][0]["image_url"]["url"].startswith("data:image/jpeg")
@@ -168,6 +217,28 @@ def test_a_cut_off_reply_is_asked_again_with_room_to_think(fake_llm, tmp_path):
             assert first["max_tokens"] == yn.CAP_OFF and "reasoning_effort" in first
             assert second["max_tokens"] == yn.CAP_THINKING and "reasoning_effort" not in second
             assert "chat_template_kwargs" not in second
+
+    run(scenario())
+
+
+def test_a_channel_format_retry_is_read_past_its_thinking(fake_llm, tmp_path):
+    """Cut off at the cap, then the retry's reply echoes the question inside its thinking:
+    the verdict must be the answer after the marker (a "no"), not the echo's "yes"."""
+    def tok(t, top):
+        return {"token": t, "logprob": top[0][1], "top_logprobs": [{"token": a, "logprob": b} for a, b in top]}
+    echo = [("yes", math.log(0.97)), ("no", math.log(0.03))]
+    answer = [("no", math.log(0.97)), ("yes", math.log(0.03))]
+    logprobs = [tok("to=self<|message|>", [("x", -0.1)]), tok(" yes", echo),
+                tok("to=user", [("x", -0.1)]), tok("<|message|>", [("x", -0.1)]), tok("no", answer)]
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            p = await _provider(env)
+            fake_llm.replies.append(Reply(text="to=self<|message|>", finish_reason="length"))
+            fake_llm.replies.append(Reply(text="to=self<|message|> yesto=user<|message|>no", logprobs=logprobs))
+            r = await _probe(env, p["id"])
+            assert r.status_code == 200 and r.json()["ok"] is True and r.json()["thinking"] == "on"
+            assert r.json()["detail"].startswith("P(yes) 0.03")
 
     run(scenario())
 

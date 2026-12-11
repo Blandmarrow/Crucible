@@ -35,15 +35,15 @@ only the sampled token would score every answer 0, so that is no reading, and th
 fails. A call refused with a 4xx is not charged to a billed budget. The fake LLM (`backend/tests/fake_llm.py`) answers "yes" with logprobs
 whenever a request asks for them.
 
-**Open bug: thinking in a channel format is read as the answer** (found 2026-12-10, from a
-harness reply; not yet reproduced in the app). `muse-glimmer-30b` in LM Studio ignores every
-off switch and writes its thinking into `content` as `to=self<|message|>…`, then its answer
-as `to=user<|message|>no`, with no `</think>` and no reasoning field. Its thinking opens by
-restating the question, `…Answer with one word, yes or no.`, so the first yes/no token is
-that echo's " yes", read at certainty. The probe would then likely pass on the cut-off retry
-and every verdict would be that echo's "yes". The fix is to read past the last
-`to=user<|message|>` as `read_yes_no` already reads past `</think>`, or to make the probe
-fail when the yes/no token it found sits inside a restatement of the question.
+**Channel-format thinking.** Some models write their thinking into `content` with a
+channel marker, with no `</think>` and no reasoning field. `muse-glimmer-30b` in LM Studio
+does: `to=self<|message|>…` for the thinking, then `to=user<|message|>no`. Its thinking
+restates the question, so the first yes/no token was the echo's " yes". `read_yes_no` now
+reads past the last `to=user<|message|>` or `<|channel|>final<|message|>` (Harmony), and
+takes `answer` from after it. A marker spans several tokens, so it is matched on the joined
+token text. Found 2026-12-10 with `muse-glimmer-30b` in LM Studio; fixed 2026-12-11 from the
+recorded reply shape with unit tests only, since the model was deleted and no live check was
+possible.
 
 ## The job
 

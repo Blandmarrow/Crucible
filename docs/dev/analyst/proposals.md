@@ -207,9 +207,10 @@ Undo: the server refuses one only for a note deleted outright, which the live no
 tell from a soft-deleted one. Otherwise the row keeps its outcome, drops the button, and
 shows the server's own refusal text, with `data-undoable="false"`; changed back, the
 button returns. Found in the live check below, where the row offered an Undo that could
-only answer 409. For the same reason a note proposal awaits the notes' refetch before the
-chat's, as a `set` awaits the dataset's: an accepted edit read against the old notes would
-show no Undo for a moment.
+only answer 409. Both checks, this and the out-of-date one, wait while the row's own Accept,
+Reject or Undo settles (`act.isPending`, which holds until every refetch it awaits is back):
+read against half of them, an undone edit flashed "changed since" and an accepted one lost
+its Undo for a moment, whatever order the refetches came back in.
 A pending edit or removal whose note is no longer among the live notes
 (`datasetNotesKey`, `APP_NOTES_KEY`), or reads differently from `target_text`, shows as out
 of date with no buttons, as the server would refuse it. Each action invalidates the chat, the notes scope it touched, the health report

@@ -88,8 +88,8 @@ function ProposalRow({ chatId, datasetId, proposal: p, liveNotes, findings }: {
         if (p.section === "license") invalidateProvenanceScope(qc);
         else qc.invalidateQueries({ queryKey: ["datasets"] });
       } else if (p.op !== "dismiss") {
-        // The notes first, for the same reason: an accepted edit read against the old
-        // notes would show as changed since, with no Undo, for a moment.
+        // Awaited, like every refetch here: the mutation stays pending until they are
+        // all back, and the row's checks wait for that (`settling` below).
         await qc.invalidateQueries({ queryKey: p.section === "about_me" ? APP_NOTES_KEY : datasetNotesKey(datasetId) });
       } else {
         await Promise.all([
@@ -112,7 +112,11 @@ function ProposalRow({ chatId, datasetId, proposal: p, liveNotes, findings }: {
   const finding = p.finding_id ? findings.get(p.finding_id) : undefined;
   // Gone, or changed by hand since: the server would refuse it as out of date too. A
   // finding to dismiss is out of date once it is dismissed and has not resurfaced.
-  const changed = p.status === "pending" && (
+  // While the row's own Accept, Reject or Undo settles, its refetches come back one by
+  // one, and a check read against half of them flickers "out of date" or loses Undo
+  // for a moment, whatever their order. So the checks wait until all are back.
+  const settling = act.isPending;
+  const changed = !settling && p.status === "pending" && (
     field
       ? !!dataset && fieldValue(dataset, field) !== (p.target_text ?? "")
       : p.op === "dismiss"
@@ -127,7 +131,7 @@ function ProposalRow({ chatId, datasetId, proposal: p, liveNotes, findings }: {
   // the notes load.
   const applied = p.applied_item_id ? liveNotes?.get(p.applied_item_id) : undefined;
   const value = (p.new_text ?? "").trim();
-  const undoBlocked = p.status === "accepted" && (
+  const undoBlocked = !settling && p.status === "accepted" && (
     field
       ? !!dataset && fieldValue(dataset, field) !== value
       : p.op === "remove" || !liveNotes

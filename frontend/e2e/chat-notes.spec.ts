@@ -130,9 +130,14 @@ test('analyst chat: a suggested setting is accepted, shown on the Health page, a
     await expect(resolution).toHaveAttribute('data-undoable', 'false')
     await expect(resolution.getByRole('button', { name: 'Undo' })).toHaveCount(0)
     await expect(resolution).toContainText('That setting has been changed since')
+    // Set back, the Undo works again. Clicked rather than looked at: before the dataset
+    // loads after the reload, the row shows an Undo whatever the value.
     await setResolution(1024)
-    await expect(resolution).toHaveAttribute('data-undoable', 'true')
-    await expect(resolution.getByRole('button', { name: 'Undo' })).toHaveCount(1)
+    await resolution.getByRole('button', { name: 'Undo' }).click()
+    await expect(resolution).toHaveAttribute('data-status', 'pending')
+    await expect.poll(async () => (await dataset()).target_resolution).toBeNull()
+    await resolution.getByRole('button', { name: 'Accept' }).click()
+    await expect(resolution).toHaveAttribute('data-status', 'accepted')
 
     await page.goto(`/datasets/${ds.id}/health`)
     await expect(page.getByTestId('goal-card')).toContainText('target 1024 px')

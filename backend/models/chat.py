@@ -226,7 +226,8 @@ class ChatProposal(Base):
 
 class ChatAction(Base):
     """One action a reply proposed in its `crucible-actions` block, run only once the
-    user confirms it, and always after a snapshot (docs/dev/analyst/actions.md).
+    user confirms it, after a snapshot unless the user's setting says not
+    (docs/dev/analyst/actions.md).
 
     The row is the idempotency key: confirming claims it `pending` to `running` with a
     conditional update, so a double click runs it once. `count_at_proposal` is the
@@ -258,6 +259,9 @@ class ChatAction(Base):
     )
     result: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     error: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    # Whether confirm planned a snapshot (follow-up batch D): NULL before it was
+    # confirmed, and on every row confirmed before the setting existed, which all took one.
+    snapshot: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False

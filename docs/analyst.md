@@ -10,7 +10,7 @@ do.
 The **Analyst** page is a chat about the dataset with an AI model you choose. The model reads
 the findings, your goal and your notes, explains what matters most for what you are making,
 and suggests what to do. It never changes the dataset itself: an action it suggests runs only
-when you confirm it, after a snapshot. See
+when you confirm it, after a snapshot unless you turned that off. See
 [Analyst Chat](analyst-chat.md). The Health page and the notes work without it.
 
 Open either from the sidebar, under a dataset (**Health**, **Analyst**), or pick it in a

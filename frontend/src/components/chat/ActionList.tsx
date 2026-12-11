@@ -18,7 +18,7 @@ const ENDED: Partial<Record<Action["status"], string>> = {
 };
 
 /** A reply's proposed actions, each a card that runs nothing until the user confirms,
- *  and then only after a snapshot. See docs/dev/analyst/actions.md § The card. */
+ *  and says first whether it takes a snapshot. See docs/dev/analyst/actions.md § The card. */
 export default function ActionList({ chatId, datasetId, actions, onShowImages }: {
   chatId: string;
   datasetId: string;
@@ -29,7 +29,7 @@ export default function ActionList({ chatId, datasetId, actions, onShowImages }:
   return (
     <section aria-label="Suggested actions" style={{ marginTop: 10 }}>
       <div style={{ fontSize: 12, color: "var(--fg-mute)", marginBottom: 6 }}>
-        Suggested actions. Nothing runs until you confirm, and each takes a snapshot first.
+        Suggested actions. Nothing runs until you confirm.
       </div>
       <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: 6 }}>
         {actions.map((a) => (
@@ -67,8 +67,11 @@ function ActionCard({ chatId, datasetId, action: a, onShowImages }: {
   ]);
   const confirm = useMutation({
     mutationFn: (p: ActionPreview) =>
-      // The detail too: the server refuses checks that changed since the card showed them.
-      chatsApi.confirmAction(chatId, a.id, { expected_count: p.count, choice: resolveChoice(p.choices, picked), detail: p.detail }),
+      // The detail and the snapshot plan too: the server refuses either if it changed
+      // since the card showed it.
+      chatsApi.confirmAction(chatId, a.id, {
+        expected_count: p.count, choice: resolveChoice(p.choices, picked), detail: p.detail, snapshot: p.snapshot,
+      }),
     onSettled: refresh,
     // A count that changed since is refused: the refreshed preview shows the new one.
     onError: (err) => toast.error(apiErrorDetail(err, "Could not run the action")),
@@ -116,7 +119,7 @@ function ActionCard({ chatId, datasetId, action: a, onShowImages }: {
         )
       )}
 
-      {a.status === "running" && <RunningLine chatId={chatId} jobId={a.job_id} />}
+      {a.status === "running" && <RunningLine chatId={chatId} jobId={a.job_id} snapshot={a.snapshot !== false} />}
       {(a.status === "done" || a.status === "partial" || a.status === "failed" || a.status === "stale") && (
         <Outcome datasetId={datasetId} action={a} />
       )}
@@ -195,11 +198,12 @@ function PendingBody({ preview: p, picked, onPick }: {
           </label>
         );
       })}
-      {p.versioning_mode === "manual" && (
-        <div style={{ fontSize: 11.5, color: "var(--fg-mute)" }}>
-          The snapshot reads every file first, so a large dataset waits on it.
-        </div>
-      )}
+      <div style={{ fontSize: 11.5, color: "var(--fg-mute)" }} data-testid="action-snapshot-plan">
+        {p.snapshot
+          ? `A snapshot is taken first, so you can restore what it changes.${
+            p.versioning_mode === "manual" ? " It reads every file first, so a large dataset waits on it." : ""}`
+          : "No snapshot will be taken: turned off in Settings → Analyst."}
+      </div>
       {p.refusals.map((r) => (
         <div key={r} style={{ color: "var(--warn)" }} data-testid="action-refusal">{r}</div>
       ))}
@@ -207,8 +211,8 @@ function PendingBody({ preview: p, picked, onPick }: {
   );
 }
 
-/** The action's own job: the snapshot, then handing the work on. */
-function RunningLine({ chatId, jobId }: { chatId: string; jobId: string | null }) {
+/** The action's own job: the snapshot (when it takes one), then handing the work on. */
+function RunningLine({ chatId, jobId, snapshot }: { chatId: string; jobId: string | null; snapshot: boolean }) {
   const qc = useQueryClient();
   const live = useJobStore((s) => (jobId ? s.activeJobs.get(jobId) : undefined));
   const ended = !!live && TERMINAL_JOB_STATUSES.has(live.status);
@@ -225,7 +229,7 @@ function RunningLine({ chatId, jobId }: { chatId: string; jobId: string | null }
   const percent = live?.status === "running" && live.total > 0 ? ` ${Math.round(live.percent)}%` : "";
   return (
     <div style={{ color: "var(--fg-mute)" }} data-testid="action-running">
-      {ended ? "Finishing…" : live?.status === "pending" ? "Waiting for the job queue…" : `Taking a snapshot…${percent}`}
+      {ended ? "Finishing…" : live?.status === "pending" ? "Waiting for the job queue…" : snapshot ? `Taking a snapshot…${percent}` : "Running…"}
     </div>
   );
 }
@@ -240,6 +244,11 @@ function Outcome({ datasetId, action: a }: { datasetId: string; action: Action }
   return (
     <>
       {a.version_id && <SnapshotLine datasetId={datasetId} versionId={a.version_id} />}
+      {a.snapshot === false && a.status !== "stale" && (
+        <div style={{ color: "var(--fg-mute)" }} data-testid="action-no-snapshot">
+          No snapshot was taken (turned off in Settings → Analyst).
+        </div>
+      )}
       {a.status === "done" && scoreJobId && <HandedOnJobLine jobId={scoreJobId} words={SCORING} />}
       {a.status === "done" && captionJobId && <HandedOnJobLine jobId={captionJobId} words={CAPTIONING} />}
       {a.status === "done" && checkJobId && <HandedOnJobLine jobId={checkJobId} words={CHECKING} />}

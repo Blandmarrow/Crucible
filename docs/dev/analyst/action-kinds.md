@@ -50,7 +50,9 @@ action cannot end `partial`. `detail.folders` names where they go, with counts.
 
 ## `delete_duplicate_copies`
 
-It takes `duplicates`. Its count is the flagged copies, never the finding's groups. The
+It takes `duplicates`, and **takes a snapshot whatever the setting says**
+(`snapshot="always"`, [actions.md](actions.md) § The snapshot setting), as the one action
+that deletes files. Its count is the flagged copies, never the finding's groups. The
 groups come from `quality.get_duplicates`, the Quality page's read, and the delete goes
 through `quality.resolve_duplicates`, the route both of its bulk buttons call, with each
 group's keep and delete ids. Ruling 6 makes the survivor a choice, `keep`:

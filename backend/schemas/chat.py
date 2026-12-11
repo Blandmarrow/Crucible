@@ -99,6 +99,9 @@ class ActionOut(BaseModel):
     version_id: str | None = None
     result: dict | None = None
     error: str | None = None
+    # Whether confirm planned a snapshot; None until confirmed, and on rows confirmed
+    # before the setting existed, which all took one.
+    snapshot: bool | None = None
 
     model_config = {"from_attributes": True}
 
@@ -150,6 +153,9 @@ class ActionPreviewOut(BaseModel):
     # Action-specific facts for the card, e.g. `{"checks": ["technical", "aesthetic"]}`.
     detail: dict = Field(default_factory=dict)
     versioning_mode: str
+    # Whether confirming now would take a snapshot first: the user's setting, or always
+    # for the action that deletes files. The card says which, and sends it back.
+    snapshot: bool = True
     # Why Confirm would be refused now; empty when it would go ahead.
     refusals: list[str] = Field(default_factory=list)
     # The finding has gone since the reply (fixed, dismissed or no longer computed).
@@ -163,6 +169,10 @@ class ActionConfirm(BaseModel):
     # The `detail` the card showed (the checks a score runs). Confirm refuses when it has
     # changed since, so a check the card did not list never runs. The card always sends it.
     detail: dict | None = None
+    # The `snapshot` the card showed. Confirm refuses when the plan has changed since (the
+    # setting turned on or off), so an action never runs with or without a snapshot the
+    # card did not say. Optional, like `detail`; the card always sends it.
+    snapshot: bool | None = None
     # The job's label, in place of "Analyst: <the card's title>", as every route that
     # starts a job takes one (CLAUDE.md § Data flow). The card sends none.
     label: str | None = Field(default=None, max_length=200)

@@ -103,19 +103,29 @@ as a card, such as "Score 40 images with no technical score". There are five:
   have changed, or a duplicate group has lost the image the scan kept (score the technical
   check again to find the groups afresh).
 
-**Every action takes a snapshot first**, so versioning must be on
-([Settings → Versioning](settings.md#versioning)). **Confirm** takes the snapshot and then
-does the work: for a score, a caption or a caption check, it starts that job, and the card
-follows it. If a caption job or a check finishes with some images failed (a provider that is
-down fails them all), the card says how many. A finished check also says how many captions
-may not match, for example "3 of 40 captions may not match". If some
-duplicate files are in use and cannot be deleted, they are kept and the card says how many.
-If you stop the action's job from the top bar before it has changed anything, nothing is
-done: no file is deleted and no job is started, and the card says so. A snapshot it had
-already taken is kept. When it is done, the card names the
-snapshot and links to the Versions page, which opens beside the chat. To undo an action, restore that snapshot there
-([Versioning](versioning.md)); the chat has no undo of its own. The snapshot shows on the
-Versions page as **Analyst action**.
+**An action takes a snapshot first**, so versioning must be on
+([Settings → Versioning](settings.md#versioning)). You can turn this off with **Take a
+snapshot before each action** in [Settings → Analyst](llm-providers.md#analyst): actions then
+run without one, and work with versioning off. Deleting duplicates always takes one. The card
+says before you confirm whether a snapshot will be taken, and if the setting changes after the
+card was shown, Confirm is refused until you check it again.
+
+**Confirm** takes the snapshot, if there is one, and then does the work:
+
+- For a score, a caption or a caption check, it starts that job, and the card follows it. If a
+  caption job or a check finishes with some images failed (a provider that is down fails them
+  all), the card says how many. A finished check also says how many captions may not match,
+  for example "3 of 40 captions may not match".
+- If some duplicate files are in use and cannot be deleted, they are kept and the card says
+  how many.
+- If you stop the action's job from the top bar before it has changed anything, nothing is
+  done: no file is deleted and no job is started, and the card says so. A snapshot it had
+  already taken is kept.
+- When it is done, the card names the snapshot and links to the Versions page, which opens
+  beside the chat. To undo an action, restore that snapshot there
+  ([Versioning](versioning.md)); the chat has no undo of its own. The snapshot shows on the
+  Versions page as **Analyst action**. An action run without a snapshot says so on its card,
+  and has nothing to restore.
 
 If the images changed since the card was shown, Confirm is refused and the card shows the
 new count; check them and confirm again. A suggestion whose finding has gone since (fixed,

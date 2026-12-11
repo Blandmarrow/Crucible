@@ -40,6 +40,10 @@ class ThresholdSettings(Base):
     # characters (follow-up batch A). A free provider is sized by its context window alone,
     # up to analyst_context.LOCAL_CEILING_CHARS. Read by analyst_context.size_budgets.
     analyst_billed_history_chars: Mapped[int] = mapped_column(Integer, nullable=False, server_default="24000")
+    # Whether an analyst action takes a snapshot before it runs (follow-up batch D, ruling 5
+    # of 2026-12-10). Read and pinned at confirm by analyst_actions._snapshot_plan;
+    # `delete_duplicate_copies` snapshots whatever it says.
+    analyst_snapshot_before_action: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="1")
 
     # Secrets, editable from Settings -> API Keys. The column names MUST equal the
     # backend.config.Settings field names of the same secrets: secrets_service uses one

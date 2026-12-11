@@ -28,6 +28,7 @@ export default function AnalystPanel() {
       <Budgets />
       <NotesLimits />
       <BilledHistory />
+      <ActionSnapshots />
       <ProviderPrivacy />
       <div style={{ fontSize: 12, color: "var(--fg-mute)" }}>
         <strong style={{ color: "var(--fg)" }}>Reasoning models need room.</strong> A model that thinks
@@ -239,6 +240,43 @@ function BilledHistory() {
         </span>
         <button className="btn primary" disabled={!changed || save.isPending} onClick={() => save.mutate()}>Save</button>
       </div>
+    </section>
+  );
+}
+
+/** Whether an analyst action takes a snapshot before it runs (docs/dev/analyst/actions.md
+ *  § Preview, confirm, reject and undo). Saved at once, like a provider's switches. */
+function ActionSnapshots() {
+  const qc = useQueryClient();
+  const uid = useId();
+  const { data: thresholds } = useQuery({ queryKey: ["settings", "thresholds"], queryFn: settingsApi.getThresholds, staleTime: 60_000 });
+  const save = useMutation({
+    mutationFn: (on: boolean) => settingsApi.updateThresholds({ analyst_snapshot_before_action: on }),
+    onSuccess: (data) => {
+      qc.setQueryData(["settings", "thresholds"], data);
+      // A pending card says whether its action will take one.
+      qc.invalidateQueries({ queryKey: ["chat-action-preview"] });
+    },
+    onError: (err) => toast.error(apiErrorDetail(err, "Could not save the snapshot setting")),
+  });
+  return (
+    <section>
+      <h3 style={{ fontSize: 13, fontWeight: 600, margin: "0 0 4px" }}>Snapshots before actions</h3>
+      <p style={{ fontSize: 12, color: "var(--fg-mute)", margin: "0 0 10px" }}>
+        A snapshot lets you restore what an analyst action changed, from the Versions page. It needs
+        versioning on, and each one adds a version. Off, actions run without one and work with
+        versioning off. Deleting duplicates always takes one, since it deletes files.
+      </p>
+      <label htmlFor={`${uid}-snapshot`} style={{ display: "flex", gap: 6, alignItems: "center", fontSize: 12.5 }}>
+        <input
+          id={`${uid}-snapshot`}
+          type="checkbox"
+          checked={thresholds?.analyst_snapshot_before_action ?? true}
+          disabled={!thresholds || save.isPending}
+          onChange={(e) => save.mutate(e.target.checked)}
+        />
+        Take a snapshot before each action
+      </label>
     </section>
   );
 }

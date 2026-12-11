@@ -79,6 +79,18 @@ once it has left the dataset), a filter's spec and words. The page fetches them 
 chat (`GET /chats/{id}`) and again on each `tool_result` event, so a number is known before
 the reply text that cites it arrives. The chips are in [chat-ui.md](chat-ui.md).
 
+## The live check (2026-12-11)
+
+On a throwaway instance with Gemini 2.5 Flash and six synthetic images, a reply counted
+the uncaptioned images and cited `[[filter:1]]`, sampled their captions and cited
+`[[image:1]]` and `[[image:2]]`. The filter chip ("2 images · uncaptioned · Open in
+gallery") opened the gallery in a pane beside the chat on exactly those two, through the
+gallery's own caption control; the image chip opened the first one's detail view beside
+it. With File names and Prompts turned off for the chat, `get_image` on image 1 sent no
+file name and said "Not shared in this chat: 1 file names" for its subfolder, and the
+reply's manifest no longer listed file names. Prompts withheld is covered by the tests
+only: image 1 carried none.
+
 ## Tests
 
 `backend/tests/test_analyst_refs.py`: numbering per chat and per kind, the same number on a

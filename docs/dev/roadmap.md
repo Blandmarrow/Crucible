@@ -32,24 +32,20 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-11, batch B3 in review)
+## Next session (updated 2026-12-11, batch B closed)
 
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
-docs included, until the whole feature is done.
+docs included, until the whole feature is done. Batch B is merged (PRs #230 to #232) and
+live-checked in the app (`docs/dev/analyst/refs.md` § The live check).
 
-1. **Batch B3 is PR #232** into `feat/analyst`, from `feat/analyst-b3-breakdown`:
-   `breakdown`, the context's "Also here" line, two trial conversations. The Opus review's
-   findings are fixed in it; merge once CI is green. That closes batch B.
-2. **A live check of B in the app**, still to do: on a throwaway instance with the Gemini
-   provider, watch image and filter chips open the right image and gallery view, and a
-   detail held back with its box off. The trials ran through the API only.
-3. **Deferred until the GPU is free** (the user's call of 2026-12-10): the trials on Qwen 4
+1. **Deferred until the GPU is free** (the user's call of 2026-12-10): the trials on Qwen 4
    (Strata) and a small LM Studio model, now with batch B's two conversations, a live
    accept and undo of batch C, and batch A's recall trial at 24k, 48k and 96k, which fixes
    `LOCAL_CEILING_CHARS` (`docs/dev/analyst/trials.md`).
-4. **Then batch D**, the action framework and labels, on B's image and filter numbers; and
+2. **Then design batch D** with the user, the action framework and labels, on B's image and
+   filter numbers; and
    the `muse-glimmer-30b` yes/no bug under Now, to reproduce first.
-5. **Only then the final PR from `feat/analyst` to `main`**: re-audit the docs changed since
+3. **Only then the final PR from `feat/analyst` to `main`**: re-audit the docs changed since
    commit `035de0f`, then `qa-smoke`, and archive M12 into one Landed line. Merge `main` into
    `feat/analyst` regularly, with `python scripts/check_migrations.py` after each. The
    previous blocks are in [roadmap-archive/handoff-2026-12-11.md](roadmap-archive/handoff-2026-12-11.md).

@@ -9,6 +9,23 @@ entry's Watch-for missed. Newest first. These paragraphs were written in that fi
 "recorded above" in them means its intro and its queue entries. The lessons a future split
 needs are in the `doc-maintenance` skill, § Splitting an oversized doc.
 
+Three splits ran on 2026-12-11 on `feat/analyst-e0-splits`, as the first step of follow-up batch
+E, which was about to append to all three. `docs/dev/analyst/trials.md`: § Results (with § Batch D,
+four runs each) and § Observations moved word for word to `docs/dev/analyst/trial-results.md`, with a
+`# Title`, a status line and an intro, and a row in `docs/dev/analyst.md`'s routing table; 1,488 words
+stayed and about 2,450 moved (70%, over the 60% target, as the entry foresaw; the wide per-date table
+is the next seam). The seam held, and four `§ Observations` and `§ Batch D` pointers became
+cross-file. `docs/dev/decisions/21-dataset-analyst.md`: **the seam was re-cut.** The entry measured the
+follow-up amendments at about 1,500 words, but they had grown to 2,267 by then (65%), so they went to
+two files along subsystem lines: the review of 2026-12-10 with batches A, B and C (what the chat sees)
+to `21-dataset-analyst-followups.md` (1,810 words), and batch D, then E (what the chat does) to
+`21-dataset-analyst-followup-actions.md` (658 before E's amendment). The record kept 1,401 words and
+one pointer line, and `docs/dev/decisions.md`'s § 21 links both. No doc cited the moved amendments by
+path. `docs/analyst-chat.md`: § What gets sent, § Tools, § How full the context is and § Budgets moved
+to `docs/analyst-context.md` ("What the Analyst Sees", 1,550 words, 62%), leaving 1,218 and a short
+pointer section; the four inbound anchors the entry named were repointed, plus a `§ What gets sent`
+pointer in the trial results it did not name, and a README Docs row added.
+
 `docs/dev/analyst/actions.md` was split on 2026-12-11 on `feat/analyst-d2-scopes-labels`, as the
 first step of follow-up batch D2, which was about to add scopes, inline actions and Undo to it. § The
 job with § Stopping the job and § Two actions on one finding moved word for word to

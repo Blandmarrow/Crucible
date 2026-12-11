@@ -78,7 +78,7 @@ ruling); the model calls a tool again if it needs the data. The images and filte
 showed keep their numbers, though, which `_run_tools` commits after each call, so a
 later reply can still cite `[[image:12]]` ([refs.md](refs.md)). `TOOLS_PROMPT` says so
 (D4): a model that saw its own earlier number with no result behind it said it had made
-the number up ([trials.md](trials.md) § Observations).
+the number up ([trial-results.md](trial-results.md) § Observations).
 
 **But the reply's manifest learns what its tools sent.** `_run_tools` merges each result's
 categories into the reply's `context_manifest` (`sent`, `chars`, `items`, and the

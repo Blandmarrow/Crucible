@@ -47,7 +47,7 @@ you change an accepted value or dismissal by hand, its card says so and offers n
 put the value back and the **Undo** returns.
 
 The analyst is offered these only for what its chat is shown, and suggests nothing else. It needs **Name and goal** in
-[What gets sent](analyst-chat.md#what-gets-sent) to suggest a goal, and **Numbers** to
+[What gets sent](analyst-context.md#what-gets-sent) to suggest a goal, and **Numbers** to
 suggest the rest. A custom licence's text is never sent: the analyst is told
 only that the dataset has one.
 

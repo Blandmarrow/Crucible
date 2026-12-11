@@ -204,7 +204,9 @@ def test_provider_privacy_defaults_override_and_reset(tmp_path):
             assert r.status_code == 422
             remote = await _provider(env, "remote", base_url="https://api.example.com/v1",
                                      analyst_privacy={"captions": True})
-            assert {c for c, v in remote["analyst_privacy_effective"].items() if v} == {"numbers", "captions"}
+            # Prompts came later and follows Captions in a set saved without it.
+            assert {c for c, v in remote["analyst_privacy_effective"].items() if v} == {
+                "numbers", "captions", "prompts"}
 
     run(scenario())
 
@@ -266,3 +268,10 @@ def test_a_set_saved_before_sources_existed_keeps_its_narrowing():
     narrowed = SimpleNamespace(privacy={c: c == "numbers" for c in old})
     assert effective_privacy(row, narrowed)[0]["sources"] is False
     assert effective_privacy(row, None)[0]["sources"] is True
+
+    # `prompts` (batch B) follows Captions the same way.
+    assert prov(None)["prompts"] is True
+    assert prov({c: c == "numbers" for c in old})["prompts"] is False
+    assert prov({"captions": False})["prompts"] is False
+    assert prov({"captions": False, "prompts": True})["prompts"] is True  # said outright
+    assert effective_privacy(row, narrowed)[0]["prompts"] is False

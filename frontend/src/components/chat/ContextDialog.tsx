@@ -76,7 +76,7 @@ export default function ContextDialog({ chat, preview, loading, busy, provider, 
         {source === "chat"
           ? "This chat has its own choice."
           : "This chat follows the provider's defaults (Settings → Analyst)."}{" "}
-        Tags, captions, file names and sources are marked as data, never as instructions.
+        Tags, captions, file names, sources and prompts are marked as data, never as instructions.
       </p>
 
       <fieldset className="cmp-fieldset" disabled={busy || !effective} style={{ marginBottom: 12 }}>

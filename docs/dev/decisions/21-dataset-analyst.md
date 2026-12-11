@@ -224,3 +224,35 @@
     6. **The preview and the send detect the window before building and size alike**; the
        manifest records what a send used, so a window that changed between the two leaves
        the record true.
+  - **2026-12-11, by the user: batch B, the read tools.** The design the user approved for
+    ruling 6, built in follow-up batch B in three PRs (records:
+    `docs/dev/analyst/refs.md`, `docs/dev/analyst/tool-registry.md`):
+    1. **Images and filters get numbers per chat, not per reply.** A tool numbers what it
+       shows, `[[image:N]]` and `[[filter:N]]`, and the reply cites them as it cites
+       findings. History carries a reply's text but never its tool results, so a number
+       must keep its meaning for the whole chat; D's label action and F's `view_images`
+       name images by the same numbers. Only a number the chat gave out resolves, and no
+       foreign key ties it to the image, so a restore that brings an image back under its
+       old id revives its number.
+    2. **`get_image` reads one image in full** under Numbers alone, each detail in its own
+       category. **`count_images`** numbers a filter and the reply shows it as a chip that
+       opens the gallery, in Crucible's words, never the model's.
+    3. **`sample_captions` pages** through a fixed shuffle inside each caption-length band,
+       so pages never repeat and each still spans short and long captions.
+    4. **Subfolder, label and detection-class filters**, gated like `search`: a subfolder
+       needs File names, a label or class needs Tags, since a match count can find text
+       one guess at a time.
+    5. **One `breakdown(by=…)` tool** for the small views (subfolders, labels, detection
+       classes, edits, captioning models, frames per video, generated images) rather than
+       seven, since small models handle fewer tools better.
+    6. **Categories:** subfolder names go under File names, as part of a path; label and
+       detection class names under Tags; generation prompts get a new **Prompts** category,
+       which follows Captions in a set saved before it. Rejected: a category each for
+       subfolders and labels, which would double the sentinel test for little gain.
+    7. **"At least N generated"** counts generation metadata and the ComfyUI synthetic
+       stamp only. The `has_ai_artifacts` flag is a scorer's guess, reported on its own
+       line, and the result says that no sign is not proof an image is real. This narrows
+       ruling 6's wording of 2026-12-10, which listed all three signals together.
+    8. **Tools only, plus one line in the context** naming how many subfolders, labels,
+       detections, video frames and generated images there are, so a model knows when a
+       breakdown is worth calling. No new context sections.

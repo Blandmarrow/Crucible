@@ -31,7 +31,7 @@ from backend.services.analyst_context import (
 )
 from backend.tests.conftest import API, api_env, png_bytes, run, upload_image
 
-TOGGLES = ("numbers", "identity", "notes", "tags", "captions", "file_names", "sources")
+TOGGLES = ("numbers", "identity", "notes", "tags", "captions", "file_names", "sources", "prompts")
 ALL_ON = {c: c != "images" for c in PRIVACY_CATEGORIES}
 # Sentinels in columns build_context never reads: they must never appear.
 NEVER = ("PROVSENT", "SUBSENT", "LICSENT")
@@ -148,9 +148,10 @@ def test_privacy_every_toggle_combination(tmp_path):
                 assert built.manifest.history_withheld == (0 if all(on.values()) else 1), label
 
                 assert built.manifest.privacy_source == ("provider" if via_provider else "chat")
-                # Sources have no context section: only the `source_stats` tool sends them.
+                # Sources and prompts have no context section: only tools send them.
                 for cat in TOGGLES:
-                    assert built.manifest.categories[cat].sent == (on[cat] and cat != "sources"), (label, cat)
+                    assert built.manifest.categories[cat].sent == (
+                        on[cat] and cat not in ("sources", "prompts")), (label, cat)
                 assert built.manifest.categories["images"].sent is False
                 # The delta needs the summary, and the summary is a Numbers fact.
                 assert (built.findings_summary is not None) == on["numbers"], label

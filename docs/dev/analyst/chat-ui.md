@@ -88,7 +88,7 @@ each pane's chat, is saved and restored on reload, the first pane's included
 ## Rendering a reply
 
 `ChatMarkdown` renders with `react-markdown` 10.1.0 and `remark-gfm` 4.0.1, both pinned to
-an exact version (the user's ruling of 2026-11-18). Three rules:
+an exact version (the user's ruling of 2026-11-18). Four rules:
 
 - **Raw HTML is never rendered.** react-markdown escapes it unless a raw plugin is added, and
   none is. Do not add `rehype-raw`.
@@ -101,6 +101,24 @@ an exact version (the user's ruling of 2026-11-18). Three rules:
   becomes a link to `#crucible-finding-id`, which the `a` component renders as a badge built
   from the report's data. An unknown id stays as typed. A model that writes that link
   itself only gets the same chip, since the chip's text is Crucible's.
+- **An image or filter number is a chip only if the chat gave it out** (batch B,
+  [refs.md](refs.md)). `[[image:N]]` and `[[filter:N]]` are looked up in the chat's `refs`,
+  provided by `ChatPage` through `ChatRefsProvider` (`chatRefIndex.ts`), and become
+  `#crucible-image-N` and `#crucible-filter-N` links that the `a` component renders as
+  `ImageRefChip` and `FilterRefChip` (`chatRefs.tsx`). An unknown number stays as typed.
+  - The image chip's thumbnail is Crucible's own `<img>` from `thumbnailUrl`, not a markdown
+    image, so the rule above still holds. It opens the detail view beside the chat
+    (`useOpenBeside` with `split`); an image that has left the dataset reads "gone" and
+    opens nothing.
+  - The filter chip reads `describe_filter`'s words and a live count under
+    `imagesCountKey`, so it refreshes when images change. It opens the gallery through the
+    `?filter=` link, beside the chat, with its label cut to the link's 200 characters. A
+    filter with no keys is the whole dataset, which a link cannot carry
+    (`sanitizeFilterLink` refuses an empty one), so it opens the gallery as it is. A
+    `captioned`, `search` or `quality_flag` key lands in the gallery's own control rather
+    than the link chip (`docs/dev/gallery/state.md` § The `?filter=` deep link).
+  - `chatStore` invalidates the chat on each `tool_result` as well as at the end, so a
+    number is known before the text that cites it streams in.
 
 The **Related findings** strip under a reply is `related_findings` (`sending.md` § Finding
 references and the strip) mapped through the current report, as compact `FindingCard`s.
@@ -120,7 +138,8 @@ has no `error_detail`. The model and the token counts sit under it.
 `ToolCalls` sits above a reply's text (M12 phase 3, `tool-loop.md`). Each stored call is a
 `<details>` keyed on its row `id`, never its `call_id`, which a server that sends no ids
 repeats across rounds. Its summary says in words what was looked up ("Read captions for
-low_resolution", from the tool's name and arguments; an unknown tool shows its name). A
+low_resolution", "Looked at image 4", from the tool's name and arguments; an unknown tool
+shows its name). A
 failed call says so. Opened, it shows the exact `result_text` sent to the model and the
 categories it carried, so the transparency of "What gets sent" reaches the tools. The
 model's arguments are shown as text, quoted and cut to 60 characters, never trusted.

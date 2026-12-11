@@ -38,6 +38,13 @@ function describeCall(name: string, raw: string): string {
       if (id) return `Read captions for ${id}`;
       return a.filter ? "Read captions matching a filter" : "Read sample captions";
     }
+    case "count_images":
+      return "Counted the images a filter selects";
+    case "get_image": {
+      const name = quoted(a.file_name);
+      if (name) return `Looked at ${name}`;
+      return typeof a.image === "number" ? `Looked at image ${a.image}` : "Looked at an image";
+    }
     case "tag_stats": {
       const text = quoted(a.contains);
       return text ? `Counted tags containing “${text}”` : "Counted tags";

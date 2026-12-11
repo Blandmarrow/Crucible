@@ -151,14 +151,26 @@ Notes on the choices:
 - **`breakdown` is one tool with seven views**, not seven tools (decision 21's batch B
   amendment): small models handle fewer tools better. It needs numbers only; each name
   goes under its own category, so with Numbers alone it still answers with the counts. A
-  subfolder's count is the images directly in it; the video view also counts frames whose
-  video was deleted since (lineage NULLed, timestamp kept). **`generated` counts signs,
-  never verdicts**: "at least N" is generation metadata in the file
-  (`images._HAS_GENERATION_METADATA`'s test) or an effective `synthetic` licence (ComfyUI's
-  stamp, or the dataset's default), while `has_ai_artifacts` is the scorer's guess and is
-  reported on its own line, uncounted, and the result says no sign is no proof an image is
-  real. The same module's `summary_line` is the context's "Also here: …" line
-  ([chat.md](chat.md) § The categories).
+  subfolder's count is the images directly in it. A label or class counts images, not
+  rows, so two detections on one image count once. The video view also counts frames
+  whose video is not in this dataset: deleted since, or the frame was copied or moved in
+  (both NULL the lineage and keep the timestamp). `captioned_by` keeps `manual`, `import`
+  and `comfyui` apart from the models, since they are not one.
+- **`generated` counts signs, never verdicts.** "At least N" is a generator's own
+  metadata in the file (`source` `a1111` or `comfyui`, or a `prompt` key), narrower than
+  the gallery's "has metadata", which also holds a PNG comment or an EXIF UserComment that
+  cameras and editors write; or an effective `synthetic` licence (ComfyUI's stamp, or the
+  dataset's default), ignoring case and spaces as `source_stats`'s `normalize_license`
+  does. The result says no sign is no proof an image is real. **`has_ai_artifacts` is not
+  counted, and the result says why**: it marks a captioner's leftovers in the caption text
+  (`caption_service`), not anything about the image. The batch B plan read it as an image
+  scorer's guess; the review of 2026-12-11 caught that (decision 21's batch B amendment,
+  item 7). `get_image` likewise calls a `source: unknown` block "a text comment".
+- **`summary_line` is the context's "Also here: …" line** ([chat.md](chat.md) § The
+  categories). It runs on every context build, each send and each preview, so it is cached
+  whole on `_summary_validator`: the image validator, the dataset's default licence, and a
+  count and max over `image_labels`, `detections` and the dataset's videos, whose rows do
+  not touch the image rows. A miss scans through the Stats index pin (`_stats_scan`).
 - **`count_images` is how a reply links to a set of images.** It numbers the filter, and
   the reply's `[[filter:N]]` becomes a chip that opens the gallery ([refs.md](refs.md)).
 - **`source_stats` needs only `numbers`, and sends names under `sources`.** A license
@@ -206,7 +218,10 @@ Notes on the choices:
 - The new filters through the tools, the raw keys refused, an unknown label, the chip's
   words, and paging (`test_the_new_filters_and_paging`, `test_stratified_page_spans_every_stratum`);
   the sentinel test gates each new filter on its category.
-- Each `breakdown` view's counts, a view under numbers alone, and the context's line
-  (`test_breakdown_counts_each_view`); the sentinel test runs the five views that name things.
+- Each `breakdown` view's counts with the cases a naive count gets wrong (two detections
+  or labels on one image, a frame copied in, a camera's comment, a legacy licence spelling,
+  a hand-typed caption, the tails), a view under numbers alone, and the context's line
+  refreshing on a label alone (`test_breakdown_counts_each_view`); the sentinel test runs
+  the five views that name things.
 - `get_image` sending each detail under its own category, and with Numbers alone.
 - The numbering itself is `backend/tests/test_analyst_refs.py` ([refs.md](refs.md)).

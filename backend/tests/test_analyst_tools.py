@@ -564,51 +564,80 @@ def test_stratified_page_spans_every_stratum():
 
 def test_breakdown_counts_each_view(tmp_path):
     """Each view's counts on the seeded dataset (five images: four seeded, one added after
-    the first snapshot), and the context's one line of them."""
+    the first snapshot), with the cases that trip a naive count: two detections or two
+    labels on one image, a frame whose video is elsewhere, a file comment that is no sign
+    of generation, a legacy licence spelling, a hand-typed caption, and the context's line
+    refreshing when only a label changes."""
     async def scenario():
         async with api_env(tmp_path) as env:
             ds_id, _first, _f = await _seed(env)
             async with env.Session() as db:
                 rows = {i.filename: i for i in (await db.execute(
                     select(Image).where(Image.dataset_id == ds_id))).scalars()}
-                rows["filesent_0.png"].license = "synthetic"
+                img3 = rows["filesent_3.png"]
+                second = Label(name="second_label")
+                db.add(second)
+                await db.flush()
+                db.add_all([ImageLabel(image_id=img3.id, label_id=second.id),
+                            Detection(image_id=img3.id, label="DETSENT_class", bbox=[0, 0, 1, 1], model="m", task="t")])
+                rows["filesent_0.png"].license = " Synthetic"
                 rows["filesent_0.png"].captioned_by = "florence-2-large"
+                rows["filesent_1.png"].captioned_by = "manual"
                 rows["filesent_1.png"].processing_history = [{"op": "crop", "at": "x"}, {"op": "resize", "at": "y"},
                                                              {"op": "crop", "at": "z"}]
+                # A camera's comment: stored, and no sign of generation.
+                rows["filesent_2.png"].generation_metadata = {"source": "unknown", "raw": "Shot on a phone"}
                 rows["filesent_2.png"].quality_flags = {"has_ai_artifacts": True}
+                # A frame copied in from another dataset: no video here, its timestamp kept.
+                rows["filesent_new.png"].source_timestamp_ms = 2000
                 await db.commit()
-            view = lambda by: _run(env, ds_id, "breakdown", {"by": by}, ALL_ON)  # noqa: E731
+            view = lambda by, limit=20: _run(env, ds_id, "breakdown", {"by": by, "limit": limit}, ALL_ON)  # noqa: E731
 
             sub = (await view("subfolder")).text
-            assert "1 subfolders; 4 images sit in the top-level folder" in sub and "Subfolder: SUBSENT (1 images)" in sub
+            assert "Images in the dataset: 5" in sub
+            assert "1 subfolder; 4 images in the top-level folder" in sub and "Subfolder: SUBSENT (1 image)" in sub
             lab = (await view("label")).text
-            assert "1 labels in use; 1 images carry at least one, 4 none" in lab and "Label: LABSENT_label (1 images)" in lab
+            assert "2 labels in use. Images with at least one: 1; with none: 4." in lab
+            assert "Label: LABSENT_label (1 image)" in lab and "Label: second_label (1 image)" in lab
+            assert "1 more labels covering 1 image." in (await view("label", 1)).text
             det = (await view("detection_class")).text
-            assert "1 images have at least one detection, 4 none" in det and "Detected: DETSENT_class (1 images)" in det
+            # Two detections of one class on one image: one image.
+            assert "Images with at least one detection: 1; with none: 4." in det and "DETSENT_class (1 image)" in det
             edits = (await view("edits")).text
-            assert "1 images have been edited in place" in edits and "Edit: crop (1 images, 2 times)" in edits
-            assert edits.index("crop") < edits.index("resize")
+            assert "Images edited in place (cropped, resized, upscaled and so on): 1; not edited: 4." in edits
+            assert "Edit: crop (1 image, 2 times)" in edits and edits.index("crop") < edits.index("resize")
+            assert "1 more kinds of edit" in (await view("edits", 1)).text
             cap = (await view("captioned_by")).text
-            assert "4 images are captioned: 1 models named, and 3 captions with no model" in cap
-            assert "Captioned by: florence-2-large (1 images)" in cap
+            assert "Captioned images: 4. By a captioning model: 1, from 1 model." in cap
+            assert "Captions typed or edited by hand: 1." in cap and "Captions with no source recorded" in cap
+            assert "Captioned by: florence-2-large (1 image)" in cap and "Captioned by: manual" not in cap
             vid = (await view("video_frames")).text
-            assert "1 images are frames taken from videos: from 1 videos still here" in vid
-            assert "Video: VIDSENT_clip.mp4 (1 frames)" in vid
+            assert "Frames taken from videos: 2, from 1 video here, and 1 whose video is not in this dataset" in vid
+            assert "Video: VIDSENT_clip.mp4 (1 frame)" in vid
             gen = (await view("generated")).text
-            assert "At least 2 images show they were generated: 1 carry generation metadata" in gen
-            assert "1 are licensed as synthetic" in gen and "1 images are flagged has_ai_artifacts" in gen
-            assert "not proof it is real" in gen
+            # filesent_3's A1111 block and filesent_0's " Synthetic"; the comment is no sign.
+            assert "Images that show they were generated: at least 2." in gen
+            assert "prompt in the file: 1." in gen and "default): 1." in gen
+            assert "has_ai_artifacts quality flag is about the caption text" in gen and "not proof it is real" in gen
 
             # Names withheld under numbers alone; the counts still go.
             bare = await _run(env, ds_id, "breakdown", {"by": "label"}, _privacy({"numbers"}))
-            assert "1 labels in use" in bare.text and "LABSENT" not in bare.text and "1 tags" in bare.text
+            assert "2 labels in use" in bare.text and "LABSENT" not in bare.text and "2 tags" in bare.text
 
-            # The context's line: counts only.
+            # The context's line: counts only, and a label alone refreshes it.
             from backend.services.analyst_breakdown import summary_line
 
+            async def line():
+                async with env.Session() as db:
+                    return await summary_line(db, await db.get(Dataset, ds_id))
+            assert await line() == ("Also here: 1 subfolder, 2 labels in use, 1 image with detections, "
+                                    "2 video frames, at least 2 generated images.")
             async with env.Session() as db:
-                line = await summary_line(db, await db.get(Dataset, ds_id))
-            assert line == ("Also here: 1 subfolder, 1 label in use, 1 images with detections, "
-                            "1 frames from 1 video, at least 2 generated images.")
+                third = Label(name="third")
+                db.add(third)
+                await db.flush()
+                db.add(ImageLabel(image_id=rows["filesent_0.png"].id, label_id=third.id))
+                await db.commit()
+            assert "3 labels in use" in await line()
 
     run(scenario())

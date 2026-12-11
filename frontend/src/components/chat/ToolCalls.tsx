@@ -61,7 +61,8 @@ function describeCall(name: string, raw: string): string {
       return text ? `Counted tags containing “${text}”` : "Counted tags";
     }
     case "breakdown": {
-      const by = typeof a.by === "string" ? BREAKDOWN_WORDS[a.by] : undefined;
+      // Own keys only: a model's `by: "constructor"` must not find the prototype's.
+      const by = typeof a.by === "string" && Object.hasOwn(BREAKDOWN_WORDS, a.by) ? BREAKDOWN_WORDS[a.by] : undefined;
       return by ? `Counted images by ${by}` : "Counted images";
     }
     case "compare_snapshot":

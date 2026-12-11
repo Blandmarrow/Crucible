@@ -40,6 +40,7 @@ from backend.models import Dataset, Image
 from backend.models.versioning import DatasetVersion
 from backend.schemas.health import FilterSpec
 from backend.services import analyst_refs, health_service, version_service
+from backend.services.analyst_breakdown import VIEWS as _VIEWS
 from backend.services.analyst_context import (
     ContextItem,
     ToolRender,
@@ -590,8 +591,13 @@ async def _get_image(db: AsyncSession, ds: Dataset, args: GetImageArgs, ctx: Too
 
     meta = img.generation_metadata if isinstance(img.generation_metadata, dict) else {}
     if meta:
-        made = {"a1111": "an A1111-style tool", "comfyui": "ComfyUI"}.get(str(meta.get("source")), "an image generator")
-        items.append(ContextItem("numbers", f"The file carries generation metadata from {made}.", own=True))
+        # A PNG comment or an EXIF UserComment is stored as `source: unknown`; cameras and
+        # editors write those, so only a generator's own block is called one.
+        made = {"a1111": "an A1111-style tool", "comfyui": "ComfyUI"}.get(str(meta.get("source")))
+        items.append(ContextItem("numbers", (
+            f"The file carries generation metadata from {made}." if made else
+            "The file carries a text comment, which a generator, a camera or an editor may have written."),
+            own=True))
         for key, words in _PROMPT_KEYS:
             text = meta.get(key)
             if isinstance(text, str) and text.strip():
@@ -772,7 +778,8 @@ BREAKDOWN_MAX = 50
 
 
 class BreakdownArgs(_Args):
-    by: Literal["subfolder", "label", "detection_class", "edits", "captioned_by", "video_frames", "generated"]
+    # `Literal` over a tuple is the same as listing its values: one list, three uses.
+    by: Literal[_VIEWS]  # type: ignore[valid-type]
     limit: int = Field(default=20, ge=1, le=BREAKDOWN_MAX)
 
 
@@ -899,9 +906,7 @@ TOOLS: dict[str, Tool] = {t.name: t for t in (
                     "per source video), or generated (images that show signs of being AI-generated). Names "
                     "found here can be used in a filter.",
         parameters=_object({
-            "by": {"type": "string", "enum": ["subfolder", "label", "detection_class", "edits", "captioned_by",
-                                              "video_frames", "generated"],
-                   "description": "What to count by."},
+            "by": {"type": "string", "enum": list(_VIEWS), "description": "What to count by."},
             "limit": {**_LIMIT, "maximum": BREAKDOWN_MAX, "description": "How many groups to list (default 20)."},
         }, ("by",)),
         args=BreakdownArgs, needs=frozenset({"numbers"}), handler=_breakdown,

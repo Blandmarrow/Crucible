@@ -113,9 +113,9 @@ sent**. The analyst can look up:
   detected objects, source and licence, and the prompts it was generated from;
 - tag counts, or the tags containing some text;
 - image counts by subfolder, label, detected object, in-place edit, captioning model or
-  source video, and how many images show signs of being generated. "At least" is meant:
-  an image with no sign may still be generated, since metadata is often stripped, and the
-  artifact scorer's guess is listed apart;
+  source video, and how many images show signs of being generated: a generator's
+  metadata in the file, or a synthetic licence. "At least" is meant: an image with no sign
+  may still be generated, since metadata is often stripped;
 - how many images come from each source and carry each license, counting a dataset's default
   for images that have none of their own, and images in `rejects/` too;
 - the dataset's snapshots, and what changed since one.

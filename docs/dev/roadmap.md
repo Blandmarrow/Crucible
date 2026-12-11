@@ -32,24 +32,23 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-11, batch B2 in review)
+## Next session (updated 2026-12-11, batch B3 in review)
 
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done.
 
-1. **Batch B2 is PR #231** into `feat/analyst`, from `feat/analyst-b2-filters`: subfolder,
-   label and detection-class filters with their privacy gate, the gallery link learning
-   them, `sample_captions` paging. The Opus review's findings are fixed in it; merge once
-   CI is green.
-2. **Then B3**: `breakdown(by=…)`, the context line, and a trial run. The plan is decision
-   21's batch B amendment; the unknown-label answer should then point at
-   `breakdown(by="label")` for the names.
-3. **Deferred until the GPU is free** (the user's call of 2026-12-10): batch C's trials on
-   Qwen 4 (Strata) and a small LM Studio model, with a live accept and undo in the app; and
-   batch A's recall trial, `scripts/analyst_trials.py --history-chars` at 24k, 48k and 96k,
-   which fixes `LOCAL_CEILING_CHARS` (`docs/dev/analyst/trials.md` § History recall).
-4. **The `muse-glimmer-30b` yes/no bug under Now**: reproduce it in the app first; whether
-   it blocks the final PR is the user's call.
+1. **Batch B3 is PR #232** into `feat/analyst`, from `feat/analyst-b3-breakdown`:
+   `breakdown`, the context's "Also here" line, two trial conversations. The Opus review's
+   findings are fixed in it; merge once CI is green. That closes batch B.
+2. **A live check of B in the app**, still to do: on a throwaway instance with the Gemini
+   provider, watch image and filter chips open the right image and gallery view, and a
+   detail held back with its box off. The trials ran through the API only.
+3. **Deferred until the GPU is free** (the user's call of 2026-12-10): the trials on Qwen 4
+   (Strata) and a small LM Studio model, now with batch B's two conversations, a live
+   accept and undo of batch C, and batch A's recall trial at 24k, 48k and 96k, which fixes
+   `LOCAL_CEILING_CHARS` (`docs/dev/analyst/trials.md`).
+4. **Then batch D**, the action framework and labels, on B's image and filter numbers; and
+   the `muse-glimmer-30b` yes/no bug under Now, to reproduce first.
 5. **Only then the final PR from `feat/analyst` to `main`**: re-audit the docs changed since
    commit `035de0f`, then `qa-smoke`, and archive M12 into one Landed line. Merge `main` into
    `feat/analyst` regularly, with `python scripts/check_migrations.py` after each. The
@@ -201,7 +200,7 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
     cap in Settings → Analyst (record: `docs/dev/analyst/chat.md` § Sizing to the window;
     rulings in decision 21's batch A amendment): PR #229 into `feat/analyst`, 2026-12-10.
     The recall trial that fixes `LOCAL_CEILING_CHARS` is deferred under Next session.
-  - [ ] B, the read tools (ruling 6). First, image numbers the server resolves, as it does
+  - [x] B, the read tools (ruling 6). First, image numbers the server resolves, as it does
     note numbers, which the label action, `get_image` and `view_images` all name images by.
     Then `get_image`; a tool that returns a filter's count as a gallery link chip, so the app
     finds and the model picks the filter; paging on `sample_captions`, whose same filter now
@@ -216,7 +215,10 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
     - [x] B2, subfolder, label and detection-class filters, their privacy gate and the
       gallery link, `sample_captions` paging (record: `docs/dev/analyst/tool-registry.md`,
       `docs/dev/gallery/state.md`): PR #231 into `feat/analyst`, 2026-12-11.
-    - [ ] B3, `breakdown`, the context line and the trials.
+    - [x] B3, `breakdown`, the context line and the trials (record:
+      `docs/dev/analyst/tool-registry.md`, `trials.md`): PR #232 into `feat/analyst`,
+      2026-12-11. The trials ran on Gemini Flash only; a live check in the app is under
+      Next session.
   - [x] C, proposals (ruling 7): set the goal, target resolution and default licence, and
     dismiss a finding, on the note proposals' machinery rather than actions (record:
     `docs/dev/analyst/proposals.md` § Settings and dismissals; rulings in decision 21's

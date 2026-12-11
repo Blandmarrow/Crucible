@@ -253,6 +253,11 @@
        stamp only. The `has_ai_artifacts` flag is a scorer's guess, reported on its own
        line, and the result says that no sign is not proof an image is real. This narrows
        ruling 6's wording of 2026-12-10, which listed all three signals together.
+       **Corrected the same day, in B3's review:** `has_ai_artifacts` marks a captioner's
+       leftovers in the caption text, not anything about the image, so it is not reported
+       at all, and the result says why. The metadata counted is a generator's own (an
+       A1111 block, a ComfyUI workflow, or a prompt), not any file comment. Both ruling 6
+       and this item had read the flag as an image signal.
     8. **Tools only, plus one line in the context** naming how many subfolders, labels,
        detections, video frames and generated images there are, so a model knows when a
        breakdown is worth calling. No new context sections.

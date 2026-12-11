@@ -485,11 +485,16 @@ def _default_license(value: str | None) -> str:
     return "a custom licence (its text is not shared)"
 
 
-def _numbers_section(ds: Dataset, report: HealthReport, stats: dict, delta: str | None) -> _Section:
+def _numbers_section(
+    ds: Dataset, report: HealthReport, stats: dict, delta: str | None, extras: str | None = None,
+) -> _Section:
     lines: list[str] = []
     total = int(stats.get("image_count") or 0)
     lines.append("## Counts")
     lines.append(f"Images: {total}, captioned {int(stats.get('captioned_count') or 0)}.")
+    # Batch B3: what else there is to break down, as counts only (`analyst_breakdown`).
+    if extras:
+        lines.append(extras)
     target = ds.target_resolution or health_service.DEFAULT_TARGET_SHORT_SIDE
     lines.append(
         f"Target resolution: {target}px short side"
@@ -821,7 +826,11 @@ async def build_context(
     if privacy["identity"]:
         parts.sections.append(_identity_section(ds))
     if privacy["numbers"]:
-        parts.sections.append(_numbers_section(ds, report, stats, _delta_text(prev_reply, summary, image_count)))
+        # Late: `analyst_breakdown` builds its items from this module.
+        from backend.services.analyst_breakdown import summary_line
+
+        parts.sections.append(_numbers_section(
+            ds, report, stats, _delta_text(prev_reply, summary, image_count), await summary_line(db, ds)))
     if privacy["notes"]:
         section, note_numbers = await _notes_section(db, ds)
         parts.sections.append(section)

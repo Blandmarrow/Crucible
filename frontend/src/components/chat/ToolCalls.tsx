@@ -23,6 +23,17 @@ function quoted(v: unknown): string | null {
   return s.length > 60 ? `${s.slice(0, 59)}…` : s;
 }
 
+/** `breakdown`'s views in words (`backend/services/analyst_breakdown.py::VIEWS`). */
+const BREAKDOWN_WORDS: Record<string, string> = {
+  subfolder: "subfolder",
+  label: "label",
+  detection_class: "detected object",
+  edits: "edit",
+  captioned_by: "captioning model",
+  video_frames: "source video",
+  generated: "signs of being generated",
+};
+
 /** A call in words: what the analyst looked up. An unknown tool shows its name. */
 function describeCall(name: string, raw: string): string {
   const a = parseArgs(raw);
@@ -48,6 +59,11 @@ function describeCall(name: string, raw: string): string {
     case "tag_stats": {
       const text = quoted(a.contains);
       return text ? `Counted tags containing “${text}”` : "Counted tags";
+    }
+    case "breakdown": {
+      // Own keys only: a model's `by: "constructor"` must not find the prototype's.
+      const by = typeof a.by === "string" && Object.hasOwn(BREAKDOWN_WORDS, a.by) ? BREAKDOWN_WORDS[a.by] : undefined;
+      return by ? `Counted images by ${by}` : "Counted images";
     }
     case "compare_snapshot":
       return "Compared with a snapshot";

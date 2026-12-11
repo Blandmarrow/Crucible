@@ -89,6 +89,7 @@ with the call's row ([refs.md](refs.md) § Written by tools, committed by the lo
 | `get_image` | `image` (a number), or `file_name` (exact) | numbers | the image; its labels, detections by class, source video, resolved provenance | `[[image:N]]`, size, format, caption facts, the ten scores and `scores_stale`, quality flags, a duplicate's root by number, edits by op, the video time and shot, a licence from the vocabulary (numbers); `captioned_by`, cleaned (numbers); the file name, subfolder and video file name (file_names); the caption (captions); labels and detection classes (tags); source name and custom licence (sources); the prompt and negative prompt from `generation_metadata` (prompts) |
 | `tag_stats` | `contains`, `limit` ≤ 100 | tags | `health_service.caption_summary`'s `ranked`, its 500 most used tags | the tag-style and prose counts (numbers); each tag with its count (tags) |
 | `compare_snapshot` | `version_id` | numbers | the snapshot's `findings_summary` against the live report (`summary_changes`); `version_service.diff_versions` between it and the branch head | image counts then and now, each finding's change, images added, removed and changed, changes by column (numbers); the snapshot names (identity labels); up to 5 added file names, each still in the dataset after its `[[image:N]]`, and 5 removed (file_names) |
+| `breakdown` | `by` (one of seven views), `limit` ≤ 50 | numbers | `analyst_breakdown.breakdown`: per view, a group-by over the dataset's images, labels, detections, `processing_history` (`json_each`), `captioned_by`, source videos, or generation metadata and the synthetic licence | the total and each group's count (numbers); a subfolder or video file name (file_names); a label or detection class (tags); an edit's op and a captioning model, cleaned (numbers) |
 | `source_stats` | `limit` ≤ 50 | numbers | `Image.source_name` and `Image.license` grouped per resolved value, the dataset's default coalesced in | image, source and license counts, each vocabulary license with its label, the no-source and no-license counts, the tail folded (numbers); each source name and custom license text (sources) |
 
 Notes on the choices:
@@ -147,6 +148,29 @@ Notes on the choices:
   `generation_metadata`'s `raw` or workflow, `source_url`, `attribution` or `source_meta`;
   it hands `resolve_provenance` the four provenance columns only, since that function also
   reads `source_meta`, which is deferred, and a lazy load on an async session raises.
+- **`breakdown` is one tool with seven views**, not seven tools (decision 21's batch B
+  amendment): small models handle fewer tools better. It needs numbers only; each name
+  goes under its own category, so with Numbers alone it still answers with the counts. A
+  subfolder's count is the images directly in it. A label or class counts images, not
+  rows, so two detections on one image count once. The video view also counts frames
+  whose video is not in this dataset: deleted since, or the frame was copied or moved in
+  (both NULL the lineage and keep the timestamp). `captioned_by` keeps `manual`, `import`
+  and `comfyui` apart from the models, since they are not one.
+- **`generated` counts signs, never verdicts.** "At least N" is a generator's own
+  metadata in the file (`source` `a1111` or `comfyui`, or a `prompt` key), narrower than
+  the gallery's "has metadata", which also holds a PNG comment or an EXIF UserComment that
+  cameras and editors write; or an effective `synthetic` licence (ComfyUI's stamp, or the
+  dataset's default), ignoring case and spaces as `source_stats`'s `normalize_license`
+  does. The result says no sign is no proof an image is real. **`has_ai_artifacts` is not
+  counted, and the result says why**: it marks a captioner's leftovers in the caption text
+  (`caption_service`), not anything about the image. The batch B plan read it as an image
+  scorer's guess; the review of 2026-12-11 caught that (decision 21's batch B amendment,
+  item 7). `get_image` likewise calls a `source: unknown` block "a text comment".
+- **`summary_line` is the context's "Also here: …" line** ([chat.md](chat.md) § The
+  categories). It runs on every context build, each send and each preview, so it is cached
+  whole on `_summary_validator`: the image validator, the dataset's default licence, and a
+  count and max over `image_labels`, `detections` and the dataset's videos, whose rows do
+  not touch the image rows. A miss scans through the Stats index pin (`_stats_scan`).
 - **`count_images` is how a reply links to a set of images.** It numbers the filter, and
   the reply's `[[filter:N]]` becomes a chip that opens the gallery ([refs.md](refs.md)).
 - **`source_stats` needs only `numbers`, and sends names under `sources`.** A license
@@ -194,5 +218,10 @@ Notes on the choices:
 - The new filters through the tools, the raw keys refused, an unknown label, the chip's
   words, and paging (`test_the_new_filters_and_paging`, `test_stratified_page_spans_every_stratum`);
   the sentinel test gates each new filter on its category.
+- Each `breakdown` view's counts with the cases a naive count gets wrong (two detections
+  or labels on one image, a frame copied in, a camera's comment, a legacy licence spelling,
+  a hand-typed caption, the tails), a view under numbers alone, and the context's line
+  refreshing on a label alone (`test_breakdown_counts_each_view`); the sentinel test runs
+  the five views that name things.
 - `get_image` sending each detail under its own category, and with Numbers alone.
 - The numbering itself is `backend/tests/test_analyst_refs.py` ([refs.md](refs.md)).

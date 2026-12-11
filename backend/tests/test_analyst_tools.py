@@ -13,7 +13,7 @@ import re
 from sqlalchemy import select
 
 from backend.config import settings
-from backend.models import Chat, Dataset, Detection, Image, ImageLabel, Label
+from backend.models import Chat, Dataset, Detection, Image, ImageLabel, Label, Video
 from backend.schemas.chat import PRIVACY_CATEGORIES
 from backend.schemas.health import FilterSpec
 from backend.services.analyst_context import (
@@ -37,7 +37,8 @@ NEVER = ("URLSENT", "ATTRSENT")
 # Each sentinel and the category that alone may carry it.
 SENTINELS = (("identsent", "identity"), ("notesent", "notes"), ("capsent", "captions"),
              ("filesent", "file_names"), ("subsent", "file_names"), ("provsent", "sources"),
-             ("licsent", "sources"), ("labsent", "tags"), ("detsent", "tags"), ("promptsent", "prompts"))
+             ("licsent", "sources"), ("labsent", "tags"), ("detsent", "tags"), ("promptsent", "prompts"),
+             ("vidsent", "file_names"))
 
 
 def _privacy(on: set[str]) -> dict[str, bool]:
@@ -75,7 +76,8 @@ async def _seed(env) -> tuple[str, str, str]:
     }
     async with env.Session() as db:
         label = Label(name="LABSENT_label")
-        db.add(label)
+        video = Video(dataset_id=ds["id"], filename="VIDSENT_clip.mp4", file_path="VIDSENT_clip.mp4")
+        db.add_all([label, video])
         await db.flush()
         for img in (await db.execute(select(Image).where(Image.dataset_id == ds["id"]))).scalars():
             img.caption_text = captions[img.filename]
@@ -87,6 +89,7 @@ async def _seed(env) -> tuple[str, str, str]:
                                            "negative_prompt": "PROMPTSENT_neg", "raw": "URLSENT_raw"}
                 db.add(ImageLabel(image_id=img.id, label_id=label.id))
                 db.add(Detection(image_id=img.id, label="DETSENT_class", bbox=[0, 0, 1, 1], model="m", task="t"))
+                img.source_video_id, img.source_timestamp_ms = video.id, 1500
         await db.commit()
     r = await env.client.post(f"{API}/datasets/{ds['id']}/health/dismiss",
                               json={"finding_id": "small_dataset", "reason": "NOTESENT_dismiss"})
@@ -124,6 +127,12 @@ def _calls(first: str, filtered: str) -> list[tuple[str, dict]]:
         ("count_images", {"filter": {"labels": ["labsent_LABEL"]}}),
         ("sample_captions", {"filter": {"detection_class": "DETSENT_class"}}),
         ("sample_captions", {"limit": 2, "page": 2}),
+        # Batch B3's views that name things.
+        ("breakdown", {"by": "subfolder"}),
+        ("breakdown", {"by": "label"}),
+        ("breakdown", {"by": "detection_class"}),
+        ("breakdown", {"by": "video_frames"}),
+        ("breakdown", {"by": "generated"}),
     ]
 
 
@@ -182,7 +191,8 @@ def test_each_schema_names_its_models_fields():
 
 def test_a_tool_is_offered_only_with_its_categories():
     assert [t.name for t in offered(_privacy({"numbers"}))] == [
-        "list_snapshots", "get_finding", "count_images", "get_image", "compare_snapshot", "source_stats"]
+        "list_snapshots", "get_finding", "count_images", "get_image", "compare_snapshot", "breakdown",
+        "source_stats"]
     assert [t.name for t in offered(_privacy({"captions"}))] == ["sample_captions"]
     assert [t.name for t in offered(_privacy({"tags"}))] == ["tag_stats"]
     assert offered(_privacy(set())) == []
@@ -284,7 +294,8 @@ def test_no_tool_sends_a_disabled_category(tmp_path):
             # And with everything on, every sentinel does reach the model somewhere.
             for sentinel in ("identsent_snap", "identsent_desc", "notesent_dismiss", "capsent",
                              "filesent_new.png", "tagsent_once", "provsent_img", "provsent_source", "licsent",
-                             "subsent", "labsent_label", "detsent_class", "promptsent_pos", "promptsent_neg"):
+                             "subsent", "labsent_label", "detsent_class", "promptsent_pos", "promptsent_neg",
+                             "vidsent_clip.mp4"):
                 assert sentinel in seen_all_on, sentinel
 
     run(scenario())
@@ -549,3 +560,84 @@ def test_stratified_page_spans_every_stratum():
         seen += picks
     assert sorted(seen) == list(range(1, 21))
     assert stratified_page(20, 4, 6, "seed") == ([], 5)
+
+
+def test_breakdown_counts_each_view(tmp_path):
+    """Each view's counts on the seeded dataset (five images: four seeded, one added after
+    the first snapshot), with the cases that trip a naive count: two detections or two
+    labels on one image, a frame whose video is elsewhere, a file comment that is no sign
+    of generation, a legacy licence spelling, a hand-typed caption, and the context's line
+    refreshing when only a label changes."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds_id, _first, _f = await _seed(env)
+            async with env.Session() as db:
+                rows = {i.filename: i for i in (await db.execute(
+                    select(Image).where(Image.dataset_id == ds_id))).scalars()}
+                img3 = rows["filesent_3.png"]
+                second = Label(name="second_label")
+                db.add(second)
+                await db.flush()
+                db.add_all([ImageLabel(image_id=img3.id, label_id=second.id),
+                            Detection(image_id=img3.id, label="DETSENT_class", bbox=[0, 0, 1, 1], model="m", task="t")])
+                rows["filesent_0.png"].license = " Synthetic"
+                rows["filesent_0.png"].captioned_by = "florence-2-large"
+                rows["filesent_1.png"].captioned_by = "manual"
+                rows["filesent_1.png"].processing_history = [{"op": "crop", "at": "x"}, {"op": "resize", "at": "y"},
+                                                             {"op": "crop", "at": "z"}]
+                # A camera's comment: stored, and no sign of generation.
+                rows["filesent_2.png"].generation_metadata = {"source": "unknown", "raw": "Shot on a phone"}
+                rows["filesent_2.png"].quality_flags = {"has_ai_artifacts": True}
+                # A frame copied in from another dataset: no video here, its timestamp kept.
+                rows["filesent_new.png"].source_timestamp_ms = 2000
+                await db.commit()
+            view = lambda by, limit=20: _run(env, ds_id, "breakdown", {"by": by, "limit": limit}, ALL_ON)  # noqa: E731
+
+            sub = (await view("subfolder")).text
+            assert "Images in the dataset: 5" in sub
+            assert "1 subfolder; 4 images in the top-level folder" in sub and "Subfolder: SUBSENT (1 image)" in sub
+            lab = (await view("label")).text
+            assert "2 labels in use. Images with at least one: 1; with none: 4." in lab
+            assert "Label: LABSENT_label (1 image)" in lab and "Label: second_label (1 image)" in lab
+            assert "1 more labels covering 1 image." in (await view("label", 1)).text
+            det = (await view("detection_class")).text
+            # Two detections of one class on one image: one image.
+            assert "Images with at least one detection: 1; with none: 4." in det and "DETSENT_class (1 image)" in det
+            edits = (await view("edits")).text
+            assert "Images edited in place (cropped, resized, upscaled and so on): 1; not edited: 4." in edits
+            assert "Edit: crop (1 image, 2 times)" in edits and edits.index("crop") < edits.index("resize")
+            assert "1 more kinds of edit" in (await view("edits", 1)).text
+            cap = (await view("captioned_by")).text
+            assert "Captioned images: 4. By a captioning model: 1, from 1 model." in cap
+            assert "Captions typed or edited by hand: 1." in cap and "Captions with no source recorded" in cap
+            assert "Captioned by: florence-2-large (1 image)" in cap and "Captioned by: manual" not in cap
+            vid = (await view("video_frames")).text
+            assert "Frames taken from videos: 2, from 1 video here, and 1 whose video is not in this dataset" in vid
+            assert "Video: VIDSENT_clip.mp4 (1 frame)" in vid
+            gen = (await view("generated")).text
+            # filesent_3's A1111 block and filesent_0's " Synthetic"; the comment is no sign.
+            assert "Images that show they were generated: at least 2." in gen
+            assert "prompt in the file: 1." in gen and "default): 1." in gen
+            assert "has_ai_artifacts quality flag is about the caption text" in gen and "not proof it is real" in gen
+
+            # Names withheld under numbers alone; the counts still go.
+            bare = await _run(env, ds_id, "breakdown", {"by": "label"}, _privacy({"numbers"}))
+            assert "2 labels in use" in bare.text and "LABSENT" not in bare.text and "2 tags" in bare.text
+
+            # The context's line: counts only, and a label alone refreshes it.
+            from backend.services.analyst_breakdown import summary_line
+
+            async def line():
+                async with env.Session() as db:
+                    return await summary_line(db, await db.get(Dataset, ds_id))
+            assert await line() == ("Also here: 1 subfolder, 2 labels in use, 1 image with detections, "
+                                    "2 video frames, at least 2 generated images.")
+            async with env.Session() as db:
+                third = Label(name="third")
+                db.add(third)
+                await db.flush()
+                db.add(ImageLabel(image_id=rows["filesent_0.png"].id, label_id=third.id))
+                await db.commit()
+            assert "3 labels in use" in await line()
+
+    run(scenario())

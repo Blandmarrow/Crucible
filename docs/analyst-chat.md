@@ -45,7 +45,7 @@ lets you choose what this chat may share:
 
 | Category | What it shares |
 |---|---|
-| Numbers | Counts, distributions, the findings, the target resolution and the default licence (a custom licence only as "a custom licence") |
+| Numbers | Counts, distributions, the findings, the target resolution and the default licence (a custom licence only as "a custom licence"), and how many subfolders, labels, detections, video frames and generated images there are, without their names |
 | Name and goal | The dataset's name and what it is for |
 | Notes | This dataset's notes and About me |
 | Tags | The most common tags in tag-style captions, and the labels and detected objects of an image the analyst looks at |
@@ -84,6 +84,10 @@ and checking the captions not checked yet). These passed:
 - **Qwen 4 35B-A3B**, a local model on a Strata server: all seven, in four runs out of five.
   In the other run it asked before suggesting the caption check.
 
+Two lookups came later: linking to a set of images, and counting the images that show
+signs of being generated. Gemini 2.5 Flash passed both; the local models have not been tried
+on them yet.
+
 A model sometimes suggests an action you did not ask for. Nothing runs until you confirm it,
 so Reject it and carry on.
 
@@ -108,6 +112,10 @@ sent**. The analyst can look up:
 - everything about one image: its size, caption, scores, quality flags, edits, labels,
   detected objects, source and licence, and the prompts it was generated from;
 - tag counts, or the tags containing some text;
+- image counts by subfolder, label, detected object, in-place edit, captioning model or
+  source video, and how many images show signs of being generated: a generator's
+  metadata in the file, or a synthetic licence. "At least" is meant: an image with no sign
+  may still be generated, since metadata is often stripped;
 - how many images come from each source and carry each license, counting a dataset's default
   for images that have none of their own, and images in `rejects/` too;
 - the dataset's snapshots, and what changed since one.

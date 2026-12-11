@@ -32,21 +32,20 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-11, Undo fix merged)
+## Next session (updated 2026-12-11, batch D designed)
 
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
-docs included, until the whole feature is done. The deferred trials ran on 2026-12-11:
-Qwen 4 on Strata and Gemma 4 12B in LM Studio passed 11 of 11, the recall trial kept
-`LOCAL_CEILING_CHARS` at 96,000, and batch C's accept and undo were checked live
-(`docs/dev/analyst/trials.md`, `docs/dev/analyst/proposals.md` § The live check). The
-one gap it found, an accepted suggestion's Undo the server would refuse, is fixed (PR #235).
+docs included, until the whole feature is done, follow-up batches D to H included (ruling 9
+of 2026-12-10). Batch D was designed with the user on 2026-12-11; the rulings are decision
+21's batch D amendment, and the four PRs are its boxes under Now.
 
-1. **Design batch D** with the user, the action framework and labels, on B's image and
-   filter numbers; and the `muse-glimmer-30b` yes/no bug under Now, to reproduce first.
-2. **Only then the final PR from `feat/analyst` to `main`**: re-audit the docs changed since
-   commit `035de0f`, then `qa-smoke`, and archive M12 into one Landed line. Merge `main` into
-   `feat/analyst` regularly, with `python scripts/check_migrations.py` after each. The
-   previous blocks are in [roadmap-archive/handoff-2026-12-11.md](roadmap-archive/handoff-2026-12-11.md).
+1. **Build D1**, the snapshot setting, on a branch off `feat/analyst`, then D2, D3 and D4
+   in order. Each gets an Opus review before it merges.
+2. **The yes/no fix** for channel-format thinking is on `fix/yes-no-channel-format`, built
+   from the recorded reply since the model was deleted; review and merge it.
+3. **Merge `main` into `feat/analyst` regularly**, with `python scripts/check_migrations.py`
+   after each. The previous blocks are in
+   [roadmap-archive/handoff-2026-12-11.md](roadmap-archive/handoff-2026-12-11.md).
 
 ## Now
 
@@ -178,8 +177,9 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
   `docs/dev/analyst/actions.md` § The job): PR #226 into `feat/analyst`, 2026-12-10.
 - [ ] Bug: the yes/no read takes a channel-format model's restated question for its answer
   (`muse-glimmer-30b` in LM Studio, found 2026-12-10; record:
-  `docs/dev/analyst/caption-check-job.md` § The logprobs probe). Reproduce in the app first;
-  whether it blocks the final PR is the user's call.
+  `docs/dev/analyst/caption-check-job.md` § The logprobs probe). The model was deleted, so
+  it cannot be reproduced: the user's call of 2026-12-11 is a fix from the recorded reply,
+  checked by unit tests only (decision 21's batch D amendment, ruling 8).
 - [x] An accepted suggestion offers Undo only when the server would take it: the user's call
   of 2026-12-11, after the live check found the row offering an Undo that could only answer
   409 (record: `docs/dev/analyst/proposals.md` § The page): PR #235 into `feat/analyst`,
@@ -226,7 +226,16 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
   - [ ] D, the action framework and labels, after B: the snapshot setting (ruling 5); a
     filter or image scope for an action; a per-action Undo; the label action, which creates,
     applies and removes, with no snapshot (rulings 2 and 3); and an upscale action for
-    `low_resolution` (ruling 7).
+    `low_resolution` (ruling 7). Designed with the user on 2026-12-11 (rulings: decision
+    21's batch D amendment), in four PRs:
+    - [ ] D1, the snapshot setting in Settings → Analyst, pinned at Confirm, and the card
+      saying whether a snapshot will be taken.
+    - [ ] D2, filter and image scopes, `add_label` and `remove_label` run at Confirm, the
+      change-record table and their Undo, and thumbnails on every pending card.
+    - [ ] D3, the upscale action, shrinking to the target short side, with the two buttons
+      when it replaces images and the setting is off.
+    - [ ] D4, the trials with label and upscale conversations on local models, a live check
+      in the app, and the doc audit.
   - [ ] E, caption edits, after D (rulings 7 and 8): find and replace, a trigger word, tag
     synonyms, on D's scope, with an Undo that skips a caption edited since.
   - [ ] F, images in the chat, after B (ruling 1): the Images category unlocked, a
@@ -236,7 +245,8 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
     candidates, the vision yes/no job decides, and its matches become a label.
   - [ ] H, content balance from the stored embeddings (ruling 6): the largest, and last.
 - [ ] The final PR from `feat/analyst` to `main`, with the user docs complete, after the
-  follow-up batches above.
+  follow-up batches above: re-audit the docs changed since commit `035de0f`, then
+  `qa-smoke`, and archive M12 into one Landed line.
 
 ## Waiting
 

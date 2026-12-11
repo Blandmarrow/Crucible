@@ -54,6 +54,7 @@ class ThresholdsOut(BaseModel):
     analyst_dataset_notes_chars: int = DATASET_NOTES_CAP_CHARS
     analyst_app_notes_chars: int = APP_NOTES_CAP_CHARS
     analyst_billed_history_chars: int = BILLED_HISTORY_DEFAULT_CHARS
+    analyst_snapshot_before_action: bool = True
 
     model_config = {"from_attributes": True}
 
@@ -83,6 +84,8 @@ class ThresholdsUpdate(BaseModel):
     # History and one turn's tool results for a billed provider (analyst_context.size_budgets).
     analyst_billed_history_chars: int | None = Field(
         default=None, ge=BILLED_HISTORY_MIN_CHARS, le=BILLED_HISTORY_MAX_CHARS)
+    # Whether an analyst action takes a snapshot first (analyst_actions._snapshot_plan).
+    analyst_snapshot_before_action: bool | None = Field(default=None)
 
     @field_validator("versioning_mode")
     @classmethod

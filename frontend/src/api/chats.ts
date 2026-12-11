@@ -119,8 +119,8 @@ export const SETTING_FIELD_LABELS: Record<SettingField, string> = {
 
 export type ActionStatus = "pending" | "rejected" | "running" | "done" | "partial" | "failed" | "stale";
 
-/** One action a reply proposed, run only when the user confirms it, and always after a
- *  snapshot (docs/dev/analyst/actions.md). */
+/** One action a reply proposed, run only when the user confirms it, after a snapshot
+ *  unless the user's setting says not (docs/dev/analyst/actions.md). */
 export interface Action {
   id: number;
   seq: number;
@@ -141,6 +141,9 @@ export interface Action {
    *  the file actions add a `summary` sentence. */
   result: Record<string, unknown> | null;
   error: string | null;
+  /** Whether confirm planned a snapshot: null until confirmed, and on actions confirmed
+   *  before the setting existed, which all took one. */
+  snapshot: boolean | null;
 }
 
 /** A choice the card asks for, from options the server gives. */
@@ -165,6 +168,9 @@ export interface ActionPreview {
   /** `score`: `{checks: string[]}`; any action may add `notes: string[]`, shown as they are. */
   detail: Record<string, unknown>;
   versioning_mode: string;
+  /** Whether confirming now would take a snapshot first: the Settings → Analyst setting,
+   *  or always for the action that deletes files. Sent back with Confirm. */
+  snapshot: boolean;
   /** Why Confirm would be refused now; empty when it would go ahead. */
   refusals: string[];
   /** The finding has gone since the reply. */
@@ -307,7 +313,7 @@ export const chatsApi = {
     client.post<Proposal>(`/chats/${chatId}/proposals/${proposalId}/${action}`).then((r) => r.data),
   actionPreview: (chatId: string, actionId: number) =>
     client.get<ActionPreview>(`/chats/${chatId}/actions/${actionId}/preview`).then((r) => r.data),
-  confirmAction: (chatId: string, actionId: number, body: { expected_count: number; choice: Record<string, string>; detail: Record<string, unknown> }) =>
+  confirmAction: (chatId: string, actionId: number, body: { expected_count: number; choice: Record<string, string>; detail: Record<string, unknown>; snapshot: boolean }) =>
     client.post<Action>(`/chats/${chatId}/actions/${actionId}/confirm`, body).then((r) => r.data),
   actOnAction: (chatId: string, actionId: number, verb: "reject" | "undo") =>
     client.post<Action>(`/chats/${chatId}/actions/${actionId}/${verb}`).then((r) => r.data),

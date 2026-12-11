@@ -1,8 +1,8 @@
 # Actions
 
 Phase 4 of the analyst (M12): a reply can end with a `crucible-actions` block, and each line
-becomes an action on one finding's images that runs only when the user confirms it, and
-always after a snapshot. This file covers the block and its parser, which actions are kept,
+becomes an action on one finding's images that runs only when the user confirms it, after
+a snapshot unless the user's setting says not (§ The snapshot setting). This file covers the block and its parser, which actions are kept,
 the `chat_actions` table, the registry, preview, confirm, reject and undo, the
 `analyst_action` job and the startup sweep, and the card that confirms it. The user's rulings, and why
 this is a block and not a tool, are [decision 21](../decisions/21-dataset-analyst-phases.md)'s
@@ -24,7 +24,8 @@ the user's rulings 15 and 16 of 2026-12-08. What each action does is in
   `JobQueue._after_terminal` call `settle_after_job`.
 - `backend/services/caption_setup.py`: the server's reader of the Captioning page's saved
   setup, the style per model and the models a card offers, for `caption_uncaptioned`.
-- `backend/models/chat.py::ChatAction`, migration `e3a7c5d1f9b2`.
+- `backend/models/chat.py::ChatAction`, migration `e3a7c5d1f9b2`; its `snapshot` column and
+  `ThresholdSettings.analyst_snapshot_before_action`, migration `e8b2d6f4a1c7`.
 - `backend/routers/chats.py`: `GET /chats/{id}/actions/{aid}/preview`,
   `POST …/confirm` with `{expected_count, choice, detail}` and an optional `label` for the
   job, and `POST …/reject` and `…/undo`.
@@ -113,8 +114,9 @@ Each action's own rules, `score`, `move_to_rejects`, `delete_duplicate_copies`,
 ## Preview, confirm, reject and undo
 
 **Preview** answers what confirming would do now: the title, the count, the finding's
-`filter_spec` for "Show images", the choices, the detail, the versioning mode, and the
-refusals. It changes nothing; a finding gone since reads `stale: true`.
+`filter_spec` for "Show images", the choices, the detail, the versioning mode, whether a
+snapshot will be taken (`snapshot`), and the refusals. It changes nothing; a finding gone
+since reads `stale: true`.
 
 **Confirm** runs in this order. Every refusal leaves the row `pending`, except the
 two that make it `stale`:
@@ -125,9 +127,12 @@ two that make it `stale`:
    gone since the card was shown (Keep best after the last scored group went). The status
    makes no difference to the card, which reloads its preview after any answer
    (`onSettled` in `ActionList.tsx`), so the M12 review's request for a 409 here was dropped.
-3. Versioning off is a 409 (`VERSIONING_OFF_MSG`); so is a busy dataset
-   (`ensure_not_busy`), and so is an earlier action like this one still in flight
-   (`IN_FLIGHT_MSG`, § Two actions on one finding). The preview lists all three.
+3. The snapshot plan (§ The snapshot setting): a `snapshot` other than the one the card
+   sent is a 409 (`SNAPSHOT_CHANGED_MSG`). With a snapshot planned, versioning off is a 409
+   (`VERSIONING_OFF_MSG`, or `VERSIONING_OFF_ALWAYS_MSG` for the action that always takes
+   one); so is a busy dataset (`ensure_not_busy`), and so is an earlier action like this one
+   still in flight (`IN_FLIGHT_MSG`, § Two actions on one finding). The preview lists all
+   three.
 4. The recount: none left makes the row `stale`; over `SELECT_ALL_ID_CAP` is refused, never
    cut short; **a count other than `expected_count` is a 409** naming both, so the user never
    confirms a number that is no longer true. Then the action's own `refusals`. **So is a `detail` other than the one the card
@@ -137,13 +142,36 @@ two that make it `stale`:
 5. **The claim**, `pending` to `running` with a conditional `UPDATE`, as
    `note_proposals._claim` does. The row is the idempotency key: a double click or a second
    pane gets the 409, and the action runs once.
-6. An `analyst_action` job is created with the choice and the `detail` the card showed in
-   its config, its id stored on the row, and enqueued. Its label is the request's `label`,
+6. An `analyst_action` job is created with the choice, the `detail` the card showed and the
+   snapshot plan in its config, the plan and the job's id stored on the row, and enqueued. Its label is the request's `label`,
    or "Analyst: " and the card's title; the card sends none.
 
 **Reject** marks a pending action `rejected`. **Undo** puts a rejected one back to pending,
 and nothing else: an action that ran has no undo in the chat, because its snapshot on the
 Versions page is the undo.
+
+### The snapshot setting
+
+Ruling 5 of 2026-12-10 and decision 21's batch D amendment, ruling 1.
+`ThresholdSettings.analyst_snapshot_before_action` ("Take a snapshot before each action" in
+Settings → Analyst, on by default) decides whether an action takes one. `Action.snapshot`
+says how it reads the setting: `"setting"` follows it, and `"always"` ignores it, which only
+`delete_duplicate_copies` sets, as the one action that deletes files. `_snapshot_plan` works
+the answer out for preview and confirm.
+
+- **Pinned at confirm.** The plan goes to the job as `_job(..., snapshot=)`, and in its
+  config and on the row (`ChatAction.snapshot`) for the record; the job never reads the
+  setting. A setting flipped while the job waits changes nothing. One value reaches both
+  `_attempt` and `_run`'s forced-stop wording, so they cannot disagree.
+- **The card sends the plan back** (`ActionConfirm.snapshot`), as it sends `detail`, so an
+  action never runs with or without a snapshot the card did not say.
+- **With no snapshot planned, the versioning-off refusal lifts**, in confirm and again in
+  the job.
+- **The row's `snapshot` words the endings.** `settle_after_job`, `mark_interrupted` and a
+  forced stop (`STOPPED_NO_SNAPSHOT_MSG`) read it: with no snapshot there is none to send
+  the user to. NULL, on a row confirmed before the setting existed, reads as a snapshot
+  taken. The sweep's mark of work not begun is the snapshot's id where one was planned,
+  and the job's `started_at` where none was (§ The job, its startup sweep).
 
 ## The job
 
@@ -153,9 +181,10 @@ Versions page is the undo.
    since, or the finding gone, ends the action with nothing done. So does work an earlier
    action already handed to a job (§ Two actions on one finding), and so does a stop
    (§ Stopping the job).
-2. **Inside `busy(dataset, "analyst action")`**: the snapshot
+2. **Inside `busy(dataset, "analyst action")`**: the snapshot, when confirm planned one
    (`create_snapshot(..., source="analyst_action", require_complete=True)`), its id stored
-   on the row and committed, then the ids. The id goes in by a conditional `UPDATE`, not the
+   on the row and committed, then the ids. With none planned, a conditional `UPDATE` of
+   the row's `updated_at` does the same probing, then the ids. The id goes in by a conditional `UPDATE`, not the
    loaded row: a chat deleted during the snapshot took the row with it, and the ORM's flush
    failed the job on "0 rows matched". A store that matches nothing ends the job as step 1
    does, quietly, with the snapshot kept. A delete after that point does not stop the
@@ -164,7 +193,8 @@ Versions page is the undo.
    the action with nothing done.
 3. `busy` is released, since it is not reentrant and the service an action calls may check
    it. Nothing can take it in between: every other holder is a job on the same single
-   worker. An `HTTPException` from the service fails the action with the snapshot kept.
+   worker. An `HTTPException` from the service fails the action with the snapshot kept,
+   where it took one.
 4. `execute` runs. **The status follows its counts, not only exceptions** (PM-023): `done`,
    `partial` or `failed`.
 
@@ -185,9 +215,10 @@ outcome.
 
 The TopBar's × on a running job only raises the queue's flag (`jobs.cancel_job` calls
 `request_cancel`), and a job stops only where its own code reads it. `_attempt` reads it
-twice, through `_raise_if_stopped`: before the snapshot, and after it, before `execute`.
-The snapshot itself cannot be interrupted, so the second read is the first moment a stop
-pressed during it can be honoured. Either one raises `_Stopped`: `_run` records the action
+twice, through `_raise_if_stopped`: before the snapshot, and after it, before `execute`
+(with no snapshot planned, before and after the ids are read). The snapshot itself cannot
+be interrupted, so the second read is the first moment a stop pressed during it can be
+honoured. Either one raises `_Stopped`: `_run` records the action
 `failed` with `STOPPED_EARLY_MSG` ("Nothing was done", plus "The snapshot it took is kept"
 after the snapshot) and raises `CancelledError`, so the job ends `cancelled` as any job
 stopped by its own check does (at shutdown the queue records it `failed` with its
@@ -234,10 +265,12 @@ out on this job's id.
 
 **The startup sweep**: `main.py` calls `analyst_actions.mark_interrupted` beside the chat
 sweep. An action left `running` by a crash becomes `failed`, since its job did not survive
-the restart. One with a `version_id` is pointed at its snapshot. One without had not started
-its work, since the id is committed before `execute` runs (an action still queued at the
-restart is the usual case), so it says nothing was done (`INTERRUPTED_EARLY_MSG`) and names
-no snapshot.
+the restart. One with a `version_id` is pointed at its snapshot. One that planned a
+snapshot and has none had not started its work, since the id is committed before
+`execute` runs (an action still queued at the restart is the usual case), so it says
+nothing was done (`INTERRUPTED_EARLY_MSG`) and names no snapshot. One that planned none
+reads its job's `started_at` instead: still queued says nothing was done, started (or a
+job row pruned since) says some of it may have been (`INTERRUPTED_NO_SNAPSHOT_MSG`).
 
 ## The card
 
@@ -265,6 +298,11 @@ list shows before the user confirms again. Three rulings of 2026-12-06:
   line reads the row's `result_data.failed_count` and `failure_summary`, and says "finished,
   but N of M failed" in warning colour, or error colour when all failed (PM-023). It waits
   for the row before saying anything is finished, since the stream ends first.
+
+**The snapshot plan is on the card**: a pending card says whether a snapshot will be taken
+(`action-snapshot-plan`), the running line says "Taking a snapshot…" only when one is, and a
+finished card with none says so (`action-no-snapshot`). Settings → Analyst's switch
+invalidates every pending card's preview.
 
 **What refreshes a card**: `TopBar`, when an `analyst_action` job ends, invalidates every
 `["chat"]` detail, the dataset's `["versions"]` and its `["branches"]`. The branches
@@ -311,5 +349,12 @@ and one before it, each running nothing; a second action on a finding refused wh
 first one's own job, and then the job it handed on, is in flight, with the same action on
 another finding let through; two confirms that both passed the check handing the images
 on once; and a retried handed-on job still holding the second card back.
+
+`backend/tests/test_chat_action_snapshot.py` covers the setting: on by default; off, an
+action running with no snapshot and versioning off; the duplicate delete snapshotting
+anyway, and refused with versioning off; a setting changed since the card refused; the job
+keeping the plan confirm pinned in both directions; the settle wording for an action with
+none, and the sweep's for every kind of row; a chat deleted as a no-snapshot job starts,
+running nothing; and a forced stop saying there is no snapshot.
 
 The tests for each action's own rules are in [action-kinds.md](action-kinds.md) § Tests.

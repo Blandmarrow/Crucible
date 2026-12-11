@@ -56,6 +56,7 @@ const DEFAULTS: Thresholds = {
   analyst_dataset_notes_chars: 4000,
   analyst_app_notes_chars: 2000,
   analyst_billed_history_chars: 24_000,
+  analyst_snapshot_before_action: true,
 };
 
 interface ThresholdField {

@@ -1,6 +1,7 @@
 """Analyst actions (M12 phase 4): the `crucible-actions` block at the end of a reply,
-parsed into actions the user confirms one by one. Every confirmed action takes a
-snapshot first, so a bad one is a restore away. See docs/dev/analyst/actions.md.
+parsed into actions the user confirms one by one. A confirmed action takes a snapshot
+first, so a bad one is a restore away, unless the user turned that off in Settings ->
+Analyst; the one that deletes files always does. See docs/dev/analyst/actions.md.
 
 The model names an action and a finding, nothing else: never a path, a filter or SQL
 (decision 21). The action's scope is the finding's own `filter_spec`, and the action
@@ -23,7 +24,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from fastapi import HTTPException
-from sqlalchemy import func, select, update
+from sqlalchemy import and_, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.models import BackgroundJob, Chat, ChatAction, ChatMessage, Image
@@ -51,11 +52,20 @@ _FINDING = r"(?:\[\[\s*finding\s*:\s*(?P<a>[a-z0-9_]+)\s*\]\]|finding\s*:\s*(?P<
 # One reply proposes a few actions, not a plan of work.
 MAX_ACTIONS = 5
 
-VERSIONING_OFF_MSG = "Versioning is off. Every analyst action takes a snapshot first; turn versioning on in Settings."
+VERSIONING_OFF_MSG = ("Versioning is off, and this action takes a snapshot first. Turn versioning on in Settings, "
+                      "or turn off \"Take a snapshot before each action\" in Settings \u2192 Analyst.")
+VERSIONING_OFF_ALWAYS_MSG = ("Versioning is off, and this action always takes a snapshot first, since it deletes "
+                             "files. Turn versioning on in Settings.")
+SNAPSHOT_CHANGED_MSG = ("The snapshot setting has changed since the card was shown. "
+                        "Check whether a snapshot will be taken, and confirm again.")
 CHANGED_MSG = "This suggestion has changed since; reload the chat."
 STOPPED_MSG = "The action was stopped before it finished. Check its snapshot on the Versions page."
+STOPPED_NO_SNAPSHOT_MSG = ("The action was stopped before it finished, and it took no snapshot. "
+                           "Check what it changed.")
 STOPPED_EARLY_MSG = "The action was stopped before it changed anything. Nothing was done."
 INTERRUPTED_EARLY_MSG = "Crucible stopped before this action changed anything. Nothing was done."
+INTERRUPTED_NO_SNAPSHOT_MSG = ("Crucible stopped while this action was waiting or running, and it took no "
+                               "snapshot. Some of it may have been done; check what it changed.")
 IN_FLIGHT_MSG = ("An earlier action like this one still has a job waiting or running on this dataset. "
                  "Confirm this one once that job has finished.")
 
@@ -97,6 +107,9 @@ class Action:
     - `queues_job`: `execute` hands the work to a job of its own and returns. Its images
       then still match the finding until that job reaches them, so a second action on
       the finding is refused while the first is in flight (`_in_flight`).
+    - `snapshot`: "setting" takes one when the user's setting says so (on by default);
+      "always" takes one whatever it says, for the action that deletes files (ruling 5
+      of 2026-12-10). Decided by `_snapshot_plan` and pinned at confirm.
     """
     name: str
     findings: frozenset[str]
@@ -109,6 +122,7 @@ class Action:
     scope_ids: Callable[[AsyncSession, str, Finding], Awaitable[list[str]]] | None = None
     refusals: Callable[[AsyncSession, str, Finding], Awaitable[list[str]]] | None = None
     queues_job: bool = False
+    snapshot: str = "setting"
 
     async def count(self, db: AsyncSession, dataset_id: str, f: Finding) -> int:
         return await (self.scope_count or _filter_count)(db, dataset_id, f)
@@ -897,6 +911,7 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
         choices=_dup_choices,
         detail=_dup_detail,
         refusals=_dup_refusals,
+        snapshot="always",
     ),
     Action(
         name="caption_uncaptioned",
@@ -953,8 +968,8 @@ def prompt_section() -> str:
         lines.append(f"- {a.name}: {a.prompt}. Findings: {', '.join(sorted(a.findings))}.")
     lines += [
         "",
-        f"At most {MAX_ACTIONS} per reply. The user confirms each one, and Crucible takes a snapshot "
-        "first so it can be undone. Suggest an action only when the user wants that finding fixed.",
+        f"At most {MAX_ACTIONS} per reply. Nothing runs until the user confirms it. Suggest an action "
+        "only when the user wants that finding fixed.",
     ]
     return "\n".join(lines)
 
@@ -1084,6 +1099,20 @@ async def _versioning_mode(db: AsyncSession) -> str:
     return (await get_thresholds(db)).versioning_mode
 
 
+async def _snapshot_plan(db: AsyncSession, action: Action) -> bool:
+    """Whether confirming `action` now would take a snapshot first: always for the action
+    that deletes files, else the user's setting (Settings -> Analyst, on by default)."""
+    from backend.services.threshold_service import get_thresholds
+
+    if action.snapshot == "always":
+        return True
+    return bool((await get_thresholds(db)).analyst_snapshot_before_action)
+
+
+def _versioning_off_msg(action: Action) -> str:
+    return VERSIONING_OFF_ALWAYS_MSG if action.snapshot == "always" else VERSIONING_OFF_MSG
+
+
 async def _in_flight(db: AsyncSession, dataset_id: str, a: ChatAction, *, handed_on_only: bool = False) -> bool:
     """Whether another action of `a`'s kind on `a`'s finding still has work waiting or
     running on the dataset: its own `analyst_action` job, or the job that one handed the
@@ -1134,11 +1163,13 @@ async def _preview(db: AsyncSession, chat: Chat, a: ChatAction) -> dict:
     base = {"action": ActionOut.model_validate(a), "versioning_mode": mode}
     if action is None or f is None:
         return {**base, "title": action_title(a.action, a.finding_id, a.count_at_proposal), "count": 0, "stale": True,
+                "snapshot": await _snapshot_plan(db, action) if action else True,
                 "refusals": ["The finding is gone since this reply, so there is nothing to do."]}
     n = await action.count(db, chat.dataset_id, f)
+    snapshot = await _snapshot_plan(db, action)
     refusals = []
-    if mode == "off":
-        refusals.append(VERSIONING_OFF_MSG)
+    if snapshot and mode == "off":
+        refusals.append(_versioning_off_msg(action))
     try:
         ensure_not_busy(chat.dataset_id)
     except HTTPException as e:
@@ -1158,6 +1189,7 @@ async def _preview(db: AsyncSession, chat: Chat, a: ChatAction) -> dict:
         "filter_spec": f.filter_spec.model_dump(exclude_none=True),
         "choices": await action.choices_for(db, chat.dataset_id, f),
         "detail": await action.detail_for(db, chat.dataset_id, f),
+        "snapshot": snapshot,
         "refusals": refusals,
     }
 
@@ -1190,9 +1222,9 @@ async def _mark_stale(db: AsyncSession, action_id: int) -> None:
 
 
 async def confirm(db: AsyncSession, chat: Chat, a: ChatAction, body: ActionConfirm) -> ChatAction:
-    """Run a pending action, in this order: check the choice, refuse when
-    versioning is off, the dataset is busy or an earlier action like it is in flight,
-    recount, claim the row, queue the job.
+    """Run a pending action, in this order: check the choice and the snapshot plan,
+    refuse when the plan takes a snapshot and versioning is off, the dataset is busy or
+    an earlier action like it is in flight, recount, claim the row, queue the job.
     Every refusal leaves the row `pending`, but a finding gone since makes it `stale`."""
     with _one_scan():
         return await _confirm(db, chat, a, body)
@@ -1209,8 +1241,13 @@ async def _confirm(db: AsyncSession, chat: Chat, a: ChatAction, body: ActionConf
         await _mark_stale(db, a.id)
         raise HTTPException(409, "The finding is gone since this reply; this suggestion is out of date.")
     choice = _check_choice(await action.choices_for(db, chat.dataset_id, f), body.choice)
-    if await _versioning_mode(db) == "off":
-        raise HTTPException(409, VERSIONING_OFF_MSG)
+    # The plan the card showed, or none: an action never runs with or without a snapshot
+    # the card did not say.
+    snapshot = await _snapshot_plan(db, action)
+    if body.snapshot is not None and body.snapshot != snapshot:
+        raise HTTPException(409, SNAPSHOT_CHANGED_MSG)
+    if snapshot and await _versioning_mode(db) == "off":
+        raise HTTPException(409, _versioning_off_msg(action))
     ensure_not_busy(chat.dataset_id)
     # Before the recount: the earlier action's job changes the count as it works, and
     # "the images changed" would send the user to confirm again into the same race.
@@ -1235,18 +1272,19 @@ async def _confirm(db: AsyncSession, chat: Chat, a: ChatAction, body: ActionConf
                                  "Check it and confirm again.")
     await _claim(db, a, "pending", "running")
     a.choice = choice or None
+    a.snapshot = snapshot
     title = action.title(f.id, n)
     job = BackgroundJob(
         job_type=JOB_TYPE, label=(body.label or f"Analyst: {title}")[:200], dataset_id=chat.dataset_id,
         total_items=n,
         config={"action_id": a.id, "chat_id": chat.id, "action": a.action, "finding_id": a.finding_id,
-                "choice": choice, "detail": detail},
+                "choice": choice, "detail": detail, "snapshot": snapshot},
     )
     db.add(job)
     await db.flush()
     a.job_id = job.id
     await db.commit()
-    await job_queue.enqueue(job, _job(a.id, title))
+    await job_queue.enqueue(job, _job(a.id, title, snapshot=snapshot))
     return a
 
 
@@ -1258,10 +1296,11 @@ async def reject(db: AsyncSession, a: ChatAction) -> ChatAction:
 
 async def undo(db: AsyncSession, a: ChatAction) -> ChatAction:
     """Back to pending, from rejected only. A run action has no undo here: its snapshot
-    on the Versions page is the undo."""
+    on the Versions page is the undo, where it took one."""
     if a.status != "rejected":
         raise HTTPException(409, "Only a rejected action can go back to pending. "
-                                 "Restore the action's snapshot on the Versions page to undo one that ran.")
+                                 "Restore the action's snapshot on the Versions page to undo one that ran, "
+                                 "if it took one.")
     await _claim(db, a, "rejected", "pending")
     await db.commit()
     return a
@@ -1285,9 +1324,9 @@ async def _end(action_id: int, status: str, *, result: dict | None = None, error
         await s.commit()
 
 
-def _job(action_id: int, title: str):
-    """The `analyst_action` job: inside `busy`, the snapshot and then the ids, so the
-    scope is what the snapshot saw; then, with `busy` released (it is not reentrant),
+def _job(action_id: int, title: str, *, snapshot: bool = True):
+    """The `analyst_action` job: inside `busy`, the snapshot (when confirm planned one)
+    and then the ids, so the scope is what the snapshot saw; then, with `busy` released (it is not reentrant),
     the action, through a service that checks `busy` for itself.
 
     A failure before the action ran (a snapshot with a hole, a locked file) fails it
@@ -1300,7 +1339,7 @@ def _job(action_id: int, title: str):
 
     async def _run(job_id: str) -> None:
         try:
-            outcome = await _attempt(action_id, title, job_id)
+            outcome = await _attempt(action_id, title, job_id, snapshot)
         except (HTTPException, _Refused) as e:
             message = str(e.detail) if isinstance(e, HTTPException) else str(e)
             await _end(action_id, "failed", error=message)
@@ -1313,7 +1352,8 @@ def _job(action_id: int, title: str):
         except BaseException as e:
             # Shielded: a forced stop must still leave the row saying so, rather than
             # `running` until the next startup's sweep.
-            message = STOPPED_MSG if isinstance(e, asyncio.CancelledError) else (str(e) or type(e).__name__)
+            stopped = STOPPED_MSG if snapshot else STOPPED_NO_SNAPSHOT_MSG
+            message = stopped if isinstance(e, asyncio.CancelledError) else (str(e) or type(e).__name__)
             await asyncio.shield(_end(action_id, "failed", error=message))
             raise
         if outcome is None:
@@ -1350,7 +1390,7 @@ async def _note_partial(job_id: str, outcome: Outcome) -> None:
         logger.warning("analyst action job %s: could not record its partial outcome", job_id, exc_info=True)
 
 
-async def _attempt(action_id: int, title: str, job_id: str) -> Outcome | None:
+async def _attempt(action_id: int, title: str, job_id: str, snapshot: bool) -> Outcome | None:
     """The job's work in one session. Returns the outcome to record, None when the chat
     is gone, or raises a refusal (`_Refused`, `HTTPException`)."""
     from backend.database import AsyncSessionLocal
@@ -1364,10 +1404,16 @@ async def _attempt(action_id: int, title: str, job_id: str) -> Outcome | None:
             return None
         dataset_id, choice = chat.dataset_id, dict(a.choice or {})
         job = await s.get(BackgroundJob, job_id)
-        confirmed = dict(((job.config or {}) if job is not None else {}).get("detail") or {})
+        config = (job.config or {}) if job is not None else {}
+        confirmed = dict(config.get("detail") or {})
+        # `snapshot` is the plan confirm pinned (also in the job's config, for the record): a
+        # setting changed while the job waited changes nothing.
         action = ACTIONS[a.action]
-        if await _versioning_mode(s) == "off":
-            raise _Refused("Versioning was turned off before the action ran. Nothing was done.")
+        if snapshot and await _versioning_mode(s) == "off":
+            way_out = ("" if action.snapshot == "always" else
+                       " Turn it back on, or turn off \"Take a snapshot before each action\" in "
+                       "Settings \u2192 Analyst, and ask again.")
+            raise _Refused("Versioning was turned off before the action ran. Nothing was done." + way_out)
         f = (await _active(s, dataset_id)).get(a.finding_id)
         if f is None:
             return Outcome("stale", error="The finding was gone by the time the action ran. Nothing was done.")
@@ -1377,32 +1423,45 @@ async def _attempt(action_id: int, title: str, job_id: str) -> Outcome | None:
                            "finished, so this one would have repeated its work. Nothing was done.")
         _raise_if_stopped(job_id, snapshot=False)
         async with busy(dataset_id, "analyst action"):
-            try:
-                version = await version_service.create_snapshot(
-                    s, dataset_id, name=None,
-                    description=f"Taken by the analyst before: {title}.",
-                    job_id=job_id, source="analyst_action", require_complete=True,
+            if not snapshot:
+                # The snapshot path learns from its conditional UPDATE that the chat was
+                # deleted while the job got going; with no snapshot, the same probe, so a
+                # card that no longer exists runs nothing (no paid caption run, no move).
+                alive = await s.execute(
+                    update(ChatAction).where(ChatAction.id == action_id).values(updated_at=datetime.utcnow())
+                    .execution_options(synchronize_session=False)
                 )
-            except version_service.SnapshotIncomplete as e:
-                raise _Refused(f"The snapshot could not save every file ({e}). Nothing was done.") from e
-            # A conditional UPDATE, not `a.version_id = ...`: a chat deleted since the row
-            # was loaded took the row with it, and the ORM's flush would fail the job on
-            # "0 rows matched". It ends as a chat deleted while the job waited does,
-            # quietly and with nothing done; the snapshot it already took stays.
-            stored = await s.execute(
-                update(ChatAction).where(ChatAction.id == action_id).values(version_id=version.id)
-                .execution_options(synchronize_session=False)
-            )
-            await s.commit()
-            if stored.rowcount != 1:
-                return None
-            a.version_id = version.id
-            ids = await action.ids(s, dataset_id, f)
+                await s.commit()
+                if alive.rowcount != 1:
+                    return None
+                ids = await action.ids(s, dataset_id, f)
+            else:
+                try:
+                    version = await version_service.create_snapshot(
+                        s, dataset_id, name=None,
+                        description=f"Taken by the analyst before: {title}.",
+                        job_id=job_id, source="analyst_action", require_complete=True,
+                    )
+                except version_service.SnapshotIncomplete as e:
+                    raise _Refused(f"The snapshot could not save every file ({e}). Nothing was done.") from e
+                # A conditional UPDATE, not `a.version_id = ...`: a chat deleted since the row
+                # was loaded took the row with it, and the ORM's flush would fail the job on
+                # "0 rows matched". It ends as a chat deleted while the job waited does,
+                # quietly and with nothing done; the snapshot it already took stays.
+                stored = await s.execute(
+                    update(ChatAction).where(ChatAction.id == action_id).values(version_id=version.id)
+                    .execution_options(synchronize_session=False)
+                )
+                await s.commit()
+                if stored.rowcount != 1:
+                    return None
+                a.version_id = version.id
+                ids = await action.ids(s, dataset_id, f)
         # The Stop button only raises a flag (`jobs.cancel_job`), and nothing below reads
         # it: an action that deletes would still delete, and one that queues a job would
         # still queue a paid run. The snapshot cannot be interrupted, so this is the
         # first moment a stop pressed during it can be honoured.
-        _raise_if_stopped(job_id, snapshot=True)
+        _raise_if_stopped(job_id, snapshot=snapshot)
         if not ids:
             return Outcome("stale", error="No images matched by the time the action ran. Nothing was done.")
         if len(ids) > _cap():
@@ -1421,17 +1480,24 @@ async def settle_after_job(job_id: str, job_status: str, job_error: str | None =
     from backend.database import AsyncSessionLocal
 
     if job_status == "cancelled":
-        error = "The action was cancelled before it ran. Nothing was done."
+        cancelled = "The action was cancelled before it ran. Nothing was done."
+        errors = {True: cancelled, False: cancelled}
     else:
-        error = f"The action's job ended without recording what it did ({job_error or job_status}). " \
-                "Check its snapshot on the Versions page."
+        ended = f"The action's job ended without recording what it did ({job_error or job_status}). "
+        errors = {True: ended + "Check its snapshot on the Versions page.",
+                  False: ended + "It took no snapshot; check what it changed."}
     async with AsyncSessionLocal() as s:
-        res = await s.execute(
-            update(ChatAction).where(ChatAction.job_id == job_id, ChatAction.status == "running")
-            .values(status="failed", error=error[:500], updated_at=datetime.utcnow())
-        )
+        total = 0
+        # A row confirmed before the setting existed has NULL here, and took a snapshot.
+        for took, error in errors.items():
+            planned = ChatAction.snapshot.is_not(False) if took else ChatAction.snapshot.is_(False)
+            res = await s.execute(
+                update(ChatAction).where(ChatAction.job_id == job_id, ChatAction.status == "running", planned)
+                .values(status="failed", error=error[:500], updated_at=datetime.utcnow())
+            )
+            total += res.rowcount or 0
         await s.commit()
-        return res.rowcount or 0
+        return total
 
 
 class _Refused(Exception):
@@ -1458,13 +1524,21 @@ async def mark_interrupted() -> int:
 
     async with AsyncSessionLocal() as s:
         total = 0
-        # With no snapshot stored the action had not started its work: the snapshot's id
-        # is committed before `execute` runs. So there is no snapshot to send the user to.
-        for has_snapshot, error in (
-            (True, "Crucible stopped before this action finished. Check its snapshot on the Versions page."),
-            (False, INTERRUPTED_EARLY_MSG),
+        # With no snapshot stored, an action that planned one had not started its work: the
+        # snapshot's id is committed before `execute` runs. So there is no snapshot to send
+        # the user to. One that planned none leaves no such mark, so it may have begun.
+        # Its job's `started_at` is the mark instead: one still queued at the restart did
+        # nothing. A job row pruned since (`job_id` NULL) may have started.
+        planned = ChatAction.snapshot.is_not(False)
+        unplanned = ChatAction.snapshot.is_(False)
+        queued = ChatAction.job_id.in_(select(BackgroundJob.id).where(BackgroundJob.started_at.is_(None)))
+        for taken, error in (
+            (and_(planned, ChatAction.version_id.is_not(None)),
+             "Crucible stopped before this action finished. Check its snapshot on the Versions page."),
+            (and_(planned, ChatAction.version_id.is_(None)), INTERRUPTED_EARLY_MSG),
+            (and_(unplanned, queued), INTERRUPTED_EARLY_MSG),
+            (unplanned, INTERRUPTED_NO_SNAPSHOT_MSG),
         ):
-            taken = ChatAction.version_id.is_not(None) if has_snapshot else ChatAction.version_id.is_(None)
             res = await s.execute(
                 update(ChatAction).where(ChatAction.status == "running", taken)
                 .values(status="failed", updated_at=datetime.utcnow(), error=error)

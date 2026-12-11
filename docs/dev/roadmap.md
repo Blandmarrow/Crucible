@@ -227,8 +227,9 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
     applies and removes, with no snapshot (rulings 2 and 3); and an upscale action for
     `low_resolution` (ruling 7). Designed with the user on 2026-12-11 (rulings: decision
     21's batch D amendment), in four PRs:
-    - [ ] D1, the snapshot setting in Settings → Analyst, pinned at Confirm, and the card
-      saying whether a snapshot will be taken.
+    - [x] D1, the snapshot setting in Settings → Analyst, pinned at Confirm, and the card
+      saying whether a snapshot will be taken (record: `docs/dev/analyst/actions.md` § The
+      snapshot setting): PR #238 into `feat/analyst`, 2026-12-11.
     - [ ] D2, filter and image scopes, `add_label` and `remove_label` run at Confirm, the
       change-record table and their Undo, and thumbnails on every pending card.
     - [ ] D3, the upscale action, shrinking to the target short side, with the two buttons

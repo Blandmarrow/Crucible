@@ -27,6 +27,9 @@ export interface Thresholds {
   /** The most history, and tool results in one turn, sent to a billed provider, in
    *  characters (6,000-400,000). A free provider is sized by its context window. */
   analyst_billed_history_chars: number;
+  /** Whether an analyst action takes a snapshot before it runs. Deleting duplicates
+   *  always takes one. */
+  analyst_snapshot_before_action: boolean;
 }
 
 /** One secret as the server reports it: never the plaintext, only a mask and its origin. */

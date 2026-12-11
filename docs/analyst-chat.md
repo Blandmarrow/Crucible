@@ -3,7 +3,7 @@
 The **Analyst** page is a chat about one dataset with an AI model you choose. The model
 reads the dataset's findings, your goal and your notes, explains what matters most for
 what you are making, and suggests what to do. It never changes the dataset itself: a
-[suggested action](analyst-suggestions.md#suggested-actions) runs only when you confirm it, after a snapshot. The findings and notes it reads are on the Health page, described in
+[suggested action](analyst-suggestions.md#suggested-actions) runs only when you confirm it, after a snapshot unless you turned that off. The findings and notes it reads are on the Health page, described in
 [Dataset Analyst: Health and Notes](analyst.md).
 
 The chat needs an LLM provider: a local server such as LM Studio, or a hosted API. Add one

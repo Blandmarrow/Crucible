@@ -58,6 +58,8 @@ test('analyst chat: a confirmed action takes a snapshot, then scores', async ({ 
       const aesthetic = cards.nth(1)
       await expect(technical).toContainText('Score 1 image with no technical score')
       await expect(technical.getByTestId('action-checks')).toContainText('technical check')
+      // The setting is on by default, so the card says a snapshot comes first.
+      await expect(technical.getByTestId('action-snapshot-plan')).toContainText('A snapshot is taken first')
 
       // "Show images" opens the scope as it is now.
       await technical.getByRole('button', { name: 'Show images' }).click()

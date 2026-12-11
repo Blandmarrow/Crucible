@@ -66,8 +66,11 @@ model's, shown in quotes, so the tool sends the description as a cleaned `number
 rather than an `own` one. The words follow the filter builder: `score_is_null` counts only
 when true, and then a `max_score_lt` is ignored, so `ToolFilter` refuses `false` and the two
 together rather than let a chip describe images it does not open. A key the
-function does not know is shown as itself, never dropped, so B2's new filter keys show up
-before their words are written.
+function does not know is shown as itself, never dropped. Given `label_names` (from
+`chat_refs`), the words name the subfolder, the labels and the detection class, for the
+chip the user reads; without them, as in `count_images`'s result, they say "in the
+subfolder given", since that line goes out as numbers and those names are file names and
+tags.
 
 ## For the page
 

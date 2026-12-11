@@ -84,7 +84,7 @@ with the call's row ([refs.md](refs.md) § Written by tools, committed by the lo
 |---|---|---|---|---|
 | `list_snapshots` | `limit` ≤ 20 | numbers | `DatasetVersion` rows, the branch head (`health_service._baseline`) | id, date, image count, source, pinned, latest on the branch, findings recorded (numbers); name (identity label); description (identity) |
 | `get_finding` | `finding_id` | numbers | `health_service.find`, dismissed findings included | the finding's line and its count at the latest snapshot (numbers); the dismissal's date and count (numbers) and reason (notes); the tags in `tag_everywhere` and `tags_once` (tags) |
-| `sample_captions` | `finding_id`, or `filter` (a `FilterSpec`), or neither; `limit` ≤ 20 | captions | the finding's `filter_spec` or the filter, through `_apply_image_filters`; a stratified pick by caption length (`_stratified_positions`), seeded on the dataset and the filter | how many match and how many were picked (numbers); each caption (captions) after its `[[image:N]]`, with its base file name (file_names label) |
+| `sample_captions` | `finding_id`, or `filter` (a `ToolFilter`), or neither; `limit` ≤ 20; `page` | captions | the finding's `filter_spec` or the filter, through `_apply_image_filters`; a page of a stratified pick by caption length (`stratified_page`), seeded on the dataset and the filter | how many match, how many were picked and the page (numbers); each caption (captions) after its `[[image:N]]`, with its base file name (file_names label) |
 | `count_images` | `filter` | numbers | the filter through `_apply_image_filters`, as `sample_captions` | the count and `[[filter:N]]` (numbers); `describe_filter`'s words, cleaned, since a `search` is the model's text (numbers) |
 | `get_image` | `image` (a number), or `file_name` (exact) | numbers | the image; its labels, detections by class, source video, resolved provenance | `[[image:N]]`, size, format, caption facts, the ten scores and `scores_stale`, quality flags, a duplicate's root by number, edits by op, the video time and shot, a licence from the vocabulary (numbers); `captioned_by`, cleaned (numbers); the file name, subfolder and video file name (file_names); the caption (captions); labels and detection classes (tags); source name and custom licence (sources); the prompt and negative prompt from `generation_metadata` (prompts) |
 | `tag_stats` | `contains`, `limit` ≤ 100 | tags | `health_service.caption_summary`'s `ranked`, its 500 most used tags | the tag-style and prose counts (numbers); each tag with its count (tags) |
@@ -95,6 +95,22 @@ Notes on the choices:
 
 - **`list_snapshots` comes first and takes one optional `limit`** (default 10, at most 20),
   so the `{}` that the e2e suite's `[[fake:tool]]` sends to the first tool offered is valid.
+- **The model's filter is a `ToolFilter`, not a `FilterSpec`** (batch B2). It names
+  labels in words (`labels`, any case) and a detection class as `detection_class`, and
+  `resolve_filter` turns them into the builder's `label_filter` ids and
+  `detection_label_exact`; the raw keys are refused, so a model never sends an id. An
+  unknown label name is an error listing the close ones. A subfolder is normalized and
+  refused with `..`. **The gate** (`_filter_refusal`) runs first: a subfolder needs file
+  names and a label or class needs tags, for the reason `search` needs both, below.
+  `count_images`'s line of words leaves those names out (`describe_filter` without
+  `label_names`), so a numbers line never carries a tag or a file name; the chip names
+  them ([refs.md](refs.md) § The filter's words).
+- **`sample_captions` pages** (`stratified_page`). Each caption-length stratum is
+  shuffled once, seeded on the dataset, the filter and the stratum, and page p takes the
+  p-th of each: pages never repeat an image, every page still spans short and long
+  captions, and the same call gives the same images (before, the same filter always
+  gave the same 20, with no way to see others). Strata differ by one, so the last page
+  can be short; a page past the end is an error naming the count.
 - **`sample_captions` uses the images router's filter builder**, imported late inside
   the handler. `feat/m4-rating-port` edits that function's body, so moving it now would
   clash; M8 stage 8 (split `images.py`) gives it a service home. A filter it refuses
@@ -170,5 +186,8 @@ Notes on the choices:
   errors for bad calls: deep nesting, unbounded numbers, a NaN, an overlong search, a
   search while file names or captions are off, a score filter the builder would ignore, and
   an image number the chat never gave out.
+- The new filters through the tools, the raw keys refused, an unknown label, the chip's
+  words, and paging (`test_the_new_filters_and_paging`, `test_stratified_page_spans_every_stratum`);
+  the sentinel test gates each new filter on its category.
 - `get_image` sending each detail under its own category, and with Numbers alone.
 - The numbering itself is `backend/tests/test_analyst_refs.py` ([refs.md](refs.md)).

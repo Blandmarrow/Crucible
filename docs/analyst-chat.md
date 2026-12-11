@@ -102,7 +102,8 @@ each provider's default model; a chat on another model checks its own under **Wh
 sent**. The analyst can look up:
 
 - the detail of one finding, dismissed ones included;
-- the captions behind a finding or a filter, up to 20 at a time;
+- the captions behind a finding or a filter, up to 20 at a time, and more of them page by
+  page;
 - how many images a filter selects;
 - everything about one image: its size, caption, scores, quality flags, edits, labels,
   detected objects, source and licence, and the prompts it was generated from;
@@ -115,7 +116,8 @@ Each lookup shows above the reply, such as "Read captions for low_resolution". C
 see exactly what was sent. The boxes in **What gets sent** apply to lookups too, and the
 dialog lists the tools this chat may use. With Captions off the analyst cannot read
 captions. A search by text matches captions and file names, so it needs both boxes on, and
-looking an image up by its name needs File names. Looking at one image leaves out whatever this chat
+looking an image up by its name needs File names. A filter can also pick a subfolder (which
+needs File names), labels or a detected object (which need Tags). Looking at one image leaves out whatever this chat
 does not share, and says how much it left out. With Sources off, a source lookup still counts licenses from Crucible's own list, but
 leaves out source names and custom license text. A reply looks things up in four steps at most, a few lookups each, and every step
 counts toward the budgets. A model that has not passed the check chats without tools. Gemini 2.5 Flash,

@@ -118,6 +118,11 @@ def _calls(first: str, filtered: str) -> list[tuple[str, dict]]:
         ("count_images", {"filter": {"search": "park"}}),
         ("get_image", {"image": 4}),
         ("get_image", {"file_name": "FILESENT_3.png"}),
+        # Batch B2's filters, each gated on the category its match count could spell out.
+        ("count_images", {"filter": {"subfolder": "SUBSENT"}}),
+        ("count_images", {"filter": {"labels": ["labsent_LABEL"]}}),
+        ("sample_captions", {"filter": {"detection_class": "DETSENT_class"}}),
+        ("sample_captions", {"limit": 2, "page": 2}),
     ]
 
 
@@ -159,7 +164,10 @@ def test_each_schema_names_its_models_fields():
             n for n, f in tool.args.model_fields.items() if f.is_required()}, tool.name
         text = json.dumps(tool.parameters)
         assert "anyOf" not in text and '"null"' not in text, tool.name
-    assert set(TOOLS["sample_captions"].parameters["properties"]["filter"]["properties"]) == set(FilterSpec.model_fields)
+    # The model names labels and a detection class in words; `resolve_filter` makes them
+    # the builder's `label_filter` ids and `detection_label_exact`.
+    assert set(TOOLS["sample_captions"].parameters["properties"]["filter"]["properties"]) == (
+        set(FilterSpec.model_fields) - {"label_filter", "detection_label_exact"} | {"labels", "detection_class"})
     # The filter's allowed values are the router's, which validates them.
     from backend.routers.images import _ALLOWED_SCORE_FIELDS
 
@@ -244,11 +252,15 @@ def test_no_tool_sends_a_disabled_category(tmp_path):
                     # `search` matches captions and file names, so it is refused unless both
                     # are on (a match count would spell either out); looking an image up
                     # by its name needs file names.
-                    searches = "search" in (args.get("filter") or {})
+                    flt = args.get("filter") or {}
                     if name not in names_offered:
                         assert out.error and "not available" in text, (name, on)
-                    elif searches and not {"file_names", "captions"} <= on:
+                    elif "search" in flt and not {"file_names", "captions"} <= on:
                         assert out.error and "does not share both" in text, (name, sorted(on))
+                    elif "subfolder" in flt and "file_names" not in on:
+                        assert out.error and "subfolder needs file names" in text, (name, sorted(on))
+                    elif {"labels", "detection_class"} & set(flt) and "tags" not in on:
+                        assert out.error and "need tags" in text, (name, sorted(on))
                     elif "file_name" in args and "file_names" not in on:
                         assert out.error and "file names" in text, (name, on)
                     else:
@@ -446,3 +458,65 @@ def test_get_image_sends_each_detail_under_its_own_category(tmp_path):
             assert "Not shared in this chat:" in bare.text and "2 prompts" in bare.text
 
     run(scenario())
+
+
+def test_the_new_filters_and_paging(tmp_path):
+    """Subfolder, labels by name and a detection class through the tools (batch B2), the
+    raw keys refused, and `sample_captions` paging without repeats."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds_id, _first, _f = await _seed(env)
+            count = lambda args: _run(env, ds_id, "count_images", {"filter": args}, ALL_ON)  # noqa: E731
+
+            assert "1 images match" in (await count({"subfolder": "SUBSENT"})).text
+            assert "1 images match" in (await count({"subfolder": "/SUBSENT/"})).text
+            assert "4 images match" in (await count({"subfolder": ""})).text  # the top level only
+            assert "0 images match" in (await count({"subfolder": "subsent"})).text  # exact case
+            # Labels by name, any case; the words keep the names out of a numbers line.
+            labelled = (await count({"labels": ["labsent_LABEL"]})).text
+            assert "1 images match" in labelled and "with the labels given" in labelled
+            assert "LABSENT" not in labelled.split("The filter:", 1)[1]
+            assert "1 images match" in (await count({"detection_class": "DETSENT_class"})).text
+            assert "0 images match" in (await count({"detection_class": "DETSENT"})).text  # exact
+
+            missing = await count({"labels": ["LABSENT_lable"]})
+            assert missing.error and "No label is named" in missing.text and "LABSENT_label" in missing.text
+            for raw in ({"label_filter": "[\"x\"]"}, {"detection_label_exact": "x"}):
+                bad = await count(raw)
+                assert bad.error and "detection_class" in bad.text, raw
+            bad = await count({"subfolder": "a/../b"})
+            assert bad.error and ".." in bad.text
+
+            # The chip names what the tool line does not.
+            refs = (await env.client.get(f"{API}/chats/{await _chat(env, ds_id)}")).json()["refs"]
+            words = {f["label"] for f in refs["filters"]}
+            assert 'labelled "LABSENT_label"' in words and 'detected "DETSENT_class"' in words
+            assert 'in "SUBSENT" and below' in words and "in the top-level folder" in words
+
+            # Paging: five images, two per page in two strata, so three pages.
+            pages = []
+            for p in (1, 2, 3):
+                out = (await _run(env, ds_id, "sample_captions", {"limit": 2, "page": p}, ALL_ON)).text
+                assert f"Page {p} of 3" in out
+                pages.append({line.split("]]", 1)[0] for line in out.splitlines() if line.startswith("- [[image:")})
+            assert sum(len(p) for p in pages) == 5 and len(set().union(*pages)) == 5
+            again = (await _run(env, ds_id, "sample_captions", {"limit": 2, "page": 2}, ALL_ON)).text
+            assert {line.split("]]", 1)[0] for line in again.splitlines() if line.startswith("- [[image:")} == pages[1]
+            past = await _run(env, ds_id, "sample_captions", {"limit": 2, "page": 4}, ALL_ON)
+            assert past.error and "past the end" in past.text
+
+    run(scenario())
+
+
+def test_stratified_page_spans_every_stratum():
+    from backend.services.analyst_tools import stratified_page
+
+    seen: list[int] = []
+    for page in range(1, 6):
+        picks, pages = stratified_page(20, 4, page, "seed")
+        assert pages == 5 and len(picks) == 4
+        # One from each quarter of the ranking, whatever the page.
+        assert [(p - 1) // 5 for p in picks] == [0, 1, 2, 3]
+        seen += picks
+    assert sorted(seen) == list(range(1, 21))
+    assert stratified_page(20, 4, 6, "seed") == ([], 5)

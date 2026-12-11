@@ -32,17 +32,17 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-11, batch E designed)
+## Next session (updated 2026-12-11, E1 done)
 
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done, follow-up batches D to H included (ruling 9
 of 2026-12-10). Batch E is designed (decision 21's batch E amendment, in
-`docs/dev/decisions/21-dataset-analyst-followup-actions.md`) and E0, its doc splits, is
-PR #243.
+`docs/dev/decisions/21-dataset-analyst-followup-actions.md`); E0 is PR #243 and E1,
+`replace_text` and the shared pieces, PR #244.
 
-1. **Build E1** on `feat/analyst-e1-replace-text`, stacked on E0: the second quoted
-   argument, the `all` scope, `replace_text`, the shared caption-edit core, Undo by caption
-   hash, the card's examples and "Whole words only" (roadmap § Now, under E).
+1. **Build E2**: `add_trigger_word`, `remove_trigger_word` and `merge_tags` on E1's
+   pieces (`docs/dev/analyst/caption-edits.md`), each a transform plus a needle where one
+   exists, with the e2e journey (roadmap § Now, under E).
 2. **Gemma 4 31B has no result**: beside a game it did not fit the graphics card. Retry at
    a 32k context only with the GPU free and the user's go, timing one request first.
 3. **Merge `main` into `feat/analyst` regularly**, with `python scripts/check_migrations.py`
@@ -251,9 +251,10 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
     - [x] E0, the doc splits E appends to (`trials.md`, decision 21, `docs/analyst-chat.md`)
       and the batch E amendment (record: `docs/dev/roadmap-archive/splits-executed.md`): PR
       #243 into `feat/analyst`, 2026-12-11.
-    - [ ] E1, a second quoted argument and the `all` scope, `replace_text`, the shared
+    - [x] E1, a second quoted argument and the `all` scope, `replace_text`, the shared
       caption-edit core, Undo by caption hash, the card's before and after examples, and
-      "Whole words only" on the Bulk Edit page.
+      "Whole words only" on the Bulk Edit page (record: `docs/dev/analyst/caption-edits.md`):
+      PR #244 into `feat/analyst`, 2026-12-11.
     - [ ] E2, `add_trigger_word`, `remove_trigger_word` and `merge_tags`, with an e2e journey.
     - [ ] E3, the trials on Qwen 4 and Gemma 4 12B, a live check, prompt lines and the doc
       audit.

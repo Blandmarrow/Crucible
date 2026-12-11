@@ -31,6 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.models import BackgroundJob, Chat, ChatAction, ChatActionChange, ChatMessage, Image
 from backend.schemas.chat import ActionConfirm, ChoiceOptionOut, ChoiceOut
 from backend.schemas.health import Finding
+from backend.services import analyst_caption_edits as caption_edits
 from backend.services import health_service
 from backend.services.dataset_busy import busy, ensure_not_busy
 from backend.services.gate_flags import REJECTS_FOLDER
@@ -62,8 +63,19 @@ _FILTER = r"(?:\[\[\s*filter\s*:\s*(?P<f1>\d{1,6})\s*\]\]|filter\s*:\s*(?P<f2>\d
 _IMG_CHIP = r"\[\[\s*image\s*:\s*\d{1,6}\s*\]\]"
 _IMAGES = (rf"(?P<imgs>images?\s*:\s*\d{{1,6}}(?:(?:\s*,\s*|\s+)\d{{1,6}}){{0,{MAX_SCOPE_IMAGES - 1}}}"
            rf"|{_IMG_CHIP}(?:\s*(?:,\s*)?{_IMG_CHIP}){{0,{MAX_SCOPE_IMAGES - 1}}})")
-# A label action's name in quotes, straight or curly: no quote or line break inside.
-_ARG = r"[\"\u201c](?P<arg>[^\"\u201c\u201d\r\n]{1,64})[\"\u201d]"
+# A quoted argument, straight or curly quotes, no quote or line break inside: a label
+# action's name, or a caption edit's texts (batch E). The second may be empty, `""`, for a
+# replacement that deletes. The 64 is the `chat_actions.arg`/`arg2` columns' width.
+
+
+def _arg(name: str, least: int) -> str:
+    return rf"[\"\u201c](?P<{name}>[^\"\u201c\u201d\r\n]{{{least},64}})[\"\u201d]"
+
+
+_ARG = _arg("arg", 1)
+_ARG2 = _arg("arg2", 0)
+# `all`: every image in the dataset (batch E, ruling 6), for an action that takes it.
+_ALL = r"(?P<all>all)"
 
 # One reply proposes a few actions, not a plan of work.
 MAX_ACTIONS = 5
@@ -100,28 +112,39 @@ class Outcome:
     error: str | None = None
     # How many images a `partial` left undone: its job's `failed_count` (`_note_partial`).
     not_done: int = 0
+    # Caption sidecars an inline action's work rewrote, `(image path, text)`, written by
+    # `_run_inline` after every row is staged and just before its commit (batch E).
+    sidecars: list[tuple[str, str]] = field(default_factory=list)
+    # What those files held before, rewritten as a best effort when the write or the
+    # commit fails partway, so a file left ahead of its rolled-back row goes back.
+    sidecars_before: list[tuple[str, str]] = field(default_factory=list)
 
 
 @dataclass
 class Scope:
     """What an action acts on (decision 21's batch D amendment, ruling 2): a finding, a
-    filter the chat numbered, or images it numbered, plus the action's one argument (a
-    label action's name). Resolved against the chat each time, so the numbers mean what
+    filter the chat numbered, images it numbered, or every image (`all`, batch E), plus
+    the action's quoted arguments (a label action's name; a caption edit's two texts). Resolved against the chat each time, so the numbers mean what
     the chat gave out and an image gone since drops out.
 
     Built from a row without resolving (`from_row`) it names itself for a title; only a
     resolved one carries the finding, the spec or the image ids."""
-    kind: str  # finding | filter | images
+    kind: str  # finding | filter | images | all
     finding_id: str | None = None
     refs: dict | None = None
     arg: str | None = None
+    arg2: str | None = None
     finding: Finding | None = None
     spec: dict | None = None
     image_ids: list[str] | None = None
+    # Work an action did on this resolved scope in this request, reused by the count, the
+    # detail, the ids and the thumbnails (a caption edit's changes, batch E). Never stored.
+    cache: dict = field(default_factory=dict, repr=False, compare=False)
 
     @classmethod
     def from_row(cls, a: ChatAction) -> "Scope":
-        return cls(kind=a.scope_kind or "finding", finding_id=a.finding_id, refs=a.scope_refs, arg=a.arg)
+        return cls(kind=a.scope_kind or "finding", finding_id=a.finding_id, refs=a.scope_refs, arg=a.arg,
+                   arg2=a.arg2)
 
     def words(self) -> str:
         """Crucible's words for the scope, never the model's: "filter 3", "images 4, 7 and 12"."""
@@ -130,11 +153,13 @@ class Scope:
         if self.kind == "images":
             ns = [str(n) for n in (self.refs or {}).get("images") or []]
             return "image " + ns[0] if len(ns) == 1 else "images " + ", ".join(ns[:-1]) + " and " + ns[-1]
+        if self.kind == "all":
+            return "every image in the dataset"
         return f"the finding {self.finding_id}"
 
     def same_as(self, a: ChatAction) -> bool:
         return (a.scope_kind or "finding") == self.kind and a.finding_id == self.finding_id \
-            and (a.scope_refs or None) == (self.refs or None) and a.arg == self.arg
+            and (a.scope_refs or None) == (self.refs or None) and a.arg == self.arg and a.arg2 == self.arg2
 
 
 @dataclass(frozen=True)
@@ -173,7 +198,16 @@ class Action:
     - `inline`: runs inside confirm's request, with no job and no snapshot, for work of
       milliseconds that the one-worker queue would hold behind a long job (ruling 3).
     - `undo`: reverses exactly what the action recorded in `chat_action_changes`
-      (ruling 4); the card offers it once the action is `done`.
+      (ruling 4); the card offers it once the action is `done`. It may return
+      `_sidecars`, which `undo()` writes just before its commit, as `Outcome.sidecars`.
+    - `clean_args`: an action that takes two quoted arguments (batch E) cleans both at
+      `store` instead of `clean_arg`; None drops the line. A line with a second argument
+      for an action without it is dropped.
+    - `arg_hint`: the prompt's sentence on how to write its arguments, with `{scope}` for
+      an example scope; `fold_args`: whether two lines whose arguments differ only in
+      case are one card (label names match whatever their case; caption text does not).
+    - `invalidates`: what the card refreshes after Confirm and Undo with no job ("labels"
+      or "captions"); "captions" also refreshes the dataset's stats after the commit.
     """
     name: str
     findings: frozenset[str]
@@ -195,6 +229,10 @@ class Action:
     # (choice key, value) that overwrites the originals, for which the card asks about the
     # snapshot when the setting is off (`_snapshot_options`); with `snapshot="setting"`.
     asks: tuple[str, str] | None = None
+    clean_args: Callable[[AsyncSession, str, str | None], Awaitable[tuple[str, str] | None]] | None = None
+    arg_hint: str = ""
+    fold_args: bool = True
+    invalidates: str | None = None
 
     @property
     def scoped(self) -> bool:
@@ -986,6 +1024,9 @@ async def _check_execute(
 # from `chat_action_changes`. Through `label_service`, the code `POST /labels/assign` runs.
 
 
+_LABEL_HINT = 'Write the label name in quotes before what it acts on, as add_label "needs review" {scope}.'
+
+
 def _add_label_title(s: Scope, n: int) -> str:
     return f'Add the label "{s.arg}" to {_plural(n)}'
 
@@ -1373,6 +1414,8 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
         inline=True,
         snapshot="never",
         undo=_label_undo,
+        arg_hint=_LABEL_HINT,
+        invalidates="labels",
     ),
     Action(
         name="remove_label",
@@ -1389,6 +1432,31 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
         inline=True,
         snapshot="never",
         undo=_label_undo,
+        arg_hint=_LABEL_HINT,
+        invalidates="labels",
+    ),
+    # Caption edits (batch E, decision 21's batch E amendment): run at Confirm with no job
+    # and no snapshot, undone by caption hash (`analyst_caption_edits`).
+    Action(
+        name="replace_text",
+        findings=frozenset(),
+        prompt="replace a word or phrase in captions with another, whole words only and case-sensitive, "
+               "or delete it. The user can undo it from the card",
+        title=caption_edits.replace_title,
+        execute=caption_edits.replace_execute,
+        detail=caption_edits.replace_detail,
+        scope_count=caption_edits.replace_count,
+        scope_ids=caption_edits.replace_ids,
+        scopes=frozenset({"finding", "filter", "images", "all"}),
+        clean_args=caption_edits.clean_replace,
+        needs=frozenset({"captions"}),
+        inline=True,
+        snapshot="never",
+        undo=caption_edits.caption_undo,
+        arg_hint='Write the text to find and then its replacement, each in quotes, before what it acts on, '
+                 'as replace_text "old words" "new words" {scope}; "" as the replacement deletes the text.',
+        fold_args=False,
+        invalidates="captions",
     ),
 )}
 
@@ -1446,12 +1514,13 @@ def prompt_section(names: list[str] | None = None, tools: bool = True) -> str:
             takes.append("a filter number a tool gave, as filter:3")
         if tools and "images" in a.scopes:
             takes.append(f"image numbers a tool gave, as images:4,7,12 (at most {MAX_SCOPE_IMAGES})")
+        if "all" in a.scopes:
+            takes.append("all, for every image in the dataset")
         scope = "filter:3" if tools else "uncaptioned"
-        arg = f' Write the label name in quotes before what it acts on, as add_label "needs review" {scope}.' \
-            if a.clean_arg is not None else ""
+        arg = " " + a.arg_hint.format(scope=scope) if a.arg_hint else ""
         lines.append(f"- {a.name}: {a.prompt}. Takes {'; or '.join(takes)}.{arg}")
     lines += [""]
-    if tools and any(a.clean_arg is not None for a in actions):
+    if tools and any(a.invalidates == "labels" for a in actions):
         # `breakdown` by label counts a label's images but numbers no filter, and Qwen 4
         # stopped there in half its `label-remove` trials (D4, 2026-12-11).
         lines.append("To act on the images that carry a label, count_images with a labels filter gives "
@@ -1477,6 +1546,7 @@ class ParsedAction:
     # A filter's number, or the image numbers in the order written.
     numbers: tuple[int, ...] = ()
     arg: str | None = None
+    arg2: str | None = None
 
 
 def _names() -> str:
@@ -1492,10 +1562,13 @@ def _line_re() -> re.Pattern:
     # `\s*(?::\s*|\s+)` a long run before something that is no finding was tried at every
     # split, quadratic in its length on a matcher that holds the GIL (3.6 s at 20,000
     # spaces, measured 2026-12-09). The text is a model's reply, so it is not trusted.
-    # After the name, an optional quoted argument and then the target: a filter or image
-    # numbers, tried before the bare finding id, which would otherwise read `filter` as one.
+    # After the name, up to two quoted arguments and then the target: a filter, image
+    # numbers or `all`, tried before the bare finding id, which would otherwise read
+    # `filter` or `all` as one. The second argument starts with a quote, so after the
+    # first one's `\s*(?::\s*)?` no second run of spaces can follow it side by side.
     return re.compile(
-        rf"^(?P<action>{_names()})\b(?:\s*:\s*|\s+)(?:{_ARG}\s*(?::\s*)?)?(?:{_FILTER}|{_IMAGES}|{_FINDING})\s*\.?$",
+        rf"^(?P<action>{_names()})\b(?:\s*:\s*|\s+)(?:{_ARG}\s*(?::\s*)?(?:{_ARG2}\s*(?::\s*)?)?)?"
+        rf"(?:{_FILTER}|{_IMAGES}|{_ALL}|{_FINDING})\s*\.?$",
         re.IGNORECASE | re.ASCII)
 
 
@@ -1522,16 +1595,18 @@ def parse(text: str) -> list[ParsedAction]:
                 continue
             if m := line_re.match(line):
                 action = re.sub(r"[ _-]+", "_", m.group("action").lower())
-                arg = m.group("arg")
+                arg, arg2 = m.group("arg"), m.group("arg2")
                 if m.group("f1") or m.group("f2"):
-                    p = ParsedAction(action, None, "filter", (int(m.group("f1") or m.group("f2")),), arg)
+                    p = ParsedAction(action, None, "filter", (int(m.group("f1") or m.group("f2")),), arg, arg2)
                 elif m.group("imgs"):
                     # The digits after the word or inside each chip; `\d+` cannot backtrack.
                     nums = tuple(dict.fromkeys(int(n) for n in re.findall(r"\d+", m.group("imgs"))))
-                    p = ParsedAction(action, None, "images", nums, arg)
+                    p = ParsedAction(action, None, "images", nums, arg, arg2)
+                elif m.group("all"):
+                    p = ParsedAction(action, None, "all", (), arg, arg2)
                 else:
                     fid = (m.group("a") or m.group("b") or m.group("c")).lower()
-                    p = ParsedAction(action, fid, arg=arg)
+                    p = ParsedAction(action, fid, arg=arg, arg2=arg2)
                 if p not in out:
                     out.append(p)
                 if len(out) >= MAX_ACTIONS:
@@ -1563,18 +1638,23 @@ async def _active(db: AsyncSession, dataset_id: str) -> dict[str, Finding]:
 
 
 async def _scope_from(db: AsyncSession, chat_id: str, dataset_id: str, kind: str, finding_id: str | None,
-                      numbers: list[int], arg: str | None, active: dict[str, Finding]) -> Scope | None:
+                      numbers: list[int], arg: str | None, active: dict[str, Finding],
+                      arg2: str | None = None) -> Scope | None:
     """Resolve what a line or a row names, against the chat and the dataset as they are now.
     None when it names nothing any more: a finding gone or dismissed, a filter number the
-    chat never gave out, or image numbers none of which still resolve."""
+    chat never gave out, or image numbers none of which still resolve. `all` always
+    resolves, to the empty filter: a dataset with no images counts 0, as an empty filter
+    does."""
     if kind == "finding":
         f = active.get(finding_id or "")
-        return Scope("finding", finding_id=finding_id, arg=arg, finding=f) if f is not None else None
+        return Scope("finding", finding_id=finding_id, arg=arg, arg2=arg2, finding=f) if f is not None else None
+    if kind == "all":
+        return Scope("all", arg=arg, arg2=arg2, spec={})
     from backend.services import analyst_refs
 
     if kind == "filter":
         spec = await analyst_refs.resolve_filter(db, chat_id, numbers[0]) if numbers else None
-        return Scope("filter", refs={"filter": numbers[0]}, arg=arg, spec=spec) if spec is not None else None
+        return Scope("filter", refs={"filter": numbers[0]}, arg=arg, arg2=arg2, spec=spec) if spec is not None else None
     if kind == "images":
         found = await analyst_refs.resolve_images(db, chat_id, dataset_id, numbers)
         if not found:
@@ -1582,7 +1662,7 @@ async def _scope_from(db: AsyncSession, chat_id: str, dataset_id: str, kind: str
         # The numbers stored are the ones that resolved here, sorted: a number never given
         # out is not kept to be named on the card, and the order the model wrote is no
         # part of what the images are. One gone later drops out of the ids then.
-        return Scope("images", refs={"images": sorted(n for n, _i in found)}, arg=arg,
+        return Scope("images", refs={"images": sorted(n for n, _i in found)}, arg=arg, arg2=arg2,
                      image_ids=[i for _n, i in found])
     return None
 
@@ -1593,7 +1673,7 @@ async def _resolve(db: AsyncSession, chat: Chat, a: ChatAction) -> Scope | None:
     active = await _active(db, chat.dataset_id) if kind == "finding" else {}
     refs = a.scope_refs or {}
     numbers = [refs["filter"]] if kind == "filter" else list(refs.get("images") or [])
-    return await _scope_from(db, chat.id, chat.dataset_id, kind, a.finding_id, numbers, a.arg, active)
+    return await _scope_from(db, chat.id, chat.dataset_id, kind, a.finding_id, numbers, a.arg, active, a.arg2)
 
 
 async def store(db: AsyncSession, msg: ChatMessage, dataset_id: str) -> None:
@@ -1629,26 +1709,36 @@ async def store(db: AsyncSession, msg: ChatMessage, dataset_id: str) -> None:
         if p.scope_kind == "finding" and (
                 (action.findings and p.finding_id not in action.findings) or p.finding_id not in seen):
             continue
-        arg = None
-        if action.clean_arg is not None:
+        arg = arg2 = None
+        if action.clean_args is not None:
+            cleaned = await action.clean_args(db, p.arg, p.arg2) if p.arg else None
+            if cleaned is None:
+                continue
+            arg, arg2 = cleaned
+        elif p.arg2 is not None:
+            continue
+        elif action.clean_arg is not None:
             arg = await action.clean_arg(db, p.arg) if p.arg else None
             if arg is None:
                 continue
         elif p.arg:
             continue
-        scope = await _scope_from(db, msg.chat_id, dataset_id, p.scope_kind, p.finding_id, list(p.numbers), arg, active)
+        scope = await _scope_from(db, msg.chat_id, dataset_id, p.scope_kind, p.finding_id, list(p.numbers), arg,
+                                  active, arg2)
         if scope is None:
             continue
-        # Label names match whatever their case, so the name does too.
+        # Label names match whatever their case, so the name does too; caption text does
+        # not (`fold_args`).
+        fold = (lambda t: t.casefold()) if action.fold_args else (lambda t: t)
         key = (p.action, scope.kind, scope.finding_id, json.dumps(scope.refs, sort_keys=True),
-               arg.casefold() if arg else None)
+               fold(arg) if arg else None, fold(arg2) if arg2 is not None else None)
         if key in stored:
             continue
         stored.add(key)
         n = await action.count(db, dataset_id, scope)
         msg.actions.append(ChatAction(
             seq=seq, action=p.action, scope_kind=p.scope_kind, finding_id=p.finding_id, scope_refs=scope.refs,
-            arg=arg, count_at_proposal=n,
+            arg=arg, arg2=arg2, count_at_proposal=n,
         ))
         seq += 1
 
@@ -1775,6 +1865,8 @@ def _gone_msg(a: ChatAction) -> str:
         return "The filter this names is gone from the chat, so there is nothing to do."
     if kind == "images":
         return "None of the images this names is in the dataset any more, so there is nothing to do."
+    if kind == "all":
+        return "The dataset has no images, so there is nothing to do."
     return "The finding is gone since this reply, so there is nothing to do."
 
 
@@ -1950,27 +2042,73 @@ async def _run_inline(db: AsyncSession, chat: Chat, a: ChatAction, action: Actio
     """An `inline` action, inside confirm's request (batch D, ruling 3): the claim, the
     work and its `chat_action_changes` rows, and the outcome commit together, so a
     failure leaves the card pending with nothing done. No job and no snapshot: its
-    `undo` is the way back."""
+    `undo` is the way back.
+
+    Caption sidecars (batch E) are written last, after every row is staged, so only the
+    commit stands between the files and the rows that describe them, the order the Bulk
+    Edit route keeps; a failed write rolls the rows back with the card pending, and the
+    files already written go back to what they held (`_put_back`)."""
+    outcome = None
+    writing = False
     try:
         ids = await action.ids(db, chat.dataset_id, s)
         if not ids:
             raise HTTPException(409, "No images match any more, so there is nothing to do.")
         outcome = await action.execute(db, chat.dataset_id, action._x(s), ids, choice, action_id=a.id,
                                        confirmed=detail)
+        if outcome.status == "failed":
+            raise HTTPException(409, outcome.error or "The action could not run.")
+        await db.execute(
+            update(ChatAction).where(ChatAction.id == a.id)
+            .values(status=outcome.status, result=outcome.result or None, error=outcome.error,
+                    updated_at=datetime.utcnow())
+            .execution_options(synchronize_session=False)
+        )
+        await db.flush()
+        if outcome.sidecars:
+            from backend.services.caption_service import _write_sidecars_async
+
+            writing = True
+            await _write_sidecars_async(outcome.sidecars)
+        await db.commit()
     except BaseException:
         await db.rollback()
+        if writing and outcome is not None:
+            await _put_back(outcome.sidecars_before)
         raise
-    if outcome.status == "failed":
-        await db.rollback()
-        raise HTTPException(409, outcome.error or "The action could not run.")
-    await db.execute(
-        update(ChatAction).where(ChatAction.id == a.id)
-        .values(status=outcome.status, result=outcome.result or None, error=outcome.error, updated_at=datetime.utcnow())
-        .execution_options(synchronize_session=False)
-    )
-    await db.commit()
     a.status, a.result, a.error = outcome.status, outcome.result or None, outcome.error
+    await _after_inline(db, chat, action)
     return a
+
+
+async def _after_inline(db: AsyncSession, chat: Chat, action: Action) -> None:
+    """After an inline action's or its Undo's commit: a caption edit moves the dataset's
+    caption stats, so they are refreshed, as the Bulk Edit route does. `refresh_stats`
+    commits on its own, and the edit is already committed, so a failure here is logged
+    and never changes the outcome (CLAUDE.md, nothing fallible before the commit)."""
+    if action.invalidates != "captions":
+        return
+    from backend.services.dataset_service import refresh_stats
+
+    try:
+        await refresh_stats(db, chat.dataset_id)
+    except Exception:
+        await db.rollback()
+        logger.exception("Refreshing the stats after analyst action %s failed", action.name)
+
+
+async def _put_back(pairs: list[tuple[str, str]]) -> None:
+    """Best effort, after a failed write or commit: rewrite each sidecar with what it held
+    before, so none is left ahead of the row that rolled back. A failure here is logged;
+    the row is the record, and a rescan would otherwise read the edit back in."""
+    if not pairs:
+        return
+    from backend.services.caption_service import _write_sidecars_async
+
+    try:
+        await _write_sidecars_async(pairs)
+    except Exception:
+        logger.exception("Putting back %d caption sidecars after a failed action failed", len(pairs))
 
 
 async def undo(db: AsyncSession, chat: Chat, a: ChatAction) -> ChatAction:
@@ -1983,18 +2121,30 @@ async def undo(db: AsyncSession, chat: Chat, a: ChatAction) -> ChatAction:
     if a.status == "done" and action is not None and action.undo is not None:
         ensure_not_busy(chat.dataset_id)
         await _claim(db, a, "done", "undone")
+        writing, before = False, None
         try:
-            undone = await action.undo(db, chat, a)
+            undone = dict(await action.undo(db, chat, a))
+            sidecars = undone.pop("_sidecars", None)
+            before = undone.pop("_sidecars_before", None)
+            result = {**dict(a.result or {}), **undone}
+            await db.execute(
+                update(ChatAction).where(ChatAction.id == a.id)
+                .values(result=result, updated_at=datetime.utcnow()).execution_options(synchronize_session=False)
+            )
+            await db.flush()
+            if sidecars:
+                from backend.services.caption_service import _write_sidecars_async
+
+                writing = True
+                await _write_sidecars_async(sidecars)
+            await db.commit()
         except BaseException:
             await db.rollback()
+            if writing:
+                await _put_back(before or [])
             raise
-        result = {**dict(a.result or {}), **undone}
-        await db.execute(
-            update(ChatAction).where(ChatAction.id == a.id)
-            .values(result=result, updated_at=datetime.utcnow()).execution_options(synchronize_session=False)
-        )
-        await db.commit()
         a.status, a.result = "undone", result
+        await _after_inline(db, chat, action)
         return a
     if a.status != "rejected":
         raise HTTPException(409, "Only a rejected action can go back to pending. "

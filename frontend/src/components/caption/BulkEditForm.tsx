@@ -3,6 +3,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import toast from "react-hot-toast";
 import { captionsApi, type BulkEditRequest } from "../../api/captions";
 import { FLAG_OPTIONS } from "../../constants/flags";
+import { invalidateCaptionScope } from "../../constants/queryKeys";
 import { apiErrorDetail } from "../../utils/apiError";
 import ConfirmDialog from "../common/ConfirmDialog";
 
@@ -35,6 +36,8 @@ export default function BulkEditForm({ datasetId, imageIds, qualityFlags, subfol
   const [text, setText] = useState("");
   const [replacement, setReplacement] = useState("");
   const [useRegex, setUseRegex] = useState(false);
+  // "cat" otherwise matches inside "category"; off while a regex is on, which says its own.
+  const [wholeWord, setWholeWord] = useState(false);
   const [internalFlags, setInternalFlags] = useState<Set<string>>(new Set());
   const [result, setResult] = useState<{ affected: number; skipped: number } | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
@@ -59,6 +62,7 @@ export default function BulkEditForm({ datasetId, imageIds, qualityFlags, subfol
         text: op === "clear" ? "" : text,
         replacement: op === "find_replace" ? replacement : "",
         use_regex: op === "clear" ? false : useRegex,
+        whole_word: (op === "remove" || op === "find_replace") && !useRegex && wholeWord,
         image_ids: imageIds,
         quality_flags: activeFlags.length > 0 ? activeFlags : undefined,
         subfolder,
@@ -67,17 +71,9 @@ export default function BulkEditForm({ datasetId, imageIds, qualityFlags, subfol
     },
     onSuccess: (data, op) => {
       const cleared = op === "clear";
-      qc.invalidateQueries({ queryKey: ["images", datasetId] });
-      qc.invalidateQueries({ queryKey: ["dataset-stats", datasetId] });
-      qc.invalidateQueries({ queryKey: ["tag-stats", datasetId] });
-      qc.invalidateQueries({ queryKey: ["dataset-health", datasetId] });
-      qc.invalidateQueries({ queryKey: ["score-values", datasetId] });
-      qc.invalidateQueries({ queryKey: ["tag-cooccurrence", datasetId] });
-      // Captions are rewritten across many images we don't individually track, so
-      // invalidate the per-image caption/detail query families (["caption", id] /
-      // ["image", id]) used by ImageDetailPage so an open detail view refreshes now.
-      qc.invalidateQueries({ queryKey: ["caption"] });
-      qc.invalidateQueries({ queryKey: ["image"] });
+      // Captions are rewritten across many images we don't individually track, so the
+      // per-image families go at their prefix too: an open detail view refreshes now.
+      invalidateCaptionScope(qc, datasetId);
       setResult(data);
       onSuccess?.(data.affected, data.skipped);
       const plural = data.affected !== 1 ? "s" : "";
@@ -159,6 +155,11 @@ export default function BulkEditForm({ datasetId, imageIds, qualityFlags, subfol
             <input type="checkbox" checked={useRegex} onChange={e => setUseRegex(e.target.checked)} />
             Use regular expression
           </label>
+          <label className={`flex items-center gap-2 text-sm ${useRegex ? "opacity-50" : "cursor-pointer"}`}>
+            <input type="checkbox" checked={wholeWord && !useRegex} disabled={useRegex}
+                   onChange={e => setWholeWord(e.target.checked)} />
+            Whole words only
+          </label>
         </div>
       )}
 
@@ -186,6 +187,11 @@ export default function BulkEditForm({ datasetId, imageIds, qualityFlags, subfol
           <label className="flex items-center gap-2 cursor-pointer text-sm">
             <input type="checkbox" checked={useRegex} onChange={e => setUseRegex(e.target.checked)} />
             Use regular expression
+          </label>
+          <label className={`flex items-center gap-2 text-sm ${useRegex ? "opacity-50" : "cursor-pointer"}`}>
+            <input type="checkbox" checked={wholeWord && !useRegex} disabled={useRegex}
+                   onChange={e => setWholeWord(e.target.checked)} />
+            Whole words only
           </label>
         </div>
       )}

@@ -125,14 +125,19 @@ export interface Action {
   id: number;
   seq: number;
   action: string;
-  /** What it acts on: a finding, a filter number or image numbers (batch D). */
-  scope_kind: "finding" | "filter" | "images";
+  /** What it acts on: a finding, a filter number or image numbers (batch D), or every
+   *  image (`all`, batch E). */
+  scope_kind: "finding" | "filter" | "images" | "all";
   finding_id: string | null;
   scope_refs: { filter?: number; images?: number[] } | null;
-  /** A label action's label name. */
+  /** A label action's label name; a caption edit's text to find, or tag to merge. */
   arg: string | null;
-  /** Done, by an action with its own Undo (the label actions). */
+  /** A caption edit's replacement (`""` deletes), or the tag to keep (batch E). */
+  arg2: string | null;
+  /** Done, by an action with its own Undo (the label actions, the caption edits). */
   undoable: boolean;
+  /** What the card refreshes after an action with no job runs or is undone. */
+  invalidates: "labels" | "captions" | null;
   /** The heading at the count the reply proposed; a pending card's preview has the
    *  count as it is now. */
   title: string;
@@ -172,7 +177,8 @@ export interface ActionPreview {
   count: number;
   filter_spec: FilterSpec | null;
   choices: ActionChoice[];
-  /** `score`: `{checks: string[]}`; any action may add `notes: string[]`, shown as they are. */
+  /** `score`: `{checks: string[]}`; a caption edit: `{examples: {before, after}[]}`, up to
+   *  three; any action may add `notes: string[]`, shown as they are. */
   detail: Record<string, unknown>;
   /** The card's thumbnails: the first 12 images, or all of an image scope (at most 100). */
   sample_ids: string[];

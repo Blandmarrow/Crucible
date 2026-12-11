@@ -253,8 +253,11 @@ class ChatAction(Base):
     scope_kind: Mapped[str] = mapped_column(String(16), nullable=False, default="finding", server_default="finding")
     finding_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     scope_refs: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
-    # The action's one argument from the reply, cleaned: a label action's label name.
+    # The action's quoted arguments from the reply, cleaned: a label action's label name
+    # in `arg`; a caption edit's text to find and its replacement (`""` deletes), or the
+    # tag to merge and the tag to keep, in `arg` and `arg2` (batch E).
     arg: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    arg2: Mapped[str | None] = mapped_column(String(64), nullable=True)
     count_at_proposal: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     choice: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending", server_default="pending")
@@ -319,7 +322,8 @@ class ChatActionChange(Base):
     action_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("chat_actions.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    # `label_added`, `label_removed`, `label_created`; later `caption`.
+    # `label_added`, `label_removed`, `label_created`, or `caption` (batch E: `before` is
+    # the caption's text before, `after_hash` the `caption_hash` of the text written).
     kind: Mapped[str] = mapped_column(String(16), nullable=False)
     image_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     label_id: Mapped[str | None] = mapped_column(String(36), nullable=True)

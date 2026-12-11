@@ -66,7 +66,15 @@ image scope (`action-scope`). An image scope has no filter for "Show images", so
 in for one; once it is `done` the card offers **Undo** (`ActionOut.undoable`), and an
 `undone` card shows the result's `undo_summary` (`action-undone`) beside what it did. A
 label action's Confirm and Undo refresh the label views themselves (`invalidateLabelScope`)
-and every pending preview, since no job's end does it for them.
+and every pending preview, since no job's end does it for them; a caption edit's refresh the
+caption views (`invalidateCaptionScope`), by `ActionOut.invalidates`.
+
+**Examples** (batch E): a caption edit's `detail.examples`, up to three captions before and
+after, show under the notes (`action-examples`), each with the changed middle marked: struck
+through before (`action-example-gone`), bold after (`action-example-added`), found by
+trimming the common start and end (`splitChange`), with no diff library. Like the notes,
+any action's detail may carry them, so the card has no case per action
+([caption-edits.md](caption-edits.md) § Counting and the card).
 
 **Two buttons where the card asks** (batch D3): for an action with `asks`, the card reads the
 plans for the value picked now (`snapshotPlans`). Two show "Snapshot, then upscale" and

@@ -17,9 +17,10 @@ modelled on is [proposals.md](proposals.md); the context that lists the findings
 actions, `move_to_rejects` and `delete_duplicate_copies`, under the user's rulings 6 to 9;
 4d added `caption_uncaptioned` under rulings 10 to 13, and 5b-4 `check_captions` under
 the user's rulings 15 and 16 of 2026-12-08. Batch D2 added filter and image scopes and the
-two label actions, `add_label` and `remove_label`, under decision 21's batch D amendment.
-What each action does is in
-[action-kinds.md](action-kinds.md); this file is the machinery they share.
+two label actions, `add_label` and `remove_label`, under decision 21's batch D amendment;
+batch E1 a second quoted argument, the `all` scope and `replace_text`, the first caption
+edit. What each action does is in [action-kinds.md](action-kinds.md), and the caption edits
+in [caption-edits.md](caption-edits.md); this file is the machinery they share.
 
 ## Where things live
 
@@ -76,6 +77,11 @@ forgiving about form and strict about meaning, as the notes parser is:
   `[[image:N]]` chips, at most `MAX_SCOPE_IMAGES` (100) numbers; a longer list drops the
   whole line rather than cutting it. A quoted argument may come first, straight or curly
   quotes, up to 64 characters with no quote inside: `add_label "needs review" filter:3`.
+  A second may follow it (batch E), and may be empty: `replace_text "cat" "" all`. It
+  starts with a quote, so it never puts a second run of spaces beside the first's.
+- **`all`** (batch E, ruling 6), every image in the dataset, tried before the bare finding
+  id so it never reads as one. It always resolves, to the empty filter, so it needs no
+  tool: a model without tools can name it.
   Between two numbers the separator is a comma or a space and **never nothing**: with an
   optional separator, `\d{1,6}` twice in a row can split one run of digits every way, and
   101 numbers took minutes to refuse before the test caught it.
@@ -140,7 +146,7 @@ what this chat gave out ([refs.md](refs.md)).
   scope from the row without resolving it.
 - **In D only the label actions take filter and image scopes**; the five earlier actions
   stay on findings, since `move_to_rejects` and the duplicate delete depend on their
-  finding.
+  finding. Only the caption edits take `all` (batch E).
 
 ## The registry
 
@@ -160,16 +166,29 @@ parallel path.
 - **`refusals`** are the action's own reasons it cannot run now, beside the shared ones.
   Preview lists them, and confirm answers the first as a 409 with the row left pending.
 - **`clean_arg`** accepts or drops a line's quoted argument at `store`, and an action
-  without one drops a line that has one. **`needs`** names privacy categories that must be
-  on for the prompt to offer the action: a label name is a tag, so the label actions need
-  Tags (`offered(privacy)`).
+  without one drops a line that has one; **`clean_args`** does both of an action that takes
+  two (batch E), and an action without it drops a line with a second. **`arg_hint`** is the
+  prompt's sentence on writing them; **`fold_args`** says whether two lines whose arguments
+  differ only in case are one card (label names, yes; caption text, no). **`needs`** names
+  privacy categories that must be on for the prompt to offer the action: a label name is a
+  tag, so the label actions need Tags, and the caption edits Captions or Tags
+  (`offered(privacy)`).
 - **`inline`** runs the action inside confirm's request, with no job and no snapshot
   (`snapshot="never"`): the claim, the work, its change records and the outcome commit
   together, and a failure rolls all of it back and leaves the card pending. For work of
-  milliseconds that the one-worker queue would hold behind a long caption job.
+  milliseconds that the one-worker queue would hold behind a long caption job. Files go
+  last (batch E): `Outcome.sidecars` are written after every row is staged and flushed,
+  just before the commit, so a failed write still leaves the card pending; then
+  `_after_inline` refreshes the stats of an action whose **`invalidates`** is "captions",
+  outside the transaction, since `refresh_stats` commits on its own. A failure after the
+  write puts the files back (`_put_back`, from `Outcome.sidecars_before`). `invalidates`
+  ("labels" or "captions", on `ActionOut`) is also what the card refreshes. A resolved
+  `Scope` carries `cache`, so work one request repeats (the count, the detail, the ids) is
+  done once.
 - **`undo`** reverses exactly what the action recorded in `chat_action_changes` (ruling 4):
   one row per change, with no foreign key to the image or the label, as the labels mirror
-  has none. An action with one offers Undo once it is `done` (`ActionOut.undoable`).
+  has none. An action with one offers Undo once it is `done` (`ActionOut.undoable`). It
+  may return `_sidecars`, written as `inline`'s are, before the undo's commit.
 
 Each action's own rules, `score`, `move_to_rejects`, `delete_duplicate_copies`,
 `caption_uncaptioned` and `check_captions`, are in [action-kinds.md](action-kinds.md).

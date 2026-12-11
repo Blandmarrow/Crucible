@@ -7,7 +7,7 @@ import { imagesApi } from "../../api/images";
 import { jobsApi } from "../../api/jobs";
 import { versioningApi } from "../../api/versioning";
 import { TERMINAL_JOB_STATUSES } from "../../constants/jobs";
-import { invalidateLabelScope } from "../../constants/queryKeys";
+import { invalidateCaptionScope, invalidateLabelScope } from "../../constants/queryKeys";
 import { useOpenBeside } from "../../hooks/useOpenBeside";
 import { useJobStore } from "../../store/jobStore";
 import { apiErrorDetail } from "../../utils/apiError";
@@ -68,11 +68,13 @@ function ActionCard({ chatId, datasetId, action: a, onShowImages }: {
     qc.invalidateQueries({ queryKey: chatKey(chatId) }),
     qc.invalidateQueries({ queryKey: actionPreviewKey(chatId, a.id) }),
   ]);
-  // A label action runs with no job, so TopBar's job-end refresh never fires for it: the
-  // card refreshes what it changed itself, and every other pending card's preview (a
-  // `remove_label` card for the same label counts again).
-  const labelsChanged = () => {
-    invalidateLabelScope(qc);
+  // A label action or a caption edit runs with no job, so TopBar's job-end refresh never
+  // fires for it: the card refreshes what it changed itself (`a.invalidates`), and every
+  // other pending card's preview (a `remove_label` card for the same label, a caption edit
+  // on the same captions, counts again).
+  const inlineChanged = () => {
+    if (a.invalidates === "labels") invalidateLabelScope(qc);
+    if (a.invalidates === "captions") invalidateCaptionScope(qc, datasetId);
     void qc.invalidateQueries({ queryKey: ["chat-action-preview"] });
   };
   const confirm = useMutation({
@@ -83,14 +85,14 @@ function ActionCard({ chatId, datasetId, action: a, onShowImages }: {
         expected_count: p.count, choice: resolveChoice(p.choices, picked), detail: p.detail, snapshot,
       }),
     onSettled: refresh,
-    onSuccess: (_out, { p }) => { if (p.undo) labelsChanged(); },
+    onSuccess: (_out, { p }) => { if (p.undo) inlineChanged(); },
     // A count that changed since is refused: the refreshed preview shows the new one.
     onError: (err) => toast.error(apiErrorDetail(err, "Could not run the action")),
   });
   const act = useMutation({
     mutationFn: (verb: "reject" | "undo") => chatsApi.actOnAction(chatId, a.id, verb),
     onSettled: refresh,
-    onSuccess: (out) => { if (out.status === "undone") labelsChanged(); },
+    onSuccess: (out) => { if (out.status === "undone") inlineChanged(); },
     onError: (err) => toast.error(apiErrorDetail(err, "Could not change the suggestion")),
   });
   const busy = confirm.isPending || act.isPending;
@@ -203,6 +205,7 @@ function PendingBody({ preview: p, picked, onPick }: {
       {notes.map((n) => (
         <div key={n} style={{ color: "var(--fg-mute)" }} data-testid="action-note">{n}</div>
       ))}
+      <Examples detail={p.detail} />
       {p.choices.map((c) => {
         const value = choiceValue(c, picked);
         const option = c.options.find((o) => o.value === value);
@@ -235,6 +238,56 @@ function PendingBody({ preview: p, picked, onPick }: {
         <div key={r} style={{ color: "var(--warn)" }} data-testid="action-refusal">{r}</div>
       ))}
     </>
+  );
+}
+
+interface Example { before: string; after: string }
+
+function examplesOf(detail: Record<string, unknown>): Example[] {
+  const raw = Array.isArray(detail.examples) ? (detail.examples as unknown[]) : [];
+  return raw.filter((e): e is Example =>
+    !!e && typeof (e as Example).before === "string" && typeof (e as Example).after === "string");
+}
+
+/** Where two texts differ: the common start and end, and the middle each has. By code
+ *  point, so an emoji is never split in half. */
+function splitChange(beforeText: string, afterText: string): [string, string, string, string] {
+  const before = Array.from(beforeText);
+  const after = Array.from(afterText);
+  let p = 0;
+  while (p < before.length && p < after.length && before[p] === after[p]) p++;
+  let q = 0;
+  while (q < before.length - p && q < after.length - p
+         && before[before.length - 1 - q] === after[after.length - 1 - q]) q++;
+  const join = (xs: string[]) => xs.join("");
+  return [join(before.slice(0, p)), join(before.slice(p, before.length - q)),
+          join(after.slice(p, after.length - q)), join(before.slice(before.length - q))];
+}
+
+/** A caption edit's examples, before and after with the changed middle marked: what
+ *  Confirm writes, in Crucible's words (batch E). Shown to the user, never sent on. */
+function Examples({ detail }: { detail: Record<string, unknown> }) {
+  const examples = examplesOf(detail);
+  if (!examples.length) return null;
+  return (
+    <div data-testid="action-examples" style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+      <span style={{ color: "var(--fg-mute)" }}>For example:</span>
+      {examples.map((e, i) => {
+        const [head, gone, added, tail] = splitChange(e.before, e.after);
+        return (
+          <div key={i} data-testid="action-example"
+               style={{ fontSize: 12, borderLeft: "2px solid var(--line)", paddingLeft: 8, wordBreak: "break-word" }}>
+            <div style={{ color: "var(--fg-mute)" }}>
+              {head}<s data-testid="action-example-gone" style={{ color: "var(--warn)" }}>{gone}</s>{tail}
+            </div>
+            <div>
+              {head}<strong data-testid="action-example-added" style={{ color: "var(--accent-text)" }}>{added}</strong>{tail}
+              {!e.after && <em style={{ color: "var(--fg-mute)" }}>(no caption)</em>}
+            </div>
+          </div>
+        );
+      })}
+    </div>
   );
 }
 

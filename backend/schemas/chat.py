@@ -91,12 +91,14 @@ class ActionOut(BaseModel):
     id: int
     seq: int
     action: str
-    # What it acts on (batch D): a finding, a filter number or image numbers, with a
-    # label action's name in `arg` (docs/dev/analyst/actions.md § Scopes).
+    # What it acts on (batch D): a finding, a filter number or image numbers, or `all`
+    # (batch E), with a label action's name in `arg`, and a caption edit's two texts in
+    # `arg` and `arg2` (docs/dev/analyst/actions.md § Scopes).
     scope_kind: str = "finding"
     finding_id: str | None = None
     scope_refs: dict | None = None
     arg: str | None = None
+    arg2: str | None = None
     count_at_proposal: int
     choice: dict | None = None
     status: ActionStatus
@@ -118,7 +120,8 @@ class ActionOut(BaseModel):
         count as it is now."""
         from backend.services.analyst_actions import Scope, action_title
 
-        scope = Scope(self.scope_kind, finding_id=self.finding_id, refs=self.scope_refs, arg=self.arg)
+        scope = Scope(self.scope_kind, finding_id=self.finding_id, refs=self.scope_refs, arg=self.arg,
+                      arg2=self.arg2)
         return action_title(self.action, self.finding_id, self.count_at_proposal, scope)
 
     @computed_field
@@ -129,6 +132,16 @@ class ActionOut(BaseModel):
 
         action = ACTIONS.get(self.action)
         return self.status == "done" and action is not None and action.undo is not None
+
+    @computed_field
+    @property
+    def invalidates(self) -> str | None:
+        """What the card refreshes after an action with no job runs or is undone:
+        "labels" or "captions" (batch E), else None (a job's end refreshes the rest)."""
+        from backend.services.analyst_actions import ACTIONS
+
+        action = ACTIONS.get(self.action)
+        return action.invalidates if action is not None else None
 
 
 class ChoiceOptionOut(BaseModel):

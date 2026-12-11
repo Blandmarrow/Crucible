@@ -261,3 +261,40 @@
     8. **Tools only, plus one line in the context** naming how many subfolders, labels,
        detections, video frames and generated images there are, so a model knows when a
        breakdown is worth calling. No new context sections.
+  - **2026-12-11, by the user: batch D, the action framework and labels.** The design the
+    user approved for rulings 2, 3, 5 and 7 of 2026-12-10, to be built in follow-up batch D
+    in four PRs (the boxes are in `docs/dev/roadmap.md` under M12):
+    1. **The snapshot setting is pinned at Confirm**, in the job's config, so a setting
+       flipped while the job waits changes nothing, and the card says before Confirm
+       whether a snapshot will be taken. `delete_duplicate_copies` snapshots whatever it
+       says, as ruling 5 has it.
+    2. **A line names a finding, a filter number or image numbers** (`filter:3`,
+       `images:4,7,12`, at most 100 numbers), only numbers the chat gave out. Each action
+       declares the scopes it takes: in D only the label and upscale actions take the new
+       two, then E's caption edits. A filter or image scope pins exactly which images it
+       covers, as the file actions do.
+    3. **Two label actions**, `add_label "name"` and `remove_label "name"`, offered only
+       while the chat's Tags category is on. Adding an unknown name creates the label,
+       and the card says it is shared by all datasets. They **run at Confirm, with no job**:
+       labelling takes milliseconds, and the queue's one worker would keep it behind any
+       long caption or score job. The busy-dataset guard still holds.
+    4. **A table records what an action changed**, for the label Undo of ruling 3 and E's
+       caption Undo of ruling 8. An action that takes a snapshot keeps the snapshot as its
+       undo.
+    5. **Every pending card shows thumbnails** of its images, with "Show all".
+    6. **The upscale action** takes `low_resolution`, the model as a card choice, Replace
+       pre-selected with Copy offered (copies leave the finding standing), and shrinks the
+       result so its short side lands at the dataset's target, not at the model's full
+       scale.
+    7. **An in-place upscale asks** when the setting is off: two buttons, "Snapshot, then
+       upscale" and "Upscale without a snapshot", neither a default. With versioning off,
+       only the second, with a warning that the originals cannot be recovered. With the
+       setting on, it snapshots as any action does.
+    8. **The `muse-glimmer-30b` yes/no bug is fixed without a reproduction**: the model is
+       deleted, so the fix is built from the recorded reply and checked by unit tests only.
+
+    Rejected: a forced snapshot before an in-place upscale, which the user turned down
+    because it would fill the Versions page; filter and image scopes for the five earlier
+    actions in D, since `move_to_rejects` and the duplicate delete depend on their finding;
+    a per-image undo record for actions that snapshot, which would copy what versioning
+    already does.

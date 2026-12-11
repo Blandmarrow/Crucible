@@ -182,6 +182,11 @@ def test_the_prompt_offers_numbered_scopes_only_with_tools():
     assert "count_images" not in analyst_actions.prompt_section(["score", "upscale"], tools=True)
     for text in (without, with_tools):
         assert "An action is not a tool: never call one." in text
+    # A label action first (never so in practice) still shows a scope the prompt offers.
+    assert '```crucible-actions\nadd_label "needs review" uncaptioned\n```' in \
+        analyst_actions.prompt_section(["add_label"], tools=False)
+    assert '```crucible-actions\nadd_label "needs review" filter:1\n```' in \
+        analyst_actions.prompt_section(["add_label"], tools=True)
 
 
 # --- Running and undoing -------------------------------------------------------

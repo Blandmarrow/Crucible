@@ -37,7 +37,7 @@ as past runs did. The batch D conversations come last: `actions-upscale`, and th
 `label-*` ones, which ask for a label added on a finding, a filter and images a tool
 numbered, and one removed (`label-remove`, last, after a label is seeded on two images).
 A label conversation passes on the files its card's preview covers, whatever scope the
-model chose, and confirms nothing either.
+model chose, except `label-finding`, which must name the finding; none confirms anything.
 
 History-recall mode (`--history-chars N`, follow-up batch A): instead of the conversations
 above, one chat is seeded with the same long prior conversation whatever N is

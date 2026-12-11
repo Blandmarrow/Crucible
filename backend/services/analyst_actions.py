@@ -1417,7 +1417,13 @@ def prompt_section(names: list[str] | None = None, tools: bool = True) -> str:
     no way to get, sent the user to the gallery for one (D4's live check, 2026-12-11)."""
     actions = [ACTIONS[n] for n in (names if names is not None else list(ACTIONS)) if n in ACTIONS]
     first = actions[0]
-    example = f"{first.name} {sorted(first.findings)[0]}" if first.findings else f"{first.name} filter:1"
+    if first.findings:
+        example = f"{first.name} {sorted(first.findings)[0]}"
+    else:
+        # An action of any finding (today only the label ones, never first in practice):
+        # its quoted name, and a scope the prompt offers.
+        name = ' "needs review"' if first.clean_arg is not None else ""
+        example = f"{first.name}{name} {'filter:1' if tools else 'uncaptioned'}"
     lines = [
         "You can also suggest an action that Crucible runs on a finding's images"
         + (", or on a filter or images a tool gave a number" if tools else "")

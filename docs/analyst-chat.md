@@ -78,8 +78,8 @@ decision, removing an open item, changing two dataset settings, dismissing a fin
 looking up the captions behind a finding, linking to a set of images, counting the images
 that show signs of being generated, suggesting four actions (captioning the uncaptioned
 images, scoring the unscored ones, checking the captions not checked yet, and upscaling the
-small images), and adding or removing a label on a finding, a filter or chosen images. Each
-model ran them four times:
+small images), and adding or removing a label on a finding, a filter or chosen images. Qwen 4
+and Gemma 4 ran all sixteen four times; the older lines are single runs of fewer:
 
 - **Qwen 4 35B-A3B**, a local model on a Strata server: 63 of 64 at its Q8 quant. The one
   miss was a question back before recording a decision that would have dropped every image.

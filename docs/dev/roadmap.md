@@ -248,8 +248,9 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
     synonyms, on D's scope, with an Undo that skips a caption edited since. Designed with the
     user on 2026-12-11 (rulings: decision 21's batch E amendment, in
     `docs/dev/decisions/21-dataset-analyst-followup-actions.md`), in four PRs:
-    - [ ] E0, the doc splits E appends to (`trials.md`, decision 21, `docs/analyst-chat.md`)
-      and the batch E amendment (record: `docs/dev/roadmap-archive/splits-executed.md`).
+    - [x] E0, the doc splits E appends to (`trials.md`, decision 21, `docs/analyst-chat.md`)
+      and the batch E amendment (record: `docs/dev/roadmap-archive/splits-executed.md`): PR
+      #243 into `feat/analyst`, 2026-12-11.
     - [ ] E1, a second quoted argument and the `all` scope, `replace_text`, the shared
       caption-edit core, Undo by caption hash, the card's before and after examples, and
       "Whole words only" on the Bulk Edit page.

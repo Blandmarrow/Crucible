@@ -37,10 +37,10 @@ restates its stages.
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done.
 
-1. **Batch B1 is this branch's PR** into `feat/analyst`, from `feat/analyst-b1-refs`: image
+1. **Batch B1 is PR #230** into `feat/analyst`, from `feat/analyst-b1-refs`: image
    and filter numbers, `get_image`, `count_images`, the chips and the Prompts category
-   (`docs/dev/analyst/refs.md`; rulings in decision 21's batch B amendment). Merge once the
-   Opus review's findings are fixed and CI is green.
+   (`docs/dev/analyst/refs.md`; rulings in decision 21's batch B amendment). The Opus
+   review's findings are fixed in it; merge once CI is green.
 2. **Then B2, filters and paging**: subfolder, label and detection-class filters with their
    privacy gate, the gallery link learning them, `sample_captions` paging. Then **B3**:
    `breakdown`, the context line, trials. The plan is the batch B amendment.
@@ -210,9 +210,9 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
     and generated images from the metadata already stored, with prompts behind a privacy
     category. Designed with the user on 2026-12-11 (rulings: decision 21's batch B
     amendment), in three PRs:
-    - [ ] B1, image and filter numbers per chat, `get_image`, `count_images`, the chips and
-      the Prompts category (record: `docs/dev/analyst/refs.md`): this branch's PR into
-      `feat/analyst`.
+    - [x] B1, image and filter numbers per chat, `get_image`, `count_images`, the chips and
+      the Prompts category (record: `docs/dev/analyst/refs.md`): PR #230 into
+      `feat/analyst`, 2026-12-11.
     - [ ] B2, subfolder, label and detection-class filters, their privacy gate and the
       gallery link, `sample_captions` paging.
     - [ ] B3, `breakdown`, the context line and the trials.

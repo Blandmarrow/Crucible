@@ -34,7 +34,7 @@ from backend.routers import detection as detection_router
 from backend.routers import inpaint as inpaint_router
 from backend.routers import images as images_router
 from backend.routers import lut as lut_router
-from backend.routers import upscaling as upscaling_router
+from backend.services import upscale_job
 from backend.services import dataset_service, image_edit_job, version_service
 from backend.tests.conftest import API, api_env, png_bytes, run, upload_image, wait_for_job
 
@@ -126,7 +126,8 @@ def test_every_same_dataset_derivative_carries_labels():
 def test_upscale_and_lut_run_the_shared_loop():
     """The guard above reads `copy_labels` in the shared loop, so it covers a
     route only while that route enqueues the loop."""
-    for route in (upscaling_router.run_upscale, lut_router.run_lut):
+    # The upscale route starts its job through the service it shares with the analyst.
+    for route in (upscale_job.start_upscale_job, lut_router.run_lut):
         assert "run_image_edit_job" in inspect.getsource(route), (
             f"{route.__name__} no longer enqueues image_edit_job.run_image_edit_job, "
             "so test_every_same_dataset_derivative_carries_labels no longer covers it"

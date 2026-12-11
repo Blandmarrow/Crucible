@@ -199,3 +199,42 @@ test('a link the caption select can hold sets the select and shows no chip', asy
   await expect(page.getByTestId('link-filter')).toHaveCount(0)
   await expect(page.locator('img[src*="/thumbnail"]')).toHaveCount(1)
 })
+
+// The `?filter=` keys that land in controls rather than the chip: a subfolder and a
+// label id list (written to the controls, not the chip), as the analyst chat builds them.
+function filterLinkValue(label: string, spec: Record<string, unknown>): string {
+  return Buffer.from(JSON.stringify({ label, spec }), 'utf-8').toString('base64url')
+}
+
+test('subfolder and label links narrow the grid; a bad label_filter is refused', async ({ page, request }) => {
+  const ds = await createDatasetViaApi(request, `e2e-health-ctl2-${Date.now()}`)
+  await uploadViaApi(request, ds.id, 'root.png')
+  await uploadViaApi(request, ds.id, 'in-a.png', 'sub-a')
+  await uploadViaApi(request, ds.id, 'in-b.png', 'sub-b')
+  const mk = await request.post('/api/v1/labels/', { data: { name: `lbl-${Date.now()}` } })
+  expect(mk.status(), await mk.text()).toBe(201)
+  const label = await mk.json()
+  const listed = await (await request.get('/api/v1/images/', { params: { dataset_id: ds.id, subfolder: 'sub-b' } })).json()
+  const bId = listed[0].id
+  const as = await request.post('/api/v1/labels/assign', { data: { image_ids: [bId], add: [label.id] } })
+  expect(as.status(), await as.text()).toBe(200)
+  const tiles = page.getByTestId('gallery-tile')
+
+  await page.goto(`/datasets/${ds.id}/gallery?filter=${filterLinkValue('Subfolder A', { subfolder: 'sub-a' })}`)
+  await expect(tiles).toHaveCount(1)
+  await expect(page.getByTestId('link-filter')).toHaveCount(0)
+
+  await page.goto(`/datasets/${ds.id}/gallery?filter=${filterLinkValue('Labelled', { label_filter: JSON.stringify([label.id]) })}`)
+  await expect(tiles).toHaveCount(1)
+  await expect(page.getByTestId('link-filter')).toHaveCount(0)
+
+  await page.goto(`/datasets/${ds.id}/gallery?filter=${filterLinkValue('Bad', { label_filter: 'not json' })}`)
+  await expect(page.getByText("That link's filter could not be applied")).toBeVisible()
+
+  // A link whose labels were all deleted since must not open every image: refused when
+  // the labels are already known, or said so when they load after it applied.
+  const del = await request.delete(`/api/v1/labels/${label.id}`)
+  expect(del.ok(), await del.text()).toBeTruthy()
+  await page.goto(`/datasets/${ds.id}/gallery?filter=${filterLinkValue('Labelled', { label_filter: JSON.stringify([label.id]) })}`)
+  await expect(page.getByText(/could not be applied|labels this filter named have been deleted/)).toBeVisible()
+})

@@ -106,12 +106,17 @@ def _score_name(field: str | None) -> str:
     return (field or "aesthetic_score").removesuffix("_score").replace("_", " ")
 
 
-def describe_filter(spec: dict) -> str:
+def describe_filter(spec: dict, label_names: dict[str, str] | None = None) -> str:
     """Crucible's own words for a filter, for the tool result and the chip: "captioned ·
     short side under 768 px". Written from the spec, never by the model, so a chip says
-    what it opens. A key this does not know is shown as itself rather than dropped."""
+    what it opens. A key this does not know is shown as itself rather than dropped.
+
+    With `label_names` (label id -> name) the words name the subfolder, labels and
+    detection class, for the chip the user reads. Without, they do not: the tool result's
+    words go out as numbers, and those names are file names and tags."""
     parts: list[str] = []
     rest = dict(spec)
+    named = label_names is not None
 
     def take(key):
         return rest.pop(key, None)
@@ -153,6 +158,26 @@ def describe_filter(spec: dict) -> str:
     match = take("caption_match")
     if match is not None:
         parts.append(_CAPTION_MATCH_WORDS.get(match, f"caption check: {match}"))
+    folder = take("subfolder")
+    if folder is not None:
+        if not named:
+            parts.append("in the subfolder given")
+        else:
+            parts.append(f'in "{folder}" and below' if folder else "in the top-level folder")
+    ids = take("label_filter")
+    if ids is not None:
+        try:
+            listed = [str(i) for i in json.loads(ids)]
+        except (TypeError, ValueError):
+            listed = []
+        if not named:
+            parts.append("with the labels given")
+        else:
+            words = [f'"{label_names.get(i, "a deleted label")}"' for i in listed]
+            parts.append("labelled " + " or ".join(words) if words else "labelled")
+    detected = take("detection_label_exact")
+    if detected is not None:
+        parts.append(f'detected "{detected}"' if named else "with the detection class given")
     parts += [f"{k}: {v}" for k, v in sorted(rest.items())]
     return " · ".join(parts) or "all images"
 
@@ -174,6 +199,18 @@ async def chat_refs(db: AsyncSession, chat_id: str, dataset_id: str) -> dict:
                 select(Image.id, Image.filename).where(Image.id.in_(image_keys), Image.dataset_id == dataset_id)
             )).all()
         }
+    label_ids: set[str] = set()
+    for r in rows:
+        if r.kind == "filter" and (r.filter_spec or {}).get("label_filter"):
+            try:
+                label_ids.update(str(i) for i in json.loads(r.filter_spec["label_filter"]))
+            except (TypeError, ValueError):
+                pass
+    label_names: dict[str, str] = {}
+    if label_ids:
+        from backend.models import Label
+
+        label_names = dict((await db.execute(select(Label.id, Label.name).where(Label.id.in_(label_ids)))).all())
     images, filters = [], []
     for r in rows:
         if r.kind == "image":
@@ -181,5 +218,5 @@ async def chat_refs(db: AsyncSession, chat_id: str, dataset_id: str) -> dict:
             images.append({"n": r.n, "image_id": r.key if known else None, "file_name": names.get(r.key)})
         elif r.kind == "filter":
             spec = r.filter_spec or {}
-            filters.append({"n": r.n, "spec": spec, "label": describe_filter(spec)})
+            filters.append({"n": r.n, "spec": spec, "label": describe_filter(spec, label_names)})
     return {"images": images, "filters": filters}

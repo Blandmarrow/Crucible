@@ -22,11 +22,14 @@ numbering** (`analyst_refs`): an image or a filter a result shows gets a number 
 cites, `[[image:N]]` or `[[filter:N]]`. The loop that calls it is phase 3d. See
 docs/dev/analyst/tools.md and docs/dev/analyst/refs.md.
 """
+import difflib
 import json
 import logging
+import random
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from types import SimpleNamespace
+from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from sqlalchemy import func, select
@@ -40,7 +43,6 @@ from backend.services import analyst_refs, health_service, version_service
 from backend.services.analyst_context import (
     ContextItem,
     ToolRender,
-    _stratified_positions,
     base_name,
     finding_line,
     render_tool_result,
@@ -48,7 +50,7 @@ from backend.services.analyst_context import (
     summary_of,
 )
 from backend.services.dataset_service import _stats_scan, get_dataset_stats
-from backend.utils import ALLOWED_FLAG_KEYS, CAPTION_MATCH_VALUES
+from backend.utils import ALLOWED_FLAG_KEYS, CAPTION_MATCH_VALUES, _subfolder_parts
 
 logger = logging.getLogger(__name__)
 
@@ -183,10 +185,22 @@ SCORE_FIELDS = (
 _BIG = 100_000
 
 
+LABELS_MAX = 20
+
+
 class ToolFilter(FilterSpec):
     """A `FilterSpec` as a model may send it: every number bounded and every string
-    capped, so a wild value is an error for the model, never an overflow in SQLite."""
+    capped, so a wild value is an error for the model, never an overflow in SQLite.
+
+    Labels go by name (`labels`) and a detection class as `detection_class`, the words a
+    model has; `resolve_filter` turns them into `label_filter`'s ids and
+    `detection_label_exact`, which the model may not send itself."""
     search: str | None = Field(default=None, min_length=1, max_length=200)
+    # 500, the gallery link's own cap (`filterLink.ts`), so every stored filter opens.
+    subfolder: str | None = Field(default=None, max_length=500)
+    labels: list[Annotated[str, Field(min_length=1, max_length=64)]] | None = Field(
+        default=None, min_length=1, max_length=LABELS_MAX)
+    detection_class: str | None = Field(default=None, min_length=1, max_length=256)
     caption_tokens_min: int | None = Field(default=None, ge=0, le=_BIG)
     caption_tokens_max: int | None = Field(default=None, ge=1, le=_BIG)
     short_side_max: int | None = Field(default=None, ge=1, le=_BIG)
@@ -203,13 +217,19 @@ class ToolFilter(FilterSpec):
             raise ValueError("score_is_null takes only true; leave it out for scored and unscored images alike")
         if self.score_is_null and self.max_score_lt is not None:
             raise ValueError("give score_is_null or max_score_lt, not both")
+        if self.label_filter is not None or self.detection_label_exact is not None:
+            raise ValueError("name labels with labels and a detection class with detection_class")
         return self
+
+
+PAGES_MAX = 1_000
 
 
 class SampleCaptionsArgs(_Args):
     finding_id: str | None = Field(default=None, min_length=1, max_length=64)
     filter: ToolFilter | None = None
     limit: int = Field(default=SAMPLE_MAX, ge=1, le=SAMPLE_MAX)
+    page: int = Field(default=1, ge=1, le=PAGES_MAX)
 
     @model_validator(mode="after")
     def _one_scope(self):
@@ -218,17 +238,74 @@ class SampleCaptionsArgs(_Args):
         return self
 
 
-def _filter_refusal(spec: FilterSpec | None, privacy: dict) -> str | None:
+def _filter_refusal(spec: ToolFilter | None, privacy: dict) -> str | None:
     """Why a filter the model sent may not run under this privacy, or None. A filter can
     find text one guess at a time from its match count, so it may only match on what the
     chat shares."""
+    if spec is None:
+        return None
     # `search` matches captions and file names both, so it needs both shared: a count of
     # matches would otherwise spell out either one. `sample_captions` needs captions
     # anyway; `count_images` needs only numbers.
-    if spec is not None and spec.search is not None and not (privacy.get("file_names") and privacy.get("captions")):
+    if spec.search is not None and not (privacy.get("file_names") and privacy.get("captions")):
         return ("search matches captions and file names, and this chat does not share both. "
                 "Use the other filters.")
+    # A subfolder is part of a file's path; label and class names are tags.
+    if spec.subfolder is not None and not privacy.get("file_names"):
+        return "subfolder needs file names, which this chat does not share. Use the other filters."
+    if (spec.labels is not None or spec.detection_class is not None) and not privacy.get("tags"):
+        return "labels and detection_class need tags, which this chat does not share. Use the other filters."
     return None
+
+
+async def resolve_filter(
+    db: AsyncSession, spec: ToolFilter | None,
+) -> tuple[FilterSpec | None, Outcome | None]:
+    """The model's filter as a `FilterSpec` the filter builder takes: label names to ids,
+    the detection class to `detection_label_exact`, the subfolder normalized as stored
+    folders are (`utils._subfolder_parts`). Returns (spec, None), or (None, the outcome to
+    answer with instead). Call after `_filter_refusal`, so the categories an answer
+    carries are ones the chat shares. An unknown label is answered with items rather
+    than an error, so that a name it suggests counts as a tag the reply has seen."""
+    from backend.models import Label
+
+    if spec is None:
+        return None, None
+    values = spec.model_dump(exclude_none=True, exclude={"labels", "detection_class"})
+    if spec.subfolder is not None:
+        parts = _subfolder_parts(spec.subfolder)
+        if ".." in parts:
+            return None, _fail("The filter was refused: subfolder must not contain '..'.")
+        values["subfolder"] = "/".join(parts)
+    if spec.labels is not None:
+        # Matched in Python: SQLite's lower() folds ASCII only, so "Ödland" would never
+        # match itself, and its unique index lets "Éclair" and "éclair" both exist; a
+        # name that matches several labels keeps them all.
+        vocabulary = (await db.execute(select(Label.id, Label.name).order_by(Label.name))).all()
+        by_fold: dict[str, list[str]] = {}
+        for label_id, name in vocabulary:
+            by_fold.setdefault(name.casefold(), []).append(label_id)
+        ids: set[str] = set()
+        missing = []
+        for wanted in spec.labels:
+            hit = by_fold.get(wanted.strip().casefold())
+            if hit:
+                ids.update(hit)
+            else:
+                missing.append(wanted)
+        if missing:
+            names = [name for _id, name in vocabulary]
+            near = sorted({m for miss in missing for m in difflib.get_close_matches(miss, names, n=3, cutoff=0.6)})
+            items = [ContextItem("numbers", "No label is named " + ", ".join(repr(m) for m in missing) + (
+                f". {len(names)} labels exist." if names else ". There are no labels yet."))]
+            if near:
+                items.append(ContextItem("numbers", "Close names, which a filter may use:", own=True))
+                items += [ContextItem("tags", name) for name in near]
+            return None, Outcome(items)
+        values["label_filter"] = json.dumps(sorted(ids))
+    if spec.detection_class is not None:
+        values["detection_label_exact"] = spec.detection_class
+    return FilterSpec(**values), None
 
 
 async def _filter_params(ds: Dataset, spec: FilterSpec | None):
@@ -243,6 +320,24 @@ async def _filter_params(ds: Dataset, spec: FilterSpec | None):
         return ImageFilterParams(dataset_id=ds.id, **values), values
     except ValidationError as exc:
         return None, "The filter was refused: " + _validation_message(exc)
+
+
+def stratified_page(n: int, k: int, page: int, seed: str) -> tuple[list[int], int]:
+    """(row numbers, 1-based, for `page`; how many pages there are) out of `n` rows in
+    `k` equal strata by caption length. Each stratum is shuffled once by a generator
+    seeded on `seed` and its stratum, and page p takes the p-th of each: pages never
+    repeat a row, every page still spans short and long captions, and the same call
+    gives the same rows. The last pages can be short, since strata differ by one."""
+    out: list[int] = []
+    pages = 0
+    for i in range(k):
+        lo, hi = (i * n) // k, ((i + 1) * n) // k
+        pages = max(pages, hi - lo)
+        if page <= hi - lo:
+            order = list(range(lo + 1, hi + 1))
+            random.Random(f"{seed}:{i}").shuffle(order)
+            out.append(order[page - 1])
+    return out, pages
 
 
 async def _sample_captions(db: AsyncSession, ds: Dataset, args: SampleCaptionsArgs, ctx: ToolCtx) -> Outcome:
@@ -266,6 +361,9 @@ async def _sample_captions(db: AsyncSession, ds: Dataset, args: SampleCaptionsAr
         refusal = _filter_refusal(spec, ctx.privacy)
         if refusal:
             return _fail(refusal)
+        spec, instead = await resolve_filter(db, spec)
+        if instead is not None:
+            return instead
     params, spec_values = await _filter_params(ds, spec)
     if params is None:
         return _fail(spec_values)
@@ -274,7 +372,12 @@ async def _sample_captions(db: AsyncSession, ds: Dataset, args: SampleCaptionsAr
         if not n:
             return Outcome([ContextItem("numbers", f"No images match {scope}.", own=True)])
         k = min(args.limit, n)
-        picks = _stratified_positions(n, k, f"{ds.id}:{json.dumps(spec_values, sort_keys=True)}")
+        # `k` is in the seed, as the strata depend on it: a page is the same page only
+        # for the same limit, which the tool's description asks the model to keep.
+        picks, pages = stratified_page(n, k, args.page, f"{ds.id}:{k}:{json.dumps(spec_values, sort_keys=True)}")
+        if not picks:
+            return _fail(f"{n} images match {scope}, {pages} page{'s' if pages != 1 else ''} of {k}; "
+                         f"page {args.page} is past the end.")
         tokens = func.coalesce(Image.caption_token_count, 0)
         ranked = _apply_image_filters(
             select(Image.id, func.row_number().over(order_by=(tokens, Image.id)).label("rn")), params
@@ -289,8 +392,12 @@ async def _sample_captions(db: AsyncSession, ds: Dataset, args: SampleCaptionsAr
         select(Image.id, Image.filename, Image.caption_text).where(Image.id.in_(list(order))))).all(),
         key=lambda r: order[r[0]])
     numbers = await analyst_refs.number_images(db, ctx.chat_id, [r[0] for r in found])
+    shown = min(pages, PAGES_MAX)
+    paged = (f" Page {args.page} of {shown}; a later page with the same limit shows others."
+             if pages > 1 else "")
     items = [ContextItem(
-        "numbers", f"{n} images match {scope}; {k} sampled, spread across caption lengths.", own=True)]
+        "numbers", f"{n} images match {scope}; {len(found)} sampled, spread across caption lengths.{paged}",
+        own=True)]
     for image_id, filename, caption in found:
         items.append(ContextItem("captions", (caption or "").strip() or "(no caption)",
                                  label=base_name(filename or ""), label_category="file_names",
@@ -313,7 +420,10 @@ async def _count_images(db: AsyncSession, ds: Dataset, args: CountImagesArgs, ct
     refusal = _filter_refusal(args.filter, ctx.privacy)
     if refusal:
         return _fail(refusal)
-    params, spec_values = await _filter_params(ds, args.filter)
+    spec, instead = await resolve_filter(db, args.filter)
+    if instead is not None:
+        return instead
+    params, spec_values = await _filter_params(ds, spec)
     if params is None:
         return _fail(spec_values)
     try:
@@ -323,7 +433,8 @@ async def _count_images(db: AsyncSession, ds: Dataset, args: CountImagesArgs, ct
     k = await analyst_refs.number_filter(db, ctx.chat_id, spec_values)
     return Outcome([
         ContextItem("numbers", f"{n} images match [[filter:{k}]].", own=True),
-        # Not `own`: a `search` in it is the model's text, so it is cleaned.
+        # Not `own`: a `search` in it is the model's text, so it is cleaned. Names stay out
+        # (the model knows what it asked for), so the line carries no tags or file names.
         ContextItem("numbers", analyst_refs.describe_filter(spec_values), prefix="The filter: "),
         ContextItem("numbers", f"Write [[filter:{k}]] in your reply: Crucible shows it as a link that "
                                "opens these images in the gallery.", own=True),
@@ -678,6 +789,13 @@ _FILTER_SCHEMA = _object({
     "license_missing": {"type": "boolean", "description": "true: images with no licence."},
     "in_rejects": {"type": "boolean",
                    "description": "true: only images filed under rejects/; false: leave them out."},
+    "subfolder": {"type": "string", "maxLength": 500,
+                  "description": "Images in this subfolder and every folder below it, exact case; \"\" is the "
+                                 "top-level folder only."},
+    "labels": {"type": "array", "items": {"type": "string", "maxLength": 64}, "minItems": 1,
+               "maxItems": LABELS_MAX, "description": "Images carrying any of these labels, by name."},
+    "detection_class": {"type": "string", "maxLength": 256,
+                        "description": "Images with a detection of exactly this class."},
     "caption_match": {"type": "string", "enum": list(CAPTION_MATCH_VALUES),
                       "description": "The caption check: no = a vision model said the caption does "
                                      "not match the image; unchecked = never checked; stale = the "
@@ -711,6 +829,9 @@ TOOLS: dict[str, Tool] = {t.name: t for t in (
             "finding_id": {"type": "string", "description": "A finding's id, as in [[finding:id]]."},
             "filter": _FILTER_SCHEMA,
             "limit": {**_LIMIT, "maximum": SAMPLE_MAX, "description": "How many (default 20)."},
+            "page": {**_LIMIT, "maximum": PAGES_MAX,
+                     "description": "Which page (default 1). The same call always gives the same images; a "
+                                    "later page with the same limit gives others."},
         }),
         args=SampleCaptionsArgs, needs=frozenset({"captions"}), handler=_sample_captions,
     ),

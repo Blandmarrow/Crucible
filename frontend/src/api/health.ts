@@ -21,6 +21,9 @@ export type FilterSpec = Partial<
     | "license_missing"
     | "in_rejects"
     | "caption_match"
+    | "subfolder"
+    | "label_filter"
+    | "detection_label_exact"
   >
 >;
 

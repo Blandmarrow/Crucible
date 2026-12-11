@@ -32,18 +32,18 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-11, batch B1 in review)
+## Next session (updated 2026-12-11, batch B2 in review)
 
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done.
 
-1. **Batch B1 is PR #230** into `feat/analyst`, from `feat/analyst-b1-refs`: image
-   and filter numbers, `get_image`, `count_images`, the chips and the Prompts category
-   (`docs/dev/analyst/refs.md`; rulings in decision 21's batch B amendment). The Opus
-   review's findings are fixed in it; merge once CI is green.
-2. **Then B2, filters and paging**: subfolder, label and detection-class filters with their
-   privacy gate, the gallery link learning them, `sample_captions` paging. Then **B3**:
-   `breakdown`, the context line, trials. The plan is the batch B amendment.
+1. **Batch B2 is PR #231** into `feat/analyst`, from `feat/analyst-b2-filters`: subfolder,
+   label and detection-class filters with their privacy gate, the gallery link learning
+   them, `sample_captions` paging. The Opus review's findings are fixed in it; merge once
+   CI is green.
+2. **Then B3**: `breakdown(by=…)`, the context line, and a trial run. The plan is decision
+   21's batch B amendment; the unknown-label answer should then point at
+   `breakdown(by="label")` for the names.
 3. **Deferred until the GPU is free** (the user's call of 2026-12-10): batch C's trials on
    Qwen 4 (Strata) and a small LM Studio model, with a live accept and undo in the app; and
    batch A's recall trial, `scripts/analyst_trials.py --history-chars` at 24k, 48k and 96k,
@@ -213,8 +213,9 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
     - [x] B1, image and filter numbers per chat, `get_image`, `count_images`, the chips and
       the Prompts category (record: `docs/dev/analyst/refs.md`): PR #230 into
       `feat/analyst`, 2026-12-11.
-    - [ ] B2, subfolder, label and detection-class filters, their privacy gate and the
-      gallery link, `sample_captions` paging.
+    - [x] B2, subfolder, label and detection-class filters, their privacy gate and the
+      gallery link, `sample_captions` paging (record: `docs/dev/analyst/tool-registry.md`,
+      `docs/dev/gallery/state.md`): PR #231 into `feat/analyst`, 2026-12-11.
     - [ ] B3, `breakdown`, the context line and the trials.
   - [x] C, proposals (ruling 7): set the goal, target resolution and default licence, and
     dismiss a finding, on the note proposals' machinery rather than actions (record:

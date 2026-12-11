@@ -33,6 +33,11 @@ A `Finding` (`backend/schemas/health.py`) carries:
 in `backend/tests/test_health_findings.py` sends each one to `GET /images/count` and compares;
 `test_filter_spec_fields_exist_on_image_filter_params` fails on a `FilterSpec` field the
 images route does not know, which it would otherwise silently ignore and show every image.
+Batch B added `subfolder` (that folder and every one below it; `""` is the top-level folder
+only), `label_filter` (a JSON array of label ids, matched as any) and
+`detection_label_exact` for the analyst's filters ([tool-registry.md](tool-registry.md));
+no finding uses them yet, and the gallery link learned them too
+(`docs/dev/gallery/state.md` § The `?filter=` deep link).
 
 ## The catalogue
 

@@ -36,6 +36,13 @@ class FilterSpec(BaseModel):
     # A `Literal` here though `ImageFilterParams` takes a plain `str`: a spec is built by
     # Crucible or validated from a tool call, so a bad value never reaches the 400.
     caption_match: Literal["no", "unchecked", "stale", "needs_check"] | None = None
+    # Batch B (decision 21's batch B amendment). `subfolder` is the folder and every one
+    # below it; "" is the top-level folder only. `label_filter` is a JSON array of label
+    # ids, matched as "any", as `ImageFilterParams` takes it. `detection_label_exact` is
+    # one detection class, exactly.
+    subfolder: str | None = None
+    label_filter: str | None = None
+    detection_label_exact: str | None = None
 
 
 class FindingFix(BaseModel):

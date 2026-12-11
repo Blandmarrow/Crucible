@@ -1407,18 +1407,22 @@ def offered(privacy: dict[str, bool] | None = None) -> list[str]:
     return [n for n, a in ACTIONS.items() if privacy is None or all(privacy.get(c) for c in a.needs)]
 
 
-def prompt_section(names: list[str] | None = None) -> str:
+def prompt_section(names: list[str] | None = None, tools: bool = True) -> str:
     """The system prompt's action section, from the registry and only for the actions
     offered: added only when the `numbers` category is on, since without it the model
-    saw no findings to act on."""
+    saw no findings to act on.
+
+    `tools` is whether the reply is offered tools. Without them nothing gives out a filter
+    or image number, so the section offers findings alone: Qwen 4, told of numbers it had
+    no way to get, sent the user to the gallery for one (D4's live check, 2026-12-11)."""
     actions = [ACTIONS[n] for n in (names if names is not None else list(ACTIONS)) if n in ACTIONS]
     first = actions[0]
     example = f"{first.name} {sorted(first.findings)[0]}" if first.findings else f"{first.name} filter:1"
     lines = [
-        "You can also suggest an action that Crucible runs on a finding's images, or on a "
-        "filter or images a tool gave a number. End your reply with one block like this, one "
-        "action and what it acts on per line, a finding id written even when the action takes "
-        "only one finding:",
+        "You can also suggest an action that Crucible runs on a finding's images"
+        + (", or on a filter or images a tool gave a number" if tools else "")
+        + ". End your reply with one block like this, one action and what it acts on per "
+        "line, a finding id written even when the action takes only one finding:",
         "",
         "```crucible-actions",
         example,
@@ -1432,17 +1436,26 @@ def prompt_section(names: list[str] | None = None) -> str:
             takes.append("findings " + ", ".join(sorted(a.findings)))
         elif "finding" in a.scopes:
             takes.append("any finding id")
-        if "filter" in a.scopes:
+        if tools and "filter" in a.scopes:
             takes.append("a filter number a tool gave, as filter:3")
-        if "images" in a.scopes:
+        if tools and "images" in a.scopes:
             takes.append(f"image numbers a tool gave, as images:4,7,12 (at most {MAX_SCOPE_IMAGES})")
-        arg = ' Write the label name in quotes before what it acts on, as add_label "needs review" filter:3.' \
+        scope = "filter:3" if tools else "uncaptioned"
+        arg = f' Write the label name in quotes before what it acts on, as add_label "needs review" {scope}.' \
             if a.clean_arg is not None else ""
         lines.append(f"- {a.name}: {a.prompt}. Takes {'; or '.join(takes)}.{arg}")
+    lines += [""]
+    if tools and any(a.clean_arg is not None for a in actions):
+        # `breakdown` by label counts a label's images but numbers no filter, and Qwen 4
+        # stopped there in half its `label-remove` trials (D4, 2026-12-11).
+        lines.append("To act on the images that carry a label, count_images with a labels filter gives "
+                     "you a filter number for them.")
     lines += [
-        "",
-        f"At most {MAX_ACTIONS} per reply. Nothing runs until the user confirms it. Suggest an action "
-        "only when the user wants that done.",
+        # Qwen 4 wrote an action as a tool call in its own syntax, in a reply's text, in a
+        # third of its `label-finding` trials (D4, 2026-12-11); nothing reads that.
+        "An action is not a tool: never call one. Write it only in the crucible-actions block, "
+        f"at most {MAX_ACTIONS} per reply. Nothing runs until the user confirms it. Suggest an "
+        "action only when the user wants that done.",
     ]
     return "\n".join(lines)
 

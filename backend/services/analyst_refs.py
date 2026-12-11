@@ -85,6 +85,30 @@ async def resolve_image(db: AsyncSession, chat_id: str, dataset_id: str, n: int)
     return img, None
 
 
+async def resolve_filter(db: AsyncSession, chat_id: str, n: int) -> dict | None:
+    """The spec of filter `n` as the chat numbered it, or None when the chat gave out no
+    such number. An action's filter scope resolves through this (decision 21's batch D
+    amendment, ruling 2), so the model names a filter and never writes one."""
+    row = (await db.execute(select(ChatRef.filter_spec).where(
+        ChatRef.chat_id == chat_id, ChatRef.kind == "filter", ChatRef.n == n))).first()
+    return dict(row[0] or {}) if row is not None else None
+
+
+async def resolve_images(db: AsyncSession, chat_id: str, dataset_id: str, ns: list[int]) -> list[tuple[int, str]]:
+    """`(number, image id)` for each of `ns` the chat gave out and whose image is still in
+    the dataset, in the order given, once each. An action's image scope resolves through
+    this: a number never given out, or an image deleted or moved away, drops out."""
+    want = list(dict.fromkeys(ns))
+    if not want:
+        return []
+    rows = dict((await db.execute(select(ChatRef.n, ChatRef.key).where(
+        ChatRef.chat_id == chat_id, ChatRef.kind == "image", ChatRef.n.in_(want)))).tuples().all())
+    keys = [rows[n] for n in want if n in rows]
+    live = set((await db.execute(select(Image.id).where(
+        Image.id.in_(keys), Image.dataset_id == dataset_id))).scalars().all()) if keys else set()
+    return [(n, rows[n]) for n in want if n in rows and rows[n] in live]
+
+
 async def number_of(db: AsyncSession, chat_id: str, image_id: str) -> int | None:
     """The image's number in this chat, if it has one; never gives a new one."""
     n = await db.scalar(select(ChatRef.n).where(

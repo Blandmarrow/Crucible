@@ -860,14 +860,15 @@ async def build_context(
     # shown the findings. Imported here, as analyst_tools is.
     from backend.services import analyst_actions
 
-    actions = analyst_actions.offered() if privacy["numbers"] else []
+    # The label actions need Tags as well: a label name is a tag (batch D, ruling 3).
+    actions = analyst_actions.offered(privacy) if privacy["numbers"] else []
     prompt = SYSTEM_PROMPT
     if settings := settings_prompt(privacy):
         prompt += "\n\n" + settings
     if tools:
         prompt += "\n\n" + TOOLS_PROMPT
     if actions:
-        prompt += "\n\n" + analyst_actions.prompt_section()
+        prompt += "\n\n" + analyst_actions.prompt_section(actions)
     system = prompt + "\n\n# Context\n\n" + "\n\n".join(blocks)
 
     if provider is None:

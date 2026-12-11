@@ -285,5 +285,5 @@ async def act_on_action(
     """Reject a pending action, or put a rejected one back to pending."""
     chat = await _get_chat(db, chat_id)
     a = await _get_action(db, chat, action_id)
-    a = await (analyst_actions.reject(db, a) if verb == "reject" else analyst_actions.undo(db, a))
+    a = await (analyst_actions.reject(db, a) if verb == "reject" else analyst_actions.undo(db, chat, a))
     return ActionOut.model_validate(a)

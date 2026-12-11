@@ -13,7 +13,7 @@ from sqlalchemy import select
 from backend.models import ChatActionChange
 from backend.services import analyst_actions, caption_service
 from backend.services.analyst_actions import parse
-from backend.services.caption_service import replace_words, tidy_caption
+from backend.services.caption_service import add_trigger, merge_tag, remove_trigger, replace_words, tidy_caption
 from backend.services.dataset_busy import busy
 from backend.tests.conftest import API, api_env, run
 from backend.tests.test_chat_actions import _action, _confirm, _preview
@@ -328,5 +328,124 @@ def test_a_write_that_fails_partway_puts_the_written_files_back(fake_llm, tmp_pa
             imgs = await _images(env, ds["id"])
             assert {n: _sidecar(imgs[n]) for n in ("a.png", "b.png")} == {"a.png": "a cat", "b.png": "the cat"}
             assert await _captions(env, ds["id"]) == {"a.png": "a cat", "b.png": "the cat"}
+
+    run(scenario())
+
+
+# --- Trigger words and tag merges (E2) ------------------------------------------
+
+
+def test_a_trigger_word_goes_first_once_and_skips_the_uncaptioned():
+    assert add_trigger("a, b, zxc, c", "zxc") == "zxc, a, b, c"        # moved, not doubled
+    assert add_trigger("zxc, a, b", "zxc") == "zxc, a, b"              # first already
+    assert add_trigger("a photo of a cat", "zxc") == "zxc, a photo of a cat"
+    assert add_trigger("zxc a photo of a cat", "zxc") == "zxc a photo of a cat"
+    assert add_trigger("", "zxc") == "" and add_trigger("  ", "zxc") == "  "
+    # The Opus review of E2: prose with the word at its end had it twice.
+    assert add_trigger("a photo of a woman standing in a park at sunset, zxc", "zxc") == \
+        "zxc, a photo of a woman standing in a park at sunset"
+    # A multi-line caption keeps its lines, and the word is never doubled across them.
+    assert add_trigger("a, b,\nc, d", "zxc") == "zxc, a, b,\nc, d"
+    assert add_trigger("a, b\nzxc, d", "zxc") == "zxc, a, b\nd"
+
+
+def test_removing_a_trigger_word_takes_whole_tags_and_words_only():
+    assert remove_trigger("zxc, a, b", "zxc") == "a, b"
+    assert remove_trigger("a, zxc style, b", "zxc") == "a, zxc style, b"  # another tag
+    assert remove_trigger("zxc, a photo of a dog sitting", "zxc") == "a photo of a dog sitting"
+    assert remove_trigger("a, b", "zxc") == "a, b"
+    assert remove_trigger("a, b\nzxc, d", "zxc") == "a, b\nd"
+
+
+def test_a_merge_swaps_whole_tags_in_tag_style_captions_only():
+    assert merge_tag("blond hair, smile, blonde hair", "blond hair", "blonde hair") == "blonde hair, smile"
+    assert merge_tag("long blond hair, smile", "blond hair", "blonde hair") == "long blond hair, smile"
+    prose = "a girl with blond hair smiling at the camera"
+    assert merge_tag(prose, "blond hair", "blonde hair") == prose
+
+
+def test_store_cleans_trigger_words_and_merges(fake_llm, tmp_path):
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds, _prov, chat_id = await _setup(env)
+            await _caption(env, ds["id"], {"a.png": "a, b"})
+            got = await _propose(env, fake_llm, chat_id,
+                                 'add_trigger_word " zxc " all',
+                                 'add_trigger_word "a, b" all',          # a comma splits it
+                                 'add_trigger_word "zxc" "x" all',        # takes one argument
+                                 'merge_tags "a" "b" all',
+                                 'merge_tags "a" all',                    # no tag to keep
+                                 'merge_tags "a" "a" all')
+            assert [(a["action"], a["arg"], a["arg2"]) for a in got] == [
+                ("add_trigger_word", "zxc", None), ("merge_tags", "a", "b")]
+            assert got[0]["title"] == 'Add the trigger word "zxc" to 1 caption'
+            assert got[1]["title"] == 'Merge the tag "a" into "b" in 1 caption'
+
+    run(scenario())
+
+
+def test_a_trigger_word_runs_skips_the_uncaptioned_and_undoes(fake_llm, tmp_path):
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds, _prov, chat_id = await _setup(env)
+            await _upload(env, ds["id"], ["b.png", "c.png"])
+            await _caption(env, ds["id"], {"b.png": "red, zxc, blue", "c.png": "zxc, green"})
+            (a,) = await _propose(env, fake_llm, chat_id, 'add_trigger_word "zxc" all')
+            p = await _preview(env, chat_id, a["id"])
+            assert p["count"] == 1
+            assert any("1 uncaptioned image is skipped" in n for n in p["detail"]["notes"])
+            r = await _confirm(env, chat_id, a["id"], 1, detail=p["detail"], snapshot=False)
+            assert r.status_code == 200, r.text
+            assert await _captions(env, ds["id"]) == {"a.png": "", "b.png": "zxc, red, blue", "c.png": "zxc, green"}
+
+            (rm,) = await _propose(env, fake_llm, chat_id, 'remove_trigger_word "zxc" all')
+            p = await _preview(env, chat_id, rm["id"])
+            r = await _confirm(env, chat_id, rm["id"], 2, detail=p["detail"], snapshot=False)
+            assert r.status_code == 200, r.text
+            assert await _captions(env, ds["id"]) == {"a.png": "", "b.png": "red, blue", "c.png": "green"}
+            # The add's Undo now finds b edited since (by the remove), and leaves it.
+            r = await _undo(env, chat_id, a["id"])
+            assert r.json()["result"]["undo_summary"] == \
+                "Put back 0 captions; 1 was edited since and left as it is."
+            r = await _undo(env, chat_id, rm["id"])
+            assert r.status_code == 200, r.text
+            assert await _captions(env, ds["id"]) == {"a.png": "", "b.png": "zxc, red, blue", "c.png": "zxc, green"}
+
+    run(scenario())
+
+
+def test_a_merge_runs_on_tag_style_captions_and_names_the_prose_it_leaves(fake_llm, tmp_path):
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds, _prov, chat_id = await _setup(env)
+            await _upload(env, ds["id"], ["b.png"])
+            await _caption(env, ds["id"], {"a.png": "blond hair, smile, blonde hair",
+                                           "b.png": "a girl with blond hair smiling at the camera"})
+            (a,) = await _propose(env, fake_llm, chat_id, 'merge_tags "blond hair" "blonde hair" all')
+            p = await _preview(env, chat_id, a["id"])
+            assert p["count"] == 1
+            assert any('1 prose caption mentions "blond hair"' in n for n in p["detail"]["notes"])
+            r = await _confirm(env, chat_id, a["id"], 1, detail=p["detail"], snapshot=False)
+            assert r.status_code == 200, r.text
+            assert r.json()["result"]["summary"] == 'Merged the tag "blond hair" into "blonde hair" in 1 caption.'
+            caps = await _captions(env, ds["id"])
+            assert caps["a.png"] == "blonde hair, smile"
+            assert caps["b.png"].startswith("a girl with blond hair")
+
+    run(scenario())
+
+
+def test_merge_needs_tags_and_trigger_words_need_captions(fake_llm, tmp_path):
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            _ds, _prov, chat_id = await _setup(env)
+            for off, gone, kept in (({"tags": False}, "merge_tags", "add_trigger_word"),
+                                    ({"captions": False}, "add_trigger_word", "merge_tags")):
+                r = await env.client.patch(f"{API}/chats/{chat_id}", json={"privacy": {"tags": True, "captions": True,
+                                                                                        **off}})
+                assert r.status_code == 200, r.text
+                body = (await env.client.post(f"{API}/chats/{chat_id}/preview-context", json={"draft": "hi"})).json()
+                offered = body["manifest"]["actions_offered"]
+                assert gone not in offered and kept in offered
 
     run(scenario())

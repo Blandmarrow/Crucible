@@ -86,6 +86,85 @@ def replace_words(text: str, old: str, new: str) -> str:
     return "\n".join(lines) if changed else text
 
 
+def _is_tag_like(text: str) -> bool:
+    # Imported here: `similar_captions_service` imports `dataset_service`, which imports
+    # this module. The health report's own test of a tag-style caption (ruling 4).
+    from backend.services.similar_captions_service import is_tag_like
+
+    return is_tag_like(text)
+
+
+def _tag_style(text: str) -> bool:
+    """Tag-style and on one line. A multi-line caption takes the prose path, which keeps
+    its lines: splitting on commas alone glued tags across a line break (the Opus review
+    of E2)."""
+    return "\n" not in text.strip() and _is_tag_like(text)
+
+
+def _tags(text: str) -> list[str]:
+    return [t.strip() for t in text.split(",") if t.strip()]
+
+
+def remap_tags(text: str, mapping: dict[str, str]) -> str:
+    """Each comma-separated tag swapped through `mapping` (whole tags, case-sensitive),
+    a tag that maps onto one already kept dropped, joined with ", ". The Consolidate Tags
+    apply and `merge_tag` share it."""
+    seen: set[str] = set()
+    out: list[str] = []
+    for t in _tags(text):
+        m = mapping.get(t, t)
+        if m not in seen:
+            seen.add(m)
+            out.append(m)
+    return ", ".join(out)
+
+
+def merge_tag(text: str, old: str, new: str) -> str:
+    """A tag-style caption with the whole tag `old` swapped for `new`, never twice; a prose
+    caption, or one without the tag, comes back unchanged (ruling 4)."""
+    if not text or old not in text or not _tag_style(text) or old not in _tags(text):
+        return text
+    return remap_tags(text, {old: new})
+
+
+def add_trigger(text: str, word: str) -> str:
+    """`word` first (ruling 5). An uncaptioned image is skipped: a caption of the word
+    alone would take it out of the uncaptioned count. A caption that has the word as a
+    comma-separated part further back, tag-style or prose ("a woman in a park, zxc"), has
+    it moved to the front, not doubled; one where it is first already comes back
+    unchanged. Case matters."""
+    if not text.strip():
+        return text
+    if _tag_style(text):
+        tags = _tags(text)
+        if tags[0] == word:
+            return text
+        return ", ".join([word] + [t for t in tags if t != word])
+    if text.split(",", 1)[0].strip() == word or _word_pattern(word).match(text.lstrip()):
+        return text
+    # Moved from further back, line by line: the part goes with its comma, and only a line
+    # that held it is tidied, so the other lines stay as they were.
+    lines, moved = text.split("\n"), False
+    for i, line in enumerate(lines):
+        parts = line.split(",")
+        kept = [p for p in parts if p.strip() != word]
+        if len(kept) != len(parts):
+            lines[i], moved = tidy_caption(",".join(kept)), True
+    return f"{word}, " + ("\n".join(lines).lstrip() if moved else text)
+
+
+def remove_trigger(text: str, word: str) -> str:
+    """`word` gone wherever it stands (ruling 5): as a whole tag from a tag-style caption,
+    as a whole word from prose, and the commas tidied."""
+    if not text or word not in text:
+        return text
+    if _tag_style(text):
+        tags = _tags(text)
+        kept = [t for t in tags if t != word]
+        return ", ".join(kept) if len(kept) != len(tags) else text
+    return replace_words(text, word, "")
+
+
 def apply_caption_edits(
     images: Iterable[Image], transform: Callable[[Image], str | None],
 ) -> list[tuple[Image, str, str]]:

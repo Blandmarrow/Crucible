@@ -13,14 +13,22 @@ action counts only the captions it would change, so the card's count, its pinned
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.models import Chat, ChatAction, ChatActionChange, Image
-from backend.services.caption_service import apply_caption_edits, replace_words
+from backend.services.caption_service import (
+    _is_tag_like,
+    _word_pattern,
+    add_trigger,
+    apply_caption_edits,
+    merge_tag,
+    remove_trigger,
+    replace_words,
+)
 from backend.utils import caption_hash, chunked
 
 if TYPE_CHECKING:
@@ -37,6 +45,8 @@ Transform = Callable[[str], str]
 # to change it (None when any caption might change), so SQL can skip the rest.
 Make = Callable[["Scope"], Transform]
 Needle = Callable[["Scope"], "str | None"]
+# The card's notes for an edit, beside the scope's own words.
+Notes = Callable[[AsyncSession, str, "Scope"], Awaitable[list[str]]]
 
 
 def _plural(n: int, word: str = "caption") -> str:
@@ -140,10 +150,10 @@ def ids_of(make: Make, needle: Needle = _no_needle):
     return ids
 
 
-def detailer(make: Make, notes: Callable[[Scope], list[str]], needle: Needle = _no_needle):
+def detailer(make: Make, notes: Notes, needle: Needle = _no_needle):
     async def detail(db: AsyncSession, dataset_id: str, s: Scope) -> dict:
         changes = await _changes(db, dataset_id, s, make, needle)
-        return {"notes": _scope_note(s) + notes(s),
+        return {"notes": _scope_note(s) + await notes(db, dataset_id, s),
                 "examples": [_clip(b, a) for _i, b, a in changes[:EXAMPLES]]}
     return detail
 
@@ -222,8 +232,11 @@ def replace_title(s: Scope, n: int) -> str:
     return f'Delete "{s.arg}" from {_plural(n)}'
 
 
-def _replace_notes(s: Scope) -> list[str]:
-    return ["Whole words only, and case matters: other spellings and longer words are left alone."]
+_WHOLE_WORDS = "Whole words only, and case matters: other spellings and longer words are left alone."
+
+
+async def _replace_notes(db: AsyncSession, dataset_id: str, s: Scope) -> list[str]:
+    return [_WHOLE_WORDS]
 
 
 def _replace_summary(s: Scope, n: int) -> str:
@@ -248,3 +261,105 @@ replace_count = counter(_replace_tf, _replace_needle)
 replace_ids = ids_of(_replace_tf, _replace_needle)
 replace_detail = detailer(_replace_tf, _replace_notes, _replace_needle)
 replace_execute = executor(_replace_tf, _replace_summary)
+
+
+# --- Trigger words and tag merges (E2) -------------------------------------------------------
+
+
+async def clean_word(db: AsyncSession, word: str) -> str | None:
+    """A trigger word: stripped, not blank, and no comma, which would split it into two
+    tags."""
+    word = word.strip()
+    return word if word and "," not in word else None
+
+
+async def clean_merge(db: AsyncSession, old: str, new: str | None) -> tuple[str, str] | None:
+    """Two tags, each stripped, not blank and without a comma, and not the same tag."""
+    if new is None:
+        return None
+    old, new = old.strip(), new.strip()
+    if not old or not new or "," in old or "," in new or old == new:
+        return None
+    return old, new
+
+
+def _add_tf(s: Scope) -> Transform:
+    word = s.arg or ""
+    return lambda text: add_trigger(text, word)
+
+
+def _remove_tf(s: Scope) -> Transform:
+    word = s.arg or ""
+    return lambda text: remove_trigger(text, word)
+
+
+def _merge_tf(s: Scope) -> Transform:
+    old, new = s.arg or "", s.arg2 or ""
+    return lambda text: merge_tag(text, old, new)
+
+
+def _first_arg(s: Scope) -> str | None:
+    return s.arg or None
+
+
+async def _uncaptioned(db: AsyncSession, dataset_id: str, s: Scope) -> int:
+    """The scope's uncaptioned images, as the Health page counts them (`caption_text` is
+    ""); a caption of spaces alone is skipped too, but is no image the page counts."""
+    return sum(1 for _i, t in await _captions(db, dataset_id, s, None) if t == "")
+
+
+async def _add_notes(db: AsyncSession, dataset_id: str, s: Scope) -> list[str]:
+    notes = ["It goes first. A caption that has it further back has it moved to the front, not doubled. "
+             "Case matters."]
+    n = await _uncaptioned(db, dataset_id, s)
+    if n:
+        notes.append(f"{_plural(n, 'uncaptioned image')} {'is' if n == 1 else 'are'} skipped, "
+                     "so the Health page still counts them.")
+    return notes
+
+
+async def _remove_notes(db: AsyncSession, dataset_id: str, s: Scope) -> list[str]:
+    return ["It goes wherever it stands, as a whole tag or a whole word, and the commas are tidied. "
+            "Case matters."]
+
+
+async def _merge_notes(db: AsyncSession, dataset_id: str, s: Scope) -> list[str]:
+    notes = ["Tag-style captions only, whole tags, and case matters; a caption that already has both "
+             "keeps one, and any other tag it repeats is kept once too."]
+    old = s.arg or ""
+    if old:
+        pattern = _word_pattern(old)
+        prose = sum(1 for _i, t in await _captions(db, dataset_id, s, old)
+                    if not _is_tag_like(t) and pattern.search(t))
+        if prose:
+            notes.append(f"{_plural(prose, 'prose caption')} {'mentions' if prose == 1 else 'mention'} "
+                         f'"{old}" and {"is" if prose == 1 else "are"} left alone.')
+    return notes
+
+
+def add_title(s: Scope, n: int) -> str:
+    return f'Add the trigger word "{s.arg}" to {_plural(n)}'
+
+
+def remove_title(s: Scope, n: int) -> str:
+    return f'Remove the trigger word "{s.arg}" from {_plural(n)}'
+
+
+def merge_title(s: Scope, n: int) -> str:
+    return f'Merge the tag "{s.arg}" into "{s.arg2}" in {_plural(n)}'
+
+
+add_count = counter(_add_tf)
+add_ids = ids_of(_add_tf)
+add_detail = detailer(_add_tf, _add_notes)
+add_execute = executor(_add_tf, lambda s, n: f'Added the trigger word "{s.arg}" to {_plural(n)}.')
+
+remove_count = counter(_remove_tf, _first_arg)
+remove_ids = ids_of(_remove_tf, _first_arg)
+remove_detail = detailer(_remove_tf, _remove_notes, _first_arg)
+remove_execute = executor(_remove_tf, lambda s, n: f'Removed the trigger word "{s.arg}" from {_plural(n)}.')
+
+merge_count = counter(_merge_tf, _first_arg)
+merge_ids = ids_of(_merge_tf, _first_arg)
+merge_detail = detailer(_merge_tf, _merge_notes, _first_arg)
+merge_execute = executor(_merge_tf, lambda s, n: f'Merged the tag "{s.arg}" into "{s.arg2}" in {_plural(n)}.')

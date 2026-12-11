@@ -15,9 +15,8 @@ uses `add`/`remove` and the filters are `label_filter`/`label_match`/
 import re
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import delete, func, select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.database import get_db
@@ -31,14 +30,13 @@ from backend.schemas.label import (
     LabelReorderRequest,
     LabelUpdate,
 )
-from backend.services.label_service import ROWS_PER_STATEMENT
+from backend.services import label_service
 
 router = APIRouter(prefix="/labels", tags=["labels"])
 
 _HOTKEY_RE = re.compile(r"^[a-z0-9]$")
 _COLOR_RE = re.compile(r"^#[0-9a-fA-F]{3,8}$")
-_NAME_MAX = 64
-_DEFAULT_COLOR = "#6b7280"
+_DEFAULT_COLOR = label_service.DEFAULT_COLOR
 
 
 def _clean_hotkey(value: str | None) -> str | None:
@@ -73,23 +71,9 @@ def _clean_color(value: str | None) -> str:
     return v
 
 
-def _clean_name(value: str) -> str:
-    name = (value or "").strip()
-    if not name:
-        raise HTTPException(400, "Label name cannot be blank")
-    if len(name) > _NAME_MAX:
-        raise HTTPException(400, f"Label name cannot exceed {_NAME_MAX} characters")
-    return name
-
-
-async def _assert_name_free(db: AsyncSession, name: str, exclude_id: str | None = None) -> None:
-    """Case-insensitive uniqueness — SQLite's default collation is case-sensitive,
-    so the column's `unique=True` alone would let "Reject" and "reject" coexist."""
-    q = select(Label.id).where(func.lower(Label.name) == name.lower())
-    if exclude_id:
-        q = q.where(Label.id != exclude_id)
-    if (await db.execute(q)).scalar_one_or_none() is not None:
-        raise HTTPException(409, f"A label named '{name}' already exists")
+# Shared with the analyst's `add_label`, so the chat names labels by the same rules.
+_clean_name = label_service.clean_label_name
+_assert_name_free = label_service.assert_label_name_free
 
 
 async def _assert_hotkey_free(db: AsyncSession, hotkey: str, exclude_id: str | None = None) -> None:
@@ -188,76 +172,11 @@ async def assign_labels(body: LabelAssignRequest, db: AsyncSession = Depends(get
     if overlap:
         raise HTTPException(400, f"Label ids appear in both add and remove: {sorted(overlap)}")
 
-    # De-duped here, not only for validation: the execution block below divides
-    # ROWS_PER_STATEMENT by `len(add)` to chunk on the *row* count, so a body
-    # repeating one id 20,000 times floors the chunk to a single image and builds
-    # one INSERT carrying 60,000 bind parameters — past the 32,766 a stock Windows
-    # sqlite3.dll enforces. After the unknown-id 400 below, both lists are bounded
-    # by the size of the vocabulary.
-    add = list(dict.fromkeys(body.add))
-    remove = list(dict.fromkeys(body.remove))
-
-    wanted_labels = list(dict.fromkeys([*add, *remove]))
-    if wanted_labels:
-        # FK enforcement is ON in the app (backend/database.py), so an unvalidated
-        # bad label id would surface as an IntegrityError -> 500 rather than a 400.
-        known = set((await db.execute(
-            select(Label.id).where(Label.id.in_(wanted_labels))
-        )).scalars().all())
-        missing = [lid for lid in wanted_labels if lid not in known]
-        if missing:
-            raise HTTPException(400, f"Unknown label ids: {missing}")
-
-    # Unknown *image* ids are skipped silently and the response reports what
-    # matched — a selection is a client-side set that can go stale, and
-    # `useSelectionStore` spans datasets.
-    image_ids = list(dict.fromkeys(body.image_ids))
-    live_images: list[str] = []
-    for start in range(0, len(image_ids), ROWS_PER_STATEMENT):
-        chunk = image_ids[start:start + ROWS_PER_STATEMENT]
-        live_images.extend((await db.execute(
-            select(Image.id).where(Image.id.in_(chunk))
-        )).scalars().all())
-
-    # Every dataset the live selection touches must be idle, the way the two
-    # `/images/batch/*` overwrites guard themselves: a restore's Pass 2c is an
-    # authoritative replace, so an assign landing mid-restore is discarded without
-    # a word. A 409 says so instead.
-    await images_router.guard_batch_datasets(db, live_images)
-
-    removed = 0
-    added = 0
-    if live_images:
-        # Chunk on the **row** count (images x labels), not the image count:
-        # 3 binds per row against SQLite's 32,766 ceiling.
-        if remove:
-            per_stmt = max(1, ROWS_PER_STATEMENT // max(1, len(remove)))
-            for start in range(0, len(live_images), per_stmt):
-                chunk = live_images[start:start + per_stmt]
-                result = await db.execute(
-                    delete(ImageLabel).where(
-                        ImageLabel.image_id.in_(chunk),
-                        ImageLabel.label_id.in_(remove),
-                    )
-                )
-                removed += result.rowcount or 0
-        if add:
-            per_stmt = max(1, ROWS_PER_STATEMENT // len(add))
-            for start in range(0, len(live_images), per_stmt):
-                chunk = live_images[start:start + per_stmt]
-                values = [
-                    {"image_id": iid, "label_id": lid}
-                    for iid in chunk
-                    for lid in add
-                ]
-                stmt = sqlite_insert(ImageLabel).values(values).on_conflict_do_nothing(
-                    index_elements=["image_id", "label_id"]
-                )
-                result = await db.execute(stmt)
-                added += result.rowcount or 0
-
+    # The rest (de-dup, unknown ids, the busy guard, the chunked writes) is the service's,
+    # shared with the analyst's label actions.
+    res = await label_service.assign(db, body.image_ids, body.add, body.remove)
     await db.commit()
-    return {"images": len(live_images), "added": added, "removed": removed}
+    return {"images": len(res.images), "added": res.added, "removed": res.removed}
 
 
 @router.post("/reorder")
@@ -279,17 +198,9 @@ async def create_label(body: LabelCreate, db: AsyncSession = Depends(get_db)):
     name = _clean_name(body.name)
     hotkey = _clean_hotkey(body.hotkey)
     color = _clean_color(body.color)
-    await _assert_name_free(db, name)
     if hotkey:
         await _assert_hotkey_free(db, hotkey)
-    next_order = ((await db.execute(select(func.max(Label.sort_order)))).scalar_one_or_none() or 0)
-    row = Label(
-        name=name,
-        color=color,
-        hotkey=hotkey,
-        sort_order=next_order + 1,
-    )
-    db.add(row)
+    row = await label_service.create_label_row(db, name, color=color, hotkey=hotkey)
     await _commit_unique(db, name, hotkey)
     await db.refresh(row)
     return _out(row, {})

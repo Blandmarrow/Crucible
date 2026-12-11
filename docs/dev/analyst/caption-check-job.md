@@ -41,7 +41,18 @@ does: `to=self<|message|>…` for the thinking, then `to=user<|message|>no`. Its
 restates the question, so the first yes/no token was the echo's " yes". `read_yes_no` now
 reads past the last `to=user<|message|>` or `<|channel|>final<|message|>` (Harmony), and
 takes `answer` from after it. A marker spans several tokens, so it is matched on the joined
-token text. Found 2026-12-10 with `muse-glimmer-30b` in LM Studio; fixed 2026-12-11 from the
+token text, and the content and the tokens are cut by one rule: past the last `</think>` or
+marker, whichever ends later. Three consequences, from the Opus review of PR #237:
+
+- **Only a channel body before the marker counts as thinking**, an earlier `<|message|>`. A
+  reply that is just the answer channel (`to=user<|message|>no`) did not think; counting
+  the marker alone made the probe retry with the large cap and record "thinking on".
+- **A marker the content shows but the tokens do not** (a server sending a special token's
+  text empty) gives no reading, so the probe fails visibly rather than scoring the echo.
+- **A token straddling the marker's end is dropped with its answer**: special tokens are
+  atomic, and a dropped answer reads as none, never as a wrong one.
+
+Found 2026-12-10 with `muse-glimmer-30b` in LM Studio; fixed 2026-12-11 from the
 recorded reply shape with unit tests only, since the model was deleted and no live check was
 possible.
 

@@ -110,6 +110,8 @@ def _channel_tokens(open_marker, close_marker):
 
 
 def test_channel_format_thinking_is_not_the_answer_muse_glimmer():
+    # `to=self` is decoration: only `to=user` marks the answer. The `<|message|>` before
+    # the marker is what makes it thinking.
     tokens = _channel_tokens(["to", "=self", "<|message|>"], ["to", "=user", "<|message|>"])
     content = 'to=self<|message|>Answer with one word, yes or no.to=user<|message|>no'
     r = yn.read_yes_no(_choice(tokens, content=content))
@@ -132,12 +134,44 @@ def test_a_reply_with_no_marker_reads_as_before():
     assert r.logodds > 0 and not r.thought and r.answer == "yes"
 
 
-def test_the_later_of_think_close_and_a_marker_wins():
+def test_a_marker_after_think_close_wins():
     tokens = [_tok("yes", _FAVOUR_YES), _tok("</think>", [("</think>", -0.01)]),
               _tok("yes", _FAVOUR_YES), _tok("to=user", [("to=user", -0.1)]),
               _tok("<|message|>", [("<|message|>", -0.1)]), _tok("no", _FAVOUR_NO)]
     r = yn.read_yes_no(_choice(tokens, content="</think>yesto=user<|message|>no"))
     assert r.logodds < 0 and r.thought and r.answer == "no"
+
+
+def test_think_close_after_a_marker_wins_for_the_answer_too():
+    # The answer line follows the same cut as the score: the text after `</think>`.
+    tokens = [_tok("to=user", [("to=user", -0.1)]), _tok("<|message|>", [("<|message|>", -0.1)]),
+              _tok("no", _FAVOUR_NO), _tok("</think>", [("</think>", -0.01)]), _tok("yes", _FAVOUR_YES)]
+    r = yn.read_yes_no(_choice(tokens, content="to=user<|message|>no</think>yes"))
+    assert r.logodds > 0 and r.thought and r.answer == "yes"
+
+
+def test_an_answer_only_channel_reply_did_not_think():
+    # No earlier channel body: the probe must not take this for thinking, or it retries
+    # with the large cap and labels a thinking-off model "thinking on".
+    for marker, content in (
+        (["to", "=user", "<|message|>"], "to=user<|message|>no"),
+        (["<|start|>", "assistant", "<|channel|>", "final", "<|message|>"],
+         "<|start|>assistant<|channel|>final<|message|>no"),
+    ):
+        tokens = [*[_tok(t, [(t, -0.1)]) for t in marker], _tok("no", _FAVOUR_NO)]
+        r = yn.read_yes_no(_choice(tokens, content=content))
+        assert r.logodds < 0 and not r.thought and not yn.thinking_seen(r) and r.answer == "no"
+
+
+def test_a_marker_the_tokens_do_not_show_gives_no_reading():
+    # The content shows the marker, but the server sent its special token's text empty,
+    # so the tokens cannot be cut. Reading them would score the echo's "yes" beside an
+    # answer line that says "no"; no reading fails the probe visibly instead.
+    tokens = [_tok("to", [("to", -0.1)]), _tok("=self", [("=self", -0.1)]), _tok("", []),
+              _tok(" yes", _FAVOUR_YES), _tok("to", [("to", -0.1)]), _tok("=user", [("=user", -0.1)]),
+              _tok("", []), _tok("no", _FAVOUR_NO)]
+    r = yn.read_yes_no(_choice(tokens, content="to=self<|message|> yesto=user<|message|>no"))
+    assert r.logodds is None and r.thought and r.answer == "no"
 
 
 def test_messages_carry_the_image_and_the_question():

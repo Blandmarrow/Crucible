@@ -1090,6 +1090,8 @@ async def _label_scope_note(db: AsyncSession, s: Scope) -> list[str]:
         return [f"The images: {s.words()}, {analyst_refs.describe_filter(s.spec or {})}."]
     if s.kind == "images":
         return [f"The images: {s.words()}."]
+    if s.kind == "all":
+        return ["The images: every image in the dataset."]
     return []
 
 
@@ -1408,7 +1410,10 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
         title=_add_label_title,
         execute=_add_label_execute,
         detail=_add_label_detail,
-        scopes=frozenset({"finding", "filter", "images"}),
+        # `all` since E3's trials: asked to remove a label "from every image", Gemma 4 12B
+        # wrote `remove_label "draft" all` in four of eight runs, which a label action
+        # without it dropped (2026-12-12).
+        scopes=frozenset({"finding", "filter", "images", "all"}),
         clean_arg=_clean_new_label,
         needs=frozenset({"tags"}),
         inline=True,
@@ -1426,7 +1431,7 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
         detail=_remove_label_detail,
         scope_count=_remove_label_count,
         scope_ids=_remove_label_ids,
-        scopes=frozenset({"finding", "filter", "images"}),
+        scopes=frozenset({"finding", "filter", "images", "all"}),
         clean_arg=_clean_existing_label,
         needs=frozenset({"tags"}),
         inline=True,
@@ -1500,8 +1505,11 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
     Action(
         name="merge_tags",
         findings=frozenset(),
+        # "May be new": Gemma 4 12B refused twice in E3's eight `edit-merge` runs because
+        # the tag to keep was not in any caption yet (2026-12-12).
         prompt="merge one tag into another in tag-style captions: each caption with the first tag gets the "
-               "second instead, never twice; prose captions are left alone. The user can undo it from the card",
+               "second instead, never twice, and the second may be a tag no caption has yet; prose "
+               "captions are left alone. The user can undo it from the card",
         title=caption_edits.merge_title,
         execute=caption_edits.merge_execute,
         detail=caption_edits.merge_detail,
@@ -1580,6 +1588,12 @@ def prompt_section(names: list[str] | None = None, tools: bool = True) -> str:
         arg = " " + a.arg_hint.format(scope=scope) if a.arg_hint else ""
         lines.append(f"- {a.name}: {a.prompt}. Takes {'; or '.join(takes)}.{arg}")
     lines += [""]
+    if tools and any("finding" in a.scopes and a.scoped for a in actions):
+        # Qwen 4 Q8, after batch E added four more actions whose hints name `filter:3`,
+        # counted a finding's images with a tool and acted on the filter instead, in all
+        # four `label-finding` runs (E3's trials, 2026-12-12); in D4's it named the finding.
+        lines.append("When the user names a finding, write its id as what the action acts on, even when a "
+                     "tool gave a number for the same images.")
     if tools and any(a.invalidates == "labels" for a in actions):
         # `breakdown` by label counts a label's images but numbers no filter, and Qwen 4
         # stopped there in half its `label-remove` trials (D4, 2026-12-11).

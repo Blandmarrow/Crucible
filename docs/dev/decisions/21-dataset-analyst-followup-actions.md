@@ -90,3 +90,12 @@ These are decision 21's amendments for the follow-up batches about what the chat
   10. **Undo by hash, as ruling 8 has it**: an old caption goes back only where the
       caption's hash is still the one the action wrote; the rest are reported as edited
       since, or gone.
+
+  Built with them (E1 to E3, PRs #244 and #245 and E3's): from the Opus reviews, an edit's
+  changes are worked out once per request and narrowed in SQL, only the lines a match
+  touched are tidied, files written before a failed commit are put back, and a trigger word
+  further back in prose is moved rather than doubled. From E3's trials on Qwen 4 and Gemma 4
+  12B, two prompt lines (a finding the user names is written as its id; the tag to keep may
+  be new) and **`all` for the label actions too**, since a model asked to act on "every
+  image" wrote it for one; this widens ruling 6, which gave `all` to the caption edits only,
+  and stands until the user says otherwise.

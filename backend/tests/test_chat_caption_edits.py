@@ -132,9 +132,10 @@ def test_store_keeps_only_well_formed_caption_edits(fake_llm, tmp_path):
             assert got[0]["title"] == 'Replace "cat" with "dog" in 1 caption'
             assert got[1]["count_at_proposal"] == 0
             assert got[0]["invalidates"] == "captions"
-            # A label action takes neither a second argument nor `all`.
-            assert await _propose(env, fake_llm, chat_id, 'add_label "a" "b" uncaptioned',
-                                  'add_label "a" all') == []
+            # A label action takes no second argument; it takes `all` since E3's trials.
+            assert await _propose(env, fake_llm, chat_id, 'add_label "a" "b" uncaptioned') == []
+            (lab,) = await _propose(env, fake_llm, chat_id, 'add_label "a" all')
+            assert lab["scope_kind"] == "all" and lab["title"] == 'Add the label "a" to 1 image'
 
     run(scenario())
 
@@ -447,5 +448,27 @@ def test_merge_needs_tags_and_trigger_words_need_captions(fake_llm, tmp_path):
                 body = (await env.client.post(f"{API}/chats/{chat_id}/preview-context", json={"draft": "hi"})).json()
                 offered = body["manifest"]["actions_offered"]
                 assert gone not in offered and kept in offered
+
+    run(scenario())
+
+
+def test_remove_label_takes_all_and_acts_only_where_the_label_is(fake_llm, tmp_path):
+    # E3's trials: asked to remove a label "from every image", Gemma 4 12B wrote `all`.
+    from backend.tests.test_chat_label_action import _assign, _label, _labels_on
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds, _prov, chat_id = await _setup(env)
+            await _upload(env, ds["id"], ["b.png", "c.png"])
+            lid = await _label(env, "draft")
+            await _assign(env, ds["id"], lid, ["a.png", "c.png"])
+            (a,) = await _propose(env, fake_llm, chat_id, 'remove_label "draft" all')
+            p = await _preview(env, chat_id, a["id"])
+            assert p["count"] == 2 and p["scope_words"] == "every image in the dataset"
+            r = await _confirm(env, chat_id, a["id"], 2, detail=p["detail"], snapshot=False)
+            assert r.status_code == 200, r.text
+            assert await _labels_on(env, ds["id"], "draft") == []
+            assert (await _undo(env, chat_id, a["id"])).status_code == 200
+            assert await _labels_on(env, ds["id"], "draft") == ["a.png", "c.png"]
 
     run(scenario())

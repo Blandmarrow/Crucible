@@ -54,6 +54,31 @@ Gemma 4 31B (Q4_K_M, 18.5 GB) was loaded too, but beside a game on the same grap
 it read prompts at 20 to 45 tokens a second, so a run would have taken hours; it has no
 result.
 
+### Batch E, four runs each
+
+E3's trials, 2026-12-12, four runs per model of the nineteen conversations, Max tokens
+16,000, every probe passed, on this PC: Qwen 4 Q8 through Strata at a 32k context with
+vision on, Gemma 4 12B in LM Studio at 64k. Each run took about 45 s on Qwen and 75 s on
+Gemma. "Before" is the prompt as E2 left it; each later row adds to the one above:
+"finding line" says to write a finding the user names as its id, "merge phrase" says the
+tag to keep may be new, and "labels take all" lets `add_label` and `remove_label` take the
+`all` scope ([actions.md](actions.md) § Scopes).
+
+| Model | Prompt | Passed | Short of four |
+|---|---|---|---|
+| Qwen 4 35B-A3B Q8 (Strata, `qwen4-35b-a3b-ud-q8_k_xl`) | before | 72 of 76 | `label-finding` 0 |
+| Qwen 4 Q8 | finding line | 74 of 76 | `label-finding` 3, `actions-check` 3 |
+| Qwen 4 Q8 | final (all three) | 73 of 76 | `edit-trigger` 3, `actions-check` 3, `actions-upscale` 3 |
+| Gemma 4 12B (LM Studio, `google/gemma-4-12b-qat`, at 64k) | before | 72 of 76 | `label-images` 3, `label-remove` 3, `edit-merge` 3, `edit-trigger` 3 |
+| Gemma 4 12B | finding line | 72 of 76 | `actions-caption` 3, `actions-check` 3, `label-remove` 3, `edit-merge` 3 |
+| Gemma 4 12B | plus merge phrase | 69 of 76 | `label-remove` 1, `label-images` 3, `actions-caption` 3, `actions-check` 3, `settings-dismiss` 3 |
+| Gemma 4 12B | final (all three) | 74 of 76 | `actions-check` 3, `edit-trigger` 3 |
+
+The caption edits passed 46 of 48 on the final prompt across both models; the two misses
+are `edit-trigger` asking whether "pipfox" replaces the notes' "pip" (see § Observations).
+Qwen ran the final prompt only, not the merge phrase alone, since Strata reloads in about
+40 s and its merges had passed four of four before.
+
 ## Observations
 
 - **Gemini names tools that do not exist** ("Image Review", "Image Editor"). The system
@@ -123,3 +148,20 @@ result.
 - **LM Studio's loaded context decides the speed.** A model loaded at a 128k context did not
   fit beside other programs in the GPU's memory and ran many times slower; the trials need
   about 6,200 tokens in and 16,000 out at most, so a 32k context is enough.
+- **More `filter:3` examples pulled a finding to a filter.** Batch E added four actions whose
+  lines name `filter:3`; Qwen 4 Q8 then counted the short-captions finding's images with
+  `count_images` and labelled `filter:1`, the right two images but not the finding asked
+  for, in all four `label-finding` runs, where in D4's it named the finding four of four.
+  One line ("When the user names a finding, write its id…") brought it back to three of
+  four and cost Gemma nothing.
+- **A model reaches for `all` on any action when the user says "every image".** With `all`
+  offered only to the caption edits, Gemma 4 12B wrote `remove_label "draft" all` in four of
+  eight `label-remove` runs, which the parser dropped. The label actions take `all` since,
+  and Gemma's `label-remove` then passed four of four.
+- **A model may think a merge needs the target to exist.** Gemma 4 12B refused two of eight
+  `edit-merge` runs because no caption had "field" yet; "the second may be a tag no caption
+  has yet" in the action's line fixed it, four of four after.
+- **A conflict with the notes draws a question, sometimes in the wrong block.** Asked to add
+  "pipfox" while the notes say "pip" comes first, both models asked once in four which they
+  meant; Qwen 4 put its `add_trigger_word` line in a `crucible-notes` fence that time, where
+  nothing reads it. The question is fair, so the trial keeps the conflict and counts it.

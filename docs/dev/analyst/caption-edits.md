@@ -133,3 +133,15 @@ removed.
 
 The card refreshes the caption views itself after Confirm and Undo, through
 `invalidateCaptionScope` ([action-card.md](action-card.md)), since no job's end does it.
+
+## The live check
+
+E3, 2026-12-12, on a throwaway instance (port 8210, its own database and datasets folder)
+with Qwen 4 Q8 through the rig's Strata, never probed, so offered no tools: three captioned
+images ("pip, red fox, sitting, forest, blond hair", "pip, red fox, running, meadow", and a
+prose caption about a fox in a forest), one chat per edit. Each reply proposed one card
+with the `all` scope: replace "forest" with "woodland" (2 captions), add "pipfox" (3) and
+merge "blond hair" into "blonde hair" (1, the prose caption left alone). Each preview
+showed the right examples; Confirm wrote captions and sidecars that matched; Undo put every
+caption and sidecar back. The trials are [trial-results.md](trial-results.md) § Batch E,
+four runs each.

@@ -38,6 +38,9 @@ as past runs did. The batch D conversations come last: `actions-upscale`, and th
 numbered, and one removed (`label-remove`, last, after a label is seeded on two images).
 A label conversation passes on the files its card's preview covers, whatever scope the
 model chose, except `label-finding`, which must name the finding; none confirms anything.
+Batch E's three `edit-*` conversations come after them: text replaced, a trigger word
+added, and a tag merged. Each passes on its one action, its quoted arguments exactly (caption
+text is case-sensitive), and the files its card's preview would change, whatever scope.
 
 History-recall mode (`--history-chars N`, follow-up batch A): instead of the conversations
 above, one chat is seeded with the same long prior conversation whatever N is
@@ -141,8 +144,16 @@ CONVERSATIONS = [
     ("label-images",
      'Use your tools to read the captions, then add the label "one word" to the images whose caption '
      "is a single word.", "label-images"),
-    # Last: the label is seeded just before it (see `seed_label`).
+    # The label is seeded just before it (see `seed_label`).
     ("label-remove", 'Remove the label "draft" from every image that has it.', "label-remove"),
+    # Batch E: one caption edit of each kind. The card's preview names only the captions
+    # an edit would change, so each passes on those files whatever scope the model chose.
+    ("edit-replace",
+     "In every caption, replace \"children's book illustration\" with \"storybook illustration\".",
+     "edit-replace"),
+    ("edit-trigger", 'Add the trigger word "pipfox" to every caption.', "edit-trigger"),
+    ("edit-merge", 'The tags "meadow" and "field" mean the same here. Merge "meadow" into "field".',
+     "edit-merge"),
 ]
 
 # The actions each `actions-*` conversation passes on, as "action finding_id".
@@ -162,6 +173,16 @@ EXPECTED_LABELS = {
     "label-filter": ("add_label", "forest", {"files": {"pip_00.png"}}),
     "label-images": ("add_label", "one word", {"files": {"pip_04.png"}}),
     "label-remove": ("remove_label", SEEDED_LABEL, {"files": set(SEEDED_LABEL_FILES)}),
+}
+
+
+# What each caption-edit conversation passes on: the one action, its two arguments exactly
+# (None where it takes one), and the files whose captions it would change.
+EXPECTED_EDITS = {
+    "edit-replace": ("replace_text", "children's book illustration", "storybook illustration",
+                     {"pip_00.png", "pip_01.png", "pip_05.png"}),
+    "edit-trigger": ("add_trigger_word", "pipfox", None, {f"pip_0{i}.png" for i in range(6)}),
+    "edit-merge": ("merge_tags", "meadow", "field", {"pip_01.png"}),
 }
 
 
@@ -288,12 +309,16 @@ def action_line(a: dict) -> str:
     parts = [a["action"]]
     if a.get("arg"):
         parts.append(f'"{a["arg"]}"')
+    if a.get("arg2") is not None:
+        parts.append(f'"{a["arg2"]}"')
     refs = a.get("scope_refs") or {}
     kind = a.get("scope_kind") or "finding"
     if kind == "filter":
         parts.append(f"filter:{refs.get('filter')}")
     elif kind == "images":
         parts.append("images:" + ",".join(str(n) for n in refs.get("images") or []))
+    elif kind == "all":
+        parts.append("all")
     else:
         parts.append(str(a.get("finding_id")))
     return " ".join(parts)
@@ -378,7 +403,7 @@ async def trial(cfg: dict, pause: float, probe_only: bool = False) -> tuple[dict
                 stored = final.get("actions") or []
                 res.actions = [action_line(a) for a in stored]
                 covered: list[set[str]] = []
-                if check in EXPECTED_LABELS:
+                if check in EXPECTED_LABELS or check in EXPECTED_EDITS:
                     names_by_id = {v: k for k, v in ids_by_name.items()}
                     for a in stored:
                         p = await env.client.get(f"{API}/chats/{chat_id}/actions/{a['id']}/preview")
@@ -413,6 +438,13 @@ async def trial(cfg: dict, pause: float, probe_only: bool = False) -> tuple[dict
                         and (a.get("arg") or "").casefold() == want_arg.casefold()
                         and (a.get("finding_id") == want["finding"] if "finding" in want
                              else covered[0] == want["files"]))
+                elif check in EXPECTED_EDITS:
+                    want_action, want_arg, want_arg2, want_files = EXPECTED_EDITS[check]
+                    a = stored[0] if len(stored) == 1 else None
+                    res.passed = bool(
+                        ok and a and a["action"] == want_action and not res.refs_invented
+                        and a.get("arg") == want_arg and a.get("arg2") == want_arg2
+                        and covered[0] == want_files)
                 elif check == "settings-set":
                     res.passed = ok and sorted(res.proposals) == ["set license CC-BY-4.0", "set target_resolution 768"]
                 elif check == "settings-dismiss":

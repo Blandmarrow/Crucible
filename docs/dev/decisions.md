@@ -203,7 +203,13 @@ feature is done on `feat/analyst`. Amended since, by the user:
   skip the action snapshot, which duplicate deletion ignores; and more for the analyst to
   see (subfolders, labels, generated images and more) and do (caption edits, goal and
   dismissal proposals, upscaling).
+- 2026-12-11 for batch E: four caption edits (replace text, add or remove a trigger word,
+  merge tags), literal and whole-word, run at Confirm with no snapshot and undone by caption
+  hash, with a new `all` scope and a "Whole words only" box on the Bulk Edit page.
 
 Full record:
 [decisions/21-dataset-analyst.md](decisions/21-dataset-analyst.md). The amendments for phases 3 to 5 are in
-[decisions/21-dataset-analyst-phases.md](decisions/21-dataset-analyst-phases.md).
+[decisions/21-dataset-analyst-phases.md](decisions/21-dataset-analyst-phases.md); the follow-up
+batches' are in [decisions/21-dataset-analyst-followups.md](decisions/21-dataset-analyst-followups.md),
+and the action batches' (D, E, then G) in
+[decisions/21-dataset-analyst-followup-actions.md](decisions/21-dataset-analyst-followup-actions.md).

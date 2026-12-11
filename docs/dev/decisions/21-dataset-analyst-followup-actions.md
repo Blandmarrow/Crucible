@@ -1,0 +1,92 @@
+# Decision 21: amendments for the follow-up action batches
+
+**Status: living.**
+
+*Index: [decisions.md](../decisions.md). The record: [21-dataset-analyst.md](21-dataset-analyst.md). The review that set these batches: [21-dataset-analyst-followups.md](21-dataset-analyst-followups.md).*
+
+These are decision 21's amendments for the follow-up batches about what the chat does: the action framework and labels (D), caption edits (E) and, later, "look for X" (G). Batch D's was moved word for word out of [21-dataset-analyst.md](21-dataset-analyst.md) on 2026-12-11 when that record outgrew its word budget. The rulings they build on, numbered 1 to 9 and cited as "ruling N of 2026-12-10", are in [21-dataset-analyst-followups.md](21-dataset-analyst-followups.md).
+
+- **2026-12-11, by the user: batch D, the action framework and labels.** The design the
+  user approved for rulings 2, 3, 5 and 7 of 2026-12-10, to be built in follow-up batch D
+  in four PRs (the boxes are in `docs/dev/roadmap.md` under M12):
+  1. **The snapshot setting is pinned at Confirm**, in the job's config, so a setting
+     flipped while the job waits changes nothing, and the card says before Confirm
+     whether a snapshot will be taken. `delete_duplicate_copies` snapshots whatever it
+     says, as ruling 5 has it.
+  2. **A line names a finding, a filter number or image numbers** (`filter:3`,
+     `images:4,7,12`, at most 100 numbers), only numbers the chat gave out. Each action
+     declares the scopes it takes: in D only the label and upscale actions take the new
+     two, then E's caption edits. A filter or image scope pins exactly which images it
+     covers, as the file actions do.
+  3. **Two label actions**, `add_label "name"` and `remove_label "name"`, offered only
+     while the chat's Tags category is on. Adding an unknown name creates the label,
+     and the card says it is shared by all datasets. They **run at Confirm, with no job**:
+     labelling takes milliseconds, and the queue's one worker would keep it behind any
+     long caption or score job. The busy-dataset guard still holds.
+  4. **A table records what an action changed**, for the label Undo of ruling 3 and E's
+     caption Undo of ruling 8. An action that takes a snapshot keeps the snapshot as its
+     undo.
+  5. **Every pending card shows thumbnails** of its images, with "Show all".
+  6. **The upscale action** takes `low_resolution`, the model as a card choice, Replace
+     pre-selected with Copy offered (copies leave the finding standing), and shrinks the
+     result so its short side lands at the dataset's target, not at the model's full
+     scale.
+  7. **An in-place upscale asks** when the setting is off: two buttons, "Snapshot, then
+     upscale" and "Upscale without a snapshot", neither a default. With versioning off,
+     only the second, with a warning that the originals cannot be recovered. With the
+     setting on, it snapshots as any action does.
+  8. **The `muse-glimmer-30b` yes/no bug is fixed without a reproduction**: the model is
+     deleted, so the fix is built from the recorded reply and checked by unit tests only.
+
+  Built with them (D1 to D4, PRs #238 to #240 and D4's): the upscale works only on images
+  below the target, whatever the scope, and never ends smaller than it began, from the
+  Opus review of PR #240. D4's trials ran the label and upscale conversations four times
+  each on Qwen 4 and Gemma 4 12B, and a live check in the app confirmed, undid and
+  upscaled for real; four prompt lines came from them: filter and image scopes only when
+  tools are offered, "an action is not a tool", `count_images` named for a label's
+  images, and earlier replies' numbers still holding. A fifth, telling the model not to ask first, was tried with the user's go and
+  dropped, since it cost Qwen 4 seven passes (`docs/dev/analyst/trial-results.md` § Batch D,
+  four runs each).
+
+  Rejected: a forced snapshot before an in-place upscale, which the user turned down
+  because it would fill the Versions page; filter and image scopes for the five earlier
+  actions in D, since `move_to_rejects` and the duplicate delete depend on their finding;
+  a per-image undo record for actions that snapshot, which would copy what versioning
+  already does.
+- **2026-12-11, by the user: batch E, caption edits.** The design the user approved for
+  rulings 7 and 8 of 2026-12-10, ten recommendations and four choices with them, to be
+  built in follow-up batch E in three PRs after a docs PR (the boxes are in
+  `docs/dev/roadmap.md` under M12):
+  1. **Four actions, one verb each**: `replace_text "old" "new"`, `add_trigger_word "w"`,
+     `remove_trigger_word "w"` and `merge_tags "old" "new"`, as the label actions are two.
+     D4's trials found small models handle one clear verb per action well; one
+     `edit_captions` action with modes would add a sub-format to get wrong.
+  2. **A second quoted argument**, for `replace_text` and `merge_tags` only, under the same
+     rules as the first: at most 64 characters, no quote inside. `replace_text`'s second may
+     be `""`, which deletes the text (the user's choice).
+  3. **Literal, whole-word and case-sensitive.** The model never sends a regex. Whole words
+     because the Bulk Edit page's find and replace matches inside words, so "cat" to "dog"
+     would turn "category" into "dogegory", which a model would not foresee. The Bulk Edit
+     page gets a "Whole words only" box too (the user's choice).
+  4. **`merge_tags` touches tag-style captions only**, by the health report's own test, and
+     swaps whole tags, removing the duplicates that result. The card counts the prose
+     captions it leaves alone.
+  5. **A trigger word goes first.** A tag-style caption that has it further back has it
+     moved to the front, not doubled; one where it is already first is skipped.
+     **Uncaptioned images are skipped** (the user's choice): a caption of the trigger word
+     alone would take them out of the `uncaptioned` finding, and `caption_uncaptioned`
+     would then pass them by. Removing drops the word wherever it stands, as a whole tag
+     or a whole word, and tidies the commas.
+  6. **Scopes**: a finding, a filter or images, as for the labels, and a new **`all`** (the
+     user's choice), since a trigger word is nearly always the whole dataset and a model
+     without tools gets no filter number.
+  7. **Privacy**: `replace_text` and the trigger words need Captions, since their match
+     count could spell out caption text one guess at a time, as `search`'s does;
+     `merge_tags` needs Tags.
+  8. **They run at Confirm**, with no job and no snapshot, as the label actions do; the
+     Bulk Edit page's own edit is synchronous too.
+  9. **The card shows up to three captions before and after**, with the changed words
+     marked. They are for the user and never reach the model.
+  10. **Undo by hash, as ruling 8 has it**: an old caption goes back only where the
+      caption's hash is still the one the action wrote; the rest are reported as edited
+      since, or gone.

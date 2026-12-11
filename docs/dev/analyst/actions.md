@@ -48,7 +48,7 @@ What each action does is in
 
 `prompt_section` writes the format from the registry, so the prompt can never offer an
 action the parser does not know: one action and one finding id per line, at most
-`MAX_ACTIONS` (5). Three of its lines came from D4's trials ([trials.md](trials.md)
+`MAX_ACTIONS` (5). Three of its lines came from D4's trials ([trial-results.md](trial-results.md)
 § Observations):
 
 - **Filter and image scopes only with tools** (`tools=`): without them nothing gives out a
@@ -87,7 +87,7 @@ forgiving about form and strict about meaning, as the notes parser is:
 - **One exception to the strict rule (ruling 17, 4e)**: an action named alone is read as its one
   finding when it takes exactly one, so `caption_uncaptioned` reads as `uncaptioned` and
   `delete_duplicate_copies` as `duplicates`. Gemini 2.5 Flash wrote the bare name in the
-  trials ([trials.md](trials.md) § Observations). An action that takes several findings
+  trials ([trial-results.md](trial-results.md) § Observations). An action that takes several findings
   named alone is still dropped, since which was meant would be a guess. The prompt asks for
   the id even when there is only one.
 

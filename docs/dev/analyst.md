@@ -6,7 +6,7 @@ what to do. This file is the family's entry point; the tables below route from a
 the file in `docs/dev/analyst/` that owns it. The rulings behind each phase are decision 21's amendments; the design plan was retired once
 every phase had landed. The `GET /images/` filters a finding links
 through are `docs/dev/image-filters.md`; the Stats cache and index pin the report reuses are
-`docs/dev/statistics.md`; the snapshot row it records on is `docs/dev/versioning/storage.md`. How a user reads the pages is `docs/analyst.md` (health and notes) and `docs/analyst-chat.md` (the chat), with what a reply suggests in `docs/analyst-suggestions.md`.
+`docs/dev/statistics.md`; the snapshot row it records on is `docs/dev/versioning/storage.md`. How a user reads the pages is `docs/analyst.md` (health and notes) and `docs/analyst-chat.md` (the chat, with what it sends in `docs/analyst-context.md`), with what a reply suggests in `docs/analyst-suggestions.md`.
 
 ## The family
 
@@ -22,7 +22,8 @@ through are `docs/dev/image-filters.md`; the Stats cache and index pin the repor
 | [action-job.md](analyst/action-job.md) | The `analyst_action` job: its steps behind the snapshot, the Stop button, two actions on one finding (`_in_flight`), `settle_after_job` and the startup sweep |
 | [action-card.md](analyst/action-card.md) | The confirm card (`ActionList`): pending, running and finished, the jobs it follows (`HandedOnJobLine`), and what refreshes it |
 | [action-kinds.md](analyst/action-kinds.md) | Each action's own rules: `score`'s checks and aesthetic model, `move_to_rejects`' folder and flag, `delete_duplicate_copies`' Keep best and Keep first, `caption_uncaptioned`'s saved setup and model list (`caption_setup.py`), `check_captions`' model list and the verdicts it starts on, `add_label` and `remove_label` and their Undo, and their tests |
-| [trials.md](analyst/trials.md) | The model trials: `scripts/analyst_trials.py`, its seven conversations and what passes, the results per model, what the trials showed |
+| [trials.md](analyst/trials.md) | The model trials: `scripts/analyst_trials.py`, its conversations and what passes, the history recall trial |
+| [trial-results.md](analyst/trial-results.md) | The trials' results per model and date, batch D's four-run counts, and what the trials showed (the observations behind the prompt's lines) |
 | [tools.md](analyst/tools.md) | Tool calls (phase 3): the stream's `tools` and `ToolCallBuffer`, the per-model tool-call probe, `tools_probe` and `tools_ok`, when a verdict is stored and when it is cleared |
 | [tool-registry.md](analyst/tool-registry.md) | The tools (phase 3c): `ContextItem` and `render_tool_result`, the tools' privacy filter; the registry, `offered`, `tool_specs` and `run_tool`; each tool and what it sends; adding a tool |
 | [refs.md](analyst/refs.md) | Image and filter numbers (batch B): `chat_refs`, numbered per chat rather than per reply, resolving and its dataset check, no image FK, `describe_filter`, the `refs` the page reads |

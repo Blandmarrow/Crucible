@@ -7,7 +7,7 @@ the Settings → Analyst tab and the controls that save as you use them are in
 [chat-settings.md](chat-settings.md). The routes it calls are [chat.md](chat.md) (chats,
 privacy, `build_context`, the preview) and [sending.md](sending.md) (sending, the events,
 cancel, budgets); the family hub is [../analyst.md](../analyst.md). How a user reads the page
-is `docs/analyst-chat.md`.
+is `docs/analyst-chat.md`, and what it sends `docs/analyst-context.md`.
 
 ## Files and query keys
 

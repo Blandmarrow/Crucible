@@ -95,7 +95,7 @@ a second.
 ([proposals.md](proposals.md)). With `numbers` on, `build_context` adds the actions section,
 `analyst_actions.prompt_section` ([actions.md](actions.md)). It also lists the pages the model may name, by their sidebar
 names, and tells it not to invent others: in the phase 2 trials Gemini invented pages
-("Image Review", [trials.md](trials.md) § Observations). The list is the fix pages,
+("Image Review", [trial-results.md](trial-results.md) § Observations). The list is the fix pages,
 `health_service.FIX_PAGES`, then `OTHER_PAGES`, the few pages worth naming that fix no
 finding (Versions, so the model can say "take a snapshot first"; Bulk Edit; Export).
 

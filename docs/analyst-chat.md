@@ -37,39 +37,11 @@ plain text, so a model cannot invent a button.
 Replies can use headings, lists, tables and links. A picture in a reply is never loaded,
 since its address could carry data out.
 
-## What gets sent
+## What the analyst sees
 
-**What gets sent**, at the top of a chat, shows exactly what the next message would send to
-the provider: the instructions, the facts about the dataset and the earlier messages. It also
-lets you choose what this chat may share:
-
-| Category | What it shares |
-|---|---|
-| Numbers | Counts, distributions, the findings, the target resolution and the default licence (a custom licence only as "a custom licence"), and how many subfolders, labels, detections, video frames and generated images there are, without their names |
-| Name and goal | The dataset's name and what it is for |
-| Notes | This dataset's notes and About me |
-| Tags | The most common tags in tag-style captions, and the labels and detected objects of an image the analyst looks at |
-| Captions | A sample of up to 20 captions. This also shows tags, since tags are written in captions |
-| File names | The file names of the same sample, and the file name and subfolder of an image the analyst looks at. A full folder path is never sent |
-| Sources | Where images came from: source names and custom license text, only when the analyst looks up image sources or one image. Source links and attributions are never sent |
-| Prompts | The generation prompts stored with an image, only when the analyst looks at that image |
-| Images | Never sent. The chat reads captions, not pixels. Only the [caption check](analyst.md#checking-captions-against-images) sends images, when the provider's **Send images** is on |
-
-A provider marked **billed** gets only Numbers by default, and a free one gets everything.
-Sources and Prompts came later: a provider or chat whose boxes you had already changed
-starts with Sources set the same as its File names box, and Prompts as its Captions box.
-With Numbers alone the analyst sees the findings but not your goal or your notes, so its
-advice is more generic and it cannot act on a note by number. Turn on **Name and goal** and
-**Notes** if you are happy to send them.
-You can change those defaults per provider in Settings → [Analyst](llm-providers.md#analyst). A
-change in **What gets sent** applies to this chat only, and **Follow the provider's defaults
-again** undoes it. Switching the chat to another provider also undoes it, so a choice made
-for a local server never follows the chat to a paid one.
-
-If you turn something off, earlier replies that saw it are left out of what is sent from then
-on, since a reply can quote captions and names. Tags, captions, file names, sources and prompts are sent
-marked as data, never as instructions. A caption can still argue for something, which is why the
-analyst only ever suggests.
+**What gets sent**, at the top of a chat, shows exactly what the next message sends and
+lets you choose what this chat may share. What each box covers, what the analyst can look up,
+and how much of the conversation fits are in [What the Analyst Sees](analyst-context.md).
 
 ## Which model to use
 
@@ -92,7 +64,7 @@ and Gemma 4 ran all sixteen four times; the older lines are single runs of fewer
 - **Qwen 3.8 27B**, a local model in LM Studio, passed the conversations that existed when it
   was tried, before the settings, dismissing and the two lookups were added.
 
-Labelling a filter or chosen images needs the model's [tools](#tools), which Crucible offers
+Labelling a filter or chosen images needs the model's [tools](analyst-context.md#tools), which Crucible offers
 once the model passes **Check tool support**; without them the analyst can label a finding's
 images only.
 
@@ -108,95 +80,6 @@ graphics card's memory: a context that does not fit makes every reply far slower
 
 A model that reasons before it answers needs a generous Max tokens; the models above passed
 at 16,000.
-
-## Tools
-
-A model that passes **Check tool support** can look things up while it answers, instead of
-working only from what was sent up front. Settings → [Analyst](llm-providers.md#analyst) checks
-each provider's default model; a chat on another model checks its own under **What gets
-sent**. The analyst can look up:
-
-- the detail of one finding, dismissed ones included;
-- the captions behind a finding or a filter, up to 20 at a time, and more of them page by
-  page;
-- how many images a filter selects;
-- everything about one image: its size, caption, scores, quality flags, edits, labels,
-  detected objects, source and licence, and the prompts it was generated from;
-- tag counts, or the tags containing some text;
-- image counts by subfolder, label, detected object, in-place edit, captioning model or
-  source video, and how many images show signs of being generated: a generator's
-  metadata in the file, or a synthetic licence. "At least" is meant: an image with no sign
-  may still be generated, since metadata is often stripped;
-- how many images come from each source and carry each license, counting a dataset's default
-  for images that have none of their own, and images in `rejects/` too;
-- the dataset's snapshots, and what changed since one.
-
-Each lookup shows above the reply, such as "Read captions for low_resolution". Click it to
-see exactly what was sent. The boxes in **What gets sent** apply to lookups too, and the
-dialog lists the tools this chat may use. With Captions off the analyst cannot read
-captions. A search by text matches captions and file names, so it needs both boxes on, and
-looking an image up by its name needs File names. A filter can also pick a subfolder (which
-needs File names), labels or a detected object (which need Tags). Looking at one image leaves out whatever this chat
-does not share, and says how much it left out. With Sources off, a source lookup still counts licenses from Crucible's own list, but
-leaves out source names and custom license text. A reply looks things up in four steps at most, a few lookups each, and every step
-counts toward the budgets. A model that has not passed the check chats without tools. Gemini 2.5 Flash,
-Qwen 3.8 27B and Qwen 4 35B-A3B pass it.
-
-### Images and filters in a reply
-
-A lookup gives each image and filter it shows a number, and the reply can point at them.
-An image shows as a small thumbnail labelled "image 4": click it to open the image beside the
-chat. A filter shows as a link, such as "12 images · uncaptioned · Open in gallery", which
-opens exactly those images in the gallery beside the chat. The count is live, and the words
-are Crucible's own, so the link always says what it opens. The numbers last for the whole
-chat, so a later reply can point at an image from an earlier one. A number the analyst makes
-up stays as plain text, and an image that has since left the dataset shows as "gone".
-
-## How full the context is
-
-A model can only read so much at once: its **context**, counted in tokens (a token is a
-short piece of a word). Everything **What gets sent** shows, plus the reply, has to fit in
-it. The bar under the message box shows how full the next message would make it:
-
-- **Green**: it fits, with room for the reply.
-- **Amber**: the message fits, but the reply may be cut off before it finishes.
-- **Red**: the message alone is bigger than the context. The provider will refuse it, or
-  some servers quietly cut it short.
-
-The bar only warns: you can still send. Its figure is an estimate, so it can be a little off
-either way. A reply that [looks things up](#tools) can need more room than the bar shows;
-hover over it to see how much. To make room, start a new chat, or turn categories off in **What gets sent**.
-
-### How much of the conversation is sent
-
-Each message also sends the conversation so far, as much as fits. With a known context size,
-Crucible fits the earlier messages into the room left after the instructions, the facts
-about the dataset and the reply, keeping a little spare, and splits that room with the
-results of any [lookups](#tools). The newest messages always go: your question and the two
-exchanges before it. Older ones are left out first, and **What gets sent** says how many,
-and what set the limit:
-
-- **A free provider** gets as much as its context holds, up to about 96,000 characters,
-  since a long conversation slows a local model on every message.
-- **A billed provider** gets up to 24,000 characters by default, since you pay for them on
-  every message, whether or not its context size is known. Change it under **History for
-  billed providers** in Settings → [Analyst](llm-providers.md#analyst).
-- **A free provider whose context size is unknown** gets 24,000 characters, as before.
-
-The newest messages go even when they are longer than the limit, so a few very long
-messages can make one send bigger than it.
-
-Crucible asks the server for the context size. llama.cpp, Strata and LM Studio (once the
-model is loaded) report it. Most remote providers, and Ollama, report none, so the line says
-the size is unknown: type it under **Context size** in Settings → [LLM Providers](llm-providers.md#llm-providers).
-
-## Budgets
-
-For a billed provider, two token budgets apply: one per chat and one per day, set in
-Settings → [Analyst](llm-providers.md#analyst). The line under the message box shows the most the
-next message could use, and how much of each budget is spent. A message that could pass
-either budget is not sent, and the line turns red with both figures and where to raise them. A free provider has no
-budget. Deleting a chat does not give its tokens back to the day.
 
 ## Suggested notes and actions
 

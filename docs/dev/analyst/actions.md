@@ -159,18 +159,19 @@ says how it reads the setting: `"setting"` follows it, and `"always"` ignores it
 `delete_duplicate_copies` sets, as the one action that deletes files. `_snapshot_plan` works
 the answer out for preview and confirm.
 
-- **Pinned at confirm.** The plan goes in the job's config and on the row
-  (`ChatAction.snapshot`), and the job reads the config, never the setting. A setting
-  flipped while the job waits changes nothing, and a job queued before the setting existed
-  has no key and takes one.
+- **Pinned at confirm.** The plan goes to the job as `_job(..., snapshot=)`, and in its
+  config and on the row (`ChatAction.snapshot`) for the record; the job never reads the
+  setting. A setting flipped while the job waits changes nothing. One value reaches both
+  `_attempt` and `_run`'s forced-stop wording, so they cannot disagree.
 - **The card sends the plan back** (`ActionConfirm.snapshot`), as it sends `detail`, so an
   action never runs with or without a snapshot the card did not say.
 - **With no snapshot planned, the versioning-off refusal lifts**, in confirm and again in
   the job.
-- **The row's `snapshot` words the endings.** `settle_after_job` and `mark_interrupted` read
-  it: with no snapshot there is none to send the user to, and no mark that the work had not
-  begun, since the snapshot's id is that mark (`INTERRUPTED_NO_SNAPSHOT_MSG`). NULL, on a
-  row confirmed before the setting existed, reads as a snapshot taken.
+- **The row's `snapshot` words the endings.** `settle_after_job`, `mark_interrupted` and a
+  forced stop (`STOPPED_NO_SNAPSHOT_MSG`) read it: with no snapshot there is none to send
+  the user to. NULL, on a row confirmed before the setting existed, reads as a snapshot
+  taken. The sweep's mark of work not begun is the snapshot's id where one was planned,
+  and the job's `started_at` where none was (§ The job, its startup sweep).
 
 ## The job
 
@@ -182,7 +183,8 @@ the answer out for preview and confirm.
    (§ Stopping the job).
 2. **Inside `busy(dataset, "analyst action")`**: the snapshot, when confirm planned one
    (`create_snapshot(..., source="analyst_action", require_complete=True)`), its id stored
-   on the row and committed, then the ids. With none planned, only the ids. The id goes in by a conditional `UPDATE`, not the
+   on the row and committed, then the ids. With none planned, a conditional `UPDATE` of
+   the row's `updated_at` does the same probing, then the ids. The id goes in by a conditional `UPDATE`, not the
    loaded row: a chat deleted during the snapshot took the row with it, and the ORM's flush
    failed the job on "0 rows matched". A store that matches nothing ends the job as step 1
    does, quietly, with the snapshot kept. A delete after that point does not stop the
@@ -191,7 +193,8 @@ the answer out for preview and confirm.
    the action with nothing done.
 3. `busy` is released, since it is not reentrant and the service an action calls may check
    it. Nothing can take it in between: every other holder is a job on the same single
-   worker. An `HTTPException` from the service fails the action with the snapshot kept.
+   worker. An `HTTPException` from the service fails the action with the snapshot kept,
+   where it took one.
 4. `execute` runs. **The status follows its counts, not only exceptions** (PM-023): `done`,
    `partial` or `failed`.
 
@@ -212,9 +215,10 @@ outcome.
 
 The TopBar's × on a running job only raises the queue's flag (`jobs.cancel_job` calls
 `request_cancel`), and a job stops only where its own code reads it. `_attempt` reads it
-twice, through `_raise_if_stopped`: before the snapshot, and after it, before `execute`.
-The snapshot itself cannot be interrupted, so the second read is the first moment a stop
-pressed during it can be honoured. Either one raises `_Stopped`: `_run` records the action
+twice, through `_raise_if_stopped`: before the snapshot, and after it, before `execute`
+(with no snapshot planned, before and after the ids are read). The snapshot itself cannot
+be interrupted, so the second read is the first moment a stop pressed during it can be
+honoured. Either one raises `_Stopped`: `_run` records the action
 `failed` with `STOPPED_EARLY_MSG` ("Nothing was done", plus "The snapshot it took is kept"
 after the snapshot) and raises `CancelledError`, so the job ends `cancelled` as any job
 stopped by its own check does (at shutdown the queue records it `failed` with its
@@ -261,10 +265,12 @@ out on this job's id.
 
 **The startup sweep**: `main.py` calls `analyst_actions.mark_interrupted` beside the chat
 sweep. An action left `running` by a crash becomes `failed`, since its job did not survive
-the restart. One with a `version_id` is pointed at its snapshot. One without had not started
-its work, since the id is committed before `execute` runs (an action still queued at the
-restart is the usual case), so it says nothing was done (`INTERRUPTED_EARLY_MSG`) and names
-no snapshot.
+the restart. One with a `version_id` is pointed at its snapshot. One that planned a
+snapshot and has none had not started its work, since the id is committed before
+`execute` runs (an action still queued at the restart is the usual case), so it says
+nothing was done (`INTERRUPTED_EARLY_MSG`) and names no snapshot. One that planned none
+reads its job's `started_at` instead: still queued says nothing was done, started (or a
+job row pruned since) says some of it may have been (`INTERRUPTED_NO_SNAPSHOT_MSG`).
 
 ## The card
 
@@ -347,7 +353,8 @@ on once; and a retried handed-on job still holding the second card back.
 `backend/tests/test_chat_action_snapshot.py` covers the setting: on by default; off, an
 action running with no snapshot and versioning off; the duplicate delete snapshotting
 anyway, and refused with versioning off; a setting changed since the card refused; the job
-keeping the plan confirm pinned in both directions; and the settle and sweep wording for an
-action with none.
+keeping the plan confirm pinned in both directions; the settle wording for an action with
+none, and the sweep's for every kind of row; a chat deleted as a no-snapshot job starts,
+running nothing; and a forced stop saying there is no snapshot.
 
 The tests for each action's own rules are in [action-kinds.md](action-kinds.md) § Tests.

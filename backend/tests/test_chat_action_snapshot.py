@@ -4,6 +4,8 @@ the versioning-off refusal lifts; `delete_duplicate_copies` snapshots whatever i
 The rulings are decision 21's batch D amendment; the record is
 docs/dev/analyst/actions.md § Preview, confirm, reject and undo.
 """
+import asyncio
+
 from sqlalchemy import select
 
 from backend.models import BackgroundJob, ChatAction, DatasetVersion
@@ -170,7 +172,10 @@ def test_an_action_with_no_snapshot_is_settled_in_its_own_words(fake_llm, tmp_pa
             ds, _prov, chat_id = await _setup(env)
             technical, aesthetic = await _actions_reply(env, chat_id)
             async with env.Session() as db:
-                job = BackgroundJob(job_type="analyst_action", label="x", dataset_id=ds["id"])
+                # Started: a job still queued at a restart did nothing, and the sweep says so.
+                from datetime import datetime
+                job = BackgroundJob(job_type="analyst_action", label="x", dataset_id=ds["id"],
+                                    started_at=datetime.utcnow())
                 db.add(job)
                 await db.flush()
                 for aid in (technical["id"], aesthetic["id"]):
@@ -191,5 +196,95 @@ def test_an_action_with_no_snapshot_is_settled_in_its_own_words(fake_llm, tmp_pa
             assert await analyst_actions.mark_interrupted() == 1
             b = await _action(env, aesthetic["id"])
             assert b.status == "failed" and b.error == analyst_actions.INTERRUPTED_NO_SNAPSHOT_MSG
+
+    run(scenario())
+
+
+def test_a_chat_deleted_as_a_no_snapshot_job_starts_runs_nothing(fake_llm, tmp_path, monkeypatch):
+    # The snapshot path learns this from its conditional UPDATE; the no-snapshot path
+    # probes the row the same way, so a deleted card never hands on a paid run.
+    calls = _record_score_jobs(monkeypatch)
+    real_active = analyst_actions._active
+    deleting: dict = {}
+
+    async def active_then_delete(db, dataset_id):
+        out = await real_active(db, dataset_id)
+        if deleting.get("now"):
+            deleting["now"] = False
+            r = await deleting["env"].client.delete(f"{API}/chats/{deleting['chat_id']}")
+            assert r.status_code == 204, r.text
+        return out
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            _ds, _prov, chat_id = await _setup(env)
+            await _snapshot_setting(env, False)
+            technical, _ = await _actions_reply(env, chat_id)
+            gate = await _hold_worker(env)
+            r = await _confirm(env, chat_id, technical["id"], 1, snapshot=False)
+            assert r.status_code == 200, r.text
+            # The job's own `_active` call deletes the chat, after the row was loaded.
+            monkeypatch.setattr(analyst_actions, "_active", active_then_delete)
+            deleting.update(now=True, env=env, chat_id=chat_id)
+            gate.set()
+            await wait_for_job(env, r.json()["job_id"])
+            assert deleting["now"] is False
+            assert calls == []
+
+    run(scenario())
+
+
+def test_a_forced_stop_with_no_snapshot_says_there_is_none(fake_llm, tmp_path, monkeypatch):
+    _record_score_jobs(monkeypatch, raise_with=asyncio.CancelledError())
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            _ds, _prov, chat_id = await _setup(env)
+            await _snapshot_setting(env, False)
+            technical, _ = await _actions_reply(env, chat_id)
+            r = await _confirm(env, chat_id, technical["id"], 1, snapshot=False)
+            assert r.status_code == 200, r.text
+            await wait_for_job(env, r.json()["job_id"])
+            row = await _action(env, technical["id"])
+            assert row.status == "failed" and row.error == analyst_actions.STOPPED_NO_SNAPSHOT_MSG
+
+    run(scenario())
+
+
+def test_the_startup_sweep_words_every_kind_of_row(fake_llm, tmp_path):
+    from datetime import datetime
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds, _prov, chat_id = await _setup(env)
+            # Five actions: two replies of two, and one more.
+            ids = [a["id"] for a in await _actions_reply(env, chat_id)]
+            ids += [a["id"] for a in await _actions_reply(env, chat_id)]
+            ids += [(await _actions_reply(env, chat_id))[0]["id"]]
+            async with env.Session() as db:
+                version = DatasetVersion(dataset_id=ds["id"], name="before", source="analyst_action")
+                queued = BackgroundJob(job_type="analyst_action", label="q", dataset_id=ds["id"])
+                started = BackgroundJob(job_type="analyst_action", label="s", dataset_id=ds["id"],
+                                        started_at=datetime.utcnow())
+                db.add_all([version, queued, started])
+                await db.flush()
+                kinds = [
+                    (None, version.id, None),   # confirmed before the setting, snapshot taken
+                    (None, None, None),         # confirmed before the setting, still queued
+                    (False, None, queued.id),   # no snapshot, its job never started
+                    (False, None, started.id),  # no snapshot, its job had started
+                    (False, None, None),        # no snapshot, its job pruned since
+                ]
+                for aid, (snap, vid, jid) in zip(ids, kinds):
+                    row = await db.get(ChatAction, aid)
+                    row.status, row.snapshot, row.version_id, row.job_id = "running", snap, vid, jid
+                await db.commit()
+            assert await analyst_actions.mark_interrupted() == 5
+            errors = [(await _action(env, aid)).error for aid in ids]
+            assert "Check its snapshot on the Versions page" in errors[0]
+            assert errors[1] == analyst_actions.INTERRUPTED_EARLY_MSG
+            assert errors[2] == analyst_actions.INTERRUPTED_EARLY_MSG
+            assert errors[3] == analyst_actions.INTERRUPTED_NO_SNAPSHOT_MSG
+            assert errors[4] == analyst_actions.INTERRUPTED_NO_SNAPSHOT_MSG
 
     run(scenario())

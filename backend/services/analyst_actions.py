@@ -1163,6 +1163,7 @@ async def _preview(db: AsyncSession, chat: Chat, a: ChatAction) -> dict:
     base = {"action": ActionOut.model_validate(a), "versioning_mode": mode}
     if action is None or f is None:
         return {**base, "title": action_title(a.action, a.finding_id, a.count_at_proposal), "count": 0, "stale": True,
+                "snapshot": await _snapshot_plan(db, action) if action else True,
                 "refusals": ["The finding is gone since this reply, so there is nothing to do."]}
     n = await action.count(db, chat.dataset_id, f)
     snapshot = await _snapshot_plan(db, action)
@@ -1298,7 +1299,8 @@ async def undo(db: AsyncSession, a: ChatAction) -> ChatAction:
     on the Versions page is the undo, where it took one."""
     if a.status != "rejected":
         raise HTTPException(409, "Only a rejected action can go back to pending. "
-                                 "Restore the action's snapshot on the Versions page to undo one that ran.")
+                                 "Restore the action's snapshot on the Versions page to undo one that ran, "
+                                 "if it took one.")
     await _claim(db, a, "rejected", "pending")
     await db.commit()
     return a
@@ -1337,7 +1339,7 @@ def _job(action_id: int, title: str, *, snapshot: bool = True):
 
     async def _run(job_id: str) -> None:
         try:
-            outcome = await _attempt(action_id, title, job_id)
+            outcome = await _attempt(action_id, title, job_id, snapshot)
         except (HTTPException, _Refused) as e:
             message = str(e.detail) if isinstance(e, HTTPException) else str(e)
             await _end(action_id, "failed", error=message)
@@ -1388,7 +1390,7 @@ async def _note_partial(job_id: str, outcome: Outcome) -> None:
         logger.warning("analyst action job %s: could not record its partial outcome", job_id, exc_info=True)
 
 
-async def _attempt(action_id: int, title: str, job_id: str) -> Outcome | None:
+async def _attempt(action_id: int, title: str, job_id: str, snapshot: bool) -> Outcome | None:
     """The job's work in one session. Returns the outcome to record, None when the chat
     is gone, or raises a refusal (`_Refused`, `HTTPException`)."""
     from backend.database import AsyncSessionLocal
@@ -1404,12 +1406,14 @@ async def _attempt(action_id: int, title: str, job_id: str) -> Outcome | None:
         job = await s.get(BackgroundJob, job_id)
         config = (job.config or {}) if job is not None else {}
         confirmed = dict(config.get("detail") or {})
-        # The plan confirm pinned: a setting changed while the job waited changes nothing.
-        # A job queued before the setting existed has no key, and took a snapshot.
-        snapshot = config.get("snapshot", True) is not False
+        # `snapshot` is the plan confirm pinned (also in the job's config, for the record): a
+        # setting changed while the job waited changes nothing.
         action = ACTIONS[a.action]
         if snapshot and await _versioning_mode(s) == "off":
-            raise _Refused("Versioning was turned off before the action ran. Nothing was done.")
+            way_out = ("" if action.snapshot == "always" else
+                       " Turn it back on, or turn off \"Take a snapshot before each action\" in "
+                       "Settings \u2192 Analyst, and ask again.")
+            raise _Refused("Versioning was turned off before the action ran. Nothing was done." + way_out)
         f = (await _active(s, dataset_id)).get(a.finding_id)
         if f is None:
             return Outcome("stale", error="The finding was gone by the time the action ran. Nothing was done.")
@@ -1420,6 +1424,16 @@ async def _attempt(action_id: int, title: str, job_id: str) -> Outcome | None:
         _raise_if_stopped(job_id, snapshot=False)
         async with busy(dataset_id, "analyst action"):
             if not snapshot:
+                # The snapshot path learns from its conditional UPDATE that the chat was
+                # deleted while the job got going; with no snapshot, the same probe, so a
+                # card that no longer exists runs nothing (no paid caption run, no move).
+                alive = await s.execute(
+                    update(ChatAction).where(ChatAction.id == action_id).values(updated_at=datetime.utcnow())
+                    .execution_options(synchronize_session=False)
+                )
+                await s.commit()
+                if alive.rowcount != 1:
+                    return None
                 ids = await action.ids(s, dataset_id, f)
             else:
                 try:
@@ -1513,12 +1527,17 @@ async def mark_interrupted() -> int:
         # With no snapshot stored, an action that planned one had not started its work: the
         # snapshot's id is committed before `execute` runs. So there is no snapshot to send
         # the user to. One that planned none leaves no such mark, so it may have begun.
+        # Its job's `started_at` is the mark instead: one still queued at the restart did
+        # nothing. A job row pruned since (`job_id` NULL) may have started.
         planned = ChatAction.snapshot.is_not(False)
+        unplanned = ChatAction.snapshot.is_(False)
+        queued = ChatAction.job_id.in_(select(BackgroundJob.id).where(BackgroundJob.started_at.is_(None)))
         for taken, error in (
             (and_(planned, ChatAction.version_id.is_not(None)),
              "Crucible stopped before this action finished. Check its snapshot on the Versions page."),
             (and_(planned, ChatAction.version_id.is_(None)), INTERRUPTED_EARLY_MSG),
-            (ChatAction.snapshot.is_(False), INTERRUPTED_NO_SNAPSHOT_MSG),
+            (and_(unplanned, queued), INTERRUPTED_EARLY_MSG),
+            (unplanned, INTERRUPTED_NO_SNAPSHOT_MSG),
         ):
             res = await s.execute(
                 update(ChatAction).where(ChatAction.status == "running", taken)

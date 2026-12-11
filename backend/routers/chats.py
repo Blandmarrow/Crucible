@@ -269,9 +269,10 @@ async def preview_action(chat_id: str, action_id: int, db: AsyncSession = Depend
 
 @router.post("/chats/{chat_id}/actions/{action_id}/confirm", response_model=ActionOut)
 async def confirm_action(chat_id: str, action_id: int, body: ActionConfirm, db: AsyncSession = Depends(get_db)):
-    """Run an action the user confirmed: a snapshot first, then the action, in an
-    `analyst_action` job. Refused (409) when versioning is off, the dataset is busy, or
-    the images changed since the card's count."""
+    """Run an action the user confirmed, in an `analyst_action` job: a snapshot first
+    when the plan takes one, then the action. Refused (409) when the plan changed since
+    the card, a planned snapshot meets versioning off, the dataset is busy, or the images
+    changed since the card's count."""
     chat = await _get_chat(db, chat_id)
     a = await _get_action(db, chat, action_id)
     return ActionOut.model_validate(await analyst_actions.confirm(db, chat, a, body))

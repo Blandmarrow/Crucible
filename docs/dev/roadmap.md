@@ -91,7 +91,7 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
   - [x] 4a, the backend with the `score` action only (record: `docs/dev/analyst/actions.md`;
     rulings 4 and 5 on stale scores): PR #198 into `feat/analyst`, 2026-12-05.
   - [x] 4b, the confirm card, the user docs and the e2e journey (record:
-    `docs/dev/analyst/actions.md` § The card; three rulings of 2026-12-06 there): PR #199 into
+    `docs/dev/analyst/action-card.md` § The card; three rulings of 2026-12-06 there): PR #199 into
     `feat/analyst`, 2026-12-06.
   - [x] 4c, `move_to_rejects` and `delete_duplicate_copies` (record: `docs/dev/analyst/actions.md`;
     rulings 6 to 9 of 2026-12-06 in decision 21's phase 4 amendment): PR #200 into `feat/analyst`, 2026-12-06.
@@ -158,11 +158,11 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
   then its smaller code items and doc corrections. Its findings file was deleted with every
   box ticked, in the wrap-up's PR #227; each fix's record is its topic file.
   - [x] The six fixes, each with its test, and finding 6 by the user's ruling of 2026-12-09
-    (record: `docs/dev/analyst/actions.md` § Stopping the job, § Two actions on one finding;
+    (record: `docs/dev/analyst/action-job.md` § Stopping the job, § Two actions on one finding;
     `docs/dev/analyst/chat-ui.md` § Open beside): PR #221 into `feat/analyst`, 2026-12-10.
   - [x] The smaller code items, with three of the review's claims found to be no fault (record:
     `docs/dev/analyst/sending.md` § Cancel, delete
-    and shutdown, `docs/dev/analyst/actions.md` § The job): PR #222 into `feat/analyst`,
+    and shutdown, `docs/dev/analyst/action-job.md` § The job): PR #222 into `feat/analyst`,
     2026-12-10.
   - [x] The doc corrections, with the four queued doc splits (record: the topic files each
     correction touched; `docs/dev/roadmap-archive/splits-executed.md`): PR #223 into `feat/analyst`, 2026-12-10.
@@ -172,7 +172,7 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
   `feat/analyst`, 2026-12-10.
 - [x] Bug: a chat deleted while its action's job took the snapshot failed the job on a stale
   row; it now ends quietly, and two tests whose blocker never held now hold (record:
-  `docs/dev/analyst/actions.md` § The job): PR #226 into `feat/analyst`, 2026-12-10.
+  `docs/dev/analyst/action-job.md` § The job): PR #226 into `feat/analyst`, 2026-12-10.
 - [x] Bug: the yes/no read takes a channel-format model's restated question for its answer
   (`muse-glimmer-30b` in LM Studio, found 2026-12-10; record:
   `docs/dev/analyst/caption-check-job.md` § The logprobs probe). The model was deleted, so

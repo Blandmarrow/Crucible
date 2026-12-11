@@ -18,7 +18,7 @@ const ENDED: Partial<Record<Action["status"], string>> = {
 };
 
 /** A reply's proposed actions, each a card that runs nothing until the user confirms,
- *  and says first whether it takes a snapshot. See docs/dev/analyst/actions.md § The card. */
+ *  and says first whether it takes a snapshot. See docs/dev/analyst/action-card.md § The card. */
 export default function ActionList({ chatId, datasetId, actions, onShowImages }: {
   chatId: string;
   datasetId: string;

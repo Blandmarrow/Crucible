@@ -19,7 +19,7 @@ actions, `move_to_rejects` and `delete_duplicate_copies`, under the user's rulin
 the user's rulings 15 and 16 of 2026-12-08. Batch D2 added filter and image scopes and the
 two label actions, `add_label` and `remove_label`, under decision 21's batch D amendment;
 batch E1 a second quoted argument, the `all` scope and `replace_text`, the first caption
-edit. What each action does is in [action-kinds.md](action-kinds.md), and the caption edits
+edit, and E2 the trigger words and `merge_tags`. What each action does is in [action-kinds.md](action-kinds.md), and the caption edits
 in [caption-edits.md](caption-edits.md); this file is the machinery they share.
 
 ## Where things live

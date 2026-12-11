@@ -105,6 +105,17 @@ as a card, such as "Score 40 images with no technical score". There are eight:
   sent**. It runs as soon as you confirm, without a snapshot: once it has run, **Undo** on
   its card puts back every caption nobody has edited since, and says how many it left as
   they are.
+- **Add or remove a trigger word.** Adding puts the word first in each caption, and moves it
+  to the front of a tag-style caption that has it further back, rather than adding it
+  twice. Images with no caption are skipped, so the Health page still counts them as
+  uncaptioned. Removing takes the word out wherever it stands. Both need **Captions** on.
+- **Merge one tag into another**, such as "blond hair" into "blonde hair": each tag-style
+  caption with the first tag gets the second instead, never twice. Captions written as
+  sentences are left alone, and the card says how many mention the tag. This needs **Tags**
+  on.
+
+  Like replacing text, these run as soon as you confirm, and **Undo** on the card puts back
+  every caption nobody has edited since.
 
 **Nothing runs until you confirm.** The card shows:
 

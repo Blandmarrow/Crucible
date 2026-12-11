@@ -8,7 +8,7 @@ the card is [action-card.md](action-card.md). The rulings are
 [decision 21](../decisions/21-dataset-analyst-followup-actions.md)'s batch E amendment,
 building on rulings 7 and 8 of 2026-12-10. The family hub is [../analyst.md](../analyst.md).
 
-E1 built `replace_text` and everything the edits share; E2 adds `add_trigger_word`,
+E1 built `replace_text` and everything the edits share; E2 added `add_trigger_word`,
 `remove_trigger_word` and `merge_tags` on the same pieces.
 
 ## Where things live
@@ -18,11 +18,13 @@ E1 built `replace_text` and everything the edits share; E2 adds `add_trigger_wor
   `executor`), and `caption_undo`. Registered in `analyst_actions.ACTIONS`;
   `analyst_actions` imports it, so it imports from `analyst_actions` only inside
   functions.
-- `backend/services/caption_service.py`: the text edits (`replace_words`, `tidy_caption`)
-  and `apply_caption_edits`, the one writer of a bulk caption change, which
+- `backend/services/caption_service.py`: the text edits (`replace_words`, `tidy_caption`,
+  `add_trigger`, `remove_trigger`, `merge_tag` and `remap_tags`, the whole-tag rewrite the
+  Consolidate Tags apply shares) and `apply_caption_edits`, the one writer of a bulk caption change, which
   `bulk_edit_captions` (the Bulk Edit route) uses too.
 - `backend/tests/test_chat_caption_edits.py`; the Bulk Edit route's whole-word test is in
-  `backend/tests/test_caption_bulk_http.py`.
+  `backend/tests/test_caption_bulk_http.py`; the e2e journey is
+  `frontend/e2e/chat-caption-edit.spec.ts`, against the fake LLM's `caption-edit` reply.
 
 ## The text edit
 
@@ -72,6 +74,33 @@ time, as `search`'s could). `clean_replace` strips both, refuses a blank first o
 text twice, and accepts `""` as the second, which deletes (ruling 2); a line with no second
 argument is dropped. The title says "Replace … with …" or "Delete … from …". Two lines that
 differ only in case are two cards (`fold_args=False`), since caption text is case-sensitive.
+
+## Trigger words
+
+`add_trigger_word "w" <scope>` and `remove_trigger_word "w" <scope>`, any finding, a filter,
+images or `all`, while Captions is on. `clean_word` strips the word and refuses a blank one
+or one with a comma, which would split it into two tags. "Tag-style" is the health report's
+own test, `is_tag_like` (imported inside `caption_service`'s functions, since
+`similar_captions_service` imports `dataset_service`, which imports `caption_service`).
+
+- **Adding puts the word first** (ruling 5): a tag-style caption that has it further back has
+  it moved to the front, not doubled; one where it is first already is unchanged, and so is a
+  prose caption that starts with it. **An uncaptioned image is skipped**: a caption of the
+  word alone would take it out of the `uncaptioned` finding, and `caption_uncaptioned` would
+  then pass it by. The card's note counts the uncaptioned images it skips. Adding names no
+  needle, so it reads every caption in scope.
+- **Removing drops the word wherever it stands**: a whole tag from a tag-style caption
+  (`zxc style` is another tag and stays), a whole word from prose through `replace_words`,
+  so the commas are tidied. Its needle is the word.
+
+## `merge_tags`
+
+`merge_tags "old" "new" <scope>`, while Tags is on (ruling 7). `clean_merge` wants two tags,
+neither blank nor holding a comma, and not the same tag. **Tag-style captions only**
+(ruling 4): each caption holding `old` as a whole tag gets `new` instead, and one that held
+both keeps one, through `remap_tags`, the rewrite the Consolidate Tags apply uses
+(`docs/dev/tag-consolidation.md`). A prose caption is left alone, and the card's note counts
+those that mention `old` as a whole word. Its needle is `old`.
 
 ## Running and Undo
 

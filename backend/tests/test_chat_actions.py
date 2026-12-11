@@ -176,7 +176,8 @@ def test_an_actions_reply_stores_pending_actions(fake_llm, tmp_path):
             # A free provider shares Tags, so the label actions are offered too (batch D2).
             assert body["manifest"]["actions_offered"] == ["score", "move_to_rejects", "delete_duplicate_copies",
                                                           "caption_uncaptioned", "check_captions",
-                                                          "upscale", "add_label", "remove_label", "replace_text"]
+                                                          "upscale", "add_label", "remove_label", "replace_text",
+                                                          "add_trigger_word", "remove_trigger_word", "merge_tags"]
 
             actions = await _actions_reply(env, chat_id)
             assert [(a["action"], a["finding_id"], a["status"], a["count_at_proposal"]) for a in actions] == [

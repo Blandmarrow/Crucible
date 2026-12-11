@@ -32,17 +32,17 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-12, E2 done)
+## Next session (updated 2026-12-12, batch E done)
 
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done, follow-up batches D to H included (ruling 9
-of 2026-12-10). Batch E is designed (decision 21's batch E amendment, in
-`docs/dev/decisions/21-dataset-analyst-followup-actions.md`) and built: E0 is PR #243,
-E1 (`replace_text` and the shared pieces) PR #244, E2 (trigger words, `merge_tags`) PR #245.
+of 2026-12-10). Batch E is done, PRs #243 to #246: four caption edits, trialled on Qwen 4
+(73 of 76) and Gemma 4 12B (74 of 76). E3 gave the label actions `all` too, widening
+ruling 6 until the user says otherwise.
 
-1. **Run E3 with the user's go**: caption-edit conversations in `scripts/analyst_trials.py`,
-   four runs each on Qwen 4 and Gemma 4 12B with the GPU free (time one request first), a
-   live check on a throwaway instance, prompt lines from what they show, and the doc audit.
+1. **Design batch F with the user**, images in the chat (ruling 1): the Images category, a
+   per-model vision check, `view_images`, attaching from the gallery and detail page, and
+   an image sent once rather than with every turn's history. G waits on it.
 2. **Gemma 4 31B has no result**: beside a game it did not fit the graphics card. Retry at
    a 32k context only with the GPU free and the user's go, timing one request first.
 3. **Merge `main` into `feat/analyst` regularly**, with `python scripts/check_migrations.py`
@@ -244,7 +244,7 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
     - [x] D4, the trials with label and upscale conversations on local models, a live check
       in the app, four prompt lines and the doc audit (record: `docs/dev/analyst/trial-results.md`
       § Batch D, four runs each): PR #242 into `feat/analyst`, 2026-12-11.
-  - [ ] E, caption edits, after D (rulings 7 and 8): find and replace, a trigger word, tag
+  - [x] E, caption edits, after D (rulings 7 and 8): find and replace, a trigger word, tag
     synonyms, on D's scope, with an Undo that skips a caption edited since. Designed with the
     user on 2026-12-11 (rulings: decision 21's batch E amendment, in
     `docs/dev/decisions/21-dataset-analyst-followup-actions.md`), in four PRs:
@@ -257,8 +257,10 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
       PR #244 into `feat/analyst`, 2026-12-11.
     - [x] E2, `add_trigger_word`, `remove_trigger_word` and `merge_tags`, with an e2e journey
       (record: `docs/dev/analyst/caption-edits.md`): PR #245 into `feat/analyst`, 2026-12-12.
-    - [ ] E3, the trials on Qwen 4 and Gemma 4 12B, a live check, prompt lines and the doc
-      audit.
+    - [x] E3, the trials on Qwen 4 and Gemma 4 12B, a live check, prompt lines and the doc
+      audit, with `all` for the label actions too (record: `docs/dev/analyst/trial-results.md`
+      § Batch E, four runs each; `docs/dev/analyst/caption-edits.md` § The live check): PR
+      #246 into `feat/analyst`, 2026-12-12.
   - [ ] F, images in the chat, after B (ruling 1): the Images category unlocked, a
     per-model vision check, `view_images`, attaching from the gallery and the detail page,
     and an image sent once rather than with every turn's history.

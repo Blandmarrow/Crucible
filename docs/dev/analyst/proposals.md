@@ -198,25 +198,31 @@ struck out. The region is "Suggested notes" when every row is a note, and "Sugge
 changes" otherwise. A `set` awaits the dataset's refetch before the chat's, and a `dismiss`
 the report's: the other order showed an undone row as pending against the old value, out
 of date for a moment.
-
-**An accepted row offers Undo only when the server would take it** (`undoBlocked`), the
-same rules as `undo`'s: a `set` while the field reads `new_text`; an `edit` or a `dismiss`
-while its applied note is live and reads `new_text`; an `add` unless its note is live and
-reads otherwise, since a note removed by hand since needs no undoing. A `remove` keeps its
-Undo: the server refuses one only for a note deleted outright, which the live notes cannot
-tell from a soft-deleted one. Otherwise the row keeps its outcome, drops the button, and
-shows the server's own refusal text, with `data-undoable="false"`; changed back, the
-button returns. Found in the live check below, where the row offered an Undo that could
-only answer 409. Both checks, this and the out-of-date one, wait while the row's own Accept,
-Reject or Undo settles (`act.isPending`, which holds until every refetch it awaits is back):
-read against half of them, an undone edit flashed "changed since" and an accepted one lost
-its Undo for a moment, whatever order the refetches came back in.
 A pending edit or removal whose note is no longer among the live notes
 (`datasetNotesKey`, `APP_NOTES_KEY`), or reads differently from `target_text`, shows as out
 of date with no buttons, as the server would refuse it. Each action invalidates the chat, the notes scope it touched, the health report
 and the preview, since the notes are context. A `set` invalidates the dataset instead of
 the notes, and a licence the whole provenance scope (`invalidateProvenanceScope`), since the
 default is the effective licence of every image without its own.
+
+**An accepted row offers Undo only when the server would take it** (`undoBlocked`), by
+`undo`'s own rules:
+
+- `set`: while the field reads `new_text`.
+- `edit` and `dismiss`: while the applied note is live and reads `new_text`.
+- `add`: unless the note is live and reads otherwise; a note removed by hand since needs no
+  undoing.
+- `remove`: always. The server refuses one only for a note deleted outright, which the live
+  notes cannot tell from a soft-deleted one.
+
+Otherwise the row keeps its outcome, drops the button and shows the server's own refusal
+text, with `data-undoable="false"`; changed back, the button returns. Found in the live
+check below, where the row offered an Undo that could only answer 409.
+
+**The checks wait while the row's own action settles.** Both this one and the out-of-date
+one are off while `act.isPending`, which holds until every refetch the action awaits is
+back: read against half of them, an undone edit flashed "changed since" and an accepted one
+lost its Undo for a moment, whatever order the refetches came back in.
 
 **"Ask it to note this"** sits under the latest reply when it finished with no proposals. It
 sends `ASK_FOR_NOTES`, a narrow follow-up asking for the block alone, for a model that

@@ -41,9 +41,7 @@ of 2026-12-10). Batch D was designed with the user on 2026-12-11; the rulings ar
 
 1. **Build D1**, the snapshot setting, on a branch off `feat/analyst`, then D2, D3 and D4
    in order. Each gets an Opus review before it merges.
-2. **The yes/no fix** for channel-format thinking is on `fix/yes-no-channel-format`, built
-   from the recorded reply since the model was deleted; review and merge it.
-3. **Merge `main` into `feat/analyst` regularly**, with `python scripts/check_migrations.py`
+2. **Merge `main` into `feat/analyst` regularly**, with `python scripts/check_migrations.py`
    after each. The previous blocks are in
    [roadmap-archive/handoff-2026-12-11.md](roadmap-archive/handoff-2026-12-11.md).
 
@@ -175,11 +173,12 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
 - [x] Bug: a chat deleted while its action's job took the snapshot failed the job on a stale
   row; it now ends quietly, and two tests whose blocker never held now hold (record:
   `docs/dev/analyst/actions.md` § The job): PR #226 into `feat/analyst`, 2026-12-10.
-- [ ] Bug: the yes/no read takes a channel-format model's restated question for its answer
+- [x] Bug: the yes/no read takes a channel-format model's restated question for its answer
   (`muse-glimmer-30b` in LM Studio, found 2026-12-10; record:
   `docs/dev/analyst/caption-check-job.md` § The logprobs probe). The model was deleted, so
   it cannot be reproduced: the user's call of 2026-12-11 is a fix from the recorded reply,
-  checked by unit tests only (decision 21's batch D amendment, ruling 8).
+  checked by unit tests only (decision 21's batch D amendment, ruling 8): PR #237 into
+  `feat/analyst`, 2026-12-11.
 - [x] An accepted suggestion offers Undo only when the server would take it: the user's call
   of 2026-12-11, after the live check found the row offering an Undo that could only answer
   409 (record: `docs/dev/analyst/proposals.md` § The page): PR #235 into `feat/analyst`,

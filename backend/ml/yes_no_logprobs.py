@@ -10,6 +10,8 @@ The score is `log P(yes) - log P(no)` over the first yes/no token's top logprobs
 positive when the model leans yes. A reasoning model may think first; the thinking is
 cut off by a small token cap (a model that cannot answer in the cap is `thinking_seen`)
 or switched off by `THINKING_OFF`, and a yes or no inside the thinking is not the answer.
+Thinking is found three ways: a reasoning field, an inline `</think>`, or a channel format
+that writes it into the content before a marker naming the answer's channel.
 """
 from __future__ import annotations
 
@@ -33,7 +35,8 @@ class YesNo:
     # The reply's text, trimmed (for a detail line, never for a score).
     answer: str | None
     finish: str | None
-    # The model thought before answering (an inline `</think>` or a reasoning field).
+    # The model thought before answering: a reasoning field, an inline `</think>`, or a
+    # channel body before the answer's channel marker (`_marker_cut`).
     thought: bool
 
 
@@ -64,20 +67,77 @@ def _bounded_logodds(py: float | None, pn: float | None, floor: float | None) ->
     return math.log(py) - math.log(pn)
 
 
+# A model that writes its thinking into `content` in a channel format marks where the
+# answer starts with one of these (Harmony's final channel, and the `to=user` form of
+# `muse-glimmer-30b`). A marker spans several tokens, so it is matched on joined text.
+CHANNEL_MARKERS = ("to=user<|message|>", "<|channel|>final<|message|>")
+
+
+def _marker_cut(text: str) -> tuple[int, bool] | None:
+    """The offset just past the last channel marker in `text`, and whether the model
+    thought before it; None when there is no marker. A reply that is only the answer
+    channel (`to=user<|message|>no`, perhaps behind a `<|start|>assistant` header) did not
+    think: thinking is an earlier channel's body, which a `<|message|>` before the marker
+    opens. Counting the marker alone as thinking made the probe retry with the large cap
+    and label a thinking-off model "thinking on"."""
+    found = [(i, m) for m in CHANNEL_MARKERS if (i := text.rfind(m)) != -1]
+    if not found:
+        return None
+    i, m = max(found)
+    return i + len(m), "<|message|>" in text[:i]
+
+
 def read_yes_no(choice) -> YesNo:
-    """Read one chat-completion choice (an openai SDK object or any look-alike)."""
+    """Read one chat-completion choice (an openai SDK object or any look-alike).
+
+    The content and the tokens are cut by the same rule, each on its own text: past the
+    last `</think>` or the last channel marker, whichever ends later. A marker the content
+    shows but the tokens do not (a server that sends a special token's text empty) gives
+    no reading at all, rather than a score read from the thinking beside an answer that
+    looks right."""
     message = getattr(choice, "message", None)
     finish = getattr(choice, "finish_reason", None)
-    answer = (getattr(message, "content", None) or "").strip()[:20] or None
+    content = getattr(message, "content", None) or ""
     thought = bool(getattr(message, "reasoning_content", None))
+
+    # The content, for the detail line.
+    content_from = 0
+    think_at = content.rfind("</think>")
+    if think_at != -1:
+        content_from, thought = think_at + len("</think>"), True
+    in_content = _marker_cut(content)
+    if in_content is not None:
+        content_from = max(content_from, in_content[0])
+        thought = thought or in_content[1]
+    answer = content[content_from:].strip()[:20] or None
+
+    # The tokens, for the score. A server that sends its thinking inline puts it before
+    # `</think>` or a channel marker; a yes or no in there is not the answer.
     logprobs = getattr(choice, "logprobs", None)
     tokens = list(getattr(logprobs, "content", None) or [])
-    # A server that sends its thinking inline puts it before `</think>`; a yes or no in
-    # there is not the answer.
-    ends = [n for n, t in enumerate(tokens) if "</think>" in (getattr(t, "token", "") or "")]
+    texts = [getattr(t, "token", "") or "" for t in tokens]
+    keep_from = 0
+    ends = [n for n, text in enumerate(texts) if "</think>" in text]
     if ends:
-        tokens = tokens[ends[-1] + 1:]
-        thought = True
+        keep_from, thought = ends[-1] + 1, True
+    in_tokens = _marker_cut("".join(texts))
+    if in_tokens is not None:
+        cut, before = in_tokens
+        thought = thought or before
+        # The first token that starts at or past the marker's end. A special token is one
+        # token, so none straddles the end; one that did would be dropped with its answer,
+        # which reads as no answer rather than a wrong one.
+        start, past = 0, len(tokens)
+        for n, text in enumerate(texts):
+            if start >= cut:
+                past = n
+                break
+            start += len(text)
+        keep_from = max(keep_from, past)
+    tokens = tokens[keep_from:]
+    if in_content is not None and in_tokens is None:
+        return YesNo(None, answer, finish, thought)
+
     if finish == "length":
         # Cut off at the token cap: whatever came out is not an answer.
         return YesNo(None, answer, finish, thought)

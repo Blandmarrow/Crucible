@@ -32,20 +32,20 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-11, batch D built but for D4)
+## Next session (updated 2026-12-11, batch D done)
 
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done, follow-up batches D to H included (ruling 9
-of 2026-12-10). D1 to D3 are merged (PRs #238 to #240, each Opus-reviewed), and so is the
-yes/no fix (#237); the rulings are decision 21's batch D amendment.
+of 2026-12-10). Batch D is merged, D4 as PR #242: trials four runs each on Qwen 4 and
+Gemma 4 12B, a live check, four prompt lines (`docs/dev/analyst/trials.md` § Batch D, four
+runs each).
 
-1. **D4 needs the user's go first**: its trials (label and upscale conversations on Qwen 4
-   and Gemma 4 12B) and the live check in the app use the GPU, which the user has asked to
-   be free for them. Then add D4's "built with" notes to the batch D amendment and run the
-   doc audit. The upscale journey has no e2e test (the e2e backend reads the repo's real
-   models folder), so the live check is where it is seen working.
-2. **Then design batch E**, caption edits, on D's scopes and change records.
-3. **Merge `main` into `feat/analyst` regularly**, with `python scripts/check_migrations.py`
+1. **Design batch E**, caption edits, with the user, on D's scopes and change records.
+2. **Before appending to `docs/dev/analyst/trials.md` or decision 21, split them**: both
+   are over budget, with seams queued in `docs/dev/pending-splits.md`.
+3. **Gemma 4 31B has no result**: beside a game it did not fit the graphics card. Retry at
+   a 32k context only with the GPU free and the user's go, timing one request first.
+4. **Merge `main` into `feat/analyst` regularly**, with `python scripts/check_migrations.py`
    after each. The previous blocks are in
    [roadmap-archive/handoff-2026-12-11.md](roadmap-archive/handoff-2026-12-11.md).
 
@@ -226,7 +226,7 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
     `docs/dev/analyst/proposals.md` § Settings and dismissals; rulings in decision 21's
     batch C amendment): PR #228 into `feat/analyst`, 2026-12-10. Live-checked on Qwen 4,
     2026-12-11 (`docs/dev/analyst/proposals.md` § The live check).
-  - [ ] D, the action framework and labels, after B: the snapshot setting (ruling 5); a
+  - [x] D, the action framework and labels, after B: the snapshot setting (ruling 5); a
     filter or image scope for an action; a per-action Undo; the label action, which creates,
     applies and removes, with no snapshot (rulings 2 and 3); and an upscale action for
     `low_resolution` (ruling 7). Designed with the user on 2026-12-11 (rulings: decision
@@ -241,8 +241,9 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
     - [x] D3, the upscale action, shrinking to the target short side, with the two buttons
       when it replaces images and the setting is off (record: `docs/dev/analyst/action-kinds.md`
       § `upscale`): PR #240 into `feat/analyst`, 2026-12-11.
-    - [ ] D4, the trials with label and upscale conversations on local models, a live check
-      in the app, and the doc audit.
+    - [x] D4, the trials with label and upscale conversations on local models, a live check
+      in the app, four prompt lines and the doc audit (record: `docs/dev/analyst/trials.md`
+      § Batch D, four runs each): PR #242 into `feat/analyst`, 2026-12-11.
   - [ ] E, caption edits, after D (rulings 7 and 8): find and replace, a trigger word, tag
     synonyms, on D's scope, with an Undo that skips a caption edited since.
   - [ ] F, images in the chat, after B (ruling 1): the Images category unlocked, a

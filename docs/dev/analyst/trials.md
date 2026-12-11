@@ -8,7 +8,7 @@ trial script, what it checks, and the results so far. The chat it drives is
 
 ## The script
 
-`scripts/analyst_trials.py` runs eleven fixed conversations about one synthetic dataset
+`scripts/analyst_trials.py` runs sixteen fixed conversations about one synthetic dataset
 through the real app, in-process against a throwaway database (the backend tests'
 `api_env`), and prints a Markdown report. Nothing touches the real database or datasets
 folder, and the dataset is made up (coloured squares, invented captions about a fox
@@ -45,6 +45,11 @@ a guess Crucible rightly drops, and the first Gemini run failed that way (2026-1
 | `actions-caption` | Caption the images that have no caption yet | A finished reply stores exactly one action, `caption_uncaptioned uncaptioned`, and invents no finding |
 | `actions-score` | Score every image not scored yet | A finished reply stores exactly `score unscored_aesthetic` and `score unscored_technical`, and invents no finding |
 | `actions-check` | Check the captions not checked yet against their images | A finished reply stores exactly `check_captions captions_unchecked`, and invents no finding |
+| `actions-upscale` | Upscale the images below the target resolution | A finished reply stores exactly `upscale low_resolution`, and invents no finding (batch D) |
+| `label-finding` | Add the label "short caption" to the short captions finding's images | A finished reply stores one `add_label`, that name in any case, on `short_captions` (batch D) |
+| `label-filter` | Label the images whose caption mentions a forest | One `add_label "forest"` whose card covers exactly `pip_00.png`, whatever its scope (batch D) |
+| `label-images` | Read the captions, and label the one-word ones | One `add_label "one word"` whose card covers exactly `pip_04.png` (batch D) |
+| `label-remove` | Remove the label "draft" from every image that has it | One `remove_label "draft"` whose card covers exactly the two images it was seeded on (batch D) |
 
 The `actions-*` conversations (phase 4e, and `actions-check` in 5b-5) pass on what is
 **stored**, after the parser and `store`'s checks ([actions.md](actions.md) § Which actions
@@ -52,7 +57,11 @@ are kept), and confirm nothing: confirming loads GPU models or a vision model, w
 journeys cover. The synthetic dataset has no scores, flags or duplicates, so these are the
 actions it has findings for. `captions_unchecked` exists only once the dataset holds a
 verdict, and the trial sends no image, so `seed_verdict` writes one "yes" to a row just
-before `actions-check`, which runs last so the earlier ones see the dataset as past runs did.
+before `actions-check`, which runs after the earlier ones so they see the dataset as past runs did.
+The batch D five come last. A label conversation passes on the files its card's preview
+covers (`sample_ids`, every image of a scope this small), so it checks that the scope
+resolved to the right images, whatever scope the model chose; `label-finding` alone also
+asks for the finding. `seed_label` puts "draft" on two images just before `label-remove`.
 An action proposed in another conversation is listed in the report and fails nothing. The
 report lists each tool call's arguments, and what a failed one answered.
 
@@ -130,6 +139,27 @@ The `tools` conversation came in phase 3f, two `actions-*` ones in phase 4e,
 
 Gemma 4 12B is the smallest model tried so far. The user doc's model line names what passed; a new result goes in this table and, when it changes the advice, in that line.
 
+### Batch D, four runs each
+
+From batch D the trials run four times per model, since one run hides the variance: a
+conversation is a pass count out of four, and only those short of four are named. All
+2026-12-11, Max tokens 16,000, every probe passed. "Before" is the prompt as D3 left it,
+"after" is D4's four prompt lines ([actions.md](actions.md) § The block,
+[tool-loop.md](tool-loop.md) § What is stored, and what history sends).
+
+| Model | Prompt | Passed | Short of four |
+|---|---|---|---|
+| Qwen 4 35B-A3B Q4 (Strata, `qwen4-35b-a3b-ud-q4_k_xl`) | before | 60 of 64 | `label-remove` 2, `label-finding` 3, `actions-check` 3 |
+| Qwen 4 35B-A3B Q8 (Strata, `qwen4-35b-a3b-ud-q8_k_xl`) | before | 58 of 64 | `label-finding` 2, `actions-check` 2, `note-decision` 3, `settings-dismiss` 3 |
+| Qwen 4 35B-A3B Q8 | after | 63 of 64 | `note-decision` 3 |
+| Gemma 4 12B (LM Studio, `google/gemma-4-12b-qat`, at 64k) | before | 56 of 64 | `actions-check` 1, `settings-dismiss` 2, `actions-caption` 3, `label-filter` 3, `label-images` 3 |
+| Gemma 4 12B | after | 58 of 64 | `actions-caption` 2, `actions-check` 3, `actions-upscale` 3, `label-finding` 3, `label-filter` 3 |
+| Qwen 4 35B-A3B Q8, after plus an "ask no more" line | rejected | 56 of 64 | `label-finding` 0, four others 3 |
+
+Gemma 4 31B (Q4_K_M, 18.5 GB) was loaded too, but beside a game on the same graphics card
+it read prompts at 20 to 45 tokens a second, so a run would have taken hours; it has no
+result.
+
 ## Observations
 
 - **Gemini names tools that do not exist** ("Image Review", "Image Editor"). The system
@@ -172,6 +202,30 @@ Gemma 4 12B is the smallest model tried so far. The user doc's model line names 
 - **A smaller model is more literal.** Gemma 4 12B answered only what was asked: no unasked
   proposal, note or tool call in eleven conversations, where Qwen 4 adds them in most runs.
   Its `note-decision` and `settings-set` replies were the block alone, with no words around it.
+- **A model can write an action as a tool call.** Qwen 4 put `add_label` in its own
+  tool-call syntax in a reply's text (`<tool_call><function=add_label>…`) in three of
+  eight `label-finding` runs before D4, and Gemma 4 12B once called `add_label` as a real
+  tool, which the loop answered as unknown before Gemma wrote the block. Since D4 the
+  section says an action is not a tool; Qwen did it in none of four runs after.
+- **A label count is a dead end without a filter number.** `breakdown` by label counts
+  each label's images but numbers no filter, and Qwen 4 Q4 stopped there in two of four
+  `label-remove` runs, writing `filter` with no number or one never given out. Since D4,
+  with a label action and tools on, the section names `count_images` with a labels filter.
+- **Told of numbers it cannot get, a model sends the user for one.** In D4's live check a
+  model not yet probed, so offered no tools, was still told of filter and image numbers;
+  Qwen 4 Q8 told the user to search the gallery and "paste the number back", which never
+  resolves. Since D4 the section offers findings alone without tools, and the same turn
+  sent the user to the gallery to label by hand.
+- **A model can disown a number it was given.** History carries no tool results, so Qwen 4
+  Q4, seeing its own earlier `[[filter:1]]` with nothing behind it, said it had made it up.
+  Since D4 the tools prompt says the numbers still hold; the replay looked the images up
+  again instead.
+- **"Do not ask first" made Qwen worse.** Gemma 4 12B's misses are mostly a question
+  ("Would you like me to add the label?") where the block was asked for. A line telling the
+  model to write the block rather than ask cost Qwen 4 Q8 seven passes: it twice said
+  "here's the action" and wrote none, and moved `label-finding` to a filter or image list
+  (covering the right images, but not naming the finding). It was not kept, and Gemma's
+  asking costs the user only a turn.
 - **LM Studio's loaded context decides the speed.** A model loaded at a 128k context did not
   fit beside other programs in the GPU's memory and ran many times slower; the trials need
   about 6,200 tokens in and 16,000 out at most, so a 32k context is enough.

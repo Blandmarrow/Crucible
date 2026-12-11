@@ -293,6 +293,16 @@
     8. **The `muse-glimmer-30b` yes/no bug is fixed without a reproduction**: the model is
        deleted, so the fix is built from the recorded reply and checked by unit tests only.
 
+    Built with them (D1 to D4, PRs #238 to #240 and D4's): the upscale works only on images
+    below the target, whatever the scope, and never ends smaller than it began, from the
+    Opus review of PR #240. D4's trials ran the label and upscale conversations four times
+    each on Qwen 4 and Gemma 4 12B, and a live check in the app confirmed, undid and
+    upscaled for real; four prompt lines came from them: filter and image scopes only when
+    tools are offered, "an action is not a tool", `count_images` named for a label's
+    images, and earlier replies' numbers still holding. A fifth, telling the model not to ask first, was tried with the user's go and
+    dropped, since it cost Qwen 4 seven passes (`docs/dev/analyst/trials.md` § Batch D,
+    four runs each).
+
     Rejected: a forced snapshot before an in-place upscale, which the user turned down
     because it would fill the Versions page; filter and image scopes for the five earlier
     actions in D, since `move_to_rejects` and the duplicate delete depend on their finding;

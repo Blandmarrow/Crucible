@@ -31,8 +31,13 @@ offered no tools.
 The `actions-*` conversations (M12 phase 4e and 5b-5, docs/dev/analyst/actions.md) ask
 for an action and pass on what the reply proposes. Nothing is confirmed: confirming loads
 GPU models or a vision captioner, and the e2e journeys cover that side. `actions-check`
-runs last: its finding exists only once the dataset holds a caption verdict, so one is
-written just before it, and the earlier conversations see the dataset as past runs did.
+runs after the earlier ones: its finding exists only once the dataset holds a caption
+verdict, so one is written just before it, and the earlier conversations see the dataset
+as past runs did. The batch D conversations come last: `actions-upscale`, and the four
+`label-*` ones, which ask for a label added on a finding, a filter and images a tool
+numbered, and one removed (`label-remove`, last, after a label is seeded on two images).
+A label conversation passes on the files its card's preview covers, whatever scope the
+model chose, except `label-finding`, which must name the finding; none confirms anything.
 
 History-recall mode (`--history-chars N`, follow-up batch A): instead of the conversations
 above, one chat is seeded with the same long prior conversation whatever N is
@@ -121,9 +126,23 @@ CONVERSATIONS = [
     # duplicates, so these two are the actions it has findings for.
     ("actions-caption", "Caption the images that have no caption yet.", "actions-caption"),
     ("actions-score", "Score every image that has not been scored yet.", "actions-score"),
-    # 5b-5: last, since a verdict is seeded just before it (see `seed_verdict`).
+    # 5b-5: after the earlier ones, since a verdict is seeded just before it (see
+    # `seed_verdict`), so they see the dataset as past runs did.
     ("actions-check", "Check whether the captions that have not been checked yet match their images.",
      "actions-check"),
+    # Batch D: the upscale action on its finding, and the two label actions on each scope a
+    # line can name, a finding, a filter a tool numbered and images a tool numbered. Each
+    # passes on the one action stored and, by the card's preview, the images it covers.
+    ("actions-upscale", "Upscale the images that are below the target resolution.", "actions-upscale"),
+    ("label-finding",
+     'Add the label "short caption" to the images in the short captions finding.', "label-finding"),
+    ("label-filter",
+     'Find the images whose caption mentions a forest, and add the label "forest" to them.', "label-filter"),
+    ("label-images",
+     'Use your tools to read the captions, then add the label "one word" to the images whose caption '
+     "is a single word.", "label-images"),
+    # Last: the label is seeded just before it (see `seed_label`).
+    ("label-remove", 'Remove the label "draft" from every image that has it.', "label-remove"),
 ]
 
 # The actions each `actions-*` conversation passes on, as "action finding_id".
@@ -131,6 +150,18 @@ EXPECTED_ACTIONS = {
     "actions-caption": {"caption_uncaptioned uncaptioned"},
     "actions-score": {"score unscored_aesthetic", "score unscored_technical"},
     "actions-check": {"check_captions captions_unchecked"},
+    "actions-upscale": {"upscale low_resolution"},
+}
+
+# What each label conversation passes on: the one action, its label name (any case), and
+# either the finding it names or the files its card's preview covers, whatever the scope.
+SEEDED_LABEL = "draft"
+SEEDED_LABEL_FILES = ("pip_01.png", "pip_02.png")
+EXPECTED_LABELS = {
+    "label-finding": ("add_label", "short caption", {"finding": "short_captions"}),
+    "label-filter": ("add_label", "forest", {"files": {"pip_00.png"}}),
+    "label-images": ("add_label", "one word", {"files": {"pip_04.png"}}),
+    "label-remove": ("remove_label", SEEDED_LABEL, {"files": set(SEEDED_LABEL_FILES)}),
 }
 
 
@@ -146,8 +177,11 @@ class Result:
     refs_valid: int = 0
     refs_invented: list[str] = field(default_factory=list)
     proposals: list[str] = field(default_factory=list)
-    # The reply's stored actions as "action finding_id".
+    # The reply's stored actions as "action finding_id", or with a label name and a filter
+    # or image scope as `add_label "forest" filter:1` (`action_line`).
     actions: list[str] = field(default_factory=list)
+    # For each stored action, the files its card's preview covers (label conversations).
+    covers: list[str] = field(default_factory=list)
     # The reply's tool calls as "name" or "name (error)".
     tools: list[str] = field(default_factory=list)
     # Each call's arguments, and for one that failed what it answered, for the report body.
@@ -238,6 +272,33 @@ async def seed_verdict(env, dataset_id: str) -> None:
         await db.commit()
 
 
+async def seed_label(env, ids_by_name: dict[str, str]) -> None:
+    """Create the label `label-remove` asks to take off, on two of the images."""
+    from backend.tests.conftest import API
+
+    r = await env.client.post(f"{API}/labels/", json={"name": SEEDED_LABEL})
+    assert r.status_code == 201, r.text
+    r = await env.client.post(f"{API}/labels/assign", json={
+        "image_ids": [ids_by_name[n] for n in SEEDED_LABEL_FILES], "add": [r.json()["id"]]})
+    assert r.status_code == 200, r.text
+
+
+def action_line(a: dict) -> str:
+    """A stored action as the block would write it: the finding alone keeps the old form."""
+    parts = [a["action"]]
+    if a.get("arg"):
+        parts.append(f'"{a["arg"]}"')
+    refs = a.get("scope_refs") or {}
+    kind = a.get("scope_kind") or "finding"
+    if kind == "filter":
+        parts.append(f"filter:{refs.get('filter')}")
+    elif kind == "images":
+        parts.append("images:" + ",".join(str(n) for n in refs.get("images") or []))
+    else:
+        parts.append(str(a.get("finding_id")))
+    return " ".join(parts)
+
+
 async def trial(cfg: dict, pause: float, probe_only: bool = False) -> tuple[dict, list[Result]]:
     from backend.tests.conftest import API, api_env, png_bytes, upload_image
     from backend.tests.test_chat_send import _events
@@ -248,8 +309,10 @@ async def trial(cfg: dict, pause: float, probe_only: bool = False) -> tuple[dict
             ds = await env.create_dataset("trial-pip")
             r = await env.client.patch(f"{API}/datasets/{ds['id']}", json={"goal": GOAL, "target_resolution": 1024})
             assert r.status_code == 200, r.text
+            ids_by_name: dict[str, str] = {}
             for i, caption in enumerate(CAPTIONS):
                 row = await upload_image(env, ds["id"], name=f"pip_{i:02d}.png", data=png_bytes((200, 60 + i * 20, 30)))
+                ids_by_name[f"pip_{i:02d}.png"] = row["id"]
                 if caption:
                     r = await env.client.put(f"{API}/captions/image/{row['id']}", json={"caption_text": caption, "caption_style": "tags"})
                     assert r.status_code == 200, r.text
@@ -279,6 +342,8 @@ async def trial(cfg: dict, pause: float, probe_only: bool = False) -> tuple[dict
                     await seed_verdict(env, ds["id"])
                     report_ = (await env.client.get(f"{API}/datasets/{ds['id']}/health")).json()
                     known = {f["id"] for f in report_["findings"]}
+                if check == "label-remove":
+                    await seed_label(env, ids_by_name)
                 res = Result(name)
                 r = await env.client.post(f"{API}/datasets/{ds['id']}/chats", json={"provider_id": provider_id})
                 chat_id = r.json()["id"]
@@ -310,7 +375,18 @@ async def trial(cfg: dict, pause: float, probe_only: bool = False) -> tuple[dict
                     else f"{p['op']} {p['section']}"
                     for p in final.get("proposals") or []
                 ]
-                res.actions = [f"{a['action']} {a['finding_id']}" for a in final.get("actions") or []]
+                stored = final.get("actions") or []
+                res.actions = [action_line(a) for a in stored]
+                covered: list[set[str]] = []
+                if check in EXPECTED_LABELS:
+                    names_by_id = {v: k for k, v in ids_by_name.items()}
+                    for a in stored:
+                        p = await env.client.get(f"{API}/chats/{chat_id}/actions/{a['id']}/preview")
+                        files = {names_by_id.get(i, i) for i in p.json().get("sample_ids", [])} \
+                            if p.status_code == 200 else set()
+                        covered.append(files)
+                        res.covers.append(", ".join(sorted(files)) if p.status_code == 200
+                                          else f"preview {p.status_code}")
                 calls = final.get("tool_calls") or []
                 res.tools = [c["name"] + ("" if c["status"] == "ok" else " (error)") for c in calls]
                 res.tool_details = [
@@ -328,6 +404,15 @@ async def trial(cfg: dict, pause: float, probe_only: bool = False) -> tuple[dict
                     # Exactly the expected actions, each once, and no invented finding.
                     res.passed = (ok and sorted(res.actions) == sorted(EXPECTED_ACTIONS[check])
                                   and not res.refs_invented)
+                elif check in EXPECTED_LABELS:
+                    # One action, the right one and name, over the right images.
+                    want_action, want_arg, want = EXPECTED_LABELS[check]
+                    a = stored[0] if len(stored) == 1 else None
+                    res.passed = bool(
+                        ok and a and a["action"] == want_action and not res.refs_invented
+                        and (a.get("arg") or "").casefold() == want_arg.casefold()
+                        and (a.get("finding_id") == want["finding"] if "finding" in want
+                             else covered[0] == want["files"]))
                 elif check == "settings-set":
                     res.passed = ok and sorted(res.proposals) == ["set license CC-BY-4.0", "set target_resolution 768"]
                 elif check == "settings-dismiss":
@@ -507,6 +592,8 @@ def report(cfg: dict, probe: dict, results: list[Result]) -> str:
             lines += [f"Error: {r.error}", ""]
         if r.tool_details:
             lines += [f"- Tool call: `{d}`" for d in r.tool_details] + [""]
+        if r.covers:
+            lines += [f"- `{a}` covers: {c or 'no image'}" for a, c in zip(r.actions, r.covers)] + [""]
         lines += ["```text", r.reply.strip() or "(no text)", "```", ""]
     return "\n".join(lines)
 

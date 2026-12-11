@@ -22,7 +22,9 @@ default) passed the probe, `tools_ok`, and then only those `analyst_tools.offere
 allows. It adds `TOOLS_PROMPT` to the system prompt, counts the schemas toward the
 context's estimate (they travel with every request that offers them) and names them in
 the manifest's `tools_offered`, which the preview shows. With no tools offered, the
-request and the prompt are exactly phase 2's.
+request carries no tools and the prompt no `TOOLS_PROMPT`, and the action section offers
+findings alone, since nothing can give out a filter or image number
+([actions.md](actions.md) § The block).
 
 The privacy a reply's tools run under is the one its context was built with, at the
 send. A toggle changed while the reply is being written applies from the next send.
@@ -74,7 +76,9 @@ listener that joins mid-reply gets the calls so far in its `start` event.
 **Later turns do not resend them.** History carries the reply's text only (the user's
 ruling); the model calls a tool again if it needs the data. The images and filters a result
 showed keep their numbers, though, which `_run_tools` commits after each call, so a
-later reply can still cite `[[image:12]]` ([refs.md](refs.md)).
+later reply can still cite `[[image:12]]` ([refs.md](refs.md)). `TOOLS_PROMPT` says so
+(D4): a model that saw its own earlier number with no result behind it said it had made
+the number up ([trials.md](trials.md) § Observations).
 
 **But the reply's manifest learns what its tools sent.** `_run_tools` merges each result's
 categories into the reply's `context_manifest` (`sent`, `chars`, `items`, and the

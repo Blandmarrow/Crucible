@@ -73,21 +73,28 @@ analyst only ever suggests.
 
 ## Which model to use
 
-The analyst has been tried with eleven fixed conversations: ranking what to fix, recording a
+The analyst has been tried with sixteen fixed conversations: ranking what to fix, recording a
 decision, removing an open item, changing two dataset settings, dismissing a finding,
 looking up the captions behind a finding, linking to a set of images, counting the images
-that show signs of being generated, and suggesting three actions (captioning the
-uncaptioned images, scoring the unscored ones, and checking the captions not checked yet).
-These passed:
+that show signs of being generated, suggesting four actions (captioning the uncaptioned
+images, scoring the unscored ones, checking the captions not checked yet, and upscaling the
+small images), and adding or removing a label on a finding, a filter or chosen images. Qwen 4
+and Gemma 4 ran all sixteen four times; the older lines are single runs of fewer:
 
-- **Qwen 4 35B-A3B**, a local model on a Strata server: all eleven.
-- **Gemma 4 12B** (`gemma-4-12b-qat`), a smaller local model in LM Studio: all eleven. Its
-  replies are short, and it suggests only what you ask for.
-- **Gemini 2.5 Flash**, a hosted model, through its OpenAI-compatible address: ten of
-  eleven. Once it named a finding that does not exist when asked to dismiss one, so
-  nothing was suggested; the day before, it passed.
+- **Qwen 4 35B-A3B**, a local model on a Strata server: 63 of 64 at its Q8 quant. The one
+  miss was a question back before recording a decision that would have dropped every image.
+- **Gemma 4 12B** (`gemma-4-12b-qat`), a smaller local model in LM Studio: 58 of 64. Its
+  replies are short, and it suggests only what you ask for; when it misses, it usually asks
+  "Would you like me to…?" instead of suggesting the action, so answer yes.
+- **Gemini 2.5 Flash**, a hosted model, through its OpenAI-compatible address, passed ten of
+  the first eleven conversations. Once it named a finding that does not exist when asked to
+  dismiss one, so nothing was suggested; the day before, it passed.
 - **Qwen 3.8 27B**, a local model in LM Studio, passed the conversations that existed when it
   was tried, before the settings, dismissing and the two lookups were added.
+
+Labelling a filter or chosen images needs the model's [tools](#tools), which Crucible offers
+once the model passes **Check tool support**; without them the analyst can label a finding's
+images only.
 
 Both local models also kept a long chat's earlier messages in mind as far back as Crucible
 sends them.

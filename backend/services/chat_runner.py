@@ -470,6 +470,19 @@ async def _run_tools(run: _Run, rnd: int, calls: list, privacy: dict[str, bool],
             else:
                 render = await analyst_tools.run_tool(
                     s, ds, call.name, call.arguments, privacy, max_chars, chat_id=run.chat_id)
+                # The numbers a call gave out (`analyst_refs`), committed now rather than
+                # with the round's rows: a flush holds SQLite's write lock, and a slower
+                # call later in the round would keep every job waiting on it. A commit
+                # that fails (a chat deleted mid-turn, or a handler that broke the
+                # session) is rolled back and loses only those numbers; a cited number
+                # nobody has resolves to plain text.
+                try:
+                    await s.commit()
+                except Exception:  # noqa: BLE001 — the round goes on without the numbers
+                    logger.warning("Chat %s: the numbers from %s were not stored", run.chat_id, call.name,
+                                   exc_info=True)
+                    await s.rollback()
+                    ds = await s.get(Dataset, run.dataset_id)
             for c in render.categories:
                 sent[c] = sent.get(c, 0) + render.chars
             rows.append(ChatToolCall(

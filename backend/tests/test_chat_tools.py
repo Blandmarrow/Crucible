@@ -4,6 +4,7 @@ round, the budget between rounds, cancel and resume mid-loop, and the manifest m
 that lets the history rule withhold a reply that quoted a tool's data.
 """
 import asyncio
+import json
 
 from sqlalchemy import select
 
@@ -102,6 +103,29 @@ def test_a_tool_round_trip(fake_llm, tmp_path):
             assert detail["messages"][-1]["tool_calls"][0]["call_id"] == call["call_id"]
             listed = (await env.client.get(f"{API}/datasets/{_ds['id']}/chats")).json()
             assert listed[0]["message_count"] == 2
+
+    run(scenario())
+
+
+def test_a_rounds_numbers_are_stored_for_the_page(fake_llm, tmp_path):
+    """The numbers a call gives out are committed by the loop, so the chat's `refs` name
+    them once the reply is done (docs/dev/analyst/refs.md)."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            _ds, _p, chat_id = await _setup(env, privacy=SHARE_ALL)
+            fake_llm.replies.append(Reply(text="", finish_reason="tool_calls", tool_calls=[
+                ToolCall("sample_captions", "{}"),
+                ToolCall("count_images", json.dumps({"filter": {"captioned": True}})),
+            ]))
+            r, events = await _send(env, chat_id, "Show me some images.")
+            assert r.status_code == 200
+            final = events[-1][1]
+            assert final["status"] == "complete"
+            assert "[[image:1]]" in final["content"] and "[[filter:1]]" in final["content"]
+            refs = (await env.client.get(f"{API}/chats/{chat_id}")).json()["refs"]
+            assert [i["n"] for i in refs["images"]] == [1, 2]
+            assert all(i["image_id"] for i in refs["images"])
+            assert refs["filters"] == [{"n": 1, "spec": {"captioned": True}, "label": "captioned"}]
 
     run(scenario())
 

@@ -73,7 +73,7 @@ listener that joins mid-reply gets the calls so far in its `start` event.
 
 **Later turns do not resend them.** History carries the reply's text only (the user's
 ruling); the model calls a tool again if it needs the data. The images and filters a result
-showed keep their numbers, though, which `_run_tools` commits with the round's rows, so a
+showed keep their numbers, though, which `_run_tools` commits after each call, so a
 later reply can still cite `[[image:12]]` ([refs.md](refs.md)).
 
 **But the reply's manifest learns what its tools sent.** `_run_tools` merges each result's

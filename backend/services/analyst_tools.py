@@ -194,6 +194,17 @@ class ToolFilter(FilterSpec):
     score_field: str | None = Field(default=None, max_length=64)
     max_score_lt: float | None = Field(default=None, ge=-_BIG, le=_BIG, allow_inf_nan=False)
 
+    @model_validator(mode="after")
+    def _score_rules(self):
+        # The filter builder acts on `score_is_null` only when true, and then ignores
+        # `max_score_lt`; refused here so the count, the gallery and `describe_filter`'s
+        # words all mean the same images.
+        if self.score_is_null is False:
+            raise ValueError("score_is_null takes only true; leave it out for scored and unscored images alike")
+        if self.score_is_null and self.max_score_lt is not None:
+            raise ValueError("give score_is_null or max_score_lt, not both")
+        return self
+
 
 class SampleCaptionsArgs(_Args):
     finding_id: str | None = Field(default=None, min_length=1, max_length=64)
@@ -211,9 +222,12 @@ def _filter_refusal(spec: FilterSpec | None, privacy: dict) -> str | None:
     """Why a filter the model sent may not run under this privacy, or None. A filter can
     find text one guess at a time from its match count, so it may only match on what the
     chat shares."""
-    # `search` matches file names as well as captions.
-    if spec is not None and spec.search is not None and not privacy.get("file_names"):
-        return "search also matches file names, which this chat does not share. Use the other filters."
+    # `search` matches captions and file names both, so it needs both shared: a count of
+    # matches would otherwise spell out either one. `sample_captions` needs captions
+    # anyway; `count_images` needs only numbers.
+    if spec is not None and spec.search is not None and not (privacy.get("file_names") and privacy.get("captions")):
+        return ("search matches captions and file names, and this chat does not share both. "
+                "Use the other filters.")
     return None
 
 
@@ -363,10 +377,16 @@ async def _get_image(db: AsyncSession, ds: Dataset, args: GetImageArgs, ctx: Too
         if not ctx.privacy.get("file_names"):
             return _fail("This chat does not share file names, so an image cannot be looked up by one. "
                          "Use an image number a tool gave.")
-        name = base_name(args.file_name).lower()
-        img = await db.scalar(select(Image).where(Image.dataset_id == ds.id, func.lower(Image.filename) == name))
+        name = base_name(args.file_name)
+        img = await db.scalar(select(Image).where(Image.dataset_id == ds.id, Image.filename == name))
         if img is None:
-            return _fail(f"No image in this dataset is named {args.file_name!r}.")
+            # Names are unique as spelt, so a case-blind match counts only when it is one.
+            found = (await db.execute(select(Image).where(
+                Image.dataset_id == ds.id, func.lower(Image.filename) == name.lower()).limit(2))).scalars().all()
+            if len(found) != 1:
+                return _fail(f"No image in this dataset is named {args.file_name!r}." if not found else
+                             f"More than one image matches {args.file_name!r} ignoring case; give its exact name.")
+            img = found[0]
         n = (await analyst_refs.number_images(db, ctx.chat_id, [img.id]))[img.id]
     else:
         img, why = await analyst_refs.resolve_image(db, ctx.chat_id, ds.id, args.image)
@@ -385,10 +405,10 @@ async def _get_image(db: AsyncSession, ds: Dataset, args: GetImageArgs, ctx: Too
     tokens = int(img.caption_token_count or 0)
     if (img.caption_text or "").strip():
         items.append(ContextItem("captions", img.caption_text.strip(), prefix="Caption: "))
-        facts = [f"{tokens} tokens"]
+        items.append(ContextItem("numbers", f"The caption: {tokens} tokens.", own=True))
         if img.caption_style:
-            facts.append(f"style {img.caption_style}")
-        items.append(ContextItem("numbers", "The caption: " + ", ".join(facts) + ".", own=True))
+            # Free text a caption edit can set: cleaned, never Crucible's own words.
+            items.append(ContextItem("numbers", img.caption_style, prefix="Caption style: "))
         if img.captioned_by:
             # A model name from the user's own settings: cleaned, not Crucible's words.
             items.append(ContextItem("numbers", img.captioned_by, prefix="Written by: "))
@@ -545,7 +565,9 @@ async def _compare_snapshot(db: AsyncSession, ds: Dataset, args: CompareSnapshot
     added = sorted(diff["added"], key=lambda r: r.get("filename") or "")[:DIFF_EXAMPLES]
     removed = sorted(diff["removed"], key=lambda r: r.get("filename") or "")[:DIFF_EXAMPLES]
     # An added image still in the dataset gets a number; a removed one has no row to name.
-    ids = [r["image_id"] for r in added if r.get("image_id")]
+    # Only while file names are shared: otherwise every line is withheld, and a number
+    # nobody was shown would only make the next one guessable.
+    ids = [r["image_id"] for r in added if r.get("image_id")] if ctx.privacy.get("file_names") else []
     live = set((await db.execute(
         select(Image.id).where(Image.id.in_(ids), Image.dataset_id == ds.id))).scalars()) if ids else set()
     numbers = await analyst_refs.number_images(db, ctx.chat_id, [i for i in ids if i in live])

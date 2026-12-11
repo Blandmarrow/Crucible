@@ -152,6 +152,8 @@ def test_describe_filter_says_what_it_opens():
     assert describe_filter({"captioned": False, "license_missing": True}) == "uncaptioned · no licence"
     assert describe_filter({"score_field": "blur_score", "max_score_lt": 0.25}) == "blur score under 0.25"
     assert describe_filter({"score_is_null": True}) == "no aesthetic score"
+    # As the filter builder reads them: a threshold beside score_is_null is ignored.
+    assert describe_filter({"score_is_null": True, "max_score_lt": 0.5}) == "no aesthetic score"
     assert describe_filter({"caption_match": "needs_check", "in_rejects": False}) == (
         "outside rejects/ · caption needs a check")
     # A key it does not know is shown as itself, never dropped.

@@ -114,8 +114,8 @@ sent**. The analyst can look up:
 Each lookup shows above the reply, such as "Read captions for low_resolution". Click it to
 see exactly what was sent. The boxes in **What gets sent** apply to lookups too, and the
 dialog lists the tools this chat may use. With Captions off the analyst cannot read
-captions, and a search by text, or looking an image up by its name, is refused while File
-names are off, since it would match them. Looking at one image leaves out whatever this chat
+captions. A search by text matches captions and file names, so it needs both boxes on, and
+looking an image up by its name needs File names. Looking at one image leaves out whatever this chat
 does not share, and says how much it left out. With Sources off, a source lookup still counts licenses from Crucible's own list, but
 leaves out source names and custom license text. A reply looks things up in four steps at most, a few lookups each, and every step
 counts toward the budgets. A model that has not passed the check chats without tools. Gemini 2.5 Flash,

@@ -29,7 +29,9 @@ cites it again, or when D's label action and F's `view_images` name it. So:
   or for a filter its spec as canonical JSON (`filter_key`), so a filter written in another
   order gets the same number.
 - **Only a number the chat gave out resolves.** A made-up number is an error for the
-  model ("This chat has no image 40"), so a model cannot reach an image by guessing.
+  model ("This chat has no image 40"). Numbers run in order, and one can be given to an
+  image whose line the result then cut for size, so a guess at the next number may land;
+  that is harmless, since `get_image` still reads each detail through the chat's privacy.
 - **A number is checked against the chat's dataset** each time it resolves: an image moved
   to another dataset reads as gone, as a deleted one does.
 - **There is no foreign key to the image**, for the reason the labels mirror has none
@@ -39,14 +41,18 @@ cites it again, or when D's label action and F's `view_images` name it. So:
 ## Written by tools, committed by the loop
 
 `number_images` and `number_filter` flush, never commit. `chat_runner._run_tools` commits
-the numbers in the same commit as the round's `ChatToolCall` rows, so a reply deleted
-mid-turn leaves no numbers behind, and a later call in the same round sees an earlier
-call's numbers. This is the one thing a tool writes; everything else it does is a read.
+**after each call**, not with the round's `ChatToolCall` rows: a flush takes SQLite's write
+lock, and holding it through a slower call later in the round (`compare_snapshot` diffs two
+snapshots) would keep every job's write waiting on it (the review of 2026-12-11 caught
+this). A commit that fails, for a chat deleted mid-turn or a handler that broke the
+session, is rolled back and loses only that call's numbers; the dataset row is read again,
+since a rollback expires it. This is the one thing a tool writes; everything else is a read.
 
-Two numbers come from different places:
+Where numbers come from:
 
 - `sample_captions` and `compare_snapshot`'s added images number what they show.
-  `compare_snapshot`'s removed images have no row to name, so they get no number.
+  `compare_snapshot` numbers only while file names are shared, since otherwise every line
+  is withheld and the number would reach nobody; its removed images have no row to name.
 - `get_image` numbers an image it was asked for by file name. A duplicate's root is named
   by its number only if it already has one (`number_of`), so reading one image never
   numbers another.
@@ -55,8 +61,11 @@ Two numbers come from different places:
 
 `describe_filter(spec)` writes Crucible's words for a filter: "captioned · short side under
 768 px". The tool result shows them, and so does the chip, so **a chip always says what it
-opens**; the model never labels a link. A `search` in the spec is the model's text, so the
-tool sends the description as a cleaned `numbers` item rather than an `own` one. A key the
+opens**; the model never labels a link. The one exception is a `search`, whose text is the
+model's, shown in quotes, so the tool sends the description as a cleaned `numbers` item
+rather than an `own` one. The words follow the filter builder: `score_is_null` counts only
+when true, and then a `max_score_lt` is ignored, so `ToolFilter` refuses `false` and the two
+together rather than let a chip describe images it does not open. A key the
 function does not know is shown as itself, never dropped, so B2's new filter keys show up
 before their words are written.
 
@@ -72,5 +81,6 @@ the reply text that cites it arrives. The chips are in [chat-ui.md](chat-ui.md).
 `backend/tests/test_analyst_refs.py`: numbering per chat and per kind, the same number on a
 repeat, a filter in another key order, an image moved away and one deleted and restored
 under its old id, the cascade, the tools numbering what they show, the `refs` on
-`GET /chats/{id}`, and `describe_filter`'s words. The e2e journey is the second test in
-`frontend/e2e/chat-tools.spec.ts`.
+`GET /chats/{id}`, and `describe_filter`'s words. `test_chat_tools.py`'s
+`test_a_rounds_numbers_are_stored_for_the_page` runs a round through the loop and reads the
+numbers back. The e2e journey is the second test in `frontend/e2e/chat-tools.spec.ts`.

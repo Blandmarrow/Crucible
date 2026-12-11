@@ -99,10 +99,12 @@ Notes on the choices:
   the handler. `feat/m4-rating-port` edits that function's body, so moving it now would
   clash; M8 stage 8 (split `images.py`) gives it a service home. A filter it refuses
   (a bad `quality_flag`, say) is an error for the model, not a 400.
-- **`search` is refused while file names are not shared.** It matches the original file
-  name as well as the caption, so with File names off a model could still find names
-  one guess at a time from the match count. It is a case-insensitive `LIKE`, so `%` and
-  `_` match any text; the schema says so.
+- **`search` is refused unless file names and captions are both shared**
+  (`_filter_refusal`). It matches the original file name as well as the caption, so with
+  either off a model could still spell it out one guess at a time from the match count.
+  It is a case-insensitive `LIKE`, so `%` and `_` match any text; the schema says so.
+  Before `count_images` (which needs only numbers) the captions half was implied, since
+  `sample_captions` needs captions; the review of 2026-12-11 caught the gap.
 - **`tag_stats` counts as the context's Tags category does**: tag-style captions only,
   once per image, ties by name, from the cached caption pass. That pass keeps a `ranked`
   list of `TAG_STATS_MAX` (500) beside its `top` 30 for this. `caption_service.get_tag_stats`
@@ -118,7 +120,9 @@ Notes on the choices:
   so with Numbers alone it still answers with the number, the size and the scores, and
   says how much it left out. A subfolder is part of an image's path, so it goes under
   `file_names` (the user's ruling of 2026-12-11); before batch B no tool sent one. A file
-  name lookup is refused while file names are off, as `search` is. It never reads
+  name lookup is refused while file names are off; it matches the name as spelt, and
+  ignores case only when that finds one image. A caption style is free text from a caption
+  edit, so it goes out cleaned, not as Crucible's words. It never reads
   `generation_metadata`'s `raw` or workflow, `source_url`, `attribution` or `source_meta`;
   it hands `resolve_provenance` the four provenance columns only, since that function also
   reads `source_meta`, which is deferred, and a lazy load on an async session raises.
@@ -164,6 +168,7 @@ Notes on the choices:
   tricks, the size cap, an `own` item outside numbers refused, an error cleaned.
 - Each tool's output on the seeded dataset, a sample repeating for the same call, and the
   errors for bad calls: deep nesting, unbounded numbers, a NaN, an overlong search, a
-  search while file names are off, and an image number the chat never gave out.
+  search while file names or captions are off, a score filter the builder would ignore, and
+  an image number the chat never gave out.
 - `get_image` sending each detail under its own category, and with Numbers alone.
 - The numbering itself is `backend/tests/test_analyst_refs.py` ([refs.md](refs.md)).

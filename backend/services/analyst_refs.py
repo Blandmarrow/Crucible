@@ -9,7 +9,7 @@ action or tool resolves it back (`resolve_image`).
 **Per chat, not per reply.** History carries a reply's text but never its tool results,
 so a number must keep its meaning for the rest of the chat. Each kind counts from 1, and
 the same image or filter keeps its number. A number the chat never gave out resolves to
-nothing, so a model cannot reach an image by guessing.
+nothing; one it gave out still reads each detail through the chat's privacy.
 
 See docs/dev/analyst/refs.md.
 """
@@ -35,8 +35,8 @@ async def _next(db: AsyncSession, chat_id: str, kind: str) -> int:
 
 async def number_images(db: AsyncSession, chat_id: str, image_ids: list[str]) -> dict[str, int]:
     """Image id -> its number in this chat, numbering the new ones in the order given.
-    Flushed, not committed: the tool loop commits the numbers with the call's row, so a
-    reply deleted mid-turn leaves none behind."""
+    Flushed, not committed: the tool loop commits after each call
+    (`chat_runner._run_tools`)."""
     wanted = list(dict.fromkeys(image_ids))
     if not wanted:
         return {}
@@ -133,14 +133,14 @@ def describe_filter(spec: dict) -> str:
     flag = take("quality_flag")
     if flag is not None:
         parts.append(f"flagged {flag}")
+    # As the filter builder reads them: `score_is_null` counts only when true, and then
+    # `max_score_lt` is ignored.
     field = take("score_field")
     is_null, below = take("score_is_null"), take("max_score_lt")
-    if is_null is not None:
-        parts.append(f"no {_score_name(field)} score" if is_null else f"has a {_score_name(field)} score")
-    if below is not None:
+    if is_null is True:
+        parts.append(f"no {_score_name(field)} score")
+    elif below is not None:
         parts.append(f"{_score_name(field)} score under {below:g}")
-    if field is not None and is_null is None and below is None:
-        parts.append(f"by {_score_name(field)} score")
     stale = take("scores_stale")
     if stale is not None:
         parts.append("scores out of date" if stale else "scores up to date")

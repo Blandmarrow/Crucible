@@ -15,11 +15,10 @@ nothing about tool support and is reported as `ProbeInconclusive`, storing nothi
 timeout, a 5xx, a 401/403/404, a refusal of the tool's answer, a reply cut off at Max
 tokens, or the whole probe passing `PROBE_TOTAL_S`.
 
-**It is a real call**, so it follows the chat's rules: it holds one of the provider's
-shared slots for each call (`llm_limiter`), builds its client with `make_client`, uses the
-chat's two time limits, records each call in `llm_usage` (with no chat, so a billed one
-counts toward today's budget) under the same rule a reply follows, and is refused before
-it starts when a billed provider's daily budget could not cover it. The key never leaves
+**It is a real call**, so it follows the chat's rules through `probe_round.round_trip`,
+which the vision check shares: a shared slot (`llm_limiter`), `make_client`, the chat's two
+time limits, and each call in `llm_usage` with no chat. It is refused before it starts when
+a billed provider's daily budget could not cover it. The key never leaves
 the task; error text goes through `chat_runner.scrub`. See docs/dev/analyst/tools.md.
 """
 import asyncio
@@ -31,11 +30,11 @@ from datetime import datetime, timezone
 from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.ml import openai_compat_captioner
-from backend.ml.chat_stream import ChatStreamError, StreamResult, stream_chat
-from backend.models import LlmUsage, OpenAIProvider
+from backend.ml.chat_stream import ChatStreamError, StreamResult
+from backend.models import OpenAIProvider
 from backend.schemas.openai_provider import ToolProbeOut, provider_is_billed
-from backend.services import chat_runner, llm_limiter
+from backend.services import chat_runner
+from backend.services.probe_round import ProbeInconclusive, request_chars, round_trip
 from backend.services.threshold_service import get_thresholds
 
 logger = logging.getLogger(__name__)
@@ -89,72 +88,13 @@ PROBE_TOTAL_S = 300.0
 _probing: set[tuple[str, str]] = set()
 
 
-class ProbeInconclusive(Exception):
-    """The probe could not reach a verdict; nothing is stored. The message is safe to
-    show: it has been scrubbed of the key."""
-
-
-async def _record_usage(cfg, result: StreamResult | None, prompt_chars: int, text: str) -> None:
-    from backend.database import AsyncSessionLocal
-
-    tokens_in = result.tokens_in if result is not None else None
-    tokens_out = result.tokens_out if result is not None else None
-    estimated = tokens_in is None or tokens_out is None
-    if tokens_in is None:
-        tokens_in = chat_runner.estimate_tokens(prompt_chars)
-    if tokens_out is None:
-        tokens_out = chat_runner.estimate_tokens(len(text))
-    async with AsyncSessionLocal() as s:
-        s.add(LlmUsage(
-            day=chat_runner.local_day(), chat_id=None, message_id=None, provider_id=cfg.id,
-            tokens_in=tokens_in, tokens_out=tokens_out, estimated=estimated, billed=cfg.billed,
-        ))
-        await s.commit()
-
-
 def _chars(messages: list[dict]) -> int:
-    return sum(len(json.dumps(m)) for m in messages) + len(json.dumps(PROBE_TOOL))
+    return request_chars(messages, [PROBE_TOOL])
 
 
 async def _round(cfg, model: str, messages: list[dict]) -> tuple[str, StreamResult]:
-    """One streamed call offering the probe tool. Its usage is recorded however it
-    ends, under the rule a chat reply follows (`chat_runner._execute`)."""
-    parts: list[str] = []
-    opened = sent = refused = False
-    result: StreamResult | None = None
-
-    def on_send() -> None:
-        nonlocal sent
-        sent = True
-
-    def on_open() -> None:
-        nonlocal opened
-        opened = True
-
-    try:
-        async with llm_limiter.slot(cfg.id, cfg.max_concurrent):
-            client = openai_compat_captioner.make_client(cfg.base_url, cfg.api_key, cfg.timeout_s)
-            if client is None:
-                raise ChatStreamError("fatal", "The openai package is not installed on this server.", opened=False)
-            try:
-                result = await stream_chat(
-                    client, model=model, messages=messages, max_tokens=cfg.max_tokens,
-                    first_token_s=chat_runner.FIRST_TOKEN_S, idle_s=chat_runner.IDLE_S,
-                    on_text=parts.append, on_open=on_open, on_send=on_send, tools=[PROBE_TOOL],
-                )
-            finally:
-                await client.close()
-    except ChatStreamError as exc:
-        opened = opened or exc.opened
-        refused = exc.refused
-        raise
-    finally:
-        if opened or parts or (cfg.billed and sent and not refused):
-            try:
-                await asyncio.shield(_record_usage(cfg, result, _chars(messages), "".join(parts)))
-            except Exception:  # noqa: BLE001 — never mask the probe's own outcome
-                logger.error("Tool probe: could not record usage for provider %s", cfg.id, exc_info=True)
-    return "".join(parts), result
+    """One streamed call offering the probe tool (`probe_round.round_trip`)."""
+    return await round_trip(cfg, model, messages, tools=[PROBE_TOOL], label="Tool probe")
 
 
 def _word(arguments: str) -> str | None:

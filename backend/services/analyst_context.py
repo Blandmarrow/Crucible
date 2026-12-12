@@ -25,7 +25,9 @@ The categories, each behind a toggle (`schemas.chat.PRIVACY_CATEGORIES`):
 - **prompts**: the generation prompts stored with an image, which can describe the
   dataset as closely as its captions. Only the `get_image` tool sends them, inside the
   data block.
-- **images**: reserved, never sent.
+- **images**: pixels from the dataset (batch F). The context carries none; whether an
+  image may go at all is `analyst_images.image_gate`, which adds the provider's
+  `send_images` and the model's vision check to this box.
 
 Every string Crucible did not write passes through `_clean`, which keeps it on one line
 and unable to close or fake the data block. The history obeys the toggles too: an
@@ -49,7 +51,6 @@ from backend.models import Chat, ChatMessage, Dataset, Image, OpenAIProvider
 from backend.models.notes import AppNoteItem, DatasetNoteItem
 from backend.schemas.chat import (
     PRIVACY_CATEGORIES,
-    RESERVED_CATEGORIES,
     CategoryManifest,
     ContextManifest,
     lay_override,
@@ -348,8 +349,6 @@ def effective_privacy(provider: OpenAIProvider | None, chat: Chat | None) -> tup
     if chat is not None and chat.privacy:
         lay_override(base, chat.privacy)
         source = "chat"
-    for c in RESERVED_CATEGORIES:
-        base[c] = False
     return base, source
 
 
@@ -695,7 +694,8 @@ def render_tool_result(
     budget = cap - len(title) - len(DATA_OPEN) - len(DATA_CLOSE) - 200
     cut = 0
     for item in items:
-        if item.category not in PRIVACY_CATEGORIES or item.category in RESERVED_CATEGORIES:
+        # Images are pixels, never a line of text, so no text item may carry them.
+        if item.category not in PRIVACY_CATEGORIES or item.category == "images":
             raise ValueError(f"a tool item has no usable category: {item.category!r}")
         if item.own and item.category != "numbers":
             raise ValueError("only a numbers item may carry Crucible's own text")
@@ -738,10 +738,11 @@ def render_tool_result(
 
 def _sent_then(m: ChatMessage) -> set[str]:
     """The categories an assistant reply's context carried. A reply with no manifest is
-    taken to have seen everything, so it is withheld unless everything is on now."""
+    taken to have seen everything but images, which no reply could see before batch F,
+    so it is withheld unless every other category is on now."""
     manifest = m.context_manifest
     if not manifest:
-        return set(PRIVACY_CATEGORIES)
+        return set(PRIVACY_CATEGORIES) - {"images"}
     return {c for c, v in (manifest.get("categories") or {}).items() if (v or {}).get("sent")}
 
 
@@ -758,8 +759,7 @@ def _history(
     would otherwise carry them past the toggle, or past a switch to a billed provider.
     The user's own turns are kept as typed. Returns (messages, kept, dropped, withheld).
     """
-    # Reserved categories are off for every chat alike, so they never make a reply wider.
-    now_off = {c for c, on in privacy.items() if not on and c not in RESERVED_CATEGORIES}
+    now_off = {c for c, on in privacy.items() if not on}
     usable = [
         m for m in messages
         if m.role in ("user", "assistant")

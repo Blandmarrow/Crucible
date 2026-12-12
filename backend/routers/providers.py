@@ -5,7 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.database import get_db
 from backend.models.chat import Chat
 from backend.models.openai_provider import OpenAIProvider
-from backend.services import context_window, llm_limiter, logprobs_probe, tool_probe
+from backend.services import context_window, llm_limiter, logprobs_probe, tool_probe, vision_probe
 from backend.schemas.openai_provider import (
     ContextWindowOut,
     LogprobsProbeOut,
@@ -14,6 +14,7 @@ from backend.schemas.openai_provider import (
     OpenAIProviderUpdate,
     ToolProbeOut,
     ToolProbeRequest,
+    VisionProbeOut,
     provider_is_billed,
 )
 
@@ -62,9 +63,10 @@ async def update_provider(provider_id: str, body: OpenAIProviderUpdate, db: Asyn
         # A chat's own privacy toggles were chosen for this provider as it was. A new
         # server, or a change in whether it bills, must not inherit "send everything".
         await db.execute(update(Chat).where(Chat.provider_id == row.id).values(privacy=None))
-        # The tool-call verdicts were for that server too (services/tool_probe.py).
+        # The probes' verdicts were for that server too (services/tool_probe.py).
         row.tools_probe = None
         row.logprobs_probe = None
+        row.vision_probe = None
         if "analyst_privacy" not in data:
             # The provider's own override was the user's word about the old server too.
             # One sent with this same change is about the new one, and stays.
@@ -98,6 +100,13 @@ async def probe_logprobs(provider_id: str, body: ToolProbeRequest, db: AsyncSess
     verdict (M12 phase 5b). Sends a small image, so it needs the provider's send-images
     switch on (409 otherwise)."""
     return await logprobs_probe.probe(db, provider_id, body.model)
+
+
+@router.post("/{provider_id}/probe-vision", response_model=VisionProbeOut)
+async def probe_vision(provider_id: str, body: ToolProbeRequest, db: AsyncSession = Depends(get_db)):
+    """Check whether a model sees images, and store the verdict (M12 batch F1). Sends a
+    small image, so it needs the provider's send-images switch on (409 otherwise)."""
+    return await vision_probe.probe(db, provider_id, body.model)
 
 
 @router.get("/{provider_id}/context-window", response_model=ContextWindowOut)

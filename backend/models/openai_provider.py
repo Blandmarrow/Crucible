@@ -43,6 +43,10 @@ class OpenAIProvider(Base):
     # {model: {"ok": bool, "checked_at": iso, "detail": str, "thinking": "off" | "on" | None}}.
     # Cleared when `tools_probe` is. See services/logprobs_probe.py.
     logprobs_probe: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
+    # Whether each model sees images, by the analyst's vision check (M12 batch F),
+    # {model: {"ok": bool, "checked_at": iso, "detail": str}}. Cleared when `tools_probe`
+    # is. One of the gates `analyst_images.image_gate` reads. See services/vision_probe.py.
+    vision_probe: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     # How many tokens one request may hold, typed by the user (the analyst chat's context
     # meter). NULL means detect it from the server (services/context_window.py), which a
     # remote API cannot answer. Reset to NULL when the address changes.

@@ -32,7 +32,9 @@ from backend.services.analyst_context import (
 from backend.tests.conftest import API, api_env, png_bytes, run, upload_image
 
 TOGGLES = ("numbers", "identity", "notes", "tags", "captions", "file_names", "sources", "prompts")
-ALL_ON = {c: c != "images" for c in PRIVACY_CATEGORIES}
+# Images is left out of the loop: in batch F1 it puts nothing in the context (see
+# test_images_changes_no_context_text), and in a set saved without it it follows Captions.
+ALL_ON = {c: True for c in PRIVACY_CATEGORIES}
 # Sentinels in columns build_context never reads: they must never appear.
 NEVER = ("PROVSENT", "SUBSENT", "LICSENT")
 
@@ -77,7 +79,9 @@ async def _seed(env) -> tuple[dict, str]:
     r = await env.client.post(f"{API}/datasets/{ds['id']}/chats", json={"provider_id": prov.json()["id"]})
     assert r.status_code == 201, r.text
     chat_id = r.json()["id"]
-    every = {c: {"sent": True, "chars": 1, "items": 1} for c in PRIVACY_CATEGORIES}
+    # Every category but Images: the context sends no image in batch F1, so no reply's
+    # manifest can say it did (test_images_off_withholds_only_a_reply_that_saw_images).
+    every = {c: {"sent": c != "images", "chars": 1, "items": 1} for c in PRIVACY_CATEGORIES}
     async with env.Session() as db:
         db.add_all([
             ChatMessage(chat_id=chat_id, seq=0, role="user", content="What do you see?"),
@@ -388,6 +392,56 @@ def test_history_withholds_replies_written_under_wider_privacy():
     assert withheld == 0 and "quoted a caption" in [m.content for m in out]
     # The user's own turns are never withheld.
     assert [m.content for m in out if m.role == "user"] == ["q1", "q2", "q3"]
+
+
+def test_images_off_withholds_only_a_reply_that_saw_images():
+    """No reply before batch F could see images, so turning Images off withholds neither
+    a reply whose manifest says it sent none nor one with no manifest at all; a reply
+    that did send images (from F2 on) is withheld like any other."""
+    rows = [
+        _msg(0, "user", "q1"),
+        _msg(1, "assistant", "saw captions", sent=("numbers", "captions")),
+        _msg(2, "user", "q2"),
+        _msg(3, "assistant", "no manifest at all"),
+        _msg(4, "user", "q3"),
+        _msg(5, "assistant", "saw an image", sent=("numbers", "images")),
+    ]
+    images_off = {**ALL_ON, "images": False}
+    out, _k, _d, withheld = _history(rows, 10_000, images_off)
+    assert [m.content for m in out if m.role == "assistant"] == ["saw captions", "no manifest at all", WITHHELD_REPLY]
+    assert withheld == 1
+
+
+def test_images_changes_no_context_text(tmp_path):
+    """In batch F1 the Images box decides whether an image could go, not what the
+    context says: on or off, the messages are the same and none sends an image."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            _ds, chat_id = await _seed(env)
+            on = await _build(env, chat_id, {**ALL_ON, "images": True})
+            off = await _build(env, chat_id, {**ALL_ON, "images": False})
+            assert on.messages == off.messages
+            assert on.privacy["images"] is True and off.privacy["images"] is False
+            assert on.manifest.categories["images"].sent is False
+            assert all(isinstance(m.content, str) for m in on.messages)
+
+    run(scenario())
+
+
+def test_a_set_saved_without_images_follows_captions(tmp_path):
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            _ds, chat_id = await _seed(env)
+            for via_provider in (False, True):
+                for captions in (False, True):
+                    saved = {c: True for c in PRIVACY_CATEGORIES if c != "images"} | {"captions": captions}
+                    built = await _build(env, chat_id, saved, via_provider=via_provider)
+                    assert built.privacy["images"] is captions, (via_provider, captions)
+                # Said outright, it is the user's word either way.
+                built = await _build(env, chat_id, {"captions": False, "images": True}, via_provider=via_provider)
+                assert built.privacy["images"] is True
+
+    run(scenario())
 
 
 def test_stratified_positions():

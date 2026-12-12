@@ -29,7 +29,7 @@ from backend.tests.conftest import API, api_env, png_bytes, run, upload_image, w
 from backend.utils import ALLOWED_FLAG_KEYS
 
 TOGGLES = ("numbers", "identity", "notes", "tags", "captions", "file_names", "sources", "prompts")
-ALL_ON = {c: c != "images" for c in PRIVACY_CATEGORIES}
+ALL_ON = {c: True for c in PRIVACY_CATEGORIES}
 # Source names and custom licenses are `sources` (PROVSENT, LICSENT); source URLs and
 # attributions are never read by any tool. A subfolder is a file name (SUBSENT), sent by
 # `get_image` only.

@@ -32,22 +32,23 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-12, the Gemma correction in review)
+## Next session (updated 2026-12-12, G next)
 
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done, follow-up batches D to H included (ruling 9
-of 2026-12-10). Batch F is closed. Gemma 4 12B's "darker colours" turned out to be flat
-one-colour test images only (`docs/dev/analyst/trial-results.md` § Batch F, images); PR
-#253 corrects the docs and frames the trial squares in grey.
+of 2026-12-10). Batch F is closed, and its Gemma finding corrected in PR #253: the darker
+colours were flat one-colour test images only (`docs/dev/analyst/trial-results.md`
+§ Batch F, images).
 
-1. **Merge PR #253** once CI is green.
-2. **Design G with the user** ("look for X", rulings 4 and 7: a CLIP text search ranks, the
-   vision yes/no job decides, matches become a label), as F was designed before F0.
-3. **Split `trial-results.md` first** when next appending to it: it is over budget, and its
+1. **Design G with the user** ("look for X", rulings 4 and 7: a CLIP text search ranks, the
+   vision yes/no job decides, matches become a label), as F was designed before F0. Plan in
+   a measurement first (the user's call of 2026-12-12): how well each model finds a detail
+   in real images from a dataset, since the vision check only gates whether a model sees.
+2. **Split `trial-results.md` first** when next appending to it: it is over budget, and its
    seam is queued in `pending-splits.md`.
-4. **Gemma 4 31B has no result**: retry at a 32k context only with the GPU free and the
+3. **Gemma 4 31B has no result**: retry at a 32k context only with the GPU free and the
    user's go, timing one request first.
-5. **Merge `main` into `feat/analyst` regularly**, with `check_migrations.py` after each;
+4. **Merge `main` into `feat/analyst` regularly**, with `check_migrations.py` after each;
    split `docs/dev/gallery/drag-drop.md` first when next appending to it
    (`pending-splits.md`). Earlier blocks:
    [roadmap-archive/handoff-2026-12-11.md](roadmap-archive/handoff-2026-12-11.md).
@@ -292,7 +293,10 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
       `docs/dev/analyst/trial-results.md` § Batch F, images): PR #253 into `feat/analyst`,
       2026-12-12.
   - [ ] G, "look for X", after D and F (rulings 4 and 7): a CLIP text search ranks the
-    candidates, the vision yes/no job decides, and its matches become a label.
+    candidates, the vision yes/no job decides, and its matches become a label. Its design
+    includes a measurement on real images of how well each model finds the detail asked
+    for, as phase 5a measured before the caption check was built (the user's call of
+    2026-12-12): the vision check is a gate, and an easy one.
   - [ ] H, content balance from the stored embeddings (ruling 6): the largest, and last.
 - [ ] The final PR from `feat/analyst` to `main`, with the user docs complete, after the
   follow-up batches above: re-audit the docs changed since commit `035de0f`, then

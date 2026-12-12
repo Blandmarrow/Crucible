@@ -13,11 +13,16 @@ streamed path the chat uses, with one user turn whose content is the image part,
 question: the order the logprobs probe proved on local servers. No tools, no system
 message, no temperature, the provider's Max tokens.
 
+**The answer is read past any thinking** the server wrote into the reply
+(`yes_no_logprobs.answer_after_thinking`, the cut the caption check uses), so a model that
+reasons "red... not a square, a circle" before it answers is judged on its answer.
+
 **A verdict or nothing.** Stored: a pass, a wrong or empty answer, and a server that
 refuses the request with a `rejected` 4xx (often "this model does not take images"; the
 stored detail carries the server's message). Not stored (`ProbeInconclusive`, 502): any
 other failure, a reply cut off at Max tokens before it answered, or the whole check
-passing `PROBE_TOTAL_S`.
+passing `PROBE_TOTAL_S`. A reply still thinking when Max tokens ran out is the cut-off
+case, not a wrong answer.
 
 **It sends an image**, so it is refused (409) unless the provider's send-images switch is
 on, and follows the other probes' rules: one check of a model at a time, the daily budget
@@ -35,6 +40,7 @@ from datetime import datetime, timezone
 from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.ml import yes_no_logprobs
 from backend.ml.chat_stream import ChatStreamError
 from backend.models import OpenAIProvider
 from backend.schemas.openai_provider import VisionProbeOut, provider_is_billed, provider_sends_images
@@ -120,7 +126,11 @@ async def _verdict(cfg, model: str) -> tuple[bool, str]:
         if exc.kind == "rejected":
             return False, "The server refused a request with an image: " + chat_runner.scrub(str(exc), cfg.api_key)
         raise ProbeInconclusive(f"The call failed ({exc.kind}): {chat_runner.scrub(str(exc), cfg.api_key)}") from exc
-    answer = " ".join(text.split())
+    # A server may write a reasoning model's thinking into the reply ("red... not a square,
+    # a circle"): only the answer after it is read, or a model that sees would name two
+    # shapes and fail.
+    after = yes_no_logprobs.answer_after_thinking(text)
+    answer = " ".join((after or "").split())
     if not answer and result.finish_reason == "length":
         raise ProbeInconclusive(
             "The reply was cut off by the provider's Max tokens before it answered. "

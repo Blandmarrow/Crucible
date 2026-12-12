@@ -3,7 +3,7 @@ import { createDatasetViaApi, uploadViaApi } from './helpers'
 
 // The analyst chat's images (M12 batch F1) against the fake LLM (backend/tests/fake_llm.py,
 // served by e2e/serve-llm.mjs): Settings -> LLM Providers checks that the provider's model
-// sees images (the fake names the red square), and "What gets sent" then shows the Images
+// sees images (the fake reads the drawn shape's pixels), and "What gets sent" then shows the Images
 // box as a real toggle with a line saying whether images could go to this model.
 
 const LLM = `http://127.0.0.1:${process.env.E2E_LLM_PORT ?? '8197'}`

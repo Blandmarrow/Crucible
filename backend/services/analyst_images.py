@@ -57,7 +57,10 @@ def image_gate(provider, model: str | None, privacy: dict[str, bool]) -> ImageGa
 
 async def encode_for_chat(row, provider) -> str | None:
     """One image as a JPEG data URL at the provider's `max_image_px`, or None when its
-    stored path is not inside the datasets folder (refused, and logged by the gate)."""
+    stored path is not inside the datasets folder (refused, and logged by the gate).
+    A file that cannot be read raises as `open_rgb` does (`FileNotFoundError`,
+    `PIL.UnidentifiedImageError`, `PIL.Image.DecompressionBombError`): a caller sending
+    several images catches it per image, so one bad file does not fail the turn."""
     path = contained_path(row.file_path, settings.datasets_dir, context="analyst image", ident=row.id)
     if path is None:
         return None

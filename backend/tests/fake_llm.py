@@ -354,6 +354,8 @@ def _vision_answer(content) -> Reply | None:
     from PIL import Image
 
     with Image.open(io.BytesIO(base64.b64decode(url.split(",", 1)[1]))) as img:
+        if img.size != (256, 256):  # not the check's drawing: nothing to read
+            return None
         rgb = img.convert("RGB")
         r, g, b = rgb.getpixel((128, 128))
         colour = "red" if r >= max(g, b) else "green" if g >= b else "blue"

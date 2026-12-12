@@ -24,17 +24,24 @@ PRIVACY_CATEGORIES: tuple[str, ...] = (
 # `images` was reserved until batch F and the UI left it out of every set it saved, so a
 # set saved before F lacks it and it follows Captions: an image says as much as a caption.
 LATER_CATEGORIES: dict[str, str] = {"sources": "file_names", "prompts": "captions", "images": "captions"}
+# Later categories a set saved without them may narrow but never widen: they follow their
+# kin only where the layer beneath allowed them too. Pixels are the most a chat can send,
+# so a chat's set from before batch F must not turn Images back on over the provider's
+# own "Images off" (the F1 review), nor a billed provider's old set over its default.
+NARROW_ONLY: frozenset[str] = frozenset({"images"})
 
 
 def lay_override(base: dict[str, bool], override: dict | None) -> None:
     """Lay a saved privacy set over `base` in place: its known categories win, and a
-    `LATER_CATEGORIES` entry it lacks follows its kin's value in the result."""
+    `LATER_CATEGORIES` entry it lacks follows its kin's value in the result (for a
+    `NARROW_ONLY` one, only where `base` already had it on)."""
     if not override:
         return
+    beneath = dict(base)
     base.update({k: bool(v) for k, v in override.items() if k in PRIVACY_CATEGORIES})
     for later, kin in LATER_CATEGORIES.items():
         if later not in override:
-            base[later] = base[kin]
+            base[later] = base[kin] and (later not in NARROW_ONLY or beneath.get(later, False))
 
 
 def check_privacy(value: dict[str, bool] | None) -> dict[str, bool] | None:

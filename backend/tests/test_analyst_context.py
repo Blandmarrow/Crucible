@@ -28,6 +28,7 @@ from backend.services.analyst_context import (
     _stratified_positions,
     base_name,
     build_context,
+    effective_privacy,
 )
 from backend.tests.conftest import API, api_env, png_bytes, run, upload_image
 
@@ -440,6 +441,29 @@ def test_a_set_saved_without_images_follows_captions(tmp_path):
                 # Said outright, it is the user's word either way.
                 built = await _build(env, chat_id, {"captions": False, "images": True}, via_provider=via_provider)
                 assert built.privacy["images"] is True
+
+    run(scenario())
+
+
+def test_an_old_chat_set_never_turns_images_on_over_the_provider(tmp_path):
+    """A chat's set saved before batch F follows Captions for Images only where the
+    provider allows Images: the provider's own "Images off" wins over an old chat set
+    with Captions on (the F1 review)."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            _ds, chat_id = await _seed(env)
+            old_chat_set = {c: True for c in PRIVACY_CATEGORIES if c != "images"}
+            async with env.Session() as db:
+                chat = await db.get(Chat, chat_id)
+                provider = await db.get(OpenAIProvider, chat.provider_id)
+                provider.analyst_privacy = {"images": False}
+                chat.privacy = old_chat_set
+                await db.commit()
+                privacy, _source = effective_privacy(provider, chat)
+                assert privacy["images"] is False and privacy["captions"] is True
+                # The chat may still turn it on, by saying so.
+                chat.privacy = old_chat_set | {"images": True}
+                assert effective_privacy(provider, chat)[0]["images"] is True
 
     run(scenario())
 

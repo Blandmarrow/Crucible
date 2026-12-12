@@ -216,9 +216,11 @@ def test_provider_privacy_defaults_override_and_reset(tmp_path):
             assert {c for c, v in r.json()["analyst_privacy_effective"].items() if v} == {"numbers", "images"}
             remote = await _provider(env, "remote", base_url="https://api.example.com/v1",
                                      analyst_privacy={"captions": True})
-            # Prompts and Images came later and follow Captions in a set saved without them.
+            # Prompts came later and follows Captions in a set saved without it. Images
+            # follows Captions too, but never past the layer beneath: a billed provider's
+            # default has it off, so an old set does not turn it on.
             assert {c for c, v in remote["analyst_privacy_effective"].items() if v} == {
-                "numbers", "captions", "prompts", "images"}
+                "numbers", "captions", "prompts"}
 
     run(scenario())
 

@@ -197,5 +197,9 @@ These are decision 21's amendments for the follow-up batches of M12: the review 
   Built with them (F1): **in a privacy set saved before batch F, Images follows Captions**
   (`LATER_CATEGORIES`), approved with the F1 plan on 2026-12-12. Every saved set lacks an
   Images key, since the UI left the reserved box out, and without this a set narrowed to
-  numbers only on a free provider would have switched Images on. The tool probe's streamed
+  numbers only on a free provider would have switched Images on. From the Opus review,
+  **it narrows and never widens**: a set without Images takes Captions' value only where the
+  layer beneath had Images on, so a chat's set from before F cannot turn it on over the
+  provider's own "Images off". Also from the review, the vision check reads the answer
+  past any thinking the server wrote inline. The tool probe's streamed
   round moved to `probe_round.py`, so the vision check is sent on the chat's own path.

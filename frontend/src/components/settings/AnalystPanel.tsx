@@ -421,7 +421,7 @@ function ProviderRow({ provider: p }: { provider: ProviderOut }) {
         <legend className="sr-only">What {p.name} may be sent</legend>
         <div style={{ display: "flex", gap: "6px 16px", flexWrap: "wrap" }}>
           {PRIVACY_CATEGORIES.map((c) => (
-            <label key={c} htmlFor={`${uid}-${c}`} title={PRIVACY_LABELS[c].help} style={{ display: "flex", gap: 6, alignItems: "center", fontSize: 12.5, }}>
+            <label key={c} htmlFor={`${uid}-${c}`} title={PRIVACY_LABELS[c].help} style={{ display: "flex", gap: 6, alignItems: "center", fontSize: 12.5 }}>
               <input
                 id={`${uid}-${c}`}
                 type="checkbox"

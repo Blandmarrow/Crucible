@@ -50,8 +50,9 @@ What a chat may send is decided by, in order:
 **A category added later follows its kin in a set saved without it.** Both overrides are laid
 on by `schemas.chat.lay_override`. A saved set that lacks a `LATER_CATEGORIES` entry
 (`sources`, added 2026-12-10, follows `file_names`; `prompts`, added 2026-12-11 in batch B,
-follows `captions`; `images`, unreserved in batch F1, follows `captions` too) gives it the
-value of its kin, not the default:
+follows `captions`; `images`, unreserved in batch F1, follows `captions` too, but only where
+the layer beneath allowed it, [images.md](images.md) § The gates) gives it the value of its
+kin, not the default:
 the UI saves the whole set, so every set saved before Sources lacks it, and the free default
 would have switched Sources on in a set the user had narrowed to numbers only. With no saved
 set the default applies as for any category. The next toggle saves the newcomer outright.

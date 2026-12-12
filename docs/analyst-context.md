@@ -27,7 +27,9 @@ lets you choose what this chat may share:
 A provider marked **billed** gets only Numbers by default, and a free one gets everything.
 Sources, Prompts and Images came later: a provider or chat whose boxes you had already
 changed starts with Sources set the same as its File names box, and Prompts and Images as
-its Captions box.
+its Captions box. Images is never switched on that way where it was off before: an older
+chat choice does not turn it on over a provider set to send no images, and a billed
+provider stays off.
 With Numbers alone the analyst sees the findings but not your goal or your notes, so its
 advice is more generic and it cannot act on a note by number. Turn on **Name and goal** and
 **Notes** if you are happy to send them.

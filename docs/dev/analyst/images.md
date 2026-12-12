@@ -44,7 +44,11 @@ last gate and arrive with F2 and F3. The preview route returns the gate as
 on for a free one when nothing is saved. Until batch F it was reserved, and the UI left
 it out of every set it saved, so **a set saved before F follows Captions**
 (`LATER_CATEGORIES`): a set narrowed to numbers only must not switch Images on. An image
-says as much about a dataset as a caption does, which is why Captions is its kin. The
+says as much about a dataset as a caption does, which is why Captions is its kin. **It
+narrows and never widens** (`NARROW_ONLY`): a set without Images gives it Captions' value
+only where the layer beneath had it on, so a chat's set from before F cannot turn Images
+on over the provider's own "Images off", nor a billed provider's old set over its default
+(the F1 review; Sources and Prompts keep the plain rule). The
 category says whether the user allows images; whether an image can go at all is the
 gate's question, so the box can be on while the line under it says why nothing would go.
 
@@ -65,6 +69,9 @@ pass does not count: a model that cannot see can still answer "yes".
   question (the order the logprobs probe proved on local servers), sent through
   `probe_round.round_trip`, the streamed path the chat uses. No tools, no system message,
   no temperature, the provider's Max tokens.
+- **Thinking written inline is cut first** (`yes_no_logprobs.answer_after_thinking`, the
+  caption check's cut): only the text past the last `</think>` or channel marker is read,
+  and a reply still thinking when Max tokens ran out is the 502 case, not a wrong answer.
 - **The read** (`read_answer`): the drawn colour and no other of the three, and a word for
   the drawn shape and none for another. A shape's words are lenient ("disc", "oval",
   "rectangle"), since a model fails only by naming the wrong one or two.
@@ -97,8 +104,20 @@ that carries no metadata, so no EXIF or GPS block goes with it. `image_part` wra
 as a content part. Pixels go out only through `build_context` and `render_tool_result`,
 CLAUDE.md's invariant; a text tool item may not carry the Images category.
 
+A file that cannot be read raises as `open_rgb` does; a caller sending several images
+catches it per image, so one bad file does not fail the turn.
+
 `IMAGE_TOKENS` (1,000, the caption check's figure) is what one image counts for in the
 context meter and a billed budget's pre-check; the server's usage still decides the budget.
+
+## The live check (2026-12-12)
+
+On a throwaway instance with Gemini 2.5 Flash (Send images ticked, since it is remote and
+billed), **Check vision** passed in 1.6 s: "Passed: the model named the red square." A chat
+on it then read the gate in each state through `preview-context`: Images off by the billed
+default (`privacy`), sendable once the chat turned Images on, `send_images` with the
+switch off, and `unchecked` for another model on the same provider. A local model was not
+checked: the GPU was busy, and an LM Studio run waits for an idle one.
 
 ## Tests
 

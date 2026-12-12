@@ -54,7 +54,7 @@ export interface ToolProbe {
 
 export type LogprobsProbe = ToolProbe & { thinking: "off" | "on" | null };
 
-/** Whether a model could name a red square it was shown. */
+/** Whether a model could name the colour and shape of a drawn image it was shown. */
 export type VisionProbe = ToolProbe;
 
 export interface ProviderCreate {
@@ -107,7 +107,7 @@ export const providersApi = {
   probeLogprobs: (id: string, model?: string) =>
     client.post<LogprobsProbe & { model: string }>(`/providers/${id}/probe-logprobs`, model ? { model } : {}, { timeout: 330_000 })
       .then((r) => r.data),
-  /** One image question (a red square); a 502 is "no verdict", a 409 says why it could not
+  /** One image question (a random coloured shape); a 502 is "no verdict", a 409 says why it could not
    *  run (images off for the provider, already running, budget). */
   probeVision: (id: string, model?: string) =>
     client.post<VisionProbe & { model: string }>(`/providers/${id}/probe-vision`, model ? { model } : {}, { timeout: 330_000 })

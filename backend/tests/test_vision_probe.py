@@ -12,6 +12,7 @@ import pytest
 from PIL import Image
 from sqlalchemy import select
 
+from backend.ml import yes_no_logprobs
 from backend.models import LlmUsage, OpenAIProvider
 from backend.schemas.openai_provider import vision_entries, vision_verdict
 from backend.services import vision_probe
@@ -57,6 +58,18 @@ def test_read_answer(answer, ok):
     assert vision_probe.read_answer(answer, "red", "square") is ok
 
 
+@pytest.mark.parametrize("text,answer", [
+    ("Red square", "Red square"),
+    ("<think>red... not a square, a circle? no, square</think>Red square", "Red square"),
+    ("<think>still going, red or blue", None),
+    ("<|channel|>analysis<|message|>red or blue<|end|><|start|>assistant<|channel|>final<|message|>Red square",
+     "Red square"),
+    ("<|channel|>analysis<|message|>red or blue, circle", None),
+])
+def test_the_answer_is_read_past_inline_thinking(text, answer):
+    assert yes_no_logprobs.answer_after_thinking(text) == answer
+
+
 def test_vision_verdict_tells_unchecked_from_failed():
     row = NS(vision_probe={"a": {"ok": True}, "b": {"ok": False}, "c": "junk", "d": {"ok": 1}})
     assert vision_verdict(row, "a") is True
@@ -96,6 +109,19 @@ async def _usage(env) -> list[LlmUsage]:
         return list((await db.execute(select(LlmUsage).order_by(LlmUsage.id))).scalars().all())
 
 
+def test_a_model_that_thinks_inline_before_answering_passes(fake_llm, tmp_path, monkeypatch):
+    monkeypatch.setattr(vision_probe, "_pick", lambda: ("green", "triangle"))
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            p = await _provider(env)
+            fake_llm.replies.append(Reply(text="<think>green... a square? no, three sides</think>Green triangle"))
+            r = await _probe(env, p["id"])
+            assert r.json()["ok"] is True and r.json()["detail"] == "Passed: the model named the green triangle."
+
+    run(scenario())
+
+
 def test_a_model_that_sees_passes(fake_llm, tmp_path):
     async def scenario():
         async with api_env(tmp_path) as env:
@@ -131,6 +157,9 @@ def test_each_way_of_failing_is_stored(fake_llm, tmp_path, monkeypatch):
         (Reply(text="Red triangle"), "answered"),
         (Reply(text="I'm sorry, I can't view images. " * 5), "…\" for a red square"),
         (Reply(text="   "), "gave no answer for a red square"),
+        # Thinking written inline is not the answer: two shapes in it do not fail a model
+        # whose answer names one, and the answer alone is judged.
+        (Reply(text="<think>a red square? or a circle</think>Blue circle"), 'answered "Blue circle"'),
         (Reply(status=400, error={"error": {"message": f"image input is not supported ({SECRET})",
                                             "type": "invalid_request_error", "param": None, "code": None}}),
          "refused a request with an image"),
@@ -163,10 +192,12 @@ def test_no_verdict_stores_nothing(fake_llm, tmp_path):
                 r = await _probe(env, p["id"])
                 assert r.status_code == 502
                 assert SECRET not in r.text and "***" in r.text
-            # Cut off at Max tokens before answering: raise Max tokens, not a verdict.
-            fake_llm.replies.append(Reply(text="", finish_reason="length"))
-            r = await _probe(env, p["id"])
-            assert r.status_code == 502 and "Max tokens" in r.json()["detail"]
+            # Cut off at Max tokens before answering: raise Max tokens, not a verdict. So
+            # is a reply still thinking inline when Max tokens ran out.
+            for text in ("", "<think>red, or is it a circle, or"):
+                fake_llm.replies.append(Reply(text=text, finish_reason="length"))
+                r = await _probe(env, p["id"])
+                assert r.status_code == 502 and "Max tokens" in r.json()["detail"]
             assert (await _row(env, p["id"])).vision_probe is None
 
     run(scenario())

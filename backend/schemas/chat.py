@@ -449,6 +449,9 @@ class PreviewOut(BaseModel):
     # None when the chat has no provider yet.
     context: ContextOut | None = None
     images: ImagesOut
+    # Attached ids left out because they are not images of the chat's dataset (deleted or
+    # moved since): the page takes them out of the draft (batch F2).
+    dropped_images: list[str] = Field(default_factory=list)
 
 
 class SendRequest(BaseModel):

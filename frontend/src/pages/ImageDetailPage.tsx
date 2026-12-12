@@ -26,7 +26,7 @@ import { useJobStore } from "../store/jobStore";
 import { useSelectionStore } from "../store/selectionStore";
 import { useOpenBeside } from "../hooks/useOpenBeside";
 import { useOpenChatBeside } from "../hooks/useOpenChatBeside";
-import { useChatStore } from "../store/chatStore";
+import { MAX_ATTACHED, useChatStore } from "../store/chatStore";
 import { compareUrl, compareView, COMPARE_MAX } from "../utils/compare";
 import MenuButton from "../components/common/MenuButton";
 import type { ContextMenuAction } from "../components/common/ContextMenu";
@@ -1871,7 +1871,7 @@ export default function ImageDetailPage() {
               data-testid="ask-analyst-button"
               onClick={() => {
                 const left = attachToChat(datasetId, [imageId]);
-                if (left > 0) toast("8 images fit in one message; this one was not attached.");
+                if (left > 0) toast(`${MAX_ATTACHED} images fit in one message; this one was not attached.`);
                 openChatBeside(datasetId);
               }}
               title="Attach this image to a message to the analyst"

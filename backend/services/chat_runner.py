@@ -47,7 +47,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.ml import openai_compat_captioner
 from backend.ml.chat_stream import ChatStreamError, stream_chat
 from backend.models import Chat, ChatMessage, ChatToolCall, Dataset, LlmUsage, OpenAIProvider
-from backend.schemas.chat import BudgetOut, ChatMessageOut, ContextOut, ToolCallOut
+from backend.schemas.chat import BudgetOut, CategoryManifest, ChatMessageOut, ContextOut, ToolCallOut
 from backend.schemas.openai_provider import provider_is_billed
 from backend.services import (
     analyst_actions,
@@ -338,7 +338,7 @@ async def _start(
     window = (await context_window.detect(provider, model)).tokens
     # Every attached image must be in the chat's dataset (batch F2); refused before
     # anything is stored.
-    image_ids = await analyst_images.check_attachable(db, chat.dataset_id, image_ids)
+    image_ids, _gone = await analyst_images.check_attachable(db, chat.dataset_id, image_ids)
     preview = await build_context(db, chat, draft=content, window=window, draft_images=image_ids)
     budget = await budget_status(db, chat, provider, send_estimate(preview.manifest.estimated_tokens, provider))
     if budget.would_exceed:
@@ -364,6 +364,15 @@ async def _start(
     await db.commit()
 
     built = await build_context(db, chat, window=window)
+    # An image part becomes its pixels only now (`analyst_images.materialize`), so the
+    # preview never carries them; before the reply row, so no await sits between
+    # registering the run and starting its task, and so the manifest records only the
+    # images that really went: a later turn tells the model it saw those.
+    messages, unread = await analyst_images.materialize(db, [m.model_dump() for m in built.messages], provider)
+    if unread:
+        sent = [n for n in built.manifest.images_sent if n not in unread]
+        built.manifest.images_sent = sent
+        built.manifest.categories["images"] = CategoryManifest(sent=bool(sent), items=len(sent))
     reply = ChatMessage(
         chat_id=chat.id, seq=next_seq + 1, role="assistant", content="", status="partial", model=model,
         context_manifest=built.manifest.model_dump(),
@@ -375,9 +384,6 @@ async def _start(
     cfg = provider_snapshot(provider)
     run = _Run(chat_id=chat.id, dataset_id=chat.dataset_id, message_id=reply.id, user_message_id=user_msg.id)
     _runs[reply.id] = run
-    # An image part becomes its pixels only now (`analyst_images.materialize`), so the
-    # stored manifest and the preview never carry them.
-    messages = await analyst_images.materialize(db, [m.model_dump() for m in built.messages], provider)
     run.task = asyncio.create_task(
         _execute(run, cfg, model, messages, built.tools, built.privacy, window, built.sizing))
     return run

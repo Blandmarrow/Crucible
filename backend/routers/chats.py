@@ -151,7 +151,7 @@ async def preview_context(chat_id: str, body: PreviewRequest, db: AsyncSession =
     provider = await db.get(OpenAIProvider, chat.provider_id) if chat.provider_id else None
     # Before the build, as the send asks it: the window sizes the history the build keeps.
     window = await context_window.detect(provider, chat.model or provider.default_model or None) if provider else None
-    draft_images = await analyst_images.check_attachable(db, chat.dataset_id, body.image_ids)
+    draft_images, gone = await analyst_images.check_attachable(db, chat.dataset_id, body.image_ids, strict=False)
     built = await build_context(db, chat, draft=body.draft, window=window.tokens if window else None,
                                 draft_images=draft_images)
     estimate = chat_runner.send_estimate(built.manifest.estimated_tokens, provider)
@@ -164,7 +164,8 @@ async def preview_context(chat_id: str, body: PreviewRequest, db: AsyncSession =
     reason = analyst_images.image_gate(provider, chat.model or (provider.default_model if provider else None),
                                        built.privacy)
     return PreviewOut(messages=built.messages, manifest=built.manifest, privacy=built.privacy, budget=budget,
-                      context=context, images=ImagesOut(sendable=reason is None, reason=reason))
+                      context=context, images=ImagesOut(sendable=reason is None, reason=reason),
+                      dropped_images=gone)
 
 
 def _event_stream(run: "chat_runner._Run") -> EventSourceResponse:

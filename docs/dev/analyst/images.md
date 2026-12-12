@@ -60,7 +60,8 @@ gate's question, so the box can be on while the line under it says why nothing w
 **History.** A reply whose manifest says it sent images is withheld once Images is off, by
 the rule that withholds a reply for any category ([chat.md](chat.md) § History). A reply
 with no manifest counts as having seen every category but images, since no reply before
-batch F could see them. In F1 every manifest records `images.sent = False`.
+batch F could see them. A reply's manifest records `images.sent` as true only when its send
+carried pixels (§ Attachments).
 
 ## The vision check
 
@@ -129,17 +130,24 @@ of the chat's dataset to a message; the model sees their pixels with that messag
   messages after the newest reply the model wrote **pending**: a failed reply leaves them
   pending, so the next send shows them again. Only pending images go, at most 8 in one
   send, and only past `image_gate`. Every message with attachments carries a line of
-  Crucible's words under its text: "Attached: [[image:3]], [[image:4]] (shown below).",
-  "Attached: [[image:3]] (not shown to you: <reason>)." when a gate is shut (ruling 3:
-  the number still works), or "Attached earlier: … (shown with that message, not sent
-  again)." (ruling 10). An image gone from the dataset is named as gone.
+  Crucible's words under its text, saying what is true of each image: "Attached:
+  [[image:3]], [[image:4]] (shown below).", "(not shown to you: <reason>)" when a gate is
+  shut (ruling 3: the number still works), "(not shown: past the limit of 8 images in one
+  message)" when failed replies left more than 8 pending, or "(no longer in the
+  dataset)". An earlier message's line reads the reply that answered it: "Attached
+  earlier: [[image:3]] (shown with that message, not sent again)" only for a number in
+  that reply's `images_sent`, else "(never shown to you)", so a model is never told it saw
+  an image that was held back or could not be read (the F2 review).
 - **Parts, then pixels.** The images that go ride on the newest user message: its text,
   then per image a text part `[[image:N]]` and an `ImagePart` naming the number and id.
   `ContextMessage.content` is a string or such a list, and `.text()` reads its text.
   `build_context` decides what goes; `chat_runner._start` turns each image part into its
-  pixels only at the end, with `analyst_images.materialize`, so the preview and the stored
-  manifest never carry base64. A missing row, an out-of-tree path or a file that raises
-  becomes "(image N could not be read)", and the turn goes on.
+  pixels with `analyst_images.materialize`, after the build and **before the reply row**,
+  so the preview and the stored manifest never carry base64, no await sits between
+  registering the run and starting its task, and the manifest's `images_sent` drops the
+  numbers that could not be read. A missing row, an out-of-tree path or a file that raises
+  becomes "(image N could not be read)", and the turn goes on; nothing but a cancellation
+  leaves `materialize`.
 - **Counting.** The manifest records `images_sent` and `categories["images"]` (items, no
   chars); `estimated_tokens` adds `IMAGE_TOKENS` per image, and sizing reserves the same
   before it sizes the history. Every request-size estimate goes through
@@ -148,10 +156,13 @@ of the chat's dataset to a message; the model sees their pixels with that messag
   the budget check between rounds.
 - **The preview.** `PreviewRequest.image_ids` shows a draft's images before the send, under
   the numbers a send would give (`peek_numbers`, which writes nothing), even before any
-  text is typed. "What gets sent" draws an image part as its thumbnail.
+  text is typed. "What gets sent" draws an image part as its thumbnail. An attached id no
+  longer in the dataset (deleted or moved since) is a 422 on the send, but the preview
+  leaves it out and names it in `dropped_images`, and the page takes it out of the draft
+  with a notice, rather than every send failing on it.
 - **The page.** `chatStore.attached` holds the images waiting for a dataset's next
-  message (not one chat's), deduped and capped at 8, not persisted, cleared when a send is
-  accepted. **Ask the analyst**, on the gallery's selection bar (`ask-analyst`, shown by
+  message (not one chat's), deduped and capped at 8, not persisted; an accepted send takes
+  out the images it carried, and only those. **Ask the analyst**, on the gallery's selection bar (`ask-analyst`, shown by
   default, so `hydrateSelectionBar` appends it to a saved bar too) and on the image detail
   page, adds to it and opens the chat beside through `useOpenChatBeside`, which focuses a
   chat pane already on that dataset. The bar's button is disabled past 8 or across
@@ -176,4 +187,9 @@ double-click, the budget, model choice, the clear on a server change, malformed 
 stripped metadata and refusal outside the tree), `test_analyst_context.py` (Images changes
 no context text in F1, follows Captions in an older set, and withholds only a reply that
 saw images) and `test_chats_http.py` (the defaults, the 422 lifted, the preview's gate).
-The e2e journey is `frontend/e2e/chat-images.spec.ts`.
+Attachments: `backend/tests/test_chat_attachments.py` (numbers and refs, the request's
+parts and size, sent once, each shut gate, refusals, the preview's peeked numbers and
+dropped ids, a failed reply leaving images pending, the 8 cap across messages, a file
+that cannot be read, never-shown images named so later, the request-size count, Images
+off withholding the reply). The e2e journeys are `frontend/e2e/chat-images.spec.ts` and
+`frontend/e2e/chat-attach.spec.ts`.

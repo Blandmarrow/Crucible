@@ -96,26 +96,37 @@ def image_part(url: str) -> dict:
     return {"type": "image_url", "image_url": {"url": url}}
 
 
-async def check_attachable(db: AsyncSession, dataset_id: str, image_ids: list[str]) -> list[str]:
-    """The ids, once each and in order, after proving every one is an image in this
-    dataset (422 otherwise: an image from another dataset is refused, ruling 5)."""
+async def check_attachable(
+    db: AsyncSession, dataset_id: str, image_ids: list[str], *, strict: bool = True,
+) -> tuple[list[str], list[str]]:
+    """(the ids that are images of this dataset, once each and in order; the ones that
+    are not). The send is `strict`: one that is not is a 422, so nothing is stored (an
+    image from another dataset is refused, ruling 5). The preview drops them and names
+    them, so the page can take an image deleted or moved since it was attached out of
+    the draft, rather than every send failing on it."""
     ids = list(dict.fromkeys(image_ids))
     if len(ids) > MAX_ATTACHED_IMAGES:
         raise HTTPException(422, f"Attach at most {MAX_ATTACHED_IMAGES} images to one message.")
     if not ids:
-        return []
+        return [], []
     found = set((await db.execute(
         select(Image.id).where(Image.id.in_(ids), Image.dataset_id == dataset_id))).scalars().all())
-    if len(found) < len(ids):
-        raise HTTPException(422, "An attached image is not in this chat's dataset.")
-    return ids
+    gone = [i for i in ids if i not in found]
+    if gone and strict:
+        n = len(gone)
+        raise HTTPException(422, (
+            f"{n} attached image{'s are' if n > 1 else ' is'} no longer in this chat's dataset. "
+            "Remove it from the message and send again."))
+    return [i for i in ids if i in found], gone
 
 
-async def materialize(db: AsyncSession, messages: list[dict], provider) -> list[dict]:
+async def materialize(db: AsyncSession, messages: list[dict], provider) -> tuple[list[dict], set[int]]:
     """The request's messages with each image part (`schemas.chat.ImagePart`, dumped)
-    turned into its pixels, at send time. A part whose image is gone, whose path is not
-    inside the datasets folder or whose file cannot be read becomes a line saying so, so
-    one bad file never fails the turn. `messages` is changed in place and returned."""
+    turned into its pixels, at send time, and the numbers that could not be. A part whose
+    image is gone, whose path is not inside the datasets folder or whose file cannot be
+    read becomes a line saying so, so one bad file never fails the turn; nothing but a
+    cancellation leaves this function. `messages` is changed in place."""
+    unread: set[int] = set()
     for m in messages:
         content = m.get("content")
         if not isinstance(content, list):
@@ -126,16 +137,20 @@ async def materialize(db: AsyncSession, messages: list[dict], provider) -> list[
                 out.append(part)
                 continue
             n = part["number"]
-            row = await db.get(Image, part["image_id"])
             url = None
-            if row is not None:
-                try:
+            try:
+                row = await db.get(Image, part["image_id"])
+                if row is not None:
                     url = await encode_for_chat(row, provider)
-                except Exception:  # noqa: BLE001 — a missing or broken file is one image, not the turn
-                    logger.warning("Analyst image %s could not be read", part["image_id"], exc_info=True)
-            out.append(image_part(url) if url else {"type": "text", "text": f"(image {n} could not be read)"})
+            except Exception:  # noqa: BLE001 — a missing or broken file is one image, not the turn
+                logger.warning("Analyst image %s could not be read", part["image_id"], exc_info=True)
+            if url:
+                out.append(image_part(url))
+            else:
+                unread.add(n)
+                out.append({"type": "text", "text": f"(image {n} could not be read)"})
         m["content"] = out
-    return messages
+    return messages, unread
 
 
 def request_chars(messages: list[dict]) -> int:

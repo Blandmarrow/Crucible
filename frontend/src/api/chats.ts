@@ -323,6 +323,9 @@ export interface ContextPreview {
   /** Whether images could be sent to this chat's model, and if not, why. `reason` is null
    *  exactly when `sendable` is true. */
   images: { sendable: boolean; reason: ImagesReason | null };
+  /** Attached ids left out because they are no longer images of the chat's dataset
+   *  (deleted or moved since they were attached); the page takes them out of the draft. */
+  dropped_images: string[];
 }
 
 export type ImagesReason = "no_provider" | "privacy" | "send_images" | "unchecked" | "failed";

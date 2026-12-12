@@ -813,9 +813,11 @@ async def _attachments(
     some (by row id), the images whose pixels go as `(number, image id)`, and the draft's
     line. **Pending** images are those on user messages after the newest reply the model
     wrote (a failed reply leaves them pending, so a resend shows them again) and the
-    draft's: only they may go, once (ruling 10), and only past `image_gate` (ruling 1);
-    a shut gate leaves the number and says why (ruling 3). An image gone from the dataset
-    is named as gone. At most `MAX_ATTACHED_IMAGES` go in one send."""
+    draft's: only they may go, once (ruling 10), only past `image_gate` (ruling 1), and at
+    most `MAX_ATTACHED_IMAGES` in one send. Each line says what is true of each image:
+    shown below; not shown, and why (ruling 3: the number still works); shown with its
+    message before, read from the answering reply's `images_sent`, or never shown; or no
+    longer in the dataset."""
     from backend.schemas.chat import MAX_ATTACHED_IMAGES
     from backend.services import analyst_refs
     from backend.services.analyst_images import NOT_SHOWN, image_gate
@@ -823,37 +825,59 @@ async def _attachments(
     with_images = [m for m in rows if m.role == "user" and m.attachments]
     if not with_images and not draft_images:
         return {}, [], ""
-    answered = max((m.seq for m in rows if m.role == "assistant" and m.content.strip()
-                    and m.status in ("complete", "partial", "cancelled")), default=-1)
+    replies = [m for m in rows if m.role == "assistant" and m.content.strip()
+               and m.status in ("complete", "partial", "cancelled")]
+    answered = max((m.seq for m in replies), default=-1)
     numbers = sorted({n for m in with_images for n in m.attachments if isinstance(n, int)})
     live = dict(await analyst_refs.resolve_images(db, chat.id, chat.dataset_id, numbers))
     draft_numbers = await analyst_refs.peek_numbers(db, chat.id, list(draft_images))
     live.update({n: i for i, n in draft_numbers.items()})
     gate = image_gate(provider, model, privacy)
 
-    def line(ns: list[int], is_pending: bool) -> str:
-        named = ", ".join(f"[[image:{n}]]" + ("" if n in live else " (no longer in the dataset)") for n in ns)
-        if not is_pending:
-            return f"Attached earlier: {named} (shown with that message, not sent again)."
-        if gate is None:
-            return f"Attached: {named} (shown below)."
-        return f"Attached: {named} (not shown to you: {NOT_SHOWN[gate]})."
+    def ns_of(m: ChatMessage) -> list[int]:
+        return [n for n in m.attachments if isinstance(n, int)]
 
-    lines: dict[int, str] = {}
-    pending: list[int] = []
-    for m in with_images:
-        ns = [n for n in m.attachments if isinstance(n, int)]
-        is_pending = m.seq > answered
-        lines[m.id] = line(ns, is_pending)
-        if is_pending:
-            pending += ns
+    pending = [n for m in with_images if m.seq > answered for n in ns_of(m)]
     draft_ns = [draft_numbers[i] for i in dict.fromkeys(draft_images)]
-    draft_line = line(draft_ns, True) if draft_ns else ""
     pending += draft_ns
     pixels: list[tuple[int, str]] = []
     if gate is None:
         go = [n for n in dict.fromkeys(pending) if n in live]
         pixels = [(n, live[n]) for n in go[-MAX_ATTACHED_IMAGES:]]
+    going = {n for n, _ in pixels}
+
+    def line(ns: list[int], status) -> str:
+        # Images that share a status share a clause, in the order attached.
+        groups: dict[str, list[int]] = {}
+        for n in ns:
+            groups.setdefault(status(n), []).append(n)
+        clauses = [", ".join(f"[[image:{n}]]" for n in group) + f" ({why})" for why, group in groups.items()]
+        return "; ".join(clauses) + "."
+
+    def pending_status(n: int) -> str:
+        if n not in live:
+            return "no longer in the dataset"
+        if gate is not None:
+            return f"not shown to you: {NOT_SHOWN[gate]}"
+        if n in going:
+            return "shown below"
+        return f"not shown: past the limit of {MAX_ATTACHED_IMAGES} images in one message"
+
+    lines: dict[int, str] = {}
+    for m in with_images:
+        if m.seq > answered:
+            lines[m.id] = "Attached: " + line(ns_of(m), pending_status)
+            continue
+        reply = next((r for r in replies if r.seq > m.seq), None)
+        shown = set(((reply.context_manifest or {}).get("images_sent") or []) if reply else [])
+
+        def earlier_status(n: int, shown=shown) -> str:
+            if n not in live:
+                return "no longer in the dataset"
+            return "shown with that message, not sent again" if n in shown else "never shown to you"
+
+        lines[m.id] = "Attached earlier: " + line(ns_of(m), earlier_status)
+    draft_line = "Attached: " + line(draft_ns, pending_status) if draft_ns else ""
     return lines, pixels, draft_line
 
 

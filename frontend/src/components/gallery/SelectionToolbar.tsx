@@ -613,6 +613,7 @@ export default function SelectionToolbar({ datasetId, subfolders = [] }: Props) 
   const ownIds = idsByDataset.find(([dsId]) => dsId === datasetId)?.[1] ?? [];
   const askAnalystTitle =
     idsByDataset.length > 1 ? "Ask the analyst about one dataset's images at a time"
+    : ownIds.length === 0 ? "These images are in another dataset: ask about them from that dataset's gallery"
     : ownIds.length > MAX_ATTACHED ? `Select up to ${MAX_ATTACHED} images to show the analyst`
     : "Attach the selected images to a message to the analyst";
   const compareTitle =

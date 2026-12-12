@@ -149,7 +149,6 @@ function ChatView({ chat, datasetId, providers, onDeleted }: {
   const [draft, setDraft] = useState("");
   const attachedIds = useChatStore((s) => s.attached[datasetId]) ?? NO_IDS;
   const detach = useChatStore((s) => s.detach);
-  const clearAttached = useChatStore((s) => s.clearAttached);
   const [showContext, setShowContext] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   // A finding's images, or an action card's scope as it is now.
@@ -179,6 +178,14 @@ function ChatView({ chat, datasetId, providers, onDeleted }: {
     enabled: !!chat.provider_id || showContext,
     retry: false,
   });
+  // An attached image deleted or moved since leaves the draft, rather than every send
+  // failing on it; the preview names it.
+  useEffect(() => {
+    const gone = preview?.dropped_images ?? [];
+    if (!gone.length) return;
+    for (const id of gone) detach(datasetId, id);
+    toast(`${gone.length === 1 ? "An attached image is" : `${gone.length} attached images are`} no longer in this dataset, so ${gone.length === 1 ? "it was" : "they were"} removed from the message.`);
+  }, [preview?.dropped_images, datasetId, detach]);
 
   // A reply still being written when the chat opened (a reload, another tab): pick
   // its stream back up. `resumeReply` does this once per reply.
@@ -294,8 +301,11 @@ function ChatView({ chat, datasetId, providers, onDeleted }: {
         draft={draft}
         onDraft={setDraft}
         onSend={async (text) => {
-          const ok = await sendMessage(qc, datasetId, chat.id, text, attachedIds);
-          if (ok) clearAttached(datasetId);
+          // Only the images this send carried leave the draft: ones attached from the
+          // gallery while it was being accepted wait for the next message.
+          const sent = attachedIds;
+          const ok = await sendMessage(qc, datasetId, chat.id, text, sent);
+          if (ok) for (const id of sent) detach(datasetId, id);
           return ok;
         }}
         attached={attachedIds}

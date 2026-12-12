@@ -174,8 +174,16 @@ def test_refusals_store_nothing(fake_llm, tmp_path):
             for image_ids in ([stranger], ids + ["nope"], ["a", "b", "c", "d", "e", "f", "g", "h", "i"]):
                 r, _ = await _send(env, chat_id, image_ids=image_ids)
                 assert r.status_code == 422, image_ids
-                r = await env.client.post(f"{API}/chats/{chat_id}/preview-context", json={"image_ids": image_ids})
-                assert r.status_code == 422, image_ids
+            assert "no longer in this chat's dataset" in (await _send(env, chat_id, image_ids=[stranger]))[0].text
+            # The preview drops an image that is not in the dataset and names it, so the
+            # page can take it out of the draft; past 8 is still refused.
+            r = await env.client.post(f"{API}/chats/{chat_id}/preview-context",
+                                      json={"image_ids": [ids[0], stranger, "nope"]})
+            assert r.status_code == 200 and r.json()["dropped_images"] == [stranger, "nope"]
+            assert [p["image_id"] for p in r.json()["messages"][-1]["content"] if p["type"] == "image"] == [ids[0]]
+            r = await env.client.post(f"{API}/chats/{chat_id}/preview-context",
+                                      json={"image_ids": list("abcdefghi")})
+            assert r.status_code == 422
             assert await _rows(env, chat_id) == []
             assert len(fake_llm.requests) == sent
 
@@ -244,6 +252,14 @@ def test_a_file_that_cannot_be_read_does_not_fail_the_turn(fake_llm, tmp_path):
             parts = _parts(_last_chat_request(fake_llm))
             assert {"type": "text", "text": "(image 1 could not be read)"} in parts
             assert sum(p["type"] == "image_url" for p in parts) == 1
+            # The reply records only the image that went, so a later turn tells the model
+            # it never saw image 1.
+            reply = (await _rows(env, chat_id))[-1]
+            assert reply.context_manifest["images_sent"] == [2]
+            await _send(env, chat_id, "And now?")
+            history = "\n".join(m["content"] for m in _last_chat_request(fake_llm)["messages"])
+            assert ("Attached earlier: [[image:1]] (never shown to you); "
+                    "[[image:2]] (shown with that message, not sent again).") in history
 
     run(scenario())
 
@@ -269,5 +285,44 @@ def test_images_off_later_withholds_the_reply_that_saw_them(fake_llm, tmp_path):
             await _send(env, chat_id, "Go on.")
             history = [m["content"] for m in _last_chat_request(fake_llm)["messages"]]
             assert WITHHELD_REPLY in history and "A blue thing and a teal thing." not in history
+
+    run(scenario())
+
+
+def test_an_image_never_shown_is_not_called_shown_later(fake_llm, tmp_path):
+    """Sent while a gate was shut, then the gate opens: the next turn says the model
+    never saw it, not that it was shown (the F2 review)."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            _ds, _p, chat_id, ids = await _setup(env, vision=False)
+            await _send(env, chat_id, image_ids=ids[:1])
+            r = await env.client.post(f"{API}/providers/{_p['id']}/probe-vision", json={})
+            assert r.json()["ok"] is True
+            await _send(env, chat_id, "What is in image 1?")
+            req = _last_chat_request(fake_llm)
+            assert all(isinstance(m["content"], str) for m in req["messages"])
+            assert "Attached earlier: [[image:1]] (never shown to you)." in "\n".join(
+                m["content"] for m in req["messages"])
+
+    run(scenario())
+
+
+def test_the_cap_across_pending_messages_says_what_it_held_back(fake_llm, tmp_path):
+    """Two messages whose replies failed leave 12 images pending: the newest 8 go, and
+    the lines say so for the rest instead of "shown below"."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            _ds, _p, chat_id, ids = await _setup(env, images=12)
+            for chunk in (ids[:6], ids[6:]):
+                fake_llm.replies.append(Reply(status=500, error={"error": {
+                    "message": "boom", "type": "x", "param": None, "code": None}}))
+                await _send(env, chat_id, image_ids=chunk)
+            await _send(env, chat_id, "Try again.")
+            parts = _parts(_last_chat_request(fake_llm))
+            assert sum(p["type"] == "image_url" for p in parts) == 8
+            text = parts[0]["text"]
+            assert "[[image:1]], [[image:2]], [[image:3]], [[image:4]] (not shown: past the limit of 8" in text
+            assert "[[image:5]], [[image:6]] (shown below)" in text
+            assert (await _rows(env, chat_id))[-1].context_manifest["images_sent"] == list(range(5, 13))
 
     run(scenario())

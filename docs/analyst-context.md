@@ -22,11 +22,12 @@ lets you choose what this chat may share:
 | File names | The file names of the same sample, and the file name and subfolder of an image the analyst looks at. A full folder path is never sent |
 | Sources | Where images came from: source names and custom license text, only when the analyst looks up image sources or one image. Source links and attributions are never sent |
 | Prompts | The generation prompts stored with an image, only when the analyst looks at that image |
-| Images | Never sent. The chat reads captions, not pixels. Only the [caption check](analyst.md#checking-captions-against-images) sends images, when the provider's **Send images** is on |
+| Images | Pictures from this dataset, for the analyst to look at. The box says whether you allow them. They go only when the provider's **Send images** is on and the chat's model has passed **Check vision**, and the line under the box says whether they could go now, or why not |
 
 A provider marked **billed** gets only Numbers by default, and a free one gets everything.
-Sources and Prompts came later: a provider or chat whose boxes you had already changed
-starts with Sources set the same as its File names box, and Prompts as its Captions box.
+Sources, Prompts and Images came later: a provider or chat whose boxes you had already
+changed starts with Sources set the same as its File names box, and Prompts and Images as
+its Captions box.
 With Numbers alone the analyst sees the findings but not your goal or your notes, so its
 advice is more generic and it cannot act on a note by number. Turn on **Name and goal** and
 **Notes** if you are happy to send them.

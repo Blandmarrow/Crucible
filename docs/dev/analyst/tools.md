@@ -65,7 +65,8 @@ one reader: true only for a stored pass. Never probed, or failed, means the chat
 model without tools, as in phase 2.
 
 `POST /providers/{id}/probe-tools` with an optional `model` (default: the provider's)
-runs `services/tool_probe.py::probe`. It is one scripted round trip in two calls, the same
+runs `services/tool_probe.py::probe`. Its streamed round is `services/probe_round.py`,
+which the vision check shares ([images.md](images.md) § The vision check). It is one scripted round trip in two calls, the same
 loop the chat will run:
 
 1. Offer one tool, `crucible_echo(word)`, and ask the model to call it with the word

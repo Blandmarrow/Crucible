@@ -14,6 +14,7 @@ This file covers OpenAI-compatible provider configuration: the `/providers` CRUD
 | `DELETE /{id}` | Hard delete |
 | `POST /{id}/probe-tools` | The analyst's tool-call probe for one model (`{model?}`, default the provider's): two real calls, the verdict stored in `tools_probe`; 502 when it reaches none. In `services/tool_probe.py`, see `docs/dev/analyst/tools.md` |
 | `POST /{id}/probe-logprobs` | The caption check's logprobs probe for one model: one question about a drawn image, the verdict stored in `logprobs_probe`; 409 unless the provider may receive images, 502 when inconclusive. In `services/logprobs_probe.py`, see `docs/dev/analyst/caption-check-job.md` § The logprobs probe |
+| `POST /{id}/probe-vision` | The analyst's vision check for one model: name the colour and shape of a drawn image, the verdict stored in `vision_probe`; 409 unless the provider may receive images, 502 when inconclusive. In `services/vision_probe.py`, see `docs/dev/analyst/images.md` § The vision check |
 | `GET /{id}/models` | Calls provider's `/v1/models` endpoint via `openai.OpenAI` with a 5-second timeout and `max_retries=0` (without it the never-raises probe spends 15 s); returns `{"models": []}` on any error (provider offline, auth failure) — never raises |
 
 ## Model

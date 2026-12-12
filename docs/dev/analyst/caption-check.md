@@ -104,8 +104,9 @@ and the behavioural tests.
 on for a local server and off for a remote one (`not _is_remote`), and it resets to NULL when
 the provider's server changes, unless the same edit sets it. `provider_sends_images(row)` reads
 it. The caption check runs only on providers with it on. It stays apart from
-`analyst_privacy`, whose `images` category remains reserved: moving it there would change four
-chat code paths, and that column's defaults key on `billed`, not on remoteness. It does
+`analyst_privacy`, whose defaults key on `billed`, not on remoteness: since batch F1 that
+column's `images` category is the user's word on whether the chat may send images, and the
+chat reads this switch as a gate on top of it ([images.md](images.md) § The gates). It does
 **not** govern captioning, which sends images to whatever provider the user picks, as before.
 
 ## The findings

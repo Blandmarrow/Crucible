@@ -70,3 +70,34 @@ deletes its entry below and adds a paragraph to the top of that record.
   left, each adding a ticked line, so archive at the final PR to `main` rather than now.
 - **Watch for:** if it is still over after that, § Waiting's M4 entries (about 500 words with
   "Unblocked when M4 merges") are the next seam, into the M4 rating plan's own folder.
+
+## docs/dev/gallery/drag-drop.md
+
+- **Moves:** § Reading the drop target, § Dragging a subfolder onto another, § Dropping cards
+  onto the analyst chat
+- **New file:** docs/dev/gallery/drag-gestures.md, with a row in `docs/dev/gallery.md`'s
+  routing table (the gallery family is hubbed, so no CLAUDE.md row)
+- **Why here:** what stays is the base every gesture builds on: the one `DndContext`, the
+  id namespaces, collision detection, the overlay, manual ordering and the file-upload drop.
+  What moves is the gestures layered on it, each a second droppable kind with its own
+  overlay chip. Measured 2026-12-12 at 3,563 words: about 1,800 stay and 1,740 move, both
+  near 50%. F4 (the chat drop) tipped it over.
+- **Watch for:** `docs/dev/gallery/subfolder-rename.md` and `docs/dev/analyst/images.md`
+  (twice) cite the moving sections by name; collision detection's step list in § Drag
+  images onto subfolders refers to "§ Dragging a subfolder onto another" and the chat step,
+  and those pointers become cross-file. The hub's `GalleryPage.tsx` row names
+  `drag-drop.md` "for the `DndContext` and every drop".
+
+## docs/dev/analyst/trial-results.md
+
+- **Moves:** § Results' per-batch tables and their notes (§ Batch D, § Batch E, § Batch F,
+  and the earlier runs above them)
+- **New file:** docs/dev/analyst/trial-runs.md, with a row in `docs/dev/analyst.md`'s table
+- **Why here:** queued before it trips (3,446 of 3,500 words on 2026-12-12, after batch F);
+  the next batch's results would push it over. What stays is § Observations, what the
+  runs taught (about 1,250 words); what moves is the dated run records, about 2,200 words,
+  which grow by a section per batch, so the new file is the one that will need the next
+  split, by batch age.
+- **Watch for:** `docs/analyst-chat.md` quotes these pass counts for users;
+  `docs/dev/analyst/trials.md` links "the results" here; the M12 roadmap boxes cite
+  `trial-results.md` § Batch E.

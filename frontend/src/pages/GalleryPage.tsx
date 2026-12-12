@@ -1,5 +1,5 @@
 import { useState, useCallback, useEffect, useRef, useMemo, type CSSProperties, type ReactNode } from "react";
-import { ArrowRightFromLine, Copy, Edit2, Folder, FolderInput, Plus, Trash2 } from "lucide-react";
+import { ArrowRightFromLine, Copy, Edit2, Folder, FolderInput, MessageSquarePlus, Plus, Trash2 } from "lucide-react";
 import { usePaneDatasetId, usePaneGalleryFilter, usePaneGallerySourceVideo, usePaneGallerySubfolder } from "../hooks/usePaneDatasetId";
 import { decodeFilterLink, parseLabelIds, sanitizeFilterLink, type FilterLink } from "../utils/filterLink";
 import { filterSpecParams, type FilterSpec } from "../api/health";
@@ -35,6 +35,8 @@ import SelectionToolbar from "../components/gallery/SelectionToolbar";
 import VideoStrip from "../components/gallery/VideoStrip";
 import { videosApi } from "../api/videos";
 import { useSelectionStore } from "../store/selectionStore";
+import { MAX_ATTACHED, useChatStore } from "../store/chatStore";
+import { chatDropZones, chatZoneAt, type ChatZone } from "../components/chat/chatDrop";
 import { useUploadStore } from "../store/uploadStore";
 import { useJobStore } from "../store/jobStore";
 import { settingsApi } from "../api/settings";
@@ -495,6 +497,22 @@ export default function GalleryPage() {
   const [activeDragId, setActiveDragId] = useState<string | null>(null);
   // `null` = not over a folder row; `""` = the (root) row, which is a real target.
   const [dropTargetPath, setDropTargetPath] = useState<string | null>(null);
+  // The analyst chat panes on screen, measured when an image drag starts, and the one
+  // the pointer is over: a drop there attaches the images (batch F4, `chatDrop.ts`).
+  const chatZonesRef = useRef<ChatZone[]>([]);
+  // The zone under the real pointer, written by collision detection from dnd-kit's
+  // `pointerCoordinates` and read by every handler, so the chip, the ring and the drop
+  // can never disagree. Not `activatorEvent + delta`: dnd-kit's `delta` adds how far the
+  // grid has scrolled, so it drifts off the pointer once the grid autoscrolls (the F4
+  // review).
+  const chatHitRef = useRef<ChatZone | null>(null);
+  const [chatTarget, setChatTarget] = useState<ChatZone | null>(null);
+  // Never autoscroll the grid under a drag that is over a chat pane.
+  const autoScroll = useMemo(() => ({ canScroll: () => !chatHitRef.current }), []);
+  // A gallery unmounted mid-drag (a pane switched, the back button) leaves no chat lit.
+  useEffect(() => () => {
+    if (chatZonesRef.current.length) useChatStore.getState().setDropHover(null);
+  }, []);
 
   // closestCenter alone is wrong once the 180px sidebar rows are droppables (a card
   // dragged near the grid's left edge can be "closest" to a row), but pointerWithin
@@ -514,6 +532,11 @@ export default function GalleryPage() {
       );
       return hit ? [hit] : [];
     }
+    // Over an analyst chat pane: no gallery target, so a drop there attaches the images
+    // and can never fall through to closestCenter and reorder a card (batch F4).
+    const p = args.pointerCoordinates;
+    chatHitRef.current = p ? chatZoneAt(chatZonesRef.current, p.x, p.y) : null;
+    if (chatHitRef.current) return [];
     // A sidebar row under the pointer always wins — rows never overlap cards.
     const folderHit = pointer.find(c => isSubfolderDropId(c.id));
     if (folderHit) return [folderHit];
@@ -1150,14 +1173,33 @@ export default function GalleryPage() {
     }
   }, [sortIdx, datasetId]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Leaving a drag, however it ends: no chat pane stays lit or measured.
+  const endChatDrag = useCallback(() => {
+    chatZonesRef.current = [];
+    chatHitRef.current = null;
+    setChatTarget(null);
+    useChatStore.getState().setDropHover(null);
+  }, []);
   const handleDragStart = useCallback((e: DragStartEvent) => {
     setActiveDragId(String(e.active.id));
     setDropTargetPath(null);
+    // Image drags only: a folder has nothing to attach. Panes do not move mid-drag.
+    chatZonesRef.current = isSubfolderDragId(e.active.id) ? [] : chatDropZones();
+    chatHitRef.current = null;
+    setChatTarget(null);
   }, []);
   const handleDragCancel = useCallback(() => {
     setActiveDragId(null);
     setDropTargetPath(null);
-  }, []);
+    endChatDrag();
+  }, [endChatDrag]);
+  // After collision detection has placed the pointer (`chatHitRef`).
+  const handleDragMove = useCallback(() => {
+    const zone = chatHitRef.current;
+    setChatTarget(prev => (prev?.pane === zone?.pane ? prev : zone));
+    // Only a chat on this dataset lights up: another dataset's would refuse the drop.
+    useChatStore.getState().setDropHover(zone && zone.datasetId === datasetId ? zone.pane : null);
+  }, [datasetId]);
   // Which folder row the pointer is currently over, for the overlay's drop-target chip.
   // `over` is already narrowed by `collisionDetection`, so this reads the decision rather
   // than re-deriving it — a row that lights up and a chip that names it can never disagree.
@@ -1168,8 +1210,36 @@ export default function GalleryPage() {
 
   const handleDragEnd = useCallback((event: DragEndEvent) => {
     const { active, over } = event;
+    const zone = chatHitRef.current;
     setActiveDragId(null);
     setDropTargetPath(null);
+    endChatDrag();
+
+    // Dropped on an analyst chat pane: attach the images to its next message (batch F4).
+    // Before the `!over` guard, since collision detection leaves `over` null there.
+    if (zone && datasetId && !isSubfolderDragId(active.id)) {
+      if (zone.datasetId !== datasetId) {
+        toast.error("That chat is about another dataset. Drop images on this dataset's chat.");
+        return;
+      }
+      const draggedId = String(active.id);
+      const ids = dragIdsFor(draggedId);
+      // The selection store is module-global: images selected in another dataset's pane
+      // are refused, as the selection bar refuses them (ruling 5), and the toast says so.
+      const foreign = selectedIds.has(draggedId) ? selectedIds.size - ids.length : 0;
+      const store = useChatStore.getState();
+      const before = (store.attached[datasetId] ?? []).length;
+      const left = store.attach(datasetId, ids);
+      const added = (useChatStore.getState().attached[datasetId] ?? []).length - before;
+      const notes = [
+        left > 0 ? `${MAX_ATTACHED} images fit in one message; ${left} were not attached.` : "",
+        foreign > 0 ? `${foreign} selected image${foreign === 1 ? " is" : "s are"} from another dataset and ${foreign === 1 ? "was" : "were"} not attached.` : "",
+      ].filter(Boolean).join(" ");
+      if (notes) toast(added > 0 ? `Attached ${added} image${added === 1 ? "" : "s"}. ${notes}` : notes);
+      else if (added > 0) toast.success(`Attached ${added} image${added === 1 ? "" : "s"} to the chat.`);
+      else toast("Already attached to the chat.");
+      return;
+    }
     if (!over || !datasetId) return;
 
     // A dragged *folder* — must come before the branch below, which assumes active.id
@@ -1207,7 +1277,7 @@ export default function GalleryPage() {
     qc.setQueryData(imagesQueryKey, newOrder);
     const pageOffset = (page - 1) * pageSize;
     reorderMutation.mutate(newOrder.map((img, idx) => ({ id: img.id, sort_order: pageOffset + idx })));
-  }, [qc, imagesQueryKey, datasetId, page, pageSize, reorderMutation, isCustomOrder, moveImagesTo, repathSubfolderMutation]);
+  }, [qc, imagesQueryKey, datasetId, page, pageSize, reorderMutation, isCustomOrder, moveImagesTo, repathSubfolderMutation, endChatDrag, dragIdsFor, selectedIds]);
 
   const handleUpload = useCallback(async (files: FileList | File[], sf?: string) => {
     if (!datasetId) return;
@@ -2192,8 +2262,10 @@ export default function GalleryPage() {
       <DndContext
         sensors={sensors}
         collisionDetection={collisionDetection}
+        autoScroll={autoScroll}
         onDragStart={handleDragStart}
         onDragOver={handleDragOver}
+        onDragMove={handleDragMove}
         onDragEnd={handleDragEnd}
         onDragCancel={handleDragCancel}
       >
@@ -2460,7 +2532,7 @@ export default function GalleryPage() {
                   complaint. Fade the picture out of the way and let the row show
                   through; the chip below then says where it lands. */}
               <div style={{
-                opacity: dropTargetPath !== null ? 0.25 : 0.92,
+                opacity: dropTargetPath !== null || chatTarget !== null ? 0.25 : 0.92,
                 transition: "opacity .12s",
                 boxShadow: "0 12px 32px -8px rgba(0,0,0,.6)", borderRadius: "var(--r-lg)",
               }}>
@@ -2492,6 +2564,22 @@ export default function GalleryPage() {
                   <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                     {dropTargetPath === "" ? "(root)" : dropTargetPath}
                   </span>
+                </span>
+              )}
+              {/* Over a chat pane: what a drop would do, in the folder chip's place. */}
+              {chatTarget !== null && (
+                <span data-testid="drag-chat-chip" style={{
+                  position: "absolute", left: "50%", top: "50%", zIndex: 2,
+                  transform: "translate(-50%, -50%)", maxWidth: "94%",
+                  display: "flex", alignItems: "center", gap: 6,
+                  padding: "6px 11px", borderRadius: 999,
+                  background: chatTarget.datasetId === datasetId ? "var(--accent)" : "var(--surface-3)",
+                  color: chatTarget.datasetId === datasetId ? "var(--on-accent)" : "var(--fg)",
+                  fontSize: 12, fontWeight: 600, whiteSpace: "nowrap",
+                  boxShadow: "0 6px 18px -6px rgba(0,0,0,.7)",
+                }}>
+                  <MessageSquarePlus size={12} style={{ flexShrink: 0 }} />
+                  {chatTarget.datasetId === datasetId ? "Ask the analyst" : "Another dataset's chat"}
                 </span>
               )}
             </div>

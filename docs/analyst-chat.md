@@ -67,6 +67,11 @@ Gemma 4 ran all nineteen four times; the older lines are single runs of fewer:
 - **Qwen 3.8 27B**, a local model in LM Studio, passed the conversations that existed when it
   was tried, before the settings, dismissing and the two lookups were added.
 
+Four more conversations show the analyst images (attached, or looked at with its tools).
+Qwen 4 and Gemini 2.5 Flash named what they saw correctly. **Gemma 4 12B in LM Studio passes
+Check vision but sees colours much darker than they are** (white as black, yellow as olive),
+so don't rely on it to judge images' colour or brightness.
+
 Labelling a filter or chosen images needs the model's [tools](analyst-context.md#tools), which Crucible offers
 once the model passes **Check tool support**; without them the analyst can label a finding's
 images only.
@@ -87,7 +92,9 @@ at 16,000.
 ## Showing the analyst images
 
 Select up to 8 images in the gallery and click **Ask the analyst** on the selection bar,
-or click **Ask the analyst** on an image's page. The chat opens beside, with the images
+or click **Ask the analyst** on an image's page. With the chat open beside the gallery,
+you can also drag cards onto the chat: a selected card brings the whole selection. A
+chat about another dataset refuses them. The chat opens beside, with the images
 waiting above the message box; remove one with its ×. Type your question and send: the
 images go with that message, and the analyst refers to them as "image 3" and so on, which
 you can click. They are sent once. Later messages tell the analyst they were attached

@@ -107,9 +107,16 @@ export default function ToolCalls({ calls, running, datasetId }: { calls: ToolCa
           </div>
           {c.images?.length ? (
             <div data-testid="chat-tool-images" style={{ display: "flex", flexWrap: "wrap", gap: 6, margin: "0 0 4px" }}>
-              {c.images.map((n) => (
-                <ImageRefChip key={n} image={refs?.images.get(n) ?? { n, image_id: null, file_name: null }} datasetId={datasetId} />
-              ))}
+              {c.images.map((n) => {
+                const image = refs?.images.get(n);
+                // Not in the refs yet: they refetch after the call, so this is a number
+                // still loading, not an image that is gone.
+                return image ? (
+                  <ImageRefChip key={n} image={image} datasetId={datasetId} />
+                ) : (
+                  <span key={n} className="badge" data-testid={`image-ref-${n}`}>image {n}</span>
+                );
+              })}
             </div>
           ) : null}
           <pre className="mono" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", fontSize: 11.5, margin: 0, padding: "6px 8px", background: "var(--surface-2)", borderRadius: 6, color: "var(--fg)", maxHeight: 260, overflowY: "auto" }}>

@@ -324,7 +324,7 @@ export interface ContextPreview {
   context: ContextFit | null;
   /** Whether images could be sent to this chat's model, and if not, why. `reason` is null
    *  exactly when `sendable` is true. */
-  images: { sendable: boolean; reason: ImagesReason | null };
+  images: { sendable: boolean; reason: ImagesReason | null; view_per_call: number; view_per_reply: number };
   /** Attached ids left out because they are no longer images of the chat's dataset
    *  (deleted or moved since they were attached); the page takes them out of the draft. */
   dropped_images: string[];

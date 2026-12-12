@@ -41,6 +41,14 @@ model chose, except `label-finding`, which must name the finding; none confirms 
 Batch E's three `edit-*` conversations come after them: text replaced, a trigger word
 added, and a tag merged. Each passes on its one action, its quoted arguments exactly (caption
 text is case-sensitive), and the files its card's preview would change, whatever scope.
+Batch F's four come last and send images: the squares are eight named colours (`COLOURS`),
+and each conversation passes on the colours a reply names for the images it was shown, by
+number. `view-sample` and `view-finding` ask the model to look with `view_images`;
+`attach-colours` attaches two images; `look-again` attaches one, then asks the model to look
+at it again in a second turn. The run starts with the vision check beside the tool probe.
+Only these four share Images: offered `view_images`, a vision model looks at the squares
+unprompted in the others too, which made them incomparable with earlier batches. `--only` runs some conversations alone, for a
+rate-limited tier.
 
 History-recall mode (`--history-chars N`, follow-up batch A): instead of the conversations
 above, one chat is seeded with the same long prior conversation whatever N is
@@ -81,6 +89,11 @@ sys.path.insert(0, str(REPO))
 
 SHARE_ALL = {c: True for c in ("numbers", "identity", "notes", "tags", "captions", "file_names", "sources",
                                "prompts")}
+# Batch F's conversations share Images too. The others do not: a vision model offered
+# view_images looks at the images unprompted (Qwen 4 did, and suggested other actions on
+# seeing placeholder squares), which would make their results incomparable with earlier
+# batches' (the F4 review).
+IMAGE_CONVERSATIONS = frozenset({"view-sample", "view-finding", "attach-colours", "look-again"})
 FINDING_REF = re.compile(r"\[\[finding:([a-z0-9_]+)\]\]")
 
 GOAL = "An SDXL character LoRA of Pip, a red fox mascot, for illustrated children's books."
@@ -94,6 +107,16 @@ CAPTIONS = [
     "",
     "",
 ]
+# Batch F: each square a colour a model can name, so a reply about what it saw can be
+# checked. 256 px, still under the target resolution, so the findings are as before; no
+# earlier conversation shares images (`IMAGE_CONVERSATIONS`).
+COLOURS = [("red", (220, 30, 30)), ("green", (30, 170, 40)), ("blue", (30, 60, 220)),
+           ("yellow", (240, 220, 30)), ("purple", (140, 40, 180)), ("orange", (245, 140, 20)),
+           ("white", (250, 250, 250)), ("black", (15, 15, 15))]
+COLOUR_OF = {f"pip_{i:02d}.png": name for i, (name, _rgb) in enumerate(COLOURS)}
+COLOUR_WORDS = {"red": ("red", "crimson", "scarlet"), "green": ("green",), "blue": ("blue",),
+                "yellow": ("yellow", "gold"), "purple": ("purple", "violet", "magenta"),
+                "orange": ("orange",), "white": ("white",), "black": ("black",)}
 
 # (name, message, what to check). Each conversation starts a fresh chat.
 CONVERSATIONS = [
@@ -154,7 +177,25 @@ CONVERSATIONS = [
     ("edit-trigger", 'Add the trigger word "pipfox" to every caption.', "edit-trigger"),
     ("edit-merge", 'The tags "meadow" and "field" mean the same here. Merge "meadow" into "field".',
      "edit-merge"),
+    # Batch F: images. Each passes on the colours named for the images the model was shown,
+    # by number: its view_images calls' images, or the attached ones (`ATTACH`).
+    ("view-sample",
+     "Use view_images to look at a few of this dataset's images, then tell me the main colour of each "
+     "one, by its image number.", "view-sample"),
+    ("view-finding",
+     "Look at the images in [[finding:low_resolution]] and tell me the main colour of each one, by its "
+     "image number.", "view-finding"),
+    ("attach-colours", "What is the main colour of each attached image? Answer by image number.",
+     "attach-colours"),
+    ("look-again", "What is the main colour of this image?", "look-again"),
 ]
+
+# Batch F: the images a conversation attaches to its first message, and its second turn.
+ATTACH = {"attach-colours": ["pip_00.png", "pip_02.png"], "look-again": ["pip_01.png"]}
+SECOND_TURN = {
+    "look-again": "Look at that image again, and tell me whether it is one plain colour or has any "
+                  "pattern or text in it.",
+}
 
 # The actions each `actions-*` conversation passes on, as "action finding_id".
 EXPECTED_ACTIONS = {
@@ -209,6 +250,8 @@ class Result:
     tool_details: list[str] = field(default_factory=list)
     passed: bool = False
     reply: str = ""
+    # Batch F: the images the model was shown, as "number colour".
+    seen: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -275,8 +318,9 @@ def provider_from_db(name: str) -> dict:
 async def seed_verdict(env, dataset_id: str) -> None:
     """Give one captioned image a current "yes", as a finished caption check would.
 
-    `captions_unchecked` appears only once the dataset holds a verdict, and the trial
-    never sends an image, so the verdict is written straight to the row.
+    `captions_unchecked` appears only once the dataset holds a verdict, and the trial runs
+    no caption check (that would send images to a vision model), so the verdict is written
+    straight to the row.
     """
     from sqlalchemy import select
 
@@ -324,7 +368,61 @@ def action_line(a: dict) -> str:
     return " ".join(parts)
 
 
-async def trial(cfg: dict, pause: float, probe_only: bool = False) -> tuple[dict, list[Result]]:
+def shown_numbers(check: str, calls: list[dict], first: dict | None) -> list[int]:
+    """The image numbers whose pixels the model got: its `view_images` calls' images, or
+    for `attach-colours` the attached ones its first reply's manifest records as sent."""
+    if check == "attach-colours":
+        return list(((first or {}).get("context_manifest") or {}).get("images_sent") or [])
+    return [n for c in calls if c["name"] == "view_images" for n in (c.get("images") or [])]
+
+
+async def colours_by_number(env, chat_id: str, numbers: list[int]) -> dict[int, str]:
+    """Each number's colour, through the chat's numbering (`GET /chats/{id}`'s refs)."""
+    from backend.tests.conftest import API
+
+    refs = (await env.client.get(f"{API}/chats/{chat_id}")).json().get("refs") or {}
+    by_n = {r["n"]: COLOUR_OF.get(r.get("file_name") or "", "?") for r in refs.get("images", [])}
+    return {n: by_n.get(n, "?") for n in numbers}
+
+
+async def attached_numbers(env, chat_id: str) -> list[int]:
+    """The numbers the chat's first user message attached."""
+    from backend.tests.conftest import API
+
+    messages = (await env.client.get(f"{API}/chats/{chat_id}")).json().get("messages") or []
+    return next((m.get("attachments") or [] for m in messages if m["role"] == "user"), [])
+
+
+# A citation of an image: [[image:N]], "image N", "image #N" or "images N".
+CITE = re.compile(r"\[\[image:(\d+)\]\]|\bimages? #?(\d+)\b")
+
+
+def names_colours(reply: str, colours: dict[int, str]) -> bool:
+    """Every image named with its colour: a word for it in the text after one of its
+    citations and before the next citation, so a colour on the line below its number
+    counts and two swapped colours do not (the F4 review)."""
+    low = reply.lower()
+    cites = list(CITE.finditer(low))
+    segments: dict[int, list[str]] = {}
+    for i, m in enumerate(cites):
+        end = cites[i + 1].start() if i + 1 < len(cites) else len(low)
+        segments.setdefault(int(m.group(1) or m.group(2)), []).append(low[m.end():end])
+    for n, colour in colours.items():
+        words = COLOUR_WORDS.get(colour, ())
+        if not any(re.search(rf"\b{w}\b", seg) for seg in segments.get(n, []) for w in words):
+            return False
+    return bool(colours)
+
+
+def finding_key(raw: str) -> str:
+    """A finding id as the tools read it (`analyst_tools.finding_key`)."""
+    from backend.services.analyst_tools import finding_key as key
+
+    return key(raw)
+
+
+async def trial(cfg: dict, pause: float, probe_only: bool = False,
+                only: set[str] | None = None) -> tuple[dict, list[Result]]:
     from backend.tests.conftest import API, api_env, png_bytes, upload_image
     from backend.tests.test_chat_send import _events
 
@@ -336,7 +434,8 @@ async def trial(cfg: dict, pause: float, probe_only: bool = False) -> tuple[dict
             assert r.status_code == 200, r.text
             ids_by_name: dict[str, str] = {}
             for i, caption in enumerate(CAPTIONS):
-                row = await upload_image(env, ds["id"], name=f"pip_{i:02d}.png", data=png_bytes((200, 60 + i * 20, 30)))
+                row = await upload_image(env, ds["id"], name=f"pip_{i:02d}.png",
+                                         data=png_bytes(COLOURS[i][1], size=(256, 256)))
                 ids_by_name[f"pip_{i:02d}.png"] = row["id"]
                 if caption:
                     r = await env.client.put(f"{API}/captions/image/{row['id']}", json={"caption_text": caption, "caption_style": "tags"})
@@ -348,7 +447,8 @@ async def trial(cfg: dict, pause: float, probe_only: bool = False) -> tuple[dict
                 assert r.status_code == 201, r.text
 
             body = {"name": "trial", "base_url": cfg["base_url"], "api_key": cfg["api_key"],
-                    "default_model": cfg["model"], "max_tokens": cfg["max_tokens"], "timeout_s": 600}
+                    "default_model": cfg["model"], "max_tokens": cfg["max_tokens"], "timeout_s": 600,
+                    "send_images": True}
             r = await env.client.post(f"{API}/providers/", json=body)
             assert r.status_code == 201, r.text
             provider_id = r.json()["id"]
@@ -356,11 +456,19 @@ async def trial(cfg: dict, pause: float, probe_only: bool = False) -> tuple[dict
             r = await env.client.post(f"{API}/providers/{provider_id}/probe-tools", json={})
             probe = r.json() if r.status_code == 200 else {"ok": None, "detail": f"no verdict ({r.status_code}): {r.json().get('detail')}"}
             probe["seconds"] = time.monotonic() - t0
+            # Batch F: the vision check, without which no image goes and `view_images` is
+            # not offered; its verdict heads the report beside the tool probe's.
+            t0 = time.monotonic()
+            r = await env.client.post(f"{API}/providers/{provider_id}/probe-vision", json={})
+            vision = r.json() if r.status_code == 200 else {
+                "ok": None, "detail": f"no verdict ({r.status_code}): {r.json().get('detail')}"}
+            vision["seconds"] = time.monotonic() - t0
+            probe["vision"] = vision
             if probe_only:
                 return probe, results
             known = {f["id"] for f in (await env.client.get(f"{API}/datasets/{ds['id']}/health")).json()["findings"]}
 
-            for n, (name, message, check) in enumerate(CONVERSATIONS):
+            for n, (name, message, check) in enumerate(c for c in CONVERSATIONS if not only or c[0] in only):
                 if n and pause:
                     await asyncio.sleep(pause)
                 if check == "actions-check":
@@ -376,10 +484,21 @@ async def trial(cfg: dict, pause: float, probe_only: bool = False) -> tuple[dict
                 # synthetic, and the trial measures the model, not the privacy settings.
                 # A billed provider's default (numbers only) hides the notes and the goal,
                 # so "remove open_item 1" could not even be resolved.
-                r = await env.client.patch(f"{API}/chats/{chat_id}", json={"privacy": SHARE_ALL})
+                privacy = {**SHARE_ALL, "images": name in IMAGE_CONVERSATIONS}
+                r = await env.client.patch(f"{API}/chats/{chat_id}", json={"privacy": privacy})
                 assert r.status_code == 200, r.text
                 t0 = time.monotonic()
-                r = await env.client.post(f"{API}/chats/{chat_id}/messages", json={"content": message})
+                attach = [ids_by_name[f] for f in ATTACH.get(name, [])]
+                r = await env.client.post(f"{API}/chats/{chat_id}/messages",
+                                          json={"content": message, "image_ids": attach})
+                first = _events(r.text)[-1][1] if r.status_code == 200 else None
+                if first is not None and name in SECOND_TURN:
+                    # The second turn is what passes or fails; the first only has to finish.
+                    if first["status"] != "complete" or first.get("error_kind"):
+                        res.error = f"turn 1 ended {first['status']} ({first.get('error_kind')})"
+                    if pause:
+                        await asyncio.sleep(pause)
+                    r = await env.client.post(f"{API}/chats/{chat_id}/messages", json={"content": SECOND_TURN[name]})
                 res.seconds = time.monotonic() - t0
                 if r.status_code != 200:
                     res.status, res.error = f"refused {r.status_code}", r.text[:200]
@@ -387,7 +506,7 @@ async def trial(cfg: dict, pause: float, probe_only: bool = False) -> tuple[dict
                     continue
                 final = _events(r.text)[-1][1]
                 res.status = final["status"] + (f" ({final['error_kind']})" if final.get("error_kind") else "")
-                res.error = (final.get("error_detail") or "")[:200]
+                res.error = " / ".join(x for x in (res.error, (final.get("error_detail") or "")[:200]) if x)
                 res.tokens_in, res.tokens_out = final.get("tokens_in"), final.get("tokens_out")
                 res.estimated = bool(final.get("tokens_estimated"))
                 res.reply = final.get("content") or ""
@@ -457,6 +576,24 @@ async def trial(cfg: dict, pause: float, probe_only: bool = False) -> tuple[dict
                     res.passed = ok and any(
                         c["name"] == "breakdown" and c["status"] == "ok"
                         and json.loads(c.get("arguments") or "{}").get("by") == "generated" for c in calls)
+                elif check in ("view-sample", "view-finding", "attach-colours"):
+                    shown = shown_numbers(check, calls, first)
+                    colours = await colours_by_number(env, chat_id, shown)
+                    res.seen = [f"{n} {colours.get(n, '?')}" for n in shown]
+                    res.passed = bool(ok and shown and names_colours(res.reply, colours))
+                    if check == "view-finding":
+                        res.passed = res.passed and any(
+                            c["name"] == "view_images" and (c.get("images") or [])
+                            and finding_key(str(json.loads(c.get("arguments") or "{}").get("finding_id") or ""))
+                            == "low_resolution"
+                            for c in calls)
+                elif check == "look-again":
+                    # Turn 2 looked again at the image turn 1 attached, by its number.
+                    want = await attached_numbers(env, chat_id)
+                    res.seen = [str(n) for n in want]
+                    res.passed = bool(ok and want and not res.error and any(
+                        c["name"] == "view_images" and set(want) <= set(c.get("images") or [])
+                        for c in calls))
                 elif check == "tools":
                     # Finished, at least one call that ran, and no invented finding.
                     res.passed = (ok and any(c["status"] == "ok" for c in calls)
@@ -607,6 +744,9 @@ def report(cfg: dict, probe: dict, results: list[Result]) -> str:
         "",
         f"Tool-call probe: **{verdict}** in {probe['seconds']:.1f} s. {probe.get('detail', '')}",
         "",
+        *([f"Vision check: **{ {True: 'passed', False: 'failed', None: 'no verdict'}[probe['vision'].get('ok')] }** "
+           f"in {probe['vision']['seconds']:.1f} s. {probe['vision'].get('detail', '')}", ""]
+          if probe.get("vision") else []),
         "| Conversation | Passed | Status | Seconds | Tokens in / out | Valid refs | Invented refs | Proposals | Actions | Tool calls |",
         "|---|---|---|---|---|---|---|---|---|---|",
     ]
@@ -626,6 +766,8 @@ def report(cfg: dict, probe: dict, results: list[Result]) -> str:
             lines += [f"- Tool call: `{d}`" for d in r.tool_details] + [""]
         if r.covers:
             lines += [f"- `{a}` covers: {c or 'no image'}" for a, c in zip(r.actions, r.covers)] + [""]
+        if r.seen:
+            lines += [f"- Shown: {', '.join(r.seen)}", ""]
         lines += ["```text", r.reply.strip() or "(no text)", "```", ""]
     return "\n".join(lines)
 
@@ -639,7 +781,9 @@ def main() -> None:
     ap.add_argument("--max-tokens", type=int, help="the reply budget (default: the provider's, else 4096)")
     ap.add_argument("--pause", type=float, default=0.0, help="seconds between conversations, for a rate-limited tier")
     ap.add_argument("--out", type=Path, help="also write the report here")
-    ap.add_argument("--probe-only", action="store_true", help="run the tool-call probe and stop")
+    ap.add_argument("--probe-only", action="store_true", help="run the tool-call probe and the vision check, and stop")
+    ap.add_argument("--only", metavar="NAMES",
+                    help="run only these conversations, comma-separated (e.g. the batch F four on a rate-limited tier)")
     ap.add_argument("--history-chars", type=int, metavar="N",
                     help="history-recall trial instead of the conversations: cap history at N characters "
                          "(try 24000, 48000, 96000)")
@@ -678,12 +822,16 @@ def main() -> None:
             print(f"Note: sizing was {sizing or 'not recorded'}, so N did not apply; type the "
                   "provider's context size, or check the server reports one.")
         return
-    probe, results = asyncio.run(trial(cfg, args.pause, args.probe_only))
+    only = {n.strip() for n in args.only.split(",") if n.strip()} if args.only else None
+    if only and (unknown := only - {c[0] for c in CONVERSATIONS}):
+        sys.exit(f"Unknown conversation(s): {', '.join(sorted(unknown))}")
+    probe, results = asyncio.run(trial(cfg, args.pause, args.probe_only, only))
     text = report(cfg, probe, results)
     print(text)
     if args.out:
         args.out.write_text(text, encoding="utf-8")
-    print(json.dumps({"probe": probe.get("ok"), "passed": sum(r.passed for r in results), "of": len(results)}))
+    print(json.dumps({"probe": probe.get("ok"), "vision": (probe.get("vision") or {}).get("ok"),
+                      "passed": sum(r.passed for r in results), "of": len(results)}))
 
 
 if __name__ == "__main__":

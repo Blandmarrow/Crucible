@@ -13,6 +13,7 @@ from PIL import Image as PilImage
 from sqlalchemy import select
 
 from backend.models import Chat, ChatMessage, ChatToolCall, Image
+from backend.services import analyst_images
 from backend.services.analyst_context import WITHHELD_REPLY
 from backend.tests.conftest import API, api_env, png_bytes, run, upload_image
 from backend.tests.fake_llm import Reply, ToolCall
@@ -224,5 +225,19 @@ def test_an_earlier_attachment_says_the_model_can_look_again(fake_llm, tmp_path)
             history = "\n".join(m["content"] for m in _chat_requests(fake_llm)[-1]["messages"])
             assert ("Attached earlier: [[image:1]] (shown with that message, not sent again). "
                     "Call view_images to look again.") in history
+
+    run(scenario())
+
+
+def test_the_preview_states_the_caps(fake_llm, tmp_path):
+    """The page reads `view_images`' caps from the preview, never a copy of its own."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            _ds, _p, chat_id, _ids = await _setup(env, images=1)
+            r = await env.client.post(f"{API}/chats/{chat_id}/preview-context", json={"draft": "hi"})
+            images = r.json()["images"]
+            assert images["sendable"] is True
+            assert (images["view_per_call"], images["view_per_reply"]) == (
+                analyst_images.VIEW_PER_CALL, analyst_images.VIEW_PER_REPLY) == (4, 8)
 
     run(scenario())

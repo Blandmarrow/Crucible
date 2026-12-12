@@ -56,6 +56,10 @@ function useOpenChat(datasetId: string): [string | undefined, (id: string | null
 function ChatBody({ datasetId }: { datasetId: string }) {
   const qc = useQueryClient();
   const [openChatId, setOpenChatId] = useOpenChat(datasetId);
+  // A drop target for gallery cards dragged from another pane (batch F4,
+  // `components/chat/chatDrop.ts`); the gallery's drag says when it is over this pane.
+  const paneKey = usePaneContext()?.paneId ?? "routed";
+  const dropHover = useChatStore((s) => s.dropHover === paneKey);
   // Which chats are writing, as one string: a streamed piece of text then does not
   // re-render the list.
   const writingIds = useChatStore((s) => Object.keys(s.streams).join(","));
@@ -77,7 +81,13 @@ function ChatBody({ datasetId }: { datasetId: string }) {
   });
 
   return (
-    <div className="chat-layout">
+    <div
+      className="chat-layout"
+      data-chat-drop={datasetId}
+      data-chat-pane={paneKey}
+      data-drop-hover={dropHover || undefined}
+      style={dropHover ? { background: "var(--accent-glow)", boxShadow: "inset 0 0 0 2px var(--accent)" } : undefined}
+    >
       <aside className="chat-list" aria-label="Chats">
         <div style={{ padding: "12px 10px 8px", display: "flex", alignItems: "center", gap: 8 }}>
           <strong style={{ fontSize: 13, flex: 1 }}>Analyst</strong>

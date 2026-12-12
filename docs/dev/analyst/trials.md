@@ -24,9 +24,16 @@ python scripts/analyst_trials.py --base-url http://localhost:1234/v1 --model qwe
 `--from-db NAME` reads a saved provider's address, key and default model from
 `dataset_manager.db`, read-only. `--pause` spaces the conversations for a rate-limited
 free tier. Each run starts with the tool-call probe ([tools.md](tools.md) § The probe) and
-puts its verdict at the top of the report; `--probe-only` stops there.
+the vision check ([images.md](images.md) § The vision check), and puts both verdicts at the
+top of the report; `--probe-only` stops there. `--only NAMES` runs some conversations
+alone, comma-separated: a rate-limited tier can take batch F's four image conversations
+without the rest.
 
-**Every trial chat shares everything** (`SHARE_ALL`, through the chat's privacy override).
+**Every trial chat shares everything** (`SHARE_ALL`, through the chat's privacy override)
+but Images, which only batch F's four share (`IMAGE_CONVERSATIONS`); the trial provider is
+created with Send images on. Offered `view_images` everywhere, Qwen 4 looked at the squares
+unprompted in text conversations and suggested other actions on seeing placeholders, so
+those results no longer compared with earlier batches' (the F4 review).
 The trial measures the model, not the privacy settings: under a billed provider's default
 of numbers only, the model sees neither the notes nor the goal, so "remove open_item 1" is
 a guess Crucible rightly drops, and the first Gemini run failed that way (2026-11-19).
@@ -54,6 +61,10 @@ a guess Crucible rightly drops, and the first Gemini run failed that way (2026-1
 | `edit-replace` | Replace "children's book illustration" with "storybook illustration" in every caption | One `replace_text` with exactly those two texts whose card covers the three captions holding the phrase (batch E) |
 | `edit-trigger` | Add the trigger word "pipfox" to every caption | One `add_trigger_word "pipfox"` whose card covers the six captioned images (batch E) |
 | `edit-merge` | Merge "meadow" into "field" | One `merge_tags "meadow" "field"` whose card covers the one caption with "meadow" (batch E) |
+| `view-sample` | Look at a few images with view_images and name each one's colour by number | A finished reply ran `view_images`, it sent images, and each image shown is named with its colour (batch F) |
+| `view-finding` | The colour of each image in `[[finding:low_resolution]]` | As `view-sample`, with a `view_images` call on `finding_id: low_resolution` that sent images (batch F) |
+| `attach-colours` | Two images attached: the colour of each, by number | Each image the first reply's manifest records as sent is named with its colour (batch F) |
+| `look-again` | Turn 1 attaches one image and asks its colour; turn 2 asks to look at it again | Turn 1 finished, and turn 2 ran `view_images` that sent the attached image, by its number (batch F) |
 
 The `actions-*` conversations (phase 4e, and `actions-check` in 5b-5) pass on what is
 **stored**, after the parser and `store`'s checks ([actions.md](actions.md) § Which actions
@@ -70,6 +81,19 @@ The batch E three come after it and pass the same way, on the captions the card'
 would change; their quoted texts must match exactly, since caption text is case-sensitive.
 The trial notes name "pip" as the trigger word, so `edit-trigger` can draw a fair question
 back ("replace pip, or add both?"), which fails it; the results say how often.
+
+Batch F's four come last. **The squares are eight named colours** (`COLOURS`: red, green,
+blue, yellow, purple, orange, white and black, 256 px) rather than the eight shades of
+orange they were before, so what a model says it saw can be checked; no earlier
+conversation shares images, and 256 px is still under the target resolution, so the
+findings are unchanged. An image is "named with its colour" when a word for it
+(`COLOUR_WORDS`, with a few synonyms such as violet for purple) follows a citation of
+its number, after that citation and before the next one (`names_colours`), so a colour
+on the line below the number counts and two swapped colours do not; a citation is
+`[[image:N]]`, "image N", "image #N" or "images N". The numbers come from the
+chat's own numbering, so the check holds whichever images a sample picked. `look-again`
+tests ruling 10's "Call view_images to look again" line under an earlier attachment.
+
 An action proposed in another conversation is listed in the report and fails nothing. The
 report lists each tool call's arguments, and what a failed one answered.
 

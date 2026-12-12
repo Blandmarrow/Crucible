@@ -66,8 +66,9 @@ sent**. The analyst can look up:
 - the dataset's snapshots, and what changed since one;
 - the images themselves, up to 4 at a time and 8 per reply: ones it has numbers for, a
   sample of a finding's or a filter's images, or a sample of the whole dataset. This one
-  needs the Images box on, the provider's **Send images** and a model that passed **Check
-  vision**; the line under the Images box says so when it is offered.
+  needs the Numbers and Images boxes on, the provider's **Send images** and a model that
+  passed **Check vision** as well as the tool check; the line under the Images box says so
+  when it is offered, and shows a **Check vision** button when the model has not passed.
 
 Each lookup shows above the reply, such as "Read captions for low_resolution". Click it to
 see exactly what was sent. The boxes in **What gets sent** apply to lookups too, and the

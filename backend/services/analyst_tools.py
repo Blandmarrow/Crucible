@@ -150,12 +150,22 @@ async def _list_snapshots(db: AsyncSession, ds: Dataset, args: ListSnapshotsArgs
 # --- get_finding -------------------------------------------------------------------
 
 
+def finding_key(raw: str) -> str:
+    """A finding id as a model may write it: the bare id, or as the reply cites it,
+    `finding:low_resolution` or `[[finding:low_resolution]]`. Qwen 4 wrote the prefix in
+    batch F's trials, and the call failed on it."""
+    key = raw.strip()
+    if key.startswith("[[") and key.endswith("]]"):
+        key = key[2:-2].strip()
+    return key.removeprefix("finding:").strip()
+
+
 class GetFindingArgs(_Args):
     finding_id: str = Field(min_length=1, max_length=64)
 
 
 async def _get_finding(db: AsyncSession, ds: Dataset, args: GetFindingArgs, ctx: ToolCtx) -> Outcome:
-    f = await health_service.find(db, ds.id, args.finding_id)
+    f = await health_service.find(db, ds.id, finding_key(args.finding_id))
     if f is None:
         return _fail(f"No finding has the id {args.finding_id!r}. The ids are the ones in [[finding:…]].")
     items = [ContextItem("numbers", finding_line(f).removeprefix("- "), own=True)]
@@ -372,7 +382,7 @@ def stratified_page(n: int, k: int, page: int, seed: str) -> tuple[list[int], in
 async def _finding_spec(db: AsyncSession, ds: Dataset, finding_id: str) -> tuple[FilterSpec | None, str, Outcome | None]:
     """(a finding's image filter, its scope in words, None), or (None, "", the error to
     answer with)."""
-    f = await health_service.find(db, ds.id, finding_id)
+    f = await health_service.find(db, ds.id, finding_key(finding_id))
     if f is None:
         return None, "", _fail(f"No finding has the id {finding_id!r}.")
     if f.filter_spec is None:
@@ -1043,7 +1053,7 @@ TOOLS: dict[str, Tool] = {t.name: t for t in (
                        "description": "Image numbers, as in [[image:N]]."},
             "filter_number": {"type": "integer", "minimum": 1, "maximum": IMAGE_NUMBER_MAX,
                               "description": "A filter's number, as in [[filter:N]] from count_images."},
-            "finding_id": {"type": "string", "description": "A finding's id, as in [[finding:id]]."},
+            "finding_id": {"type": "string", "maxLength": 64, "description": "A finding's id, as in [[finding:id]]."},
             "limit": {**_LIMIT, "maximum": VIEW_PER_CALL,
                       "description": f"How many in a sample (default {VIEW_PER_CALL})."},
             "page": {**_LIMIT, "maximum": PAGES_MAX, "description": "Which page of a sample (default 1)."},

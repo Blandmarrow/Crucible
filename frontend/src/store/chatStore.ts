@@ -51,12 +51,18 @@ interface ChatStore {
   attach: (datasetId: string, ids: string[]) => number;
   detach: (datasetId: string, id: string) => void;
   clearAttached: (datasetId: string) => void;
+  /** The chat pane a gallery drag is over (its `data-chat-pane` key), so the pane can show
+   *  itself as the drop target: the drag lives in another pane's tree (batch F4). */
+  dropHover: string | null;
+  setDropHover: (pane: string | null) => void;
 }
 
 export const useChatStore = create<ChatStore>((set, get) => ({
   streams: {},
   openChat: {},
   attached: {},
+  dropHover: null,
+  setDropHover: (pane) => set((s) => (s.dropHover === pane ? s : { dropHover: pane })),
   attach: (datasetId, ids) => {
     const cur = get().attached[datasetId] ?? [];
     const next = [...cur];

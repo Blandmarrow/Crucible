@@ -32,21 +32,24 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-12, F3 in review)
+## Next session (updated 2026-12-12, F4 in review)
 
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done, follow-up batches D to H included (ruling 9
-of 2026-12-10). F3 is PR #250: `view_images`, the model asking to see images itself
-(`docs/dev/analyst/images.md` § view_images).
+of 2026-12-10). F4 is PR #251: the drop onto the chat, the image trials and the batch F doc
+audit; merging it closes batch F (`docs/dev/analyst/images.md`).
 
-1. **Merge PR #250** once CI is green (live-checked on Gemini 2.5 Flash). Then **F4**: a
-   drop onto the chat, the trials, the doc audit.
-2. **Check vision on a local model** (Qwen 4 in LM Studio) once the GPU is idle: F1's, F2's
-   and F3's live checks ran on Gemini 2.5 Flash only.
-3. **Gemma 4 31B has no result**: beside a game it did not fit the graphics card. Retry at
-   a 32k context only with the GPU free and the user's go, timing one request first.
-4. **Merge `main` into `feat/analyst` regularly**, with `python scripts/check_migrations.py`
-   after each. The previous blocks are in
+1. **Merge PR #251** once CI is green.
+2. **Design G with the user** ("look for X", rulings 4 and 7: a CLIP text search ranks, the
+   vision yes/no job decides, matches become a label), as F was designed before F0.
+3. **The vision check misses a model that sees colours darker** (Gemma 4 12B in LM Studio
+   passes it; `trial-results.md` § Batch F, images). Ask the user whether it should also ask
+   the background's colour, which would change ruling 2's two-word check.
+4. **Gemma 4 31B has no result**: retry at a 32k context only with the GPU free and the
+   user's go, timing one request first.
+5. **Merge `main` into `feat/analyst` regularly**, with `check_migrations.py` after each;
+   split `docs/dev/gallery/drag-drop.md` first when next appending to it
+   (`pending-splits.md`). Earlier blocks:
    [roadmap-archive/handoff-2026-12-11.md](roadmap-archive/handoff-2026-12-11.md).
 
 ## Now
@@ -261,7 +264,7 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
       audit, with `all` for the label actions too (record: `docs/dev/analyst/trial-results.md`
       § Batch E, four runs each; `docs/dev/analyst/caption-edits.md` § The live check): PR
       #246 into `feat/analyst`, 2026-12-12.
-  - [ ] F, images in the chat, after B (ruling 1): the Images category unlocked, a
+  - [x] F, images in the chat, after B (ruling 1): the Images category unlocked, a
     per-model vision check, `view_images`, attaching from the gallery and the detail page,
     and an image sent once rather than with every turn's history. Designed with the user on
     2026-12-12 (rulings: decision 21's batch F amendment, in
@@ -279,8 +282,10 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
     - [x] F3, `view_images`, its images in a user message after the tool results, and
       thumbnails in a tool call's details (record: `docs/dev/analyst/images.md`
       § view_images): PR #250 into `feat/analyst`, 2026-12-12.
-    - [ ] F4, a drop onto the chat, the trials on Qwen 4, Gemma 4 12B and Gemini 2.5 Flash,
-      a live check and the doc audit.
+    - [x] F4, a drop onto the chat, the trials on Qwen 4, Gemma 4 12B and Gemini 2.5 Flash,
+      a live check and the doc audit (record: `docs/dev/gallery/drag-drop.md` § Dropping
+      cards onto the analyst chat; `docs/dev/analyst/trial-results.md` § Batch F, images):
+      PR #251 into `feat/analyst`, 2026-12-12.
   - [ ] G, "look for X", after D and F (rulings 4 and 7): a CLIP text search ranks the
     candidates, the vision yes/no job decides, and its matches become a label.
   - [ ] H, content balance from the stored embeddings (ruling 6): the largest, and last.

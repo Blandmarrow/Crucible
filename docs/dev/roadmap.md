@@ -32,19 +32,19 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-12, F1 done)
+## Next session (updated 2026-12-12, F2 done)
 
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done, follow-up batches D to H included (ruling 9
-of 2026-12-10). F1 is PR #248: the vision check, the Images category behind its gates, and
-the image payload (`docs/dev/analyst/images.md`).
+of 2026-12-10). F2 is PR #249: images attached to a message, sent once
+(`docs/dev/analyst/images.md` § Attachments).
 
-1. **Build F2**: attachments, their chat numbers, the send-once rule, "Ask the analyst" in
-   the gallery's selection bar and on the image detail page, thumbnails in "What gets
-   sent", and the cap of 8 per message. Images go into `build_context` as content parts,
-   through `analyst_images.encode_for_chat`, catching a bad file per image.
-2. **Check vision on a local model** (Qwen 4 in LM Studio) once the GPU is idle: F1's
-   live check ran on Gemini 2.5 Flash only.
+1. **Build F3**: `view_images` (image numbers, a filter number or a finding id; a fixed,
+   paged sample of 4 per call, 8 per reply), its pixels in a user message after the tool
+   results, thumbnails in a tool call's details. It reuses F2's image parts and
+   `materialize`; "never shown to you" images become something the model can ask to see.
+2. **Check vision on a local model** (Qwen 4 in LM Studio) once the GPU is idle: F1's and
+   F2's live checks ran on Gemini 2.5 Flash only.
 3. **Gemma 4 31B has no result**: beside a game it did not fit the graphics card. Retry at
    a 32k context only with the GPU free and the user's go, timing one request first.
 4. **Merge `main` into `feat/analyst` regularly**, with `python scripts/check_migrations.py`
@@ -274,9 +274,10 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
     - [x] F1, the vision check and its button, the Images category behind its four gates,
       and the image payload (record: `docs/dev/analyst/images.md`): PR #248 into
       `feat/analyst`, 2026-12-12. Live-checked on Gemini 2.5 Flash; a local model not yet.
-    - [ ] F2, attachments: numbers per chat, the send-once rule, the chips, "Ask the
+    - [x] F2, attachments: numbers per chat, the send-once rule, the chips, "Ask the
       analyst" in the gallery's selection bar and on the image detail page, and thumbnails
-      in "What gets sent".
+      in "What gets sent" (record: `docs/dev/analyst/images.md` § Attachments): PR #249 into
+      `feat/analyst`, 2026-12-12. Live-checked on Gemini 2.5 Flash.
     - [ ] F3, `view_images`, its images in a user message after the tool results, and
       thumbnails in a tool call's details.
     - [ ] F4, a drop onto the chat, the trials on Qwen 4, Gemma 4 12B and Gemini 2.5 Flash,

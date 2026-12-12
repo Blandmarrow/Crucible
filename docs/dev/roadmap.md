@@ -267,8 +267,9 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
     and an image sent once rather than with every turn's history. Designed with the user on
     2026-12-12 (rulings: decision 21's batch F amendment, in
     `docs/dev/decisions/21-dataset-analyst-followups.md`), in five PRs:
-    - [ ] F0, the batch F amendment and the split of `splits-executed.md`, queued since
-      batch E (record: `docs/dev/roadmap-archive/splits-executed.md`).
+    - [x] F0, the batch F amendment and the split of `splits-executed.md`, queued since
+      batch E (record: `docs/dev/roadmap-archive/splits-executed.md`): PR #247 into
+      `feat/analyst`, 2026-12-12.
     - [ ] F1, the vision check and its button, the Images category behind its four gates,
       and the image payload.
     - [ ] F2, attachments: numbers per chat, the send-once rule, the chips, "Ask the

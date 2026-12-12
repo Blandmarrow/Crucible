@@ -178,6 +178,12 @@ default (`privacy`), sendable once the chat turned Images on, `send_images` with
 switch off, and `unchecked` for another model on the same provider. A local model was not
 checked: the GPU was busy, and an LM Studio run waits for an idle one.
 
+F2's live check, the same day on the same provider: two drawn images attached to one
+message (a red circle and a blue triangle, 600×500) were described correctly, each by its
+number, with `images_sent` [1, 2]. A paced follow-up ("Which image number was the
+triangle, and what colour was it?") was answered correctly from the conversation, with
+`images_sent` empty: the images were not sent again.
+
 ## Tests
 
 `backend/tests/test_vision_probe.py` (the fake's reader against all nine drawings, the

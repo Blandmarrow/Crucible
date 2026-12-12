@@ -136,7 +136,7 @@ export default function ContextDialog({ chat, preview, loading, busy, provider, 
                     <span style={{ display: "block", fontSize: 11.5, color: "var(--fg-mute)", marginTop: 2 }} data-testid="context-images">
                       {imagesStatus(preview.images)}
                       {preview.images.sendable && preview.manifest.tools_offered?.includes("view_images")
-                        ? " The analyst can ask to see up to 4 images at a time, 8 per reply."
+                        ? ` The analyst can ask to see up to ${preview.images.view_per_call} images at a time, ${preview.images.view_per_reply} per reply.`
                         : ""}
                     </span>
                   )}

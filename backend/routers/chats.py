@@ -164,7 +164,9 @@ async def preview_context(chat_id: str, body: PreviewRequest, db: AsyncSession =
     reason = analyst_images.image_gate(provider, chat.model or (provider.default_model if provider else None),
                                        built.privacy)
     return PreviewOut(messages=built.messages, manifest=built.manifest, privacy=built.privacy, budget=budget,
-                      context=context, images=ImagesOut(sendable=reason is None, reason=reason),
+                      context=context, images=ImagesOut(sendable=reason is None, reason=reason,
+                                       view_per_call=analyst_images.VIEW_PER_CALL,
+                                       view_per_reply=analyst_images.VIEW_PER_REPLY),
                       dropped_images=gone)
 
 

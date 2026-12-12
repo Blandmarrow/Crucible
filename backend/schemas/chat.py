@@ -441,6 +441,9 @@ class ImagesOut(BaseModel):
     shut (`analyst_images.image_gate`). `reason` is None exactly when `sendable`."""
     sendable: bool
     reason: Literal["no_provider", "privacy", "send_images", "unchecked", "failed"] | None = None
+    # `view_images`' caps (batch F3), so the page states them without keeping a copy.
+    view_per_call: int
+    view_per_reply: int
 
 
 class PreviewOut(BaseModel):

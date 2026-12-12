@@ -16,7 +16,7 @@ filter sends is `docs/dev/image-filters.md`.
 | [subfolders.md](gallery/subfolders.md) | The subfolder sidebar: the `(root)` row, create/delete/move/copy, the upload target, expand/collapse and its persistence, the row context menu |
 | [subfolder-rename.md](gallery/subfolder-rename.md) | `PATCH /datasets/{id}/subfolders`, `repath_subfolder`, `repathSubfolderMutation`'s path-keyed bookkeeping, the inline rename, `MoveSubfolderModal` |
 | [filters.md](gallery/filters.md) | The toolbar's two flex groups, every filter control and what it persists, `SORT_OPTIONS` and the server's sort allowlist |
-| [drag-drop.md](gallery/drag-drop.md) | The `DndContext`, droppable-id namespaces and collision detection, dragging cards and folders onto subfolder rows, manual `sort_order` ordering |
+| [drag-drop.md](gallery/drag-drop.md) | The `DndContext`, droppable-id namespaces and collision detection, dragging cards and folders onto subfolder rows, dropping cards onto the analyst chat beside (`chatDrop.ts`), manual `sort_order` ordering |
 | [state.md](gallery/state.md) | The `gallery-state-*` blob, the debounce rules (PM-012), the save effect and unmount flush, **Reset filters**, the `?filter=` deep link and its chip |
 | [nav.md](gallery/nav.md) | The `gallery-nav-*` context the detail view's arrows walk, `injectNavId`, `atEnd`, the live refresh and live total |
 | [compare.md](gallery/compare.md) | The Compare page the selection toolbar opens: routing by id list, opening beside the gallery (`neighbourLeafId`), `POST /images/by-ids`, the actions in the view and what was left unbuilt |

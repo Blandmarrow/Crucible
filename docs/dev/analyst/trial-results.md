@@ -79,6 +79,41 @@ are `edit-trigger` asking whether "pipfox" replaces the notes' "pip" (see § Obs
 Qwen ran the final prompt only, not the merge phrase alone, since Strata reloads in about
 40 s and its merges had passed four of four before.
 
+### Batch F, images
+
+F4's trials, 2026-12-12, on the 23 conversations (batch F's four image ones added, the
+squares in eight named colours), Max tokens 16,000, every tool probe and vision check
+passed: Qwen 4 Q8 through Strata at 32k with vision on, Gemma 4 12B in LM Studio, four runs
+each (about 45 s a run on Qwen); Gemini 2.5 Flash on the four image conversations alone, two
+paced runs (`--only`). Only the four image conversations share Images
+([trials.md](trials.md) § The script): a first pass that shared it everywhere had Qwen look
+at the squares unprompted in text conversations and suggest other actions on seeing
+placeholders, so those results were thrown away and the runs repeated.
+
+| Model | Passed | Short of the full count |
+|---|---|---|
+| Qwen 4 35B-A3B Q8 (Strata) | 89 of 92 | `settings-dismiss` 3, `actions-check` 3, `label-finding` 3 |
+| Gemma 4 12B (LM Studio, `google/gemma-4-12b-qat`) | 81 of 92 | `view-sample` 0, `view-finding` 0, `edit-merge` 2, `edit-trigger` 3 |
+| Gemini 2.5 Flash, image conversations only | 8 of 8 | none |
+
+**The shape works** (ruling 7): on all three models, images in a user message after the
+tool results reached the model, and `look-again` passed 10 of 10 runs, so ruling 10's
+"Call view_images to look again" line is followed. Qwen and Gemini named every colour
+right in all 24 of their image runs, and both paged through a sample on their own, up to
+the cap of 8. In the thrown-away first pass Qwen twice wrote a finding id as
+`finding:low_resolution`, which the tools refused; they now accept it that way
+(`analyst_tools.finding_key`). The misses outside batch F are batch E's kind.
+
+**Gemma 4 12B in LM Studio sees colours far darker than they are.** A direct test sent four
+plain squares, with no captions anywhere, in a plain user message and after a tool result,
+as JPEG and as PNG: every variant named white as black, yellow as olive, blue as navy and
+orange as brown, so it is the model or the server, not Crucible's request. In the trials
+its `view_images` answers were wrong as well, often a fox's browns and greens, which the
+dataset's captions suggest. It passes the vision check, whose strong colour on white
+survives the darkening, and `attach-colours` and `look-again` (red and blue stay "red" and
+"blue" when dark, and `look-again` checks the call, not the answer). LM Studio also refuses
+images inside a `tool` message, which is why ruling 7 put them in a user message.
+
 ## Observations
 
 - **Gemini names tools that do not exist** ("Image Review", "Image Editor"). The system

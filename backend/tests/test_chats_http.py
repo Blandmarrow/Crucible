@@ -37,7 +37,7 @@ def test_chat_crud_and_preview(tmp_path):
             # the vision check, so no image could go yet.
             assert preview["manifest"]["privacy_source"] == "provider"
             assert preview["privacy"]["captions"] is True and preview["privacy"]["images"] is True
-            assert preview["images"] == {"sendable": False, "reason": "unchecked"}
+            assert preview["images"] == {"sendable": False, "reason": "unchecked", "view_per_call": 4, "view_per_reply": 8}
 
             r = await env.client.patch(f"{API}/chats/{chat['id']}", json={"privacy": {"captions": False}})
             assert r.status_code == 200 and r.json()["privacy"] == {"captions": False}
@@ -46,7 +46,7 @@ def test_chat_crud_and_preview(tmp_path):
             assert preview["privacy"]["captions"] is False and preview["privacy"]["notes"] is True
             # A set saved without Images (every set saved before batch F) follows Captions.
             assert preview["privacy"]["images"] is False
-            assert preview["images"] == {"sendable": False, "reason": "privacy"}
+            assert preview["images"] == {"sendable": False, "reason": "privacy", "view_per_call": 4, "view_per_reply": 8}
             r = await env.client.patch(f"{API}/chats/{chat['id']}",
                                        json={"privacy": {"captions": False, "images": True}})
             assert r.status_code == 200

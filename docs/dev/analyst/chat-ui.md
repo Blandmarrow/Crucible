@@ -85,7 +85,8 @@ sidebar's links move the page on the left and leave the chat alone. The layout, 
 each pane's chat, is saved and restored on reload, the first pane's included
 (`docs/dev/panes-routing.md` § The layout survives a reload).
 
-Attached images (batch F2): the composer's chips, a sent message's thumbnails and the
+Attached images (batch F2): the composer's chips, a sent message's image chips (plain
+thumbnails only on the optimistic row, before the chat's numbers are known) and the
 dialog's image parts are in [images.md](images.md) § Attachments.
 
 ## Rendering a reply
@@ -148,8 +149,8 @@ categories it carried, so the transparency of "What gets sent" reaches the tools
 model's arguments are shown as text, quoted and cut to 60 characters, never trusted.
 A `view_images` call (batch F3) also shows the images whose pixels went, from its
 `images`, as the image chips a reply's `[[image:N]]` becomes (`ImageRefChip`, through the
-chat's numbers): the model's view, one click from each image ([images.md](images.md)
-§ view_images).
+chat's numbers; a plain "image N" badge until those numbers refetch after the call): the
+model's view, one click from each image ([images.md](images.md) § view_images).
 
 While a reply runs, the stream holds the calls stored so far (`toolCalls`, from `start`
 and each `tool_result`) and the calls whose results have not arrived (`running`, from each

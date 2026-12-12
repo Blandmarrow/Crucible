@@ -27,6 +27,9 @@ F3's `view_images` lets the model ask to see images itself. The Images category'
   `ToolRender.images` in `analyst_context.py`, `VIEW_PER_CALL` and `VIEW_PER_REPLY` in
   `analyst_images.py`, `chat_runner._run_tools` and `_execute`, `ChatToolCall.images`
   (migration `d4f1a7c3e9b2`); on the page, `ToolCalls.tsx`'s thumbnails.
+- The drop (F4): `frontend/src/components/chat/chatDrop.ts`, `chatStore.dropHover`, and the
+  chat branch of `GalleryPage`'s drag ([../gallery/drag-drop.md](../gallery/drag-drop.md)
+  § Dropping cards onto the analyst chat).
 - `frontend/src/components/providers/VisionCheck.tsx`, on `ProbeCheck.tsx` with
   `ToolCheck` and `LogprobsCheck`; the Images line in `frontend/src/components/chat/ContextDialog.tsx`.
 
@@ -47,8 +50,9 @@ when an image may go, or the first gate that is shut, in the order the user woul
 The caps of ruling 8 are the last gate: 8 images per message (`MAX_ATTACHED_IMAGES`,
 § Attachments), and 4 per `view_images` call and 8 through it in one reply
 (`VIEW_PER_CALL`, `VIEW_PER_REPLY`, § view_images). The preview route returns the gate as
-`images: {sendable, reason}`, and "What gets sent" shows it under the Images box, with a
-**Check vision** button when the reason is `unchecked` or `failed`.
+`images: {sendable, reason, view_per_call, view_per_reply}`, and "What gets sent" shows it
+under the Images box, with a **Check vision** button when the reason is `unchecked` or
+`failed`; it states `view_images`' caps from the last two rather than keeping a copy.
 
 **The Images category follows the other categories' rules**: off for a billed provider and
 on for a free one when nothing is saved. Until batch F it was reserved, and the UI left
@@ -170,8 +174,12 @@ of the chat's dataset to a message; the model sees their pixels with that messag
   out the images it carried, and only those. **Ask the analyst**, on the gallery's selection bar (`ask-analyst`, shown by
   default, so `hydrateSelectionBar` appends it to a saved bar too) and on the image detail
   page, adds to it and opens the chat beside through `useOpenChatBeside`, which focuses a
-  chat pane already on that dataset. The bar's button is disabled past 8 or across
-  datasets. The composer shows the chips, "N / 8" and, when the gate is shut, "Sent as
+  chat pane already on that dataset. The bar's button is disabled past 8, across datasets,
+  or when none of the selection is in this pane's dataset. **Dragging gallery cards onto
+  a chat pane beside** (F4) adds to it too, with the drag's selection rule; a chat on
+  another dataset refuses the drop (ruling 5). It needs no shared drag context: the chat
+  pane marks itself as a zone and the gallery's drag hit-tests the pointer
+  ([../gallery/drag-drop.md](../gallery/drag-drop.md) § Dropping cards onto the analyst chat). The composer shows the chips, "N / 8" and, when the gate is shut, "Sent as
   numbers only"; a sent message shows its attachments as image chips.
 
 ## view_images
@@ -245,6 +253,16 @@ me, for each image number, the colour and shape you see." The model first asked 
 named all four correctly by number (the reply took 3.6 s). The follow-up, "Which of those
 image numbers were triangles?", was answered correctly from the conversation with no tool
 call and no images sent. A local model was not checked: that waits for an idle GPU.
+
+F4's live check, the same day on the same provider, driven by Playwright on a throwaway
+instance: two drawn shapes selected in the gallery and dragged onto the chat beside showed
+the "Ask the analyst" chip, attached as `[2, 1]`, and the reply named each by number
+correctly ("[[image:2]]: A red circle", "[[image:1]]: A blue triangle"). **A script that
+sends straight after a drop must wait about 50 ms**: for that long after a drag dnd-kit
+swallows clicks (a capture-phase `click` listener on the document) and clears the text
+selection, which can drop the composer's caret, so an instant click or Enter does nothing.
+No person types that fast; the first attempts of this check did. The local models' image
+results are [trial-results.md](trial-results.md) § Batch F, images.
 
 ## Tests
 

@@ -49,4 +49,5 @@ The gallery sort dropdown includes a **Custom order** option. Selecting it activ
 - **First activation** silently initialises order from the current page arrangement so existing sequences are preserved
 - **Renumber Files** button (visible in the gallery toolbar when Custom order is active) — renames all images in the current subfolder to `{slug}_001.ext`, `_002`, … in drag order; useful before export so filenames match the training sequence
 - Export always follows custom order (`sort_order ASC`) with `created_at` as tiebreak — numbered filenames in Kohya and AI Toolkit formats reflect the drag sequence
+- Dragging cards onto the analyst chat beside the gallery attaches them to your next message instead of moving them → [Showing the analyst images](analyst-chat.md#showing-the-analyst-images)
 - Custom order is preserved across same-dataset subfolder moves; images appended via cross-dataset moves/copies are added after the existing sequence. Crop, upscale, and LUT new-file outputs receive no order and sort last.

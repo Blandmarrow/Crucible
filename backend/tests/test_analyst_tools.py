@@ -713,6 +713,11 @@ def test_view_images_scopes_paging_and_caps(tmp_path):
             out = await view({"finding_id": filtered})
             assert not out.error and f"[[finding:{filtered}]]" in out.text and out.images
             assert (await view({"finding_id": "nope"})).error
+            # A finding id written as the reply cites it still resolves (Qwen 4, batch F).
+            for written in (f"finding:{filtered}", f"[[finding:{filtered}]]"):
+                out = await view({"finding_id": written})
+                assert not out.error and f"[[finding:{filtered}]]" in out.text, written
+            assert analyst_tools.finding_key(" [[finding: low_resolution ]] ") == "low_resolution"
 
             # A filter by the number count_images gave it.
             counted = await _run(env, ds_id, "count_images", {"filter": {"captioned": True}}, on)

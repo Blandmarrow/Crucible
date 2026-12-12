@@ -68,9 +68,10 @@ Gemma 4 ran all nineteen four times; the older lines are single runs of fewer:
   was tried, before the settings, dismissing and the two lookups were added.
 
 Four more conversations show the analyst images (attached, or looked at with its tools).
-Qwen 4 and Gemini 2.5 Flash named what they saw correctly. **Gemma 4 12B in LM Studio passes
-Check vision but sees colours much darker than they are** (white as black, yellow as olive),
-so don't rely on it to judge images' colour or brightness.
+Qwen 4 and Gemini 2.5 Flash named what they saw correctly. **Gemma 4 12B in LM Studio sees
+colours much darker than they are** (white as black, yellow as olive). Check vision now asks
+for the background's colour as well, so a model like that fails it and the chat sends it no
+images.
 
 Labelling a filter or chosen images needs the model's [tools](analyst-context.md#tools), which Crucible offers
 once the model passes **Check tool support**; without them the analyst can label a finding's

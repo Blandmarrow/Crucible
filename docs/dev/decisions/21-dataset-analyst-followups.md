@@ -204,6 +204,15 @@ These are decision 21's amendments for the follow-up batches of M12: the review 
   past any thinking the server wrote inline. The tool probe's streamed
   round moved to `probe_round.py`, so the vision check is sent on the chat's own path.
 
+  Changed after F4, by the user on 2026-12-12: **ruling 2's check asks three words, the
+  background's colour too**, on a white or yellow background picked at random (eighteen
+  combinations). F4's trials found Gemma 4 12B in LM Studio seeing every colour far darker
+  (white as black, yellow as olive) yet passing, since a strong red, green or blue keeps its
+  name when darkened. A verdict from the two-word check now reads as never checked, so a
+  model it passed must be checked again. Rejected: leaving the check as it was and warning
+  in the user docs only, which would let a model whose `view_images` answers were wrong keep
+  sending images, and judge batch G's matches.
+
   Built with them (F3), the user's choices with the F3 plan on 2026-12-12: **`view_images`
   with no scope samples the whole dataset**, as `sample_captions` does, so a model can ask
   for "a few images" without counting first; and **a tool's images stay in the request

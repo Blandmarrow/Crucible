@@ -11,12 +11,13 @@ from types import SimpleNamespace as NS
 from PIL import Image
 
 from backend.schemas.chat import PRIVACY_CATEGORIES
+from backend.schemas.openai_provider import VISION_CHECK_VERSION
 from backend.services import analyst_images
 from backend.tests.conftest import api_env, run
 
 ON = {c: True for c in PRIVACY_CATEGORIES}
-PASSED = {"m": {"ok": True, "checked_at": "x", "detail": "y"}}
-FAILED = {"m": {"ok": False, "checked_at": "x", "detail": "y"}}
+PASSED = {"m": {"ok": True, "check": VISION_CHECK_VERSION, "checked_at": "x", "detail": "y"}}
+FAILED = {"m": {"ok": False, "check": VISION_CHECK_VERSION, "checked_at": "x", "detail": "y"}}
 
 
 def _provider(**kw):

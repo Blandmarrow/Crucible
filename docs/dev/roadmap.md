@@ -32,19 +32,19 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-12, F4 in review)
+## Next session (updated 2026-12-12, the vision check's background in review)
 
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done, follow-up batches D to H included (ruling 9
-of 2026-12-10). F4 is PR #251: the drop onto the chat, the image trials and the batch F doc
-audit; merging it closes batch F (`docs/dev/analyst/images.md`).
+of 2026-12-10). Batch F is closed. The vision check now asks the background's colour too
+(`docs/dev/analyst/images.md` § The vision check), PR #PRNUM.
 
-1. **Merge PR #251** once CI is green.
-2. **Design G with the user** ("look for X", rulings 4 and 7: a CLIP text search ranks, the
+1. **Merge PR #PRNUM** once CI is green.
+2. **Check vision again on every model the chat uses**: a verdict from the two-word check
+   reads as not checked. With the GPU free, confirm Gemma 4 12B in LM Studio now fails it
+   and Qwen 4 still passes.
+3. **Design G with the user** ("look for X", rulings 4 and 7: a CLIP text search ranks, the
    vision yes/no job decides, matches become a label), as F was designed before F0.
-3. **The vision check misses a model that sees colours darker** (Gemma 4 12B in LM Studio
-   passes it; `trial-results.md` § Batch F, images). Ask the user whether it should also ask
-   the background's colour, which would change ruling 2's two-word check.
 4. **Gemma 4 31B has no result**: retry at a 32k context only with the GPU free and the
    user's go, timing one request first.
 5. **Merge `main` into `feat/analyst` regularly**, with `check_migrations.py` after each;
@@ -286,6 +286,11 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
       a live check and the doc audit (record: `docs/dev/gallery/drag-drop.md` § Dropping
       cards onto the analyst chat; `docs/dev/analyst/trial-results.md` § Batch F, images):
       PR #251 into `feat/analyst`, 2026-12-12.
+    - [x] After F4, the vision check asks the background's colour too, white or yellow, so a
+      model that sees colours darker fails it, and a verdict from the two-word check reads
+      as not checked (the user's ruling of 2026-12-12, in decision 21's batch F amendment;
+      record: `docs/dev/analyst/images.md` § The vision check): PR #PRNUM into
+      `feat/analyst`, 2026-12-12.
   - [ ] G, "look for X", after D and F (rulings 4 and 7): a CLIP text search ranks the
     candidates, the vision yes/no job decides, and its matches become a label.
   - [ ] H, content balance from the stored embeddings (ruling 6): the largest, and last.

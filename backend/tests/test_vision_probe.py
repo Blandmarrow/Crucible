@@ -1,7 +1,8 @@
 """The analyst's vision check (M12 follow-up batch F1): the drawing and its read, the route
 end to end against the fake LLM (which answers by looking at the pixels), each way of
 failing, a call that reaches no verdict, the send-images switch, the daily budget, the
-usage it records, and the verdicts cleared when the server changes.
+usage it records, the verdicts cleared when the server changes, and a verdict from the
+two-word check before the background was asked read as never checked.
 """
 import asyncio
 import base64
@@ -14,24 +15,27 @@ from sqlalchemy import select
 
 from backend.ml import yes_no_logprobs
 from backend.models import LlmUsage, OpenAIProvider
-from backend.schemas.openai_provider import vision_entries, vision_verdict
+from backend.schemas.openai_provider import VISION_CHECK_VERSION, vision_entries, vision_verdict
 from backend.services import vision_probe
 from backend.tests.conftest import API, api_env, run
 from backend.tests.fake_llm import Reply, _vision_answer
 
 SECRET = "sk-test-SECRET-key-1234"
-ALL = [(c, s) for c in vision_probe.COLOURS for s in vision_probe.SHAPE_WORDS]
+ALL = [(c, s, b) for c in vision_probe.COLOURS for s in vision_probe.SHAPE_WORDS for b in vision_probe.BACKGROUNDS]
+V = VISION_CHECK_VERSION
 
 
 # --- The drawing and the read -----------------------------------------------------------
 
 
-@pytest.mark.parametrize("colour,shape", ALL)
-def test_the_fake_sees_what_was_drawn(colour, shape):
-    """The fake LLM's pixel reader agrees with the drawing for all nine, so e2e sees a
+@pytest.mark.parametrize("colour,shape,background", ALL)
+def test_the_fake_sees_what_was_drawn(colour, shape, background):
+    """The fake LLM's pixel reader agrees with the drawing for all eighteen, so e2e sees a
     real pass."""
-    content = vision_probe.messages(vision_probe.draw_probe_image(colour, shape))[0]["content"]
-    assert _vision_answer(content).text.lower() == f"{colour} {shape}"
+    content = vision_probe.messages(vision_probe.draw_probe_image(colour, shape, background))[0]["content"]
+    answer = _vision_answer(content).text
+    assert answer.lower() == f"{colour} {shape}, {background}"
+    assert vision_probe.read_answer(answer, colour, shape, background)
 
 
 def test_the_drawing_is_a_small_jpeg():
@@ -42,20 +46,34 @@ def test_the_drawing_is_a_small_jpeg():
 
 
 @pytest.mark.parametrize("answer,ok", [
-    ("Red square", True),
-    ("red square.", True),
-    ("The shape is a red rectangle.", True),
-    ("RED, SQUARE", True),
-    ("blue square", False),            # the wrong colour
-    ("red or blue square", False),     # two colours: a hedge is not an answer
-    ("red circle", False),             # the wrong shape
-    ("red square or triangle", False), # two shapes
-    ("square", False),                 # no colour
-    ("red", False),                    # no shape
+    ("Red square white", True),
+    ("red square, white.", True),
+    ("The shape is a red rectangle on a white background.", True),
+    ("On a whitish background, a red square", True),  # any order: the two lists share no word
+    ("RED, SQUARE, WHITE", True),
+    ("Red square, off-white", True),
+    ("Red square, white, with a black border", True),  # a colour on neither list is not counted
+    ("Red square", False),                  # no background: the two-word answer no longer passes
+    ("Red square, black", False),           # the darkened white: what the background is for
+    ("red square on yellow", False),        # the wrong background
+    ("red square, white or yellow", False), # two backgrounds
+    ("blue square, white", False),          # the wrong colour
+    ("red or blue square, white", False),   # two colours: a hedge is not an answer
+    ("red circle, white", False),           # the wrong shape
+    ("red square or triangle, white", False),
+    ("square, white", False),               # no colour
+    ("red, white", False),                  # no shape
     ("I cannot see images.", False),
 ])
 def test_read_answer(answer, ok):
-    assert vision_probe.read_answer(answer, "red", "square") is ok
+    assert vision_probe.read_answer(answer, "red", "square", "white") is ok
+
+
+def test_a_yellow_background_is_read_as_yellow():
+    assert vision_probe.read_answer("Blue circle on yellow", "blue", "circle", "yellow")
+    assert vision_probe.read_answer("blue disc, lemon background", "blue", "circle", "yellow")
+    assert not vision_probe.read_answer("Blue circle, olive", "blue", "circle", "yellow")  # darkened
+    assert not vision_probe.read_answer("Blue circle, white", "blue", "circle", "yellow")
 
 
 @pytest.mark.parametrize("text,answer", [
@@ -71,11 +89,14 @@ def test_the_answer_is_read_past_inline_thinking(text, answer):
 
 
 def test_vision_verdict_tells_unchecked_from_failed():
-    row = NS(vision_probe={"a": {"ok": True}, "b": {"ok": False}, "c": "junk", "d": {"ok": 1}})
+    row = NS(vision_probe={"a": {"ok": True, "check": V}, "b": {"ok": False, "check": V}, "c": "junk",
+                           "d": {"ok": 1, "check": V},
+                           # The two-word check's verdicts: neither a pass nor a fail any more.
+                           "old-pass": {"ok": True}, "old-fail": {"ok": False}, "other": {"ok": True, "check": V + 1}})
     assert vision_verdict(row, "a") is True
     assert vision_verdict(row, "b") is False
-    for model in ("c", "d", "e", None, ""):
-        assert vision_verdict(row, model) is None
+    for model in ("c", "d", "e", None, "", "old-pass", "old-fail", "other"):
+        assert vision_verdict(row, model) is None, model
     assert vision_verdict(NS(vision_probe=None), "a") is None
     assert vision_verdict(NS(vision_probe=["not", "a", "dict"]), "a") is None
 
@@ -110,14 +131,16 @@ async def _usage(env) -> list[LlmUsage]:
 
 
 def test_a_model_that_thinks_inline_before_answering_passes(fake_llm, tmp_path, monkeypatch):
-    monkeypatch.setattr(vision_probe, "_pick", lambda: ("green", "triangle"))
+    monkeypatch.setattr(vision_probe, "_pick", lambda: ("green", "triangle", "yellow"))
 
     async def scenario():
         async with api_env(tmp_path) as env:
             p = await _provider(env)
-            fake_llm.replies.append(Reply(text="<think>green... a square? no, three sides</think>Green triangle"))
+            fake_llm.replies.append(Reply(text="<think>green... a square? no, three sides; white? no</think>"
+                                                "Green triangle, yellow"))
             r = await _probe(env, p["id"])
-            assert r.json()["ok"] is True and r.json()["detail"] == "Passed: the model named the green triangle."
+            assert r.json()["ok"] is True
+            assert r.json()["detail"] == "Passed: the model named the green triangle on yellow."
 
     run(scenario())
 
@@ -141,6 +164,7 @@ def test_a_model_that_sees_passes(fake_llm, tmp_path):
             assert msg["content"][1] == {"type": "text", "text": vision_probe.PROBE_PROMPT}
             row = await _row(env, p["id"])
             assert vision_verdict(row, "fake-chat") is True and vision_verdict(row, "other") is None
+            assert row.vision_probe["fake-chat"]["check"] == VISION_CHECK_VERSION
             listed = (await env.client.get(f"{API}/providers/")).json()[0]
             assert listed["vision_probe"]["fake-chat"]["ok"] is True
             usage = await _usage(env)
@@ -150,16 +174,19 @@ def test_a_model_that_sees_passes(fake_llm, tmp_path):
 
 
 def test_each_way_of_failing_is_stored(fake_llm, tmp_path, monkeypatch):
-    monkeypatch.setattr(vision_probe, "_pick", lambda: ("red", "square"))
+    monkeypatch.setattr(vision_probe, "_pick", lambda: ("red", "square", "white"))
     cases = [
-        (Reply(text="Blue square"), 'answered "Blue square" for a red square'),
-        (Reply(text="Red or green square"), "answered"),
-        (Reply(text="Red triangle"), "answered"),
-        (Reply(text="I'm sorry, I can't view images. " * 5), "…\" for a red square"),
-        (Reply(text="   "), "gave no answer for a red square"),
+        (Reply(text="Blue square, white"), 'answered "Blue square, white" for a red square on white'),
+        # A model that sees colours darker: the shape survives, the background does not.
+        (Reply(text="Red square, black"), 'answered "Red square, black" for a red square on white'),
+        (Reply(text="Red square"), "answered"),  # the two-word answer
+        (Reply(text="Red or green square, white"), "answered"),
+        (Reply(text="Red triangle, white"), "answered"),
+        (Reply(text="I'm sorry, I can't view images. " * 5), "…\" for a red square on white"),
+        (Reply(text="   "), "gave no answer for a red square on white"),
         # Thinking written inline is not the answer: two shapes in it do not fail a model
         # whose answer names one, and the answer alone is judged.
-        (Reply(text="<think>a red square? or a circle</think>Blue circle"), 'answered "Blue circle"'),
+        (Reply(text="<think>a red square? or a circle</think>Blue circle, white"), 'answered "Blue circle, white"'),
         (Reply(status=400, error={"error": {"message": f"image input is not supported ({SECRET})",
                                             "type": "invalid_request_error", "param": None, "code": None}}),
          "refused a request with an image"),
@@ -302,7 +329,8 @@ def test_malformed_stored_verdicts_are_skipped(fake_llm, tmp_path):
     async def scenario():
         async with api_env(tmp_path) as env:
             p = await _provider(env)
-            for junk in ({"fake-chat": {"ok": True, "checked_at": "x", "detail": "y"}, "b": "junk", "c": {"ok": 1}},
+            for junk in ({"fake-chat": {"ok": True, "check": V, "checked_at": "x", "detail": "y"}, "b": "junk",
+                          "c": {"ok": 1, "check": V}, "d": {"check": V}},
                          ["not", "a", "dict"]):
                 async with env.Session() as db:
                     row = await db.get(OpenAIProvider, p["id"])
@@ -312,5 +340,25 @@ def test_malformed_stored_verdicts_are_skipped(fake_llm, tmp_path):
                 assert r.status_code == 200
                 assert set(r.json()[0]["vision_probe"]) <= {"fake-chat"}
                 assert set(vision_entries(await _row(env, p["id"]))) <= {"fake-chat"}
+
+    run(scenario())
+
+
+def test_a_verdict_from_the_two_word_check_reads_as_never_checked(fake_llm, tmp_path):
+    """A model passed by the check before the background was asked (Gemma 4 12B, which sees
+    white as black, was one) is listed as unchecked and its images held back until it is
+    checked again; the new check replaces the old entry."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            p = await _provider(env)
+            async with env.Session() as db:
+                row = await db.get(OpenAIProvider, p["id"])
+                row.vision_probe = {"fake-chat": {"ok": True, "checked_at": "2026-12-12T10:00:00+00:00",
+                                                  "detail": "Passed: the model named the red square."}}
+                await db.commit()
+            assert vision_verdict(await _row(env, p["id"]), "fake-chat") is None
+            assert (await env.client.get(f"{API}/providers/")).json()[0]["vision_probe"] == {}
+            assert (await _probe(env, p["id"])).json()["ok"] is True
+            assert vision_verdict(await _row(env, p["id"]), "fake-chat") is True
 
     run(scenario())

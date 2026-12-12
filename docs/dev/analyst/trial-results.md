@@ -109,9 +109,11 @@ plain squares, with no captions anywhere, in a plain user message and after a to
 as JPEG and as PNG: every variant named white as black, yellow as olive, blue as navy and
 orange as brown, so it is the model or the server, not Crucible's request. In the trials
 its `view_images` answers were wrong as well, often a fox's browns and greens, which the
-dataset's captions suggest. It passes the vision check, whose strong colour on white
-survives the darkening, and `attach-colours` and `look-again` (red and blue stay "red" and
-"blue" when dark, and `look-again` checks the call, not the answer). LM Studio also refuses
+dataset's captions suggest. It passed the vision check, whose strong colour on white
+survives the darkening, so the check now asks the background's colour too, white or yellow,
+which does not survive it ([images.md](images.md) § The vision check). It also passed
+`attach-colours` and `look-again` (red and blue stay "red" and "blue" when dark, and
+`look-again` checks the call, not the answer). LM Studio also refuses
 images inside a `tool` message, which is why ruling 7 put them in a user message.
 
 ## Observations

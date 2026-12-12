@@ -1,6 +1,7 @@
 import { useId, useState } from "react";
 import ModalShell from "../common/ModalShell";
 import ToolCheck from "../providers/ToolCheck";
+import VisionCheck from "../providers/VisionCheck";
 import type { ProviderOut } from "../../api/providers";
 import {
   PRIVACY_CATEGORIES,
@@ -23,6 +24,18 @@ function historySize(m: ContextManifest): string {
     case "billed cap": return ` (up to ${n} characters, the billed limit in Settings → Analyst)`;
     case "local ceiling": return ` (up to ${n} characters, the most sent to a local model)`;
     default: return ` (up to ${n} characters; the model's context size is unknown)`;
+  }
+}
+
+/** The line under the Images box: whether images could go to this model, and why not. */
+function imagesStatus(images: ContextPreview["images"]): string {
+  if (images.sendable) return "Can be sent to this model.";
+  switch (images.reason) {
+    case "privacy": return "Not sent: Images is off.";
+    case "send_images": return "Not sent: this provider's Send images is off (Settings → LLM Providers).";
+    case "unchecked": return "Not sent: this model has not passed the vision check.";
+    case "failed": return "Not sent: this model failed the vision check.";
+    default: return "Not sent: the chat has no provider.";
   }
 }
 
@@ -62,9 +75,9 @@ export default function ContextDialog({ chat, preview, loading, busy, provider, 
   const toggle = (cat: PrivacyCategory, on: boolean) => {
     if (!effective) return;
     // The whole set, so the chat's choice stays as shown even if the provider's
-    // defaults change later. `images` is reserved and left out.
+    // defaults change later.
     const next: Privacy = {};
-    for (const c of PRIVACY_CATEGORIES) if (c !== "images") next[c] = c === cat ? on : !!effective[c];
+    for (const c of PRIVACY_CATEGORIES) next[c] = c === cat ? on : !!effective[c];
     choose(next);
   };
 
@@ -84,14 +97,12 @@ export default function ContextDialog({ chat, preview, loading, busy, provider, 
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(230px, 1fr))", gap: "6px 16px" }}>
           {PRIVACY_CATEGORIES.map((c) => {
             const m = preview?.manifest.categories[c];
-            const reserved = c === "images";
             return (
-              <label key={c} htmlFor={`${uid}-${c}`} style={{ display: "flex", gap: 8, alignItems: "flex-start", fontSize: 12.5, color: reserved ? "var(--fg-dim)" : "var(--fg)" }}>
+              <label key={c} htmlFor={`${uid}-${c}`} style={{ display: "flex", gap: 8, alignItems: "flex-start", fontSize: 12.5, color: "var(--fg)" }}>
                 <input
                   id={`${uid}-${c}`}
                   type="checkbox"
                   checked={!!effective?.[c]}
-                  disabled={reserved}
                   onChange={(e) => toggle(c, e.target.checked)}
                   style={{ marginTop: 2 }}
                 />
@@ -101,6 +112,11 @@ export default function ContextDialog({ chat, preview, loading, busy, provider, 
                     {PRIVACY_LABELS[c].help}
                     {m?.sent ? ` · ${m.items.toLocaleString()} item${m.items === 1 ? "" : "s"}, ${m.chars.toLocaleString()} chars` : ""}
                   </span>
+                  {c === "images" && preview && (
+                    <span style={{ display: "block", fontSize: 11.5, color: "var(--fg-mute)", marginTop: 2 }} data-testid="context-images">
+                      {imagesStatus(preview.images)}
+                    </span>
+                  )}
                 </span>
               </label>
             );
@@ -130,6 +146,12 @@ export default function ContextDialog({ chat, preview, loading, busy, provider, 
       {preview && provider && model && !preview.manifest.tools_offered?.length && (
         <div style={{ margin: "0 0 10px" }}>
           <ToolCheck providerId={provider.id} model={model} verdict={provider.tools_probe?.[model]} />
+        </div>
+      )}
+
+      {preview && provider && model && (preview.images.reason === "unchecked" || preview.images.reason === "failed") && (
+        <div style={{ margin: "0 0 10px" }}>
+          <VisionCheck providerId={provider.id} model={model} verdict={provider.vision_probe?.[model]} />
         </div>
       )}
 

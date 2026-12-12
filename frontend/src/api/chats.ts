@@ -2,9 +2,9 @@ import client from "./client";
 import { apiErrorDetail } from "../utils/apiError";
 import type { FilterSpec } from "./health";
 
-/** What the analyst's context can carry, each behind its own toggle. The chat never
- *  sends `images` (it reads captions, not pixels), and the server refuses to turn it on;
- *  only the caption check sends images. Mirrors `backend/schemas/chat.py::PRIVACY_CATEGORIES`. */
+/** What the analyst's context can carry, each behind its own toggle. `images` is sent only
+ *  when the provider's Send images switch is on and the model has passed the vision check
+ *  (`ContextPreview.images` says which). Mirrors `backend/schemas/chat.py::PRIVACY_CATEGORIES`. */
 export const PRIVACY_CATEGORIES = ["numbers", "identity", "notes", "tags", "captions", "file_names", "sources", "prompts", "images"] as const;
 export type PrivacyCategory = (typeof PRIVACY_CATEGORIES)[number];
 export type Privacy = Partial<Record<PrivacyCategory, boolean>>;
@@ -18,7 +18,7 @@ export const PRIVACY_LABELS: Record<PrivacyCategory, { label: string; help: stri
   file_names: { label: "File names", help: "Images' file names and subfolders, never a full path" },
   sources: { label: "Sources", help: "Where images came from: source names and custom license text, never URLs or attributions" },
   prompts: { label: "Prompts", help: "The generation prompts stored with an image, when the analyst looks one up" },
-  images: { label: "Images", help: "Never sent: the chat reads captions, not pixels. The caption check sends images, under the provider's own switch" },
+  images: { label: "Images", help: "Images from this dataset, which the model looks at. Sent only when the provider's Send images is on and the model has passed the vision check." },
 };
 
 export interface Chat {
@@ -313,7 +313,12 @@ export interface ContextPreview {
   budget: Budget;
   /** Null when the chat has no provider yet. */
   context: ContextFit | null;
+  /** Whether images could be sent to this chat's model, and if not, why. `reason` is null
+   *  exactly when `sendable` is true. */
+  images: { sendable: boolean; reason: ImagesReason | null };
 }
+
+export type ImagesReason = "no_provider" | "privacy" | "send_images" | "unchecked" | "failed";
 
 export interface ChatUpdate {
   title?: string;

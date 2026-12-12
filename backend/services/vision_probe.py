@@ -1,12 +1,19 @@
 """The analyst's vision check (M12 follow-up batch F1): does this model, on this server,
 see images?
 
-One call: Crucible draws a small image of one shape in one colour, picked at random from
-three of each, and asks the model to name both. Nine combinations, so a model that cannot
-see passes by guessing one time in nine; a logprobs pass does not count, since a model
-that cannot see can still answer "yes". The verdict is stored per model in
+One call: Crucible draws a small image of one shape in one colour on a white or yellow
+background, each picked at random, and asks the model to name the shape's colour, the shape
+and the background's colour. Eighteen combinations, so a model that cannot see passes by
+guessing one time in eighteen; a logprobs pass does not count, since a model that cannot
+see can still answer "yes". The verdict is stored per model in
 `openai_providers.vision_probe`, and `analyst_images.image_gate` reads it as one of the
 gates an image must pass (decision 21's batch F amendment, ruling 2).
+
+**The background catches a model that sees colours darker** (the user's ruling of
+2026-12-12, after Gemma 4 12B in LM Studio named white as black and yellow as olive yet
+passed): a strong red, green or blue keeps its name when darkened, white and yellow do
+not. A verdict from the two-word check before it carries no `check` key, so
+`schemas.openai_provider` reads it as never checked (`VISION_CHECK_VERSION`).
 
 **The chat's own request shape.** The call goes through `probe_round.round_trip`, the
 streamed path the chat uses, with one user turn whose content is the image part, then the
@@ -43,7 +50,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.ml import yes_no_logprobs
 from backend.ml.chat_stream import ChatStreamError
 from backend.models import OpenAIProvider
-from backend.schemas.openai_provider import VisionProbeOut, provider_is_billed, provider_sends_images
+from backend.schemas.openai_provider import (
+    VISION_CHECK_VERSION,
+    VisionProbeOut,
+    provider_is_billed,
+    provider_sends_images,
+)
 from backend.services import chat_runner, yes_no_call
 from backend.services.probe_round import ProbeInconclusive, round_trip
 from backend.services.threshold_service import get_thresholds
@@ -51,8 +63,9 @@ from backend.services.threshold_service import get_thresholds
 logger = logging.getLogger(__name__)
 
 PROBE_PROMPT = (
-    "What colour is the shape in this image, and what shape is it? "
-    "Answer with two words: the colour, then the shape."
+    "What colour is the shape in this image, what shape is it, and what colour is the "
+    "background? Answer with three words: the shape's colour, the shape, then the "
+    "background's colour."
 )
 # The colours drawn, and the words that name each shape. A model may say "disc" for a
 # circle or "rectangle" for a square; it fails only by naming the wrong one, or two.
@@ -61,13 +74,24 @@ COLOURS: dict[str, tuple[int, int, int]] = {
     "green": (20, 160, 20),
     "blue": (20, 40, 220),
 }
+# The backgrounds, and the words that name each. Neither shares a word with COLOURS, so
+# the answer is read in any order ("a red square on white"). Both change name when seen
+# darker (black, grey; olive, mustard), which is what they are here to catch.
+BACKGROUNDS: dict[str, tuple[int, int, int]] = {
+    "white": (255, 255, 255),
+    "yellow": (250, 220, 30),
+}
+BACKGROUND_WORDS: dict[str, frozenset[str]] = {
+    "white": frozenset({"white", "whitish"}),
+    "yellow": frozenset({"yellow", "yellowish", "lemon"}),
+}
 SHAPE_WORDS: dict[str, frozenset[str]] = {
     "circle": frozenset({"circle", "circles", "circular", "disc", "disk", "oval", "ellipse", "round", "dot"}),
     "square": frozenset({"square", "squares", "rectangle", "rectangular"}),
     "triangle": frozenset({"triangle", "triangles", "triangular"}),
 }
-# The shape fills this box in a 256x256 white image; the fake LLM's classifier reads the
-# same box (backend/tests/fake_llm.py).
+# The shape fills this box in a 256x256 image; the fake LLM's classifier reads the same
+# box, and the background from a corner (backend/tests/fake_llm.py).
 SIZE = 256
 BOX = (64, 64, 192, 192)
 ANSWER_SHOWN = 60
@@ -77,11 +101,11 @@ PROBE_TOTAL_S = 300.0
 _probing: set[tuple[str, str]] = set()
 
 
-def draw_probe_image(colour: str, shape: str) -> str:
+def draw_probe_image(colour: str, shape: str, background: str = "white") -> str:
     """The probe image as a JPEG data URL, built in memory (no asset in the repo)."""
     from PIL import Image, ImageDraw
 
-    img = Image.new("RGB", (SIZE, SIZE), "white")
+    img = Image.new("RGB", (SIZE, SIZE), BACKGROUNDS[background])
     draw = ImageDraw.Draw(img)
     fill = COLOURS[colour]
     x0, y0, x1, y1 = BOX
@@ -104,24 +128,29 @@ def messages(url: str) -> list[dict]:
     ]}]
 
 
-def read_answer(text: str, colour: str, shape: str) -> bool:
-    """Whether the answer names the drawn colour and shape, and no other of either."""
+def read_answer(text: str, colour: str, shape: str, background: str) -> bool:
+    """Whether the answer names the drawn colour, shape and background, and no other of
+    each. A colour outside both lists ("black") is not counted, but a model that names the
+    white background black has named no background, and fails."""
     words = set(re.findall(r"[a-z]+", text.lower()))
     colours = {c for c in COLOURS if c in words}
     shapes = {s for s, names in SHAPE_WORDS.items() if words & names}
-    return colours == {colour} and shapes == {shape}
+    backgrounds = {b for b, names in BACKGROUND_WORDS.items() if words & names}
+    return colours == {colour} and shapes == {shape} and backgrounds == {background}
 
 
-def _pick() -> tuple[str, str]:
-    """The colour and shape to draw, at random (a test patches this)."""
-    return secrets.choice(list(COLOURS)), secrets.choice(list(SHAPE_WORDS))
+def _pick() -> tuple[str, str, str]:
+    """The colour, shape and background to draw, at random (a test patches this)."""
+    return secrets.choice(list(COLOURS)), secrets.choice(list(SHAPE_WORDS)), secrets.choice(list(BACKGROUNDS))
 
 
 async def _verdict(cfg, model: str) -> tuple[bool, str]:
     """The one call; (ok, detail) for a verdict, or `ProbeInconclusive`."""
-    colour, shape = _pick()
+    colour, shape, background = _pick()
+    drawn = f"{colour} {shape} on {background}"
     try:
-        text, result = await round_trip(cfg, model, messages(draw_probe_image(colour, shape)), label="Vision check")
+        text, result = await round_trip(cfg, model, messages(draw_probe_image(colour, shape, background)),
+                                        label="Vision check")
     except ChatStreamError as exc:
         if exc.kind == "rejected":
             return False, "The server refused a request with an image: " + chat_runner.scrub(str(exc), cfg.api_key)
@@ -136,11 +165,11 @@ async def _verdict(cfg, model: str) -> tuple[bool, str]:
             "The reply was cut off by the provider's Max tokens before it answered. "
             "Raise Max tokens and check again.")
     if not answer:
-        return False, f"The model gave no answer for a {colour} {shape}."
-    if read_answer(answer, colour, shape):
-        return True, f"Passed: the model named the {colour} {shape}."
+        return False, f"The model gave no answer for a {drawn}."
+    if read_answer(answer, colour, shape, background):
+        return True, f"Passed: the model named the {drawn}."
     shown = answer if len(answer) <= ANSWER_SHOWN else answer[:ANSWER_SHOWN].rstrip() + "…"
-    return False, f'The model answered "{shown}" for a {colour} {shape}.'
+    return False, f'The model answered "{shown}" for a {drawn}.'
 
 
 async def probe(db: AsyncSession, provider_id: str, model: str | None) -> VisionProbeOut:
@@ -188,7 +217,9 @@ async def probe(db: AsyncSession, provider_id: str, model: str | None) -> Vision
     finally:
         _probing.discard(key)
 
-    entry = {"ok": ok, "checked_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "detail": detail}
+    # `check` marks which question the verdict answered (VISION_CHECK_VERSION).
+    entry = {"ok": ok, "check": VISION_CHECK_VERSION,
+             "checked_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "detail": detail}
     logger.info("Vision check: provider %s, model %s: %s", cfg.id, model, "passed" if ok else "failed")
     row = await db.get(OpenAIProvider, provider_id, populate_existing=True)
     # Store only against the server that was checked: an edit to the address, to whether

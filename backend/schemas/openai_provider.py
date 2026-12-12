@@ -93,9 +93,19 @@ def provider_sends_images(row: object) -> bool:
     return sends if sends is not None else not _is_remote(row.base_url)
 
 
+# Which vision check a stored verdict answered. 2 is the three-word check with a white or
+# yellow background (the user's ruling of 2026-12-12); a verdict without it answered the
+# two-word check, which passed a model that sees colours darker, and reads as never checked.
+VISION_CHECK_VERSION = 2
+
+
 def _vision_dict(row: object) -> dict:
+    """The stored vision verdicts from the current check; any other entry is left out."""
     stored = getattr(row, "vision_probe", None)
-    return stored if isinstance(stored, dict) else {}
+    if not isinstance(stored, dict):
+        return {}
+    return {model: entry for model, entry in stored.items()
+            if isinstance(entry, dict) and entry.get("check") == VISION_CHECK_VERSION}
 
 
 def vision_entries(row: object) -> dict[str, "ToolProbeEntry"]:

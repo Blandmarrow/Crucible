@@ -346,9 +346,10 @@ PRESETS: dict[str, Callable[[dict], Reply]] = {
 
 
 # The vision check's question (services/vision_probe.PROBE_PROMPT starts with it). The
-# fake answers it by looking: it reads the drawn shape's colour from the centre pixel and
-# its shape from the corners of the box it is drawn in (64..192 in a 256x256 image), so
-# e2e sees a real pass without the fake importing the app.
+# fake answers it by looking: it reads the drawn shape's colour from the centre pixel, the
+# background's from the image's corner, and the shape from which corners of the box it is
+# drawn in (64..192 in a 256x256 image) differ from the background, so e2e sees a real
+# pass without the fake importing the app.
 VISION_QUESTION = "What colour is the shape in this image"
 
 
@@ -372,9 +373,12 @@ def _vision_answer(content) -> Reply | None:
         rgb = img.convert("RGB")
         r, g, b = rgb.getpixel((128, 128))
         colour = "red" if r >= max(g, b) else "green" if g >= b else "blue"
-        filled = [sum(rgb.getpixel(xy)) < 600 for xy in ((70, 70), (186, 70), (70, 186), (186, 186))]
+        bg = rgb.getpixel((4, 4))
+        background = "white" if min(bg) > 200 else "yellow"
+        filled = [sum(abs(a - c) for a, c in zip(rgb.getpixel(xy), bg)) > 120
+                  for xy in ((70, 70), (186, 70), (70, 186), (186, 186))]
     shape = "square" if all(filled) else "triangle" if filled[2] and filled[3] else "circle"
-    return Reply(text=f"{colour.capitalize()} {shape}")
+    return Reply(text=f"{colour.capitalize()} {shape}, {background}")
 
 
 def _colour_name(r: int, g: int, b: int) -> str:

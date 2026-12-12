@@ -74,11 +74,22 @@ carried pixels (§ Attachments).
 
 ## The vision check
 
-`vision_probe.probe` draws a 256×256 white image with one shape in the box
-(64,64)–(192,192): a colour from red, green and blue and a shape from circle, square and
-triangle, picked at random (`_pick`). It asks the model to name both in two words. Nine
-combinations, so a model that cannot see passes by guessing one time in nine. A logprobs
-pass does not count: a model that cannot see can still answer "yes".
+`vision_probe.probe` draws a 256×256 image with one shape in the box (64,64)–(192,192): a
+colour from red, green and blue, a shape from circle, square and triangle, and a white or
+yellow background, picked at random (`_pick`). It asks the model for three words: the
+shape's colour, the shape and the background's colour. Eighteen combinations, so a model
+that cannot see passes by guessing one time in eighteen. A logprobs pass does not count: a
+model that cannot see can still answer "yes".
+
+**The background is there for a model that sees colours darker** (the user's ruling of
+2026-12-12). Gemma 4 12B in LM Studio named white as black and yellow as olive, yet passed
+the two-word check: a strong red, green or blue keeps its name when darkened, so only the
+shape was ever asked about ([trial-results.md](trial-results.md) § Batch F, images). White
+and yellow both change name when darkened. **A verdict from the two-word check reads as
+never checked**: a stored entry counts only with `check` equal to
+`schemas.openai_provider.VISION_CHECK_VERSION` (2), so a model it passed shows "not
+checked" and sends no pixels until it is checked again. The old entry stays in the column
+until a new check of that model replaces it.
 
 - **The chat's request shape.** One user turn whose content is the image part, then the
   question (the order the logprobs probe proved on local servers), sent through
@@ -87,9 +98,13 @@ pass does not count: a model that cannot see can still answer "yes".
 - **Thinking written inline is cut first** (`yes_no_logprobs.answer_after_thinking`, the
   caption check's cut): only the text past the last `</think>` or channel marker is read,
   and a reply still thinking when Max tokens ran out is the 502 case, not a wrong answer.
-- **The read** (`read_answer`): the drawn colour and no other of the three, and a word for
-  the drawn shape and none for another. A shape's words are lenient ("disc", "oval",
-  "rectangle"), since a model fails only by naming the wrong one or two.
+- **The read** (`read_answer`): the drawn colour and no other of the three, a word for the
+  drawn shape and none for another, and a word for the drawn background and none for the
+  other. A shape's words are lenient ("disc", "oval", "rectangle"), and so are a
+  background's ("whitish", "lemon"), since a model fails only by naming the wrong one or
+  two. The background words share none with the shape colours, so the order does not
+  matter ("a red square on white"). A colour on neither list ("black") is not counted, so
+  a model that calls the white background black has named no background, and fails.
 - **Stored**: a pass, a wrong or empty answer, and a `rejected` 4xx, often a server saying
   the model takes no images; the detail carries its scrubbed message. **Not stored** (502):
   any other failure, a reply cut off at Max tokens before it answered, or `PROBE_TOTAL_S`
@@ -106,7 +121,8 @@ two probes share one path: a slot of the provider's limit, `make_client`, the ch
 time limits, and a usage row with no chat under the rule a reply follows.
 
 The fake LLM answers the check by looking (`_vision_answer` in `backend/tests/fake_llm.py`):
-the centre pixel gives the colour and the box's corners the shape, so e2e sees a real pass.
+the centre pixel gives the colour, the image's corner the background, and which of the
+box's corners differ from the background the shape, so e2e sees a real pass.
 
 ## The payload
 

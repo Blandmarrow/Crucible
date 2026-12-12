@@ -146,6 +146,10 @@ shows its name). A
 failed call says so. Opened, it shows the exact `result_text` sent to the model and the
 categories it carried, so the transparency of "What gets sent" reaches the tools. The
 model's arguments are shown as text, quoted and cut to 60 characters, never trusted.
+A `view_images` call (batch F3) also shows the images whose pixels went, from its
+`images`, as the image chips a reply's `[[image:N]]` becomes (`ImageRefChip`, through the
+chat's numbers): the model's view, one click from each image ([images.md](images.md)
+§ view_images).
 
 While a reply runs, the stream holds the calls stored so far (`toolCalls`, from `start`
 and each `tool_result`) and the calls whose results have not arrived (`running`, from each

@@ -11,7 +11,8 @@ license, the snapshots, and what changed since one. Each tool is a `Tool` in `TO
   `test_analyst_tools.py` checks the two name the same fields.
 - **The categories it needs.** A tool is offered only while every one is on
   (`tool_specs`), and its result goes through `analyst_context.render_tool_result`, the
-  tools' privacy filter, all the same. Two layers: not offered, and filtered anyway.
+  tools' privacy filter, all the same. Two layers: not offered, and filtered anyway. A
+  `vision` tool (`view_images`, batch F3) also needs every image gate open.
 - **A handler** returning `ContextItem`s or an error, never a string and never an
   exception for a bad argument. It reads the dataset and writes nothing but numbers.
 
@@ -41,8 +42,10 @@ from backend.models.versioning import DatasetVersion
 from backend.schemas.health import FilterSpec
 from backend.services import analyst_refs, health_service, version_service
 from backend.services.analyst_breakdown import VIEWS as _VIEWS
+from backend.services.analyst_images import VIEW_PER_CALL, VIEW_PER_REPLY
 from backend.services.analyst_context import (
     ContextItem,
+    ImageItem,
     ToolRender,
     base_name,
     finding_line,
@@ -76,9 +79,12 @@ def _fail(message: str) -> Outcome:
 class ToolCtx:
     """What a handler knows besides its arguments: the chat's privacy, which is for what a
     tool may *query* by (its output goes through the filter whatever the handler does),
-    and the chat, whose numbers a tool gives images and filters (`analyst_refs`)."""
+    and the chat, whose numbers a tool gives images and filters (`analyst_refs`).
+    `images_left` is how many more images this reply may be shown (`VIEW_PER_REPLY`, batch
+    F3); only `view_images` reads it."""
     privacy: dict
     chat_id: str
+    images_left: int = 0
 
 
 # (db, dataset, validated args, the call's context).
@@ -93,6 +99,8 @@ class Tool:
     args: type[BaseModel]
     needs: frozenset[str]
     handler: Handler
+    # Shows images (batch F3): offered only while every image gate is open as well.
+    vision: bool = False
 
     def spec(self) -> dict:
         return {"type": "function", "function": {
@@ -259,6 +267,25 @@ def _filter_refusal(spec: ToolFilter | None, privacy: dict) -> str | None:
     return None
 
 
+def _stored_refusal(stored: dict, privacy: dict) -> str | None:
+    """Why a filter the chat numbered earlier may not run under this privacy, or None:
+    `_filter_refusal`'s rules on the stored spec, whose labels are ids by now. The chat's
+    privacy may have narrowed since `count_images` numbered it, and re-running it would
+    send a match count and images chosen by text the chat no longer shares (the F3
+    review)."""
+    if stored.get("search") is not None and not (privacy.get("file_names") and privacy.get("captions")):
+        return ("That filter searches captions and file names, and this chat no longer shares both. "
+                "Count a filter without search, and use its number.")
+    if stored.get("subfolder") is not None and not privacy.get("file_names"):
+        return ("That filter picks a subfolder, which needs file names, and this chat no longer shares them. "
+                "Count a filter without one, and use its number.")
+    if (stored.get("label_filter") is not None or stored.get("detection_label_exact") is not None) \
+            and not privacy.get("tags"):
+        return ("That filter picks labels or a detection class, which need tags, and this chat no longer "
+                "shares them. Count a filter without them, and use its number.")
+    return None
+
+
 async def resolve_filter(
     db: AsyncSession, spec: ToolFilter | None,
 ) -> tuple[FilterSpec | None, Outcome | None]:
@@ -342,30 +369,36 @@ def stratified_page(n: int, k: int, page: int, seed: str) -> tuple[list[int], in
     return out, pages
 
 
-async def _sample_captions(db: AsyncSession, ds: Dataset, args: SampleCaptionsArgs, ctx: ToolCtx) -> Outcome:
+async def _finding_spec(db: AsyncSession, ds: Dataset, finding_id: str) -> tuple[FilterSpec | None, str, Outcome | None]:
+    """(a finding's image filter, its scope in words, None), or (None, "", the error to
+    answer with)."""
+    f = await health_service.find(db, ds.id, finding_id)
+    if f is None:
+        return None, "", _fail(f"No finding has the id {finding_id!r}.")
+    if f.filter_spec is None:
+        return None, "", _fail(f"[[finding:{f.id}]] has no image filter: it is about the dataset as a whole, "
+                               "not a set of images. Call get_finding for its detail.")
+    return f.filter_spec, f"[[finding:{f.id}]]", None
+
+
+@dataclass(frozen=True)
+class _Page:
+    total: int  # how many images match
+    pages: int
+    ids: list[str]  # the page's image ids, shortest caption first
+
+
+async def _sample_page(
+    db: AsyncSession, ds: Dataset, spec: FilterSpec | None, scope: str, limit: int, page: int,
+) -> "_Page | Outcome":
+    """One page of a fixed sample of the images `spec` selects (`stratified_page`),
+    or the outcome to answer with instead: no match, a page past the end, a filter the
+    builder refuses. The same call gives the same images. `sample_captions` and
+    `view_images` share it."""
     from fastapi import HTTPException
 
     from backend.routers.images import _apply_image_filters
 
-    scope = "the whole dataset"
-    spec = args.filter
-    if args.finding_id is not None:
-        f = await health_service.find(db, ds.id, args.finding_id)
-        if f is None:
-            return _fail(f"No finding has the id {args.finding_id!r}.")
-        if f.filter_spec is None:
-            return _fail(f"[[finding:{f.id}]] has no image filter: it is about the dataset as a whole, "
-                         "not a set of images. Call get_finding for its detail.")
-        spec = f.filter_spec
-        scope = f"[[finding:{f.id}]]"
-    elif spec is not None:
-        scope = "the filter given"
-        refusal = _filter_refusal(spec, ctx.privacy)
-        if refusal:
-            return _fail(refusal)
-        spec, instead = await resolve_filter(db, spec)
-        if instead is not None:
-            return instead
     params, spec_values = await _filter_params(ds, spec)
     if params is None:
         return _fail(spec_values)
@@ -373,13 +406,13 @@ async def _sample_captions(db: AsyncSession, ds: Dataset, args: SampleCaptionsAr
         n = int(await db.scalar(_apply_image_filters(select(func.count(Image.id)), params)) or 0)
         if not n:
             return Outcome([ContextItem("numbers", f"No images match {scope}.", own=True)])
-        k = min(args.limit, n)
+        k = min(limit, n)
         # `k` is in the seed, as the strata depend on it: a page is the same page only
         # for the same limit, which the tool's description asks the model to keep.
-        picks, pages = stratified_page(n, k, args.page, f"{ds.id}:{k}:{json.dumps(spec_values, sort_keys=True)}")
+        picks, pages = stratified_page(n, k, page, f"{ds.id}:{k}:{json.dumps(spec_values, sort_keys=True)}")
         if not picks:
             return _fail(f"{n} images match {scope}, {pages} page{'s' if pages != 1 else ''} of {k}; "
-                         f"page {args.page} is past the end.")
+                         f"page {page} is past the end.")
         tokens = func.coalesce(Image.caption_token_count, 0)
         ranked = _apply_image_filters(
             select(Image.id, func.row_number().over(order_by=(tokens, Image.id)).label("rn")), params
@@ -390,15 +423,40 @@ async def _sample_captions(db: AsyncSession, ds: Dataset, args: SampleCaptionsAr
         row_id: rn for row_id, rn in (await db.execute(
             select(ranked.c.id, ranked.c.rn).where(ranked.c.rn.in_(picks)))).all()
     }
+    return _Page(total=n, pages=pages, ids=sorted(order, key=lambda i: order[i]))
+
+
+def _paged(page: int, pages: int) -> str:
+    return (f" Page {page} of {min(pages, PAGES_MAX)}; a later page with the same limit shows others."
+            if pages > 1 else "")
+
+
+async def _sample_captions(db: AsyncSession, ds: Dataset, args: SampleCaptionsArgs, ctx: ToolCtx) -> Outcome:
+    scope = "the whole dataset"
+    spec = args.filter
+    if args.finding_id is not None:
+        spec, scope, instead = await _finding_spec(db, ds, args.finding_id)
+        if instead is not None:
+            return instead
+    elif spec is not None:
+        scope = "the filter given"
+        refusal = _filter_refusal(spec, ctx.privacy)
+        if refusal:
+            return _fail(refusal)
+        spec, instead = await resolve_filter(db, spec)
+        if instead is not None:
+            return instead
+    got = await _sample_page(db, ds, spec, scope, args.limit, args.page)
+    if isinstance(got, Outcome):
+        return got
+    order = {image_id: i for i, image_id in enumerate(got.ids)}
     found = sorted((await db.execute(
-        select(Image.id, Image.filename, Image.caption_text).where(Image.id.in_(list(order))))).all(),
+        select(Image.id, Image.filename, Image.caption_text).where(Image.id.in_(got.ids)))).all(),
         key=lambda r: order[r[0]])
     numbers = await analyst_refs.number_images(db, ctx.chat_id, [r[0] for r in found])
-    shown = min(pages, PAGES_MAX)
-    paged = (f" Page {args.page} of {shown}; a later page with the same limit shows others."
-             if pages > 1 else "")
     items = [ContextItem(
-        "numbers", f"{n} images match {scope}; {len(found)} sampled, spread across caption lengths.{paged}",
+        "numbers", f"{got.total} images match {scope}; {len(found)} sampled, spread across caption lengths."
+                   f"{_paged(args.page, got.pages)}",
         own=True)]
     for image_id, filename, caption in found:
         items.append(ContextItem("captions", (caption or "").strip() or "(no caption)",
@@ -602,6 +660,95 @@ async def _get_image(db: AsyncSession, ds: Dataset, args: GetImageArgs, ctx: Too
             text = meta.get(key)
             if isinstance(text, str) and text.strip():
                 items.append(ContextItem("prompts", text.strip(), prefix=f"{words}: "))
+    return Outcome(items)
+
+
+# --- view_images ----------------------------------------------------------------------
+
+
+class ViewImagesArgs(_Args):
+    images: list[Annotated[int, Field(ge=1, le=IMAGE_NUMBER_MAX)]] | None = Field(
+        default=None, min_length=1, max_length=VIEW_PER_CALL)
+    filter_number: int | None = Field(default=None, ge=1, le=IMAGE_NUMBER_MAX)
+    finding_id: str | None = Field(default=None, min_length=1, max_length=64)
+    limit: int = Field(default=VIEW_PER_CALL, ge=1, le=VIEW_PER_CALL)
+    page: int = Field(default=1, ge=1, le=PAGES_MAX)
+
+    @model_validator(mode="after")
+    def _one_scope(self):
+        given = [k for k in ("images", "filter_number", "finding_id") if getattr(self, k) is not None]
+        if len(given) > 1:
+            raise ValueError("give one of images, filter_number and finding_id, or none for the whole dataset")
+        return self
+
+
+async def _view_images(db: AsyncSession, ds: Dataset, args: ViewImagesArgs, ctx: ToolCtx) -> Outcome:
+    """Images for the model to look at (batch F3, ruling 6): the ones it names by number,
+    or a page of a fixed sample of a filter's, a finding's or the whole dataset's. The
+    result names each image; the pixels are `ImageItem`s, which `render_tool_result` lets
+    through only while every image gate is open, and the loop sends after the results."""
+    left = min(VIEW_PER_CALL, ctx.images_left)
+    if left <= 0:
+        return _fail(f"This reply has already been shown {VIEW_PER_REPLY} images, the most one reply may see. "
+                     "Answer from what you saw; the user can ask you to look at more in their next message.")
+    items: list = []
+    if args.images is not None:
+        wanted = list(dict.fromkeys(args.images))
+        found: list[tuple[int, Image]] = []
+        for n in wanted:
+            img, why = await analyst_refs.resolve_image(db, ctx.chat_id, ds.id, n)
+            if img is None:
+                items.append(ContextItem("numbers", why, own=True))
+            else:
+                found.append((n, img))
+        if not found:
+            return _fail(" ".join(i.text for i in items))
+        show, held = found[:left], found[left:]
+        lead = f"Showing {len(show)} image{'s' if len(show) != 1 else ''}."
+        shown = [(n, img.id, img.filename) for n, img in show]
+        held_ns = [n for n, _img in held]
+    else:
+        scope = "the whole dataset"
+        spec: FilterSpec | None = None
+        if args.finding_id is not None:
+            spec, scope, instead = await _finding_spec(db, ds, args.finding_id)
+            if instead is not None:
+                return instead
+        elif args.filter_number is not None:
+            stored = await analyst_refs.resolve_filter(db, ctx.chat_id, args.filter_number)
+            if stored is None:
+                return _fail(f"This chat has no filter {args.filter_number}. Filter numbers come from "
+                             "count_images, as in [[filter:N]].")
+            # Checked again: the privacy may have narrowed since it was numbered.
+            refusal = _stored_refusal(stored, ctx.privacy)
+            if refusal:
+                return _fail(refusal)
+            spec = FilterSpec(**stored)
+            scope = f"[[filter:{args.filter_number}]]"
+        got = await _sample_page(db, ds, spec, scope, args.limit, args.page)
+        if isinstance(got, Outcome):
+            return got
+        # The page is the page at `limit`, so a later call can ask for the next one; past
+        # the reply's allowance, only its first images go.
+        names = {row_id: name for row_id, name in (await db.execute(
+            select(Image.id, Image.filename).where(Image.id.in_(got.ids)))).all()}
+        numbers = await analyst_refs.number_images(db, ctx.chat_id, got.ids[:left])
+        shown = [(numbers[i], i, names.get(i)) for i in got.ids[:left]]
+        held_ns = []
+        lead = (f"{got.total} images match {scope}; showing {len(shown)}, spread across caption lengths."
+                f"{_paged(args.page, got.pages)}")
+        if len(got.ids) > left:
+            lead += (f" This page has {len(got.ids)}, but this reply may be shown only {left} more "
+                     f"(at most {VIEW_PER_REPLY} in one reply).")
+    items.insert(0, ContextItem(
+        "numbers", f"{lead} They follow in the next message, each after its number.", own=True))
+    for n, image_id, filename in shown:
+        items.append(ContextItem("numbers", f"[[image:{n}]]", own=True,
+                                 label=base_name(filename or ""), label_category="file_names"))
+    if held_ns:
+        items.append(ContextItem("numbers", "Not shown: " + ", ".join(f"[[image:{n}]]" for n in held_ns)
+                                 + f", past the most one reply may see ({VIEW_PER_REPLY}).", own=True))
+    items += [ImageItem(number=n, image_id=image_id) for n, image_id, _name in shown]
     return Outcome(items)
 
 
@@ -881,6 +1028,28 @@ TOOLS: dict[str, Tool] = {t.name: t for t in (
         }),
         args=GetImageArgs, needs=frozenset({"numbers"}), handler=_get_image,
     ),
+    # Offered only while every image gate is open too (`vision`, batch F3): the Images
+    # category, the provider's Send images, and the model's vision check.
+    Tool(
+        name="view_images",
+        description=f"Look at images: up to {VIEW_PER_CALL} at a time, {VIEW_PER_REPLY} in one reply. Name them by "
+                    "number (images), or give a filter's number (filter_number) or a finding's id (finding_id) "
+                    "for a sample of its images; with none, a sample of the whole dataset. The images follow "
+                    "the result in the next message. A sample is the same on every call; a later page with "
+                    "the same limit shows others.",
+        parameters=_object({
+            "images": {"type": "array", "items": {"type": "integer", "minimum": 1, "maximum": IMAGE_NUMBER_MAX},
+                       "minItems": 1, "maxItems": VIEW_PER_CALL,
+                       "description": "Image numbers, as in [[image:N]]."},
+            "filter_number": {"type": "integer", "minimum": 1, "maximum": IMAGE_NUMBER_MAX,
+                              "description": "A filter's number, as in [[filter:N]] from count_images."},
+            "finding_id": {"type": "string", "description": "A finding's id, as in [[finding:id]]."},
+            "limit": {**_LIMIT, "maximum": VIEW_PER_CALL,
+                      "description": f"How many in a sample (default {VIEW_PER_CALL})."},
+            "page": {**_LIMIT, "maximum": PAGES_MAX, "description": "Which page of a sample (default 1)."},
+        }),
+        args=ViewImagesArgs, needs=frozenset({"numbers", "images"}), handler=_view_images, vision=True,
+    ),
     Tool(
         name="tag_stats",
         description="Tag counts over the tag-style captions: the most used tags, or those containing some text.",
@@ -926,15 +1095,16 @@ TOOLS: dict[str, Tool] = {t.name: t for t in (
 )}
 
 
-def offered(privacy: dict[str, bool]) -> list[Tool]:
-    """The tools this chat's privacy allows, in registry order."""
-    return [t for t in TOOLS.values() if all(privacy.get(c) for c in t.needs)]
+def offered(privacy: dict[str, bool], vision: bool = False) -> list[Tool]:
+    """The tools this chat's privacy allows, in registry order. `vision` is whether every
+    image gate is open (`analyst_images.image_gate`); a `vision` tool needs it."""
+    return [t for t in TOOLS.values() if all(privacy.get(c) for c in t.needs) and (vision or not t.vision)]
 
 
-def tool_specs(privacy: dict[str, bool]) -> list[dict]:
+def tool_specs(privacy: dict[str, bool], vision: bool = False) -> list[dict]:
     """The `tools` a request offers under this privacy. A tool's description and schema
     are Crucible's own text; nothing about the dataset is in them."""
-    return [t.spec() for t in offered(privacy)]
+    return [t.spec() for t in offered(privacy, vision)]
 
 
 def _validation_message(exc: ValidationError) -> str:
@@ -948,20 +1118,25 @@ def _validation_message(exc: ValidationError) -> str:
 
 async def run_tool(
     db: AsyncSession, ds: Dataset, name: str, arguments: str, privacy: dict[str, bool],
-    max_chars: int | None = None, *, chat_id: str,
+    max_chars: int | None = None, *, chat_id: str, vision: bool = False, images_left: int = 0,
 ) -> ToolRender:
     """Run one tool call and render its result through the privacy filter, at most
     `max_chars` (the send's `Sizing.tool_result_chars`). Never raises for anything the
     model sent; an unexpected failure is logged and reported as one. A tool may number
     images and filters in `chat_id`'s numbering (`analyst_refs`): flushed here, committed
-    by the caller with the call's row."""
+    by the caller with the call's row. `vision` is whether every image gate was open at
+    the send, and `images_left` how many more images the reply may be shown (batch F3):
+    the images a result may carry come back in `ToolRender.images`."""
     title = f"Result of {name}" if name in TOOLS else "Result of the tool call"
     tool = TOOLS.get(name)
     if tool is None:
         return render_tool_result(title, [], privacy, error=(
             f"There is no tool called {name[:60]!r}. The tools are: "
-            + ", ".join(t.name for t in offered(privacy)) + "."))
-    if tool not in offered(privacy):
+            + ", ".join(t.name for t in offered(privacy, vision)) + "."))
+    if tool not in offered(privacy, vision):
+        if tool in offered(privacy, True):
+            return render_tool_result(title, [], privacy, error=(
+                "This tool is not available in this chat: images cannot be sent to this model now."))
         return render_tool_result(title, [], privacy, error=(
             "This tool is not available in this chat: the user does not share what it reads."))
     try:
@@ -975,8 +1150,9 @@ async def run_tool(
     except ValidationError as exc:
         return render_tool_result(title, [], privacy, error="Invalid arguments: " + _validation_message(exc))
     try:
-        outcome = await tool.handler(db, ds, args, ToolCtx(privacy=privacy, chat_id=chat_id))
+        outcome = await tool.handler(db, ds, args, ToolCtx(privacy=privacy, chat_id=chat_id, images_left=images_left))
     except Exception:  # noqa: BLE001 — the model gets an error, the log gets the detail
         logger.error("Analyst tool %s failed for dataset %s", name, ds.id, exc_info=True)
         return render_tool_result(title, [], privacy, error="The tool failed inside Crucible; see the log.")
-    return render_tool_result(title, outcome.items, privacy, error=outcome.error, max_chars=max_chars)
+    return render_tool_result(title, outcome.items, privacy, error=outcome.error, max_chars=max_chars,
+                              images_ok=vision)

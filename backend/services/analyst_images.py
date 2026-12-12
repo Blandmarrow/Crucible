@@ -12,8 +12,8 @@ reader, and says which is shut, so the chat can tell the user why an image did n
   checked and failed are told apart, since the first wants a click and the second a
   different model.
 
-The caps of ruling 8 (8 per message, 4 per `view_images` call, 8 per reply) are the fourth
-gate and arrive with attachments (F2) and `view_images` (F3).
+The caps of ruling 8 are the fourth gate: 8 per message (`MAX_ATTACHED_IMAGES`, F2), and
+`VIEW_PER_CALL` and `VIEW_PER_REPLY` for `view_images` (F3).
 
 **The payload** is made by `encode_for_chat`: the stored path is proven inside the
 datasets folder first (the bytes leave the machine), then `encode_data_url` opens it
@@ -49,6 +49,11 @@ ImageGateReason = Literal["no_provider", "privacy", "send_images", "unchecked", 
 IMAGE_TOKENS = 1000
 # How an image counts in a character estimate (`CHARS_PER_TOKEN` is 4).
 IMAGE_CHARS = IMAGE_TOKENS * 4
+
+# `view_images` (batch F3, ruling 8): at most this many images in one call, and this
+# many through it in one reply, whatever its rounds.
+VIEW_PER_CALL = 4
+VIEW_PER_REPLY = 8
 
 # What the model is told when an attachment's pixels do not go (ruling 3), by gate.
 NOT_SHOWN = {

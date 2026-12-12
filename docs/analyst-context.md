@@ -22,7 +22,7 @@ lets you choose what this chat may share:
 | File names | The file names of the same sample, and the file name and subfolder of an image the analyst looks at. A full folder path is never sent |
 | Sources | Where images came from: source names and custom license text, only when the analyst looks up image sources or one image. Source links and attributions are never sent |
 | Prompts | The generation prompts stored with an image, only when the analyst looks at that image |
-| Images | Pictures from this dataset, for the analyst to look at. The box says whether you allow them. They go only when the provider's **Send images** is on and the chat's model has passed **Check vision**, and the line under the box says whether they could go now, or why not |
+| Images | Pictures from this dataset, for the analyst to look at: the ones you attach, and the ones it asks to see. The box says whether you allow them. They go only when the provider's **Send images** is on and the chat's model has passed **Check vision**, and the line under the box says whether they could go now, or why not |
 
 A provider marked **billed** gets only Numbers by default, and a free one gets everything.
 Sources, Prompts and Images came later: a provider or chat whose boxes you had already
@@ -63,7 +63,11 @@ sent**. The analyst can look up:
   may still be generated, since metadata is often stripped;
 - how many images come from each source and carry each license, counting a dataset's default
   for images that have none of their own, and images in `rejects/` too;
-- the dataset's snapshots, and what changed since one.
+- the dataset's snapshots, and what changed since one;
+- the images themselves, up to 4 at a time and 8 per reply: ones it has numbers for, a
+  sample of a finding's or a filter's images, or a sample of the whole dataset. This one
+  needs the Images box on, the provider's **Send images** and a model that passed **Check
+  vision**; the line under the Images box says so when it is offered.
 
 Each lookup shows above the reply, such as "Read captions for low_resolution". Click it to
 see exactly what was sent. The boxes in **What gets sent** apply to lookups too, and the

@@ -237,6 +237,8 @@ class ToolCallOut(BaseModel):
     result_text: str
     categories: list[str] | None = None
     chars: int = 0
+    # The images whose pixels went with the call, by the chat's numbers (batch F3).
+    images: list[int] | None = None
 
     model_config = {"from_attributes": True}
 

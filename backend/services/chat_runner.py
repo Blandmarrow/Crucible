@@ -47,7 +47,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.ml import openai_compat_captioner
 from backend.ml.chat_stream import ChatStreamError, stream_chat
 from backend.models import Chat, ChatMessage, ChatToolCall, Dataset, LlmUsage, OpenAIProvider
-from backend.schemas.chat import BudgetOut, CategoryManifest, ChatMessageOut, ContextOut, ToolCallOut
+from backend.schemas.chat import (
+    BudgetOut,
+    CategoryManifest,
+    ChatMessageOut,
+    ContextOut,
+    ImagePart,
+    TextPart,
+    ToolCallOut,
+)
 from backend.schemas.openai_provider import provider_is_billed
 from backend.services import (
     analyst_actions,
@@ -108,6 +116,8 @@ class _Provider:
     max_tokens: int = 0
     max_concurrent: int = 1
     billed: bool = False
+    # The long side `view_images` sends an image at (batch F3, ruling 9).
+    max_image_px: int = 0
 
 
 def provider_snapshot(provider: OpenAIProvider) -> _Provider:
@@ -117,6 +127,7 @@ def provider_snapshot(provider: OpenAIProvider) -> _Provider:
         id=provider.id, base_url=provider.base_url, api_key=provider.api_key or "",
         timeout_s=float(provider.timeout_s), max_tokens=int(provider.max_tokens),
         max_concurrent=int(provider.max_concurrent), billed=provider_is_billed(provider),
+        max_image_px=int(provider.max_image_px or 0),
     )
 
 
@@ -385,7 +396,8 @@ async def _start(
     run = _Run(chat_id=chat.id, dataset_id=chat.dataset_id, message_id=reply.id, user_message_id=user_msg.id)
     _runs[reply.id] = run
     run.task = asyncio.create_task(
-        _execute(run, cfg, model, messages, built.tools, built.privacy, window, built.sizing))
+        _execute(run, cfg, model, messages, built.tools, built.privacy, window, built.sizing,
+                 images_ok=built.images_ok))
     return run
 
 
@@ -472,11 +484,18 @@ def result_cap(sizing: Sizing, tool_chars: int, calls: int) -> int:
 
 
 async def _run_tools(run: _Run, rnd: int, calls: list, privacy: dict[str, bool],
-                     max_chars: int | None = None) -> list[tuple]:
+                     max_chars: int | None = None, *, cfg: _Provider | None = None,
+                     images_ok: bool = False, images_left: int = 0) -> list[tuple]:
     """Run one round's calls, store each as a `ChatToolCall` row, and merge the
     categories their results carried into the reply's manifest in the same commit, so
     the history rule withholds this reply once one of them is turned off. Returns
-    (call, result text) pairs, in order, for the next request."""
+    (call, result text, image parts) triples, in order, for the next request.
+
+    **A result's images become pixels here** (batch F3), before the rows are stored, so a
+    row's `images` and the manifest record only the images that really go: each is its
+    `[[image:N]]` and its pixels at `cfg.max_image_px` (`analyst_images.materialize`), or a
+    line saying it could not be read. `images_left` is the reply's remaining allowance;
+    each call lowers it by the images it sent."""
     from backend.database import AsyncSessionLocal
 
     out: list[tuple] = []
@@ -495,7 +514,8 @@ async def _run_tools(run: _Run, rnd: int, calls: list, privacy: dict[str, bool],
                 render = render_tool_result(title, [], privacy, error="The dataset no longer exists.")
             else:
                 render = await analyst_tools.run_tool(
-                    s, ds, call.name, call.arguments, privacy, max_chars, chat_id=run.chat_id)
+                    s, ds, call.name, call.arguments, privacy, max_chars, chat_id=run.chat_id,
+                    vision=images_ok, images_left=images_left)
                 # The numbers a call gave out (`analyst_refs`), committed now rather than
                 # with the round's rows: a flush holds SQLite's write lock, and a slower
                 # call later in the round would keep every job waiting on it. A commit
@@ -509,14 +529,30 @@ async def _run_tools(run: _Run, rnd: int, calls: list, privacy: dict[str, bool],
                                    exc_info=True)
                     await s.rollback()
                     ds = await s.get(Dataset, run.dataset_id)
-            for c in render.categories:
-                sent[c] = sent.get(c, 0) + render.chars
+            parts: list[dict] = []
+            went: list[int] = []
+            categories = list(render.categories)
+            if render.images and cfg is None:
+                categories.remove("images")  # nothing to encode them with: none go
+            elif render.images:
+                for n, image_id in render.images:
+                    parts += [TextPart(text=f"[[image:{n}]]").model_dump(),
+                              ImagePart(number=n, image_id=image_id).model_dump()]
+                [msg_parts], unread = await analyst_images.materialize(s, [{"content": parts}], cfg)
+                parts = msg_parts["content"]
+                went = [n for n, _ in render.images if n not in unread]
+                images_left -= len(went)
+                if not went:
+                    categories.remove("images")
+            for c in categories:
+                if c != "images":  # counted by the image, below
+                    sent[c] = sent.get(c, 0) + render.chars
             rows.append(ChatToolCall(
                 message_id=run.message_id, round=rnd, call_id=call.id[:128], name=call.name[:64],
                 arguments=call.arguments[:ARGUMENTS_MAX_CHARS], status="error" if render.error else "ok",
-                result_text=render.text, categories=render.categories, chars=render.chars,
+                result_text=render.text, categories=categories, chars=render.chars, images=went or None,
             ))
-            out.append((call, render.text))
+            out.append((call, render.text, parts))
         msg = await s.get(ChatMessage, run.message_id)
         if msg is not None:
             s.add_all(rows)
@@ -528,6 +564,12 @@ async def _run_tools(run: _Run, rnd: int, calls: list, privacy: dict[str, bool],
                 entry["sent"] = True
                 entry["chars"] = int(entry.get("chars") or 0) + chars
                 entry["items"] = int(entry.get("items") or 0) + 1
+            viewed = sum(len(r.images or []) for r in rows)
+            if viewed:
+                # Images count by the image, and carry no characters.
+                entry = categories.setdefault("images", {"sent": False, "chars": 0, "items": 0})
+                entry["sent"] = True
+                entry["items"] = int(entry.get("items") or 0) + viewed
             manifest["categories"] = categories
             manifest["tool_calls"] = int(manifest.get("tool_calls") or 0) + len(rows)
             msg.context_manifest = manifest
@@ -541,11 +583,12 @@ async def _run_tools(run: _Run, rnd: int, calls: list, privacy: dict[str, bool],
 
 async def _execute(
     run: _Run, cfg: _Provider, model: str, messages: list[dict], tools: list[dict], privacy: dict[str, bool],
-    window: int | None = None, sizing: Sizing | None = None,
+    window: int | None = None, sizing: Sizing | None = None, *, images_ok: bool = False,
 ) -> None:
     """`window` is the model's context size when known, for the wording of a reply that
     outgrew it (`overflow_detail`, `length_ending`). `sizing` is what `build_context`
-    sized this send to: the tool turn's cap and one result's."""
+    sized this send to: the tool turn's cap and one result's. `images_ok` is whether
+    every image gate was open at the send, so `view_images` may run (batch F3)."""
     sizing = sizing or default_sizing()
     status, error_kind, detail = "complete", None, None
     # The current call's state, reset when a tool round's usage is recorded.
@@ -557,6 +600,7 @@ async def _execute(
     totals: list = [0, 0, False, 0]
     rnd = 0
     tool_chars = 0
+    viewed = 0  # images `view_images` sent this reply (`VIEW_PER_REPLY`)
     gap = False  # the next text starts a new round's: separate it from the last
 
     def on_send() -> None:
@@ -632,15 +676,28 @@ async def _execute(
             opened = sent = refused = False
             result = None
             round_start = len(run.parts)
-            answers = await _run_tools(run, rnd, calls, privacy, result_cap(sizing, tool_chars, len(calls)))
+            answers = await _run_tools(
+                run, rnd, calls, privacy, result_cap(sizing, tool_chars, len(calls)), cfg=cfg,
+                images_ok=images_ok, images_left=analyst_images.VIEW_PER_REPLY - viewed)
             messages.append({
                 "role": "assistant",
                 "content": round_text.strip() or None,
                 "tool_calls": [c.as_message_call() for c in calls],
             })
-            for call, text in answers:
+            pictures: list[dict] = []
+            for call, text, parts in answers:
                 messages.append({"role": "tool", "tool_call_id": call.id, "content": text})
                 tool_chars += len(text)
+                pictures += parts
+            if pictures:
+                # Pixels go in a user message right after the results (ruling 7): many
+                # servers, Gemini's among them, take only text in a tool message. It stays
+                # in the request for the reply's later rounds (the user's choice of
+                # 2026-12-12), and `_request_chars` counts each image as `IMAGE_CHARS`.
+                # Only an image whose pixels went counts against the reply's allowance.
+                viewed += sum(1 for p in pictures if p.get("type") == "image_url")
+                messages.append({"role": "user", "content": [
+                    {"type": "text", "text": "The images from view_images, as its result said:"}, *pictures]})
             rnd += 1
             gap = True
         if status == "complete" and error_kind is None and result is not None:

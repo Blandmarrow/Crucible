@@ -87,22 +87,29 @@ with its headers and parsed body, which is what a privacy test reads; e2e specs 
 same record from `GET /_fake/requests`.
 
 A test scripts replies by pushing `Reply` objects onto `replies`, used first in order.
-Two rules come next, for tool calls (M12 phase 3, `docs/dev/analyst/tools.md`). **A request
-whose last message is a `tool` answer gets text quoting it**, "The tool returned: …", so a
-tool round trip ends without scripting. That rule sits ahead of the markers on purpose:
-after `[[fake:tool]]` the marker is still the last user message, and would call the tool
-again forever. **A request offering the probe's tool, `crucible_echo`, calls it** with the
-word its prompt asks for, so the tool-call probe passes against the served fake, where e2e
-cannot script replies. Otherwise a `[[fake:…]]` marker in the last user message picks a preset, so a browser spec
-chooses through prompt text alone: `refusal`, `empty`, `length`, `context-full`
-(a `length` stop well under `max_tokens`, as a full context ends a reply; `length` itself
-reports `max_tokens` as its completion tokens), `overflow` (a 400 `exceed_context_size_error`), `notes`,
-`notes-malformed`, `actions`, `actions-malformed`, `caption-action`, `check-action`, `tool`, `no-usage`, `no`
-(a caption check's "no", with logprobs, so a marker inside one image's caption answers that
-image alone), `slow`, `stall`, `429`, `500` and `401`. An unknown
-marker is a 400 naming it. `slow` and `stall` work on plain requests too, which matters
-because a caption job does not stream: a plain reply waits the same total, and a plain
-stall answers nothing and then drops the connection.
+After them, in this order:
+
+- **A request whose last message is a `tool` answer gets text quoting it** (M12 phase 3,
+  `docs/dev/analyst/tools.md`), "The tool returned: …", so a tool round trip ends without
+  scripting. A user message right after `tool` answers counts as part of them, since
+  `view_images`' pixels arrive that way (batch F3): the reply adds "I see: image 3 red",
+  each image's centre colour after its number, so a test proves the pixels arrived. This
+  rule sits ahead of the markers on purpose: after `[[fake:tool]]` the marker is still the
+  last user message, and would call the tool again forever.
+- **A request offering the probe's tool, `crucible_echo`, calls it** with the word its
+  prompt asks for, so the tool-call probe passes against the served fake, where e2e cannot
+  script replies.
+- **Otherwise a `[[fake:…]]` marker in the last user message picks a preset**, so a browser
+  spec chooses through prompt text alone: `refusal`, `empty`, `length`, `context-full` (a
+  `length` stop well under `max_tokens`, as a full context ends a reply; `length` itself
+  reports `max_tokens` as its completion tokens), `overflow` (a 400
+  `exceed_context_size_error`), `notes`, `notes-malformed`, `actions`, `actions-malformed`,
+  `caption-action`, `check-action`, `tool`, `view` (calls `view_images` with `{}`),
+  `no-usage`, `no` (a caption check's "no", with logprobs, so a marker inside one image's
+  caption answers that image alone), `slow`, `stall`, `429`, `500` and `401`. An unknown
+  marker is a 400 naming it. `slow` and `stall` work on plain requests too, which matters
+  because a caption job does not stream: a plain reply waits the same total, and a plain
+  stall answers nothing and then drops the connection.
 
 **The in-process path honours the client's read timeout.** A mock transport ignores it on
 its own, so the fake raises the transport's `ReadTimeout` itself, which the SDK reports as

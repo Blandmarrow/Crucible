@@ -133,7 +133,20 @@ def _calls(first: str, filtered: str) -> list[tuple[str, dict]]:
         ("breakdown", {"by": "detection_class"}),
         ("breakdown", {"by": "video_frames"}),
         ("breakdown", {"by": "generated"}),
+        # Batch F3: run with Images on and every image gate open (`_gated`).
+        ("view_images", {}),
+        ("view_images", {"images": [4]}),
+        ("view_images", {"finding_id": filtered}),
+        ("view_images", {"limit": 2, "page": 2}),
     ]
+
+
+def _gated(name: str, privacy: dict[str, bool]) -> tuple[dict[str, bool], bool]:
+    """(privacy, vision) for a call: `view_images` runs with Images on and every image
+    gate open, so the sentinel test sees what it sends beside the other categories."""
+    if TOOLS[name].vision:
+        return {**privacy, "images": True}, True
+    return privacy, False
 
 
 async def _chat(env, ds_id: str) -> str:
@@ -152,11 +165,12 @@ async def _chat(env, ds_id: str) -> str:
         return chat.id
 
 
-async def _run(env, ds_id, name, args, privacy):
+async def _run(env, ds_id, name, args, privacy, *, vision=False, images_left=8):
     chat_id = await _chat(env, ds_id)
     async with env.Session() as db:
         ds = await db.get(Dataset, ds_id)
-        out = await run_tool(db, ds, name, json.dumps(args), privacy, chat_id=chat_id)
+        out = await run_tool(db, ds, name, json.dumps(args), privacy, chat_id=chat_id, vision=vision,
+                             images_left=images_left)
         await db.commit()
         return out
 
@@ -196,7 +210,12 @@ def test_a_tool_is_offered_only_with_its_categories():
     assert [t.name for t in offered(_privacy({"captions"}))] == ["sample_captions"]
     assert [t.name for t in offered(_privacy({"tags"}))] == ["tag_stats"]
     assert offered(_privacy(set())) == []
-    assert [s["function"]["name"] for s in tool_specs(ALL_ON)] == list(TOOLS)
+    # `view_images` needs Images and every image gate open (`vision`), besides numbers.
+    assert [s["function"]["name"] for s in tool_specs(ALL_ON)] == [n for n in TOOLS if n != "view_images"]
+    assert [s["function"]["name"] for s in tool_specs(ALL_ON, vision=True)] == list(TOOLS)
+    assert "view_images" in {t.name for t in offered(_privacy({"numbers", "images"}), vision=True)}
+    assert "view_images" not in {t.name for t in offered(_privacy({"numbers"}), vision=True)}
+    assert "view_images" not in {t.name for t in offered(_privacy({"numbers", "images"}))}
 
 
 # --- The filter --------------------------------------------------------------------
@@ -254,10 +273,10 @@ def test_no_tool_sends_a_disabled_category(tmp_path):
             seen_all_on = ""
             for bits in itertools.product((False, True), repeat=len(TOGGLES)):
                 on = {c for c, b in zip(TOGGLES, bits) if b}
-                privacy = _privacy(on)
-                names_offered = {t.name for t in offered(privacy)}
                 for name, args in calls:
-                    out = await _run(env, ds_id, name, args, privacy)
+                    privacy, vision = _gated(name, _privacy(on))
+                    names_offered = {t.name for t in offered(privacy, vision)}
+                    out = await _run(env, ds_id, name, args, privacy, vision=vision)
                     # Lowercased: upload folds file names to lower case.
                     text = out.text.lower()
                     # `search` matches captions and file names, so it is refused unless both
@@ -276,7 +295,9 @@ def test_no_tool_sends_a_disabled_category(tmp_path):
                         assert out.error and "file names" in text, (name, on)
                     else:
                         assert not out.error, (name, args, on, text)
-                    assert set(out.categories) <= on, (name, on, out.categories)
+                    assert set(out.categories) <= on | ({"images"} if vision else set()), (name, on, out.categories)
+                    # Pixels only through `images`, never in the text.
+                    assert "base64" not in text and (vision or not out.images), name
                     for sentinel, category in SENTINELS:
                         if category not in on:
                             assert sentinel not in text, (name, args, sorted(on), sentinel)
@@ -639,5 +660,94 @@ def test_breakdown_counts_each_view(tmp_path):
                 db.add(ImageLabel(image_id=rows["filesent_0.png"].id, label_id=third.id))
                 await db.commit()
             assert "3 labels in use" in await line()
+
+    run(scenario())
+
+
+# --- view_images (batch F3) --------------------------------------------------------------
+
+
+def test_render_lets_images_through_only_past_every_gate():
+    from backend.services.analyst_context import ImageItem
+
+    items = [ContextItem("numbers", "[[image:1]]", own=True), ImageItem(1, "a"), ImageItem(2, "b")]
+    on = {**ALL_ON, "images": True}
+    out = render_tool_result("t", items, on, images_ok=True)
+    assert out.images == [(1, "a"), (2, "b")] and "images" in out.categories
+    # The pixels never become text.
+    assert "ImageItem" not in out.text and "'a'" not in out.text
+    # Images off, or a gate shut: withheld and counted, as any category.
+    for privacy, ok in ((_privacy({"numbers"}), True), (on, False)):
+        out = render_tool_result("t", items, privacy, images_ok=ok)
+        assert out.images == [] and "images" not in out.categories
+        assert out.withheld == {"images": 2} and "Not shared in this chat: 2 images." in out.text
+
+
+def test_view_images_scopes_paging_and_caps(tmp_path):
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds_id, _first, filtered = await _seed(env)
+            on = {**ALL_ON, "images": True}
+
+            async def view(args, *, left=8, vision=True):
+                return await _run(env, ds_id, "view_images", args, on, vision=vision, images_left=left)
+
+            # No scope: a fixed sample of the whole dataset, paged, the same on every call.
+            out = await view({})
+            assert not out.error, out.text
+            assert "5 images match the whole dataset; showing 4" in out.text and "Page 1 of 2" in out.text
+            assert "They follow in the next message" in out.text and len(out.images) == 4
+            for n, _id in out.images:
+                assert f"[[image:{n}]]" in out.text
+            assert (await view({})).images == out.images
+            second = await view({"page": 2})
+            assert len(second.images) == 1 and not {i for _, i in second.images} & {i for _, i in out.images}
+
+            # By number: a number the chat never gave is named, the others shown.
+            out = await view({"images": [4, 99]})
+            assert [n for n, _ in out.images] == [4] and "This chat has no image 99" in out.text
+            out = await view({"images": [99]})
+            assert out.error and "no image 99" in out.text
+
+            # A finding's images, and a finding that has none.
+            out = await view({"finding_id": filtered})
+            assert not out.error and f"[[finding:{filtered}]]" in out.text and out.images
+            assert (await view({"finding_id": "nope"})).error
+
+            # A filter by the number count_images gave it.
+            counted = await _run(env, ds_id, "count_images", {"filter": {"captioned": True}}, on)
+            k = int(re.search(r"\[\[filter:(\d+)\]\]", counted.text).group(1))
+            out = await view({"filter_number": k})
+            assert not out.error and f"match [[filter:{k}]]" in out.text and len(out.images) == 4
+            out = await view({"filter_number": 999})
+            assert out.error and "no filter 999" in out.text
+            # A stored filter is checked again against the chat's privacy now: a search
+            # numbered while captions and file names were shared may not run once they
+            # are not, or its match count and images would spell them out (the F3 review).
+            counted = await _run(env, ds_id, "count_images", {"filter": {"search": "capsent"}}, on)
+            k = int(re.search(r"\[\[filter:(\d+)\]\]", counted.text).group(1))
+            narrowed = _privacy({"numbers", "images"})
+            out = await _run(env, ds_id, "view_images", {"filter_number": k}, narrowed, vision=True)
+            assert out.error and "no longer shares both" in out.text and not out.images
+            labelled = await _run(env, ds_id, "count_images", {"filter": {"labels": ["LABSENT_label"]}}, on)
+            k = int(re.search(r"\[\[filter:(\d+)\]\]", labelled.text).group(1))
+            out = await _run(env, ds_id, "view_images", {"filter_number": k}, narrowed, vision=True)
+            assert out.error and "need tags" in out.text
+            out = await _run(env, ds_id, "view_images", {"filter_number": k}, narrowed | {"tags": True}, vision=True)
+            assert not out.error and out.images
+
+            # The reply's allowance: none left is an error; two left shows two.
+            out = await view({}, left=0)
+            assert out.error and "already been shown 8 images" in out.text
+            out = await view({}, left=2)
+            assert len(out.images) == 2 and "may be shown only 2 more" in out.text
+            out = await view({"images": [1, 2, 3]}, left=2)
+            assert [n for n, _ in out.images] == [1, 2] and "Not shown: [[image:3]]" in out.text
+
+            # Not offered with a gate shut, and one scope at most, 4 at most.
+            out = await view({}, vision=False)
+            assert out.error and "images cannot be sent to this model now" in out.text
+            for bad in ({"images": [1], "finding_id": filtered}, {"limit": 5}, {"images": [1, 2, 3, 4, 5]}):
+                assert (await view(bad)).error, bad
 
     run(scenario())

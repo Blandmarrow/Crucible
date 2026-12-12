@@ -182,7 +182,7 @@ function Reply({ chatId, datasetId, liveNotes, onAskForNotes, row, stream, findi
 
   return (
     <div className="chat-msg assistant" data-testid="chat-reply" data-status={writing ? "writing" : m?.status}>
-      <ToolCalls calls={toolCalls} running={running} />
+      <ToolCalls calls={toolCalls} running={running} datasetId={datasetId} />
       {text ? (
         <ChatMarkdown text={text} findings={findings} />
       ) : writing ? (

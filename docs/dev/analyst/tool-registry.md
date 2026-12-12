@@ -30,6 +30,9 @@ privacy holds back, whatever its handler does. An item has:
   category is on, and cleaned.
 - `prefix` and `suffix`: Crucible's words around it, such as `added: ` or ` (42)`.
 
+An `ImageItem(number, image_id)` is the one item that is not text: an image `view_images`
+shows (batch F3). The filter decides it like the others, below.
+
 ## The filter
 
 `render_tool_result(title, items, privacy, error=None) -> ToolRender`:
@@ -48,6 +51,10 @@ privacy holds back, whatever its handler does. An item has:
   `TOOL_ITEM_MAX_CHARS` (300), and says how many items were cut and at what cap.
 - **An error is rendered too**, cleaned, since it may quote an argument the model sent;
   it carries no category.
+- **An `ImageItem` passes only while Images is on and `images_ok`** (every image gate open
+  at the send), and is otherwise withheld and counted as an image. The ones that pass come
+  back in `ToolRender.images`, never in the text; a text item may not carry Images. The
+  loop turns them into pixels ([images.md](images.md) § view_images).
 
 `ToolRender.categories` lists the categories the text carries. The loop (3d) merges them
 into the reply's manifest, so the history rule withholds a reply that quoted a tool's
@@ -65,15 +72,17 @@ Each `Tool` in `TOOLS` has:
   overflow in SQLite. `test_each_schema_names_its_models_fields` checks the schema and
   the model agree, and that the filter's `score_field` and `quality_flag` enums are the
   values the images router accepts (`_ALLOWED_SCORE_FIELDS`, `ALLOWED_FLAG_KEYS`).
-- **`needs`**, the categories it reads. `offered(privacy)` keeps a tool only while all of
-  them are on, and `tool_specs` is what a request offers. That is the first layer; the
-  filter is the second.
+- **`needs`**, the categories it reads. `offered(privacy, vision)` keeps a tool only while
+  all of them are on, and `tool_specs` is what a request offers. That is the first layer;
+  the filter is the second. A tool marked **`vision`** (`view_images`) also needs `vision`,
+  every image gate open (`analyst_images.image_gate`).
 - **A handler**, `(db, dataset, args, ctx) -> Outcome(items, error)`. `ctx` is a `ToolCtx`:
   the chat's privacy, which is for what a tool may *query* by (below), since its output
-  goes through the filter whatever the handler does; and the chat's id, whose numbering a
-  tool gives images and filters ([refs.md](refs.md)).
+  goes through the filter whatever the handler does; the chat's id, whose numbering a
+  tool gives images and filters ([refs.md](refs.md)); and `images_left`, how many more
+  images the reply may be shown.
 
-`run_tool(db, ds, name, arguments, privacy, max_chars, *, chat_id)` is the one entry point. An unknown tool, one
+`run_tool(db, ds, name, arguments, privacy, max_chars, *, chat_id, vision, images_left)` is the one entry point. An unknown tool, one
 not offered under this privacy, arguments that are not a JSON object (nested deep enough
 to exhaust the parser included) or fail validation, and a handler that raises all become
 a short error the model can act on; a raise is also logged. **The one thing a tool writes
@@ -87,6 +96,7 @@ with the call's row ([refs.md](refs.md) § Written by tools, committed by the lo
 | `sample_captions` | `finding_id`, or `filter` (a `ToolFilter`), or neither; `limit` ≤ 20; `page` | captions | the finding's `filter_spec` or the filter, through `_apply_image_filters`; a page of a stratified pick by caption length (`stratified_page`), seeded on the dataset and the filter | how many match, how many were picked and the page (numbers); each caption (captions) after its `[[image:N]]`, with its base file name (file_names label) |
 | `count_images` | `filter` | numbers | the filter through `_apply_image_filters`, as `sample_captions` | the count and `[[filter:N]]` (numbers); `describe_filter`'s words, cleaned, since a `search` is the model's text (numbers) |
 | `get_image` | `image` (a number), or `file_name` (exact) | numbers | the image; its labels, detections by class, source video, resolved provenance | `[[image:N]]`, size, format, caption facts, the ten scores and `scores_stale`, quality flags, a duplicate's root by number, edits by op, the video time and shot, a licence from the vocabulary (numbers); `captioned_by`, cleaned (numbers); the file name, subfolder and video file name (file_names); the caption (captions); labels and detection classes (tags); source name and custom licence (sources); the prompt and negative prompt from `generation_metadata` (prompts) |
+| `view_images` | `images` (up to 4 numbers), or `filter_number`, or `finding_id`, or none; `limit` ≤ 4; `page` | numbers, images, and `vision` | the images by number (`resolve_image`), or a page of a fixed sample of the filter's, the finding's or the dataset's (`_sample_page`, shared with `sample_captions`) | how many match, how many shown and the page, each `[[image:N]]`, numbers past the reply's allowance (numbers); each file name (file_names label); each image (images, as an `ImageItem`) |
 | `tag_stats` | `contains`, `limit` ≤ 100 | tags | `health_service.caption_summary`'s `ranked`, its 500 most used tags | the tag-style and prose counts (numbers); each tag with its count (tags) |
 | `compare_snapshot` | `version_id` | numbers | the snapshot's `findings_summary` against the live report (`summary_changes`); `version_service.diff_versions` between it and the branch head | image counts then and now, each finding's change, images added, removed and changed, changes by column (numbers); the snapshot names (identity labels); up to 5 added file names, each still in the dataset after its `[[image:N]]`, and 5 removed (file_names) |
 | `breakdown` | `by` (one of seven views), `limit` ≤ 50 | numbers | `analyst_breakdown.breakdown`: per view, a group-by over the dataset's images, labels, detections, `processing_history` (`json_each`), `captioned_by`, source videos, or generation metadata and the synthetic licence | the total and each group's count (numbers); a subfolder or video file name (file_names); a label or detection class (tags); an edit's op and a captioning model, cleaned (numbers) |
@@ -171,6 +181,14 @@ Notes on the choices:
   whole on `_summary_validator`: the image validator, the dataset's default licence, and a
   count and max over `image_labels`, `detections` and the dataset's videos, whose rows do
   not touch the image rows. A miss scans through the Stats index pin (`_stats_scan`).
+- **`view_images` takes a filter by number, not a filter of its own**, so its schema stays
+  small. `count_images` numbered it under the privacy of that call, which may have narrowed
+  since, so `_stored_refusal` applies `_filter_refusal`'s rules to the stored spec again
+  before it runs. With no scope it samples the
+  whole dataset, as `sample_captions` does (the user's choice of 2026-12-12). A sample page
+  is the page at `limit`; past the reply's allowance it shows the page's first images, so a
+  later call can still ask for the next page. The rest is [images.md](images.md)
+  § view_images.
 - **`count_images` is how a reply links to a set of images.** It numbers the filter, and
   the reply's `[[filter:N]]` becomes a chip that opens the gallery ([refs.md](refs.md)).
 - **`source_stats` needs only `numbers`, and sends names under `sources`.** A license
@@ -193,7 +211,8 @@ Notes on the choices:
 1. A pydantic args model on `_Args`, a schema built with `_object`, plain types only.
 2. A handler returning `ContextItem`s: dataset or user text never `own`, numbers `own`.
 3. Its `needs`: every category it cannot do without. A category it only sometimes sends
-   (a label) need not be in `needs`; the filter handles it.
+   (a label) need not be in `needs`; the filter handles it. A tool that shows images is
+   `vision=True` and returns `ImageItem`s.
 4. Add calls to `_calls` in `test_analyst_tools.py`, so the sentinel test runs them
    under all 256 combinations, and seed a sentinel for any new kind of text.
 
@@ -224,4 +243,8 @@ Notes on the choices:
   refreshing on a label alone (`test_breakdown_counts_each_view`); the sentinel test runs
   the five views that name things.
 - `get_image` sending each detail under its own category, and with Numbers alone.
+- `view_images`: offered only with Images and `vision`, each scope, the same images on a
+  repeat, paging, the reply's allowance, and the filter withholding `ImageItem`s
+  (`test_view_images_scopes_paging_and_caps`, `test_render_lets_images_through_only_past_every_gate`);
+  the sentinel test runs its calls with Images on and the gates open.
 - The numbering itself is `backend/tests/test_analyst_refs.py` ([refs.md](refs.md)).

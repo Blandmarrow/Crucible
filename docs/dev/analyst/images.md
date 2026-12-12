@@ -4,7 +4,7 @@
 (`docs/dev/decisions/21-dataset-analyst-followups.md`). How the analyst chat comes to send
 images: the gates an image must pass, the per-model vision check, and the payload that
 carries the pixels. F1 built these; F2 sends the images a user attaches to a message;
-`view_images` (F3) will add here. The Images category's place among the others is in
+F3's `view_images` lets the model ask to see images itself. The Images category's place among the others is in
 [chat.md](chat.md) § Privacy: three layers; the probe rules the vision check copies are in
 [tools.md](tools.md) § The probe.
 
@@ -23,6 +23,10 @@ carries the pixels. F1 built these; F2 sends the images a user attaches to a mes
   `analyst_context._attachments`, `analyst_images.check_attachable`, `materialize` and
   `request_chars`, `analyst_refs.peek_numbers`; on the page, `chatStore.attached`, the
   composer's chips, `MessageList`'s thumbnails and the **Ask the analyst** entry points.
+- `view_images` (F3): `analyst_tools._view_images` and `_sample_page`, `ImageItem` and
+  `ToolRender.images` in `analyst_context.py`, `VIEW_PER_CALL` and `VIEW_PER_REPLY` in
+  `analyst_images.py`, `chat_runner._run_tools` and `_execute`, `ChatToolCall.images`
+  (migration `d4f1a7c3e9b2`); on the page, `ToolCalls.tsx`'s thumbnails.
 - `frontend/src/components/providers/VisionCheck.tsx`, on `ProbeCheck.tsx` with
   `ToolCheck` and `LogprobsCheck`; the Images line in `frontend/src/components/chat/ContextDialog.tsx`.
 
@@ -40,8 +44,9 @@ when an image may go, or the first gate that is shut, in the order the user woul
    (`vision_verdict`, which tells the two apart, since one wants a click and the other a
    different model).
 
-The caps of ruling 8 (8 images per message, 4 per `view_images` call, 8 per reply) are the
-last gate and arrive with F2 and F3. The preview route returns the gate as
+The caps of ruling 8 are the last gate: 8 images per message (`MAX_ATTACHED_IMAGES`,
+§ Attachments), and 4 per `view_images` call and 8 through it in one reply
+(`VIEW_PER_CALL`, `VIEW_PER_REPLY`, § view_images). The preview route returns the gate as
 `images: {sendable, reason}`, and "What gets sent" shows it under the Images box, with a
 **Check vision** button when the reason is `unchecked` or `failed`.
 
@@ -169,6 +174,55 @@ of the chat's dataset to a message; the model sees their pixels with that messag
   datasets. The composer shows the chips, "N / 8" and, when the gate is shut, "Sent as
   numbers only"; a sent message shows its attachments as image chips.
 
+## view_images
+
+F3; rulings 6, 7, 8, 11 and 12, and two choices the user made with the F3 plan on
+2026-12-12. The model asks to see images; the tool's own rules, as a row among the others,
+are in [tool-registry.md](tool-registry.md).
+
+- **Offered only past every gate.** `build_context` reads `image_gate` once; the tool is a
+  `vision` tool, which `analyst_tools.offered(privacy, vision)` keeps only when the gate is
+  open, on top of its `needs` (Numbers and Images) and the tool-call probe. The gate's
+  answer travels as `ContextBuild.images_ok` to the loop, so a reply's tools run under the
+  gate of its send, as they run under its privacy. With the tool offered, an earlier
+  attachment's line ends "Call view_images to look again." (ruling 10), and the system
+  prompt gains `VIEW_PROMPT`; a model never offered the tool is never told of it (the F3
+  review). Called anyway, it is refused with "images cannot be sent to this model now"
+  rather than a privacy reason that is not true.
+- **What it shows.** Image numbers (up to 4), a filter's number from `count_images`, a
+  finding's id, or none of them for the whole dataset (the user's choice, as
+  `sample_captions` does). A filter or a finding gives a page of a fixed sample through
+  `_sample_page`, the helper `sample_captions` now shares: the same call shows the same
+  images, and a later page at the same limit shows others. **A stored filter is checked
+  again** (`_stored_refusal`, `_filter_refusal`'s rules on the stored spec): the privacy may
+  have narrowed since `count_images` numbered it, and re-running a caption search, a
+  subfolder or a label filter would send a match count and images chosen by text the chat
+  no longer shares (the F3 review reproduced it).
+- **Pixels through the filter.** The handler returns an `ImageItem` per image beside a
+  text line naming its number. `render_tool_result` lets an `ImageItem` through only while
+  Images is on and `images_ok`, as it lets a text item through only while its category is
+  on; otherwise it is withheld and counted. The ones that pass come back in
+  `ToolRender.images`, never in the text, and add `images` to the result's categories.
+- **Made into pixels in `_run_tools`**, before the call's row is stored, with F2's parts
+  and `materialize` at the provider's `max_image_px` (now on the `_Provider` snapshot).
+  The row's `images` and the manifest's `categories["images"]` (items counted by the
+  image) record only images that encoded; one that cannot be read is a line saying so and
+  costs nothing.
+- **Sent in a user message after the results** (ruling 7): after the round's `tool`
+  messages, one user message holds "The images from view_images, as its result said:"
+  and each image after its `[[image:N]]`. It stays in the request for the reply's later
+  rounds (the user's choice: the model keeps sight of them while it works), and
+  `_request_chars` counts each as `IMAGE_CHARS`, so the budget check between rounds sees
+  them. **Room is kept for them**: with the tool offered, sizing reserves `VIEW_PER_REPLY`
+  images' worth before it sizes history and tool text, so a small window does not overflow
+  right after the model looks (the F3 review). History never carries tool results, so they leave with the reply (ruling 10).
+- **The caps.** A call shows at most `VIEW_PER_CALL` (4); `_execute` counts the images a
+  reply was sent and passes the rest of `VIEW_PER_REPLY` (8) to each call as
+  `ToolCtx.images_left`. A sample page larger than what is left shows its first images and
+  says so; a call with none left is an error asking the model to answer from what it saw.
+- **The page** shows the images as thumbnail chips in the call's details
+  ([chat-ui.md](chat-ui.md) § Tool calls), from `ToolCallOut.images`.
+
 ## The live check (2026-12-12)
 
 On a throwaway instance with Gemini 2.5 Flash (Send images ticked, since it is remote and
@@ -184,6 +238,14 @@ number, with `images_sent` [1, 2]. A paced follow-up ("Which image number was th
 triangle, and what colour was it?") was answered correctly from the conversation, with
 `images_sent` empty: the images were not sent again.
 
+F3's live check, the same day on the same provider, with Images on for the chat: a dataset
+of five drawn shapes, and "Look at a few images from this dataset with view_images and tell
+me, for each image number, the colour and shape you see." The model first asked for
+`limit: 5`, past the schema's maximum; the error said so, and it called again with 4 and
+named all four correctly by number (the reply took 3.6 s). The follow-up, "Which of those
+image numbers were triangles?", was answered correctly from the conversation with no tool
+call and no images sent. A local model was not checked: that waits for an idle GPU.
+
 ## Tests
 
 `backend/tests/test_vision_probe.py` (the fake's reader against all nine drawings, the
@@ -197,5 +259,10 @@ Attachments: `backend/tests/test_chat_attachments.py` (numbers and refs, the req
 parts and size, sent once, each shut gate, refusals, the preview's peeked numbers and
 dropped ids, a failed reply leaving images pending, the 8 cap across messages, a file
 that cannot be read, never-shown images named so later, the request-size count, Images
-off withholding the reply). The e2e journeys are `frontend/e2e/chat-images.spec.ts` and
-`frontend/e2e/chat-attach.spec.ts`.
+off withholding the reply). `view_images`: `test_analyst_tools.py` (the offer, each
+scope, paging, the allowance, the filter's handling of `ImageItem`, and the sentinel test
+under every toggle with Images on) and `backend/tests/test_chat_view_images.py` (the user
+message after the results, the stored numbers and manifest, eight per reply and images
+kept for later rounds, a file that cannot be read, each shut gate, the history rule, the
+"look again" line). The e2e journeys are `frontend/e2e/chat-images.spec.ts` and
+`frontend/e2e/chat-attach.spec.ts`; `view_images`' is `frontend/e2e/chat-view-images.spec.ts`.

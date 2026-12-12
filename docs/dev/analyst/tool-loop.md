@@ -27,7 +27,9 @@ findings alone, since nothing can give out a filter or image number
 ([actions.md](actions.md) § The block).
 
 The privacy a reply's tools run under is the one its context was built with, at the
-send. A toggle changed while the reply is being written applies from the next send.
+send, and so is the image gate (`ContextBuild.images_ok`), which decides whether
+`view_images` is offered and may run. A toggle changed while the reply is being written
+applies from the next send.
 
 ## One turn, several calls
 
@@ -48,7 +50,10 @@ the model is a **round**:
    `analyst_tools.run_tool`, stores it as a `ChatToolCall` row, and emits `tool_call` and
    `tool_result`. The next request carries the round's assistant message (its text and
    its calls, through `ToolCallOut.as_message_call`, so a Gemini thought signature goes
-   back) and one `tool` message per call.
+   back) and one `tool` message per call. When a call showed images (`view_images`), one
+   user message with their pixels follows the `tool` messages: many servers take only text
+   in a tool message ([images.md](images.md) § view_images). It stays for the turn's later
+   rounds.
 4. **Any other ending ends the turn**, and the last call's usage and the reply are stored
    by `_finish`, as in phase 2. The message's tokens are the sum of every round. The
    endings read the last call's text, not the turn's: an earlier round's "Let me look."
@@ -62,7 +67,8 @@ round runs under
 history holds tool messages but which offers no tools. A model that asks for tools
 anyway and writes nothing ends with `error_kind="tools"`. In one round, calls past
 `MAX_CALLS_PER_ROUND` (5) are answered with an error saying they did not run, never
-dropped, since a request must answer every call it carries. A round cut off at Max tokens
+dropped, since a request must answer every call it carries. Images have their own cap,
+`VIEW_PER_REPLY` (8) across the turn, which `_execute` counts and hands each call. A round cut off at Max tokens
 (`finish_reason: "length"`) ends the turn even with calls in it: their arguments may be
 cut too.
 
@@ -70,7 +76,8 @@ cut too.
 
 `ChatToolCall` keeps a call's round, id, name, raw arguments (valid JSON or not, capped at
 `ARGUMENTS_MAX_CHARS`), whether it ran (`ok` or `error`), the exact result text sent, the
-privacy categories it carried, and its length. The rows cascade with their reply, and a
+privacy categories it carried, its length, and the numbers of the images whose pixels went
+(`images`, batch F3). The rows cascade with their reply, and a
 listener that joins mid-reply gets the calls so far in its `start` event.
 
 **Later turns do not resend them.** History carries the reply's text only (the user's
@@ -82,7 +89,8 @@ the number up ([trial-results.md](trial-results.md) § Observations).
 
 **But the reply's manifest learns what its tools sent.** `_run_tools` merges each result's
 categories into the reply's `context_manifest` (`sent`, `chars`, `items`, and the
-`tool_calls` count) in the same commit as the rows, copying the dict first. The history
+`tool_calls` count) in the same commit as the rows, copying the dict first. Images count
+by the image, with no characters. The history
 rule ([chat.md](chat.md) § History) reads that manifest, so a reply that quoted captions a
 tool fetched is withheld once captions are turned off, even when its context sent none.
 A reply that failed is skipped by history anyway.

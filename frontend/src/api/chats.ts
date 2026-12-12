@@ -77,6 +77,8 @@ export interface ToolCall {
   result_text: string;
   categories: string[] | null;
   chars: number;
+  /** The images whose pixels went with the call, by the chat's numbers (batch F3). */
+  images?: number[] | null;
 }
 
 export type NoteSection = "preference" | "decision" | "open_item" | "about_me";

@@ -145,6 +145,10 @@ class ChatToolCall(Base):
     result_text: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
     categories: Mapped[list | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     chars: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    # `view_images` (batch F3): the chat's numbers for the images whose pixels went with
+    # this call, in order; NULL for a call that sent none. An image whose file could not
+    # be read is not in it.
+    images: Mapped[list | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
 
 

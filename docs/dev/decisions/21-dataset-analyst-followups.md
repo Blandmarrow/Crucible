@@ -203,3 +203,11 @@ These are decision 21's amendments for the follow-up batches of M12: the review 
   provider's own "Images off". Also from the review, the vision check reads the answer
   past any thinking the server wrote inline. The tool probe's streamed
   round moved to `probe_round.py`, so the vision check is sent on the chat's own path.
+
+  Built with them (F3), the user's choices with the F3 plan on 2026-12-12: **`view_images`
+  with no scope samples the whole dataset**, as `sample_captions` does, so a model can ask
+  for "a few images" without counting first; and **a tool's images stay in the request
+  for the reply's later rounds**, so the model keeps sight of them while it works, at the
+  cost of re-sending them each round, which the budget check between rounds counts.
+  Rejected: refusing a call with no scope, and replacing earlier rounds' pixels with a
+  line.

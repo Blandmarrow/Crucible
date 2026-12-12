@@ -98,6 +98,12 @@ is on, and the model has passed **Check vision** ([details](analyst-context.md))
 they cannot be sent, the message box says why, and the analyst still gets the images'
 numbers, so it can look up their details or label them.
 
+When all of that is on and the model has also passed the tool check, **the analyst can
+look at images itself**: the ones it has numbers for, a sample of a finding's or a
+filter's images, or a sample of the whole dataset. It sees up to 4 at a time and 8 per
+reply, and only for that reply. The tool call above the reply shows which images it saw;
+click one to open it.
+
 ## Suggested notes and actions
 
 A reply can suggest changes to the notes, a new goal, target resolution or default licence,

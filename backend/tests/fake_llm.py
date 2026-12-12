@@ -38,7 +38,8 @@ What it models:
   `[[fake:actions]]`, `[[fake:actions-malformed]]`, `[[fake:caption-action]]`,
   `[[fake:check-action]]`, `[[fake:label-action]]`, `[[fake:caption-edit]]`
   (`replace_text "cat" "dog" all`), `[[fake:tool]]`, `[[fake:refs]]` (calls `sample_captions` and
-  `count_images`, whose answer quotes their numbered images and filter),
+  `count_images`, whose answer quotes their numbered images and filter), `[[fake:view]]`
+  (calls `view_images` with `{}`),
   `[[fake:no-usage]]`, `[[fake:no]]` (a caption
   check's "no", with logprobs, for the one image whose caption carries it),
   `[[fake:slow]]`, `[[fake:stall]]`,
@@ -72,8 +73,11 @@ What it models:
   `yes` (`YES_LOGPROBS`), which is what lets the logprobs probe pass without scripting.
 - **The vision check is answered by looking** (`_vision_answer`): an unscripted request
   that asks the check's question with an image gets the drawn colour and shape, read from
-  the image's pixels, so the check passes in e2e as it would on a model that sees. Every
-  other image part is accepted and ignored.
+  the image's pixels, so the check passes in e2e as it would on a model that sees.
+- **`view_images`' pixels are looked at too** (`_seen_colours`): a user message right
+  after tool messages is read as part of the tool answer (batch F3), and the reply names
+  each image's centre colour after its `[[image:N]]`: "I see: image 3 red". Every other
+  image part is accepted and ignored.
 
 What it does not model: the legacy `/completions` endpoint, `n > 1`, sampling,
 response formats (a JSON-mode request gets the scripted text as is), and any check of
@@ -280,6 +284,14 @@ def _ref_tools(body: dict) -> Reply:
     return Reply(text="", tool_calls=calls, finish_reason="tool_calls")
 
 
+def _view_tool(body: dict) -> Reply:
+    """Call `view_images` with no scope, a sample of the whole dataset (batch F3)."""
+    offered = {(t.get("function") or {}).get("name") for t in body.get("tools") or [] if isinstance(t, dict)}
+    if "view_images" not in offered:
+        return Reply(text="[[fake:view]] needs a request that offers view_images.")
+    return Reply(text="", tool_calls=[ToolCall("view_images", "{}")], finish_reason="tool_calls")
+
+
 # The tool-call probe's tool (`services/tool_probe.py`) and how its prompt names the word.
 PROBE_TOOL = "crucible_echo"
 _PROBE_WORD_RE = re.compile(r"with the word '([^']*)'")
@@ -322,6 +334,7 @@ PRESETS: dict[str, Callable[[dict], Reply]] = {
     "caption-edit": lambda _b: Reply(text=CAPTION_EDIT_TEXT),
     "tool": _first_tool,
     "refs": _ref_tools,
+    "view": _view_tool,
     "no-usage": lambda _b: Reply(usage=False),
     "slow": lambda _b: Reply(text=FAKE_REPLY + " It arrives slowly, a few characters at a time.",
                              chunk_delay=0.15),
@@ -362,6 +375,40 @@ def _vision_answer(content) -> Reply | None:
         filled = [sum(rgb.getpixel(xy)) < 600 for xy in ((70, 70), (186, 70), (70, 186), (186, 186))]
     shape = "square" if all(filled) else "triangle" if filled[2] and filled[3] else "circle"
     return Reply(text=f"{colour.capitalize()} {shape}")
+
+
+def _colour_name(r: int, g: int, b: int) -> str:
+    if max(r, g, b) - min(r, g, b) < 40:
+        return "white" if r > 200 else "black" if r < 60 else "grey"
+    return "red" if r >= max(g, b) else "green" if g >= b else "blue"
+
+
+def _seen_colours(content) -> list[str]:
+    """"image N colour" for each image part in `content`, N from the `[[image:N]]` text
+    part before it: what the fake "sees" in `view_images`' message (batch F3)."""
+    if not isinstance(content, list):
+        return []
+    import base64
+    import io
+
+    from PIL import Image
+
+    seen, label = [], "image ?"
+    for p in content:
+        if not isinstance(p, dict):
+            continue
+        if p.get("type") == "text":
+            found = re.search(r"\[\[image:(\d+)\]\]", p.get("text", ""))
+            if found:
+                label = f"image {found.group(1)}"
+        elif p.get("type") == "image_url":
+            url = (p.get("image_url") or {}).get("url", "")
+            if "," not in url:
+                continue
+            with Image.open(io.BytesIO(base64.b64decode(url.split(",", 1)[1]))) as img:
+                rgb = img.convert("RGB")
+                seen.append(f"{label} {_colour_name(*rgb.getpixel((rgb.width // 2, rgb.height // 2)))}")
+    return seen
 
 
 def _text_of(content) -> str:
@@ -433,14 +480,24 @@ class FakeLLM:
         # A tool's answer is answered in text quoting it, so a tool round trip ends
         # without scripting. Ahead of the markers: the user's `[[fake:tool]]` is still
         # the last user message, and would call the tool again forever.
-        if messages and messages[-1].get("role") == "tool":
+        # `view_images`' pixels follow the results in a user message (batch F3): part of
+        # the tool answer, not a new question.
+        seen: list[str] = []
+        tail = messages
+        if len(messages) >= 2 and messages[-1].get("role") == "user" and messages[-2].get("role") == "tool":
+            seen = _seen_colours(messages[-1].get("content"))
+            tail = messages[:-1]
+        if tail and tail[-1].get("role") == "tool":
             # Every answer of the round, in order: one round can make several calls.
             answers = []
-            for m in reversed(messages):
+            for m in reversed(tail):
                 if m.get("role") != "tool":
                     break
                 answers.append(_text_of(m.get("content")))
-            return Reply(text="The tool returned: " + "\n\n".join(reversed(answers)))
+            text = "The tool returned: " + "\n\n".join(reversed(answers))
+            if seen:
+                text += "\n\nI see: " + "; ".join(seen)
+            return Reply(text=text)
         last_user = next((m for m in reversed(messages) if m.get("role") == "user"), None)
         found = _MARKER_RE.search(_text_of((last_user or {}).get("content")))
         if found is None:

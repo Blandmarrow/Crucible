@@ -1,4 +1,6 @@
 import type { ToolCall } from "../../api/chats";
+import { ImageRefChip } from "./chatRefs";
+import { useChatRefs } from "./chatRefIndex";
 
 /** A running call, as the store keeps it until its result arrives. */
 export interface RunningCall {
@@ -56,6 +58,16 @@ function describeCall(name: string, raw: string): string {
       if (name) return `Looked at ${name}`;
       return typeof a.image === "number" ? `Looked at image ${a.image}` : "Looked at an image";
     }
+    case "view_images": {
+      if (Array.isArray(a.images) && a.images.length && a.images.every((n) => typeof n === "number")) {
+        const nums = a.images as number[];
+        return `Looked at image${nums.length === 1 ? "" : "s"} ${nums.join(", ")}`;
+      }
+      const id = quoted(a.finding_id);
+      if (id) return `Looked at images for ${id}`;
+      if (typeof a.filter_number === "number") return "Looked at images a filter selects";
+      return "Looked at sample images";
+    }
     case "tag_stats": {
       const text = quoted(a.contains);
       return text ? `Counted tags containing “${text}”` : "Counted tags";
@@ -77,7 +89,8 @@ function describeCall(name: string, raw: string): string {
 /** What a reply looked up, above its text (M12 phase 3, docs/dev/analyst/chat-ui.md
  *  § Tool calls). Each stored call opens to the exact text its result sent the model,
  *  so the transparency of "What gets sent" reaches the tools too. */
-export default function ToolCalls({ calls, running }: { calls: ToolCall[]; running: RunningCall[] }) {
+export default function ToolCalls({ calls, running, datasetId }: { calls: ToolCall[]; running: RunningCall[]; datasetId: string }) {
+  const refs = useChatRefs();
   if (!calls.length && !running.length) return null;
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 2, margin: "0 0 8px" }} data-testid="chat-tool-calls">
@@ -89,8 +102,16 @@ export default function ToolCalls({ calls, running }: { calls: ToolCall[]; runni
           </summary>
           <div style={{ fontSize: 11.5, color: "var(--fg-dim)", margin: "4px 0 2px" }}>
             Sent to the model: {c.chars.toLocaleString()} characters
+            {c.images?.length ? ` and ${c.images.length} image${c.images.length === 1 ? "" : "s"}` : ""}
             {c.categories?.length ? `, carrying ${c.categories.join(", ").replace(/_/g, " ")}` : ""}.
           </div>
+          {c.images?.length ? (
+            <div data-testid="chat-tool-images" style={{ display: "flex", flexWrap: "wrap", gap: 6, margin: "0 0 4px" }}>
+              {c.images.map((n) => (
+                <ImageRefChip key={n} image={refs?.images.get(n) ?? { n, image_id: null, file_name: null }} datasetId={datasetId} />
+              ))}
+            </div>
+          ) : null}
           <pre className="mono" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", fontSize: 11.5, margin: 0, padding: "6px 8px", background: "var(--surface-2)", borderRadius: 6, color: "var(--fg)", maxHeight: 260, overflowY: "auto" }}>
             {c.result_text}
           </pre>

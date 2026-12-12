@@ -38,9 +38,9 @@ This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `
 docs included, until the whole feature is done, follow-up batches D to H included (ruling 9
 of 2026-12-10). Batch F is closed. Gemma 4 12B's "darker colours" turned out to be flat
 one-colour test images only (`docs/dev/analyst/trial-results.md` § Batch F, images); PR
-#PRNUM corrects the docs and frames the trial squares in grey.
+#253 corrects the docs and frames the trial squares in grey.
 
-1. **Merge PR #PRNUM** once CI is green.
+1. **Merge PR #253** once CI is green.
 2. **Design G with the user** ("look for X", rulings 4 and 7: a CLIP text search ranks, the
    vision yes/no job decides, matches become a label), as F was designed before F0.
 3. **Split `trial-results.md` first** when next appending to it: it is over budget, and its
@@ -289,7 +289,7 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
     - [x] After F4, Gemma 4 12B's darker colours found to be flat one-colour images only, the
       docs corrected, and the trial squares framed in grey; asking the vision check for the
       background's colour was built and dropped, PR #252 closed (record:
-      `docs/dev/analyst/trial-results.md` § Batch F, images): PR #PRNUM into `feat/analyst`,
+      `docs/dev/analyst/trial-results.md` § Batch F, images): PR #253 into `feat/analyst`,
       2026-12-12.
   - [ ] G, "look for X", after D and F (rulings 4 and 7): a CLIP text search ranks the
     candidates, the vision yes/no job decides, and its matches become a label.

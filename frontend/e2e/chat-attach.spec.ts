@@ -43,8 +43,9 @@ test('gallery: attach two images, see them in the preview, send them', async ({ 
     await expect(chat.getByTestId('chat-attachments')).toContainText('2 / 8')
 
     await chat.getByRole('button', { name: 'What gets sent' }).click()
-    await expect(page.getByTestId('context-image')).toHaveCount(2)
-    await page.getByRole('button', { name: 'Close' }).click()
+    const dialog = page.getByRole('dialog', { name: 'What gets sent' })
+    await expect(dialog.getByTestId('context-image')).toHaveCount(2)
+    await dialog.getByRole('button', { name: 'Close' }).click()
 
     await chat.getByLabel('Message').fill('What do these two have in common?')
     await chat.getByRole('button', { name: 'Send' }).click()

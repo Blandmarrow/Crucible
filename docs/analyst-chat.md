@@ -84,6 +84,20 @@ graphics card's memory: a context that does not fit makes every reply far slower
 A model that reasons before it answers needs a generous Max tokens; the models above passed
 at 16,000.
 
+## Showing the analyst images
+
+Select up to 8 images in the gallery and click **Ask the analyst** on the selection bar,
+or click **Ask the analyst** on an image's page. The chat opens beside, with the images
+waiting above the message box; remove one with its ×. Type your question and send: the
+images go with that message, and the analyst refers to them as "image 3" and so on, which
+you can click. They are sent once. Later messages tell the analyst they were attached
+earlier, without sending them again.
+
+Images are sent only when the chat's **Images** box is on, the provider's **Send images**
+is on, and the model has passed **Check vision** ([details](analyst-context.md)). When
+they cannot be sent, the message box says why, and the analyst still gets the images'
+numbers, so it can look up their details or label them.
+
 ## Suggested notes and actions
 
 A reply can suggest changes to the notes, a new goal, target resolution or default licence,

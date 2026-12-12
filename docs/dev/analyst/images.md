@@ -3,7 +3,7 @@
 **Status: living.** M12 follow-up batch F; rulings in decision 21's batch F amendment
 (`docs/dev/decisions/21-dataset-analyst-followups.md`). How the analyst chat comes to send
 images: the gates an image must pass, the per-model vision check, and the payload that
-carries the pixels. F1 built these; no image is sent yet. Attachments (F2) and
+carries the pixels. F1 built these; F2 sends the images a user attaches to a message;
 `view_images` (F3) will add here. The Images category's place among the others is in
 [chat.md](chat.md) § Privacy: three layers; the probe rules the vision check copies are in
 [tools.md](tools.md) § The probe.
@@ -18,6 +18,11 @@ carries the pixels. F1 built these; no image is sent yet. Attachments (F2) and
 - `backend/services/probe_round.py`: the streamed round the tool probe and the vision
   check share.
 - `ImagesOut` on `POST /chats/{id}/preview-context` (`backend/schemas/chat.py`).
+- Attachments: `ChatMessage.attachments` (migration `c2e8a4f6d1b3`), `image_ids` on
+  `SendRequest` and `PreviewRequest`, `TextPart`/`ImagePart` in `backend/schemas/chat.py`,
+  `analyst_context._attachments`, `analyst_images.check_attachable`, `materialize` and
+  `request_chars`, `analyst_refs.peek_numbers`; on the page, `chatStore.attached`, the
+  composer's chips, `MessageList`'s thumbnails and the **Ask the analyst** entry points.
 - `frontend/src/components/providers/VisionCheck.tsx`, on `ProbeCheck.tsx` with
   `ToolCheck` and `LogprobsCheck`; the Images line in `frontend/src/components/chat/ContextDialog.tsx`.
 
@@ -109,6 +114,49 @@ catches it per image, so one bad file does not fail the turn.
 
 `IMAGE_TOKENS` (1,000, the caption check's figure) is what one image counts for in the
 context meter and a billed budget's pre-check; the server's usage still decides the budget.
+
+## Attachments
+
+F2; rulings 3, 4, 5, 8, 10 and 11. The user attaches up to `MAX_ATTACHED_IMAGES` (8) images
+of the chat's dataset to a message; the model sees their pixels with that message only.
+
+- **Stored as numbers.** The send checks every id is an image of the chat's dataset
+  (`check_attachable`, 422 otherwise, and past 8), numbers them with
+  `analyst_refs.number_images` and stores the numbers on the user row in the same commit,
+  so the reply's build finds them. Numbers, not ids, with no foreign key, as `chat_refs`
+  (ruling 4): a model cites `[[image:N]]` and the label actions can name them.
+- **Pending, and sent once.** `analyst_context._attachments` calls the images on user
+  messages after the newest reply the model wrote **pending**: a failed reply leaves them
+  pending, so the next send shows them again. Only pending images go, at most 8 in one
+  send, and only past `image_gate`. Every message with attachments carries a line of
+  Crucible's words under its text: "Attached: [[image:3]], [[image:4]] (shown below).",
+  "Attached: [[image:3]] (not shown to you: <reason>)." when a gate is shut (ruling 3:
+  the number still works), or "Attached earlier: … (shown with that message, not sent
+  again)." (ruling 10). An image gone from the dataset is named as gone.
+- **Parts, then pixels.** The images that go ride on the newest user message: its text,
+  then per image a text part `[[image:N]]` and an `ImagePart` naming the number and id.
+  `ContextMessage.content` is a string or such a list, and `.text()` reads its text.
+  `build_context` decides what goes; `chat_runner._start` turns each image part into its
+  pixels only at the end, with `analyst_images.materialize`, so the preview and the stored
+  manifest never carry base64. A missing row, an out-of-tree path or a file that raises
+  becomes "(image N could not be read)", and the turn goes on.
+- **Counting.** The manifest records `images_sent` and `categories["images"]` (items, no
+  chars); `estimated_tokens` adds `IMAGE_TOKENS` per image, and sizing reserves the same
+  before it sizes the history. Every request-size estimate goes through
+  `chat_runner._request_chars`, which counts an image as `IMAGE_CHARS` through
+  `analyst_images.request_chars`: its base64 would read as tens of thousands of tokens to
+  the budget check between rounds.
+- **The preview.** `PreviewRequest.image_ids` shows a draft's images before the send, under
+  the numbers a send would give (`peek_numbers`, which writes nothing), even before any
+  text is typed. "What gets sent" draws an image part as its thumbnail.
+- **The page.** `chatStore.attached` holds the images waiting for a dataset's next
+  message (not one chat's), deduped and capped at 8, not persisted, cleared when a send is
+  accepted. **Ask the analyst**, on the gallery's selection bar (`ask-analyst`, shown by
+  default, so `hydrateSelectionBar` appends it to a saved bar too) and on the image detail
+  page, adds to it and opens the chat beside through `useOpenChatBeside`, which focuses a
+  chat pane already on that dataset. The bar's button is disabled past 8 or across
+  datasets. The composer shows the chips, "N / 8" and, when the gate is shut, "Sent as
+  numbers only"; a sent message shows its attachments as image chips.
 
 ## The live check (2026-12-12)
 

@@ -35,7 +35,7 @@ through are `docs/dev/image-filters.md`; the Stats cache and index pin the repor
 | [caption-agreement.md](analyst/caption-agreement.md) | Caption–image agreement (phase 5a and 5b's second measurement): the offline harness `caption_agreement.py`, its test sets and pinned models, the CLIP-type and VQAScore results, the user's reviews, Warcraft as the false-alarm test, the FG-CLIP 2 swap check, what 5b needs |
 | [caption-check.md](analyst/caption-check.md) | The caption check (phase 5b): the `caption_match_*` columns and `caption_hash`, staleness as a comparison, the `caption_match` filter and sort, the snapshot mirror and rebuild paths, `send_images`, its two findings |
 | [caption-check-job.md](analyst/caption-check-job.md) | The caption check's logprobs probe and `yes_no_logprobs.py`, and the `caption_check` job: eligibility, scope, modes, the image sent, asking, the conditional write, billing, outcome, retry |
-| [images.md](analyst/images.md) | Images in the chat (batch F): the gates and `image_gate`, the Images category following Captions in an older set, the vision check and `probe_round.py`, the payload (`encode_for_chat`) |
+| [images.md](analyst/images.md) | Images in the chat (batch F): the gates and `image_gate`, the Images category following Captions in an older set, the vision check and `probe_round.py`, the payload (`encode_for_chat`), attachments (pending and sent once, image parts and `materialize`, Ask the analyst) |
 | [caption-check-panel.md](analyst/caption-check-panel.md) | The caption check's UI: Check mode, `CheckModelPicker` and `useCheckChoice`, the two other entry points, the verdict line and sort; the live check |
 
 ## Where things live

@@ -4,6 +4,9 @@ import type { NoteItem } from "../../api/notes";
 import type { Finding, FilterSpec } from "../../api/health";
 import type { ChatStream } from "../../store/chatStore";
 import FindingCard from "../health/FindingCard";
+import { imagesApi } from "../../api/images";
+import { ImageRefChip } from "./chatRefs";
+import { useChatRefs } from "./chatRefIndex";
 import ChatMarkdown from "./ChatMarkdown";
 import ActionList from "./ActionList";
 import ProposalList from "./ProposalList";
@@ -31,6 +34,8 @@ interface Row {
   content: string;
   message: ChatMessage | null;
   live: boolean;
+  /** Image ids of a user row not stored yet. */
+  images?: string[];
 }
 
 /** The stored messages with the live reply laid over them. The stream's copy wins for
@@ -39,7 +44,7 @@ function mergeRows(messages: ChatMessage[], stream: ChatStream | undefined): Row
   const rows: Row[] = messages.map((m) => ({ key: `m${m.id}`, role: m.role, content: m.content, message: m, live: false }));
   if (!stream) return rows;
   if (stream.userText !== null && !(stream.userMessageId && messages.some((m) => m.id === stream.userMessageId))) {
-    rows.push({ key: "live-user", role: "user", content: stream.userText, message: null, live: false });
+    rows.push({ key: "live-user", role: "user", content: stream.userText, message: null, live: false, images: stream.userImages });
   }
   const i = stream.messageId === null ? -1 : rows.findIndex((r) => r.message?.id === stream.messageId);
   // A resume knows its row before its `start` brings the text: keep the stored text
@@ -96,7 +101,10 @@ export default function MessageList({ chatId, datasetId, messages, stream, findi
       )}
       {rows.map((r) =>
         r.role === "user" ? (
-          <div key={r.key} className="chat-msg user" data-testid="chat-user-message">{r.content}</div>
+          <div key={r.key} className="chat-msg user" data-testid="chat-user-message">
+            {r.content}
+            <UserImages numbers={r.message?.attachments ?? null} ids={r.images ?? null} datasetId={datasetId} />
+          </div>
         ) : (
           <Reply
             key={r.key}
@@ -117,6 +125,32 @@ export default function MessageList({ chatId, datasetId, messages, stream, findi
       )}
     </div>
   );
+}
+
+/** The images sent with a user message: chips by number once the chat's numbers are
+ *  known, plain thumbnails for the optimistic row. */
+function UserImages({ numbers, ids, datasetId }: { numbers: number[] | null; ids: string[] | null; datasetId: string }) {
+  const refs = useChatRefs();
+  if (numbers && numbers.length > 0) {
+    return (
+      <div data-testid="chat-user-attachments" style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 6 }}>
+        {numbers.map((n) => {
+          const image = refs?.images.get(n) ?? { n, image_id: null, file_name: null };
+          return <ImageRefChip key={n} image={image} datasetId={datasetId} />;
+        })}
+      </div>
+    );
+  }
+  if (ids && ids.length > 0) {
+    return (
+      <div data-testid="chat-user-attachments" style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 6 }}>
+        {ids.map((id) => (
+          <img key={id} src={imagesApi.thumbnailUrl(id)} alt="" style={{ width: 40, height: 40, objectFit: "cover", borderRadius: 4 }} />
+        ))}
+      </div>
+    );
+  }
+  return null;
 }
 
 function Reply({ chatId, datasetId, liveNotes, onAskForNotes, row, stream, findings, stripOpen, onShowFinding, onShowImages, onOpenGallery, onFix }: {

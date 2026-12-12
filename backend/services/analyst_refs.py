@@ -57,6 +57,28 @@ async def number_images(db: AsyncSession, chat_id: str, image_ids: list[str]) ->
     return numbers
 
 
+async def peek_numbers(db: AsyncSession, chat_id: str, image_ids: list[str]) -> dict[str, int]:
+    """Image id -> the number `number_images` would give it, with no write: its number if
+    the chat gave it one, else the next ones in the order given. The preview of a draft
+    with attached images shows these (batch F2), and the send then makes them so."""
+    wanted = list(dict.fromkeys(image_ids))
+    if not wanted:
+        return {}
+    numbers = {
+        key: n for key, n in (await db.execute(
+            select(ChatRef.key, ChatRef.n).where(
+                ChatRef.chat_id == chat_id, ChatRef.kind == "image", ChatRef.key.in_(wanted))
+        )).all()
+    }
+    fresh = [i for i in wanted if i not in numbers]
+    if fresh:
+        n = await _next(db, chat_id, "image")
+        for image_id in fresh:
+            numbers[image_id] = n
+            n += 1
+    return numbers
+
+
 async def number_filter(db: AsyncSession, chat_id: str, spec: dict) -> int:
     """The filter's number in this chat, giving it one if it has none. `spec` is a
     `FilterSpec` dump without unset keys."""

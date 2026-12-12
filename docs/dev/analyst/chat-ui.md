@@ -85,6 +85,9 @@ sidebar's links move the page on the left and leave the chat alone. The layout, 
 each pane's chat, is saved and restored on reload, the first pane's included
 (`docs/dev/panes-routing.md` § The layout survives a reload).
 
+Attached images (batch F2): the composer's chips, a sent message's thumbnails and the
+dialog's image parts are in [images.md](images.md) § Attachments.
+
 ## Rendering a reply
 
 `ChatMarkdown` renders with `react-markdown` 10.1.0 and `remark-gfm` 4.0.1, both pinned to

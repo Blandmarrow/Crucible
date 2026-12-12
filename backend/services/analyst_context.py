@@ -52,6 +52,8 @@ from backend.models.notes import AppNoteItem, DatasetNoteItem
 from backend.schemas.chat import (
     PRIVACY_CATEGORIES,
     CategoryManifest,
+    ImagePart,
+    TextPart,
     ContextManifest,
     lay_override,
     ContextMessage,
@@ -748,6 +750,7 @@ def _sent_then(m: ChatMessage) -> set[str]:
 
 def _history(
     messages: list[ChatMessage], budget: int, privacy: dict[str, bool], floor: int = HISTORY_FLOOR_MESSAGES,
+    lines: dict[int, str] | None = None,
 ) -> tuple[list[ContextMessage], int, int, int]:
     """The conversation, newest first within `budget` characters, the newest `floor`
     usable messages whatever their size, then put back in order with same-role
@@ -757,7 +760,9 @@ def _history(
     **An assistant reply written while a category now off was shared is withheld**,
     its text replaced by `WITHHELD_REPLY`: it may quote captions or names, and history
     would otherwise carry them past the toggle, or past a switch to a billed provider.
-    The user's own turns are kept as typed. Returns (messages, kept, dropped, withheld).
+    The user's own turns are kept as typed, with `lines[id]` added under a message that
+    has one: Crucible's line naming its attached images (batch F2).
+    Returns (messages, kept, dropped, withheld).
     """
     now_off = {c for c, on in privacy.items() if not on}
     usable = [
@@ -769,7 +774,10 @@ def _history(
     withheld_ids = {id(m) for m in usable if m.role == "assistant" and _sent_then(m) & now_off}
 
     def text_of(m: ChatMessage) -> str:
-        return WITHHELD_REPLY if id(m) in withheld_ids else m.content
+        if id(m) in withheld_ids:
+            return WITHHELD_REPLY
+        line = (lines or {}).get(m.id)
+        return m.content + "\n\n" + line if line else m.content
 
     kept: list[ChatMessage] = []
     used = 0
@@ -794,15 +802,96 @@ def _history(
     return out, len(kept), len(usable) - len(kept), withheld
 
 
+# --- Attached images -----------------------------------------------------------------
+
+
+async def _attachments(
+    db: AsyncSession, chat: Chat, provider: OpenAIProvider | None, model: str,
+    privacy: dict[str, bool], rows: list[ChatMessage], draft_images: list[str],
+) -> tuple[dict[int, str], list[tuple[int, str]], str]:
+    """What the attached images add (batch F2): the line under each user message that has
+    some (by row id), the images whose pixels go as `(number, image id)`, and the draft's
+    line. **Pending** images are those on user messages after the newest reply the model
+    wrote (a failed reply leaves them pending, so a resend shows them again) and the
+    draft's: only they may go, once (ruling 10), only past `image_gate` (ruling 1), and at
+    most `MAX_ATTACHED_IMAGES` in one send. Each line says what is true of each image:
+    shown below; not shown, and why (ruling 3: the number still works); shown with its
+    message before, read from the answering reply's `images_sent`, or never shown; or no
+    longer in the dataset."""
+    from backend.schemas.chat import MAX_ATTACHED_IMAGES
+    from backend.services import analyst_refs
+    from backend.services.analyst_images import NOT_SHOWN, image_gate
+
+    with_images = [m for m in rows if m.role == "user" and m.attachments]
+    if not with_images and not draft_images:
+        return {}, [], ""
+    replies = [m for m in rows if m.role == "assistant" and m.content.strip()
+               and m.status in ("complete", "partial", "cancelled")]
+    answered = max((m.seq for m in replies), default=-1)
+    numbers = sorted({n for m in with_images for n in m.attachments if isinstance(n, int)})
+    live = dict(await analyst_refs.resolve_images(db, chat.id, chat.dataset_id, numbers))
+    draft_numbers = await analyst_refs.peek_numbers(db, chat.id, list(draft_images))
+    live.update({n: i for i, n in draft_numbers.items()})
+    gate = image_gate(provider, model, privacy)
+
+    def ns_of(m: ChatMessage) -> list[int]:
+        return [n for n in m.attachments if isinstance(n, int)]
+
+    pending = [n for m in with_images if m.seq > answered for n in ns_of(m)]
+    draft_ns = [draft_numbers[i] for i in dict.fromkeys(draft_images)]
+    pending += draft_ns
+    pixels: list[tuple[int, str]] = []
+    if gate is None:
+        go = [n for n in dict.fromkeys(pending) if n in live]
+        pixels = [(n, live[n]) for n in go[-MAX_ATTACHED_IMAGES:]]
+    going = {n for n, _ in pixels}
+
+    def line(ns: list[int], status) -> str:
+        # Images that share a status share a clause, in the order attached.
+        groups: dict[str, list[int]] = {}
+        for n in ns:
+            groups.setdefault(status(n), []).append(n)
+        clauses = [", ".join(f"[[image:{n}]]" for n in group) + f" ({why})" for why, group in groups.items()]
+        return "; ".join(clauses) + "."
+
+    def pending_status(n: int) -> str:
+        if n not in live:
+            return "no longer in the dataset"
+        if gate is not None:
+            return f"not shown to you: {NOT_SHOWN[gate]}"
+        if n in going:
+            return "shown below"
+        return f"not shown: past the limit of {MAX_ATTACHED_IMAGES} images in one message"
+
+    lines: dict[int, str] = {}
+    for m in with_images:
+        if m.seq > answered:
+            lines[m.id] = "Attached: " + line(ns_of(m), pending_status)
+            continue
+        reply = next((r for r in replies if r.seq > m.seq), None)
+        shown = set(((reply.context_manifest or {}).get("images_sent") or []) if reply else [])
+
+        def earlier_status(n: int, shown=shown) -> str:
+            if n not in live:
+                return "no longer in the dataset"
+            return "shown with that message, not sent again" if n in shown else "never shown to you"
+
+        lines[m.id] = "Attached earlier: " + line(ns_of(m), earlier_status)
+    draft_line = "Attached: " + line(draft_ns, pending_status) if draft_ns else ""
+    return lines, pixels, draft_line
+
+
 # --- The one entry point -------------------------------------------------------------
 
 
 async def build_context(
     db: AsyncSession, chat: Chat, *, draft: str = "", window: int | None = None,
+    draft_images: list[str] = (),
 ) -> ContextBuild:
     """The messages the next send for `chat` would use, and the manifest of what they
-    carry. `draft` is a message not yet stored (the preview's); the send path stores
-    the user's message first and passes none. `window` is the model's context size,
+    carry. `draft` is a message not yet stored (the preview's), with `draft_images` the
+    ids attached to it, already checked as in the dataset; the send path stores the
+    user's message first and passes neither. `window` is the model's context size,
     which sizes history and tool results (`size_budgets`); the preview and the send
     detect it before calling, the same way."""
     ds = await db.get(Dataset, chat.dataset_id)
@@ -874,20 +963,26 @@ async def build_context(
         prompt += "\n\n" + analyst_actions.prompt_section(actions, tools=bool(tools))
     system = prompt + "\n\n# Context\n\n" + "\n\n".join(blocks)
 
+    lines, pixels, draft_line = await _attachments(db, chat, provider, model, privacy, history_rows, draft_images)
     if provider is None:
         sizing = default_sizing()
     else:
+        from backend.services.analyst_images import IMAGE_CHARS
+
         sizing = size_budgets(
-            window, fixed_chars=len(system) + (len(json.dumps(tools)) if tools else 0),
+            window, fixed_chars=len(system) + (len(json.dumps(tools)) if tools else 0) + len(pixels) * IMAGE_CHARS,
             max_tokens=provider.max_tokens, tools_offered=bool(tools), billed=provider_is_billed(provider),
             billed_cap=(await get_thresholds(db)).analyst_billed_history_chars,
         )
     # The preview's draft is the send's newest stored message, stored as typed: it counts
     # against the history and its floor here as it will there.
+    # Images attached before any text is typed still show in the preview.
+    if draft_line:
+        draft = draft + "\n\n" + draft_line if draft.strip() else draft_line
     pending = bool(draft.strip())
     history, kept, dropped, withheld = _history(
         history_rows, sizing.history_chars - (len(draft) if pending else 0), privacy,
-        floor=HISTORY_FLOOR_MESSAGES - (1 if pending else 0),
+        floor=HISTORY_FLOOR_MESSAGES - (1 if pending else 0), lines=lines,
     )
     messages = [ContextMessage(role="system", content=system), *history]
     if draft.strip():
@@ -895,6 +990,15 @@ async def build_context(
             messages[-1] = ContextMessage(role="user", content=messages[-1].content + "\n\n" + draft)
         else:
             messages.append(ContextMessage(role="user", content=draft))
+    # The images whose pixels go ride on the newest user message, where the pending ones
+    # are: its text, then each image under its number, so the model can tell them apart.
+    if pixels and messages[-1].role == "user":
+        with_images: list = [TextPart(text=messages[-1].content)]
+        for n, image_id in pixels:
+            with_images += [TextPart(text=f"[[image:{n}]]"), ImagePart(number=n, image_id=image_id)]
+        messages[-1] = ContextMessage(role="user", content=with_images)
+    else:
+        pixels = []
 
     categories = {c: CategoryManifest(sent=False) for c in PRIVACY_CATEGORIES}
     for s in (*parts.sections, *parts.data):
@@ -902,8 +1006,12 @@ async def build_context(
         entry.sent = True
         entry.chars += len(s.text)
         entry.items += s.items
-    # The tool schemas travel with every request that offers them, so they count.
-    total_chars = sum(len(m.content) for m in messages) + (len(json.dumps(tools)) if tools else 0)
+    if pixels:
+        categories["images"] = CategoryManifest(sent=True, items=len(pixels))
+    # The tool schemas travel with every request that offers them, so they count. An
+    # image counts as `IMAGE_TOKENS`, not as characters.
+    total_chars = sum(len(m.text()) for m in messages) + (len(json.dumps(tools)) if tools else 0)
+    from backend.services.analyst_images import IMAGE_TOKENS
     manifest = ContextManifest(
         categories=categories,
         privacy_source=source,
@@ -911,7 +1019,7 @@ async def build_context(
         history_dropped=dropped,
         history_withheld=withheld,
         total_chars=total_chars,
-        estimated_tokens=math.ceil(total_chars / CHARS_PER_TOKEN),
+        estimated_tokens=math.ceil(total_chars / CHARS_PER_TOKEN) + len(pixels) * IMAGE_TOKENS,
         history_budget_chars=sizing.history_chars,
         tool_turn_chars=sizing.tool_turn_chars if tools else None,
         tool_result_chars=sizing.tool_result_chars if tools else None,
@@ -920,6 +1028,7 @@ async def build_context(
         field_values=_field_values(ds, privacy),
         tools_offered=[t["function"]["name"] for t in tools],
         actions_offered=actions,
+        images_sent=[n for n, _ in pixels],
     )
     return ContextBuild(
         messages=messages,

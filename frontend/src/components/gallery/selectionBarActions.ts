@@ -16,6 +16,7 @@ export const BAR_ACTIONS = [
   { id: "labels", label: "Labels" },
   { id: "move-to", label: "Move to" },
   { id: "compare", label: "Compare" },
+  { id: "ask-analyst", label: "Ask the analyst" },
   { id: "merge-tags", label: "Merge tags" },
   { id: "upscale", label: "Upscale" },
   { id: "lut", label: "LUT" },
@@ -40,7 +41,7 @@ const isKnown = (id: unknown): id is BarActionId => typeof id === "string" && KN
 
 /** Shown on the bar until the user customizes it. */
 export const DEFAULT_SHOWN: readonly BarActionId[] = [
-  "caption", "check-captions", "score", "edit", "labels", "move-to", "compare",
+  "caption", "check-captions", "score", "edit", "labels", "move-to", "compare", "ask-analyst",
 ];
 
 /** Every action in the user's order, and which of them show on the bar. */

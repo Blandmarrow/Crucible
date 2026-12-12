@@ -229,6 +229,8 @@ export interface ChatMessage {
   seq: number;
   role: "user" | "assistant";
   content: string;
+  /** The chat's image numbers attached to a user message, or null when none. */
+  attachments?: number[] | null;
   status: MessageStatus;
   error_kind: string | null;
   error_detail: string | null;
@@ -306,8 +308,13 @@ export interface ContextFit {
   state: "ok" | "tight" | "over" | "unknown";
 }
 
+/** A message's content when it carries images: text and image parts in order. */
+export type ContentPart =
+  | { type: "text"; text: string }
+  | { type: "image"; number: number; image_id: string };
+
 export interface ContextPreview {
-  messages: { role: "system" | "user" | "assistant"; content: string }[];
+  messages: { role: "system" | "user" | "assistant"; content: string | ContentPart[] }[];
   manifest: ContextManifest;
   privacy: Record<PrivacyCategory, boolean>;
   budget: Budget;
@@ -316,6 +323,9 @@ export interface ContextPreview {
   /** Whether images could be sent to this chat's model, and if not, why. `reason` is null
    *  exactly when `sendable` is true. */
   images: { sendable: boolean; reason: ImagesReason | null };
+  /** Attached ids left out because they are no longer images of the chat's dataset
+   *  (deleted or moved since they were attached); the page takes them out of the draft. */
+  dropped_images: string[];
 }
 
 export type ImagesReason = "no_provider" | "privacy" | "send_images" | "unchecked" | "failed";
@@ -340,8 +350,8 @@ export const chatsApi = {
   get: (chatId: string) => client.get<ChatDetail>(`/chats/${chatId}`).then((r) => r.data),
   update: (chatId: string, body: ChatUpdate) => client.patch<Chat>(`/chats/${chatId}`, body).then((r) => r.data),
   remove: (chatId: string) => client.delete(`/chats/${chatId}`),
-  preview: (chatId: string, draft: string, signal?: AbortSignal) =>
-    client.post<ContextPreview>(`/chats/${chatId}/preview-context`, { draft }, { signal }).then((r) => r.data),
+  preview: (chatId: string, draft: string, imageIds: string[], signal?: AbortSignal) =>
+    client.post<ContextPreview>(`/chats/${chatId}/preview-context`, { draft, image_ids: imageIds }, { signal }).then((r) => r.data),
   actOnProposal: (chatId: string, proposalId: number, action: "accept" | "reject" | "undo") =>
     client.post<Proposal>(`/chats/${chatId}/proposals/${proposalId}/${action}`).then((r) => r.data),
   actionPreview: (chatId: string, actionId: number) =>

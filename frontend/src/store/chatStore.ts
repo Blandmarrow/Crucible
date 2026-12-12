@@ -21,6 +21,8 @@ export interface ChatStream {
   datasetId: string;
   /** The user's message, shown until the stored copy arrives. Null on a resume. */
   userText: string | null;
+  /** Ids of the images sent with that message, for its optimistic row. */
+  userImages: string[];
   userMessageId: number | null;
   /** The assistant row, known once `start` arrives. */
   messageId: number | null;
@@ -34,17 +36,48 @@ export interface ChatStream {
   running: { call_id: string; name: string; arguments: string }[];
 }
 
+/** Images one message may carry (the server refuses more). */
+export const MAX_ATTACHED = 8;
+
 interface ChatStore {
   /** By chat id; at most one reply runs per chat (the server's 409 says so too). */
   streams: Record<string, ChatStream>;
   /** The chat each dataset last showed, so a pane coming back to it reopens it. */
   openChat: Record<string, string>;
   setOpenChat: (datasetId: string, chatId: string | null) => void;
+  /** Images waiting for a dataset's next chat message, by dataset id. Not persisted. */
+  attached: Record<string, string[]>;
+  /** Add images (deduped, in order, up to MAX_ATTACHED); returns how many did not fit. */
+  attach: (datasetId: string, ids: string[]) => number;
+  detach: (datasetId: string, id: string) => void;
+  clearAttached: (datasetId: string) => void;
 }
 
-export const useChatStore = create<ChatStore>((set) => ({
+export const useChatStore = create<ChatStore>((set, get) => ({
   streams: {},
   openChat: {},
+  attached: {},
+  attach: (datasetId, ids) => {
+    const cur = get().attached[datasetId] ?? [];
+    const next = [...cur];
+    let left = 0;
+    for (const id of new Set(ids)) {
+      if (next.includes(id)) continue;
+      if (next.length >= MAX_ATTACHED) left += 1;
+      else next.push(id);
+    }
+    set((s) => ({ attached: { ...s.attached, [datasetId]: next } }));
+    return left;
+  },
+  detach: (datasetId, id) =>
+    set((s) => ({ attached: { ...s.attached, [datasetId]: (s.attached[datasetId] ?? []).filter((x) => x !== id) } })),
+  clearAttached: (datasetId) =>
+    set((s) => {
+      if (!(datasetId in s.attached)) return s;
+      const attached = { ...s.attached };
+      delete attached[datasetId];
+      return { attached };
+    }),
   setOpenChat: (datasetId, chatId) =>
     set((s) => {
       const openChat = { ...s.openChat };
@@ -190,12 +223,12 @@ function run(qc: QueryClient, stream: ChatStream, url: string, method: "POST" | 
 
 /** Send a message and stream the reply. Resolves false when the server refused the
  *  send (nothing was stored), so the composer can keep the draft. */
-export function sendMessage(qc: QueryClient, datasetId: string, chatId: string, content: string): Promise<boolean> {
+export function sendMessage(qc: QueryClient, datasetId: string, chatId: string, content: string, imageIds: string[] = []): Promise<boolean> {
   if (useChatStore.getState().streams[chatId]) return Promise.resolve(false);
   return run(qc, {
-    chatId, datasetId, userText: content, userMessageId: null, messageId: null,
+    chatId, datasetId, userText: content, userImages: imageIds, userMessageId: null, messageId: null,
     text: "", phase: "connecting", stopping: false, usage: null, toolCalls: [], running: [],
-  }, `/chats/${chatId}/messages`, "POST", { content });
+  }, `/chats/${chatId}/messages`, "POST", { content, image_ids: imageIds });
 }
 
 /** Pick a reply that is still being written back up, after a reload or on reopening a
@@ -207,7 +240,7 @@ export function resumeReply(qc: QueryClient, datasetId: string, chatId: string, 
   if (useChatStore.getState().streams[chatId] || resumed.has(messageId) || forgotten.has(chatId)) return;
   resumed.add(messageId);
   void run(qc, {
-    chatId, datasetId, userText: null, userMessageId: null, messageId,
+    chatId, datasetId, userText: null, userImages: [], userMessageId: null, messageId,
     text: "", phase: "connecting", stopping: false, usage: null, toolCalls: [], running: [],
   }, `/chats/${chatId}/messages/${messageId}/stream`, "GET");
 }

@@ -8,7 +8,7 @@ import {
 // does not fit the pane's width in More under "Didn't fit". The choice is one for every
 // dataset and lives on the server, so every test puts it back.
 
-const DEFAULTS = ['Caption', 'Check captions', 'Score', 'Edit', 'Labels', 'Move to', 'Compare']
+const DEFAULTS = ['Caption', 'Check captions', 'Score', 'Edit', 'Labels', 'Move to', 'Compare', 'Ask the analyst']
 
 test.afterEach(async ({ request }) => {
   await resetSelectionBarViaApi(request)
@@ -104,7 +104,7 @@ test('reset to default puts the default actions back', async ({ page, request })
   // A full order, as a real save always is: an id the saved order leaves out reads as
   // an action added since, which shows if it shows by default.
   const order = ['compare', 'caption', 'check-captions', 'score', 'edit', 'labels', 'move-to', 'merge-tags', 'upscale',
-    'lut', 'detect', 'crop', 'remove-wm', 're-extract', 'thumbnails', 'provenance', 'move-to-dataset', 'copy-to-dataset']
+    'lut', 'detect', 'crop', 'remove-wm', 're-extract', 'thumbnails', 'provenance', 'move-to-dataset', 'copy-to-dataset', 'ask-analyst']
   await request.put('/api/v1/app-data/selection-bar', { data: { value: { v: 1, order, shown: ['compare'] } } })
   await galleryWith(page, request, 2, 'reset')
   await page.getByTestId('select-all-btn').click()

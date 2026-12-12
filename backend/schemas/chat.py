@@ -1,5 +1,5 @@
 """Analyst chats (M12 phase 2). See docs/dev/analyst/chat.md."""
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, computed_field, field_validator
 
@@ -255,6 +255,8 @@ class ChatMessageOut(BaseModel):
     tokens_estimated: bool = False
     context_manifest: dict | None = None
     related_findings: list | None = None
+    # A user message's attached images, by the chat's numbers (batch F2).
+    attachments: list[int] | None = None
     proposals: list[ProposalOut] = Field(default_factory=list)
     tool_calls: list[ToolCallOut] = Field(default_factory=list)
     actions: list[ActionOut] = Field(default_factory=list)
@@ -313,14 +315,44 @@ class ChatUpdate(BaseModel):
         return check_privacy(v)
 
 
+# The most images one message may carry (decision 21's batch F amendment, ruling 8).
+MAX_ATTACHED_IMAGES = 8
+
+
 class PreviewRequest(BaseModel):
     # The message being typed; the preview then shows exactly what sending it would send.
     draft: str = Field("", max_length=20_000)
+    # The images attached to it, by id (batch F2).
+    image_ids: list[str] = Field(default_factory=list, max_length=MAX_ATTACHED_IMAGES)
+
+
+class TextPart(BaseModel):
+    type: Literal["text"] = "text"
+    text: str
+
+
+class ImagePart(BaseModel):
+    """An image the message carries, named by the chat's number and its id. Its pixels
+    are made only at send time (`analyst_images.materialize`), so the preview stays small
+    and `build_context` stays the one place that decides what goes."""
+    type: Literal["image"] = "image"
+    number: int
+    image_id: str
+
+
+ContentPart = Annotated[TextPart | ImagePart, Field(discriminator="type")]
 
 
 class ContextMessage(BaseModel):
     role: Literal["system", "user", "assistant"]
-    content: str
+    # Text, or, for the message whose images go (batch F2), text and image parts.
+    content: str | list[ContentPart]
+
+    def text(self) -> str:
+        """The message's text alone: its image parts carry none."""
+        if isinstance(self.content, str):
+            return self.content
+        return "".join(p.text for p in self.content if isinstance(p, TextPart))
 
 
 class CategoryManifest(BaseModel):
@@ -361,6 +393,8 @@ class ContextManifest(BaseModel):
     # The actions the system prompt offered (phase 4), by name; empty when `numbers` is
     # off, since the model then saw no findings to act on.
     actions_offered: list[str] = Field(default_factory=list)
+    # The chat's numbers of the images whose pixels this send carried (batch F2).
+    images_sent: list[int] = Field(default_factory=list)
     # The tool calls the reply made, counted when it is stored. Each one's categories are
     # merged into `categories`, so the history rule sees what a tool sent.
     tool_calls: int = 0
@@ -415,10 +449,15 @@ class PreviewOut(BaseModel):
     # None when the chat has no provider yet.
     context: ContextOut | None = None
     images: ImagesOut
+    # Attached ids left out because they are not images of the chat's dataset (deleted or
+    # moved since): the page takes them out of the draft (batch F2).
+    dropped_images: list[str] = Field(default_factory=list)
 
 
 class SendRequest(BaseModel):
     content: str = Field(..., min_length=1, max_length=20_000)
+    # The images attached to the message, by id: all from the chat's dataset (batch F2).
+    image_ids: list[str] = Field(default_factory=list, max_length=MAX_ATTACHED_IMAGES)
 
     @field_validator("content")
     @classmethod

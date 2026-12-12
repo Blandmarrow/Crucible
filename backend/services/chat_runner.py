@@ -47,10 +47,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.ml import openai_compat_captioner
 from backend.ml.chat_stream import ChatStreamError, stream_chat
 from backend.models import Chat, ChatMessage, ChatToolCall, Dataset, LlmUsage, OpenAIProvider
-from backend.schemas.chat import BudgetOut, ChatMessageOut, ContextOut, ToolCallOut
+from backend.schemas.chat import BudgetOut, CategoryManifest, ChatMessageOut, ContextOut, ToolCallOut
 from backend.schemas.openai_provider import provider_is_billed
 from backend.services import (
-    analyst_actions, analyst_tools, context_window, health_service, llm_limiter, note_proposals,
+    analyst_actions,
+    analyst_images,
+    analyst_refs,
+    analyst_tools,
+    context_window,
+    health_service,
+    llm_limiter,
+    note_proposals,
 )
 from backend.services.analyst_context import (
     CHARS_PER_TOKEN,
@@ -297,9 +304,10 @@ def length_ending(tokens_in: int | None, tokens_out: int | None, max_tokens: int
 # --- Starting a send -------------------------------------------------------------------
 
 
-async def start(db: AsyncSession, chat: Chat, content: str) -> _Run:
-    """Store the user's message and the reply's row, then start the call. Raises an
-    HTTPException, having stored nothing, when the send is refused."""
+async def start(db: AsyncSession, chat: Chat, content: str, image_ids: list[str] = ()) -> _Run:
+    """Store the user's message, with the images attached to it, and the reply's row,
+    then start the call. Raises an HTTPException, having stored nothing, when the send is
+    refused."""
     provider = await db.get(OpenAIProvider, chat.provider_id) if chat.provider_id else None
     if provider is None:
         raise HTTPException(422, "Choose a provider for this chat first.")
@@ -314,19 +322,24 @@ async def start(db: AsyncSession, chat: Chat, content: str) -> _Run:
     # them, and a delete that begins after it finds this send in `_starting`.
     marker = _starting[chat.id] = _Starting(chat.dataset_id)
     try:
-        return await _start(db, chat, content, provider, model)
+        return await _start(db, chat, content, provider, model, list(image_ids))
     finally:
         _starting.pop(chat.id, None)
         marker.done.set()
 
 
-async def _start(db: AsyncSession, chat: Chat, content: str, provider: OpenAIProvider, model: str) -> _Run:
+async def _start(
+    db: AsyncSession, chat: Chat, content: str, provider: OpenAIProvider, model: str, image_ids: list[str],
+) -> _Run:
     # Cached, and never raises. It sizes the history and tool results, so it is asked
     # first, as the preview asks it, and both builds below use it. Asked before anything
     # is stored, too: an await between storing the reply row and registering its run would
     # let a chat delete find no run to stop (cancel_chat).
     window = (await context_window.detect(provider, model)).tokens
-    preview = await build_context(db, chat, draft=content, window=window)
+    # Every attached image must be in the chat's dataset (batch F2); refused before
+    # anything is stored.
+    image_ids, _gone = await analyst_images.check_attachable(db, chat.dataset_id, image_ids)
+    preview = await build_context(db, chat, draft=content, window=window, draft_images=image_ids)
     budget = await budget_status(db, chat, provider, send_estimate(preview.manifest.estimated_tokens, provider))
     if budget.would_exceed:
         raise HTTPException(409, (
@@ -339,6 +352,10 @@ async def _start(db: AsyncSession, chat: Chat, content: str, provider: OpenAIPro
         select(func.coalesce(func.max(ChatMessage.seq), -1)).where(ChatMessage.chat_id == chat.id)
     )) + 1
     user_msg = ChatMessage(chat_id=chat.id, seq=next_seq, role="user", content=content)
+    if image_ids:
+        # Numbered with the message, in one commit, so the reply's build below finds them.
+        numbers = await analyst_refs.number_images(db, chat.id, image_ids)
+        user_msg.attachments = [numbers[i] for i in image_ids]
     db.add(user_msg)
     if not chat.title:
         line = " ".join(content.split())
@@ -347,6 +364,15 @@ async def _start(db: AsyncSession, chat: Chat, content: str, provider: OpenAIPro
     await db.commit()
 
     built = await build_context(db, chat, window=window)
+    # An image part becomes its pixels only now (`analyst_images.materialize`), so the
+    # preview never carries them; before the reply row, so no await sits between
+    # registering the run and starting its task, and so the manifest records only the
+    # images that really went: a later turn tells the model it saw those.
+    messages, unread = await analyst_images.materialize(db, [m.model_dump() for m in built.messages], provider)
+    if unread:
+        sent = [n for n in built.manifest.images_sent if n not in unread]
+        built.manifest.images_sent = sent
+        built.manifest.categories["images"] = CategoryManifest(sent=bool(sent), items=len(sent))
     reply = ChatMessage(
         chat_id=chat.id, seq=next_seq + 1, role="assistant", content="", status="partial", model=model,
         context_manifest=built.manifest.model_dump(),
@@ -358,7 +384,6 @@ async def _start(db: AsyncSession, chat: Chat, content: str, provider: OpenAIPro
     cfg = provider_snapshot(provider)
     run = _Run(chat_id=chat.id, dataset_id=chat.dataset_id, message_id=reply.id, user_message_id=user_msg.id)
     _runs[reply.id] = run
-    messages = [m.model_dump() for m in built.messages]
     run.task = asyncio.create_task(
         _execute(run, cfg, model, messages, built.tools, built.privacy, window, built.sizing))
     return run
@@ -391,8 +416,9 @@ async def _flush_loop(run: _Run) -> None:
 def _request_chars(messages: list[dict], tools: list[dict]) -> int:
     """A character count of a request, for a token estimate when the server reports none
     and for the budget check between rounds."""
-    # `ensure_ascii=False`: a `\uXXXX` escape would count one character as six.
-    return len(json.dumps(messages, ensure_ascii=False)) + (
+    # `ensure_ascii=False`: a `\uXXXX` escape would count one character as six. An image
+    # counts as `IMAGE_CHARS`, never its base64 (batch F2).
+    return analyst_images.request_chars(messages) + (
         len(json.dumps(tools, ensure_ascii=False)) if tools else 0)
 
 

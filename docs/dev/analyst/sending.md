@@ -118,6 +118,8 @@ provider snapshot `_Provider` keeps the key out of its `repr`.
 
 ## The context window
 
+An attached image counts as `IMAGE_TOKENS` in every estimate here, never its base64: [images.md](images.md) § Attachments.
+
 How many tokens one request may hold. The chat uses it for the composer's meter
 ([chat-stream.md](chat-stream.md) § The context meter), for the wording of a reply that
 outgrew it, and to size the history and tool results ([chat.md](chat.md) § Sizing to the

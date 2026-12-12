@@ -1,7 +1,9 @@
 import { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Trash2, X, Sparkles, Star, FolderInput, ArrowRightFromLine, ScanSearch, Pencil, Maximize2, Palette, Copy, Combine, Crop, ScrollText, Scissors, RefreshCw, Tags, Eraser, SquareSplitHorizontal, ScanEye } from "lucide-react";
+import { Trash2, X, Sparkles, Star, FolderInput, ArrowRightFromLine, ScanSearch, Pencil, Maximize2, Palette, Copy, Combine, Crop, ScrollText, Scissors, RefreshCw, Tags, Eraser, SquareSplitHorizontal, ScanEye, MessageSquarePlus } from "lucide-react";
 import { useOpenBeside } from "../../hooks/useOpenBeside";
+import { useOpenChatBeside } from "../../hooks/useOpenChatBeside";
+import { MAX_ATTACHED, useChatStore } from "../../store/chatStore";
 import { COMPARE_MAX, compareUrl, compareView } from "../../utils/compare";
 import toast from "react-hot-toast";
 import BulkEditForm from "../caption/BulkEditForm";
@@ -95,6 +97,8 @@ export default function SelectionToolbar({ datasetId, subfolders = [] }: Props) 
   const datasetByImageId = useSelectionStore((s) => s.datasetByImageId);
   const qc = useQueryClient();
   const openBeside = useOpenBeside();
+  const openChatBeside = useOpenChatBeside();
+  const attachToChat = useChatStore((s) => s.attach);
   // Offered by the Set source/license modal so an in-use free-text license is a
   // pick rather than a retype.
   const customLicenses = useCustomLicenses(datasetId);
@@ -605,6 +609,13 @@ export default function SelectionToolbar({ datasetId, subfolders = [] }: Props) 
   // One table, so an action renders the same whether it lands on the bar or in More.
   // Only the buttons move: each action's modal and its state stay below, so an action
   // opened from More is the same dialog as one opened from the bar.
+  // This pane's dataset's part of the selection goes to its analyst chat.
+  const ownIds = idsByDataset.find(([dsId]) => dsId === datasetId)?.[1] ?? [];
+  const askAnalystTitle =
+    idsByDataset.length > 1 ? "Ask the analyst about one dataset's images at a time"
+    : ownIds.length === 0 ? "These images are in another dataset: ask about them from that dataset's gallery"
+    : ownIds.length > MAX_ATTACHED ? `Select up to ${MAX_ATTACHED} images to show the analyst`
+    : "Attach the selected images to a message to the analyst";
   const compareTitle =
     count < 2 ? "Select two or more images to compare"
     : count > COMPARE_MAX ? `Compare takes up to ${COMPARE_MAX} images`
@@ -626,6 +637,16 @@ export default function SelectionToolbar({ datasetId, subfolders = [] }: Props) 
       // Selection order, which is the order the images were picked; it may span
       // datasets, and so may the comparison.
       onClick: () => { const ids = [...selectedIds]; openBeside(compareUrl(ids), compareView(ids)); },
+    },
+    "ask-analyst": {
+      icon: <MessageSquarePlus size={14} />,
+      disabled: idsByDataset.length > 1 || ownIds.length === 0 || ownIds.length > MAX_ATTACHED,
+      title: askAnalystTitle,
+      onClick: () => {
+        const left = attachToChat(datasetId, ownIds);
+        if (left > 0) toast(`${MAX_ATTACHED} images fit in one message; ${left} were not attached.`);
+        openChatBeside(datasetId);
+      },
     },
     "merge-tags": {
       icon: <Combine size={14} />, onClick: () => mergeTagsMutation.mutate(),

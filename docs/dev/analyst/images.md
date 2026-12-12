@@ -238,6 +238,14 @@ number, with `images_sent` [1, 2]. A paced follow-up ("Which image number was th
 triangle, and what colour was it?") was answered correctly from the conversation, with
 `images_sent` empty: the images were not sent again.
 
+F3's live check, the same day on the same provider, with Images on for the chat: a dataset
+of five drawn shapes, and "Look at a few images from this dataset with view_images and tell
+me, for each image number, the colour and shape you see." The model first asked for
+`limit: 5`, past the schema's maximum; the error said so, and it called again with 4 and
+named all four correctly by number (the reply took 3.6 s). The follow-up, "Which of those
+image numbers were triangles?", was answered correctly from the conversation with no tool
+call and no images sent. A local model was not checked: that waits for an idle GPU.
+
 ## Tests
 
 `backend/tests/test_vision_probe.py` (the fake's reader against all nine drawings, the

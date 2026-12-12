@@ -39,10 +39,10 @@ docs included, until the whole feature is done, follow-up batches D to H include
 of 2026-12-10). F3 is PR #250: `view_images`, the model asking to see images itself
 (`docs/dev/analyst/images.md` § view_images).
 
-1. **Merge PR #250** once CI is green; its live check on Gemini 2.5 Flash goes in
-   `images.md` first. Then **F4**: a drop onto the chat, the trials, the doc audit.
-2. **Check vision on a local model** (Qwen 4 in LM Studio) once the GPU is idle: F1's and
-   F2's live checks ran on Gemini 2.5 Flash only.
+1. **Merge PR #250** once CI is green (live-checked on Gemini 2.5 Flash). Then **F4**: a
+   drop onto the chat, the trials, the doc audit.
+2. **Check vision on a local model** (Qwen 4 in LM Studio) once the GPU is idle: F1's, F2's
+   and F3's live checks ran on Gemini 2.5 Flash only.
 3. **Gemma 4 31B has no result**: beside a game it did not fit the graphics card. Retry at
    a 32k context only with the GPU free and the user's go, timing one request first.
 4. **Merge `main` into `feat/analyst` regularly**, with `python scripts/check_migrations.py`

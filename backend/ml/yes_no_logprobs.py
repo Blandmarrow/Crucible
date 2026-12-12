@@ -87,6 +87,25 @@ def _marker_cut(text: str) -> tuple[int, bool] | None:
     return i + len(m), "<|message|>" in text[:i]
 
 
+def answer_after_thinking(text: str) -> str | None:
+    """The answer in a reply's text, past any thinking the server wrote inline: after the
+    last `</think>` or the last channel marker, by the cut `read_yes_no` uses. None while
+    the thinking is still open (a `<think>` never closed, or a channel opened with no
+    answer channel after it), which is a reply cut off mid-thought, not an answer."""
+    start = 0
+    close = text.rfind("</think>")
+    if close != -1:
+        start = close + len("</think>")
+    elif "<think>" in text:
+        return None
+    cut = _marker_cut(text)
+    if cut is not None:
+        start = max(start, cut[0])
+    elif "<|channel|>" in text[start:] or "<|message|>" in text[start:]:
+        return None
+    return text[start:].strip()
+
+
 def read_yes_no(choice) -> YesNo:
     """Read one chat-completion choice (an openai SDK object or any look-alike).
 

@@ -35,6 +35,7 @@ through are `docs/dev/image-filters.md`; the Stats cache and index pin the repor
 | [caption-agreement.md](analyst/caption-agreement.md) | Caption–image agreement (phase 5a and 5b's second measurement): the offline harness `caption_agreement.py`, its test sets and pinned models, the CLIP-type and VQAScore results, the user's reviews, Warcraft as the false-alarm test, the FG-CLIP 2 swap check, what 5b needs |
 | [caption-check.md](analyst/caption-check.md) | The caption check (phase 5b): the `caption_match_*` columns and `caption_hash`, staleness as a comparison, the `caption_match` filter and sort, the snapshot mirror and rebuild paths, `send_images`, its two findings |
 | [caption-check-job.md](analyst/caption-check-job.md) | The caption check's logprobs probe and `yes_no_logprobs.py`, and the `caption_check` job: eligibility, scope, modes, the image sent, asking, the conditional write, billing, outcome, retry |
+| [images.md](analyst/images.md) | Images in the chat (batch F): the gates and `image_gate`, the Images category following Captions in an older set, the vision check and `probe_round.py`, the payload (`encode_for_chat`) |
 | [caption-check-panel.md](analyst/caption-check-panel.md) | The caption check's UI: Check mode, `CheckModelPicker` and `useCheckChoice`, the two other entry points, the verdict line and sort; the live check |
 
 ## Where things live
@@ -62,6 +63,7 @@ through are `docs/dev/image-filters.md`; the Stats cache and index pin the repor
 | `Image.caption_match_*` and `caption_hash`, `utils.caption_match_clause`, `VersionImageState.caption_match`, `openai_providers.send_images` | `docs/dev/analyst/caption-check.md` |
 | `openai_providers.logprobs_probe`, `backend/services/logprobs_probe.py`, `backend/ml/yes_no_logprobs.py`, `backend/services/caption_check.py`, `backend/services/yes_no_call.py`, `frontend/src/components/providers/LogprobsCheck.tsx` | `docs/dev/analyst/caption-check-job.md` |
 | `frontend/src/components/captioning/CheckCaptionsMode.tsx`, `CheckCaptionsDialog.tsx`, `CheckModelPicker.tsx`, `CaptionCheckButton.tsx`, `CaptionCheckLine.tsx`, `frontend/src/hooks/useCheckChoice.ts`, `GET /captioning/check/options` | `docs/dev/analyst/caption-check-panel.md` |
+| `backend/services/analyst_images.py`, `backend/services/vision_probe.py`, `backend/services/probe_round.py`, `openai_providers.vision_probe`, `frontend/src/components/providers/VisionCheck.tsx` and `ProbeCheck.tsx` | `docs/dev/analyst/images.md` |
 | `backend/services/tool_probe.py`, `POST /providers/{id}/probe-tools`, `openai_providers.tools_probe`, the tool calls in `backend/ml/chat_stream.py` | `docs/dev/analyst/tools.md` |
 | `frontend/src/components/chat/ToolCalls.tsx`, `frontend/src/components/providers/ToolCheck.tsx`, `ToolSupport` in `AnalystPanel.tsx` | `docs/dev/analyst/chat-ui.md` § Tool calls and `docs/dev/analyst/chat-settings.md` § Settings → Analyst |
 | `frontend/src/pages/ChatPage.tsx`, `frontend/src/components/chat/` (but `ContextMeter.tsx`), `frontend/src/api/chats.ts` | `docs/dev/analyst/chat-ui.md` |

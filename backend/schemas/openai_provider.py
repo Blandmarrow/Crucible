@@ -3,7 +3,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_validator
 
 from backend.schemas import UtcDatetime, mask_secret
-from backend.schemas.chat import PRIVACY_CATEGORIES, RESERVED_CATEGORIES, check_privacy, lay_override
+from backend.schemas.chat import PRIVACY_CATEGORIES, check_privacy, lay_override
 
 _LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "[::1]"}
 
@@ -44,11 +44,9 @@ def provider_is_billed(row: object) -> bool:
 
 def default_privacy(billed: bool) -> dict[str, bool]:
     """The analyst's defaults when nothing is stored: a billed provider gets numbers
-    only, a free one every category. Reserved categories are always off."""
-    return {
-        c: (c not in RESERVED_CATEGORIES) and (not billed or c == "numbers")
-        for c in PRIVACY_CATEGORIES
-    }
+    only, a free one every category, Images included (batch F). Whether an image can
+    actually go is `analyst_images.image_gate`'s question, not this one's."""
+    return {c: not billed or c == "numbers" for c in PRIVACY_CATEGORIES}
 
 
 def provider_privacy(row: object) -> dict[str, bool]:
@@ -57,8 +55,6 @@ def provider_privacy(row: object) -> dict[str, bool]:
     `analyst_context.effective_privacy` lays a chat's own override on top of this."""
     out = default_privacy(provider_is_billed(row))
     lay_override(out, getattr(row, "analyst_privacy", None))
-    for c in RESERVED_CATEGORIES:
-        out[c] = False
     return out
 
 
@@ -95,6 +91,34 @@ def provider_sends_images(row: object) -> bool:
     `send_images`, else (NULL) on for a local server and off for a remote one."""
     sends = getattr(row, "send_images", None)
     return sends if sends is not None else not _is_remote(row.base_url)
+
+
+def _vision_dict(row: object) -> dict:
+    stored = getattr(row, "vision_probe", None)
+    return stored if isinstance(stored, dict) else {}
+
+
+def vision_entries(row: object) -> dict[str, "ToolProbeEntry"]:
+    """The stored vision verdicts that validate; a malformed one is skipped."""
+    out = {}
+    for model, entry in _vision_dict(row).items():
+        try:
+            out[model] = ToolProbeEntry.model_validate(entry)
+        except Exception:  # noqa: BLE001 — skip what does not validate
+            continue
+    return out
+
+
+def vision_verdict(row: object, model: str | None) -> bool | None:
+    """Whether `model` on this provider passed the vision check: True, False, or None
+    when it was never checked (or its stored entry is not a verdict). See
+    services/vision_probe.py."""
+    if not model:
+        return None
+    entry = _vision_dict(row).get(model)
+    if not isinstance(entry, dict) or not isinstance(entry.get("ok"), bool):
+        return None
+    return entry["ok"]
 
 
 class ToolProbeEntry(BaseModel):
@@ -144,6 +168,10 @@ class ToolProbeOut(ToolProbeEntry):
 
 
 class LogprobsProbeOut(LogprobsProbeEntry):
+    model: str
+
+
+class VisionProbeOut(ToolProbeEntry):
     model: str
 
 
@@ -261,6 +289,8 @@ class OpenAIProviderOut(BaseModel):
     sends_images: bool
     # The logprobs probe's verdict per model; see OpenAIProvider.logprobs_probe.
     logprobs_probe: dict[str, LogprobsProbeEntry] = Field(default_factory=dict)
+    # The vision check's verdict per model; see OpenAIProvider.vision_probe.
+    vision_probe: dict[str, ToolProbeEntry] = Field(default_factory=dict)
     # The typed context size; None = detect it (GET /providers/{id}/context-window).
     context_tokens: int | None = None
     created_at: UtcDatetime
@@ -292,6 +322,7 @@ class OpenAIProviderOut(BaseModel):
             send_images=getattr(row, "send_images", None),
             sends_images=provider_sends_images(row),
             logprobs_probe=logprobs_entries(row),
+            vision_probe=vision_entries(row),
             context_tokens=getattr(row, "context_tokens", None),
             created_at=row.created_at,
         )

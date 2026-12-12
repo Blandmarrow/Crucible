@@ -50,7 +50,9 @@ What a chat may send is decided by, in order:
 **A category added later follows its kin in a set saved without it.** Both overrides are laid
 on by `schemas.chat.lay_override`. A saved set that lacks a `LATER_CATEGORIES` entry
 (`sources`, added 2026-12-10, follows `file_names`; `prompts`, added 2026-12-11 in batch B,
-follows `captions`) gives it the value of its kin, not the default:
+follows `captions`; `images`, unreserved in batch F1, follows `captions` too, but only where
+the layer beneath allowed it, [images.md](images.md) § The gates) gives it the value of its
+kin, not the default:
 the UI saves the whole set, so every set saved before Sources lacks it, and the free default
 would have switched Sources on in a set the user had narrowed to numbers only. With no saved
 set the default applies as for any category. The next toggle saves the newcomer outright.
@@ -67,11 +69,11 @@ for a local server must not follow the chat to a paid one, so three paths clear 
   stays.
 - Earlier replies are covered by § History below.
 
-The chat never sends `images`: it reads captions, not pixels. The category is forced off at
-every layer, and a request to turn it on is a 422 (`schemas.chat.check_privacy`), as is an
-unknown category. Only the caption check sends images, under the provider's own
-`send_images` switch ([caption-check.md](caption-check.md)). The box stays in the dialog so
-the user can see that images are never part of what is sent.
+`images` was reserved, forced off and refused, until batch F; since F1 it is a category like
+the rest, with defaults that follow `billed`, and an unknown category is still a 422
+(`schemas.chat.check_privacy`). Whether an image can actually go adds the provider's
+`send_images` switch and the model's vision check to the box: see [images.md](images.md)
+§ The gates.
 
 ## `build_context`: the one choke point
 
@@ -120,6 +122,7 @@ What each category sends:
 | `file_names` | The sample's base file names. A tool also sends an image's subfolder under it (`get_image`), never in the context |
 | `sources` | Nothing in the context: only the `source_stats` and `get_image` tools send it, as source names and custom (`other:`) license text ([tool-registry.md](tool-registry.md)). Source URLs and attributions are never sent |
 | `prompts` | Nothing in the context: only `get_image` sends it, an image's prompt and negative prompt from `generation_metadata`. Prompts describe a dataset as closely as its captions, so they have their own box |
+| `images` | Nothing in the context: pixels, from attachments (F2) and `view_images` (F3), only past the gates in [images.md](images.md). A text item may not carry it |
 
 Five rules hold the filter together:
 

@@ -29,6 +29,9 @@ export interface ProviderOut {
   sends_images: boolean;
   /** The logprobs check's verdict per model (docs/dev/analyst/tools.md). */
   logprobs_probe: Record<string, LogprobsProbe>;
+  /** The vision check's verdict per model; a model missing here was never checked, and a
+   *  chat on it sends no images. */
+  vision_probe: Record<string, VisionProbe>;
   /** The typed context size in tokens; null = detect it from the server. */
   context_tokens: number | null;
   created_at: string;
@@ -50,6 +53,9 @@ export interface ToolProbe {
 }
 
 export type LogprobsProbe = ToolProbe & { thinking: "off" | "on" | null };
+
+/** Whether a model could name the colour and shape of a drawn image it was shown. */
+export type VisionProbe = ToolProbe;
 
 export interface ProviderCreate {
   name: string;
@@ -100,6 +106,11 @@ export const providersApi = {
    *  "no verdict", a 409 says why it could not run (images off, already running, budget). */
   probeLogprobs: (id: string, model?: string) =>
     client.post<LogprobsProbe & { model: string }>(`/providers/${id}/probe-logprobs`, model ? { model } : {}, { timeout: 330_000 })
+      .then((r) => r.data),
+  /** One image question (a random coloured shape); a 502 is "no verdict", a 409 says why it could not
+   *  run (images off for the provider, already running, budget). */
+  probeVision: (id: string, model?: string) =>
+    client.post<VisionProbe & { model: string }>(`/providers/${id}/probe-vision`, model ? { model } : {}, { timeout: 330_000 })
       .then((r) => r.data),
   /** Metadata only: never loads the model. */
   contextWindow: (id: string, model?: string) =>

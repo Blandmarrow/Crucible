@@ -5,9 +5,9 @@ from pydantic import BaseModel, Field, computed_field, field_validator
 
 from backend.schemas import UtcDatetime
 
-# What the analyst's context can carry, each behind its own toggle. The chat never sends
-# `images`: it reads captions, not pixels, and a request to turn it on is refused. Only
-# the caption check sends images, under the provider's own `send_images` switch.
+# What the analyst's context can carry, each behind its own toggle. `images` is pixels
+# from the dataset (batch F): the box is the user's word, and `analyst_images.image_gate`
+# adds the provider's `send_images` switch and the model's vision check on top of it.
 # `sources` is image source names and custom license text, sent only by `source_stats` and
 # `get_image`. `prompts` is the generation prompts stored with an image, sent only by
 # `get_image`.
@@ -17,35 +17,40 @@ PrivacyCategory = Literal[
 PRIVACY_CATEGORIES: tuple[str, ...] = (
     "numbers", "identity", "notes", "tags", "captions", "file_names", "sources", "prompts", "images",
 )
-RESERVED_CATEGORIES = frozenset({"images"})
 # A category added after users had saved their own sets, and the one its value follows in
 # a set saved without it. A saved set is the user's word: one narrowed to numbers only
 # before Sources existed must stay narrowed, not take the free provider's "everything"
 # default for the newcomer. The UI saves the whole set, so the next toggle stores it.
-LATER_CATEGORIES: dict[str, str] = {"sources": "file_names", "prompts": "captions"}
+# `images` was reserved until batch F and the UI left it out of every set it saved, so a
+# set saved before F lacks it and it follows Captions: an image says as much as a caption.
+LATER_CATEGORIES: dict[str, str] = {"sources": "file_names", "prompts": "captions", "images": "captions"}
+# Later categories a set saved without them may narrow but never widen: they follow their
+# kin only where the layer beneath allowed them too. Pixels are the most a chat can send,
+# so a chat's set from before batch F must not turn Images back on over the provider's
+# own "Images off" (the F1 review), nor a billed provider's old set over its default.
+NARROW_ONLY: frozenset[str] = frozenset({"images"})
 
 
 def lay_override(base: dict[str, bool], override: dict | None) -> None:
     """Lay a saved privacy set over `base` in place: its known categories win, and a
-    `LATER_CATEGORIES` entry it lacks follows its kin's value in the result."""
+    `LATER_CATEGORIES` entry it lacks follows its kin's value in the result (for a
+    `NARROW_ONLY` one, only where `base` already had it on)."""
     if not override:
         return
+    beneath = dict(base)
     base.update({k: bool(v) for k, v in override.items() if k in PRIVACY_CATEGORIES})
     for later, kin in LATER_CATEGORIES.items():
         if later not in override:
-            base[later] = base[kin]
+            base[later] = base[kin] and (later not in NARROW_ONLY or beneath.get(later, False))
 
 
 def check_privacy(value: dict[str, bool] | None) -> dict[str, bool] | None:
-    """Validate a privacy override: known categories, booleans, nothing reserved on."""
+    """Validate a privacy override: known categories only."""
     if value is None:
         return None
     unknown = set(value) - set(PRIVACY_CATEGORIES)
     if unknown:
         raise ValueError(f"Unknown privacy categories: {', '.join(sorted(unknown))}")
-    for cat in RESERVED_CATEGORIES:
-        if value.get(cat):
-            raise ValueError(f"'{cat}' is never sent by the chat")
     return value
 
 
@@ -395,6 +400,13 @@ class ContextOut(BaseModel):
     state: Literal["ok", "tight", "over", "unknown"]
 
 
+class ImagesOut(BaseModel):
+    """Whether an image may go to this chat's model, and if not, the first gate that is
+    shut (`analyst_images.image_gate`). `reason` is None exactly when `sendable`."""
+    sendable: bool
+    reason: Literal["no_provider", "privacy", "send_images", "unchecked", "failed"] | None = None
+
+
 class PreviewOut(BaseModel):
     messages: list[ContextMessage]
     manifest: ContextManifest
@@ -402,6 +414,7 @@ class PreviewOut(BaseModel):
     budget: BudgetOut
     # None when the chat has no provider yet.
     context: ContextOut | None = None
+    images: ImagesOut
 
 
 class SendRequest(BaseModel):

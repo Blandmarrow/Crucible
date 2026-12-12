@@ -70,6 +70,10 @@ What it models:
   (`{"token", "logprob", "top_logprobs": [...]}`), sent plain and streamed (on the finish
   chunk). A request with `logprobs: true` that nothing else answered gets a confident
   `yes` (`YES_LOGPROBS`), which is what lets the logprobs probe pass without scripting.
+- **The vision check is answered by looking** (`_vision_answer`): an unscripted request
+  that asks the check's question with an image gets the drawn colour and shape, read from
+  the image's pixels, so the check passes in e2e as it would on a model that sees. Every
+  other image part is accepted and ignored.
 
 What it does not model: the legacy `/completions` endpoint, `n > 1`, sampling,
 response formats (a JSON-mode request gets the scripted text as is), and any check of
@@ -328,6 +332,38 @@ PRESETS: dict[str, Callable[[dict], Reply]] = {
 }
 
 
+# The vision check's question (services/vision_probe.PROBE_PROMPT starts with it). The
+# fake answers it by looking: it reads the drawn shape's colour from the centre pixel and
+# its shape from the corners of the box it is drawn in (64..192 in a 256x256 image), so
+# e2e sees a real pass without the fake importing the app.
+VISION_QUESTION = "What colour is the shape in this image"
+
+
+def _vision_answer(content) -> Reply | None:
+    """The vision check's answer, or None when `content` is not that question with an
+    image."""
+    if VISION_QUESTION not in _text_of(content) or not isinstance(content, list):
+        return None
+    url = next((p.get("image_url", {}).get("url", "") for p in content
+                if isinstance(p, dict) and p.get("type") == "image_url"), "")
+    if "," not in url:
+        return None
+    import base64
+    import io
+
+    from PIL import Image
+
+    with Image.open(io.BytesIO(base64.b64decode(url.split(",", 1)[1]))) as img:
+        if img.size != (256, 256):  # not the check's drawing: nothing to read
+            return None
+        rgb = img.convert("RGB")
+        r, g, b = rgb.getpixel((128, 128))
+        colour = "red" if r >= max(g, b) else "green" if g >= b else "blue"
+        filled = [sum(rgb.getpixel(xy)) < 600 for xy in ((70, 70), (186, 70), (70, 186), (186, 186))]
+    shape = "square" if all(filled) else "triangle" if filled[2] and filled[3] else "circle"
+    return Reply(text=f"{colour.capitalize()} {shape}")
+
+
 def _text_of(content) -> str:
     """The text of a message's `content`: a string, or the text parts of a list."""
     if isinstance(content, str):
@@ -411,6 +447,9 @@ class FakeLLM:
             probe = _probe_call(body, _text_of((last_user or {}).get("content")))
             if probe is not None:
                 return probe
+            seen = _vision_answer((last_user or {}).get("content"))
+            if seen is not None:
+                return seen
             if body.get("logprobs") is True:
                 return Reply(text="yes", logprobs=YES_LOGPROBS)
             return Reply()

@@ -393,7 +393,7 @@ function ProviderRow({ provider: p }: { provider: ProviderOut }) {
 
   const toggle = (cat: PrivacyCategory, on: boolean) => {
     const next: Record<string, boolean> = {};
-    for (const c of PRIVACY_CATEGORIES) if (c !== "images") next[c] = c === cat ? on : !!shown[c];
+    for (const c of PRIVACY_CATEGORIES) next[c] = c === cat ? on : !!shown[c];
     setPending(next);
     update.mutate({ analyst_privacy: next }, { onSettled: () => setPending(null) });
   };
@@ -421,12 +421,11 @@ function ProviderRow({ provider: p }: { provider: ProviderOut }) {
         <legend className="sr-only">What {p.name} may be sent</legend>
         <div style={{ display: "flex", gap: "6px 16px", flexWrap: "wrap" }}>
           {PRIVACY_CATEGORIES.map((c) => (
-            <label key={c} htmlFor={`${uid}-${c}`} title={PRIVACY_LABELS[c].help} style={{ display: "flex", gap: 6, alignItems: "center", fontSize: 12.5, color: c === "images" ? "var(--fg-dim)" : "var(--fg)" }}>
+            <label key={c} htmlFor={`${uid}-${c}`} title={PRIVACY_LABELS[c].help} style={{ display: "flex", gap: 6, alignItems: "center", fontSize: 12.5 }}>
               <input
                 id={`${uid}-${c}`}
                 type="checkbox"
                 checked={!!shown[c]}
-                disabled={c === "images"}
                 onChange={(e) => toggle(c, e.target.checked)}
               />
               {PRIVACY_LABELS[c].label}

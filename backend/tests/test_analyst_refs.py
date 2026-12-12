@@ -15,7 +15,7 @@ from backend.services.analyst_refs import describe_filter
 from backend.services.analyst_tools import run_tool
 from backend.tests.conftest import API, api_env, png_bytes, run, upload_image
 
-ALL_ON = {c: c != "images" for c in PRIVACY_CATEGORIES}
+ALL_ON = {c: True for c in PRIVACY_CATEGORIES}
 
 
 async def _setup(env, n_images=3):

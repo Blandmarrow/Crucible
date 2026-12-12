@@ -1,0 +1,131 @@
+# Images in the chat
+
+**Status: living.** M12 follow-up batch F; rulings in decision 21's batch F amendment
+(`docs/dev/decisions/21-dataset-analyst-followups.md`). How the analyst chat comes to send
+images: the gates an image must pass, the per-model vision check, and the payload that
+carries the pixels. F1 built these; no image is sent yet. Attachments (F2) and
+`view_images` (F3) will add here. The Images category's place among the others is in
+[chat.md](chat.md) § Privacy: three layers; the probe rules the vision check copies are in
+[tools.md](tools.md) § The probe.
+
+## Where things live
+
+- `backend/services/analyst_images.py`: `image_gate`, `encode_for_chat`, `image_part`,
+  `IMAGE_TOKENS`.
+- `backend/services/vision_probe.py`, `POST /providers/{id}/probe-vision`,
+  `openai_providers.vision_probe` (migration `b7d3f9a1c5e8`), and
+  `schemas.openai_provider.vision_verdict` and `vision_entries`.
+- `backend/services/probe_round.py`: the streamed round the tool probe and the vision
+  check share.
+- `ImagesOut` on `POST /chats/{id}/preview-context` (`backend/schemas/chat.py`).
+- `frontend/src/components/providers/VisionCheck.tsx`, on `ProbeCheck.tsx` with
+  `ToolCheck` and `LogprobsCheck`; the Images line in `frontend/src/components/chat/ContextDialog.tsx`.
+
+## The gates
+
+`image_gate(provider, model, privacy)` is the one reader of the gates. It returns None
+when an image may go, or the first gate that is shut, in the order the user would fix them:
+
+1. `no_provider`: the chat has none.
+2. `privacy`: the chat's Images category is off (`effective_privacy`).
+3. `send_images`: the provider's switch is off (`provider_sends_images`), the same switch
+   the caption check reads ([caption-check.md](caption-check.md) § Which providers may
+   receive images).
+4. `unchecked` or `failed`: the model has no vision verdict, or failed it
+   (`vision_verdict`, which tells the two apart, since one wants a click and the other a
+   different model).
+
+The caps of ruling 8 (8 images per message, 4 per `view_images` call, 8 per reply) are the
+last gate and arrive with F2 and F3. The preview route returns the gate as
+`images: {sendable, reason}`, and "What gets sent" shows it under the Images box, with a
+**Check vision** button when the reason is `unchecked` or `failed`.
+
+**The Images category follows the other categories' rules**: off for a billed provider and
+on for a free one when nothing is saved. Until batch F it was reserved, and the UI left
+it out of every set it saved, so **a set saved before F follows Captions**
+(`LATER_CATEGORIES`): a set narrowed to numbers only must not switch Images on. An image
+says as much about a dataset as a caption does, which is why Captions is its kin. **It
+narrows and never widens** (`NARROW_ONLY`): a set without Images gives it Captions' value
+only where the layer beneath had it on, so a chat's set from before F cannot turn Images
+on over the provider's own "Images off", nor a billed provider's old set over its default
+(the F1 review; Sources and Prompts keep the plain rule). The
+category says whether the user allows images; whether an image can go at all is the
+gate's question, so the box can be on while the line under it says why nothing would go.
+
+**History.** A reply whose manifest says it sent images is withheld once Images is off, by
+the rule that withholds a reply for any category ([chat.md](chat.md) § History). A reply
+with no manifest counts as having seen every category but images, since no reply before
+batch F could see them. In F1 every manifest records `images.sent = False`.
+
+## The vision check
+
+`vision_probe.probe` draws a 256×256 white image with one shape in the box
+(64,64)–(192,192): a colour from red, green and blue and a shape from circle, square and
+triangle, picked at random (`_pick`). It asks the model to name both in two words. Nine
+combinations, so a model that cannot see passes by guessing one time in nine. A logprobs
+pass does not count: a model that cannot see can still answer "yes".
+
+- **The chat's request shape.** One user turn whose content is the image part, then the
+  question (the order the logprobs probe proved on local servers), sent through
+  `probe_round.round_trip`, the streamed path the chat uses. No tools, no system message,
+  no temperature, the provider's Max tokens.
+- **Thinking written inline is cut first** (`yes_no_logprobs.answer_after_thinking`, the
+  caption check's cut): only the text past the last `</think>` or channel marker is read,
+  and a reply still thinking when Max tokens ran out is the 502 case, not a wrong answer.
+- **The read** (`read_answer`): the drawn colour and no other of the three, and a word for
+  the drawn shape and none for another. A shape's words are lenient ("disc", "oval",
+  "rectangle"), since a model fails only by naming the wrong one or two.
+- **Stored**: a pass, a wrong or empty answer, and a `rejected` 4xx, often a server saying
+  the model takes no images; the detail carries its scrubbed message. **Not stored** (502):
+  any other failure, a reply cut off at Max tokens before it answered, or `PROBE_TOTAL_S`
+  (300 s).
+- **Refused (409)** when Send images is off, while a check of the same model runs (the
+  `_probing` guard, taken before the first await), and for a billed provider when today's
+  budget could not cover one call: `IMAGE_TOKENS`, the prompt and a full reply.
+- **Stored only against the server checked**: the base URL, whether it bills and the
+  switch are compared before the write, and PATCH clears `vision_probe` with the other
+  verdicts on a new address or a change in billing.
+
+`probe_round.py` is the tool probe's former `_round` and `_record_usage`, moved so the
+two probes share one path: a slot of the provider's limit, `make_client`, the chat's two
+time limits, and a usage row with no chat under the rule a reply follows.
+
+The fake LLM answers the check by looking (`_vision_answer` in `backend/tests/fake_llm.py`):
+the centre pixel gives the colour and the box's corners the shape, so e2e sees a real pass.
+
+## The payload
+
+`encode_for_chat(row, provider)` proves the stored path inside the datasets folder with
+`utils.contained_path` before it reads a byte, since the bytes leave the machine, and
+returns None for a path outside it. `encode_data_url` then runs on the default pool (CPU
+work, never the GPU thread): `open_rgb` applies EXIF orientation, the image is shrunk to
+the provider's `max_image_px` on its long side (never enlarged) and re-encoded as a JPEG
+that carries no metadata, so no EXIF or GPS block goes with it. `image_part` wraps the URL
+as a content part. Pixels go out only through `build_context` and `render_tool_result`,
+CLAUDE.md's invariant; a text tool item may not carry the Images category.
+
+A file that cannot be read raises as `open_rgb` does; a caller sending several images
+catches it per image, so one bad file does not fail the turn.
+
+`IMAGE_TOKENS` (1,000, the caption check's figure) is what one image counts for in the
+context meter and a billed budget's pre-check; the server's usage still decides the budget.
+
+## The live check (2026-12-12)
+
+On a throwaway instance with Gemini 2.5 Flash (Send images ticked, since it is remote and
+billed), **Check vision** passed in 1.6 s: "Passed: the model named the red square." A chat
+on it then read the gate in each state through `preview-context`: Images off by the billed
+default (`privacy`), sendable once the chat turned Images on, `send_images` with the
+switch off, and `unchecked` for another model on the same provider. A local model was not
+checked: the GPU was busy, and an LM Studio run waits for an idle one.
+
+## Tests
+
+`backend/tests/test_vision_probe.py` (the fake's reader against all nine drawings, the
+read, the route's pass, each stored failure, no verdict, the deadline, the switch, a
+double-click, the budget, model choice, the clear on a server change, malformed entries),
+`test_analyst_images.py` (each gate and their order; the payload's size, orientation,
+stripped metadata and refusal outside the tree), `test_analyst_context.py` (Images changes
+no context text in F1, follows Captions in an older set, and withholds only a reply that
+saw images) and `test_chats_http.py` (the defaults, the 422 lifted, the preview's gate).
+The e2e journey is `frontend/e2e/chat-images.spec.ts`.

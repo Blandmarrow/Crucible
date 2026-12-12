@@ -29,6 +29,7 @@ import ConfirmDialog from "../components/common/ConfirmDialog";
 import DirPickerModal from "../components/common/DirPickerModal";
 import ModelPicker from "../components/providers/ModelPicker";
 import LogprobsCheck from "../components/providers/LogprobsCheck";
+import VisionCheck from "../components/providers/VisionCheck";
 import LabelsPanel from "../components/settings/LabelsPanel";
 import AnalystPanel from "../components/settings/AnalystPanel";
 import SecretField from "../components/settings/SecretField";
@@ -1250,6 +1251,11 @@ export default function SettingsPage() {
                       <LogprobsCheck providerId={p.id} model={p.default_model} verdict={p.logprobs_probe[p.default_model]} />
                     </div>
                   )}
+                  {p.sends_images && p.default_model && (
+                    <div style={{ marginTop: 6 }} data-testid={`provider-vision-${p.id}`}>
+                      <VisionCheck providerId={p.id} model={p.default_model} verdict={p.vision_probe?.[p.default_model]} />
+                    </div>
+                  )}
                 </div>
                 <button className="btn ghost sm" onClick={() => openEditProvider(p)}>Edit</button>
                 <button className="btn ghost sm" style={{ color: "var(--bad)" }} onClick={() => setDeletingProvider(p)}>Delete</button>
@@ -1416,7 +1422,7 @@ export default function SettingsPage() {
                         checked={sendImagesShown()}
                         onChange={(e) => setProviderForm((f) => ({ ...f, send_images: e.target.checked }))}
                       />
-                      Send images — lets the caption check send this provider your images
+                      Send images — lets the caption check and the analyst chat send this provider your images
                     </label>
                     <span style={{ fontSize: 11.5, color: "var(--fg-dim)" }}>
                       On by default for a server on this machine, off for a remote one. Captioning is not

@@ -22,12 +22,20 @@ from backend.schemas.chat import (
     ChatMessageOut,
     ChatOut,
     ChatUpdate,
+    ImagesOut,
     PreviewOut,
     PreviewRequest,
     ProposalOut,
     SendRequest,
 )
-from backend.services import analyst_actions, analyst_refs, chat_runner, context_window, note_proposals
+from backend.services import (
+    analyst_actions,
+    analyst_images,
+    analyst_refs,
+    chat_runner,
+    context_window,
+    note_proposals,
+)
 from backend.services.analyst_context import build_context
 
 router = APIRouter(tags=["chats"])
@@ -151,8 +159,10 @@ async def preview_context(chat_id: str, body: PreviewRequest, db: AsyncSession =
         context = chat_runner.context_status(
             built.manifest.estimated_tokens, provider, window, tools_offered=bool(built.tools),
             tool_turn_chars=built.manifest.tool_turn_chars)
+    reason = analyst_images.image_gate(provider, chat.model or (provider.default_model if provider else None),
+                                       built.privacy)
     return PreviewOut(messages=built.messages, manifest=built.manifest, privacy=built.privacy, budget=budget,
-                      context=context)
+                      context=context, images=ImagesOut(sendable=reason is None, reason=reason))
 
 
 def _event_stream(run: "chat_runner._Run") -> EventSourceResponse:

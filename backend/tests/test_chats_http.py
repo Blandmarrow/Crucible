@@ -32,22 +32,32 @@ def test_chat_crud_and_preview(tmp_path):
             assert r.status_code == 200, r.text
             preview = r.json()
             assert [m["role"] for m in preview["messages"]] == ["system", "user"]
-            # A localhost provider with `billed` unset is free: everything but images.
+            # A localhost provider with `billed` unset is free: every category, Images too
+            # (batch F). Its Send images follows the URL (on), but the model has not passed
+            # the vision check, so no image could go yet.
             assert preview["manifest"]["privacy_source"] == "provider"
-            assert preview["privacy"]["captions"] is True and preview["privacy"]["images"] is False
+            assert preview["privacy"]["captions"] is True and preview["privacy"]["images"] is True
+            assert preview["images"] == {"sendable": False, "reason": "unchecked"}
 
             r = await env.client.patch(f"{API}/chats/{chat['id']}", json={"privacy": {"captions": False}})
             assert r.status_code == 200 and r.json()["privacy"] == {"captions": False}
             preview = (await env.client.post(f"{API}/chats/{chat['id']}/preview-context", json={})).json()
             assert preview["manifest"]["privacy_source"] == "chat"
             assert preview["privacy"]["captions"] is False and preview["privacy"]["notes"] is True
+            # A set saved without Images (every set saved before batch F) follows Captions.
+            assert preview["privacy"]["images"] is False
+            assert preview["images"] == {"sendable": False, "reason": "privacy"}
+            r = await env.client.patch(f"{API}/chats/{chat['id']}",
+                                       json={"privacy": {"captions": False, "images": True}})
+            assert r.status_code == 200
+            preview = (await env.client.post(f"{API}/chats/{chat['id']}/preview-context", json={})).json()
+            assert preview["privacy"]["images"] is True and preview["images"]["reason"] == "unchecked"
 
-            # Explicit null clears the override; images and unknown names are refused.
+            # Explicit null clears the override; unknown names are refused.
             r = await env.client.patch(f"{API}/chats/{chat['id']}", json={"privacy": None})
             assert r.json()["privacy"] is None
-            for bad in ({"images": True}, {"pixels": True}):
-                r = await env.client.patch(f"{API}/chats/{chat['id']}", json={"privacy": bad})
-                assert r.status_code == 422, bad
+            r = await env.client.patch(f"{API}/chats/{chat['id']}", json={"privacy": {"pixels": True}})
+            assert r.status_code == 422
 
             r = await env.client.patch(f"{API}/chats/{chat['id']}", json={"title": "Renamed"})
             assert r.json()["title"] == "Renamed"
@@ -186,7 +196,7 @@ def test_provider_privacy_defaults_override_and_reset(tmp_path):
         async with api_env(tmp_path) as env:
             local = await _provider(env, "local")
             assert local["analyst_privacy"] is None
-            assert all(v for c, v in local["analyst_privacy_effective"].items() if c != "images")
+            assert all(local["analyst_privacy_effective"].values())
 
             # Marking it billed flips the defaults with nothing stored.
             r = await env.client.patch(f"{API}/providers/{local['id']}", json={"billed": True})
@@ -200,11 +210,15 @@ def test_provider_privacy_defaults_override_and_reset(tmp_path):
             r = await env.client.patch(f"{API}/providers/{local['id']}", json={"analyst_privacy_reset": True})
             assert r.json()["analyst_privacy"] is None
 
+            # Images is a category like the rest since batch F; billed, it defaults off.
             r = await env.client.patch(f"{API}/providers/{local['id']}", json={"analyst_privacy": {"images": True}})
-            assert r.status_code == 422
+            assert r.status_code == 200
+            assert {c for c, v in r.json()["analyst_privacy_effective"].items() if v} == {"numbers", "images"}
             remote = await _provider(env, "remote", base_url="https://api.example.com/v1",
                                      analyst_privacy={"captions": True})
-            # Prompts came later and follows Captions in a set saved without it.
+            # Prompts came later and follows Captions in a set saved without it. Images
+            # follows Captions too, but never past the layer beneath: a billed provider's
+            # default has it off, so an old set does not turn it on.
             assert {c for c, v in remote["analyst_privacy_effective"].items() if v} == {
                 "numbers", "captions", "prompts"}
 

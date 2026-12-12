@@ -217,7 +217,8 @@ once the job is queued, and `result.upscale_job_id` is what the card follows.
 ## `add_label` and `remove_label`
 
 Batch D2, under rulings 2 and 3 of 2026-12-10 and decision 21's batch D amendment. Both
-take any finding, a filter the chat numbered or images it numbered ([actions.md](actions.md)
+take any finding, a filter the chat numbered, images it numbered or `all` (since batch E3's
+trials) ([actions.md](actions.md)
 § Scopes), with the label's name in quotes: `add_label "needs review" filter:3`. They are
 offered only while the chat's Tags category is on, since a label name is a tag.
 

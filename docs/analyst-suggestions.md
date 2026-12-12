@@ -88,8 +88,8 @@ as a card, such as "Score 40 images with no technical score". There are eight:
   **Snapshot, then upscale** or **Upscale without a snapshot**. With versioning off, only the
   second is offered, and the card warns that the originals cannot be recovered.
 - **Add a label** to images, or **remove a label** from them. The analyst can name a
-  finding's images, a filter it counted, or images it showed you, by the numbers on their
-  chips. Adding a label no label has yet creates it, and the card says so: labels are shared
+  finding's images, a filter it counted, images it showed you by the numbers on their
+  chips, or every image in the dataset. Adding a label no label has yet creates it, and the card says so: labels are shared
   by all your datasets. Removing a label acts only on the images that have it. These are
   offered only while **Tags** is on under **What gets sent**, since a label name is a tag.
   They run as soon as you confirm, without a snapshot: once one has run, **Undo** on its

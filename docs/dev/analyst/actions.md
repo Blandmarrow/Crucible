@@ -49,14 +49,17 @@ in [caption-edits.md](caption-edits.md); this file is the machinery they share.
 
 `prompt_section` writes the format from the registry, so the prompt can never offer an
 action the parser does not know: one action and one finding id per line, at most
-`MAX_ACTIONS` (5). Three of its lines came from D4's trials ([trial-results.md](trial-results.md)
-§ Observations):
+`MAX_ACTIONS` (5). Three of its lines came from D4's trials, and a fourth from E3's
+([trial-results.md](trial-results.md) § Observations):
 
 - **Filter and image scopes only with tools** (`tools=`): without them nothing gives out a
   number, so each action takes its findings alone, and a label action's example names one.
 - **"An action is not a tool"**, in every section: a model wrote `add_label` as a tool call.
 - **A label hint**, with tools and a label action offered: `count_images` with a labels
   filter numbers a label's images, which `breakdown` by label does not.
+- **A finding the user names is written as its id**, with tools and an action that takes
+  more than findings: after batch E added four lines naming `filter:3`, Qwen 4 counted a
+  finding's images and acted on the filter instead.
 
 ```text
 score stale_scores
@@ -146,7 +149,8 @@ what this chat gave out ([refs.md](refs.md)).
   scope from the row without resolving it.
 - **In D only the label actions take filter and image scopes**; the five earlier actions
   stay on findings, since `move_to_rejects` and the duplicate delete depend on their
-  finding. Only the caption edits take `all` (batch E).
+  finding. The caption edits take `all` (batch E), and so do the label actions since E3's
+  trials, where a model asked to act on "every image" wrote `all` for one.
 
 ## The registry
 

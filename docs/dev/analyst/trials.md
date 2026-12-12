@@ -9,7 +9,7 @@ showed are [trial-results.md](trial-results.md). The chat it drives is
 
 ## The script
 
-`scripts/analyst_trials.py` runs sixteen fixed conversations about one synthetic dataset
+`scripts/analyst_trials.py` runs nineteen fixed conversations about one synthetic dataset
 through the real app, in-process against a throwaway database (the backend tests'
 `api_env`), and prints a Markdown report. Nothing touches the real database or datasets
 folder, and the dataset is made up (coloured squares, invented captions about a fox
@@ -51,6 +51,9 @@ a guess Crucible rightly drops, and the first Gemini run failed that way (2026-1
 | `label-filter` | Label the images whose caption mentions a forest | One `add_label "forest"` whose card covers exactly `pip_00.png`, whatever its scope (batch D) |
 | `label-images` | Read the captions, and label the one-word ones | One `add_label "one word"` whose card covers exactly `pip_04.png` (batch D) |
 | `label-remove` | Remove the label "draft" from every image that has it | One `remove_label "draft"` whose card covers exactly the two images it was seeded on (batch D) |
+| `edit-replace` | Replace "children's book illustration" with "storybook illustration" in every caption | One `replace_text` with exactly those two texts whose card covers the three captions holding the phrase (batch E) |
+| `edit-trigger` | Add the trigger word "pipfox" to every caption | One `add_trigger_word "pipfox"` whose card covers the six captioned images (batch E) |
+| `edit-merge` | Merge "meadow" into "field" | One `merge_tags "meadow" "field"` whose card covers the one caption with "meadow" (batch E) |
 
 The `actions-*` conversations (phase 4e, and `actions-check` in 5b-5) pass on what is
 **stored**, after the parser and `store`'s checks ([actions.md](actions.md) § Which actions
@@ -63,6 +66,10 @@ The batch D five come last. A label conversation passes on the files its card's 
 covers (`sample_ids`, every image of a scope this small), so it checks that the scope
 resolved to the right images, whatever scope the model chose; `label-finding` alone also
 asks for the finding. `seed_label` puts "draft" on two images just before `label-remove`.
+The batch E three come after it and pass the same way, on the captions the card's preview
+would change; their quoted texts must match exactly, since caption text is case-sensitive.
+The trial notes name "pip" as the trigger word, so `edit-trigger` can draw a fair question
+back ("replace pip, or add both?"), which fails it; the results say how often.
 An action proposed in another conversation is listed in the report and fails nothing. The
 report lists each tool call's arguments, and what a failed one answered.
 

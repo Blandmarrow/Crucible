@@ -46,17 +46,19 @@ budgets are in [What the Analyst Sees](analyst-context.md).
 
 ## Which model to use
 
-The analyst has been tried with sixteen fixed conversations: ranking what to fix, recording a
+The analyst has been tried with nineteen fixed conversations: ranking what to fix, recording a
 decision, removing an open item, changing two dataset settings, dismissing a finding,
 looking up the captions behind a finding, linking to a set of images, counting the images
 that show signs of being generated, suggesting four actions (captioning the uncaptioned
 images, scoring the unscored ones, checking the captions not checked yet, and upscaling the
-small images), and adding or removing a label on a finding, a filter or chosen images. Qwen 4
-and Gemma 4 ran all sixteen four times; the older lines are single runs of fewer:
+small images), adding or removing a label on a finding, a filter or chosen images, and three
+caption edits (replacing a phrase, adding a trigger word, merging two tags). Qwen 4 and
+Gemma 4 ran all nineteen four times; the older lines are single runs of fewer:
 
-- **Qwen 4 35B-A3B**, a local model on a Strata server: 63 of 64 at its Q8 quant. The one
-  miss was a question back before recording a decision that would have dropped every image.
-- **Gemma 4 12B** (`gemma-4-12b-qat`), a smaller local model in LM Studio: 58 of 64. Its
+- **Qwen 4 35B-A3B**, a local model on a Strata server: 73 of 76 at its Q8 quant. Its
+  misses were a question back before acting, and a plan written out where a suggestion was
+  asked for.
+- **Gemma 4 12B** (`gemma-4-12b-qat`), a smaller local model in LM Studio: 74 of 76. Its
   replies are short, and it suggests only what you ask for; when it misses, it usually asks
   "Would you like me to…?" instead of suggesting the action, so answer yes.
 - **Gemini 2.5 Flash**, a hosted model, through its OpenAI-compatible address, passed ten of

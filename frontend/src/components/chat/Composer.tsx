@@ -1,11 +1,13 @@
 import { useId, useState } from "react";
 import type { Budget, ContextFit } from "../../api/chats";
+import { imagesApi } from "../../api/images";
+import { MAX_ATTACHED } from "../../store/chatStore";
 import ContextMeter from "./ContextMeter";
 
 /** The message box: Enter sends, Shift+Enter starts a new line. While a reply is
  *  being written, Send becomes Stop. Under it, the context meter, then the budget for a
  *  billed provider. The meter only warns: Send stays on whatever it says. */
-export default function Composer({ draft, onDraft, onSend, onStop, writing, stopping, canStop, canSend, blockedReason, budget, estimate, context }: {
+export default function Composer({ draft, onDraft, onSend, onStop, writing, stopping, canStop, canSend, blockedReason, budget, estimate, context, attached = [], onDetach, imagesNote = null }: {
   draft: string;
   onDraft: (v: string) => void;
   /** Resolves true when the message was accepted, so the box can clear. */
@@ -22,6 +24,11 @@ export default function Composer({ draft, onDraft, onSend, onStop, writing, stop
   estimate: number | undefined;
   /** How the next send sits in the model's context window; absent with no provider. */
   context?: ContextFit | null;
+  /** Ids of the images waiting to go with the next message. */
+  attached?: string[];
+  onDetach?: (id: string) => void;
+  /** Why the attached images would go as numbers only; null when they will be seen. */
+  imagesNote?: string | null;
 }) {
   const id = useId();
   const [sending, setSending] = useState(false);
@@ -41,6 +48,30 @@ export default function Composer({ draft, onDraft, onSend, onStop, writing, stop
 
   return (
     <div className="chat-composer">
+      {attached.length > 0 && (
+        <div data-testid="chat-attachments" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+          {attached.map((imgId) => (
+            <span key={imgId} data-testid="chat-attachment" style={{ position: "relative", display: "inline-flex" }}>
+              <img src={imagesApi.thumbnailUrl(imgId)} alt="" style={{ width: 40, height: 40, objectFit: "cover", borderRadius: 4 }} />
+              <button
+                type="button"
+                className="btn"
+                aria-label="Remove image"
+                onClick={() => onDetach?.(imgId)}
+                style={{ position: "absolute", top: -6, right: -6, padding: "0 5px", lineHeight: "16px", fontSize: 12 }}
+              >
+                ×
+              </button>
+            </span>
+          ))}
+          <span style={{ fontSize: 11.5, color: "var(--fg-dim)" }}>{attached.length} / {MAX_ATTACHED}</span>
+        </div>
+      )}
+      {attached.length > 0 && imagesNote && (
+        <div data-testid="chat-attachments-note" style={{ fontSize: 11.5, color: "var(--fg-mute)" }}>
+          Sent as numbers only: {imagesNote}
+        </div>
+      )}
       <label htmlFor={id} className="sr-only">Message</label>
       <textarea
         id={id}

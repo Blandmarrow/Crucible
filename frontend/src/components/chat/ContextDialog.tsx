@@ -1,5 +1,7 @@
 import { useId, useState } from "react";
 import ModalShell from "../common/ModalShell";
+import { imagesApi } from "../../api/images";
+import { imagesReasonWords } from "./imagesReason";
 import ToolCheck from "../providers/ToolCheck";
 import VisionCheck from "../providers/VisionCheck";
 import type { ProviderOut } from "../../api/providers";
@@ -7,6 +9,7 @@ import {
   PRIVACY_CATEGORIES,
   PRIVACY_LABELS,
   type Chat,
+  type ContentPart,
   type ContextManifest,
   type ContextPreview,
   type Privacy,
@@ -29,14 +32,31 @@ function historySize(m: ContextManifest): string {
 
 /** The line under the Images box: whether images could go to this model, and why not. */
 function imagesStatus(images: ContextPreview["images"]): string {
-  if (images.sendable) return "Can be sent to this model.";
-  switch (images.reason) {
-    case "privacy": return "Not sent: Images is off.";
-    case "send_images": return "Not sent: this provider's Send images is off (Settings → LLM Providers).";
-    case "unchecked": return "Not sent: this model has not passed the vision check.";
-    case "failed": return "Not sent: this model failed the vision check.";
-    default: return "Not sent: the chat has no provider.";
-  }
+  const why = imagesReasonWords(images);
+  return why === null ? "Can be sent to this model." : `Not sent: ${why}.`;
+}
+
+const contentChars = (c: string | ContentPart[]) =>
+  typeof c === "string" ? c.length : c.reduce((n, p) => n + (p.type === "text" ? p.text.length : 0), 0);
+
+/** A message's content: text in the pre as ever, an image part as a small thumbnail. */
+function MessageContent({ content }: { content: string | ContentPart[] }) {
+  const pre = { whiteSpace: "pre-wrap", overflowWrap: "anywhere", fontSize: 11.5, margin: "6px 0 0", color: "var(--fg)" } as const;
+  if (typeof content === "string") return <pre className="mono" style={pre}>{content}</pre>;
+  return (
+    <>
+      {content.map((p, i) =>
+        p.type === "text" ? (
+          <pre key={i} className="mono" style={pre}>{p.text}</pre>
+        ) : (
+          <span key={i} data-testid="context-image" style={{ display: "inline-flex", alignItems: "center", gap: 6, margin: "6px 8px 0 0", fontSize: 11.5, color: "var(--fg-mute)" }}>
+            <img src={imagesApi.thumbnailUrl(p.image_id)} alt="" style={{ width: 40, height: 40, objectFit: "cover", borderRadius: 4 }} />
+            image {p.number}
+          </span>
+        ),
+      )}
+    </>
+  );
 }
 
 /** What this chat may send, and exactly what the next send would send. The preview is
@@ -173,9 +193,9 @@ export default function ContextDialog({ chat, preview, loading, busy, provider, 
         {preview?.messages.map((m, i) => (
           <details key={i} open={m.role === "system"} className="card" style={{ padding: "6px 10px" }}>
             <summary style={{ cursor: "pointer", fontSize: 12, color: "var(--fg-mute)" }}>
-              {m.role === "system" ? "System message and context" : m.role === "user" ? "You" : "Analyst"} · {m.content.length.toLocaleString()} chars
+              {m.role === "system" ? "System message and context" : m.role === "user" ? "You" : "Analyst"} · {contentChars(m.content).toLocaleString()} chars
             </summary>
-            <pre className="mono" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", fontSize: 11.5, margin: "6px 0 0", color: "var(--fg)" }}>{m.content}</pre>
+            <MessageContent content={m.content} />
           </details>
         ))}
       </div>

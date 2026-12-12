@@ -16,6 +16,7 @@ import ConfirmDialog from "../components/common/ConfirmDialog";
 import FilteredImagesModal from "../components/common/FilteredImagesModal";
 import ModelPicker from "../components/providers/ModelPicker";
 import Composer from "../components/chat/Composer";
+import { imagesReasonWords } from "../components/chat/imagesReason";
 import ContextDialog from "../components/chat/ContextDialog";
 import MessageList from "../components/chat/MessageList";
 import { useFindingActions } from "../components/health/useFindingActions";
@@ -134,6 +135,8 @@ function EmptyState({ providers, onCreate, busy }: { providers: ProviderOut[]; o
   );
 }
 
+const NO_IDS: string[] = [];
+
 function ChatView({ chat, datasetId, providers, onDeleted }: {
   chat: Chat;
   datasetId: string;
@@ -144,6 +147,9 @@ function ChatView({ chat, datasetId, providers, onDeleted }: {
   const stream = useChatStore((s) => s.streams[chat.id]);
   const { openInGallery, openFix } = useFindingActions(datasetId, { beside: true });
   const [draft, setDraft] = useState("");
+  const attachedIds = useChatStore((s) => s.attached[datasetId]) ?? NO_IDS;
+  const detach = useChatStore((s) => s.detach);
+  const clearAttached = useChatStore((s) => s.clearAttached);
   const [showContext, setShowContext] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   // A finding's images, or an action card's scope as it is now.
@@ -167,8 +173,8 @@ function ChatView({ chat, datasetId, providers, onDeleted }: {
   // The budget line follows the draft, a moment behind the typing.
   const typed = useDebouncedValue(draft, 600);
   const { data: preview, isFetching: previewLoading } = useQuery({
-    queryKey: [...chatPreviewKey(chat.id), typed],
-    queryFn: ({ signal }) => chatsApi.preview(chat.id, typed, signal),
+    queryKey: [...chatPreviewKey(chat.id), typed, attachedIds],
+    queryFn: ({ signal }) => chatsApi.preview(chat.id, typed, attachedIds, signal),
     placeholderData: keepPreviousData,
     enabled: !!chat.provider_id || showContext,
     retry: false,
@@ -287,7 +293,14 @@ function ChatView({ chat, datasetId, providers, onDeleted }: {
       <Composer
         draft={draft}
         onDraft={setDraft}
-        onSend={(text) => sendMessage(qc, datasetId, chat.id, text)}
+        onSend={async (text) => {
+          const ok = await sendMessage(qc, datasetId, chat.id, text, attachedIds);
+          if (ok) clearAttached(datasetId);
+          return ok;
+        }}
+        attached={attachedIds}
+        onDetach={(id) => detach(datasetId, id)}
+        imagesNote={preview && !preview.images.sendable ? imagesReasonWords(preview.images) : null}
         onStop={() => { if (stream?.messageId) void stopReply(chat.id, stream.messageId); }}
         writing={writing}
         stopping={!!stream?.stopping}

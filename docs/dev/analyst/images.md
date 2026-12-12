@@ -78,7 +78,10 @@ carried pixels (§ Attachments).
 (64,64)–(192,192): a colour from red, green and blue and a shape from circle, square and
 triangle, picked at random (`_pick`). It asks the model to name both in two words. Nine
 combinations, so a model that cannot see passes by guessing one time in nine. A logprobs
-pass does not count: a model that cannot see can still answer "yes".
+pass does not count: a model that cannot see can still answer "yes". A third word, the
+background's colour, was tried and dropped on 2026-12-12: the model it was meant to fail
+sees colours fine wherever an image has contrast ([trial-results.md](trial-results.md)
+§ Batch F, images).
 
 - **The chat's request shape.** One user turn whose content is the image part, then the
   question (the order the logprobs probe proved on local servers), sent through

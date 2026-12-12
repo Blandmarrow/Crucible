@@ -84,7 +84,9 @@ back ("replace pip, or add both?"), which fails it; the results say how often.
 
 Batch F's four come last. **The squares are eight named colours** (`COLOURS`: red, green,
 blue, yellow, purple, orange, white and black, 256 px) rather than the eight shades of
-orange they were before, so what a model says it saw can be checked; no earlier
+orange they were before, so what a model says it saw can be checked. Each fills most of a
+mid-grey frame (`pip_png`), since an image of one flat colour gives a model nothing to judge
+it against ([trial-results.md](trial-results.md) § Batch F, images); no earlier
 conversation shares images, and 256 px is still under the target resolution, so the
 findings are unchanged. An image is "named with its colour" when a word for it
 (`COLOUR_WORDS`, with a few synonyms such as violet for purple) follows a citation of

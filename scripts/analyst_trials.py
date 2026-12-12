@@ -42,7 +42,7 @@ Batch E's three `edit-*` conversations come after them: text replaced, a trigger
 added, and a tag merged. Each passes on its one action, its quoted arguments exactly (caption
 text is case-sensitive), and the files its card's preview would change, whatever scope.
 Batch F's four come last and send images: the squares are eight named colours (`COLOURS`),
-and each conversation passes on the colours a reply names for the images it was shown, by
+each on a grey border, and each conversation passes on the colours a reply names for the images it was shown, by
 number. `view-sample` and `view-finding` ask the model to look with `view_images`;
 `attach-colours` attaches two images; `look-again` attaches one, then asks the model to look
 at it again in a second turn. The run starts with the vision check beside the tool probe.
@@ -109,10 +109,30 @@ CAPTIONS = [
 ]
 # Batch F: each square a colour a model can name, so a reply about what it saw can be
 # checked. 256 px, still under the target resolution, so the findings are as before; no
-# earlier conversation shares images (`IMAGE_CONVERSATIONS`).
+# earlier conversation shares images (`IMAGE_CONVERSATIONS`). Each fills most of a mid-grey
+# frame (`pip_png`): an image of one flat colour gives a model nothing to judge it against,
+# and Gemma 4 12B in LM Studio named solid white as black, solid yellow as olive, while it
+# named the same colours right beside another (2026-12-12, `trial-results.md`).
 COLOURS = [("red", (220, 30, 30)), ("green", (30, 170, 40)), ("blue", (30, 60, 220)),
            ("yellow", (240, 220, 30)), ("purple", (140, 40, 180)), ("orange", (245, 140, 20)),
            ("white", (250, 250, 250)), ("black", (15, 15, 15))]
+PIP_FRAME = (128, 128, 128)
+PIP_SQUARE = (24, 24, 231, 231)  # about 80% of the image's area
+
+
+def pip_png(rgb: tuple[int, int, int]) -> bytes:
+    """One trial image: a square of `rgb` filling most of a 256 px mid-grey frame."""
+    import io
+
+    from PIL import Image, ImageDraw
+
+    img = Image.new("RGB", (256, 256), PIP_FRAME)
+    ImageDraw.Draw(img).rectangle(PIP_SQUARE, fill=rgb)
+    buf = io.BytesIO()
+    img.save(buf, "PNG")
+    return buf.getvalue()
+
+
 COLOUR_OF = {f"pip_{i:02d}.png": name for i, (name, _rgb) in enumerate(COLOURS)}
 COLOUR_WORDS = {"red": ("red", "crimson", "scarlet"), "green": ("green",), "blue": ("blue",),
                 "yellow": ("yellow", "gold"), "purple": ("purple", "violet", "magenta"),
@@ -423,7 +443,7 @@ def finding_key(raw: str) -> str:
 
 async def trial(cfg: dict, pause: float, probe_only: bool = False,
                 only: set[str] | None = None) -> tuple[dict, list[Result]]:
-    from backend.tests.conftest import API, api_env, png_bytes, upload_image
+    from backend.tests.conftest import API, api_env, upload_image
     from backend.tests.test_chat_send import _events
 
     results: list[Result] = []
@@ -435,7 +455,7 @@ async def trial(cfg: dict, pause: float, probe_only: bool = False,
             ids_by_name: dict[str, str] = {}
             for i, caption in enumerate(CAPTIONS):
                 row = await upload_image(env, ds["id"], name=f"pip_{i:02d}.png",
-                                         data=png_bytes(COLOURS[i][1], size=(256, 256)))
+                                         data=pip_png(COLOURS[i][1]))
                 ids_by_name[f"pip_{i:02d}.png"] = row["id"]
                 if caption:
                     r = await env.client.put(f"{API}/captions/image/{row['id']}", json={"caption_text": caption, "caption_style": "tags"})

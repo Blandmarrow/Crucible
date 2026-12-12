@@ -104,15 +104,29 @@ the cap of 8. In the thrown-away first pass Qwen twice wrote a finding id as
 `finding:low_resolution`, which the tools refused; they now accept it that way
 (`analyst_tools.finding_key`). The misses outside batch F are batch E's kind.
 
-**Gemma 4 12B in LM Studio sees colours far darker than they are.** A direct test sent four
-plain squares, with no captions anywhere, in a plain user message and after a tool result,
-as JPEG and as PNG: every variant named white as black, yellow as olive, blue as navy and
-orange as brown, so it is the model or the server, not Crucible's request. In the trials
-its `view_images` answers were wrong as well, often a fox's browns and greens, which the
-dataset's captions suggest. It passes the vision check, whose strong colour on white
-survives the darkening, and `attach-colours` and `look-again` (red and blue stay "red" and
-"blue" when dark, and `look-again` checks the call, not the answer). LM Studio also refuses
-images inside a `tool` message, which is why ruling 7 put them in a user message.
+**Gemma 4 12B in LM Studio misnames an image of one flat colour**, and only that. A direct
+test sent four plain squares, with no captions anywhere, in a plain user message and after
+a tool result, as JPEG and as PNG: every variant named white as black, yellow as olive, blue
+as navy and orange as brown. In the trials its `view_images` answers were wrong as well,
+often a fox's browns and greens, which the dataset's captions suggest. LM Studio also
+refuses images inside a `tool` message, which is why ruling 7 put them in a user message.
+
+**With any contrast in the image it names colours right** (2026-12-12). The same model,
+asked about a white, yellow or orange background with a blue square on it, named each one
+correctly, while it still called solid white "Black". F4's squares were each one flat
+colour, so the finding was the test image's, not the model's eyes on a real picture. The
+squares now fill most of a mid-grey frame ([trials.md](trials.md) § The script). Two runs
+of the four image conversations then passed 5 of 8: `attach-colours` and `look-again` both
+times, `view-sample` once, `view-finding` never, and every miss was the white square
+named "light grey" or "grey", where F4 had both `view_images` conversations at 0 of 4.
+One run of Qwen 4 Q4_K_XL in LM Studio (32k) passed `attach-colours`, naming "red, on a
+grey border"; in the other three it wrote its tool calls as text, which LM Studio did not
+parse, so it never looked.
+
+**Asking the vision check for the background's colour too was built and dropped** on
+2026-12-12 (PR #252, closed). It was meant to fail Gemma, but Gemma passed it 9 runs of 9
+on both a white and a yellow background, as did Qwen 4 and Gemini 2.5 Flash, so it caught
+nothing real.
 
 ## Observations
 

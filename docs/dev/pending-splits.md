@@ -94,7 +94,8 @@ deletes its entry below and adds a paragraph to the top of that record.
   and the earlier runs above them)
 - **New file:** docs/dev/analyst/trial-runs.md, with a row in `docs/dev/analyst.md`'s table
 - **Why here:** queued before it trips (3,446 of 3,500 words on 2026-12-12, after batch F);
-  the next batch's results would push it over. What stays is § Observations, what the
+  the next batch's results would push it over. It tipped over at 3,613 the same day, with
+  the correction of the Gemma finding to § Batch F. What stays is § Observations, what the
   runs taught (about 1,250 words); what moves is the dated run records, about 2,200 words,
   which grow by a section per batch, so the new file is the one that will need the next
   split, by batch age.

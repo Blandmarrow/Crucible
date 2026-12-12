@@ -141,3 +141,55 @@ These are decision 21's amendments for the follow-up batches of M12: the review 
   8. **Tools only, plus one line in the context** naming how many subfolders, labels,
      detections, video frames and generated images there are, so a model knows when a
      breakdown is worth calling. No new context sections.
+- **2026-12-12, by the user: batch F, images in the chat.** The design the user approved for
+  ruling 1 of 2026-12-10, ten recommendations and four choices with them, to be built in
+  follow-up batch F in four PRs after a docs PR (the boxes are in `docs/dev/roadmap.md` under
+  M12):
+  1. **Four gates, all open, before pixels leave**: the chat's Images category (off for a
+     billed provider, on for a free one, as ruling 1 has it), the provider's `send_images`,
+     a vision check passed by the model, and the caps below. The attachment's chip names the
+     gate that is shut.
+  2. **A vision check per model**, stored like the tool-call probe's verdict (a
+     `vision_probe` column, `{model: {ok, checked_at, detail}}`) and under its rules: the
+     double-click guard, the billed budget check, one deadline, nothing stored when
+     inconclusive, and cleared when the server changes. Crucible draws a small image of a
+     random colour and shape and asks for both in two words; nine combinations, so a guess
+     passes one time in nine. A logprobs pass does not count, since a model that cannot see
+     can still answer yes.
+  3. **When a gate is shut, an image attaches as a number only** (the user's choice): it is
+     numbered, so `get_image` and the label actions can use it, but no pixels go, and the
+     chip says why. Rejected: refusing the attachment, which would lose "label these" on
+     billed and text-only models.
+  4. **Attached images take chat numbers**, `[[image:N]]`, from the same `chat_refs` the
+     tools number from, and the message stores numbers, not ids, with no foreign key.
+  5. **Where images are attached from**: an "Ask the analyst" item in the gallery's
+     selection bar, a button on the image detail page, and a drop onto the chat. They go to
+     the chat open beside on that dataset, or else the dataset's newest chat opens beside
+     with them in its draft. An image from another dataset is refused. The drop is built
+     last, since the gallery's drag lives inside its own page; if a drag across panes costs
+     too much, it comes back to the user before it is built.
+  6. **`view_images`** takes image numbers, a filter number or a finding id. For a filter or
+     a finding it sends a fixed sample, the same on every call, numbers it, and pages through
+     the rest as `sample_captions` does; the result says how many matched. It is offered
+     only when both the tool gates and the image gates are open.
+  7. **A tool's images go in a user message right after the tool results**, which say that
+     the images follow, since many servers (Gemini's among them) take only text in a tool
+     message. The pixels still go through `build_context` and `render_tool_result`, so
+     CLAUDE.md's invariant holds unchanged. The trials check the shape on Qwen 4, Gemma 4
+     12B and Gemini 2.5 Flash.
+  8. **Caps of 8, 4 and 8** (the user's choice): up to 8 images attached to one message, 4
+     per `view_images` call, and 8 through `view_images` in one reply.
+  9. **Images go at the provider's `max_image_px`** (the user's choice), the size it already
+     has for captioning, through `encode_data_url`, which re-encodes and so strips EXIF.
+     Rejected: a fixed chat size, and a second size setting.
+  10. **Sent once** (the user's choice): an attachment's pixels go only with the send that
+      answers the message they came with. Later turns carry a line naming the image as
+      attached earlier, and the model can call `view_images` to look again. A tool's images
+      already leave with the reply, since history never carries tool results. Rejected:
+      keeping them for a few turns, which costs every image on every one of those turns.
+  11. **The chat shows what the model saw**: thumbnails in a tool call's details and in
+      "What gets sent".
+  12. **An image counts as about 1,000 tokens** in the context meter and the billed budget's
+      pre-check; the server's own usage still decides the budget. An earlier reply that saw
+      images is withheld once Images is off, by the history rule that already withholds
+      captions.

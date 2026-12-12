@@ -207,10 +207,14 @@ feature is done on `feat/analyst`. Amended since, by the user:
   merge tags), literal and whole-word, run at Confirm with no snapshot and undone by caption
   hash, with a new `all` scope and a "Whole words only" box on the Bulk Edit page; on
   2026-12-12, after the trials, `all` for the label actions too.
+- 2026-12-12 for batch F: images in the chat, attached or asked for through `view_images`,
+  sent only past four gates (the Images box, Send images, a per-model vision check, caps of
+  8, 4 and 8) at the provider's image size, once each; an image that cannot be sent attaches
+  as a number only.
 
 Full record:
 [decisions/21-dataset-analyst.md](decisions/21-dataset-analyst.md). The amendments for phases 3 to 5 are in
 [decisions/21-dataset-analyst-phases.md](decisions/21-dataset-analyst-phases.md); the follow-up
-batches' are in [decisions/21-dataset-analyst-followups.md](decisions/21-dataset-analyst-followups.md),
+batches' about what the chat sees (A to C, then F) are in [decisions/21-dataset-analyst-followups.md](decisions/21-dataset-analyst-followups.md),
 and the action batches' (D, E, then G) in
 [decisions/21-dataset-analyst-followup-actions.md](decisions/21-dataset-analyst-followup-actions.md).

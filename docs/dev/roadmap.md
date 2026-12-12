@@ -32,22 +32,21 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-12, batch E done)
+## Next session (updated 2026-12-12, batch F designed)
 
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done, follow-up batches D to H included (ruling 9
-of 2026-12-10). Batch E is done, PRs #243 to #246: four caption edits, trialled on Qwen 4
-(73 of 76) and Gemma 4 12B (74 of 76). E3 gave the label actions `all` too, widening
-ruling 6, which the user confirmed on 2026-12-12.
+of 2026-12-10). Batch E is merged (PR #246), and batch F, images in the chat, was designed
+with the user on 2026-12-12 (decision 21's batch F amendment, in
+`docs/dev/decisions/21-dataset-analyst-followups.md`).
 
-1. **Merge PR #246** (E3) once its checks pass: the user's call of 2026-12-12 was to merge it
-   in the next session rather than watch it.
-2. **Design batch F with the user**, images in the chat (ruling 1): the Images category, a
-   per-model vision check, `view_images`, attaching from the gallery and detail page, and
-   an image sent once rather than with every turn's history. G waits on it.
-3. **Gemma 4 31B has no result**: beside a game it did not fit the graphics card. Retry at
+1. **Build F1**: the vision check, the Images category unlocked behind its four gates, and
+   the image payload at the provider's `max_image_px`. Start the new topic file
+   docs/dev/analyst/images.md for F's facts, with a row in `docs/dev/analyst.md`, rather
+   than growing `sending.md`, which sits at 3,420 of 3,500 words.
+2. **Gemma 4 31B has no result**: beside a game it did not fit the graphics card. Retry at
    a 32k context only with the GPU free and the user's go, timing one request first.
-4. **Merge `main` into `feat/analyst` regularly**, with `python scripts/check_migrations.py`
+3. **Merge `main` into `feat/analyst` regularly**, with `python scripts/check_migrations.py`
    after each. The previous blocks are in
    [roadmap-archive/handoff-2026-12-11.md](roadmap-archive/handoff-2026-12-11.md).
 
@@ -265,7 +264,21 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
       #246 into `feat/analyst`, 2026-12-12.
   - [ ] F, images in the chat, after B (ruling 1): the Images category unlocked, a
     per-model vision check, `view_images`, attaching from the gallery and the detail page,
-    and an image sent once rather than with every turn's history.
+    and an image sent once rather than with every turn's history. Designed with the user on
+    2026-12-12 (rulings: decision 21's batch F amendment, in
+    `docs/dev/decisions/21-dataset-analyst-followups.md`), in five PRs:
+    - [x] F0, the batch F amendment and the split of `splits-executed.md`, queued since
+      batch E (record: `docs/dev/roadmap-archive/splits-executed.md`): PR #247 into
+      `feat/analyst`, 2026-12-12.
+    - [ ] F1, the vision check and its button, the Images category behind its four gates,
+      and the image payload.
+    - [ ] F2, attachments: numbers per chat, the send-once rule, the chips, "Ask the
+      analyst" in the gallery's selection bar and on the image detail page, and thumbnails
+      in "What gets sent".
+    - [ ] F3, `view_images`, its images in a user message after the tool results, and
+      thumbnails in a tool call's details.
+    - [ ] F4, a drop onto the chat, the trials on Qwen 4, Gemma 4 12B and Gemini 2.5 Flash,
+      a live check and the doc audit.
   - [ ] G, "look for X", after D and F (rulings 4 and 7): a CLIP text search ranks the
     candidates, the vision yes/no job decides, and its matches become a label.
   - [ ] H, content balance from the stored embeddings (ruling 6): the largest, and last.
@@ -523,4 +536,6 @@ Each line links the record that holds the full text.
   [roadmap-archive/handoff-2026-12-10.md](roadmap-archive/handoff-2026-12-10.md).
 - **Executed doc splits** (2026-12-09): the history of every split carried out from
   `pending-splits.md`'s queue, moved out of that file when it went over budget. Record:
-  [roadmap-archive/splits-executed.md](roadmap-archive/splits-executed.md).
+  [roadmap-archive/splits-executed.md](roadmap-archive/splits-executed.md), its splits
+  before 2026-11-14 in
+  [roadmap-archive/splits-executed-2026-11.md](roadmap-archive/splits-executed-2026-11.md).

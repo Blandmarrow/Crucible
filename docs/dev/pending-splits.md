@@ -70,15 +70,3 @@ deletes its entry below and adds a paragraph to the top of that record.
   left, each adding a ticked line, so archive at the final PR to `main` rather than now.
 - **Watch for:** if it is still over after that, § Waiting's M4 entries (about 500 words with
   "Unblocked when M4 merges") are the next seam, into the M4 rating plan's own folder.
-
-## docs/dev/roadmap-archive/splits-executed.md
-
-- **Moves:** the paragraphs for splits executed before 2026-11-14 (from the
-  `docs/dev/image-detail.md` → caption editor paragraph down to the end: 2,036 words, leaving 1,711, both under 60%)
-- **New file:** docs/dev/roadmap-archive/splits-executed-2026-11.md, linked from this record's intro
-- **Why here:** 247 words over on 2026-12-11, after batch E's three splits were recorded. The record
-  is a newest-first log with no headings, so the seam is by date: the early splits are history a
-  future split rarely needs, while the recent ones carry the re-cut lessons.
-- **Watch for:** give the file `##` headings per month first, so the checker can measure the seam.
-  `docs/dev/pending-splits.md` and the `doc-maintenance` skill link the record by name; the roadmap's
-  Landed line links it with an anchor.

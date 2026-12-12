@@ -32,21 +32,22 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-12, batch F designed)
+## Next session (updated 2026-12-12, F1 done)
 
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done, follow-up batches D to H included (ruling 9
-of 2026-12-10). Batch E is merged (PR #246), and batch F, images in the chat, was designed
-with the user on 2026-12-12 (decision 21's batch F amendment, in
-`docs/dev/decisions/21-dataset-analyst-followups.md`).
+of 2026-12-10). F1 is PR #248: the vision check, the Images category behind its gates, and
+the image payload (`docs/dev/analyst/images.md`).
 
-1. **Build F1**: the vision check, the Images category unlocked behind its four gates, and
-   the image payload at the provider's `max_image_px`. Start the new topic file
-   docs/dev/analyst/images.md for F's facts, with a row in `docs/dev/analyst.md`, rather
-   than growing `sending.md`, which sits at 3,420 of 3,500 words.
-2. **Gemma 4 31B has no result**: beside a game it did not fit the graphics card. Retry at
+1. **Build F2**: attachments, their chat numbers, the send-once rule, "Ask the analyst" in
+   the gallery's selection bar and on the image detail page, thumbnails in "What gets
+   sent", and the cap of 8 per message. Images go into `build_context` as content parts,
+   through `analyst_images.encode_for_chat`, catching a bad file per image.
+2. **Check vision on a local model** (Qwen 4 in LM Studio) once the GPU is idle: F1's
+   live check ran on Gemini 2.5 Flash only.
+3. **Gemma 4 31B has no result**: beside a game it did not fit the graphics card. Retry at
    a 32k context only with the GPU free and the user's go, timing one request first.
-3. **Merge `main` into `feat/analyst` regularly**, with `python scripts/check_migrations.py`
+4. **Merge `main` into `feat/analyst` regularly**, with `python scripts/check_migrations.py`
    after each. The previous blocks are in
    [roadmap-archive/handoff-2026-12-11.md](roadmap-archive/handoff-2026-12-11.md).
 
@@ -270,8 +271,9 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
     - [x] F0, the batch F amendment and the split of `splits-executed.md`, queued since
       batch E (record: `docs/dev/roadmap-archive/splits-executed.md`): PR #247 into
       `feat/analyst`, 2026-12-12.
-    - [ ] F1, the vision check and its button, the Images category behind its four gates,
-      and the image payload.
+    - [x] F1, the vision check and its button, the Images category behind its four gates,
+      and the image payload (record: `docs/dev/analyst/images.md`): PR #248 into
+      `feat/analyst`, 2026-12-12. Live-checked on Gemini 2.5 Flash; a local model not yet.
     - [ ] F2, attachments: numbers per chat, the send-once rule, the chips, "Ask the
       analyst" in the gallery's selection bar and on the image detail page, and thumbnails
       in "What gets sent".

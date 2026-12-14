@@ -510,3 +510,244 @@ def test_review_items_and_report(tmp_path):
     assert "a sword" in text and "a hat" in text and "No rank-t.json" in text
     truth = lf.truth_table(data, judged)
     assert truth["h"]["i4"] is True and truth["h"]["i0"] is None and truth["s"]["i5"] is None
+
+
+# ── stratified review ──────────────────────────────────────────────────────────
+
+
+def _ref_run():
+    """Reference answers on `_tiny_set` (captioned `s` hits at i0, i1, i3; uncaptioned `h`)."""
+    a = {"i0|s": _ans(2.0),        # yes, caption yes: AY
+         "i1|s": _ans(-2.0),       # no, caption yes: NY
+         "i2|s": _ans(0.0),        # yes (0 counts as yes), caption no: YN
+         "i3|s": _ans(None),       # unsure: no stratum
+         "i4|s": {**_ans(None), "finish": "length", "cutoff": True},   # cut off: no stratum
+         "i5|s": _ans(-1.0),       # AN
+         "i6|s": _ans(1.0),        # YN
+         "i7|s": _ans(-1.0),       # AN
+         "i8|s": _ans(-1.0),       # AN
+         "i9|s": _ans(1.0),        # YN
+         "i0|h": _ans(1.0),        # uncaptioned yes: UY
+         "i1|h": _ans(-1.0),       # uncaptioned no: in no stratum
+         "i2|h": _ans(None),       # unsure
+         "zz|s": _ans(1.0), "i1|nokey": _ans(1.0)}   # outside the set: skipped
+    return _run(a, model="ref")
+
+
+def test_assign_strata_and_populations():
+    data = _tiny_set()
+    st = lf.assign_strata(data, _ref_run())
+    assert st["i0|s"] == "AY" and st["i1|s"] == "NY" and st["i2|s"] == "YN" and st["i6|s"] == "YN"
+    assert st["i5|s"] == "AN" and st["i3|s"] == "ref_unsure" and st["i4|s"] == "ref_unsure"
+    assert st["i0|h"] == "UY" and "i1|h" not in st and st["i2|h"] == "ref_unsure"
+    assert "zz|s" not in st and "i1|nokey" not in st
+    pops = lf.strata_populations(data, st)
+    assert pops["per_detail"]["s"] == {"AY": 1, "AN": 3, "YN": 3, "NY": 1, "UY": 0, "ref_unsure": 2}
+    assert pops["per_detail"]["h"] == {"AY": 0, "AN": 0, "YN": 0, "NY": 0, "UY": 1, "ref_unsure": 1}
+    assert pops["overall"] == {"AY": 1, "AN": 3, "YN": 3, "NY": 1, "UY": 1, "ref_unsure": 3}
+
+
+def test_a_label_hit_counts_as_caption_truth_for_strata():
+    data = _tiny_set(captioned_hits=())
+    data["images"][5]["hits"]["s"]["label_hit"] = True
+    assert lf.assign_strata(data, _ref_run())["i5|s"] == "NY"     # ref no, label yes
+
+
+def test_stratified_sample_is_seeded_uniform_per_stratum():
+    strata = {f"i{n:02d}|s": ("YN" if n < 20 else "NY" if n < 24 else "AN") for n in range(30)}
+    strata.update({f"i{n:02d}|h": "UY" for n in range(5)})
+    a = lf.stratified_sample(strata, (6, 10, 2), 0)
+    assert sum(v == "YN" for v in a.values()) == 6
+    assert sum(v == "NY" for v in a.values()) == 4           # fewer: the stratum holds 4
+    assert sum(v == "UY" for v in a.values()) == 2
+    assert all(strata[k] == v for k, v in a.items()) and "AN" not in a.values()
+    shuffled = dict(reversed(list(strata.items())))
+    assert lf.stratified_sample(shuffled, (6, 10, 2), 0) == a          # order independent
+    assert lf.stratified_sample(strata, (6, 10, 2), 1) != a            # another seed
+    only = lf.stratified_sample(strata, (6, 10, 2), 0, eligible={"i00|s", "i01|s"})
+    assert set(only) == {"i00|s", "i01|s"}
+    assert lf.parse_per_set("25,15,10") == (25, 15, 10)
+    with pytest.raises(SystemExit):
+        lf.parse_per_set("25,15")
+
+
+def test_review_stratified_writes_page_strata_and_keys(tmp_path):
+    data = _tiny_set()
+    for r in data["images"]:
+        r["file_path"] = str(tmp_path / f"{r['id']}.png")
+        Image.new("RGB", (8, 8)).save(r["file_path"])
+    (tmp_path / "set-t.json").write_text(json.dumps(data), encoding="utf-8")
+    (tmp_path / "ask-t-ref.json").write_text(json.dumps(_ref_run()), encoding="utf-8")
+    args = argparse.Namespace(work=str(tmp_path), name="t", runs=None, stratified=True, ref="ask-t-ref",
+                              per_set="2,1,1", seed=3, max_items=400, force=False)
+    lf.cmd_review(args)
+    sf = json.loads((tmp_path / "review-t-strata.json").read_text(encoding="utf-8"))
+    assert sf["ref"] == "ask-t-ref.json" and sf["seed"] == 3
+    assert sorted(sf["sampled"].values()) == ["NY", "UY", "YN", "YN"]
+    assert sf["populations"]["overall"]["YN"] == 3 and sf["populations"]["per_detail"]["s"]["AY"] == 1
+    keys = (tmp_path / "review-t-keys.txt").read_text(encoding="utf-8").splitlines()
+    assert keys == sorted(sf["sampled"])
+    page = (tmp_path / "review-t.html").read_text(encoding="utf-8")
+    assert page.count("<figure>") == 4 and "ask-t-ref" not in page
+    args.max_items = 3
+    with pytest.raises(SystemExit):
+        lf.cmd_review(args)
+    args.max_items, args.ref = 400, None
+    with pytest.raises(SystemExit):
+        lf.cmd_review(args)
+
+
+# ── ask --extra-keys ────────────────────────────────────────────────────────────
+
+
+def test_extra_keys_parse_and_merge(tmp_path):
+    data = _tiny_set()
+    f = tmp_path / "k.txt"
+    f.write_text("i2|s\n\n  i9|h  \nzz|s\ni1|nokey\nnonsense\ni2|s\n", encoding="utf-8")
+    pairs, skipped = lf.read_extra_keys(f, data)
+    assert pairs == [("i2", "s"), ("i9", "h"), ("i2", "s")] and skipped == 3
+    planned = [("i0", "s"), ("i2", "s")]
+    assert lf.merge_extra(planned, pairs) == [("i0", "s"), ("i2", "s"), ("i9", "h")]
+
+
+def test_ask_with_extra_keys_is_not_a_settings_change(tmp_path, monkeypatch):
+    data = _tiny_set()
+    (tmp_path / "set-t.json").write_text(json.dumps(data), encoding="utf-8")
+    old = {"image_side": 768, "sample": 2, "hits_cap": 1, "seed": 0, "thinking": False, "retry_cap": None}
+    cache = {"meta": dict(old, name="t", model="m", extra_keys=["first.txt"]), "answers": {}}
+    (tmp_path / "ask-t-m-nothink.json").write_text(json.dumps(cache), encoding="utf-8")
+    (tmp_path / "extra.txt").write_text("i7|h\ni8|s\nbad|s\n", encoding="utf-8")
+    monkeypatch.setattr(lf, "make_client", lambda a: (object(), "m"))
+    monkeypatch.setattr(lf, "ask_one", lambda *a, **k: _ans(1.0))
+    monkeypatch.setattr(lf, "_data_url", lambda *a, **k: "u")
+    args = argparse.Namespace(work=str(tmp_path), name="t", thinking=False, sample=2, hits_cap=1, seed=0,
+                              limit=None, image_side=768, retry_cap=None, redo_unsure=False,
+                              force_meta=False, extra_keys=str(tmp_path / "extra.txt"))
+    lf.cmd_ask(args)                                   # no SystemExit: not a meta clash
+    got = json.loads((tmp_path / "ask-t-m-nothink.json").read_text(encoding="utf-8"))
+    assert "i7|h" in got["answers"] and "i8|s" in got["answers"] and not any("bad" in k for k in got["answers"])
+    assert got["meta"]["extra_keys"] == ["first.txt", "extra.txt"]
+    plain = lf.plan_questions(data, 2, 1, 0)
+    assert set(plain) <= {tuple(k.split("|")) for k in got["answers"]}
+    lf.cmd_ask(args)                                   # a second use records the file once
+    again = json.loads((tmp_path / "ask-t-m-nothink.json").read_text(encoding="utf-8"))
+    assert again["meta"]["extra_keys"] == ["first.txt", "extra.txt"]
+
+
+# ── stratified report arithmetic ────────────────────────────────────────────────
+
+
+def test_wilson_interval_known_values():
+    assert lf.wilson(0, 0) is None
+    lo, hi = lf.wilson(0, 10)
+    assert lo == pytest.approx(0.0, abs=1e-9) and hi == pytest.approx(3.8416 / 13.8416, abs=1e-4)   # 0.2775
+    lo, hi = lf.wilson(5, 10)
+    assert lo == pytest.approx(0.2366, abs=1e-4) and hi == pytest.approx(0.7634, abs=1e-4)
+    lo, hi = lf.wilson(10, 10)
+    assert lo == pytest.approx(10 / 13.8416, abs=1e-4) and hi == pytest.approx(1.0, abs=1e-9)
+
+
+def test_stratum_rates_use_yes_no_only():
+    sampled = {"a|s": "YN", "b|s": "YN", "c|s": "YN", "d|s": "YN", "e|s": "NY", "f|h": "UY"}
+    judged = {"a|s": "yes", "b|s": "no", "c|s": "unclear", "e|s": "no", "z|s": "yes"}   # d unjudged
+    r = lf.stratum_rates(sampled, judged)
+    assert (r["YN"]["k"], r["YN"]["n"], r["YN"]["p"]) == (1, 2, 0.5)
+    assert r["NY"]["p"] == 0.0 and r["UY"] is None
+
+
+def test_reference_expected_counts_and_four_corners():
+    pops = {"AY": 20, "AN": 60, "YN": 10, "NY": 10}
+    yn = {"p": 0.5, "lo": 0.4, "hi": 0.6}
+    ny = {"p": 0.2, "lo": 0.1, "hi": 0.3}
+    e = lf.ref_expected(pops, yn, ny)
+    assert (e["tp"], e["fn"], e["fp"], e["tn"]) == (25, 2, 5, 68)
+    assert e["recall"] == pytest.approx(25 / 27) and e["false_yes"] == pytest.approx(5 / 73)
+    # corners (p_YN, p_NY): (.4,.1) 24/25, 6/75; (.4,.3) 24/27, 6/73; (.6,.1) 26/27, 4/73; (.6,.3) 26/29, 4/71
+    assert e["recall_range"] == (pytest.approx(24 / 27), pytest.approx(26 / 27))
+    assert e["false_yes_range"] == (pytest.approx(4 / 73), pytest.approx(6 / 73))
+    assert lf.ref_expected(pops, None, ny) is None
+    empty = lf.ref_expected({"AY": 5, "AN": 5, "YN": 0, "NY": 0}, None, None)   # nothing to judge
+    assert empty["recall"] == 1.0 and empty["false_yes"] == 0.0
+
+
+def _strata_fixture():
+    data = _tiny_set()
+    ref = _ref_run()
+    st = lf.assign_strata(data, ref)
+    sampled = {"i2|s": "YN", "i6|s": "YN", "i1|s": "NY", "i0|h": "UY"}
+    judged = {"i2|s": "yes", "i6|s": "no", "i1|s": "no"}
+    return data, ref, st, sampled, judged
+
+
+def test_other_run_expected_metrics_and_judged_table():
+    data, ref, st, sampled, judged = _strata_fixture()
+    r = lf.stratum_rates(sampled, judged)                 # p_YN 0.5 (1 of 2), p_NY 0.0, UY unjudged
+    assert lf.stratum_truth("AY", r["YN"], r["NY"]) == 1.0 and lf.stratum_truth("YN", r["YN"], r["NY"]) == 0.5
+    assert lf.stratum_truth("ref_unsure", r["YN"], r["NY"]) is None and lf.stratum_truth(None, None, None) is None
+    run = _run({"i0|s": _ans(1.0),      # AY t=1, yes: TP
+                "i1|s": _ans(1.0),      # judged no, yes: FP
+                "i2|s": _ans(-1.0),     # judged yes, no: FN
+                "i3|s": _ans(1.0),      # reference unsure: excluded
+                "i4|s": {**_ans(None), "cutoff": True, "finish": "length"},   # cut off: left out
+                "i5|s": _ans(-1.0),     # AN: TN
+                "i6|s": _ans(1.0),      # judged no, yes: FP
+                "i7|s": _ans(-1.0),     # AN: TN
+                "i8|s": _ans(None),     # AN, unsure counts as no: TN
+                "i9|s": _ans(1.0),      # YN unjudged: t = 0.5, yes: TP 0.5, FP 0.5
+                "i0|h": _ans(1.0)}, model="other")    # uncaptioned: not part of it
+    x = lf.other_run_expected(data, run, st, judged, r["YN"], r["NY"])
+    assert (x["tp"], x["fn"], x["fp"], x["tn"]) == (1.5, 1.0, 2.5, 3.0)
+    assert (x["used"], x["excluded"]) == (8, 1)
+    assert x["recall"] == pytest.approx(0.6) and x["false_yes"] == pytest.approx(2.5 / 5.5)
+    assert lf.other_run_expected(data, run, st, judged, None, r["NY"])["used"] == 7   # YN rate unknown: i9 out
+    on = lf.other_run_on_judged(run, ref, sampled, judged)
+    assert on["YN"] == {"n": 2, "right": 0, "ref_right": 1}     # run wrong on both; ref yes: right on i2 only
+    assert on["NY"] == {"n": 1, "right": 0, "ref_right": 1}
+    assert on["UY"] == {"n": 0, "right": 0, "ref_right": 0}
+
+
+def test_corrected_clip_recall():
+    data, ref, st, sampled, judged = _strata_fixture()
+    yn = {"p": 0.4, "lo": 0.3, "hi": 0.5}
+    ny = {"p": 0.5, "lo": 0.3, "hi": 0.7}
+    j = {"i6|s": "yes", "i5|s": "unclear"}
+    scores = {f"i{k}": float(-k) for k in range(10)}
+    t = lf.expected_truths(data, "s", scores.keys(), j, st, yn, ny)
+    assert "i5" not in t and t["i0"] == 1.0 and t["i1"] == 0.5 and t["i2"] == 0.4
+    assert t["i3"] == 1.0 and t["i4"] == 0.0 and t["i6"] == 1.0 and t["i9"] == 0.4   # i3, i4: caption truth
+    assert sum(t.values()) == pytest.approx(4.3)
+    assert lf.corrected_topk_recall(scores, t, 0.2) == pytest.approx(1.5 / 4.3)      # top 2: i0, i1
+    assert lf.corrected_topk_recall(scores, t, 0.5) == pytest.approx(2.9 / 4.3)      # top 5
+    assert lf.corrected_topk_recall(scores, {"i0": 0.0}, 0.5) is None
+
+
+def test_stratified_report_text_and_dispatch(tmp_path):
+    data, ref, st, sampled, judged = _strata_fixture()
+    other = _run({"i0|s": _ans(1.0), "i2|s": _ans(-1.0), "i1|s": _ans(1.0)}, model="other")
+    other["file"] = "ask-t-other.json"
+    ref["file"] = "ask-t-ref.json"
+    sf = {"ref": "ask-t-ref.json", "seed": 0, "sampled": sampled}
+    scores = {f"i{k}": float(-k) for k in range(10)}
+    rank = {"scores": {"s": {"bare": scores, "photo": scores}, "h": {"bare": scores, "photo": scores}}}
+    text = "\n".join(lf.report_stratified("t", data, rank, [other], judged, sf, ref))
+    for want in ("(stratified)", "assumed right", "upper bound", "Approximation", "clean comparison",
+                 "Recall is not measured", "Corrected recall", "CLIP on t (corrected)", "p_YN: 50.0%",
+                 "a sword", "a hat"):
+        assert want in text, want
+    assert "ask-t" not in text and ".json" not in text.replace("rank-t.json", "")    # no file names
+    # cmd_report picks the stratified path only for a dataset that has a strata file
+    (tmp_path / "set-t.json").write_text(json.dumps(data), encoding="utf-8")
+    (tmp_path / "ask-t-ref.json").write_text(json.dumps(ref), encoding="utf-8")
+    (tmp_path / "ask-t-other.json").write_text(json.dumps(other), encoding="utf-8")
+    (tmp_path / "judged.json").write_text(json.dumps(judged), encoding="utf-8")
+    args = argparse.Namespace(work=str(tmp_path), names=["t"], runs=["ask-t-*.json"],
+                              judged=str(tmp_path / "judged.json"), stratified=True)
+    lf.cmd_report(args)
+    assert "(stratified)" not in (tmp_path / "report.md").read_text(encoding="utf-8")   # no strata file yet
+    (tmp_path / "review-t-strata.json").write_text(json.dumps(sf), encoding="utf-8")
+    lf.cmd_report(args)
+    out = (tmp_path / "report.md").read_text(encoding="utf-8")
+    assert "## t (stratified)" in out and "Run: other (no thinking)" in out
+    args.stratified = False
+    lf.cmd_report(args)
+    assert "(stratified)" not in (tmp_path / "report.md").read_text(encoding="utf-8")

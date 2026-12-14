@@ -15,7 +15,9 @@ and NEVER written. Each step saves as it goes and resumes:
     python -m backend.scripts.look_for rank   --db DB --dataset NAME --captioned-only --name ALIAS --work DIR
     python -m backend.scripts.look_for ask    --name ALIAS --work DIR --base-url URL --model M
     python -m backend.scripts.look_for review --name ALIAS --work DIR --runs "ask-*.json"
-    python -m backend.scripts.look_for report --names A B --work DIR --runs "ask-*.json" [--judged J]
+    python -m backend.scripts.look_for review --name ALIAS --work DIR --stratified --ref RUN --per-set 25,15,10
+    python -m backend.scripts.look_for ask    --name ALIAS --work DIR ... --extra-keys review-ALIAS-keys.txt
+    python -m backend.scripts.look_for report --names A B --work DIR --runs "ask-*.json" [--judged J] [--stratified]
 
 `details.json` is a list of `{"key", "phrase", "synonyms", "kind": "captioned"|"uncaptioned",
 "label" (optional)}`. A *captioned* detail is one the captions mention, so a caption (or label)
@@ -527,6 +529,30 @@ def plan_questions(data: dict, sample: int | None, hits_cap: int, seed: int) -> 
     return sorted(wanted)
 
 
+def read_extra_keys(path: Path, data: dict) -> tuple[list[tuple[str, str]], int]:
+    """The pairs listed in a keys file (`imageid|detailkey` per line; blank lines ignored) whose
+    image and detail are both in the set, and how many lines were skipped for not being."""
+    images = {r["id"] for r in data["images"]}
+    details = {d["key"] for d in data["details"]}
+    pairs: list[tuple[str, str]] = []
+    skipped = 0
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        image_id, _, key = line.partition("|")
+        if image_id in images and key in details:
+            pairs.append((image_id, key))
+        else:
+            skipped += 1
+    return pairs, skipped
+
+
+def merge_extra(planned: list[tuple[str, str]], extra: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """The planned questions plus the extra pairs, de-duplicated, in the planner's fixed order."""
+    return sorted(set(planned) | set(extra))
+
+
 def fmt_secs(s: float) -> str:
     h, rem = divmod(int(s), 3600)
     return f"{h}h{rem // 60:02d}m" if h else f"{rem // 60}m{rem % 60:02d}s"
@@ -558,6 +584,13 @@ def cmd_ask(args) -> None:
                      "image_side": args.image_side, "retry_cap": args.retry_cap,
                      "sample": args.sample, "hits_cap": args.hits_cap, "seed": args.seed,
                      "question": yn.QUESTION}
+    # --extra-keys is not a setting (it is not in RESUME_KEYS): only its file name is recorded.
+    extra_file = getattr(args, "extra_keys", None)
+    used = list(old_meta.get("extra_keys") or [])
+    if extra_file and Path(extra_file).name not in used:
+        used.append(Path(extra_file).name)
+    if used:
+        cache["meta"]["extra_keys"] = used
     clash = meta_clash(old_meta, cache["meta"])
     if clash and not args.force_meta:
         sys.exit(f"{cache_path.name} was made with different settings ({clash}); answers made under "
@@ -567,6 +600,12 @@ def cmd_ask(args) -> None:
     path_of = {r["id"]: r["file_path"] for r in data["images"]}
     phrase_of = {d["key"]: d["phrase"] for d in data["details"]}
     planned = plan_questions(data, args.sample, args.hits_cap, args.seed)
+    if extra_file:
+        extra, skipped = read_extra_keys(Path(extra_file), data)
+        before = len(planned)
+        planned = merge_extra(planned, extra)
+        print(f"extra keys: {len(extra)} usable, {skipped} skipped (image or detail not in the set), "
+              f"{len(planned) - before} not already planned", flush=True)
     todo = [(i, k) for i, k in planned
             if pair_key(i, k) not in cache["answers"]
             or (args.redo_unsure and cache["answers"][pair_key(i, k)].get("logodds") is None)]
@@ -737,9 +776,42 @@ save()
 """
 
 
+def write_review_page(work: Path, name: str, seed: int, cards: list[tuple[str, str]],
+                      phrase_of: dict, path_of: dict) -> Path:
+    """The review sheet for `cards` ((image id, detail key) pairs): a fixed hashed order, so
+    position says nothing of which run, truth or stratum raised a pair; the page's script keeps
+    earlier judgements."""
+    total = len(cards)
+    cards = sorted(cards, key=lambda c: (hash_order(seed, c[0], c[1])))
+    storage = f"lf-review|{work.resolve().as_posix()}|{name}"
+    parts = ["<!doctype html><meta charset=utf-8><title>Is the detail in the image?</title>",
+             "<style>body{font:14px sans-serif;max-width:900px;margin:auto}figure{display:flex;gap:16px;"
+             "border-bottom:1px solid #ccc;padding:12px 0;margin:0}img{width:512px;max-width:60vw;height:auto}"
+             "label{margin-right:14px}#bar{position:sticky;top:0;background:#fff;padding:8px 0;"
+             "border-bottom:2px solid #333}</style>",
+             f"<div id=bar><b>{total} to judge</b> · <span id=done>0</span> judged · "
+             "<button onclick=exp()>Export judgements.json</button></div>",
+             "<p>For each image: does it show the detail named? <b>Unclear</b> is for what the image "
+             "cannot settle.</p>"]
+    for image_id, key in cards:
+        pname = pair_key(image_id, key)
+        radios = "".join(f"<label><input type=radio name='{html.escape(pname)}' value={v} onchange=save()> {v}</label>"
+                         for v in ("yes", "no", "unclear"))
+        parts.append(f"<figure><img loading=lazy src='{_data_url(path_of[image_id], 512)}'><figcaption>"
+                     f"<p>Does this image show: <b>{html.escape(phrase_of[key])}</b>?</p>{radios}</figcaption></figure>")
+    parts.append("<script>" + REVIEW_JS % json.dumps(storage) + "</script>")
+    out = work / f"review-{name}.html"
+    out.write_text("\n".join(parts), encoding="utf-8", newline="")
+    return out
+
+
 def cmd_review(args) -> None:
     work = Path(args.work)
     data = load_set(work, args.name)
+    if getattr(args, "stratified", False):
+        return cmd_review_stratified(args, work, data)
+    if not args.runs:
+        sys.exit("review needs --runs (or --stratified with --ref)")
     runs = load_runs(expand_runs(args.runs, work), args.name)
     if not runs:
         sys.exit(f"none of the --runs files is a run for {args.name!r}")
@@ -756,27 +828,7 @@ def cmd_review(args) -> None:
     if total > args.max_items and not args.force:
         sys.exit(f"{total} items is over --max-items {args.max_items}; lower --audit/--audit-yes/"
                  "--uncaptioned-noes or pass --force")
-    # A fixed shuffled order, so position says nothing of which run or which truth raised it.
-    cards.sort(key=lambda c: (hash_order(args.seed, c[0], c[1])))
-    storage = f"lf-review|{work.resolve().as_posix()}|{args.name}"
-    parts = ["<!doctype html><meta charset=utf-8><title>Is the detail in the image?</title>",
-             "<style>body{font:14px sans-serif;max-width:900px;margin:auto}figure{display:flex;gap:16px;"
-             "border-bottom:1px solid #ccc;padding:12px 0;margin:0}img{width:512px;max-width:60vw;height:auto}"
-             "label{margin-right:14px}#bar{position:sticky;top:0;background:#fff;padding:8px 0;"
-             "border-bottom:2px solid #333}</style>",
-             f"<div id=bar><b>{total} to judge</b> · <span id=done>0</span> judged · "
-             "<button onclick=exp()>Export judgements.json</button></div>",
-             "<p>For each image: does it show the detail named? <b>Unclear</b> is for what the image "
-             "cannot settle.</p>"]
-    for image_id, key in cards:
-        name = pair_key(image_id, key)
-        radios = "".join(f"<label><input type=radio name='{html.escape(name)}' value={v} onchange=save()> {v}</label>"
-                         for v in ("yes", "no", "unclear"))
-        parts.append(f"<figure><img loading=lazy src='{_data_url(path_of[image_id], 512)}'><figcaption>"
-                     f"<p>Does this image show: <b>{html.escape(phrase_of[key])}</b>?</p>{radios}</figcaption></figure>")
-    parts.append("<script>" + REVIEW_JS % json.dumps(storage) + "</script>")
-    out = work / f"review-{args.name}.html"
-    out.write_text("\n".join(parts), encoding="utf-8", newline="")
+    out = write_review_page(work, args.name, args.seed, cards, phrase_of, path_of)
     # Which bucket each pair came from: for the report's weighting, not for the reviewer.
     written = {pair_key(i, k) for i, k in cards}
     save_json(work / f"review-{args.name}-items.json",
@@ -784,6 +836,112 @@ def cmd_review(args) -> None:
                "populations": plan["populations"]})
     print(f"review sheet: {out}")
     print(f"bucket file (do not show to the reviewer): review-{args.name}-items.json")
+
+
+# ── stratified review: judge a random sample per stratum, scale the rates up ────
+
+STRATA = ("AY", "AN", "YN", "NY", "UY")
+SAMPLED_STRATA = ("YN", "NY", "UY")       # the strata a human judges; AY and AN are assumed right
+POP_KEYS = STRATA + ("ref_unsure",)
+
+
+def assign_strata(data: dict, ref_run: dict) -> dict[str, str]:
+    """Pair key -> stratum, from the reference run's answers and the caption/label truth.
+    Captioned: AY (ref yes, truth yes), YN (ref yes, truth no), NY (ref no, truth yes), AN (ref
+    no, truth no). Uncaptioned: UY (ref yes); its no answers are in no stratum and are absent
+    here. A pair the reference cut off or left unsure is `ref_unsure`. Pairs whose image or
+    detail is not in the set, or that the reference did not answer, are absent."""
+    kind = {d["key"]: d["kind"] for d in data["details"]}
+    hits = {r["id"]: r["hits"] for r in data["images"]}
+    out: dict[str, str] = {}
+    for k, ans in ref_run["answers"].items():
+        if "|" not in k:
+            continue
+        image_id, key = k.split("|", 1)
+        if key not in kind or image_id not in hits or key not in hits[image_id]:
+            continue
+        yes = None if is_cutoff(ans) else said_yes(ans.get("logodds"))
+        if yes is None:
+            out[k] = "ref_unsure"
+            continue
+        h = hits[image_id][key]
+        if kind[key] == "captioned":
+            truth = bool(h["caption_hit"]) or bool(h["label_hit"])
+            out[k] = ("AY" if truth else "YN") if yes else ("NY" if truth else "AN")
+        elif yes:
+            out[k] = "UY"
+    return out
+
+
+def strata_populations(data: dict, strata: dict[str, str]) -> dict:
+    """{"overall": {stratum: count}, "per_detail": {detail key: {stratum: count}}}, with
+    `ref_unsure` as a stratum of its own."""
+    per = {d["key"]: dict.fromkeys(POP_KEYS, 0) for d in data["details"]}
+    for pk, s in strata.items():
+        per[pk.split("|", 1)[1]][s] += 1
+    overall = {s: sum(p[s] for p in per.values()) for s in POP_KEYS}
+    return {"overall": overall, "per_detail": per}
+
+
+def parse_per_set(text: str) -> tuple[int, int, int]:
+    try:
+        parts = [int(x) for x in text.split(",")]
+    except ValueError:
+        parts = []
+    if len(parts) != 3 or any(n < 0 for n in parts):
+        sys.exit(f"--per-set must be three counts for YN,NY,UY, like 25,15,10 (got {text!r})")
+    return parts[0], parts[1], parts[2]
+
+
+def stratified_sample(strata: dict[str, str], per_set: tuple[int, int, int], seed: int,
+                      eligible: set[str] | None = None) -> dict[str, str]:
+    """A seeded uniform draw per stratum over all its pairs (all details together): `per_set`
+    pairs from YN, NY and UY (fewer if the stratum is smaller). Sorted before the shuffle, so
+    the same seed gives the same sample whatever order the answers came in. `eligible` limits
+    the pool (a pair whose image file is missing cannot be shown)."""
+    out: dict[str, str] = {}
+    for stratum, n in zip(SAMPLED_STRATA, per_set):
+        pool = sorted(pk for pk, s in strata.items()
+                      if s == stratum and (eligible is None or pk in eligible))
+        random.Random(f"{seed}|strata|{stratum}").shuffle(pool)
+        out.update((pk, stratum) for pk in pool[:n])
+    return out
+
+
+def cmd_review_stratified(args, work: Path, data: dict) -> None:
+    if not args.ref:
+        sys.exit("review --stratified needs --ref (the reference run)")
+    files = expand_runs([args.ref], work)
+    if len(files) != 1:
+        sys.exit(f"--ref {args.ref!r} must match exactly one run file, it matches {len(files)}")
+    refs = load_runs(files, args.name)
+    if not refs:
+        sys.exit(f"--ref {args.ref!r} is not a run for {args.name!r}")
+    ref = refs[0]
+    per_set = parse_per_set(args.per_set)
+    strata = assign_strata(data, ref)
+    pops = strata_populations(data, strata)
+    phrase_of = {d["key"]: d["phrase"] for d in data["details"]}
+    path_of = {r["id"]: r["file_path"] for r in data["images"]}
+    eligible = {pk for pk in strata if Path(path_of[pk.split("|", 1)[0]]).is_file()}
+    sampled = stratified_sample(strata, per_set, args.seed, eligible)
+    print("populations: " + ", ".join(f"{s} {pops['overall'][s]}" for s in POP_KEYS))
+    for s in SAMPLED_STRATA:
+        print(f"  {s}: {sum(1 for v in sampled.values() if v == s)} sampled")
+    total = len(sampled)
+    print(f"total: {total} items")
+    if total > args.max_items and not args.force:
+        sys.exit(f"{total} items is over --max-items {args.max_items}; lower --per-set or pass --force")
+    cards = [tuple(pk.split("|", 1)) for pk in sampled]
+    out = write_review_page(work, args.name, args.seed, cards, phrase_of, path_of)
+    save_json(work / f"review-{args.name}-strata.json",
+              {"ref": ref["file"], "seed": args.seed, "per_set": list(per_set),
+               "sampled": dict(sorted(sampled.items())), "populations": pops})
+    keys_path = work / f"review-{args.name}-keys.txt"
+    keys_path.write_text("".join(f"{pk}\n" for pk in sorted(sampled)), encoding="utf-8", newline="")
+    print(f"review sheet: {out}")
+    print(f"strata file (do not show to the reviewer): review-{args.name}-strata.json")
+    print(f"sampled keys (for `ask --extra-keys`): {keys_path.name}")
 
 
 def hash_order(seed: int, image_id: str, key: str) -> str:
@@ -910,17 +1068,12 @@ def mark(ok: bool | None) -> str:
     return "n/a" if ok is None else ("PASS" if ok else "FAIL")
 
 
-def report_dataset(name: str, data: dict, rank: dict | None, runs: list[dict],
-                   judged: dict[str, str], items: dict | None = None) -> list[str]:
-    truth = truth_table(data, judged)
+def clip_caption_lines(name: str, data: dict, rank: dict | None, truth: dict,
+                       final_verdict: bool = True) -> list[str]:
+    """The CLIP section on the caption/judgement truth. `final_verdict` False leaves the verdict
+    line to the corrected table (stratified mode)."""
     details = data["details"]
-    capt = [d for d in details if d["kind"] == "captioned"]
-    unc = [d for d in details if d["kind"] == "uncaptioned"]
-    ids = {r["id"] for r in data["images"]}
-    n_judged = sum(1 for k in judged if k.split("|", 1)[0] in ids)
-    lines = [f"## {name}", "",
-             f"{len(data['images'])} images, {len(details)} details, {n_judged} judgements applied.", ""]
-
+    lines: list[str] = []
     if rank:
         lines += ["### CLIP text search", "",
                   "Recall of the true positives within the top share of the ranking. Prevalence is "
@@ -954,12 +1107,31 @@ def report_dataset(name: str, data: dict, rank: dict | None, runs: list[dict],
                              + " | ".join(pct(x) for x in rec) + " |")
             verdict_in.append((len(pos), best, ceiling))
         ok, eligible, passing = clip_verdict(verdict_in)
-        lines += ["", f"**CLIP on {name}: {mark(ok)}** — {passing} of {eligible} details with "
-                      f"{CLIP_MIN_POSITIVES}+ positives (and a ceiling that allows it) reach "
-                      f"{CLIP_RECALL_PASS:.0%} top-{CLIP_TOP_FRAC:.0%} recall with their best text form "
-                      f"(pass: {CLIP_DETAIL_SHARE:.0%} of them).", ""]
+        if final_verdict:
+            lines += ["", f"**CLIP on {name}: {mark(ok)}** — {passing} of {eligible} details with "
+                          f"{CLIP_MIN_POSITIVES}+ positives (and a ceiling that allows it) reach "
+                          f"{CLIP_RECALL_PASS:.0%} top-{CLIP_TOP_FRAC:.0%} recall with their best text form "
+                          f"(pass: {CLIP_DETAIL_SHARE:.0%} of them).", ""]
+        else:
+            lines += ["", "(Caption-truth table; the CLIP verdict in stratified mode uses the corrected "
+                          "recall below.)", ""]
     else:
         lines += ["### CLIP text search", "", f"No rank-{name}.json; `rank` was not run.", ""]
+    return lines
+
+
+def report_dataset(name: str, data: dict, rank: dict | None, runs: list[dict],
+                   judged: dict[str, str], items: dict | None = None) -> list[str]:
+    truth = truth_table(data, judged)
+    details = data["details"]
+    capt = [d for d in details if d["kind"] == "captioned"]
+    unc = [d for d in details if d["kind"] == "uncaptioned"]
+    ids = {r["id"] for r in data["images"]}
+    n_judged = sum(1 for k in judged if k.split("|", 1)[0] in ids)
+    lines = [f"## {name}", "",
+             f"{len(data['images'])} images, {len(details)} details, {n_judged} judgements applied.", ""]
+
+    lines += clip_caption_lines(name, data, rank, truth)
 
     audits = None
     if capt:
@@ -1066,6 +1238,323 @@ def report_dataset(name: str, data: dict, rank: dict | None, runs: list[dict],
     return lines
 
 
+# ── stratified report ──────────────────────────────────────────────────────────
+
+
+def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float] | None:
+    """The 95% Wilson score interval for k successes in n trials; None when n is 0."""
+    if n <= 0:
+        return None
+    p = k / n
+    d = 1 + z * z / n
+    centre = (p + z * z / (2 * n)) / d
+    half = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / d
+    return max(0.0, centre - half), min(1.0, centre + half)
+
+
+def stratum_rates(sampled: dict[str, str], judged: dict[str, str]) -> dict[str, dict | None]:
+    """Per sampled stratum: judged yes / judged yes-or-no, with its Wilson interval. `unclear`
+    and unjudged pairs are left out; a stratum with no judged pair has rate None."""
+    out: dict[str, dict | None] = {}
+    for stratum in SAMPLED_STRATA:
+        js = [judged[pk] for pk, st in sampled.items() if st == stratum and judged.get(pk) in ("yes", "no")]
+        w = wilson(js.count("yes"), len(js))
+        out[stratum] = None if w is None else {"p": js.count("yes") / len(js), "lo": w[0], "hi": w[1],
+                                               "n": len(js), "k": js.count("yes")}
+    return out
+
+
+def _rate_triple(rate: dict | None, pop: int) -> tuple[float, float, float] | None:
+    """(p, lo, hi) for a stratum; an empty stratum needs no rate; an unmeasured one gives None."""
+    if pop == 0:
+        return 0.0, 0.0, 0.0
+    return None if rate is None else (rate["p"], rate["lo"], rate["hi"])
+
+
+def _ref_point(pops: dict, pyn: float, pny: float) -> dict:
+    tp = pops["AY"] + pyn * pops["YN"]
+    fn = pny * pops["NY"]
+    fp = (1 - pyn) * pops["YN"]
+    tn = pops["AN"] + (1 - pny) * pops["NY"]
+    return {"tp": tp, "fn": fn, "fp": fp, "tn": tn,
+            "recall": tp / (tp + fn) if tp + fn > 0 else None,
+            "false_yes": fp / (fp + tn) if fp + tn > 0 else None}
+
+
+def ref_expected(pops: dict, r_yn: dict | None, r_ny: dict | None) -> dict | None:
+    """The reference run's expected counts and rates over the captioned details pooled, from the
+    stratum populations (`AY`, `AN`, `YN`, `NY`) and the judged rates of YN and NY. Agreed pairs
+    (AY, AN) are taken as right. The ranges are the min and max over the four corners of the
+    (p_YN, p_NY) Wilson intervals. None when a needed rate was not measured."""
+    yn, ny = _rate_triple(r_yn, pops["YN"]), _rate_triple(r_ny, pops["NY"])
+    if yn is None or ny is None:
+        return None
+    out = _ref_point(pops, yn[0], ny[0])
+    corners = [_ref_point(pops, a, b) for a in yn[1:] for b in ny[1:]]
+    for key in ("recall", "false_yes"):
+        vals = [c[key] for c in corners if c[key] is not None]
+        out[key + "_range"] = (min(vals), max(vals)) if vals else None
+    return out
+
+
+def stratum_truth(stratum: str | None, r_yn: dict | None, r_ny: dict | None) -> float | None:
+    """The expected truth of a pair from its reference stratum: AY 1, AN 0, YN p_YN, NY p_NY;
+    None for a pair in no stratum (or with a rate nobody measured)."""
+    if stratum == "AY":
+        return 1.0
+    if stratum == "AN":
+        return 0.0
+    if stratum == "YN":
+        return None if r_yn is None else r_yn["p"]
+    if stratum == "NY":
+        return None if r_ny is None else r_ny["p"]
+    return None
+
+
+def other_run_on_judged(run: dict, ref_run: dict, sampled: dict[str, str],
+                        judged: dict[str, str]) -> dict[str, dict]:
+    """By stratum, over the judged (yes/no) sampled pairs this run answered (cut-offs left out):
+    n, how many it got right, and how many the reference got right on the same pairs. An unsure
+    answer is not a yes."""
+    out = {s: {"n": 0, "right": 0, "ref_right": 0} for s in SAMPLED_STRATA}
+    for pk, st in sampled.items():
+        j = judged.get(pk)
+        ans = run["answers"].get(pk)
+        if j not in ("yes", "no") or ans is None or is_cutoff(ans):
+            continue
+        row = out[st]
+        row["n"] += 1
+        row["right"] += (said_yes(ans["logodds"]) is True) == (j == "yes")
+        ref_yes = said_yes((ref_run["answers"].get(pk) or {}).get("logodds"))
+        row["ref_right"] += ref_yes is not None and ref_yes == (j == "yes")
+    return out
+
+
+def other_run_expected(data: dict, run: dict, strata: dict[str, str], judged: dict[str, str],
+                       r_yn: dict | None, r_ny: dict | None) -> dict:
+    """Expected metrics of a non-reference run over the captioned pairs it answered. t = the
+    judgement if judged yes/no, else the pair's stratum truth; a pair in no stratum, a judged
+    `unclear` and a cut-off answer are excluded; another unsure answer counts as no."""
+    kind = {d["key"]: d["kind"] for d in data["details"]}
+    ids = {r["id"] for r in data["images"]}
+    tp = fn = fp = tn = 0.0
+    used = excluded = 0
+    for pk, ans in run["answers"].items():
+        if "|" not in pk:
+            continue
+        image_id, key = pk.split("|", 1)
+        if kind.get(key) != "captioned" or image_id not in ids or is_cutoff(ans):
+            continue
+        j = judged.get(pk)
+        if j in ("yes", "no"):
+            t = 1.0 if j == "yes" else 0.0
+        elif j == "unclear":
+            t = None
+        else:
+            t = stratum_truth(strata.get(pk), r_yn, r_ny)
+        if t is None:
+            excluded += 1
+            continue
+        used += 1
+        if said_yes(ans["logodds"]) is True:
+            tp += t
+            fp += 1 - t
+        else:
+            fn += t
+            tn += 1 - t
+    return {"tp": tp, "fn": fn, "fp": fp, "tn": tn, "used": used, "excluded": excluded,
+            "recall": tp / (tp + fn) if tp + fn > 0 else None,
+            "false_yes": fp / (fp + tn) if fp + tn > 0 else None}
+
+
+def expected_truths(data: dict, key: str, image_ids, judged: dict[str, str], strata: dict[str, str],
+                    r_yn: dict | None, r_ny: dict | None) -> dict[str, float]:
+    """Image id -> expected truth for one captioned detail: the judgement if judged yes/no (an
+    `unclear` image is left out), else the stratum truth, else the caption truth."""
+    hits = {r["id"]: r["hits"][key] for r in data["images"] if key in r["hits"]}
+    out: dict[str, float] = {}
+    for i in image_ids:
+        pk = pair_key(i, key)
+        j = judged.get(pk)
+        if j == "unclear" or i not in hits:
+            continue
+        if j in ("yes", "no"):
+            out[i] = 1.0 if j == "yes" else 0.0
+            continue
+        t = stratum_truth(strata.get(pk), r_yn, r_ny)
+        out[i] = t if t is not None else float(bool(hits[i]["caption_hit"]) or bool(hits[i]["label_hit"]))
+    return out
+
+
+def corrected_topk_recall(scores: dict[str, float], t: dict[str, float], frac: float) -> float | None:
+    """Sum of the expected truth in the top `frac` of the ranking over the sum of it in all of
+    it; None when the expected positives sum to zero."""
+    tt = {i: v for i, v in t.items() if i in scores}
+    total = sum(tt.values())
+    if total <= 0:
+        return None
+    k = max(1, math.ceil(round(frac * len(scores), 9)))
+    top = sorted(scores, key=lambda i: (-scores[i], i))[:k]
+    return sum(tt.get(i, 0.0) for i in top) / total
+
+
+def pct1(x: float | None) -> str:
+    return "-" if x is None else f"{x:.1%}"
+
+
+def rate_text(rate: dict | None) -> str:
+    if rate is None:
+        return "not measured (nothing judged)"
+    return f"{pct1(rate['p'])} ({rate['k']} of {rate['n']} judged; 95% interval {pct1(rate['lo'])} to {pct1(rate['hi'])})"
+
+
+def _straddles(rng: tuple[float, float] | None, mark_at: float) -> bool:
+    return rng is not None and rng[0] < rng[1] and rng[0] <= mark_at <= rng[1]
+
+
+def report_stratified(name: str, data: dict, rank: dict | None, runs: list[dict], judged: dict[str, str],
+                      strata_file: dict, ref_run: dict) -> list[str]:
+    """One dataset's report from its stratified review (see `cmd_review_stratified`)."""
+    details = data["details"]
+    capt = [d for d in details if d["kind"] == "captioned"]
+    unc = [d for d in details if d["kind"] == "uncaptioned"]
+    sampled = strata_file["sampled"]
+    strata = assign_strata(data, ref_run)
+    pops = strata_populations(data, strata)
+    rates = stratum_rates(sampled, judged)
+    r_yn, r_ny, r_uy = rates["YN"], rates["NY"], rates["UY"]
+    n_sampled = {s: sum(1 for v in sampled.values() if v == s) for s in SAMPLED_STRATA}
+    labels: dict[int, str] = {}
+    seen: Counter = Counter()
+    for run in [ref_run] + runs:
+        base = f"{run['meta']['model']} ({'thinking' if run['meta']['thinking'] else 'no thinking'})"
+        seen[base] += 1
+        labels[id(run)] = base if seen[base] == 1 else f"{base} #{seen[base]}"
+    ref_label = labels[id(ref_run)]
+    lines = [f"## {name} (stratified)", "",
+             f"Reference run: {ref_label}, seed {strata_file.get('seed')}. {len(sampled)} pairs were "
+             f"sampled and judged by a human; rates below come from the yes/no judgements of those "
+             "pairs only (unclear and unjudged are left out).", "",
+             "### Strata", "",
+             "Each pair is put in a stratum by the reference answer (yes is log-odds of 0 or more) and "
+             "the caption/label truth. AY and AN (they agree) are assumed right and not judged. A "
+             "pair the reference cut off or left unsure is in no stratum. The reference's no "
+             "answers on uncaptioned details are not sampled.", "",
+             "| stratum | population | sampled | judged yes/no | judged yes | rate (95% interval) |",
+             "|---|---:|---:|---:|---:|---|"]
+    for s in STRATA:
+        if s in SAMPLED_STRATA:
+            r = rates[s]
+            lines.append(f"| {s} | {pops['overall'][s]} | {n_sampled[s]} | {r['n'] if r else 0} | "
+                         f"{r['k'] if r else 0} | "
+                         f"{'-' if r is None else pct1(r['p']) + ' (' + pct1(r['lo']) + ' to ' + pct1(r['hi']) + ')'} |")
+        else:
+            lines.append(f"| {s} | {pops['overall'][s]} | - | - | - | assumed |")
+    lines += [f"| reference unsure / cut off | {pops['overall']['ref_unsure']} | - | - | - | excluded |", "",
+              "| detail | AY | AN | YN | NY | UY | unsure |", "|---|---:|---:|---:|---:|---:|---:|"]
+    for d in details:
+        p = pops["per_detail"][d["key"]]
+        lines.append(f"| {d['phrase']} | " + " | ".join(str(p[s]) for s in POP_KEYS) + " |")
+    lines.append("")
+
+    # reference run, captioned details pooled
+    o = pops["overall"]
+    lines += [f"### Reference run: {ref_label}", "",
+              "Captioned details pooled, expected counts: TP = AY + p_YN x YN, FN = p_NY x NY, "
+              "FP = (1 - p_YN) x YN, TN = AN + (1 - p_NY) x NY. Agreed pairs are assumed right, so "
+              "recall is an upper bound if some AN pairs hide positives; the reference's unsure pairs "
+              "are excluded.", "",
+              f"- p_YN: {rate_text(r_yn)}", f"- p_NY: {rate_text(r_ny)}"]
+    e = ref_expected(o, r_yn, r_ny)
+    if e is None:
+        lines += ["", "Not computed: YN or NY has pairs but none was judged yes/no.", ""]
+    else:
+        rr, fr = e["recall_range"], e["false_yes_range"]
+        ok = run_verdict(e)
+        lines += ["", f"Expected counts: TP {e['tp']:.1f}, FN {e['fn']:.1f}, FP {e['fp']:.1f}, TN {e['tn']:.1f}.",
+                  f"- recall {pct1(e['recall'])} (interval {pct1(rr[0]) if rr else '-'} to {pct1(rr[1]) if rr else '-'})",
+                  f"- false-yes {pct1(e['false_yes'])} (interval {pct1(fr[0]) if fr else '-'} to {pct1(fr[1]) if fr else '-'})",
+                  "", f"**{ref_label} on {name}: {mark(ok)}** — recall {pct1(e['recall'])} (need "
+                      f"{RUN_RECALL_PASS:.0%}), false-yes {pct1(e['false_yes'])} (at most "
+                      f"{RUN_FALSE_YES_MAX:.0%}), on the point estimates."]
+        if _straddles(rr, RUN_RECALL_PASS):
+            lines.append(f"Note: the recall interval straddles the {RUN_RECALL_PASS:.0%} mark; the verdict is not settled.")
+        if _straddles(fr, RUN_FALSE_YES_MAX):
+            lines.append(f"Note: the false-yes interval straddles the {RUN_FALSE_YES_MAX:.0%} mark; the verdict is not settled.")
+        lines.append("")
+
+    # every other run
+    for run in runs:
+        label = labels[id(run)]
+        lines += [f"### Run: {label}", "",
+                  "(a) On the judged pairs this run also answered: how many it got right (its yes/no "
+                  "against the judgement; unsure counts as no; cut-offs left out), next to the "
+                  "reference on the same pairs. This is the clean comparison.", "",
+                  f"| stratum | judged and answered | {label} right | reference right |",
+                  "|---|---:|---:|---:|"]
+        on = other_run_on_judged(run, ref_run, sampled, judged)
+        for s in SAMPLED_STRATA:
+            lines.append(f"| {s} | {on[s]['n']} | {on[s]['right']} | {on[s]['ref_right']} |")
+        x = other_run_expected(data, run, strata, judged, r_yn, r_ny)
+        lines += ["", "(b) Approximation, expected metrics over the captioned pairs it answered. The "
+                      "truth of a pair is its judgement if judged, else its reference stratum "
+                      "(AY 1, AN 0, YN p_YN, NY p_NY); pairs in no stratum are excluded. It assumes "
+                      "the run's answers are independent of the truth within a reference stratum, "
+                      "except on judged pairs, and a sampled run's pairs over-represent caption hits.", "",
+                  f"Pairs used {x['used']}, excluded {x['excluded']}. Expected: TP {x['tp']:.1f}, "
+                  f"FN {x['fn']:.1f}, FP {x['fp']:.1f}, TN {x['tn']:.1f}.",
+                  f"**{label} on {name} (approximate): {mark(run_verdict(x))}** — recall "
+                  f"{pct1(x['recall'])} (need {RUN_RECALL_PASS:.0%}), false-yes {pct1(x['false_yes'])} "
+                  f"(at most {RUN_FALSE_YES_MAX:.0%}).", ""]
+
+    # uncaptioned details
+    if unc:
+        lines += ["### Uncaptioned details", "",
+                  f"Precision of the reference's yes answers (UY): {rate_text(r_uy)}. UY population "
+                  f"{o['UY']}. Recall is not measured: the reference's no answers on these details "
+                  "were not sampled.", ""]
+
+    # CLIP
+    lines += ["### CLIP text search", ""]
+    if not rank:
+        lines += [f"No rank-{name}.json; `rank` was not run.", ""]
+    else:
+        lines += ["Caption-truth table (judgements applied):", ""]
+        lines += clip_caption_lines(name, data, rank, truth_table(data, judged), final_verdict=False)
+        lines += ["Corrected recall: the truth of an image is its judgement if judged, else its "
+                  "reference stratum (AY 1, AN 0, YN p_YN, NY p_NY), else the caption truth; recall at a "
+                  "share is the expected positives in the top of the ranking over all expected positives. "
+                  f"A detail is eligible with {CLIP_MIN_POSITIVES}+ expected positives and a ceiling "
+                  f"(top {CLIP_TOP_FRAC:.0%} page) of at least {CLIP_RECALL_PASS:.0%}.", "",
+                  "| detail | expected positives | text form | " + " | ".join(f"top {f:.0%}" for f in TOP_FRACS) + " |",
+                  "|---|---:|---|" + "---:|" * len(TOP_FRACS)]
+        verdict_in = []
+        for d in capt:
+            if d["key"] not in rank["scores"]:
+                continue
+            best, npos, ceiling = None, 0.0, None
+            for form in TEXT_FORMS:
+                sc = rank["scores"][d["key"]][form]
+                t = expected_truths(data, d["key"], sc.keys(), judged, strata, r_yn, r_ny)
+                npos = sum(t.values())
+                ceiling = clip_ceiling(npos, len(sc))
+                rec = [corrected_topk_recall(sc, t, f) for f in TOP_FRACS]
+                r20 = corrected_topk_recall(sc, t, CLIP_TOP_FRAC)
+                if r20 is not None and (best is None or r20 > best):
+                    best = r20
+                note = ""
+                if npos >= CLIP_MIN_POSITIVES and ceiling is not None and ceiling < CLIP_RECALL_PASS:
+                    note = f" (excluded: ceiling {pct(ceiling)})"
+                lines.append(f"| {d['phrase']}{note} | {npos:.1f} | {form} | " + " | ".join(pct(x) for x in rec) + " |")
+            verdict_in.append((npos, best, ceiling))
+        ok, eligible, passing = clip_verdict(verdict_in)
+        lines += ["", f"**CLIP on {name} (corrected): {mark(ok)}** — {passing} of {eligible} details with "
+                      f"{CLIP_MIN_POSITIVES}+ expected positives (and a ceiling that allows it) reach "
+                      f"{CLIP_RECALL_PASS:.0%} top-{CLIP_TOP_FRAC:.0%} recall with their best text form "
+                      f"(pass: {CLIP_DETAIL_SHARE:.0%} of them).", ""]
+    return lines
+
+
 def cmd_report(args) -> None:
     work = Path(args.work)
     judged = load_json(Path(args.judged), {}) if args.judged else {}
@@ -1081,7 +1570,18 @@ def cmd_report(args) -> None:
         rank = load_json(work / f"rank-{name}.json", None)
         items = load_json(work / f"review-{name}-items.json", None)
         runs = load_runs(run_files, name)
-        lines += report_dataset(name, data, rank, runs, judged, items)
+        strata_file = load_json(work / f"review-{name}-strata.json", None) if args.stratified else None
+        if strata_file is None:
+            if args.stratified:
+                print(f"note: no review-{name}-strata.json; {name} is reported the ordinary way")
+            lines += report_dataset(name, data, rank, runs, judged, items)
+            continue
+        ref_path = work / strata_file["ref"]
+        ref = load_runs([str(ref_path)], name) if ref_path.is_file() else []
+        if not ref:
+            sys.exit(f"the reference run {strata_file['ref']} of {name} is not in {work}")
+        lines += report_stratified(name, data, rank, [r for r in runs if r["file"] != ref[0]["file"]],
+                                   judged, strata_file, ref[0])
     out = work / "report.md"
     out.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="")
     print(f"wrote {out}")
@@ -1127,13 +1627,18 @@ def main() -> None:
                    help="thinking: tokens for the cut-off retry (default 4 x the thinking cap)")
     p.add_argument("--redo-unsure", action="store_true",
                    help="ask again the cached answers that have no log-odds (unsure or cut off)")
+    p.add_argument("--extra-keys", help="a file of imageid|detailkey lines, asked on top of the plan")
     p.add_argument("--force-meta", action="store_true",
                    help="resume a cache made with a different image side, sample, hits cap or seed")
 
     p = sub.add_parser("review")
     p.add_argument("--name", required=True)
     p.add_argument("--work", required=True)
-    p.add_argument("--runs", nargs="+", required=True, help="cache files, globs or bare names (relative to --work)")
+    p.add_argument("--runs", nargs="+", help="cache files, globs or bare names (relative to --work)")
+    p.add_argument("--stratified", action="store_true",
+                   help="judge a random sample per stratum of the --ref run against the caption truth")
+    p.add_argument("--ref", help="with --stratified: the reference run (a file, glob or bare name)")
+    p.add_argument("--per-set", default="25,15,10", help="with --stratified: pairs from YN,NY,UY")
     p.add_argument("--audit", type=int, default=10, help="agreed-no pairs per captioned detail")
     p.add_argument("--audit-yes", type=int, default=10, help="agreed-yes pairs per captioned detail")
     p.add_argument("--uncaptioned-noes", type=int, default=30)
@@ -1146,6 +1651,8 @@ def main() -> None:
     p.add_argument("--work", required=True)
     p.add_argument("--runs", nargs="+")
     p.add_argument("--judged")
+    p.add_argument("--stratified", action="store_true",
+                   help="datasets with a review-NAME-strata.json are reported from their strata")
 
     args = ap.parse_args()
     {"pick": cmd_pick, "build": cmd_build, "rank": cmd_rank, "ask": cmd_ask,

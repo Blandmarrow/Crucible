@@ -101,3 +101,34 @@ These are decision 21's amendments for the follow-up batches about what the chat
   **the user confirmed it on 2026-12-12**, and kept every other action off `all`: scoring,
   captioning, the caption check, upscaling and the two file actions run jobs, take snapshots
   or delete files, and stay on their own findings.
+- **2026-12-14, by the user: batch G, the measurement first.** The design the user
+  approved on 2026-12-12 to 2026-12-14 for how G begins, rulings 4 and 7 of 2026-12-10.
+  Before any app code, a measurement on real images shows how well a CLIP text search ranks
+  the images that show a detail, and how well a vision model's yes/no answer finds them, as
+  phase 5a measured before the caption check (`docs/dev/analyst/caption-agreement.md`).
+  It is built in G1 after this docs PR, G0 (the boxes are in `docs/dev/roadmap.md` under M12):
+  1. **The truth is the captions plus the user's review.** A caption that mentions the
+     detail counts as a yes. The user then judges every image where a model and the
+     captions disagree, and a random sample of images where both say no, to catch what the
+     captions left out.
+  2. **Two datasets, read-only**: `test2`, the 804 captioned frames of production's
+     Anime-2000s, whose captions are **not hand-reviewed**, so the review carries more of
+     the truth there; and Warcraft's 661 captioned images, hand-reviewed but for the 65
+     undead ones. **Warcraft's labels are partial** (VFX on 81, Gore on 24), so a labelled
+     image counts as a yes and an unlabelled one proves nothing. Anime-2000s has stored
+     CLIP vectors; Warcraft has none, so the script computes them the app's way.
+  3. **Two models**: Gemma 4 31B with thinking off on every image, and Qwen 4 35B-A3B with
+     thinking on a seeded sample per detail (its caption or label hits, up to 50, plus
+     random others up to 150), since a thinking model takes about ten times as long.
+  4. **Details the captions rarely mention are in** (a watermark, text, a signature),
+     since those are what G is for. The user judges every model yes on them, plus a
+     random sample of its noes.
+  5. **The user approves the detail list before anything runs**: about 12 phrases, each
+     with its synonyms, picked from what the captions mention, plus 2 or 3 uncaptioned ones.
+  6. **The pass mark, fixed before the run**: CLIP passes if, for at least 3 of every 4
+     details, the top 20% of its ranking holds at least 90% of the true matches. A vision
+     model passes if, pooled over the details, it catches at least 80% of the true matches
+     and says yes to at most 5% of the images without the detail. Each model gets its own
+     verdict, and both parts must hold on both datasets.
+  7. **G's app design waits for the verdict**: the CLIP search, the job on the caption
+     check's machinery and the label are planned after the user rules on the results.

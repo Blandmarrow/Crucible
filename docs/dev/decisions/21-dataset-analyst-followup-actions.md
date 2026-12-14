@@ -132,3 +132,20 @@ These are decision 21's amendments for the follow-up batches about what the chat
      verdict, and both parts must hold on both datasets.
   7. **G's app design waits for the verdict**: the CLIP search, the job on the caption
      check's machinery and the label are planned after the user rules on the results.
+
+  Changed on 2026-12-14 by the user, after Gemma 4 31B's run and before any judgement
+  (record: `docs/dev/analyst/look-for-measurement.md`):
+  8. **The review is capped at 100 judgements**, not every disagreement: Gemma's run left
+     about 1,900 images to judge. A random sample per stratum is judged instead and scaled
+     up. Gemma, asked about every image, defines the strata. Per dataset: **25** where it
+     said yes and the caption is silent, **15** where it said no and the caption says yes,
+     and **10** of its yeses on the uncaptioned details. Qwen is asked about the same 100,
+     so both models are scored on the same judged truth.
+  9. **What 100 cannot measure is stated, not estimated**: the pairs Gemma and the caption
+     agree on are taken as right, so recall is an upper bound for matches the captions
+     left out; the model numbers are pooled over the details, each rate with a 95% Wilson
+     interval; and for the uncaptioned details only the precision of Gemma's yeses is
+     measured, not recall.
+  10. **The uncaptioned details are out of the pooled verdict**: their truth is a sample,
+      so they are reported on their own. The pass mark is otherwise unchanged and applies
+      to the point estimates, with the interval shown beside each.

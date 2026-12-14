@@ -299,7 +299,8 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
     2026-12-12): the vision check is a gate, and an easy one. Measurement designed with
     the user on 2026-12-12 to 2026-12-14 (rulings: decision 21's batch G amendment, in
     `docs/dev/decisions/21-dataset-analyst-followup-actions.md`):
-    - [ ] G0, the batch G amendment and these boxes.
+    - [x] G0, the batch G amendment and these boxes: PR #255 into `feat/analyst`,
+      2026-12-14.
     - [ ] G1, the measurement, with no app code: a new script, look_for.py, on `test2`
       and Warcraft, the detail list approved by the user first, Gemma 4 31B on every image
       and Qwen 4 on a sample, the user's review of the disagreements, the report and the

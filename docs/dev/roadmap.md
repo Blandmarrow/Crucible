@@ -305,8 +305,9 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
     - [ ] G1, the measurement, with no app code (record:
       `docs/dev/analyst/look-for-measurement.md`), in two PRs, paused between them at the
       user's call of 2026-12-14:
-      - [ ] G1a, `backend/scripts/look_for.py` and its tests, the detail list, the CLIP
-        ranking, Gemma 4 31B on every image of both sets, and Qwen 4's sample on `test2`.
+      - [x] G1a, `backend/scripts/look_for.py` and its tests, the detail list, the CLIP
+        ranking, Gemma 4 31B on every image of both sets, and Qwen 4's sample on `test2`:
+        PR #256 into `feat/analyst`, 2026-12-14.
       - [ ] G1b, Qwen 4's sample on Warcraft, Qwen on the 100 review images, the user's
         review of those 100, the report, and the user's verdict.
     - [ ] G2 onward, the app: planned after the verdict.

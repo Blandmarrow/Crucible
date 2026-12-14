@@ -331,12 +331,15 @@ def test_expand_runs_globs_relative_to_work(tmp_path):
 
 
 def test_adjusted_recall_arithmetic():
-    audits = {"a": {"no_judged": 10, "no_yes": 2, "pop_no": 50},    # 20% of 50 = 10 hidden
-              "b": {"no_judged": 4, "no_yes": 1, "pop_no": 20},     # 25% of 20 = 5 hidden
-              "c": {"no_judged": 0, "no_yes": 0, "pop_no": 99}}     # nothing judged: adds none
+    audits = {"a": {"no_judged": 10, "no_yes": 2, "pop_no": 50,     # 20% of the 40 unjudged = 8 hidden
+                    "yes_judged": 10, "yes_no": 1, "pop_yes": 30},  # 10% of the 20 unjudged = 2 false
+              "b": {"no_judged": 4, "no_yes": 1, "pop_no": 20,      # 25% of 16 = 4 hidden
+                    "yes_judged": 0, "yes_no": 0, "pop_yes": 9},    # nothing judged: adds none
+              "c": {"no_judged": 0, "no_yes": 0, "pop_no": 99,
+                    "yes_judged": 0, "yes_no": 0, "pop_yes": 0}}
     adj, hidden = lf.adjusted_recall(tp=45, pos=60, audits=audits)
-    assert hidden == pytest.approx(15.0)
-    assert adj == pytest.approx(45 / 75)
+    assert hidden == pytest.approx(12.0)
+    assert adj == pytest.approx((45 - 2) / (60 - 2 + 12))
 
 
 def test_audit_stats_and_report_lines():

@@ -865,12 +865,20 @@ def audit_stats(data: dict, items_file: dict, judged: dict[str, str]) -> dict[st
 
 
 def adjusted_recall(tp: int, pos: int, audits: dict[str, dict]) -> tuple[float | None, float]:
-    """Pooled recall corrected for positives the caption missed: estimated hidden positives =
-    hidden-positive rate x agreed-no population, summed per detail (a detail with no judged
-    audit adds none). Returns (TP / (positives + hidden), hidden)."""
-    hidden = sum(a["no_yes"] / a["no_judged"] * a["pop_no"] for a in audits.values() if a["no_judged"])
-    denom = pos + hidden
-    return (tp / denom if denom else None), hidden
+    """Pooled recall corrected by the audits, per detail, over the pairs nobody judged (the
+    judged ones already carry their judgement in `tp` and `pos`):
+    - hidden positives = hidden-positive rate x the unjudged agreed-no pairs; the model said
+      no to them, so they join the positives and not the hits;
+    - false truths = false-truth rate x the unjudged agreed-yes pairs; the model said yes and
+      the caption agreed, so they leave both the hits and the positives.
+    A detail with no judged audit on a side adds nothing on that side. Returns
+    (adjusted recall, hidden positives)."""
+    hidden = sum(a["no_yes"] / a["no_judged"] * max(0, a["pop_no"] - a["no_judged"])
+                 for a in audits.values() if a["no_judged"])
+    false_truth = sum(a["yes_no"] / a["yes_judged"] * max(0, a["pop_yes"] - a["yes_judged"])
+                      for a in audits.values() if a.get("yes_judged"))
+    denom = pos - false_truth + hidden
+    return ((tp - false_truth) / denom if denom > 0 else None), hidden
 
 
 def estimate_uncaptioned(pop_yes: int, yes_judged_yes: int, yes_judged: int,
@@ -1007,7 +1015,7 @@ def report_dataset(name: str, data: dict, rank: dict | None, runs: list[dict],
             adj, hidden = adjusted_recall(p["tp"], p["pos"], audits)
             lines += [f"Audit-adjusted pooled recall: {pct(adj)} (hidden positives estimated at "
                       f"{hidden:.1f}; positives {p['pos']}, found {p['tp']}). Not the verdict: audited "
-                      "pairs judged yes are already among the positives, so this errs low.", ""]
+                      "rates are scaled over the unjudged agreed pairs only.", ""]
 
     if unc:
         lines += ["### Uncaptioned details: estimates from a judged sample", "",

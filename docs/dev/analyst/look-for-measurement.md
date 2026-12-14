@@ -96,10 +96,13 @@ give.
 |---|---|---|---|---|
 | Gemma 4 31B, thinking off (LM Studio), every image, `test2` | 12,060 | 0 | 0 | 0.23 s |
 | Gemma 4 31B, the same, Warcraft | 9,915 | 0 | 0 | 0.30 s |
+| Qwen 4 Q8, thinking (Strata), sample, `test2` | 2,250 | 0 | 0 | 1.09 s |
+| Qwen 4 Q8, the same, Warcraft | 20 of 2,250 (the dry run) | 0 | 0 | 1.02 s |
 
 Qwen 4 Q8 runs through Strata with vision on at a 32k context, thinking on, on a seeded
 sample: per detail, the images with a caption or label hit (up to 50) plus random others up
-to 150. That is 2,250 questions per set.
+to 150. That is 2,250 questions per set. No answer needed the cut-off retry: Qwen 4 thinks
+briefly enough for this question that it took about 1 s, not the 3 s planned.
 
 **Before the review, CLIP looks far from the bar.** Scored against the captions alone, only 2
 of 12 details on `test2` (blood and a gun) and none of 11 on Warcraft hold 90% of their matches

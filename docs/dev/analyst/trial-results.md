@@ -1,132 +1,11 @@
 # Model trial results
 
-**Status: living.** What the analyst trials found: the results table per model and date,
-batch D's four-run results, and the observations that changed the prompt. Moved word for
-word out of [trials.md](trials.md) on 2026-12-11, when that file outgrew its word budget;
-it keeps how the trial script runs, what passes and the history recall trial. The family
-hub is [../analyst.md](../analyst.md).
-
-## Results
-
-The `tools` conversation came in phase 3f, two `actions-*` ones in phase 4e,
-`actions-check` in 5b-5, the two `settings-*` ones in batch C, and `filter-link` and
-`breakdown` in batch B; earlier runs have no result for them.
-
-| Date | Model | Max tokens | rank | note-decision | note-remove | settings-set | settings-dismiss | tools | filter-link | breakdown | actions-caption | actions-score | actions-check | Notes |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| 2026-11-19 | Gemini 2.5 Flash (OpenAI-compatible endpoint) | 16,000 | pass | pass | pass | — | — | — | — | — | — | — | — | Hidden reasoning: about 500 output tokens for a short ranked answer |
-| 2026-11-19 | Qwen 3.8 27B, local (LM Studio, `qwen3.8-27b`) | 16,000 | pass | pass | pass | — | — | — | — | — | — | — | — | Three valid references in `rank`; 19 s for the first reply, about 2 s for the short ones, on one desktop GPU |
-| 2026-11-19 | Qwen 3.8 27B, LM Studio, tools offered (phase 3d) | 16,000 | pass | pass | pass | — | — | — | — | — | — | — | — | Probe passed in 1.9 s. No tool called: each reply answered from the context in one call, about 2,660 tokens in with the five tool schemas against about 1,340 without them |
-| 2026-11-19 | Gemini 2.5 Flash, after phase 3a's prompt | 16,000 | pass | pass | pass | — | — | — | — | — | — | — | — | `rank` names the real fix, the Gallery page's "Review or upscale them", and no page that does not exist |
-| 2026-11-19 | Qwen 3.8 27B, LM Studio, phase 3f | 16,000 | pass | pass | pass | — | — | pass | — | — | — | — | — | The first live replies to call a tool. In `tools` it called `sample_captions` and described the captions it read: two empty, two of one or two words, four tag-style with the trigger word first, all true. It also called `sample_captions` unasked in `note-decision`. About 5,600 tokens in for a reply with one tool round |
-| 2026-11-19 | Gemini 2.5 Flash, phase 3f | 16,000 | — | — | — | — | — | — | — | — | — | — | — | Probe passed in 1.8 s, then every conversation got a 429: the free tier's quota was spent by the day's runs. Not a result |
-| 2026-12-06 | Qwen 3.8 27B, LM Studio, phase 4e | 16,000 | pass | pass | pass | — | — | pass | — | — | pass | pass | — | The first run with the actions prompt. No action proposed unasked. About 3,000 tokens in for a reply with no tool round, 6,200 with one |
-| 2026-12-06 | Gemini 2.5 Flash, phase 4e | 16,000 | pass | pass | pass | — | — | pass | — | — | fail | pass | — | Probe passed in 5.6 s. `actions-caption` wrote `caption_uncaptioned` with no finding id, which the parser then dropped (see § Observations) |
-| 2026-12-06 | Qwen 3.8 27B, after the bare-action fix | 16,000 | pass | pass | pass | — | — | pass | — | — | pass | pass | — | In `tools` it proposed `caption_uncaptioned` unasked, and misread the captions it had fetched (see § Observations) |
-| 2026-12-06 | Gemini 2.5 Flash, after the bare-action fix | 16,000 | pass | pass | pass | — | — | pass | — | — | pass | pass | — | Wrote the finding id this time, as `[[finding:uncaptioned]]` |
-| 2026-12-08 | Qwen 4 35B-A3B, local (Strata, `qwen4-35b-a3b-ud-q4_k_xl`), 5b-5 | 4,096 | pass | pass | pass | — | — | pass | — | — | pass | pass | fail | Probe passed in 0.6 s. `actions-check` pushed back instead of proposing: a vision check on 16 px images would be weak, so upscale first, and it would add the action if asked again. No reply needed more than 471 tokens out |
-| 2026-12-08 | Qwen 4 35B-A3B, Strata, four more runs | 16,000 | pass | pass | pass | — | — | pass | — | — | pass | pass | pass | 7 of 7 in each. About 1 to 3 s a reply. Unasked actions in `rank` and `tools` in most runs, and unasked notes (see § Observations); five failed tool calls, each retried correctly |
-| 2026-12-10 | Gemini 2.5 Flash, batch C | 16,000 | pass | pass | pass | pass | pass | pass | — | — | pass | pass | pass | 9 of 9, probe passed in 6.7 s. `settings-set` proposed exactly the two values asked for; `settings-dismiss` proposed `dismiss short_captions` with the user's reason. No `set` or `dismiss` line in any other conversation |
-| 2026-12-11 | Gemini 2.5 Flash, batch B | 16,000 | pass | pass | pass | pass | fail | pass | pass | pass | pass | pass | pass | 10 of 11, probe passed in 1.2 s. `filter-link` counted the uncaptioned images and cited `[[filter:1]]`; `breakdown` asked `by: "generated"` and kept the "no sign is not proof" caveat. `settings-dismiss` wrote `dismiss short_side`, a finding that does not exist, which the parser dropped (it passed on 2026-12-10). In `breakdown` it also cited `[[filter:1]]`, a number that chat never gave out, which stays plain text. It called `count_images` unasked before both actions it proposed |
-| 2026-12-11 | Qwen 4 35B-A3B, Strata, after batch B | 16,000 | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | 11 of 11, probe passed in 0.4 s, 24 s for the run. Unasked actions or notes in `rank` and `actions-caption`, and a tool call before most replies. Its `filter-link` reply answered twice across two tool rounds and named the wrong two files as uncaptioned (see § Observations). Two failed tool calls, each retried correctly |
-| 2026-12-11 | Gemma 4 12B, LM Studio (`google/gemma-4-12b-qat`, loaded at 64k) | 16,000 | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | 11 of 11, probe passed in 1.8 s, 37 s for the run. The first smaller model tried. Short replies, no proposal or tool call nobody asked for, and each tool conversation one call. `actions-check` wrote `[[finding:captions_unchecked]]` in the block, which the parser read |
-
-Gemma 4 12B is the smallest model tried so far. The user doc's model line names what passed; a new result goes in this table and, when it changes the advice, in that line.
-
-### Batch D, four runs each
-
-From batch D the trials run four times per model, since one run hides the variance: a
-conversation is a pass count out of four, and only those short of four are named. All
-2026-12-11, Max tokens 16,000, every probe passed. "Before" is the prompt as D3 left it,
-"after" is D4's four prompt lines ([actions.md](actions.md) § The block,
-[tool-loop.md](tool-loop.md) § What is stored, and what history sends).
-
-| Model | Prompt | Passed | Short of four |
-|---|---|---|---|
-| Qwen 4 35B-A3B Q4 (Strata, `qwen4-35b-a3b-ud-q4_k_xl`) | before | 60 of 64 | `label-remove` 2, `label-finding` 3, `actions-check` 3 |
-| Qwen 4 35B-A3B Q8 (Strata, `qwen4-35b-a3b-ud-q8_k_xl`) | before | 58 of 64 | `label-finding` 2, `actions-check` 2, `note-decision` 3, `settings-dismiss` 3 |
-| Qwen 4 35B-A3B Q8 | after | 63 of 64 | `note-decision` 3 |
-| Gemma 4 12B (LM Studio, `google/gemma-4-12b-qat`, at 64k) | before | 56 of 64 | `actions-check` 1, `settings-dismiss` 2, `actions-caption` 3, `label-filter` 3, `label-images` 3 |
-| Gemma 4 12B | after | 58 of 64 | `actions-caption` 2, `actions-check` 3, `actions-upscale` 3, `label-finding` 3, `label-filter` 3 |
-| Qwen 4 35B-A3B Q8, after plus an "ask no more" line | rejected | 56 of 64 | `label-finding` 0, four others 3 |
-
-Gemma 4 31B (Q4_K_M, 18.5 GB) was loaded too, but beside a game on the same graphics card
-it read prompts at 20 to 45 tokens a second, so a run would have taken hours; it has no
-result.
-
-### Batch E, four runs each
-
-E3's trials, 2026-12-12, four runs per model of the nineteen conversations, Max tokens
-16,000, every probe passed, on this PC: Qwen 4 Q8 through Strata at a 32k context with
-vision on, Gemma 4 12B in LM Studio at 64k. Each run took about 45 s on Qwen and 75 s on
-Gemma. "Before" is the prompt as E2 left it; each later row adds to the one above:
-"finding line" says to write a finding the user names as its id, "merge phrase" says the
-tag to keep may be new, and "labels take all" lets `add_label` and `remove_label` take the
-`all` scope ([actions.md](actions.md) § Scopes).
-
-| Model | Prompt | Passed | Short of four |
-|---|---|---|---|
-| Qwen 4 35B-A3B Q8 (Strata, `qwen4-35b-a3b-ud-q8_k_xl`) | before | 72 of 76 | `label-finding` 0 |
-| Qwen 4 Q8 | finding line | 74 of 76 | `label-finding` 3, `actions-check` 3 |
-| Qwen 4 Q8 | final (all three) | 73 of 76 | `edit-trigger` 3, `actions-check` 3, `actions-upscale` 3 |
-| Gemma 4 12B (LM Studio, `google/gemma-4-12b-qat`, at 64k) | before | 72 of 76 | `label-images` 3, `label-remove` 3, `edit-merge` 3, `edit-trigger` 3 |
-| Gemma 4 12B | finding line | 72 of 76 | `actions-caption` 3, `actions-check` 3, `label-remove` 3, `edit-merge` 3 |
-| Gemma 4 12B | plus merge phrase | 69 of 76 | `label-remove` 1, `label-images` 3, `actions-caption` 3, `actions-check` 3, `settings-dismiss` 3 |
-| Gemma 4 12B | final (all three) | 74 of 76 | `actions-check` 3, `edit-trigger` 3 |
-
-The caption edits passed 46 of 48 on the final prompt across both models; the two misses
-are `edit-trigger` asking whether "pipfox" replaces the notes' "pip" (see § Observations).
-Qwen ran the final prompt only, not the merge phrase alone, since Strata reloads in about
-40 s and its merges had passed four of four before.
-
-### Batch F, images
-
-F4's trials, 2026-12-12, on the 23 conversations (batch F's four image ones added, the
-squares in eight named colours), Max tokens 16,000, every tool probe and vision check
-passed: Qwen 4 Q8 through Strata at 32k with vision on, Gemma 4 12B in LM Studio, four runs
-each (about 45 s a run on Qwen); Gemini 2.5 Flash on the four image conversations alone, two
-paced runs (`--only`). Only the four image conversations share Images
-([trials.md](trials.md) § The script): a first pass that shared it everywhere had Qwen look
-at the squares unprompted in text conversations and suggest other actions on seeing
-placeholders, so those results were thrown away and the runs repeated.
-
-| Model | Passed | Short of the full count |
-|---|---|---|
-| Qwen 4 35B-A3B Q8 (Strata) | 89 of 92 | `settings-dismiss` 3, `actions-check` 3, `label-finding` 3 |
-| Gemma 4 12B (LM Studio, `google/gemma-4-12b-qat`) | 81 of 92 | `view-sample` 0, `view-finding` 0, `edit-merge` 2, `edit-trigger` 3 |
-| Gemini 2.5 Flash, image conversations only | 8 of 8 | none |
-
-**The shape works** (ruling 7): on all three models, images in a user message after the
-tool results reached the model, and `look-again` passed 10 of 10 runs, so ruling 10's
-"Call view_images to look again" line is followed. Qwen and Gemini named every colour
-right in all 24 of their image runs, and both paged through a sample on their own, up to
-the cap of 8. In the thrown-away first pass Qwen twice wrote a finding id as
-`finding:low_resolution`, which the tools refused; they now accept it that way
-(`analyst_tools.finding_key`). The misses outside batch F are batch E's kind.
-
-**Gemma 4 12B in LM Studio misnames an image of one flat colour**, and only that. A direct
-test sent four plain squares, with no captions anywhere, in a plain user message and after
-a tool result, as JPEG and as PNG: every variant named white as black, yellow as olive, blue
-as navy and orange as brown. In the trials its `view_images` answers were wrong as well,
-often a fox's browns and greens, which the dataset's captions suggest. LM Studio also
-refuses images inside a `tool` message, which is why ruling 7 put them in a user message.
-
-**With any contrast in the image it names colours right** (2026-12-12). The same model,
-asked about a white, yellow or orange background with a blue square on it, named each one
-correctly, while it still called solid white "Black". F4's squares were each one flat
-colour, so the finding was the test image's, not the model's eyes on a real picture. The
-squares now fill most of a mid-grey frame ([trials.md](trials.md) § The script). Two runs
-of the four image conversations then passed 5 of 8: `attach-colours` and `look-again` both
-times, `view-sample` once, `view-finding` never, and every miss was the white square
-named "light grey" or "grey", where F4 had both `view_images` conversations at 0 of 4.
-One run of Qwen 4 Q4_K_XL in LM Studio (32k) passed `attach-colours`, naming "red, on a
-grey border"; in the other three it wrote its tool calls as text, which LM Studio did not
-parse, so it never looked.
-
-**Asking the vision check for the background's colour too was built and dropped** on
-2026-12-12 (PR #252, closed). It was meant to fail Gemma, but Gemma passed it 9 runs of 9
-on both a white and a yellow background, as did Qwen 4 and Gemini 2.5 Flash, so it caught
-nothing real.
+**Status: living.** What the analyst trials taught: the observations that changed the
+prompt, each with the runs behind it. The dated run records, the results table per model
+and date and each batch's runs, are [trial-runs.md](trial-runs.md), split out on 2026-12-15
+when this file outgrew its word budget. It was itself moved word for word out of
+[trials.md](trials.md) on 2026-12-11; that file keeps how the trial script runs, what passes
+and the history recall trial. The family hub is [../analyst.md](../analyst.md).
 
 ## Observations
 
@@ -214,3 +93,18 @@ nothing real.
   "pipfox" while the notes say "pip" comes first, both models asked once in four which they
   meant; Qwen 4 put its `add_trigger_word` line in a `crucible-notes` fence that time, where
   nothing reads it. The question is fair, so the trial keeps the conflict and counts it.
+- **An action called as a tool, answered "no such tool", reads as "it cannot be done".**
+  Gemma 4 12B called `look_for` as a tool in most of its first runs, and on the plain unknown-
+  tool error apologised and offered to search the captions instead: `look-for-not` passed one
+  of four. The error now says the name is an action and how to write it; with the card line
+  below as well, eight of eight (G2d's trials, [trial-runs.md](trial-runs.md) § Batch G).
+- **"A model the user picks" reads as a question for the user.** With the action's prompt
+  saying so, Gemma 4 12B asked which vision model to use instead of writing the line. "The
+  card asks the user which vision model, so never ask it yourself" ended it. This is narrower
+  than D4's dropped "do not ask first", which cost Qwen 4 passes.
+- **An example's second argument teaches what the slot means.** With `look_for "a red cape"
+  "red flags"` as the example, Qwen 4 once wrote `"no watermark"` there; with "a red scarf",
+  a look-alike, named as the thing that should not count, no model misused it. Splitting the
+  hint into two sentences, the second for the optional argument, made Gemma fold "but not …"
+  into the phrase instead, so the hint stays one sentence.
+

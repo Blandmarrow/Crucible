@@ -1341,8 +1341,11 @@ async def _upscale_execute(db: AsyncSession, dataset_id: str, s: Scope, ids: lis
 # starts it on the images the card showed. It changes no image, so it takes no snapshot,
 # and it takes a filter, images or `all` (ruling 17): it has no finding to stand on.
 
-_LOOK_FOR_HINT = ('Write what to look for in quotes, a short phrase of a few words, and optionally what not to '
-                  'count in quotes after it, before what it acts on, as look_for "a red cape" "red flags" {scope}.')
+# The second argument names a look-alike to leave out: Qwen 4 wrote "no watermark" there
+# after an example ("red flags") that read as anything negative (G2d's trials, 2026-12-15).
+_LOOK_FOR_HINT = ('Write what to look for in quotes, a short phrase of a few words, and, when the user names '
+                  'something that looks alike but should not count, that in quotes after it, before what it '
+                  'acts on, as look_for "a red cape" "a red scarf" {scope}.')
 
 
 async def _clean_look_for(db: AsyncSession, phrase: str, exclude: str | None) -> tuple[str, str | None] | None:
@@ -1521,8 +1524,11 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
     Action(
         name="look_for",
         findings=frozenset(),
-        prompt="ask a vision model the user picks whether each image shows a visual detail you describe in a "
-               "short phrase, one the captions may not mention, such as \"a red cape\"; it answers yes or no "
+        # "The card asks": Gemma 4 12B asked the user which model to use instead of writing
+        # the line, in G2d's trials (2026-12-15).
+        prompt="ask a vision model whether each image shows a visual detail you describe in a short phrase, "
+               "one the captions may not mention, such as \"a red cape\"; the card asks the user which "
+               "vision model, so never ask it yourself. It answers yes or no "
                "for each image, a trial on 25 images first unless the user picks all. Its matches come "
                "back to you as a filter number. It changes no image",
         title=_look_for_title,

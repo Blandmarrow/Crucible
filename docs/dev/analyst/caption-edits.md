@@ -143,5 +143,5 @@ prose caption about a fox in a forest), one chat per edit. Each reply proposed o
 with the `all` scope: replace "forest" with "woodland" (2 captions), add "pipfox" (3) and
 merge "blond hair" into "blonde hair" (1, the prose caption left alone). Each preview
 showed the right examples; Confirm wrote captions and sidecars that matched; Undo put every
-caption and sidecar back. The trials are [trial-results.md](trial-results.md) § Batch E,
+caption and sidecar back. The trials are [trial-runs.md](trial-runs.md) § Batch E,
 four runs each.

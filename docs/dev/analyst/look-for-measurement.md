@@ -221,3 +221,31 @@ question.
   wording for them is not measured.
 - **"Glowing magic effects" is a weak phrase for still images**, as the glasses glare shows.
   G2 may want a way to rule things out, or clearer wording than the bare phrase.
+
+## The "not this" check (G2d)
+
+Ruling 14 left the question with "not this" unmeasured. On 2026-12-15 Gemma 4 31B, thinking
+off, in LM Studio, was asked about "glowing magic effects" twice per image, the plain
+question and the one with "Do not count {exclude}." (`yes_no_logprobs.look_for_question`),
+on two sets: every `test2` image whose G1 answer read "yes" (113, eight of them judged; one
+of them leaned no by its log-odds, hence 112 in the first row below),
+and, as a control, G1's Gemma yeses on Warcraft images labelled VFX (62, true matches). The
+plain answers matched G1's to the last digit of their log-odds, so the setup was G1's. The
+work folder holds the answers (`notthis-gemma31*.json`); the script was a scratch one.
+
+| "Not this" | `test2` yeses | Judged false fixed | Judged true kept | Warcraft VFX kept |
+|---|---|---|---|---|
+| none | 112 of 113 | 0 of 5 | 2 of 2 | 62 of 62 |
+| "glare on glasses" | 82 | 1 of 5 | 2 of 2 | 61 of 62 |
+| "glowing eyes or glasses" | 48 | 5 of 5 | 1 of 2 | 58 of 62 |
+
+- **The sentence works, and the model takes it literally.** The judged false yeses were not
+  glare: they are glowing eyes behind glasses, a stylised glow, so "glare on glasses" caught
+  one of five and "glowing eyes or glasses" all five.
+- **It removes true matches that look the same.** The true `test2` yes it lost shows ghouls
+  with glowing purple eyes, and the four Warcraft losses are glowing eyes too, which the VFX
+  label counts as magic. The exclusion did what it said; the truth itself splits glowing
+  eyes both ways.
+- **So the advice is about wording, not a new feature**: write what the wrong yeses in the
+  trial actually show, and check the trial again, since anything matching it goes,
+  wanted or not. The user guide says so (`docs/look-for.md`).

@@ -758,3 +758,18 @@ def test_view_images_scopes_paging_and_caps(tmp_path):
                 assert (await view(bad)).error, bad
 
     run(scenario())
+
+
+def test_an_action_called_as_a_tool_is_told_how_to_write_it(tmp_path):
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("t")
+            async with env.Session() as db:
+                dataset = await db.get(Dataset, ds["id"])
+                out = await run_tool(db, dataset, "look_for", "{}", _privacy({"numbers"}), chat_id="c")
+                assert "look_for is an action, not a tool" in out.text and "crucible-actions block" in out.text
+                # Without the numbers, no action is offered: the plain answer.
+                out = await run_tool(db, dataset, "look_for", "{}", _privacy({"captions"}), chat_id="c")
+                assert "There is no tool called 'look_for'" in out.text
+
+    run(scenario())

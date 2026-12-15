@@ -32,23 +32,20 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-15, G2c in review)
+## Next session (updated 2026-12-15, G2d in review)
 
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done, follow-up batches D to H included (ruling 9
 of 2026-12-10).
 
-1. **G2c is PR #261** into `feat/analyst`, from `feat/analyst-g2c`: the `look_for` chat
-   action (`docs/dev/analyst/look-for.md` § The chat action). Merge once CI is green and the
+1. **G2d is PR #262** into `feat/analyst`, from `feat/analyst-g2d`: the "not this" check,
+   the look_for trials and the live check, which end batch G. Merge once CI is green and the
    Opus review's findings are fixed.
-2. **Then G2d**: the chat trials (a `look_for` conversation in `scripts/analyst_trials.py`),
-   a live check on Gemma 4 31B with the GPU free and the user's go, and the "not this" check
-   on G1's glasses-glare images; then the doc audit.
-3. **Split `trial-results.md` first** when next appending to it (G2d will): it is over
-   budget, and its seam is queued in `pending-splits.md`.
-4. **Gemma 4 31B has no result** in batch F's trials: retry at a 32k context only with the
+2. **Then plan batch H with the user**: content balance from the stored embeddings (ruling 6
+   of 2026-12-10), the largest and last follow-up batch before the final PR to `main`.
+3. **Gemma 4 31B has no result** in batch F's trials: retry at a 32k context only with the
    GPU free and the user's go, timing one request first.
-5. **Merge `main` into `feat/analyst` regularly**, with `check_migrations.py` after each;
+4. **Merge `main` into `feat/analyst` regularly**, with `check_migrations.py` after each;
    split `docs/dev/gallery/drag-drop.md` first when next appending to it. Earlier
    blocks: [roadmap-archive/handoff-2026-12-11.md](roadmap-archive/handoff-2026-12-11.md).
 
@@ -245,7 +242,7 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
       when it replaces images and the setting is off (record: `docs/dev/analyst/action-kinds.md`
       § `upscale`): PR #240 into `feat/analyst`, 2026-12-11.
     - [x] D4, the trials with label and upscale conversations on local models, a live check
-      in the app, four prompt lines and the doc audit (record: `docs/dev/analyst/trial-results.md`
+      in the app, four prompt lines and the doc audit (record: `docs/dev/analyst/trial-runs.md`
       § Batch D, four runs each): PR #242 into `feat/analyst`, 2026-12-11.
   - [x] E, caption edits, after D (rulings 7 and 8): find and replace, a trigger word, tag
     synonyms, on D's scope, with an Undo that skips a caption edited since. Designed with the
@@ -261,7 +258,7 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
     - [x] E2, `add_trigger_word`, `remove_trigger_word` and `merge_tags`, with an e2e journey
       (record: `docs/dev/analyst/caption-edits.md`): PR #245 into `feat/analyst`, 2026-12-12.
     - [x] E3, the trials on Qwen 4 and Gemma 4 12B, a live check, prompt lines and the doc
-      audit, with `all` for the label actions too (record: `docs/dev/analyst/trial-results.md`
+      audit, with `all` for the label actions too (record: `docs/dev/analyst/trial-runs.md`
       § Batch E, four runs each; `docs/dev/analyst/caption-edits.md` § The live check): PR
       #246 into `feat/analyst`, 2026-12-12.
   - [x] F, images in the chat, after B (ruling 1): the Images category unlocked, a
@@ -284,14 +281,14 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
       § view_images): PR #250 into `feat/analyst`, 2026-12-12.
     - [x] F4, a drop onto the chat, the trials on Qwen 4, Gemma 4 12B and Gemini 2.5 Flash,
       a live check and the doc audit (record: `docs/dev/gallery/drag-drop.md` § Dropping
-      cards onto the analyst chat; `docs/dev/analyst/trial-results.md` § Batch F, images):
+      cards onto the analyst chat; `docs/dev/analyst/trial-runs.md` § Batch F, images):
       PR #251 into `feat/analyst`, 2026-12-12.
     - [x] After F4, Gemma 4 12B's darker colours found to be flat one-colour images only, the
       docs corrected, and the trial squares framed in grey; asking the vision check for the
       background's colour was built and dropped, PR #252 closed (record:
-      `docs/dev/analyst/trial-results.md` § Batch F, images): PR #253 into `feat/analyst`,
+      `docs/dev/analyst/trial-runs.md` § Batch F, images): PR #253 into `feat/analyst`,
       2026-12-12.
-  - [ ] G, "look for X", after D and F (rulings 4 and 7): a CLIP text search ranks the
+  - [x] G, "look for X", after D and F (rulings 4 and 7): a CLIP text search ranks the
     candidates, the vision yes/no job decides, and its matches become a label. Its design
     includes a measurement on real images of how well each model finds the detail asked
     for, as phase 5a measured before the caption check was built (the user's call of
@@ -309,7 +306,7 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
       - [x] G1b, Qwen 4's sample on Warcraft, three rounds of review (311 judgements),
         Qwen3.8-Flash-Next added, the report and the user's verdict (ruling 12): PR #257
         into `feat/analyst`, 2026-12-15.
-    - [ ] G2, the app, planned with the user on 2026-12-15 (rulings 13 to 19 of the batch G
+    - [x] G2, the app, planned with the user on 2026-12-15 (rulings 13 to 19 of the batch G
       amendment; record: `docs/dev/analyst/look-for.md`), in four PRs:
       - [x] G2a, the backend: the run tables, the CLIP order, the `look_for` job on the
         caption check's per-image call, the routes, the gallery filter and the label route:
@@ -318,8 +315,8 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
         the user docs and an e2e journey: PR #259 into `feat/analyst`, 2026-12-15.
       - [x] G2c, the chat action `look_for`, its card and what the model sees of a run: PR
         #261 into `feat/analyst`, 2026-12-15.
-      - [ ] G2d, the chat trials, a live check on Gemma 4 31B, the "not this" check on G1's
-        glasses-glare images, and the doc audit.
+      - [x] G2d, the chat trials, a live check on Gemma 4 31B, the "not this" check on G1's
+        glasses-glare images, and the doc audit: PR #262 into `feat/analyst`, 2026-12-15.
   - [ ] H, content balance from the stored embeddings (ruling 6): the largest, and last.
 - [ ] The final PR from `feat/analyst` to `main`, with the user docs complete, after the
   follow-up batches above: re-audit the docs changed since commit `035de0f`, then

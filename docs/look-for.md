@@ -26,10 +26,13 @@ other images. Other models may say yes more easily.
 
 1. **Type what to look for**, in a few plain words: `a red cape`, `a watermark or logo`,
    `blood`. At most 64 characters, with no double quotes.
-2. **Optionally, say what not to count.** If a phrase keeps catching the wrong thing, such
-   as `glowing magic effects` catching glare on glasses, write `glare on glasses` in **Not
-   this**. The model is told not to count it. This sentence is newer than the measurement
-   above, so check the trial's answers.
+2. **Optionally, say what not to count.** If a phrase keeps catching the wrong thing, write
+   what those wrong images actually show in **Not this**, and the model is told not to count
+   it. Look at the trial's wrong yeses first and name what you see: when `glowing magic
+   effects` caught characters whose eyes glow behind their glasses, `glare on glasses`
+   barely helped, while `glowing eyes or glasses` removed them all. The model takes the
+   words literally, so it also drops true matches that look the same (there, monsters with
+   glowing eyes): check the trial again after adding it.
 3. **Click Try on 25.** The model looks at 25 images first. If the dataset has CLIP vectors
    from a Quality scoring run, those are the 25 likeliest matches; images without a vector
    come after, in a fixed random order. With 25 images or fewer, the button reads **Look at

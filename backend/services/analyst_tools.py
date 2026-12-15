@@ -1144,6 +1144,15 @@ async def run_tool(
     title = f"Result of {name}" if name in TOOLS else "Result of the tool call"
     tool = TOOLS.get(name)
     if tool is None:
+        # An action called as a tool (G2d's trials: Gemma 4 12B called `look_for` so in
+        # five of eight runs, read "There is no tool" as "it cannot be done", and wrote no
+        # block): say what it is and how to write it, as the prompt does.
+        from backend.services import analyst_actions
+
+        if privacy.get("numbers") and name in analyst_actions.offered(privacy):
+            return render_tool_result(title, [], privacy, error=(
+                f"{name} is an action, not a tool. Write it as a line in a crucible-actions block at the "
+                "end of your reply, as your instructions show; it runs only once the user confirms it."))
         return render_tool_result(title, [], privacy, error=(
             f"There is no tool called {name[:60]!r}. The tools are: "
             + ", ".join(t.name for t in offered(privacy, vision)) + "."))

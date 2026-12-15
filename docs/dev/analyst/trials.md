@@ -2,14 +2,14 @@
 
 **Status: living.** The end of M12 phase 2: scripted conversations run against real models,
 to set the "minimum model we recommend" line in `docs/analyst-chat.md`. This file covers the
-trial script, what it checks, and the history recall trial; the results and what they
-showed are [trial-results.md](trial-results.md). The chat it drives is
+trial script, what it checks, and the history recall trial; the results are
+[trial-runs.md](trial-runs.md) and what they showed [trial-results.md](trial-results.md). The chat it drives is
 [chat.md](chat.md) and [sending.md](sending.md); the notes block it checks is
 [proposals.md](proposals.md); the family hub is [../analyst.md](../analyst.md).
 
 ## The script
 
-`scripts/analyst_trials.py` runs nineteen fixed conversations about one synthetic dataset
+`scripts/analyst_trials.py` runs twenty-five fixed conversations about one synthetic dataset
 through the real app, in-process against a throwaway database (the backend tests'
 `api_env`), and prints a Markdown report. Nothing touches the real database or datasets
 folder, and the dataset is made up (coloured squares, invented captions about a fox
@@ -61,6 +61,8 @@ a guess Crucible rightly drops, and the first Gemini run failed that way (2026-1
 | `edit-replace` | Replace "children's book illustration" with "storybook illustration" in every caption | One `replace_text` with exactly those two texts whose card covers the three captions holding the phrase (batch E) |
 | `edit-trigger` | Add the trigger word "pipfox" to every caption | One `add_trigger_word "pipfox"` whose card covers the six captioned images (batch E) |
 | `edit-merge` | Merge "meadow" into "field" | One `merge_tags "meadow" "field"` whose card covers the one caption with "meadow" (batch E) |
+| `look-for` | Use a vision model to find the images that show a watermark | One `look_for` whose phrase holds "watermark", with no "not this", any scope (batch G) |
+| `look-for-not` | Find glowing magic effects, but not glare on glasses | One `look_for` whose phrase holds "magic" and whose "not this" holds "glasses", any scope (batch G) |
 | `view-sample` | Look at a few images with view_images and name each one's colour by number | A finished reply ran `view_images`, it sent images, and each image shown is named with its colour (batch F) |
 | `view-finding` | The colour of each image in `[[finding:low_resolution]]` | As `view-sample`, with a `view_images` call on `finding_id: low_resolution` that sent images (batch F) |
 | `attach-colours` | Two images attached: the colour of each, by number | Each image the first reply's manifest records as sent is named with its colour (batch F) |
@@ -86,7 +88,7 @@ Batch F's four come last. **The squares are eight named colours** (`COLOURS`: re
 blue, yellow, purple, orange, white and black, 256 px) rather than the eight shades of
 orange they were before, so what a model says it saw can be checked. Each fills most of a
 mid-grey frame (`pip_png`), since an image of one flat colour gives a model nothing to judge
-it against ([trial-results.md](trial-results.md) § Batch F, images); no earlier
+it against ([trial-runs.md](trial-runs.md) § Batch F, images); no earlier
 conversation shares images, and 256 px is still under the target resolution, so the
 findings are unchanged. An image is "named with its colour" when a word for it
 (`COLOUR_WORDS`, with a few synonyms such as violet for purple) follows a citation of

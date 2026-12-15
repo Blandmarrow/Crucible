@@ -88,18 +88,3 @@ deletes its entry below and adds a paragraph to the top of that record.
   images onto subfolders refers to "§ Dragging a subfolder onto another" and the chat step,
   and those pointers become cross-file. The hub's `GalleryPage.tsx` row names
   `drag-drop.md` "for the `DndContext` and every drop".
-
-## docs/dev/analyst/trial-results.md
-
-- **Moves:** § Results' per-batch tables and their notes (§ Batch D, § Batch E, § Batch F,
-  and the earlier runs above them)
-- **New file:** docs/dev/analyst/trial-runs.md, with a row in `docs/dev/analyst.md`'s table
-- **Why here:** queued before it trips (3,446 of 3,500 words on 2026-12-12, after batch F);
-  the next batch's results would push it over. It tipped over at 3,613 the same day, with
-  the correction of the Gemma finding to § Batch F. What stays is § Observations, what the
-  runs taught (about 1,250 words); what moves is the dated run records, about 2,200 words,
-  which grow by a section per batch, so the new file is the one that will need the next
-  split, by batch age.
-- **Watch for:** `docs/analyst-chat.md` quotes these pass counts for users;
-  `docs/dev/analyst/trials.md` links "the results" here; the M12 roadmap boxes cite
-  `trial-results.md` § Batch E.

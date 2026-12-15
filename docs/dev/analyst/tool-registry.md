@@ -85,7 +85,10 @@ Each `Tool` in `TOOLS` has:
 `run_tool(db, ds, name, arguments, privacy, max_chars, *, chat_id, vision, images_left)` is the one entry point. An unknown tool, one
 not offered under this privacy, arguments that are not a JSON object (nested deep enough
 to exhaust the parser included) or fail validation, and a handler that raises all become
-a short error the model can act on; a raise is also logged. **The one thing a tool writes
+a short error the model can act on; a raise is also logged. **An offered action called as
+a tool** gets its own error, that it is an action and goes in a `crucible-actions` block, not
+"There is no tool called…", which Gemma 4 12B read as "it cannot be done" (G2d's trials,
+[trial-runs.md](trial-runs.md) § Batch G, look for). **The one thing a tool writes
 is the chat's numbering** (`analyst_refs`), flushed by the tool and committed by the loop
 with the call's row ([refs.md](refs.md) § Written by tools, committed by the loop).
 

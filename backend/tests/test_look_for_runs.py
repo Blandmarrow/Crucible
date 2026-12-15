@@ -496,3 +496,91 @@ def test_encode_text_unloads_only_what_it_loaded(monkeypatch, resident):
     vec = run(clip_text.encode_text("a red cape"))
     assert vec.shape == (768,)
     assert unloaded == ([] if resident else ["aesthetic"])
+
+
+def test_two_overlapping_encodes_unload_once_after_the_last(monkeypatch):
+    import asyncio
+    import contextlib
+
+    from backend.ml import clip_text
+    from backend.ml import device as _device
+    from backend.ml.model_manager import ModelEntry, model_manager
+
+    entry = ModelEntry(model={"clip": object()}, processor=None, vram_mb=1)
+    state = {"loaded": False}
+    unloaded = []
+    gate = asyncio.Event()
+
+    async def load_aesthetic():
+        state["loaded"] = True
+        return entry
+
+    async def unload(model_id):
+        unloaded.append(model_id)
+        state["loaded"] = False
+
+    async def run_on_gpu(fn, *a, **kw):
+        await gate.wait()
+        return np.ones(768, dtype=np.float32)
+
+    monkeypatch.setattr(model_manager, "is_loaded", lambda mid: state["loaded"])
+    monkeypatch.setattr(model_manager, "load_aesthetic", load_aesthetic)
+    monkeypatch.setattr(model_manager, "unload", unload)
+    monkeypatch.setattr(model_manager, "lease", lambda e: contextlib.nullcontext(e))
+    monkeypatch.setattr(_device, "run_on_gpu", run_on_gpu)
+
+    async def both():
+        a = asyncio.create_task(clip_text.encode_text("a"))
+        await asyncio.sleep(0)
+        b = asyncio.create_task(clip_text.encode_text("b"))
+        await asyncio.sleep(0)
+        assert unloaded == []
+        gate.set()
+        await asyncio.gather(a, b)
+
+    run(both())
+    assert unloaded == ["aesthetic"]
+
+
+def test_a_question_mark_in_the_phrase_keeps_the_exclusion_in_place():
+    assert yes_no_logprobs.look_for_question("a cat? or a dog", "toys") == (
+        'Does this image show: "a cat? or a dog"? Do not count toys. Answer with one word, yes or no.')
+
+
+def test_a_second_job_queued_beside_the_first_asks_nothing_twice(fake_llm, tmp_path, monkeypatch):
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            pid = await _provider(env)
+            ds, _ = await _dataset(env, 4)
+            asked = _answer_no_for(monkeypatch, set())
+            run_id, _ = await _started(env, ds, pid, trial_size=1)
+
+            async def never(db, rid):
+                return None
+
+            # Both POSTs pass the in-flight check, as a double click can.
+            monkeypatch.setattr(look_for_service, "_in_flight", never)
+            first = (await env.client.post(f"{API}/look-for/runs/{run_id}/rest")).json()
+            second = (await env.client.post(f"{API}/look-for/runs/{run_id}/rest")).json()
+            jobs = [await wait_for_job(env, j["job_id"]) for j in (first, second) if j["job_id"]]
+            assert sorted(asked) == [0, 1, 2, 3]
+            assert sum(j["result_data"]["asked"] for j in jobs) == 3
+    run(scenario())
+
+
+def test_an_image_moved_away_leaves_the_runs_filter(fake_llm, tmp_path):
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            pid = await _provider(env)
+            ds, ids = await _dataset(env, 2)
+            other, _ = await _dataset(env, 1, name="other")
+            run_id, _ = await _started(env, ds, pid, trial_size=0)
+            async with env.Session() as db:
+                moved = await db.get(Image, ids[0])
+                moved.dataset_id, moved.filename = other, "moved.png"
+                await db.commit()
+            grid = (await env.client.get(f"{API}/images/", params={"dataset_id": other, "look_for_run": run_id})).json()
+            assert grid == []
+            grid = (await env.client.get(f"{API}/images/", params={"dataset_id": ds, "look_for_run": run_id})).json()
+            assert [i["id"] for i in grid] == [ids[1]]
+    run(scenario())

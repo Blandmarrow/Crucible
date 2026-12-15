@@ -296,12 +296,17 @@ async def _run_job(job_id: str, run_id: str, items: list[tuple[str, str]]) -> No
             path_row = (await s.execute(
                 select(Image.file_path).where(Image.id == img_id, Image.dataset_id == dataset_id)
             )).one_or_none()
+            # Answered since this job was queued: a second job of the run passed the
+            # in-flight check at the same moment (a double click, Retry beside Run the
+            # rest), and the queue runs it after the first. Asking again would pay twice.
+            answered = await s.scalar(select(LookForResult.answer).where(
+                LookForResult.run_id == run_id, LookForResult.image_id == img_id))
             provider = await s.get(OpenAIProvider, provider_id)
             halt = "The provider was deleted." if provider is None else caption_check.eligibility_error(provider, model)
         if halt:
             state["halt"] = state["halt"] or halt
             return ("halted", None)
-        if path_row is None:
+        if path_row is None or answered in ("yes", "no"):
             return ("skipped", None)
         path = contained_path(path_row.file_path, settings.datasets_dir, context="look for", ident=img_id)
         if path is None:
@@ -496,7 +501,11 @@ def answer_filter(run_id: str, answer: str):
     correlated EXISTS, never a join, so `/images/count` counts each image once."""
     return (
         select(LookForResult.image_id)
+        .join(LookForRun, LookForRun.id == LookForResult.run_id)
         .where(LookForResult.run_id == run_id, LookForResult.image_id == Image.id,
-               LookForResult.answer == answer)
+               LookForResult.answer == answer,
+               # Every read ties the run to its dataset: an image moved to another
+               # dataset since keeps its answer row, but not its place in the run.
+               LookForRun.dataset_id == Image.dataset_id)
         .exists()
     )

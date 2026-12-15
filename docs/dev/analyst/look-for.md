@@ -47,7 +47,8 @@ capture a mean 67% of the matches in the top 20%).
 - **`ml/clip_text.encode_text`** uses the `aesthetic` registry entry's CLIP ViT-L/14, the
   model that wrote the stored vectors, on the GPU thread under a lease. **It unloads the
   model again if it was the one that loaded it**, so CLIP does not sit beside the vision
-  model through the run; a model that was resident already stays (ruling 18).
+  model through the run; a model that was resident already stays (ruling 18). Two starts
+  at once share one load, and the last encode out unloads it.
 - The encode runs in the start request, before the run exists, so a first start waits for
   CLIP to load.
 
@@ -67,15 +68,17 @@ rest". Its config is `{look_for_run_id, phase, limit}`, **never `run_id`**, whic
   them, a cut-off answer asked once more at four times the cap. The image is sent as the
   caption check sends it (`image_side`, `contained_path` first).
 - **The question** is `yes_no_logprobs.look_for_question`: word for word the question G1
-  measured when "not this" is empty, and one sentence more ("Do not count {exclude}.") when
-  it is not, which G2d checks (ruling 14). The phrase goes in as written, outside
+  measured when "not this" is empty, and `LOOK_FOR_EXCLUDE`, one sentence more ("Do not
+  count {exclude}."), when it is not, which G2d checks (ruling 14). The phrase goes in as written, outside
   `build_context`, as the caption check's caption does.
 - **A yes must lean yes**: `answer_of` is "yes" only for a positive log-odds. The caption
   check's rule is the mirror image, since a mismatch there must lean no.
 - **A failure is stored as `failed`** and asked again by "Run the rest". A stop keeps every
   answer written so far; the counts land in `result_data` before the cancel is honoured.
 - **One job per run at a time**: a queue, a "Run the rest" or a delete while a job of the
-  run is pending or running is a 409.
+  run is pending or running is a 409. That check comes before the job's commit, so two
+  requests at once can both pass it; the job therefore re-reads each row before asking and
+  skips one answered since it was queued, so the second job pays for nothing.
 - **Retry** (`job_retry._retry_look_for`) asks the stopped job's unasked rows within its own
   limit, so a stopped trial stays a trial.
 - **Billing is the caption check's**: no token budget and no `llm_usage` rows.
@@ -102,7 +105,8 @@ double quote, since the question quotes it.
 
 `look_for_run` and `look_for_answer` (`yes` by default, or `no`) on `ImageFilterParams`,
 built by `look_for_service.answer_filter` as a correlated EXISTS, so `/images/`,
-`/images/count` and `/images/ids` agree. A bad `look_for_answer`, or one without
+`/images/count` and `/images/ids` agree. The clause ties the run to the image's dataset, as
+every other read does, so an image moved to another dataset leaves the run. A bad `look_for_answer`, or one without
 `look_for_run`, is a 400 from the shared builder. Both keys are on `FilterSpec` and in
 `filterLink.ts`, so a run's matches open as a gallery link. **A model may not send them**:
 `ToolFilter` refuses both, since a run is named by the filter number the chat gives it

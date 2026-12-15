@@ -112,7 +112,7 @@ After them, in this order:
   stall answers nothing and then drops the connection.
 - **Without a marker, a request with `logprobs: true` gets a confident yes**, which lets the
   logprobs probe pass, **except a question about a bare colour** (`Does this image show:
-  "red"?`, any of red, green, blue, white, black or grey), answered by the image's centre
+  "red"?`, red, green or blue), answered by the image's centre
   pixel (`_colour_answer`). That is how one look-for run gets yeses and noes in e2e
   (`frontend/e2e/look-for.spec.ts`), where no marker can differ per image.
 

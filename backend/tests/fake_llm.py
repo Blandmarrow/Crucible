@@ -385,7 +385,9 @@ def _colour_name(r: int, g: int, b: int) -> str:
     return "red" if r >= max(g, b) else "green" if g >= b else "blue"
 
 
-_COLOUR_QUESTION_RE = re.compile(r'Does this image show: "(red|green|blue|white|black|grey)"\?')
+# Only the three `_colour_name` can return for a saturated image: a white, black or grey
+# question would always answer no.
+_COLOUR_QUESTION_RE = re.compile(r'Does this image show: "(red|green|blue)"\?')
 
 
 def _colour_answer(content) -> Reply | None:

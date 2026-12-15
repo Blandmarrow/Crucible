@@ -6,7 +6,8 @@ image show: …?" about each image, and says yes or no.
 
 Available from: the **Look for…** button in the gallery's toolbar. It works on the
 images you have selected in that dataset, or, with nothing selected, on everything the
-gallery's filters show.
+gallery's filters show, the folder you are in included. With no filter at all, it covers
+the whole dataset. A filter matching more than 20,000 images is refused: narrow it first.
 
 ## Before you start
 
@@ -57,7 +58,7 @@ can come back to it without asking the model again.
 
 ## Past runs
 
-With nothing typed yet, the dialog lists the dataset's **Recent runs**: the phrase and how
+Under the form, the dialog lists the dataset's **Recent runs**: the phrase and how
 many said yes. Click one to see its results again, open its matches, label them, run the
 rest or **Delete run**. Deleting a run removes its answers only; no image is touched.
 

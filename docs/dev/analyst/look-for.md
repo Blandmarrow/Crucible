@@ -120,7 +120,8 @@ every other read does, so an image moved to another dataset leaves the run. A ba
 `frontend/src/api/lookFor.ts`.
 
 - **The scope** is the selection in this dataset, else the whole dataset when no filter is
-  set (`image_ids` null, so the server reads the dataset itself), else the filters' ids from
+  set (`image_ids` null, so the server reads the dataset itself; a `subfolder` of `""` is
+  the (root) folder, a filter, not its absence), else the filters' ids from
   `GET /images/ids`. Past its 20,000 cap the dialog refuses and asks for a narrower filter,
   rather than running on a truncated list.
 - **The model choice is the caption check's** (`useCheckChoice`, `CheckModelPicker`), so
@@ -131,6 +132,10 @@ every other read does, so an image moved to another dataset leaves the run. A ba
   then one run (`RunView`: progress through `useJobSSE` and the job store, as Check mode
   does; the counts and the first 24 yeses; Reword, Run the rest, Open in gallery or the
   noes, Add as label, Delete run). Reword returns to the form with both fields kept.
+- **The buttons wait for the server**, not only the job store: a Stop marks the job
+  cancelled at once, but the server finishes the image in hand and refuses another job or a
+  delete until then, so they also wait on the run's `running`, which TopBar refetches on the
+  job's real end. Deleting a run refetches the gallery too, which a chip on that run may show.
 - **Open in gallery** closes the dialog and navigates the pane with a `?filter=` link,
   `{look_for_run, look_for_answer}`, labelled `Found "…"` or `Not "…"`.
 - **Add as label** takes a typed name with the existing labels as suggestions, since the

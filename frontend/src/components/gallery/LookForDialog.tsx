@@ -39,10 +39,14 @@ function roughly(seconds: number): string {
   return `about ${(seconds / 3600).toFixed(1)} h`;
 }
 
-/** Whether the gallery shows the whole dataset: no filter set beyond the dataset. */
+/** Whether the gallery shows the whole dataset: no filter set beyond the dataset. A
+ *  `subfolder` of "" is the (root) folder, a real filter, so only its absence counts. */
 function unfiltered(params: ImageFilterParams): boolean {
-  return Object.entries(params).every(([k, v]) =>
-    k === "dataset_id" || v === undefined || v === null || v === "" || (Array.isArray(v) && v.length === 0));
+  return Object.entries(params).every(([k, v]) => {
+    if (k === "dataset_id") return true;
+    if (k === "subfolder") return v === undefined || v === null;
+    return v === undefined || v === null || v === "" || (Array.isArray(v) && v.length === 0);
+  });
 }
 
 /** One line, as the backend cleans it, so the button's state matches what it will accept. */
@@ -131,21 +135,24 @@ export default function LookForDialog({ datasetId, selectedIds, filterParams, in
             <ScanSearch size={16} /> Look for…
           </h4>
           <p className="text-sm text-fg-dim" style={{ margin: 0 }}>
-            Asks a vision model whether each image shows what you describe. A trial on the
-            likeliest {LOOK_FOR_TRIAL} comes first, so you can reword before the rest.
+            Asks a vision model whether each image shows what you describe. A trial on{" "}
+            {LOOK_FOR_TRIAL} images comes first, the likeliest where CLIP can order them, so you
+            can reword before the rest.
           </p>
 
           <label className="block text-sm space-y-1">
             <span>What to look for</span>
             <input className="input w-full" value={phrase} maxLength={LOOK_FOR_PHRASE_MAX} autoFocus
-              placeholder="a red cape" onChange={(e) => setPhrase(e.target.value)} data-testid="look-for-phrase" />
+              placeholder="a red cape" onChange={(e) => setPhrase(e.target.value)} data-testid="look-for-phrase"
+              aria-describedby={badPhrase ? "look-for-bad-phrase" : undefined} />
           </label>
           <label className="block text-sm space-y-1">
             <span>Not this <span className="text-fg-dim">(optional)</span></span>
             <input className="input w-full" value={exclude} maxLength={LOOK_FOR_PHRASE_MAX}
-              placeholder="glare on glasses" onChange={(e) => setExclude(e.target.value)} data-testid="look-for-exclude" />
+              placeholder="glare on glasses" onChange={(e) => setExclude(e.target.value)} data-testid="look-for-exclude"
+              aria-describedby={badPhrase ? "look-for-bad-phrase" : undefined} />
           </label>
-          {badPhrase && <p className="text-xs" style={{ color: "var(--warn)", margin: 0 }}>{badPhrase}</p>}
+          {badPhrase && <p id="look-for-bad-phrase" className="text-xs" style={{ color: "var(--warn)", margin: 0 }}>{badPhrase}</p>}
 
           {noProvider ? (
             <p className="text-sm" style={{ color: "var(--warn)", margin: 0 }} data-testid="look-for-none">
@@ -173,7 +180,7 @@ export default function LookForDialog({ datasetId, selectedIds, filterParams, in
               )}
               {provider?.is_billed && (
                 <p style={{ margin: 0, color: "var(--warn)" }} data-testid="look-for-billed">
-                  This provider bills per request: one per image, {trial} for the trial.
+                  This provider bills per request: one per image{images > LOOK_FOR_TRIAL ? `, ${trial} for the trial` : ""}.
                 </p>
               )}
             </div>
@@ -192,7 +199,7 @@ export default function LookForDialog({ datasetId, selectedIds, filterParams, in
               <p className="text-fg-dim" style={{ margin: 0 }}>Counting…</p>
             )}
             {preview.data && images > 0 && (!preview.data.clip_available ? (
-              <p className="text-xs text-fg-dim" style={{ margin: 0 }}>
+              <p className="text-xs text-fg-dim" style={{ margin: 0 }} data-testid="look-for-no-clip">
                 CLIP is not installed on this server, so images are asked in a fixed random order.
               </p>
             ) : noVector > 0 && (
@@ -251,9 +258,14 @@ function RunView({ datasetId, runId, jobId, setJobId, onReword, onBack, onClose 
   });
   const status = progress?.status ?? row?.status ?? (effectiveJobId ? "pending" : undefined);
   const active = !!effectiveJobId && !isEnd(status);
+  // A Stop marks the job cancelled at once, but the server finishes the image in hand
+  // first, and refuses another job or a delete until then: the run's own `running`, which
+  // TopBar refetches on the job's real end, keeps the buttons off meanwhile.
+  const busy = active || !!run?.running;
+  const optimistic = !!progress?.optimistic;
   useEffect(() => {
     if (effectiveJobId && isEnd(status)) qc.invalidateQueries({ queryKey: lookForKeys.all(datasetId) });
-  }, [effectiveJobId, status, datasetId, qc]);
+  }, [effectiveJobId, status, optimistic, datasetId, qc]);
 
   // Time left from the job's own rate, once a few images have gone by.
   const [timeLeft, setTimeLeft] = useState<{ id: string; text: string } | null>(null);
@@ -285,7 +297,12 @@ function RunView({ datasetId, runId, jobId, setJobId, onReword, onBack, onClose 
   });
   const remove = useMutation({
     mutationFn: () => lookForApi.remove(runId),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: lookForKeys.all(datasetId) }); onBack(); },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: lookForKeys.all(datasetId) });
+      // A gallery still filtered by this run now matches nothing.
+      qc.invalidateQueries({ queryKey: ["images", datasetId] });
+      onBack();
+    },
     onError: (err) => toast.error(apiErrorDetail(err, "The run could not be deleted.")),
   });
   const stop = () => {
@@ -332,7 +349,9 @@ function RunView({ datasetId, runId, jobId, setJobId, onReword, onBack, onClose 
           {active && (
             <>
               <span className="mono">{progress?.done ?? 0}/{progress?.total ?? 0}{timeLeftText ? ` · ${timeLeftText} left` : ""}</span>
-              <div style={{ height: 5, background: "var(--surface-3)", borderRadius: 3, overflow: "hidden" }}>
+              <div role="progressbar" aria-label="Looking" aria-valuemin={0} aria-valuemax={progress?.total ?? 0}
+                aria-valuenow={progress?.done ?? 0}
+                style={{ height: 5, background: "var(--surface-3)", borderRadius: 3, overflow: "hidden" }}>
                 <div style={{ height: "100%", width: `${progress?.total ? Math.round(100 * (progress.done ?? 0) / progress.total) : 0}%`, background: "linear-gradient(90deg, var(--accent-2), var(--accent))", transition: "width .4s" }} />
               </div>
               <button className="btn danger sm" style={{ alignSelf: "flex-start" }} onClick={stop}>Stop</button>
@@ -347,7 +366,7 @@ function RunView({ datasetId, runId, jobId, setJobId, onReword, onBack, onClose 
         </div>
       )}
 
-      <p className="text-sm" style={{ margin: 0 }} data-testid="look-for-counts">
+      <p className="text-sm" style={{ margin: 0 }} data-testid="look-for-counts" aria-live="polite">
         {run.yes} yes · {run.no} no
         {run.unasked > 0 ? ` · ${run.unasked} not asked yet` : ""}
         <span className="text-fg-dim"> of {plural(run.total, "image")}</span>
@@ -360,30 +379,30 @@ function RunView({ datasetId, runId, jobId, setJobId, onReword, onBack, onClose 
               style={{ width: 64, height: 64, objectFit: "cover", borderRadius: "var(--r-sm)", background: "var(--surface-2)" }} />
           ))}
         </div>
-      ) : asked > 0 && !active ? (
+      ) : asked > 0 && !busy ? (
         <p className="text-sm text-fg-dim" style={{ margin: 0 }}>No image answered yes{run.unasked > 0 ? " so far" : ""}.</p>
       ) : null}
 
       <div className="flex flex-wrap justify-end gap-2">
         <button className="btn-ghost btn-sm" onClick={onBack}>All runs</button>
-        <button className="btn-secondary" onClick={() => onReword(run)} disabled={active} data-testid="look-for-reword">Reword</button>
-        {run.no > 0 && !active && (
+        <button className="btn-secondary" onClick={() => onReword(run)} disabled={busy} data-testid="look-for-reword">Reword</button>
+        {run.no > 0 && !busy && (
           <button className="btn-secondary" onClick={() => open("no")}>Open the noes</button>
         )}
         {run.yes > 0 && (
           <button className="btn-secondary" onClick={() => open("yes")} data-testid="look-for-open">Open in gallery</button>
         )}
-        {run.unasked > 0 && !active && (
+        {run.unasked > 0 && !busy && (
           <button className="btn-primary" onClick={() => rest.mutate()} disabled={rest.isPending} data-testid="look-for-rest">
             {rest.isPending ? "Starting…" : `Run the rest (${run.unasked})`}
           </button>
         )}
       </div>
 
-      {run.yes > 0 && !active && <AddLabel datasetId={datasetId} run={run} />}
+      {run.yes > 0 && !busy && <AddLabel datasetId={datasetId} run={run} />}
 
       <div className="flex justify-end">
-        <button className="btn-ghost btn-sm" style={{ color: "var(--bad)" }} disabled={active || remove.isPending}
+        <button className="btn-ghost btn-sm" style={{ color: "var(--bad)" }} disabled={busy || remove.isPending}
           onClick={() => { if (window.confirm(`Delete this run and its ${asked} answers? The images are not touched.`)) remove.mutate(); }}
           data-testid="look-for-delete">
           Delete run

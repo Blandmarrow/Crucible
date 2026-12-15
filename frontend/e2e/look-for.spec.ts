@@ -84,8 +84,9 @@ test('look for: a trial, the rest, a label and the matches in the gallery', asyn
     const dialog = page.getByRole('dialog', { name: 'Look for' })
     await expect(dialog.getByTestId('look-for-scope')).toContainText('27 images in the whole dataset')
     await expect(dialog.getByTestId('look-for-model')).toContainText('fake-vision')
-    // No CLIP vector anywhere: said, and the run is a fixed shuffle.
-    await expect(dialog.getByTestId('look-for-no-vector')).toBeVisible()
+    // No vector anywhere, or (in CI) no torch at all: either way the dialog says the run is
+    // a fixed shuffle.
+    await expect(dialog.getByTestId('look-for-no-vector').or(dialog.getByTestId('look-for-no-clip'))).toBeVisible()
 
     await dialog.getByTestId('look-for-phrase').fill('red')
     await dialog.getByTestId('look-for-start').click()

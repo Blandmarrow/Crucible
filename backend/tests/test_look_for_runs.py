@@ -584,3 +584,16 @@ def test_an_image_moved_away_leaves_the_runs_filter(fake_llm, tmp_path):
             grid = (await env.client.get(f"{API}/images/", params={"dataset_id": ds, "look_for_run": run_id})).json()
             assert [i["id"] for i in grid] == [ids[1]]
     run(scenario())
+
+
+def test_the_fake_answers_a_bare_colour_by_the_image(fake_llm, tmp_path):
+    """The rule e2e's look-for journey relies on (fake_llm `_colour_answer`)."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            pid = await _provider(env)
+            ds = (await env.create_dataset("colours"))["id"]
+            red = await upload_image(env, ds, "red.png", png_bytes((220, 20, 20)))
+            blue = await upload_image(env, ds, "blue.png", png_bytes((20, 20, 220)))
+            run_id, _ = await _started(env, ds, pid, phrase="red", trial_size=0)
+            assert await _answers(env, run_id) == {red["id"]: "yes", blue["id"]: "no"}
+    run(scenario())

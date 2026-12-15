@@ -70,7 +70,9 @@ What it models:
 - **Logprobs, scripted only.** `Reply.logprobs` is the `choices[0].logprobs.content` list
   (`{"token", "logprob", "top_logprobs": [...]}`), sent plain and streamed (on the finish
   chunk). A request with `logprobs: true` that nothing else answered gets a confident
-  `yes` (`YES_LOGPROBS`), which is what lets the logprobs probe pass without scripting.
+  `yes` (`YES_LOGPROBS`), which is what lets the logprobs probe pass without scripting,
+  except a question about a bare colour (`Does this image show: "red"?`), answered by
+  the image's centre pixel (`_colour_answer`), so a look-for run gets yeses and noes.
 - **The vision check is answered by looking** (`_vision_answer`): an unscripted request
   that asks the check's question with an image gets the drawn colour and shape, read from
   the image's pixels, so the check passes in e2e as it would on a model that sees.
@@ -383,6 +385,34 @@ def _colour_name(r: int, g: int, b: int) -> str:
     return "red" if r >= max(g, b) else "green" if g >= b else "blue"
 
 
+_COLOUR_QUESTION_RE = re.compile(r'Does this image show: "(red|green|blue|white|black|grey)"\?')
+
+
+def _colour_answer(content) -> Reply | None:
+    """A yes/no with logprobs about an image whose question names a bare colour
+    (`Does this image show: "red"?`): yes when the image's centre is that colour, no
+    otherwise. What lets one look-for run get yeses and noes in e2e (batch G2b), which can
+    put no marker per image; a caption check never asks about a bare colour word."""
+    found = _COLOUR_QUESTION_RE.search(_text_of(content))
+    if found is None or not isinstance(content, list):
+        return None
+    url = next((p.get("image_url", {}).get("url", "") for p in content
+                if isinstance(p, dict) and p.get("type") == "image_url"), "")
+    if "," not in url:
+        return None
+    import base64
+    import io
+
+    from PIL import Image
+
+    with Image.open(io.BytesIO(base64.b64decode(url.split(",", 1)[1]))) as img:
+        rgb = img.convert("RGB")
+        colour = _colour_name(*rgb.getpixel((rgb.width // 2, rgb.height // 2)))
+    if colour == found.group(1):
+        return Reply(text="yes", logprobs=YES_LOGPROBS)
+    return Reply(text="no", logprobs=NO_LOGPROBS)
+
+
 def _seen_colours(content) -> list[str]:
     """"image N colour" for each image part in `content`, N from the `[[image:N]]` text
     part before it: what the fake "sees" in `view_images`' message (batch F3)."""
@@ -508,6 +538,9 @@ class FakeLLM:
             if seen is not None:
                 return seen
             if body.get("logprobs") is True:
+                coloured = _colour_answer((last_user or {}).get("content"))
+                if coloured is not None:
+                    return coloured
                 return Reply(text="yes", logprobs=YES_LOGPROBS)
             return Reply()
         preset = PRESETS.get(found.group(1))

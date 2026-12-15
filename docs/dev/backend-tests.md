@@ -110,6 +110,11 @@ After them, in this order:
   marker is a 400 naming it. `slow` and `stall` work on plain requests too, which matters
   because a caption job does not stream: a plain reply waits the same total, and a plain
   stall answers nothing and then drops the connection.
+- **Without a marker, a request with `logprobs: true` gets a confident yes**, which lets the
+  logprobs probe pass, **except a question about a bare colour** (`Does this image show:
+  "red"?`, any of red, green, blue, white, black or grey), answered by the image's centre
+  pixel (`_colour_answer`). That is how one look-for run gets yeses and noes in e2e
+  (`frontend/e2e/look-for.spec.ts`), where no marker can differ per image.
 
 **The in-process path honours the client's read timeout.** A mock transport ignores it on
 its own, so the fake raises the transport's `ReadTimeout` itself, which the SDK reports as

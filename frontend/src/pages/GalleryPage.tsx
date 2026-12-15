@@ -28,6 +28,7 @@ import { ancestorPaths, buildSubfolderTree, type SubfolderNode } from "../utils/
 import { showUploadSummaryToast, tallyUpload } from "../utils/uploadToast";
 import ImageCard, { SortableImageCard } from "../components/gallery/ImageCard";
 import DropZone from "../components/gallery/DropZone";
+import LookForDialog from "../components/gallery/LookForDialog";
 import SubfolderRowDnd from "../components/gallery/SubfolderRowDnd";
 import MoveSubfolderModal from "../components/gallery/MoveSubfolderModal";
 import ContextMenu, { type ContextMenuAction } from "../components/common/ContextMenu";
@@ -489,6 +490,8 @@ export default function GalleryPage() {
   const liveStateRef = useRef<GalleryViewState>({ page, sortIdx, captionedFilter, qualityFilter, licenseFilter, labelFilter, labelMatch, labelMissing, search, detectionLabel, scoreFilters, activeSubfolder, frameVideoId, expandedPaths, linkFilter, pins });
   liveStateRef.current = { page, sortIdx, captionedFilter, qualityFilter, licenseFilter, labelFilter, labelMatch, labelMissing, search, detectionLabel, scoreFilters, activeSubfolder, frameVideoId, expandedPaths, linkFilter, pins };
   const [showRenumberConfirm, setShowRenumberConfirm] = useState(false);
+  // "Look for…" (M12 batch G): on the selection here, else on the current filters.
+  const [showLookFor, setShowLookFor] = useState(false);
   const prevSortIdxRef = useRef(sortIdx);
   const imagesRef = useRef<ImageListItem[]>([]);
   const lastSelectedId = useRef<string | null>(null);
@@ -2183,6 +2186,16 @@ export default function GalleryPage() {
             )}
           </div>
 
+          <button
+            className="btn ghost sm"
+            onClick={() => setShowLookFor(true)}
+            title="Ask a vision model which images show something you describe"
+            style={{ whiteSpace: "nowrap" }}
+            data-testid="look-for-btn"
+          >
+            Look for…
+          </button>
+
           {isCustomOrder && (
             <button
               className="btn ghost sm"
@@ -2649,6 +2662,14 @@ export default function GalleryPage() {
         </div>
       )}
 
+      {showLookFor && datasetId && (
+        <LookForDialog
+          datasetId={datasetId}
+          selectedIds={[...selectedIds].filter((id) => datasetByImageId.get(id) === datasetId)}
+          filterParams={filterParams}
+          onClose={() => setShowLookFor(false)}
+        />
+      )}
       {showRenumberConfirm && (
         <ConfirmDialog
           title="Renumber Files"

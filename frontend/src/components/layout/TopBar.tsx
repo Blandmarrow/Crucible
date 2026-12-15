@@ -339,6 +339,12 @@ export default function TopBar() {
           qc.invalidateQueries({ queryKey: ["image"] });
           qc.invalidateQueries({ queryKey: ["dataset-health", progress.dataset_id] });
         }
+        // A look-for run writes only its own answers, no image column: the gallery
+        // refetches in case it shows the run's filter, and so do the run's own views.
+        if (progress.job_type === "look_for" && progress.dataset_id) {
+          qc.invalidateQueries({ queryKey: ["images", progress.dataset_id] });
+          qc.invalidateQueries({ queryKey: ["look-for", progress.dataset_id] });
+        }
         if (progress.dataset_id && IMAGE_MODIFYING_JOB_TYPES.has(progress.job_type)) {
           // A live job's throttled refetch may still be waiting. The two keys
           // below cover its `images` and `dataset`; anything else it held (a

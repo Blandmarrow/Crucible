@@ -40,12 +40,25 @@ class YesNo:
     thought: bool
 
 
-def messages(data_url: str, text: str) -> list[dict]:
+def look_for_question(phrase: str, exclude: str | None = None) -> str:
+    """The "look for" question (M12 batch G). Without `exclude` it is `QUESTION` with the
+    phrase, word for word the question G1 measured (docs/dev/analyst/look-for-measurement.md);
+    with it, one sentence more, which is not measured yet (ruling 14)."""
+    question = QUESTION.format(text=phrase)
+    if exclude:
+        head, tail = question.split("? ", 1)
+        question = f"{head}? Do not count {exclude}. {tail}"
+    return question
+
+
+def messages(data_url: str, text: str, question: str | None = None) -> list[dict]:
+    """The messages for one question: `QUESTION` about `text`, or `question` as written when
+    given (the look-for question, already formatted)."""
     return [
         {"role": "system", "content": SYSTEM},
         {"role": "user", "content": [
             {"type": "image_url", "image_url": {"url": data_url}},
-            {"type": "text", "text": QUESTION.format(text=text)},
+            {"type": "text", "text": question if question is not None else QUESTION.format(text=text)},
         ]},
     ]
 

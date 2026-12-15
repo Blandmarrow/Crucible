@@ -43,6 +43,9 @@ class FilterSpec(BaseModel):
     subfolder: str | None = None
     label_filter: str | None = None
     detection_label_exact: str | None = None
+    # Batch G: a look-for run's answers. `look_for_answer` defaults to "yes" there too.
+    look_for_run: str | None = None
+    look_for_answer: Literal["yes", "no"] | None = None
 
 
 class FindingFix(BaseModel):

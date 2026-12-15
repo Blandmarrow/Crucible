@@ -92,8 +92,10 @@ and the 5b-4 action.
   today. `openai_compat_captioner.encode_data_url` makes it exactly as the measurement did
   (`open_rgb`, `thumbnail`, JPEG 90), long side `MEASURED_SIDE` (768) or the provider's
   `max_image_px` when smaller, in the default executor.
-- **Asking** goes through `services/yes_no_call.py`, shared with the probe: the provider's
-  slot (`llm_limiter`), one client for the whole job (M10 T2). Thinking is off
+- **Asking** goes through `services/yes_no_image.py`'s `ImageAsker`, shared with the
+  look-for job ([look-for.md](look-for.md)), and under it `services/yes_no_call.py`, shared
+  with the probe: the provider's slot (`llm_limiter`), one client for the whole job (M10
+  T2). Thinking is off
   (`THINKING_OFF`, `CAP_OFF`) or on (no fields, `CAP_THINKING`) as the probe recorded; a
   server that refuses the thinking-off fields with a 400 is asked without them for the rest
   of the job, but only once that plain request goes through: a 400 about one image (a

@@ -84,14 +84,16 @@ async def _record_usage(cfg, response, estimate_in: int) -> None:
 
 
 async def ask(cfg, model: str, url: str, text: str, extra: dict | None, cap: int, *,
-              client=None, stop=None, record_usage: bool = False):
-    """Ask whether the image at `url` (a data URL) shows `text`. Returns the first choice of
-    a non-streaming reply. `cfg` is a `chat_runner.provider_snapshot`. With `record_usage`
-    the call is written to `llm_usage` however it ends: a reply always, a failure after the
-    request was sent only for a billed provider, and never a 4xx, which is refused before it
-    costs anything."""
-    messages = yes_no_logprobs.messages(url, text)
-    estimate_in = IMAGE_TOKENS + chat_runner.estimate_tokens(len(yes_no_logprobs.SYSTEM) + len(text) + len(yes_no_logprobs.QUESTION))
+              client=None, stop=None, record_usage: bool = False, question: str | None = None):
+    """Ask whether the image at `url` (a data URL) shows `text`, or ask `question` as
+    written when given (the look-for job's). Returns the first choice of a non-streaming
+    reply. `cfg` is a `chat_runner.provider_snapshot`. With `record_usage` the call is
+    written to `llm_usage` however it ends: a reply always, a failure after the request was
+    sent only for a billed provider, and never a 4xx, which is refused before it costs
+    anything."""
+    messages = yes_no_logprobs.messages(url, text, question)
+    asked = question if question is not None else yes_no_logprobs.QUESTION.format(text=text)
+    estimate_in = IMAGE_TOKENS + chat_runner.estimate_tokens(len(yes_no_logprobs.SYSTEM) + len(asked))
     response = None
     sent = False
     refused = False

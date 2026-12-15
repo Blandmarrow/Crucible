@@ -11,7 +11,7 @@ export interface FilterLink {
   spec: FilterSpec;
 }
 
-type Kind = "bool" | "int" | "num" | "str" | "flag" | "scoreField" | "captionMatch" | "subfolder" | "labelIds";
+type Kind = "bool" | "int" | "num" | "str" | "flag" | "scoreField" | "captionMatch" | "subfolder" | "labelIds" | "runId" | "yesNo";
 
 /** Every key a link may carry, and what its value must be. Closed: an unknown key or a
  *  wrong value rejects the whole link rather than half-applying it, since an ignored
@@ -34,6 +34,8 @@ export const FILTER_SPEC_KINDS: Record<keyof FilterSpec, Kind> = {
   subfolder: "subfolder",
   label_filter: "labelIds",
   detection_label_exact: "str",
+  look_for_run: "runId",
+  look_for_answer: "yesNo",
 };
 
 /** `utils.ALLOWED_FLAG_KEYS` and `routers/images.py::_ALLOWED_SCORE_FIELDS`: a value
@@ -85,6 +87,8 @@ function valid(kind: Kind, v: unknown): boolean {
     case "subfolder": return validSubfolder(v);
     case "labelIds": return parseLabelIds(v) !== null;
     case "captionMatch": return typeof v === "string" && CAPTION_MATCH_KEYS.includes(v);
+    case "runId": return typeof v === "string" && v.length >= 1 && v.length <= 36;
+    case "yesNo": return v === "yes" || v === "no";
   }
 }
 

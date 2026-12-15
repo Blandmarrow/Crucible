@@ -16,5 +16,6 @@ from backend.models.notes import AppNoteItem, DatasetNoteItem, NoteItemHistory
 from backend.models.chat import (
     Chat, ChatAction, ChatActionChange, ChatMessage, ChatProposal, ChatRef, ChatToolCall, LlmUsage,
 )
+from backend.models.look_for import LookForResult, LookForRun
 
-__all__ = ["Dataset", "Image", "Video", "BackgroundJob", "Detection", "Label", "ImageLabel", "ThresholdSettings", "DatasetBranch", "DatasetVersion", "VersionImageState", "OpenAIProvider", "ComfyPlan", "ComfyRow", "ComfyLibraryPrompt", "ComfyBlueprint", "ComfyLeaf", "StyleSimilarityRun", "CaptionPromptPreset", "DeclaredCategory", "PromptGenPreset", "Run", "SavedRunRecipe", "DatasetNoteItem", "AppNoteItem", "NoteItemHistory", "Chat", "ChatMessage", "ChatProposal", "ChatAction", "ChatActionChange", "ChatToolCall", "ChatRef", "LlmUsage"]
+__all__ = ["Dataset", "Image", "Video", "BackgroundJob", "Detection", "Label", "ImageLabel", "ThresholdSettings", "DatasetBranch", "DatasetVersion", "VersionImageState", "OpenAIProvider", "ComfyPlan", "ComfyRow", "ComfyLibraryPrompt", "ComfyBlueprint", "ComfyLeaf", "StyleSimilarityRun", "CaptionPromptPreset", "DeclaredCategory", "PromptGenPreset", "Run", "SavedRunRecipe", "DatasetNoteItem", "AppNoteItem", "NoteItemHistory", "Chat", "ChatMessage", "ChatProposal", "ChatAction", "ChatActionChange", "ChatToolCall", "ChatRef", "LlmUsage", "LookForRun", "LookForResult"]

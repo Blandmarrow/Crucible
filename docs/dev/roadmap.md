@@ -311,7 +311,15 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
       - [x] G1b, Qwen 4's sample on Warcraft, three rounds of review (311 judgements),
         Qwen3.8-Flash-Next added, the report and the user's verdict (ruling 12): PR #257
         into `feat/analyst`, 2026-12-15.
-    - [ ] G2 onward, the app: to be planned with the user from the verdict.
+    - [ ] G2, the app, planned with the user on 2026-12-15 (rulings 13 to 19 of the batch G
+      amendment; record: `docs/dev/analyst/look-for.md`), in four PRs:
+      - [ ] G2a, the backend: the run tables, the CLIP order, the `look_for` job on the
+        caption check's per-image call, the routes, the gallery filter and the label route.
+      - [ ] G2b, the gallery's "Look for…" dialog, its past runs and the filter chip, with
+        the user docs and an e2e journey.
+      - [ ] G2c, the chat action `look_for`, its card and what the model sees of a run.
+      - [ ] G2d, the chat trials, a live check on Gemma 4 31B, the "not this" check on G1's
+        glasses-glare images, and the doc audit.
   - [ ] H, content balance from the stored embeddings (ruling 6): the largest, and last.
 - [ ] The final PR from `feat/analyst` to `main`, with the user docs complete, after the
   follow-up batches above: re-audit the docs changed since commit `035de0f`, then

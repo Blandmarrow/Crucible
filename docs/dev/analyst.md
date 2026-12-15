@@ -80,9 +80,17 @@ through are `docs/dev/image-filters.md`; the Stats cache and index pin the repor
 
 Crucible finds the problems; the LLM explains them. A finding is computed here, tested here,
 and useful with no LLM at all: a later phase may rank, explain or act on findings, but never
-invent one. Phase 2 adds the second rule, a CLAUDE.md key invariant: everything an LLM sees
-about a dataset is built by `analyst_context.build_context`, and its privacy filter is applied
-there and nowhere else (`analyst/chat.md` § `build_context`: the one choke point).
+invent one. Phase 2 adds the second rule, the first of the invariants below: everything an
+LLM sees about a dataset is built by `analyst_context.build_context`, and its privacy filter
+is applied there and nowhere else (`analyst/chat.md` § `build_context`: the one choke point).
+
+## Invariants
+
+These two were CLAUDE.md key invariants until 2026-12-15, when they moved here word for word
+to keep CLAUDE.md within its budget; CLAUDE.md keeps a one-line pointer to this section.
+
+- **Everything an LLM sees about a dataset is built by `analyst_context.build_context`, or `render_tool_result` for a tool's result**, and the privacy toggles are applied there and nowhere else, so the "what gets sent" preview cannot drift from what is sent. A new category goes through them; a tool returns `ContextItem`s, never a string. Every string Crucible did not write goes through `_clean`, and history obeys the toggles too. See `docs/dev/analyst/chat.md` and `docs/dev/analyst/tool-registry.md`.
+- **An analyst action runs only from a confirmed `chat_actions` row, and snapshots first unless the setting says not or it has an Undo.** The model names an action and a finding or a numbered scope, never a path, filter or id list; confirm claims the row (the idempotency key) and pins the snapshot plan. A new action goes in `analyst_actions.py`'s registry and calls the service the UI's own route uses. See `docs/dev/analyst/actions.md`.
 
 ## Open questions
 

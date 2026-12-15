@@ -14,9 +14,10 @@ of the next session that would append to that file.
 Nothing here is ever a reason to compress prose to get back under budget. See the
 `doc-maintenance` skill, § Splitting an oversized doc.
 
-**Before the next split that adds a Map row:** CLAUDE.md is at ~99% of its budget on
-`feat/analyst` (6,484 words on 2026-12-10; 6,199 on `main`, 2026-12-09), with M12's key invariants
-already in it. A split *inside* a hubbed family adds a row to its hub instead. Past that, the
+**Before the next split that adds a Map row:** CLAUDE.md was at ~99% of its budget on
+`feat/analyst` (6,484 words on 2026-12-10; 6,199 on `main`, 2026-12-09). On 2026-12-15, at the
+user's call, M12's two analyst invariants moved to `docs/dev/analyst.md` § Invariants, leaving
+a one-line pointer. A split *inside* a hubbed family adds a row to its hub instead. Past that, the
 next hub candidates are pairs rather than families: styling and menus-popovers, persistence
 and app-stored-data, export and export-licensing, statistics and statistics-panels. A pair
 saves little, since a hub row costs about as much as one of the rows it replaces, so the
@@ -59,19 +60,6 @@ staleness sweep while still recording the seam.
 Executed splits, and what each one taught, are recorded newest first in
 [roadmap-archive/splits-executed.md](roadmap-archive/splits-executed.md). Executing a split
 deletes its entry below and adds a paragraph to the top of that record.
-
-## CLAUDE.md
-
-- **Moves:** nothing yet: this is the budget decision the note above foresaw, and it is the
-  user's. CLAUDE.md went 26 words over (6,526) on 2026-12-15, on `feat/analyst` only, when G2a
-  added one sentence to the join-table invariant: `look_for_results` is not such a table.
-- **New file:** none proposed.
-- **Why here:** the sentence guards an invariant every sweep reads, so it belongs in
-  CLAUDE.md rather than only in `docs/dev/analyst/look-for.md`, which says it too.
-- **Watch for:** the two candidates are a raised budget (decision 2's route, as on
-  2026-11-04) or moving § Key invariants' M12 analyst bullets (the `build_context` and
-  confirmed-action rules, about 150 words) into `docs/dev/analyst.md`'s hub with a one-line
-  pointer left behind. Ask before either; never trim the invariants' prose to fit.
 
 ## docs/dev/roadmap.md
 

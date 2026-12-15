@@ -120,7 +120,7 @@ work, never the GPU thread): `open_rgb` applies EXIF orientation, the image is s
 the provider's `max_image_px` on its long side (never enlarged) and re-encoded as a JPEG
 that carries no metadata, so no EXIF or GPS block goes with it. `image_part` wraps the URL
 as a content part. Pixels go out only through `build_context` and `render_tool_result`,
-CLAUDE.md's invariant; a text tool item may not carry the Images category.
+the analyst's first invariant (`docs/dev/analyst.md` § Invariants); a text tool item may not carry the Images category.
 
 A file that cannot be read raises as `open_rgb` does; a caller sending several images
 catches it per image, so one bad file does not fail the turn.

@@ -32,17 +32,17 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-15, G2b in review)
+## Next session (updated 2026-12-15, G2c next)
 
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done, follow-up batches D to H included (ruling 9
 of 2026-12-10).
 
-1. **G2b is PR #259** into `feat/analyst`, from `feat/analyst-g2b`: the gallery's "Look
-   for…" dialog (`docs/dev/analyst/look-for.md` § The gallery dialog, `docs/look-for.md`).
-   Merge once CI is green and the Opus review's findings are fixed.
-2. **Then G2c**, the chat action `look_for` (rulings 16 and 17), and **CLAUDE.md's budget**:
-   26 words over since G2a, a decision for the user (`pending-splits.md`).
+1. **G2c next**: the chat action `look_for` (rulings 16 and 17), from a branch off
+   `feat/analyst`. G2b merged as PR #259; CLAUDE.md's analyst invariants moved to
+   `docs/dev/analyst.md` § Invariants at the user's call, back under budget.
+2. **Then G2d**: the chat trials, a live check on Gemma 4 31B with the GPU free and the
+   user's go, and the "not this" check on G1's glasses-glare images.
 3. **Split `trial-results.md` first** when next appending to it (G2d will): it is over
    budget, and its seam is queued in `pending-splits.md`.
 4. **Gemma 4 31B has no result** in batch F's trials: retry at a 32k context only with the

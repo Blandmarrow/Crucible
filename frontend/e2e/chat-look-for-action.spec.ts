@@ -42,12 +42,15 @@ test('analyst chat: a look-for card runs, then opens its matches', async ({ page
     const card = reply.getByTestId('action-card')
     await expect(card).toContainText('Look for "red" in 3 images')
     await expect(card.getByTestId('action-note').first()).toContainText('Does this image show: "red"?')
+    await expect(card.getByTestId('action-snapshot-plan')).toHaveText('No snapshot: it changes no image.')
 
     await card.getByRole('button', { name: 'Confirm' }).click()
     await expect(card).toHaveAttribute('data-status', 'done', { timeout: 30_000 })
     await expect(card.getByTestId('action-look-for-job')).toHaveAttribute('data-status', 'completed', { timeout: 30_000 })
     await expect(card.getByTestId('action-look-for-job')).toContainText('2 of 3 answered yes')
     await expect(card.getByTestId('action-look-for-run')).toContainText('2 yes · 1 no')
+    // Not blamed on the snapshot setting, which is on.
+    await expect(card.getByTestId('action-no-snapshot')).toHaveCount(0)
 
     await card.getByTestId('action-look-for-open').click()
     const gallery = page.getByTestId('link-filter')

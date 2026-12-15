@@ -93,6 +93,18 @@ async def number_filter(db: AsyncSession, chat_id: str, spec: dict) -> int:
     return n
 
 
+async def peek_filter(db: AsyncSession, chat_id: str, spec: dict, ahead: int = 0) -> tuple[int, bool]:
+    """The number `number_filter` would give the filter, without giving it: its own, or the
+    next free one plus `ahead` (the new ones a caller has peeked before it), and whether
+    it is new. For the context preview, which never commits (the G2c review): an insert
+    there held the write lock and could lose a race with a reply's tool loop."""
+    n = await db.scalar(select(ChatRef.n).where(
+        ChatRef.chat_id == chat_id, ChatRef.kind == "filter", ChatRef.key == filter_key(spec)))
+    if n is not None:
+        return int(n), False
+    return await _next(db, chat_id, "filter") + ahead, True
+
+
 async def resolve_image(db: AsyncSession, chat_id: str, dataset_id: str, n: int) -> tuple[Image | None, str | None]:
     """(the image, None), or (None, why not) in words for the model."""
     key = await db.scalar(select(ChatRef.key).where(

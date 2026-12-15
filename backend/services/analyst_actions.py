@@ -187,8 +187,9 @@ class Action:
       the finding is refused while the first is in flight (`_in_flight`).
     - `snapshot`: "setting" takes one when the user's setting says so (on by default);
       "always" takes one whatever it says, for the action that deletes files (ruling 5
-      of 2026-12-10); "never" for an action with its own `undo`. Decided by
-      `_snapshot_plan` and pinned at confirm.
+      of 2026-12-10); "never" for an action with its own `undo`, or for one that changes
+      no image (`changes_images` False: `look_for`). Decided by `_snapshot_plan` and
+      pinned at confirm.
     - `scopes`: what a line may name (batch D, ruling 2). An action that takes only
       `finding` gets the `Finding` in each callable, as before; one that takes more gets
       the `Scope`, and its `title` is `title(scope, n)`.
@@ -233,6 +234,9 @@ class Action:
     arg_hint: str = ""
     fold_args: bool = True
     invalidates: str | None = None
+    # False for an action that changes no image (`look_for`, batch G2c): with no snapshot
+    # and no Undo, the card says why, rather than blaming the user's setting.
+    changes_images: bool = True
 
     @property
     def scoped(self) -> bool:
@@ -1531,6 +1535,7 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
         queues_job=True,
         snapshot="never",
         arg_hint=_LOOK_FOR_HINT,
+        changes_images=False,
     ),
     Action(
         name="add_label",
@@ -2081,7 +2086,8 @@ async def _preview(db: AsyncSession, chat: Chat, a: ChatAction) -> dict:
     mode = await _versioning_mode(db)
     s = await _resolve(db, chat, a) if action else None
     base = {"action": ActionOut.model_validate(a), "versioning_mode": mode,
-            "undo": bool(action and action.undo)}
+            "undo": bool(action and action.undo),
+            "changes_images": bool(action is None or action.changes_images)}
     if action is None or s is None:
         return {**base, "title": action_title(a.action, a.finding_id, a.count_at_proposal, Scope.from_row(a)),
                 "count": 0, "stale": True,

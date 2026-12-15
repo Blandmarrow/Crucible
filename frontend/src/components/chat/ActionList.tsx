@@ -323,6 +323,8 @@ function SnapshotPlan({ preview: p, picked }: { preview: ActionPreview; picked: 
   } else if (plans[0]) {
     words = `A snapshot is taken first, so you can restore what it changes.${
       p.versioning_mode === "manual" ? " It reads every file first, so a large dataset waits on it." : ""}`;
+  } else if (!p.changes_images) {
+    words = "No snapshot: it changes no image.";
   } else if (p.undo) {
     words = "No snapshot: once it has run, Undo on this card takes it back.";
   } else if (replacing && p.versioning_mode === "off") {
@@ -401,7 +403,7 @@ function Outcome({ datasetId, action: a }: { datasetId: string; action: Action }
       {a.status === "undone" && typeof a.result?.undo_summary === "string" && (
         <div role="status" style={{ color: "var(--fg-mute)" }} data-testid="action-undone">{a.result.undo_summary}</div>
       )}
-      {a.snapshot === false && a.status !== "stale" && !a.undoable && a.status !== "undone" && (
+      {a.snapshot === false && a.changes_images && a.status !== "stale" && !a.undoable && a.status !== "undone" && (
         <div style={{ color: "var(--fg-mute)" }} data-testid="action-no-snapshot">
           No snapshot was taken (turned off in Settings → Analyst).
         </div>

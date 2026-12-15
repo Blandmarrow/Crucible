@@ -53,8 +53,9 @@ only that the dataset has one.
 
 ## Suggested actions
 
-The analyst can also suggest an action for a finding. Each suggestion shows under the reply
-as a card, such as "Score 40 images with no technical score". There are eight:
+The analyst can also suggest an action, for a finding or for images it names. Each
+suggestion shows under the reply as a card, such as "Score 40 images with no technical
+score". These are the actions it can suggest:
 
 - **Score** the images that have no technical or aesthetic score, or whose scores are out of
   date because the images were edited since.

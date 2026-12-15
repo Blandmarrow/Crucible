@@ -10,7 +10,7 @@ from sqlalchemy import select
 
 from backend.models import BackgroundJob, ChatRef, LookForResult, LookForRun
 from backend.services import analyst_actions, analyst_refs
-from backend.tests.conftest import api_env, run, wait_for_job
+from backend.tests.conftest import API, api_env, run, wait_for_job
 from backend.tests.test_caption_check_options import _probe
 from backend.tests.test_chat_actions import _action, _confirm, _preview
 from backend.tests.test_chat_file_actions import _propose, _upload
@@ -66,6 +66,8 @@ def test_the_card_runs_the_dialogs_run_on_its_images(fake_llm, tmp_path):
                                                "Do not count red flags. Answer with one word, yes or no.")
             # Nothing changes an image: no snapshot, whatever the setting.
             assert p["snapshot"] is False
+            # It changes no image: the card says so, rather than blaming the setting.
+            assert p["changes_images"] is False and p["undo"] is False
 
             result, run_row = await _run_card(env, chat_id, a)
             assert result["phrase"] == "a red cape" and result["images"] == 3
@@ -157,3 +159,64 @@ def test_the_chip_names_the_phrase():
     words = analyst_refs.describe_filter({"look_for_run": "r1"}, {}, {"r1": "a red cape"})
     assert words == 'found by looking for "a red cape"'
     assert analyst_refs.describe_filter({"look_for_run": "r1"}) == "found by a look-for run"
+
+
+def _system(fake_llm) -> str:
+    return fake_llm.requests[-1]["json"]["messages"][0]["content"]
+
+
+def test_the_preview_peeks_at_the_number_and_writes_none(fake_llm, tmp_path):
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            _ds, _prov, chat_id = await _ready(env)
+            (a,) = await _propose(env, fake_llm, chat_id, 'look_for "a red cape" all')
+            await _run_card(env, chat_id, a)
+            r = await env.client.post(f"{API}/chats/{chat_id}/preview-context", json={"draft": "hi"})
+            assert r.status_code == 200, r.text
+            assert "Its yeses: [[filter:1]]." in r.json()["messages"][0]["content"]
+            async with env.Session() as db:
+                assert (await db.execute(select(ChatRef).where(ChatRef.chat_id == chat_id))).first() is None
+            # The send gives the number the preview showed.
+            await _send(env, chat_id, "What did it find?")
+            assert "Its yeses: [[filter:1]]." in _system(fake_llm)
+
+    run(scenario())
+
+
+def test_a_run_whose_action_id_now_names_another_action_is_not_listed(fake_llm, tmp_path):
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            _ds, _prov, chat_id = await _ready(env)
+            (a,) = await _propose(env, fake_llm, chat_id, 'look_for "a red cape" all')
+            _result, run_row = await _run_card(env, chat_id, a)
+            (other,) = await _propose(env, fake_llm, chat_id, 'add_label "x" all')
+            # As if the look_for action's chat were deleted and SQLite gave its id to
+            # another action: the id alone matches, the result does not.
+            async with env.Session() as db:
+                (await db.get(LookForRun, run_row.id)).chat_action_id = other["id"]
+                await db.commit()
+            await _send(env, chat_id, "What did it find?")
+            assert "Look-for runs in this chat" not in _system(fake_llm)
+
+    run(scenario())
+
+
+def test_run_the_rest_tags_its_job_as_the_actions(fake_llm, tmp_path):
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            _ds, _prov, chat_id = await _ready(env)
+            (a,) = await _propose(env, fake_llm, chat_id, 'look_for "a red cape" all')
+            _result, run_row = await _run_card(env, chat_id, a)
+            async with env.Session() as db:
+                row = (await db.execute(select(LookForResult).where(
+                    LookForResult.run_id == run_row.id))).scalars().first()
+                row.answer = None
+                await db.commit()
+            r = await env.client.post(f"{API}/look-for/runs/{run_row.id}/rest")
+            assert r.status_code == 200 and r.json()["job_id"], r.text
+            async with env.Session() as db:
+                job = await db.get(BackgroundJob, r.json()["job_id"])
+            assert job.config["analyst_action_id"] == a["id"]
+            await wait_for_job(env, job.id)
+
+    run(scenario())

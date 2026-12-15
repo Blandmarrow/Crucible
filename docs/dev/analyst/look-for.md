@@ -156,8 +156,9 @@ scope a filter, image numbers or `all`, never a finding (ruling 17).
 
 - **It starts the dialog's run**: `_look_for_execute` builds the same `LookForRequest` and
   calls `look_for_service.start_run` on exactly the ids the card showed, with
-  `chat_action_id` set and `analyst_action_id` in the job's config, so `_in_flight` sees the
-  job as the action's. Done once the job is queued; the result carries `look_for_run_id`
+  `chat_action_id` set. **Every job of such a run carries `analyst_action_id`**, "Run the
+  rest" included (`queue_answers` adds it from `chat_action_id`), so `_in_flight` sees the
+  work as the action's for as long as any of it runs. Done once the job is queued; the result carries `look_for_run_id`
   and `look_for_job_id`.
 - **The card's choices**: the model, from the caption check's options (`_check_options`:
   Send images on, the logprobs probe passed), the measured configuration first; and, past
@@ -165,13 +166,19 @@ scope a filter, image numbers or `all`, never a finding (ruling 17).
   word for word, the "not this" sentence included. The detail pins the providers'
   `options_key`, which execute checks again; the scope is pinned by `scope_key` as every
   scoped action's is.
-- **No snapshot and no Undo** (`snapshot="never"`): no image changes. **No privacy category
+- **No snapshot and no Undo** (`snapshot="never"`, `changes_images=False`): no image
+  changes, and the card says so ("No snapshot: it changes no image") rather than blaming
+  the snapshot setting. **No privacy category
   is needed** beyond the numbers that offer any action: the images go to the vision model
   the user picks on the card, as `check_captions`' do, not to the chat's model.
 - **What the model sees**: `analyst_context._look_for_lines` lists the chat's runs, newest
   first and at most ten, in the numbers section, each with its counts and its yeses as a
   filter number (`number_filter` on `{look_for_run}`), so `add_label` on that filter labels
-  them with D's Undo. The phrase and "not this" go through `_clean`. The model cannot name
+  them with D's Undo. A run is the chat's only when a `look_for` row of this chat names it
+  in its result: `chat_action_id` has no foreign key, and SQLite reuses a deleted chat's
+  highest action ids. **The context preview writes nothing**: it peeks at the number the
+  send would give (`analyst_refs.peek_filter`, `build_context(assign_numbers=False)`), since
+  it never commits and an insert there could lose a race with a reply's tool loop. The phrase and "not this" go through `_clean`. The model cannot name
   a run itself: `ToolFilter` refuses the keys.
 - **The chip** for that filter names the phrase: `analyst_refs.chat_refs` passes the runs'
   phrases to `describe_filter` (`run_phrases`); the tool result's words do not need it.

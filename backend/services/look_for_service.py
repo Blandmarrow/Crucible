@@ -219,6 +219,11 @@ async def queue_answers(db: AsyncSession, run: LookForRun, *, limit: int | None,
     longer be sent images."""
     if await _in_flight(db, run.id):
         raise HTTPException(status_code=409, detail="This run is already looking. Wait for it, or stop it first.")
+    # A run an analyst action started tags every job of it as that action's, "Run the rest"
+    # included, so the action's `_in_flight` sees the work while it runs (the G2c review):
+    # otherwise the same line confirmed again would ask the same images twice.
+    if run.chat_action_id is not None and "analyst_action_id" not in (extra_config or {}):
+        extra_config = {**(extra_config or {}), "analyst_action_id": run.chat_action_id}
     if run.provider_id is None:
         raise HTTPException(status_code=409, detail="This run's provider was deleted. Start a new run.")
     await caption_check.check_eligible(db, run.provider_id, run.model)

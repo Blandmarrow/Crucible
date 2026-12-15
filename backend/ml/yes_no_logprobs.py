@@ -20,6 +20,8 @@ from dataclasses import dataclass
 
 SYSTEM = "You answer with exactly one word, yes or no, and nothing else."
 QUESTION = 'Does this image show: "{text}"? Answer with one word, yes or no.'
+# `QUESTION` with the look-for job's "not this" (M12 batch G, ruling 14): unmeasured.
+LOOK_FOR_EXCLUDE = 'Does this image show: "{text}"? Do not count {exclude}. Answer with one word, yes or no.'
 
 # Sent as `extra_body` to ask a server not to think. Servers differ on which key they
 # read, so both go; one that rejects them with a 4xx is retried without.
@@ -40,12 +42,23 @@ class YesNo:
     thought: bool
 
 
-def messages(data_url: str, text: str) -> list[dict]:
+def look_for_question(phrase: str, exclude: str | None = None) -> str:
+    """The "look for" question (M12 batch G). Without `exclude` it is `QUESTION` with the
+    phrase, word for word the question G1 measured (docs/dev/analyst/look-for-measurement.md);
+    with it, one sentence more, which is not measured yet (ruling 14)."""
+    if exclude:
+        return LOOK_FOR_EXCLUDE.format(text=phrase, exclude=exclude)
+    return QUESTION.format(text=phrase)
+
+
+def messages(data_url: str, text: str, question: str | None = None) -> list[dict]:
+    """The messages for one question: `QUESTION` about `text`, or `question` as written when
+    given (the look-for question, already formatted)."""
     return [
         {"role": "system", "content": SYSTEM},
         {"role": "user", "content": [
             {"type": "image_url", "image_url": {"url": data_url}},
-            {"type": "text", "text": QUESTION.format(text=text)},
+            {"type": "text", "text": question if question is not None else QUESTION.format(text=text)},
         ]},
     ]
 

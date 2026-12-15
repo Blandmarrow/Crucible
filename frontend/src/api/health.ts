@@ -24,6 +24,8 @@ export type FilterSpec = Partial<
     | "subfolder"
     | "label_filter"
     | "detection_label_exact"
+    | "look_for_run"
+    | "look_for_answer"
   >
 >;
 

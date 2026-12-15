@@ -238,6 +238,10 @@ class ToolFilter(FilterSpec):
             raise ValueError("give score_is_null or max_score_lt, not both")
         if self.label_filter is not None or self.detection_label_exact is not None:
             raise ValueError("name labels with labels and a detection class with detection_class")
+        # A run's answers are named by the filter number the chat gives them, never by
+        # the run's id (batch G).
+        if self.look_for_run is not None or self.look_for_answer is not None:
+            raise ValueError("a look-for run's images are named by their filter number")
         return self
 
 

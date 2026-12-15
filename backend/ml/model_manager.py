@@ -176,6 +176,12 @@ class ModelManager:
         with self._sync_lock:
             return sorted(mid for mid, e in self._registry.items() if e.in_use)
 
+    def is_loaded(self, model_id: str) -> bool:
+        """Whether `model_id` is resident now. A snapshot: a loader or an eviction may
+        change it at the next `await`."""
+        with self._sync_lock:
+            return model_id in self._registry
+
     async def get(self, model_id: str) -> ModelEntry:
         if model_id in self._registry:
             entry = self._registry[model_id]

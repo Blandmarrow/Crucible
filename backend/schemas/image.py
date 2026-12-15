@@ -275,6 +275,11 @@ class ImageFilterParams(BaseModel):
     # for the reason `label_match` is one — a bad value is a 400 from
     # `utils.caption_match_clause`, identical across the three endpoints.
     caption_match: str | None = None
+    # A look-for run's answers (M12 batch G): the images run `look_for_run` answered
+    # `look_for_answer` (`yes` by default, or `no`). A plain `str` for the reason
+    # `caption_match` is one: a bad value is a 400 from the shared filter builder.
+    look_for_run: str | None = None
+    look_for_answer: str | None = None
 
 
 class ImageIdsParams(ImageFilterParams):

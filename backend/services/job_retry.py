@@ -92,9 +92,29 @@ async def _retry_caption_check(db: AsyncSession, job: BackgroundJob) -> dict:
     )
 
 
+async def _retry_look_for(db: AsyncSession, job: BackgroundJob) -> dict:
+    from backend.models import LookForRun
+    from backend.services.look_for_service import queue_answers
+
+    config = job.config or {}
+    run = await db.get(LookForRun, config.get("look_for_run_id") or "")
+    if run is None:
+        raise RetryRefused(404, "This job's look-for run no longer exists.")
+    if await db.get(Dataset, run.dataset_id) is None:
+        raise RetryRefused(404, "This job's dataset no longer exists.")
+    limit = config.get("limit")
+    if limit is not None and not isinstance(limit, int):
+        raise RetryRefused(409, "This job's settings can no longer be replayed.")
+    # Resume rather than redo: the rows record what is answered, so the retry asks the
+    # unanswered and failed rows within the stopped job's own limit (a stopped trial stays
+    # a trial). `queue_answers` checks the provider again.
+    return await queue_answers(db, run, limit=limit, label_prefix="Retry: ", extra_config=_carried(job))
+
+
 _HANDLERS: dict[str, Callable[[AsyncSession, BackgroundJob], Awaitable[dict]]] = {
     "quality_score": _retry_quality_score,
     "caption_check": _retry_caption_check,
+    "look_for": _retry_look_for,
 }
 
 

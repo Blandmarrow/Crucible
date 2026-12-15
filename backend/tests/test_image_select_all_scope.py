@@ -268,6 +268,8 @@ def test_bad_input_is_rejected_identically_by_all_three(tmp_path):
                 {"label_filter": json.dumps(["some-id", ""])},
                 {"label_match": "either"},
                 {"caption_match": "maybe"},
+                {"look_for_run": "some-run", "look_for_answer": "maybe"},
+                {"look_for_answer": "yes"},
                 {"label_filter": "not-json"},
                 {"label_missing": "true", "label_filter": json.dumps(["some-id"])},
             ]

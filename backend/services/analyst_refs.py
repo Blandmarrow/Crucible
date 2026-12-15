@@ -224,6 +224,12 @@ def describe_filter(spec: dict, label_names: dict[str, str] | None = None) -> st
     detected = take("detection_label_exact")
     if detected is not None:
         parts.append(f'detected "{detected}"' if named else "with the detection class given")
+    # A look-for run (batch G): the phrase is on the run, not the spec, so the words name
+    # the run's answer only; the page's chip and G2c's context say which run.
+    run = take("look_for_run")
+    answer = take("look_for_answer")
+    if run is not None:
+        parts.append("answered no by a look-for run" if answer == "no" else "found by a look-for run")
     parts += [f"{k}: {v}" for k, v in sorted(rest.items())]
     return " · ".join(parts) or "all images"
 

@@ -165,3 +165,30 @@ These are decision 21's amendments for the follow-up batches about what the chat
       sample, the ranges from the stratum rates' intervals only. CLIP fails on both, so in
       G2 **it orders the vision check's queue and never cuts it**, and the vision check runs
       on every image.
+- **2026-12-15, by the user: batch G, the app.** The design the user approved after ruling
+  12's verdict, to be built in G2a to G2d (the boxes are in `docs/dev/roadmap.md` under M12;
+  the record is `docs/dev/analyst/look-for.md`):
+  13. **A trial run first.** A run checks the first 25 images in CLIP order and shows its
+      yeses; the user rewords, which makes a new run, or runs the rest. A weak phrase is the
+      user's to fix: the app gives a quick way to see it, never a rewrite of it.
+  14. **An optional "not this"**, at most 64 characters, added to the question as plain
+      words. The measured wording is kept exactly when it is empty; the wording with it is
+      unmeasured until G2d checks it on G1's glasses-glare images.
+  15. **A label is optional.** A run's answers are stored with the run, its matches open in
+      the gallery as a filter, and "Add as label" is a button. A run left unlabelled is not
+      wasted: its matches stay without a second run.
+  16. **Two entry points, one service**: a "Look for…" dialog in the gallery, on the
+      selection or else the current filters, and ruling 4's chat action, whose "not this" is
+      a second quoted argument. A label from the chat is the `add_label` action on the run's
+      filter number, so it keeps D's Undo; the gallery's button has none, as the labels
+      modal has none.
+  17. **The chat action takes a filter, images or `all`**, widening for this action alone the
+      rule of 2026-12-12 that kept job actions on their findings: it changes no image and has
+      no finding to stand on.
+  18. **Images without a CLIP vector go last**, in a fixed order, and the dialog and the
+      card say how many. The run never computes image vectors, which would keep CLIP beside
+      the vision model on the same GPU; it loads CLIP only to encode the phrase, and unloads
+      it again if it loaded it.
+  19. **A run's answers are not mirrored on `VersionImageState`**: they record a run, as a
+      job's result does, not something about the image, so a restore leaves them alone.
+      They carry no staleness yet; the time of each answer is kept for when they do.

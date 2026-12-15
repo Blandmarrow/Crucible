@@ -62,7 +62,7 @@ from backend.schemas.image import (
     SimilarCaptionsOut,
 )
 from backend.services.dataset_service import refresh_stats, refresh_stats_after_abort
-from backend.services import similar_captions_service, version_service
+from backend.services import look_for_service, similar_captions_service, version_service
 from backend.services.dataset_busy import ensure_not_busy
 from backend.services.detection_service import remap_detections_for_crop
 from backend.services.duplicate_service import carry_duplicate_flags, prune_orphaned_duplicate_flags
@@ -241,7 +241,16 @@ def _apply_image_filters(q, f: ImageFilterParams):
         caption_match_clause(f.caption_match) if f.caption_match is not None else None
     )
 
+    if f.look_for_answer is not None and f.look_for_answer not in ("yes", "no"):
+        raise HTTPException(400, f"Invalid look_for_answer: {f.look_for_answer}")
+    if f.look_for_answer is not None and f.look_for_run is None:
+        raise HTTPException(400, "look_for_answer needs look_for_run")
+
     q = q.where(Image.dataset_id == f.dataset_id)
+
+    if f.look_for_run is not None:
+        # A correlated EXISTS, never a join, like the label filter below.
+        q = q.where(look_for_service.answer_filter(f.look_for_run, f.look_for_answer or "yes"))
 
     if f.captioned is True:
         q = q.where(Image.caption_text != "")

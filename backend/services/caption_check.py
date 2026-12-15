@@ -16,10 +16,11 @@ it goes stale is in docs/dev/analyst/caption-check.md; this module fills those c
 - **The image sent** is made as the measurement made it (`encode_data_url`, long side
   `MEASURED_SIDE` or the provider's `max_image_px` when smaller), and only from a path the
   containment gate proves inside the datasets folder: the bytes leave the machine.
-- **Asking.** Thinking off or on as the probe found the model; a server that rejects the
-  thinking-off fields is asked without them for the rest of the job. An answer cut off at
-  the token cap is asked once more at `RETRY_CAP_FACTOR` times the cap (the user's ruling
-  10); still cut off, the image stays unchecked and counts as failed, so a re-run asks it.
+- **Asking** is `services/yes_no_image.py`'s, shared with the look-for job: thinking off
+  or on as the probe found the model, the thinking-off fields dropped for a server that
+  rejects them, and a cut-off answer asked once more at `RETRY_CAP_FACTOR` times the cap
+  (the user's ruling 10); still cut off, the image stays unchecked and counts as failed, so
+  a re-run asks it.
 - **The write is conditional** on the row's `updated_at` as read just before the question
   was sent, so an answer never lands on a row written meanwhile (a caption edit, a pixel
   rewrite, or anything else): that image is left as it was and counted as `changed`.
@@ -60,7 +61,8 @@ from backend.schemas.openai_provider import (
     provider_is_billed,
     provider_sends_images,
 )
-from backend.services import chat_runner, llm_limiter, yes_no_call
+from backend.services import chat_runner, llm_limiter, yes_no_call, yes_no_image
+from backend.services.yes_no_image import RETRY_CAP_FACTOR
 from backend.services.image_scope import flag_exclusions
 from backend.utils import (
     OUT_OF_TREE_SEND_MSG,
@@ -78,8 +80,6 @@ logger = logging.getLogger(__name__)
 JOB_TYPE = "caption_check"
 # The image side the recommended configuration was measured at (caption-agreement.md).
 MEASURED_SIDE = 768
-# An answer cut off at the cap is asked once more with this many times the cap (ruling 10).
-RETRY_CAP_FACTOR = 4
 # Per-file failure details kept in result_data; failed_count keeps the full tally.
 _MAX_FAILED_DETAILS = 50
 _LABEL_MAX = 200
@@ -157,7 +157,7 @@ async def check_options(db: AsyncSession) -> CheckOptionsOut:
             images_off += 1
             continue
         host = urlparse(row.base_url).hostname or row.base_url
-        remote, billed, side = _is_remote(row.base_url), provider_is_billed(row), _side(row)
+        remote, billed, side = _is_remote(row.base_url), provider_is_billed(row), image_side(row)
         models = [
             CheckModelOut(model=m, ok=e.ok, thinking=e.thinking, checked_at=e.checked_at,
                           detail=e.detail, measured=e.ok and is_measured(m, e.thinking, side))
@@ -172,13 +172,13 @@ async def check_options(db: AsyncSession) -> CheckOptionsOut:
     return CheckOptionsOut(providers=providers, images_off=images_off)
 
 
-def _probe_thinking(row: OpenAIProvider, model: str) -> bool:
+def needs_thinking(row: OpenAIProvider, model: str) -> bool:
     """Whether the probe found the model needs to think before it answers."""
     entry = (row.logprobs_probe or {}).get(model) if isinstance(row.logprobs_probe, dict) else None
     return isinstance(entry, dict) and entry.get("thinking") == "on"
 
 
-def _side(row: OpenAIProvider) -> int:
+def image_side(row: OpenAIProvider) -> int:
     try:
         max_px = int(row.max_image_px or MEASURED_SIDE)
     except (TypeError, ValueError):
@@ -201,7 +201,7 @@ class _Outcome:
     tally: str = ""   # a failure: which tally it counts in ("cut_off", "out_of_tree")
 
 
-def _failure_headline(t: dict, provider_name: str, timeout_s: float, cut_cap: int) -> str | None:
+def failure_headline(t: dict, provider_name: str, timeout_s: float, cut_cap: int) -> str | None:
     """One sentence per failure the user can act on, for the Logs row and the action card
     (PM-023); None when there is none to name."""
     parts = []
@@ -349,48 +349,24 @@ async def _run_check(job_id: str, dataset_id: str, provider_id: str, model: str,
             raise RuntimeError(f"The check did not start: {error}")
         cfg = chat_runner.provider_snapshot(row)
         provider_name = row.name
-        probe_thinking = _probe_thinking(row, model)
-        side = _side(row)
+        probe_thinking = needs_thinking(row, model)
+        side = image_side(row)
 
     client = openai_compat_captioner.make_client(cfg.base_url, cfg.api_key, cfg.timeout_s)
     if client is None:
         raise RuntimeError("The openai package is not installed on this server.")
 
-    cap = yes_no_logprobs.CAP_THINKING if probe_thinking else yes_no_logprobs.CAP_OFF
-    # Shared by the calls in flight: whether the server refused the thinking-off fields,
-    # and why the check must stop before its end (the provider changed under it).
-    state: dict = {"body_off": False, "halt": None}
+    # Shared by the calls in flight: why the check must stop before its end (the provider
+    # changed under it).
+    state: dict = {"halt": None}
     # A Stop, or a halt: no new question is sent either way.
     stop = lambda: job_queue.cancel_requested(job_id) or state["halt"] is not None  # noqa: E731
+    asker = yes_no_image.ImageAsker(cfg, model, client=client, stop=stop, thinking=probe_thinking)
+    cap = asker.cap
     tally = {"checked": 0, "yes": 0, "no": 0, "skipped": 0, "changed": 0, "calls": 0,
              "cut_off": 0, "rate_limited": 0, "timed_out": 0, "out_of_tree": 0}
     failed_count = 0
     failed: list[dict] = []
-
-    async def _counted(url: str, text: str, extra: dict | None, cap_: int):
-        sent = True
-        try:
-            return await yes_no_call.ask(cfg, model, url, text, extra, cap_, client=client, stop=stop)
-        except llm_limiter.SlotSkipped:
-            sent = False
-            raise
-        finally:
-            if sent:
-                tally["calls"] += 1
-
-    async def _ask(url: str, text: str, cap_: int):
-        extra = None if (probe_thinking or state["body_off"]) else yes_no_logprobs.THINKING_OFF
-        try:
-            return await _counted(url, text, extra, cap_)
-        except yes_no_call.Rejected:
-            if extra is None:
-                raise
-            # Maybe the server does not know the thinking-off fields. Only if the plain
-            # request then goes through is that the reason, and the rest of the job sends
-            # it plain; a 400 about this one image would otherwise turn them off for all.
-            choice = await _counted(url, text, None, cap_)
-            state["body_off"] = True
-            return choice
 
     async def _call(item: tuple[str, str]) -> _Outcome:
         img_id = item[0]
@@ -427,24 +403,11 @@ async def _run_check(job_id: str, dataset_id: str, provider_id: str, model: str,
         url = await asyncio.get_running_loop().run_in_executor(
             None, openai_compat_captioner.encode_data_url, str(path), side)
         text = row.caption_text
-        choice = await _ask(url, text, cap)
-        reading = yes_no_logprobs.read_yes_no(choice)
-        if reading.finish == "length":
-            choice = await _ask(url, text, cap * RETRY_CAP_FACTOR)
-            reading = yes_no_logprobs.read_yes_no(choice)
-            if reading.finish == "length":
-                return _Outcome("failed", tally="cut_off",
-                                reason=f"The answer was still cut off at {cap * RETRY_CAP_FACTOR} tokens.")
-        if reading.logodds is None:
-            if not getattr(getattr(choice, "logprobs", None), "content", None):
-                reason = "The reply carried no logprobs to read."
-            elif reading.answer:
-                reason = "The model did not answer yes or no."
-            else:
-                reason = "The server returned no answer to read."
-            return _Outcome("failed", reason=reason)
-        return _Outcome("answer", reading=reading, text=text, updated_at=row.updated_at,
-                        thought=probe_thinking or reading.thought)
+        answer = await asker.answer(url, text)
+        if answer.reading is None:
+            return _Outcome("failed", reason=answer.reason, tally=answer.tally)
+        return _Outcome("answer", reading=answer.reading, text=text, updated_at=row.updated_at,
+                        thought=answer.thought)
 
     def _fail(img_id: str, filename: str, reason: str) -> None:
         nonlocal failed_count
@@ -531,10 +494,11 @@ async def _run_check(job_id: str, dataset_id: str, provider_id: str, model: str,
     async with AsyncSessionLocal() as session:
         job_row = await session.get(BackgroundJob, job_id)
         if job_row is not None:
+            tally["calls"] = asker.calls
             job_row.result_data = {
                 **tally,
                 "failed_count": failed_count,
-                "failure_summary": _failure_headline(tally, provider_name, cfg.timeout_s, cap * RETRY_CAP_FACTOR),
+                "failure_summary": failure_headline(tally, provider_name, cfg.timeout_s, cap * RETRY_CAP_FACTOR),
                 "failed": failed,
             }
             await session.commit()

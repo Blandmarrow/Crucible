@@ -32,27 +32,26 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-15, G1b in review)
+## Next session (updated 2026-12-15, G2a in review)
 
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done, follow-up batches D to H included (ruling 9
 of 2026-12-10).
 
-1. **G1b is PR #257** into `feat/analyst`, from `feat/analyst-g1b`: the look-for verdict
-   (ruling 12 of decision 21's batch G amendment) and the `--judged` fix. Merge once CI is
-   green and the Opus review's findings are fixed.
-2. **Then plan G2 with the user**, from the verdict (`docs/dev/analyst/look-for-measurement.md`
-   § The verdict and § What it leaves open): the vision check runs on every image, CLIP only
-   orders its queue, Gemma 4 31B is the measured model and Flash-Next sits on the line. Open:
-   how a weak phrase such as "glowing magic effects" is narrowed.
-3. **Split `trial-results.md` first** when next appending to it: it is over budget, and its
-   seam is queued in `pending-splits.md`.
+1. **G2a is PR #258** into `feat/analyst`, from `feat/analyst-g2a`: the look-for backend
+   (`docs/dev/analyst/look-for.md`; rulings 13 to 19 of decision 21's batch G amendment).
+   Merge once CI is green and the Opus review's findings are fixed.
+2. **Then G2b**, the gallery's "Look for…" dialog. Its e2e journey needs the fake LLM to
+   answer yes for some images and no for others in one run; pytest does it by wrapping
+   `yes_no_call.ask`, which e2e cannot. Add `look_for` to the job types whose end
+   refreshes the gallery (`TopBar.tsx`), as `caption_check` is.
+3. **Split `trial-results.md` first** when next appending to it (G2d will): it is over
+   budget, and its seam is queued in `pending-splits.md`.
 4. **Gemma 4 31B has no result** in batch F's trials: retry at a 32k context only with the
    GPU free and the user's go, timing one request first.
 5. **Merge `main` into `feat/analyst` regularly**, with `check_migrations.py` after each;
-   split `docs/dev/gallery/drag-drop.md` first when next appending to it
-   (`pending-splits.md`). Earlier blocks:
-   [roadmap-archive/handoff-2026-12-11.md](roadmap-archive/handoff-2026-12-11.md).
+   split `docs/dev/gallery/drag-drop.md` first when next appending to it (G2b may). Earlier
+   blocks: [roadmap-archive/handoff-2026-12-11.md](roadmap-archive/handoff-2026-12-11.md).
 
 ## Now
 
@@ -311,7 +310,16 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
       - [x] G1b, Qwen 4's sample on Warcraft, three rounds of review (311 judgements),
         Qwen3.8-Flash-Next added, the report and the user's verdict (ruling 12): PR #257
         into `feat/analyst`, 2026-12-15.
-    - [ ] G2 onward, the app: to be planned with the user from the verdict.
+    - [ ] G2, the app, planned with the user on 2026-12-15 (rulings 13 to 19 of the batch G
+      amendment; record: `docs/dev/analyst/look-for.md`), in four PRs:
+      - [x] G2a, the backend: the run tables, the CLIP order, the `look_for` job on the
+        caption check's per-image call, the routes, the gallery filter and the label route:
+        PR #258 into `feat/analyst`, 2026-12-15.
+      - [ ] G2b, the gallery's "Look for…" dialog, its past runs and the filter chip, with
+        the user docs and an e2e journey.
+      - [ ] G2c, the chat action `look_for`, its card and what the model sees of a run.
+      - [ ] G2d, the chat trials, a live check on Gemma 4 31B, the "not this" check on G1's
+        glasses-glare images, and the doc audit.
   - [ ] H, content balance from the stored embeddings (ruling 6): the largest, and last.
 - [ ] The final PR from `feat/analyst` to `main`, with the user docs complete, after the
   follow-up batches above: re-audit the docs changed since commit `035de0f`, then

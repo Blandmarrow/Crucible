@@ -158,6 +158,10 @@ export interface ImageListParams {
    *  (caption or pixels changed since the check), "needs_check" = unchecked or stale.
    *  Captioned images only. Another value is a 400. */
   caption_match?: CaptionMatch;
+  /** A look-for run's answers (M12 batch G): the images run `look_for_run` answered
+   *  `look_for_answer` ("yes" by default). `look_for_answer` alone is a 400. */
+  look_for_run?: string;
+  look_for_answer?: "yes" | "no";
 }
 
 export type CaptionMatch = "no" | "unchecked" | "stale" | "needs_check";

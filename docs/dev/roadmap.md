@@ -32,17 +32,18 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-15, G2c next)
+## Next session (updated 2026-12-15, G2c in review)
 
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done, follow-up batches D to H included (ruling 9
 of 2026-12-10).
 
-1. **G2c next**: the chat action `look_for` (rulings 16 and 17), from a branch off
-   `feat/analyst`. G2b merged as PR #259; CLAUDE.md's analyst invariants moved to
-   `docs/dev/analyst.md` § Invariants at the user's call, back under budget.
-2. **Then G2d**: the chat trials, a live check on Gemma 4 31B with the GPU free and the
-   user's go, and the "not this" check on G1's glasses-glare images.
+1. **G2c is PR #261** into `feat/analyst`, from `feat/analyst-g2c`: the `look_for` chat
+   action (`docs/dev/analyst/look-for.md` § The chat action). Merge once CI is green and the
+   Opus review's findings are fixed.
+2. **Then G2d**: the chat trials (a `look_for` conversation in `scripts/analyst_trials.py`),
+   a live check on Gemma 4 31B with the GPU free and the user's go, and the "not this" check
+   on G1's glasses-glare images; then the doc audit.
 3. **Split `trial-results.md` first** when next appending to it (G2d will): it is over
    budget, and its seam is queued in `pending-splits.md`.
 4. **Gemma 4 31B has no result** in batch F's trials: retry at a 32k context only with the
@@ -315,7 +316,8 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
         PR #258 into `feat/analyst`, 2026-12-15.
       - [x] G2b, the gallery's "Look for…" dialog, its past runs and the filter chip, with
         the user docs and an e2e journey: PR #259 into `feat/analyst`, 2026-12-15.
-      - [ ] G2c, the chat action `look_for`, its card and what the model sees of a run.
+      - [x] G2c, the chat action `look_for`, its card and what the model sees of a run: PR
+        #261 into `feat/analyst`, 2026-12-15.
       - [ ] G2d, the chat trials, a live check on Gemma 4 31B, the "not this" check on G1's
         glasses-glare images, and the doc audit.
   - [ ] H, content balance from the stored embeddings (ruling 6): the largest, and last.

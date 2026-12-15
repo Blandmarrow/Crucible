@@ -93,3 +93,18 @@ and the history recall trial. The family hub is [../analyst.md](../analyst.md).
   "pipfox" while the notes say "pip" comes first, both models asked once in four which they
   meant; Qwen 4 put its `add_trigger_word` line in a `crucible-notes` fence that time, where
   nothing reads it. The question is fair, so the trial keeps the conflict and counts it.
+- **An action called as a tool, answered "no such tool", reads as "it cannot be done".**
+  Gemma 4 12B called `look_for` as a tool in most of its first runs, and on the plain unknown-
+  tool error apologised and offered to search the captions instead: `look-for-not` passed one
+  of four. The error now says the name is an action and how to write it; with the card line
+  below as well, eight of eight (G2d's trials, [trial-runs.md](trial-runs.md) § Batch G).
+- **"A model the user picks" reads as a question for the user.** With the action's prompt
+  saying so, Gemma 4 12B asked which vision model to use instead of writing the line. "The
+  card asks the user which vision model, so never ask it yourself" ended it. This is narrower
+  than D4's dropped "do not ask first", which cost Qwen 4 passes.
+- **An example's second argument teaches what the slot means.** With `look_for "a red cape"
+  "red flags"` as the example, Qwen 4 once wrote `"no watermark"` there; with "a red scarf",
+  a look-alike, named as the thing that should not count, no model misused it. Splitting the
+  hint into two sentences, the second for the optional argument, made Gemma fold "but not …"
+  into the phrase instead, so the hint stays one sentence.
+

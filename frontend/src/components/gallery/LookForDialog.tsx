@@ -332,7 +332,7 @@ function RunView({ datasetId, runId, jobId, setJobId, onReword, onBack, onClose 
           <ScanSearch size={16} /> Looking for "{run.phrase}"
         </h4>
         <p className="text-xs text-fg-dim" style={{ margin: "4px 0 0" }}>
-          {run.exclude ? `Not counting ${run.exclude} · ` : ""}{run.model} · {run.scope_description ?? "a scope"}
+          {run.exclude ? `Not counting ${run.exclude} · ` : ""}{run.model}{run.scope_description ? ` · ${run.scope_description}` : ""}
           {run.ordered ? " · ordered by CLIP" : ""}
         </p>
       </div>

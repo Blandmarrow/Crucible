@@ -173,7 +173,9 @@ These are decision 21's amendments for the follow-up batches about what the chat
       user's to fix: the app gives a quick way to see it, never a rewrite of it.
   14. **An optional "not this"**, at most 64 characters, added to the question as plain
       words. The measured wording is kept exactly when it is empty; the wording with it is
-      unmeasured until G2d checks it on G1's glasses-glare images.
+      unmeasured until G2d checks it on G1's glasses-glare images. Checked on 2026-12-15
+      (`docs/dev/analyst/look-for-measurement.md` § The "not this" check): the model follows
+      it literally, so it works when it names what the wrong yeses show.
   15. **A label is optional.** A run's answers are stored with the run, its matches open in
       the gallery as a filter, and "Add as label" is a button. A run left unlabelled is not
       wasted: its matches stay without a second run.

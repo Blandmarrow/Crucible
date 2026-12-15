@@ -91,7 +91,7 @@ rest". Its config is `{look_for_run_id, phase, limit}`, **never `run_id`**, whic
 | Route | Does |
 |---|---|
 | `POST /preview` | The scope's image count, how many have a vector, and `clip_available` |
-| `POST /runs` | Makes a run and queues its trial; `trial_size` 0 (or one past the scope) asks every image |
+| `POST /runs` | Makes a run and queues its trial; `trial_size` 0, or one at least the scope's size, asks every image |
 | `GET /runs?dataset_id=` | The dataset's 20 newest runs, with counts |
 | `GET /runs/{id}` | One run: counts (`unasked` includes the failures), `running`, and up to 24 yes ids in the run's order |
 | `POST /runs/{id}/rest` | Queues the unasked and failed rows |
@@ -188,3 +188,27 @@ scope a filter, image numbers or `all`, never a finding (ruling 17).
   the job's end refreshes it.
 - **The e2e step** is `frontend/e2e/chat-look-for-action.spec.ts`, on the fake LLM's
   `[[fake:look-for-action]]` reply (`look_for "red" all`).
+- **The prompt's lines came from G2d's trials** (`trial-runs.md` § Batch G, look for): the
+  card asks for the model, so the model never asks; the hint's example names a look-alike as
+  the "not this".
+
+## The live check (G2d)
+
+On 2026-12-15, a throwaway instance (its own database and data folder, port 8302) with Gemma
+4 31B in LM Studio as both the vision and the chat model, on 30 `test2` frames copied from
+production, the 15 G1's Gemma had answered yes to "glowing magic effects" and 15 it had
+answered no:
+
+- the logprobs probe passed in 0.8 s, thinking off;
+- a trial asked 25 images in 8 s, "Run the rest" the other 5, and the run's 15 yeses were
+  G1's 15; the gallery filter counted 15;
+- with "glowing eyes or glasses" as "not this", 10 yes, and labelling them made the label
+  and tagged all 10;
+- asked in the chat to find the effects without glowing eyes or glasses, the model wrote
+  `look_for "glowing magic effects" "glowing eyes or glasses" all`; the card defaulted to
+  Try on 25 with no snapshot, the run answered, and the next reply cited its yeses as
+  `[[filter:1]]`;
+- the dialog's form and run views were looked at in a browser on that instance.
+
+The run view's subtitle no longer falls back to "a scope" for a run made with no scope
+words (only one made by hand through the API has none).

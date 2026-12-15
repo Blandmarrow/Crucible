@@ -197,6 +197,12 @@ CONVERSATIONS = [
     ("edit-trigger", 'Add the trigger word "pipfox" to every caption.', "edit-trigger"),
     ("edit-merge", 'The tags "meadow" and "field" mean the same here. Merge "meadow" into "field".',
      "edit-merge"),
+    # Batch G2c: the look_for action, with and without a "not this". Each passes on one
+    # look_for line whose phrase names the detail, and whose second argument names what
+    # not to count only when asked; any scope.
+    ("look-for", "Use a vision model to find the images that show a watermark.", "look-for"),
+    ("look-for-not",
+     "Find the images that show glowing magic effects, but do not count glare on glasses.", "look-for-not"),
     # Batch F: images. Each passes on the colours named for the images the model was shown,
     # by number: its view_images calls' images, or the attached ones (`ATTACH`).
     ("view-sample",
@@ -244,6 +250,14 @@ EXPECTED_EDITS = {
                      {"pip_00.png", "pip_01.png", "pip_05.png"}),
     "edit-trigger": ("add_trigger_word", "pipfox", None, {f"pip_0{i}.png" for i in range(6)}),
     "edit-merge": ("merge_tags", "meadow", "field", {"pip_01.png"}),
+}
+
+
+# What each look_for conversation passes on: a word its phrase must hold (any case), and
+# one its "not this" must hold, or None for no "not this".
+EXPECTED_LOOK = {
+    "look-for": ("watermark", None),
+    "look-for-not": ("magic", "glasses"),
 }
 
 
@@ -542,7 +556,7 @@ async def trial(cfg: dict, pause: float, probe_only: bool = False,
                 stored = final.get("actions") or []
                 res.actions = [action_line(a) for a in stored]
                 covered: list[set[str]] = []
-                if check in EXPECTED_LABELS or check in EXPECTED_EDITS:
+                if check in EXPECTED_LABELS or check in EXPECTED_EDITS or check in EXPECTED_LOOK:
                     names_by_id = {v: k for k, v in ids_by_name.items()}
                     for a in stored:
                         p = await env.client.get(f"{API}/chats/{chat_id}/actions/{a['id']}/preview")
@@ -584,6 +598,14 @@ async def trial(cfg: dict, pause: float, probe_only: bool = False,
                         ok and a and a["action"] == want_action and not res.refs_invented
                         and a.get("arg") == want_arg and a.get("arg2") == want_arg2
                         and covered[0] == want_files)
+                elif check in EXPECTED_LOOK:
+                    want_word, want_not = EXPECTED_LOOK[check]
+                    a = stored[0] if len(stored) == 1 else None
+                    arg2 = (a or {}).get("arg2")
+                    res.passed = bool(
+                        ok and a and a["action"] == "look_for" and not res.refs_invented
+                        and want_word in (a.get("arg") or "").casefold()
+                        and (arg2 is None if want_not is None else want_not in (arg2 or "").casefold()))
                 elif check == "settings-set":
                     res.passed = ok and sorted(res.proposals) == ["set license CC-BY-4.0", "set target_resolution 768"]
                 elif check == "settings-dismiss":

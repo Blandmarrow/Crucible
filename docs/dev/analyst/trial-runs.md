@@ -127,3 +127,30 @@ parse, so it never looked.
 2026-12-12 (PR #252, closed). It was meant to fail Gemma, but Gemma passed it 9 runs of 9
 on both a white and a yellow background, as did Qwen 4 and Gemini 2.5 Flash, so it caught
 nothing real.
+
+### Batch G, look for
+
+G2d's trials, 2026-12-15, on the 25 conversations (batch G's `look-for` and `look-for-not`
+added), Max tokens 16,000, every tool probe and vision check passed: Gemma 4 12B in LM Studio
+at 64k, Qwen 4 Q8 through Strata at 32k with vision on, four runs each. "Before" is the
+prompt as G2c left it; each later row adds to the one above: "tool error" answers an action
+called as a tool with how to write it ([tool-registry.md](tool-registry.md)), "card line"
+says the card asks for the vision model, and the hint rows change how the second quoted
+argument is shown (`_LOOK_FOR_HINT`).
+
+| Model | Prompt | Passed | `look-for` / `look-for-not` | Other misses |
+|---|---|---|---|---|
+| Gemma 4 12B | before | 91 of 100 | 3 / 1 of 4 | `view-sample` 2, `actions-check`, `label-images`, `view-finding` |
+| Gemma 4 12B | tool error | 89 of 100 | 1 / 3 | `view-finding` 3, `actions-check` 2, `edit-merge`, `edit-trigger` |
+| Gemma 4 12B | card line | 94 of 100 | 4 / 4 | `view-finding` 2, `label-images`, `edit-trigger`, `edit-merge`, `view-sample` |
+| Qwen 4 Q8 (Strata) | card line | 97 of 100 | 3 / 3 | `edit-merge` |
+| Qwen 4 Q8 | two-sentence hint | (the two only) | 4 / 4 | |
+| Gemma 4 12B | two-sentence hint | (the two only) | 3 / 2 | |
+| Gemma 4 12B | final hint | (the two only) | 4 / 4 | |
+| Qwen 4 Q8 | final hint | (the two only) | 4 / 3 | |
+
+The final prompt passed the two look-for conversations 15 of 16 across both models; the
+miss is Qwen writing the action as a tool call in its own syntax, inside its reply's text.
+The hint rows ran the two conversations alone, since only the `look_for` line changed. The
+`view-*` misses predate this batch's lines: they failed on "before" too.
+

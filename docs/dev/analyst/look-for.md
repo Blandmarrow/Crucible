@@ -10,8 +10,8 @@ service. What G1 measured, and why CLIP orders the queue but never cuts it, is
 [look-for-measurement.md](look-for-measurement.md). The question, its read and the logprobs
 probe are the caption check's ([caption-check-job.md](caption-check-job.md)).
 
-G2a built the backend and G2b the gallery's dialog, both described here; G2c adds the chat
-action and G2d the trials and the live check (`docs/dev/roadmap.md` under M12). The user's
+G2a built the backend, G2b the gallery's dialog and G2c the chat action, all described
+here; G2d adds the trials and the live check (`docs/dev/roadmap.md` under M12). The user's
 guide is `docs/look-for.md`.
 
 ## Storage
@@ -147,3 +147,44 @@ every other read does, so an image moved to another dataset leaves the run. A ba
 - **The e2e journey** is `frontend/e2e/look-for.spec.ts`. It looks for a bare colour, which
   the fake LLM answers by the image's centre pixel (`docs/dev/backend-tests.md`), over
   solid-colour PNGs the spec draws itself.
+
+## The chat action
+
+`look_for` in `services/analyst_actions.py`'s registry (ruling 16): the line is
+`look_for "phrase" "not this" <scope>`, the second quoted argument optional, and the
+scope a filter, image numbers or `all`, never a finding (ruling 17).
+
+- **It starts the dialog's run**: `_look_for_execute` builds the same `LookForRequest` and
+  calls `look_for_service.start_run` on exactly the ids the card showed, with
+  `chat_action_id` set. **Every job of such a run carries `analyst_action_id`**, "Run the
+  rest" included (`queue_answers` adds it from `chat_action_id`), so `_in_flight` sees the
+  work as the action's for as long as any of it runs. Done once the job is queued; the result carries `look_for_run_id`
+  and `look_for_job_id`.
+- **The card's choices**: the model, from the caption check's options (`_check_options`:
+  Send images on, the logprobs probe passed), the measured configuration first; and, past
+  25 images, **Try on 25** (the default) or **All N at once**. Its notes give the question
+  word for word, the "not this" sentence included. The detail pins the providers'
+  `options_key`, which execute checks again; the scope is pinned by `scope_key` as every
+  scoped action's is.
+- **No snapshot and no Undo** (`snapshot="never"`, `changes_images=False`): no image
+  changes, and the card says so ("No snapshot: it changes no image") rather than blaming
+  the snapshot setting. **No privacy category
+  is needed** beyond the numbers that offer any action: the images go to the vision model
+  the user picks on the card, as `check_captions`' do, not to the chat's model.
+- **What the model sees**: `analyst_context._look_for_lines` lists the chat's runs, newest
+  first and at most ten, in the numbers section, each with its counts and its yeses as a
+  filter number (`number_filter` on `{look_for_run}`), so `add_label` on that filter labels
+  them with D's Undo. A run is the chat's only when a `look_for` row of this chat names it
+  in its result: `chat_action_id` has no foreign key, and SQLite reuses a deleted chat's
+  highest action ids. **The context preview writes nothing**: it peeks at the number the
+  send would give (`analyst_refs.peek_filter`, `build_context(assign_numbers=False)`), since
+  it never commits and an insert there could lose a race with a reply's tool loop. The phrase and "not this" go through `_clean`. The model cannot name
+  a run itself: `ToolFilter` refuses the keys.
+- **The chip** for that filter names the phrase: `analyst_refs.chat_refs` passes the runs'
+  phrases to `describe_filter` (`run_phrases`); the tool result's words do not need it.
+- **The card** (`ActionList.tsx`'s `LookForRunLine`) follows the run's newest job with
+  `LOOKING` words ("2 of 3 answered yes"), then shows its counts with **Open in gallery**
+  (beside the chat) and **Run the rest**. TopBar's refetch of `["look-for", dataset]` on
+  the job's end refreshes it.
+- **The e2e step** is `frontend/e2e/chat-look-for-action.spec.ts`, on the fake LLM's
+  `[[fake:look-for-action]]` reply (`look_for "red" all`).

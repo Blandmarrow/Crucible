@@ -36,7 +36,8 @@ What it models:
   `[[fake:empty]]`, `[[fake:length]]`, `[[fake:notes]]`, `[[fake:notes-malformed]]`,
   `[[fake:settings]]`, `[[fake:settings-malformed]]`,
   `[[fake:actions]]`, `[[fake:actions-malformed]]`, `[[fake:caption-action]]`,
-  `[[fake:check-action]]`, `[[fake:label-action]]`, `[[fake:caption-edit]]`
+  `[[fake:check-action]]`, `[[fake:label-action]]`, `[[fake:look-for-action]]`
+  (`look_for "red" all`), `[[fake:caption-edit]]`
   (`replace_text "cat" "dog" all`), `[[fake:tool]]`, `[[fake:refs]]` (calls `sample_captions` and
   `count_images`, whose answer quotes their numbered images and filter), `[[fake:view]]`
   (calls `view_images` with `{}`),
@@ -168,6 +169,12 @@ LABEL_ACTION_TEXT = (
     "Mark the images with no caption so you can find them later.\n\n"
     "```crucible-actions\n"
     'add_label "needs review" [[finding:uncaptioned]]\n'
+    "```\n"
+)
+LOOK_FOR_ACTION_TEXT = (
+    "I can ask the vision model which images show it.\n\n"
+    "```crucible-actions\n"
+    'look_for "red" all\n'
     "```\n"
 )
 CAPTION_EDIT_TEXT = (
@@ -333,6 +340,7 @@ PRESETS: dict[str, Callable[[dict], Reply]] = {
     "caption-action": lambda _b: Reply(text=CAPTION_ACTION_TEXT),
     "check-action": lambda _b: Reply(text=CHECK_ACTION_TEXT),
     "label-action": lambda _b: Reply(text=LABEL_ACTION_TEXT),
+    "look-for-action": lambda _b: Reply(text=LOOK_FOR_ACTION_TEXT),
     "caption-edit": lambda _b: Reply(text=CAPTION_EDIT_TEXT),
     "tool": _first_tool,
     "refs": _ref_tools,

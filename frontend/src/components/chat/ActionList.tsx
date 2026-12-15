@@ -5,12 +5,14 @@ import { actionPreviewKey, chatKey, chatsApi, type Action, type ActionChoice, ty
 import type { FilterSpec } from "../../api/health";
 import { imagesApi } from "../../api/images";
 import { jobsApi } from "../../api/jobs";
+import { lookForApi, lookForKeys } from "../../api/lookFor";
 import { versioningApi } from "../../api/versioning";
 import { TERMINAL_JOB_STATUSES } from "../../constants/jobs";
 import { invalidateCaptionScope, invalidateLabelScope } from "../../constants/queryKeys";
 import { useOpenBeside } from "../../hooks/useOpenBeside";
 import { useJobStore } from "../../store/jobStore";
 import { apiErrorDetail } from "../../utils/apiError";
+import { encodeFilterLink } from "../../utils/filterLink";
 
 /** What a finished card says, by status. */
 const ENDED: Partial<Record<Action["status"], string>> = {
@@ -321,6 +323,8 @@ function SnapshotPlan({ preview: p, picked }: { preview: ActionPreview; picked: 
   } else if (plans[0]) {
     words = `A snapshot is taken first, so you can restore what it changes.${
       p.versioning_mode === "manual" ? " It reads every file first, so a large dataset waits on it." : ""}`;
+  } else if (!p.changes_images) {
+    words = "No snapshot: it changes no image.";
   } else if (p.undo) {
     words = "No snapshot: once it has run, Undo on this card takes it back.";
   } else if (replacing && p.versioning_mode === "off") {
@@ -389,6 +393,8 @@ function Outcome({ datasetId, action: a }: { datasetId: string; action: Action }
   const captionJobId = typeof a.result?.caption_job_id === "string" ? a.result.caption_job_id : null;
   const checkJobId = typeof a.result?.check_job_id === "string" ? a.result.check_job_id : null;
   const upscaleJobId = typeof a.result?.upscale_job_id === "string" ? a.result.upscale_job_id : null;
+  const lookForRunId = typeof a.result?.look_for_run_id === "string" ? a.result.look_for_run_id : null;
+  const lookForJobId = typeof a.result?.look_for_job_id === "string" ? a.result.look_for_job_id : null;
   // What a file action did ("Moved 12 images to rejects/…"), in the server's words.
   const summary = typeof a.result?.summary === "string" ? a.result.summary : null;
   return (
@@ -397,7 +403,7 @@ function Outcome({ datasetId, action: a }: { datasetId: string; action: Action }
       {a.status === "undone" && typeof a.result?.undo_summary === "string" && (
         <div role="status" style={{ color: "var(--fg-mute)" }} data-testid="action-undone">{a.result.undo_summary}</div>
       )}
-      {a.snapshot === false && a.status !== "stale" && !a.undoable && a.status !== "undone" && (
+      {a.snapshot === false && a.changes_images && a.status !== "stale" && !a.undoable && a.status !== "undone" && (
         <div style={{ color: "var(--fg-mute)" }} data-testid="action-no-snapshot">
           No snapshot was taken (turned off in Settings → Analyst).
         </div>
@@ -406,6 +412,9 @@ function Outcome({ datasetId, action: a }: { datasetId: string; action: Action }
       {a.status === "done" && captionJobId && <HandedOnJobLine jobId={captionJobId} words={CAPTIONING} />}
       {a.status === "done" && checkJobId && <HandedOnJobLine jobId={checkJobId} words={CHECKING} />}
       {a.status === "done" && upscaleJobId && <HandedOnJobLine jobId={upscaleJobId} words={UPSCALING} />}
+      {a.status === "done" && lookForRunId && (
+        <LookForRunLine datasetId={datasetId} runId={lookForRunId} firstJobId={lookForJobId} />
+      )}
       {(a.status === "done" || a.status === "undone") && summary && (
         <div role="status" style={{ color: "var(--good)" }} data-testid="action-summary">{summary}</div>
       )}
@@ -494,6 +503,68 @@ const CHECKING: JobWords = {
     return parts.length ? { text: parts.join(" "), warn: no > 0 || changed > 0 } : null;
   },
 };
+
+const LOOKING: JobWords = {
+  noun: "look-for job", doing: "Looking", finished: "Looking finished.",
+  stopped: "Looking was stopped. Answers already given are kept.", testId: "action-look-for-job",
+  found: (data) => {
+    const asked = Number(data.asked ?? 0);
+    const yes = Number(data.yes ?? 0);
+    if (!Number.isFinite(asked) || asked <= 0) return null;
+    return { text: `${Number.isFinite(yes) ? yes : 0} of ${asked} answered yes.`, warn: false };
+  },
+};
+
+/** A look-for run the action started (batch G2c): its newest job, its counts, and the two
+ *  things to do next, as the gallery's dialog offers them. The run's own query, under
+ *  `look-for`, is refetched by TopBar when one of its jobs ends. */
+function LookForRunLine({ datasetId, runId, firstJobId }: { datasetId: string; runId: string; firstJobId: string | null }) {
+  const qc = useQueryClient();
+  const openBeside = useOpenBeside();
+  const { data: run, error } = useQuery({
+    queryKey: lookForKeys.run(datasetId, runId),
+    queryFn: () => lookForApi.get(runId),
+    retry: false,
+  });
+  const rest = useMutation({
+    mutationFn: () => lookForApi.rest(runId),
+    onSuccess: (data) => {
+      if (!data.job_id) toast(data.message ?? "Every image has an answer.");
+      qc.invalidateQueries({ queryKey: lookForKeys.all(datasetId) });
+    },
+    onError: (err) => toast.error(apiErrorDetail(err, "The rest could not start.")),
+  });
+  const jobId = run?.last_job_id ?? firstJobId;
+  if (httpStatus(error) === 404) {
+    return <div style={{ color: "var(--fg-mute)" }} data-testid="action-look-for-run">This run has been deleted since.</div>;
+  }
+  const open = () => {
+    if (!run) return;
+    const filter = encodeFilterLink({ label: `Found "${run.phrase}"`, spec: { look_for_run: run.id, look_for_answer: "yes" } });
+    openBeside(`/datasets/${datasetId}/gallery?filter=${filter}`, { page: "gallery", datasetId, filter }, { split: true });
+  };
+  return (
+    <>
+      {jobId && <HandedOnJobLine jobId={jobId} words={LOOKING} />}
+      {run && (
+        <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", color: "var(--fg-mute)" }}
+          data-testid="action-look-for-run">
+          <span style={{ flex: 1, minWidth: 0 }}>
+            {run.yes} yes · {run.no} no{run.unasked > 0 ? ` · ${run.unasked} not asked yet` : ""}
+          </span>
+          {run.yes > 0 && (
+            <button className="btn sm ghost" onClick={open} data-testid="action-look-for-open">Open in gallery</button>
+          )}
+          {run.unasked > 0 && !run.running && (
+            <button className="btn sm" onClick={() => rest.mutate()} disabled={rest.isPending} data-testid="action-look-for-rest">
+              {rest.isPending ? "Starting…" : `Run the rest (${run.unasked})`}
+            </button>
+          )}
+        </div>
+      )}
+    </>
+  );
+}
 
 /** The job the action queued (a score or caption job): the action is done once it is
  *  queued, so the card follows this job to say whether the work itself went through. */

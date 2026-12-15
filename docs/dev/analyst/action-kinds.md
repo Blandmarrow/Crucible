@@ -214,6 +214,10 @@ once the job is queued, and `result.upscale_job_id` is what the card follows.
   as any action does, and copies follow the setting. The user's call of 2026-12-11: a
   forced snapshot would fill the Versions page.
 
+## `look_for`
+
+Its rules live with the run it starts: `docs/dev/analyst/look-for.md` § The chat action.
+
 ## `add_label` and `remove_label`
 
 Batch D2, under rulings 2 and 3 of 2026-12-10 and decision 21's batch D amendment. Both

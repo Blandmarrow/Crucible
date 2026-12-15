@@ -251,7 +251,9 @@ Ruling 5 of 2026-12-10 and decision 21's batch D amendment, ruling 1.
 Settings → Analyst, on by default) decides whether an action takes one. `Action.snapshot`
 says how it reads the setting: `"setting"` follows it, `"always"` ignores it, which only
 `delete_duplicate_copies` sets, as the one action that deletes files, and `"never"` is for an
-action with its own Undo. `_snapshot_options` works out the plans Confirm may send.
+action with its own Undo, or for one that changes no image (`Action.changes_images` False:
+`look_for`, whose card says so rather than blaming the setting). `_snapshot_options` works
+out the plans Confirm may send.
 
 **An action can ask** (batch D's ruling 7). `Action.asks` names a choice value that
 overwrites the originals (`("mode", "replace")` on `upscale`); with the setting off, that

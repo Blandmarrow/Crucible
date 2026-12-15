@@ -53,8 +53,9 @@ only that the dataset has one.
 
 ## Suggested actions
 
-The analyst can also suggest an action for a finding. Each suggestion shows under the reply
-as a card, such as "Score 40 images with no technical score". There are eight:
+The analyst can also suggest an action, for a finding or for images it names. Each
+suggestion shows under the reply as a card, such as "Score 40 images with no technical
+score". These are the actions it can suggest:
 
 - **Score** the images that have no technical or aesthetic score, or whose scores are out of
   date because the images were edited since.
@@ -87,6 +88,14 @@ as a card, such as "Score 40 images with no technical score". There are eight:
   before actions are turned off, a card that would replace images asks you each time:
   **Snapshot, then upscale** or **Upscale without a snapshot**. With versioning off, only the
   second is offered, and the card warns that the originals cannot be recovered.
+- **Look for** something in the images: the analyst writes a short phrase, such as *a red
+  cape*, and sometimes what not to count, and names a filter it counted, images it showed
+  you, or every image. It is the gallery's [Look for](look-for.md), started from the chat: the
+  card asks which vision model to use, from the ones that passed the logprobs check, and
+  for more than 25 images whether to try 25 first. Nothing about the images changes, so it
+  takes no snapshot. Once it runs, the card shows how many said yes, with **Open in
+  gallery** and **Run the rest**. The analyst then sees the matches as a filter it can
+  suggest a label for.
 - **Add a label** to images, or **remove a label** from them. The analyst can name a
   finding's images, a filter it counted, images it showed you by the numbers on their
   chips, or every image in the dataset. Adding a label no label has yet creates it, and the card says so: labels are shared

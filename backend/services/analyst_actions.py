@@ -187,8 +187,9 @@ class Action:
       the finding is refused while the first is in flight (`_in_flight`).
     - `snapshot`: "setting" takes one when the user's setting says so (on by default);
       "always" takes one whatever it says, for the action that deletes files (ruling 5
-      of 2026-12-10); "never" for an action with its own `undo`. Decided by
-      `_snapshot_plan` and pinned at confirm.
+      of 2026-12-10); "never" for an action with its own `undo`, or for one that changes
+      no image (`changes_images` False: `look_for`). Decided by `_snapshot_plan` and
+      pinned at confirm.
     - `scopes`: what a line may name (batch D, ruling 2). An action that takes only
       `finding` gets the `Finding` in each callable, as before; one that takes more gets
       the `Scope`, and its `title` is `title(scope, n)`.
@@ -233,6 +234,9 @@ class Action:
     arg_hint: str = ""
     fold_args: bool = True
     invalidates: str | None = None
+    # False for an action that changes no image (`look_for`, batch G2c): with no snapshot
+    # and no Undo, the card says why, rather than blaming the user's setting.
+    changes_images: bool = True
 
     @property
     def scoped(self) -> bool:
@@ -1330,6 +1334,118 @@ async def _upscale_execute(db: AsyncSession, dataset_id: str, s: Scope, ids: lis
                                    "mode": "replace" if replace else "copy", "upscale_job_id": job.id})
 
 
+# --- look_for ----------------------------------------------------------------------------
+# Batch G, rulings 13 to 19 (decision 21's batch G amendment): a vision model asked "does
+# this image show <phrase>?" about each image, a trial first. The run is
+# `services/look_for_service.py`'s, as the gallery's dialog starts it; this action only
+# starts it on the images the card showed. It changes no image, so it takes no snapshot,
+# and it takes a filter, images or `all` (ruling 17): it has no finding to stand on.
+
+_LOOK_FOR_HINT = ('Write what to look for in quotes, a short phrase of a few words, and optionally what not to '
+                  'count in quotes after it, before what it acts on, as look_for "a red cape" "red flags" {scope}.')
+
+
+async def _clean_look_for(db: AsyncSession, phrase: str, exclude: str | None) -> tuple[str, str | None] | None:
+    """The phrase and "not this", cleaned as the dialog's request cleans them; None drops
+    the line (a blank phrase, or a double quote, which the parser cannot let through anyway)."""
+    from backend.schemas.look_for import clean_phrase
+
+    try:
+        cleaned = clean_phrase(phrase, field="phrase")
+        not_this = clean_phrase(exclude, field='"not this"') if exclude is not None else None
+    except ValueError:
+        return None
+    if not cleaned:
+        return None
+    return cleaned, (not_this or None)
+
+
+def _look_for_title(s: Scope, n: int) -> str:
+    return f'Look for "{s.arg or "…"}" in {_plural(n)}'
+
+
+async def _look_for_choices(db: AsyncSession, dataset_id: str, s: Scope) -> list[ChoiceOut]:
+    from backend.schemas.look_for import TRIAL_SIZE
+
+    options, _ = await _check_options(db)
+    if not options:
+        return []  # `_look_for_refusals` says why
+    preferred = sorted(options, key=lambda o: not o.local)
+    default = next((o.value for o in preferred if o.measured), None)
+    if default is None and len(options) == 1:
+        default = options[0].value
+    out = [ChoiceOut(
+        key="model", label="Vision model", default=default,
+        options=[ChoiceOptionOut(value=o.value, label=o.label,
+                                 note=f"Answers as {o.config}." + (" Measured: recommended." if o.measured else ""),
+                                 warning=o.warning) for o in options],
+    )]
+    n = await _filter_count(db, dataset_id, s)
+    if n > TRIAL_SIZE:
+        out.append(ChoiceOut(key="trial", label="First", default="trial", options=[
+            ChoiceOptionOut(value="trial", label=f"Try on {TRIAL_SIZE}",
+                            note=f"Asks {TRIAL_SIZE} images first, the likeliest where CLIP can order them; "
+                                 "Run the rest on this card asks the others."),
+            ChoiceOptionOut(value="all", label=f"All {n} at once", note=f"Asks every one of the {n} images now."),
+        ]))
+    return out
+
+
+async def _look_for_detail(db: AsyncSession, dataset_id: str, s: Scope) -> dict:
+    """Pins every option's provider and probe state, as `_check_detail` does, and says what
+    is asked in Crucible's words."""
+    from backend.ml.yes_no_logprobs import look_for_question
+
+    options, _ = await _check_options(db)
+    key = hashlib.sha256(repr(sorted(o.pin for o in options)).encode()).hexdigest()[:16]
+    return {"options_key": key, "notes": [
+        f"Asks each image: {look_for_question(s.arg or '', s.arg2)}",
+        "Each image is sent to the provider. No image is changed: the answers are kept with the run, and a "
+        "label is added only if you ask for one.",
+    ]}
+
+
+async def _look_for_refusals(db: AsyncSession, dataset_id: str, s: Scope) -> list[str]:
+    options, images_off = await _check_options(db)
+    if options:
+        return []
+    why = (f" ({_plural(images_off, 'provider')} {'has' if images_off == 1 else 'have'} Send images off.)"
+           if images_off else "")
+    return ["No provider can look at images yet: turn on Send images for one in Settings → LLM Providers, "
+            "and pass Check logprobs for a model in the Captioning page's Check captions panel." + why]
+
+
+async def _look_for_execute(db: AsyncSession, dataset_id: str, s: Scope, ids: list[str], choice: dict, *,
+                            action_id: int, confirmed: dict) -> Outcome:
+    """Start the run the gallery's dialog starts, on exactly `ids`, with the model and the
+    trial the card picked. Done once its job is queued; the card follows the run."""
+    from backend.schemas.look_for import TRIAL_SIZE, LookForRequest
+    from backend.services.look_for_service import start_run
+
+    if not ids:
+        return Outcome("stale", error="No images were left to look at by the time the action ran.")
+    # The providers' pin only: a scoped action's confirmed detail also carries its
+    # `scope_key`, which confirm has already checked.
+    if (await _look_for_detail(db, dataset_id, s))["options_key"] != confirmed.get("options_key"):
+        return Outcome("failed", error="A provider's settings or a model's logprobs check changed after you "
+                                       "confirmed, so this is no longer what the card showed. Nothing was asked; "
+                                       "ask again.")
+    picked = {o.value: o for o in (await _check_options(db))[0]}.get(choice.get("model") or "")
+    if picked is None:
+        return Outcome("failed", error="The model you picked is no longer offered. Nothing was asked; ask again.")
+    words = "every image in the dataset" if s.kind == "all" else f"{_plural(len(ids))} the analyst chose"
+    body = LookForRequest(
+        dataset_id=dataset_id, image_ids=ids, description=words, phrase=s.arg or "", exclude=s.arg2,
+        provider_id=picked.provider_id, model=picked.model,
+        trial_size=0 if choice.get("trial") == "all" else TRIAL_SIZE,
+    )
+    res = await start_run(db, body, chat_action_id=action_id, extra_config={"analyst_action_id": action_id})
+    if res.get("run_id") is None:
+        return Outcome("stale", error="There were no images to look at by the time the action ran.")
+    return Outcome("done", result={"images": len(ids), "model": picked.label, "phrase": s.arg,
+                                   "look_for_run_id": res["run_id"], "look_for_job_id": res["job_id"]})
+
+
 ACTIONS: dict[str, Action] = {a.name: a for a in (
     Action(
         name="score",
@@ -1401,6 +1517,25 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
         scopes=frozenset({"finding", "filter", "images"}),
         queues_job=True,
         asks=("mode", "replace"),
+    ),
+    Action(
+        name="look_for",
+        findings=frozenset(),
+        prompt="ask a vision model the user picks whether each image shows a visual detail you describe in a "
+               "short phrase, one the captions may not mention, such as \"a red cape\"; it answers yes or no "
+               "for each image, a trial on 25 images first unless the user picks all. Its matches come "
+               "back to you as a filter number. It changes no image",
+        title=_look_for_title,
+        execute=_look_for_execute,
+        choices=_look_for_choices,
+        detail=_look_for_detail,
+        refusals=_look_for_refusals,
+        scopes=frozenset({"filter", "images", "all"}),
+        clean_args=_clean_look_for,
+        queues_job=True,
+        snapshot="never",
+        arg_hint=_LOOK_FOR_HINT,
+        changes_images=False,
     ),
     Action(
         name="add_label",
@@ -1951,7 +2086,8 @@ async def _preview(db: AsyncSession, chat: Chat, a: ChatAction) -> dict:
     mode = await _versioning_mode(db)
     s = await _resolve(db, chat, a) if action else None
     base = {"action": ActionOut.model_validate(a), "versioning_mode": mode,
-            "undo": bool(action and action.undo)}
+            "undo": bool(action and action.undo),
+            "changes_images": bool(action is None or action.changes_images)}
     if action is None or s is None:
         return {**base, "title": action_title(a.action, a.finding_id, a.count_at_proposal, Scope.from_row(a)),
                 "count": 0, "stale": True,

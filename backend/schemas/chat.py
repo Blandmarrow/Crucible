@@ -140,6 +140,16 @@ class ActionOut(BaseModel):
 
     @computed_field
     @property
+    def changes_images(self) -> bool:
+        """False for an action that changes no image (`look_for`): its card says that is
+        why there is no snapshot."""
+        from backend.services.analyst_actions import ACTIONS
+
+        action = ACTIONS.get(self.action)
+        return action is None or action.changes_images
+
+    @computed_field
+    @property
     def invalidates(self) -> str | None:
         """What the card refreshes after an action with no job runs or is undone:
         "labels" or "captions" (batch E), else None (a job's end refreshes the rest)."""
@@ -191,6 +201,8 @@ class ActionPreviewOut(BaseModel):
     scope_words: str | None = None
     # The action has its own Undo on the card, so it takes no snapshot.
     undo: bool = False
+    # False for an action that changes no image (`look_for`): no snapshot, for that reason.
+    changes_images: bool = True
     # An action that asks about the snapshot (an in-place upscale with the setting off):
     # the choice key it depends on, and per value of it the plans Confirm may send, two
     # meaning the card shows both buttons. `snapshot_refusal` is the versioning-off

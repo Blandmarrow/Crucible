@@ -2,8 +2,8 @@
 
 **Status: living.** The end of M12 phase 2: scripted conversations run against real models,
 to set the "minimum model we recommend" line in `docs/analyst-chat.md`. This file covers the
-trial script, what it checks, and the history recall trial; the results and what they
-showed are [trial-results.md](trial-results.md). The chat it drives is
+trial script, what it checks, and the history recall trial; the results are
+[trial-runs.md](trial-runs.md) and what they showed [trial-results.md](trial-results.md). The chat it drives is
 [chat.md](chat.md) and [sending.md](sending.md); the notes block it checks is
 [proposals.md](proposals.md); the family hub is [../analyst.md](../analyst.md).
 
@@ -86,7 +86,7 @@ Batch F's four come last. **The squares are eight named colours** (`COLOURS`: re
 blue, yellow, purple, orange, white and black, 256 px) rather than the eight shades of
 orange they were before, so what a model says it saw can be checked. Each fills most of a
 mid-grey frame (`pip_png`), since an image of one flat colour gives a model nothing to judge
-it against ([trial-results.md](trial-results.md) § Batch F, images); no earlier
+it against ([trial-runs.md](trial-runs.md) § Batch F, images); no earlier
 conversation shares images, and 256 px is still under the target resolution, so the
 findings are unchanged. An image is "named with its colour" when a word for it
 (`COLOUR_WORDS`, with a few synonyms such as violet for purple) follows a citation of

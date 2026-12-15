@@ -13,6 +13,16 @@ Splits executed before 2026-11-14 are in
 
 ## December 2026
 
+`docs/dev/analyst/trial-results.md` was split on 2026-12-15 on `feat/analyst-g2d`, as the
+first step of G2d, which was about to add the `look_for` trials to it. As the entry recorded,
+§ Results with its per-batch sections moved word for word to
+`docs/dev/analyst/trial-runs.md`, and § Observations stayed. The seam held: 1,274 words stayed
+(36%) and 2,424 moved (69%), past the 60% target on the moving side, as the entry foresaw:
+the dated runs grow by a section per batch, so `trial-runs.md` is the file the next split
+will be, by batch age. The links that named a batch section were repointed (`caption-edits.md`,
+`images.md` twice, `trials.md` twice, decision 21's batch D amendment and three M12 roadmap
+boxes); the ones citing § Observations kept their target. The hub got a row for the new file.
+
 This record was itself split on 2026-12-12 on `feat/analyst-f0-design`, as the first step of
 follow-up batch F, which was about to add this paragraph to it. As the entry asked, it first got
 `##` headings per month, then the paragraphs for splits executed before 2026-11-14 moved word for

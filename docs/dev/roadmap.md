@@ -245,7 +245,7 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
       when it replaces images and the setting is off (record: `docs/dev/analyst/action-kinds.md`
       § `upscale`): PR #240 into `feat/analyst`, 2026-12-11.
     - [x] D4, the trials with label and upscale conversations on local models, a live check
-      in the app, four prompt lines and the doc audit (record: `docs/dev/analyst/trial-results.md`
+      in the app, four prompt lines and the doc audit (record: `docs/dev/analyst/trial-runs.md`
       § Batch D, four runs each): PR #242 into `feat/analyst`, 2026-12-11.
   - [x] E, caption edits, after D (rulings 7 and 8): find and replace, a trigger word, tag
     synonyms, on D's scope, with an Undo that skips a caption edited since. Designed with the
@@ -261,7 +261,7 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
     - [x] E2, `add_trigger_word`, `remove_trigger_word` and `merge_tags`, with an e2e journey
       (record: `docs/dev/analyst/caption-edits.md`): PR #245 into `feat/analyst`, 2026-12-12.
     - [x] E3, the trials on Qwen 4 and Gemma 4 12B, a live check, prompt lines and the doc
-      audit, with `all` for the label actions too (record: `docs/dev/analyst/trial-results.md`
+      audit, with `all` for the label actions too (record: `docs/dev/analyst/trial-runs.md`
       § Batch E, four runs each; `docs/dev/analyst/caption-edits.md` § The live check): PR
       #246 into `feat/analyst`, 2026-12-12.
   - [x] F, images in the chat, after B (ruling 1): the Images category unlocked, a
@@ -284,12 +284,12 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
       § view_images): PR #250 into `feat/analyst`, 2026-12-12.
     - [x] F4, a drop onto the chat, the trials on Qwen 4, Gemma 4 12B and Gemini 2.5 Flash,
       a live check and the doc audit (record: `docs/dev/gallery/drag-drop.md` § Dropping
-      cards onto the analyst chat; `docs/dev/analyst/trial-results.md` § Batch F, images):
+      cards onto the analyst chat; `docs/dev/analyst/trial-runs.md` § Batch F, images):
       PR #251 into `feat/analyst`, 2026-12-12.
     - [x] After F4, Gemma 4 12B's darker colours found to be flat one-colour images only, the
       docs corrected, and the trial squares framed in grey; asking the vision check for the
       background's colour was built and dropped, PR #252 closed (record:
-      `docs/dev/analyst/trial-results.md` § Batch F, images): PR #253 into `feat/analyst`,
+      `docs/dev/analyst/trial-runs.md` § Batch F, images): PR #253 into `feat/analyst`,
       2026-12-12.
   - [ ] G, "look for X", after D and F (rulings 4 and 7): a CLIP text search ranks the
     candidates, the vision yes/no job decides, and its matches become a label. Its design

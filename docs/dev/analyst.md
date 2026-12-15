@@ -24,7 +24,8 @@ through are `docs/dev/image-filters.md`; the Stats cache and index pin the repor
 | [action-kinds.md](analyst/action-kinds.md) | Each action's own rules: `score`'s checks and aesthetic model, `move_to_rejects`' folder and flag, `delete_duplicate_copies`' Keep best and Keep first, `caption_uncaptioned`'s saved setup and model list (`caption_setup.py`), `check_captions`' model list and the verdicts it starts on, `add_label` and `remove_label` and their Undo, and their tests |
 | [caption-edits.md](analyst/caption-edits.md) | The caption-edit actions (batch E): `replace_text`, `add_trigger_word`, `remove_trigger_word` and `merge_tags`, the second argument and `all`, literal whole-word edits and their tidying, counting only what changes, the card's examples, Undo by caption hash, and the Bulk Edit page's "Whole words only" |
 | [trials.md](analyst/trials.md) | The model trials: `scripts/analyst_trials.py`, its conversations and what passes, the history recall trial |
-| [trial-results.md](analyst/trial-results.md) | The trials' results per model and date, batch D's four-run counts, and what the trials showed (the observations behind the prompt's lines) |
+| [trial-runs.md](analyst/trial-runs.md) | The trials' dated runs: the results table per model and date, batch D's and E's four-run counts, batch F's images |
+| [trial-results.md](analyst/trial-results.md) | What the trials showed: the observations behind the prompt's lines |
 | [tools.md](analyst/tools.md) | Tool calls (phase 3): the stream's `tools` and `ToolCallBuffer`, the per-model tool-call probe, `tools_probe` and `tools_ok`, when a verdict is stored and when it is cleared |
 | [tool-registry.md](analyst/tool-registry.md) | The tools (phase 3c): `ContextItem`, `ImageItem` and `render_tool_result`, the tools' privacy filter; the registry, `offered`, `tool_specs` and `run_tool`, `vision` tools; each tool and what it sends; adding a tool |
 | [refs.md](analyst/refs.md) | Image and filter numbers (batch B): `chat_refs`, numbered per chat rather than per reply, resolving and its dataset check, no image FK, `describe_filter`, the `refs` the page reads |
@@ -99,7 +100,7 @@ Carried from the design plan when it was retired, none blocking:
 - **Panes or an overlay** for a chat visible at all times. Panes are the answer so far
   ("Open beside", `analyst/chat-ui.md`); decision 21 names the overlay as a revisit trigger.
 - **Which local models are good enough.** Gemini 2.5 Flash, Qwen 3.8 27B and Qwen 4 35B-A3B
-  pass the trials (`analyst/trial-results.md`); smaller local models are untested.
+  pass the trials (`analyst/trial-runs.md`); smaller local models are untested.
 - **Whether the system prompt becomes user-editable** through the app-stored prompts (M5).
 - **Chats across several datasets** ("compare these two"): one dataset per chat until asked
   for, also a revisit trigger of decision 21's.

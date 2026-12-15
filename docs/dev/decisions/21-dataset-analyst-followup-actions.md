@@ -45,7 +45,7 @@ These are decision 21's amendments for the follow-up batches about what the chat
   upscaled for real; four prompt lines came from them: filter and image scopes only when
   tools are offered, "an action is not a tool", `count_images` named for a label's
   images, and earlier replies' numbers still holding. A fifth, telling the model not to ask first, was tried with the user's go and
-  dropped, since it cost Qwen 4 seven passes (`docs/dev/analyst/trial-results.md` § Batch D,
+  dropped, since it cost Qwen 4 seven passes (`docs/dev/analyst/trial-runs.md` § Batch D,
   four runs each).
 
   Rejected: a forced snapshot before an in-place upscale, which the user turned down

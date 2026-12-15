@@ -735,6 +735,7 @@ def test_stratified_report_text_and_dispatch(tmp_path):
                  "a sword", "a hat"):
         assert want in text, want
     assert "ask-t" not in text and ".json" not in text.replace("rank-t.json", "")    # no file names
+    assert text.count("### CLIP text search") == 1                                   # one heading, not two
     # cmd_report picks the stratified path only for a dataset that has a strata file
     (tmp_path / "set-t.json").write_text(json.dumps(data), encoding="utf-8")
     (tmp_path / "ask-t-ref.json").write_text(json.dumps(ref), encoding="utf-8")
@@ -751,3 +752,13 @@ def test_stratified_report_text_and_dispatch(tmp_path):
     args.stratified = False
     lf.cmd_report(args)
     assert "(stratified)" not in (tmp_path / "report.md").read_text(encoding="utf-8")
+
+
+def test_judged_resolves_in_the_work_folder_and_a_missing_file_stops(tmp_path, monkeypatch):
+    (tmp_path / "judged.json").write_text(json.dumps({"i1|s": "yes"}), encoding="utf-8")
+    monkeypatch.chdir(tmp_path.parent)                     # the bare name is not in the cwd
+    assert lf.resolve_judged("judged.json", tmp_path) == {"i1|s": "yes"}
+    assert lf.resolve_judged(str(tmp_path / "judged.json"), tmp_path) == {"i1|s": "yes"}
+    assert lf.resolve_judged(None, tmp_path) == {}
+    with pytest.raises(SystemExit, match="no such file"):
+        lf.resolve_judged("missing.json", tmp_path)

@@ -5,8 +5,9 @@ that show a detail ("a sword") near the top, and whether a vision model's yes/no
 them, measured before any app code, as phase 5a measured before the caption check
 ([caption-agreement.md](caption-agreement.md)). The user's rulings are decision 21's batch G
 amendment ([../decisions/21-dataset-analyst-followup-actions.md](../decisions/21-dataset-analyst-followup-actions.md));
-the family hub is [../analyst.md](../analyst.md). G1 is paused halfway, at the user's call
-of 2026-12-14: § What is left.
+the family hub is [../analyst.md](../analyst.md). G1 is done: the user gave the verdict on
+2026-12-15 (§ The verdict), and the report's numbers are
+`backend/scripts/look_for_report.md`.
 
 ## The harness
 
@@ -22,6 +23,11 @@ python -m backend.scripts.look_for ask    --name ALIAS --work DIR --base-url URL
 python -m backend.scripts.look_for review --name ALIAS --work DIR --stratified --ref "ask-ALIAS-<ref model>*.json"
 python -m backend.scripts.look_for report --names A B --work DIR --runs "ask-*.json" --judged J --stratified
 ```
+
+`--judged` is looked for as given, then in the work folder, and **a file in neither place
+stops the report**. It used to read as "nothing judged": the first G1b report came out with
+every judged count at 0 before that was caught (2026-12-15). To ask only chosen pairs, as
+for a model added after the review, give `ask` `--sample 0 --extra-keys FILE`.
 
 **The work folder holds captions and file paths, so it never goes in the repo**: the run uses
 the git-ignored `.claude/local/look-for/`. `details.json` there, written by hand after `pick`,
@@ -90,33 +96,112 @@ caption agree on are taken as right, so recall is an upper bound for matches the
 left out. CLIP is scored both against the captions and against the expected truth those rates
 give.
 
-## The runs so far
+## The runs
 
 | Run | Questions | Unsure | Cut off | Median per question |
 |---|---|---|---|---|
 | Gemma 4 31B, thinking off (LM Studio), every image, `test2` | 12,060 | 0 | 0 | 0.23 s |
 | Gemma 4 31B, the same, Warcraft | 9,915 | 0 | 0 | 0.30 s |
-| Qwen 4 Q8, thinking (Strata), sample, `test2` | 2,250 | 0 | 0 | 1.09 s |
-| Qwen 4 Q8, the same, Warcraft | 20 of 2,250 (the dry run) | 0 | 0 | 1.02 s |
+| Qwen 4 Q8, thinking (Strata), sample and review pairs, `test2` | 2,283 | 0 | 0 | 1.09 s |
+| Qwen 4 Q8, the same, Warcraft | 2,278 | 0 | 0 | 0.47 s |
+| Qwen3.8-Flash-Next IQ4_XS, thinking off (Strata), the same sample and judged pairs, `test2` | 2,283 | 0 | 0 | 0.51 s |
+| Qwen3.8-Flash-Next, the same, Warcraft | 2,278 | 0 | 0 | 0.59 s |
 
-Qwen 4 Q8 runs through Strata with vision on at a 32k context, thinking on, on a seeded
-sample: per detail, the images with a caption or label hit (up to 50) plus random others up
-to 150. That is 2,250 questions per set. No answer needed the cut-off retry: Qwen 4 thinks
-briefly enough for this question that it took about 1 s, not the 3 s planned.
+The two sampled runs ask the same seeded sample: per detail, the images with a caption or
+label hit (up to 50) plus random others up to 150, 2,250 questions per set, plus the judged
+pairs the sample missed. No answer needed the cut-off retry. Qwen 4's Warcraft run had the
+card to itself, so its medians are not comparable across the two sets. Flash-Next was added
+on 2026-12-15 at the user's call, after Qwen 4's result; its thinking-on answers to the
+first 269 judged pairs only are kept aside and are not in the report, since a run that saw
+only the hard pairs would skew the estimates.
 
-**Before the review, CLIP looks far from the bar.** Scored against the captions alone, only 2
-of 12 details on `test2` (blood and a gun) and none of 11 on Warcraft hold 90% of their matches
-in the top 20%, and even the top 50% often misses a fifth or more. The review can move these
-numbers, since some caption hits are wrong, but a gap this wide is unlikely to close. If it
-holds, G's design changes: CLIP would order the vision model's queue rather than cut it.
+## Three rounds of review
 
-## What is left
+The user judged 311 pairs, past the 100 that ruling 8 capped the review at, each round at
+the user's go (ruling 11 in the amendment):
+1. **Gemma's strata, 100 pairs**, as § The bar and the review describes.
+2. **Qwen 4's lone answers, 169 pairs.** The first report failed Qwen 4 only on assumed
+   truth: its yes on a pair Gemma and the caption both called no counted as false unseen.
+   The user judged every one of them (59 on `test2`, 82 on Warcraft, unclear left out),
+   plus its 23 lone noes on agreed-yes pairs.
+3. **Flash-Next's lone answers, 42 more pairs**, the rest being already judged. Flash-Next
+   made 33 lone yeses on `test2` and 42 on Warcraft, against Qwen 4's 61 and 85.
 
-G1b, in order:
-1. Start Strata with Qwen 4 Q8 (vision on, 32k) once the GPU is free.
-2. Resume Qwen's Warcraft sample: the same `ask` command, which picks up from the cache.
-3. Run `review --stratified` per set, with Gemma's run as `--ref`.
-4. Ask Qwen the 100 review images with `ask --extra-keys review-<set>-keys.txt`.
-5. The user judges the two pages and exports `judgements.json`.
-6. Run `report --stratified`, copy its numbers into a new look_for_report.md beside the script, and
-   record the user's verdict here and in the amendment.
+The report takes a judged pair as its own truth, so the lone answers of both models are
+measured, not assumed. The stratum rates still come from the first 100 only, since the
+later rounds were picked by a model's answer and are no random sample of a stratum.
+
+## The rules the user judged by
+
+Set while judging, each applied the same way every time. The test behind all of them is
+whether the user would want the image under that phrase in a label:
+- **Anime glasses glare is not "glowing magic effects"**: no.
+- **A glow from a bullet impact**: no if it can be placed as one, unclear if it cannot be
+  told from magic in a still image.
+- **A trench coat is not "a cape or cloak"**: no, or unclear when it cannot be told.
+- **A written word is not the thing**: a fire alarm reading "fire" is not fire.
+- **A moustache alone is a beard**, as the detail's synonyms count it; sideburns alone are
+  not, and sideburns joined to chin or jaw hair are.
+- **A girdle is armor only when it is metal or plated.**
+
+## The results
+
+Against the bar (`backend/scripts/look_for_report.md` has the full tables):
+
+| Model | `test2` recall / false yes | Warcraft recall / false yes | Verdict |
+|---|---|---|---|
+| Gemma 4 31B, thinking off | 93.0% / 1.7% | 93.0% / 2.0% | **pass** on both |
+| Qwen3.8-Flash-Next, thinking off | 89.7% / 4.7% | 90.2% / 6.2% | pass `test2`, fail Warcraft |
+| Qwen 4 Q8, thinking | 89.7% / 7.0% | 89.6% / 9.0% | fail on both |
+| CLIP, top 20% | 0 of 12 details | 0 of 9 details | fail on both |
+
+- **Qwen 4's lone yeses were mostly wrong**: 12 of 59 real on `test2`, 5 of 82 on Warcraft.
+  It finds as much as Flash-Next, but sees details that are not there.
+- **Flash-Next sits on the line.** It finds as much as Qwen 4 (the two differ on 114 `test2`
+  pairs and each finds about 18.7 expected matches the other misses) with about a third fewer
+  false yeses. Both its rates are near 5%, and the stratum intervals behind them are wide.
+- **Gemma's recall is a little high.** Its numbers assume the agreed pairs are right; the
+  later rounds found 19 true matches among its and the caption's agreed noes (12 and 7), so
+  its `test2` recall is nearer 91 to 92%. It still passes. Of the 31 agreed-yes pairs judged
+  (picked by another model's no), 12 were wrong: a selected sample, so not scaled up.
+- **The uncaptioned details:** of Gemma's yeses, 4 of 9 were real on `test2` and 10 of 10 on
+  Warcraft. The misses were mostly glasses glare under "glowing magic effects".
+- **CLIP is far from the bar.** For most details its top 20% holds 35 to 75% of the matches.
+
+**Qwen 3.8 27B, dense, on the judged pairs only** (added at the user's call after the
+verdict, through LM Studio, thinking on; kept aside like Flash-Next's first answers, so not in
+the report). Of the 299 judged pairs not marked unclear, by the model whose disagreement
+picked them; a model scores badly on its own group by design:
+
+| Model | Gemma's 95 | Qwen 4's 163 | Flash-Next's 41 | True matches found, of 91 | Yes on a true no, of 208 |
+|---|---|---|---|---|---|
+| Gemma 4 31B | 60 | 140 | 33 | 62 | 37 |
+| Qwen 4 Q8 | 71 | 23 | 33 | 66 | 147 |
+| Flash-Next | 68 | 126 | 8 | 71 | 77 |
+| Qwen 3.8 27B | 67 | 105 | 30 | 69 | 75 |
+
+On the two groups neither picked, Flash-Next is right on 194 of 258 and the 27B on 172, and
+the 27B says yes to a true no as often as Flash-Next. It has no verdict: that needs a sampled
+run and a review of its lone answers. **Served by LM Studio it ignores the thinking-off
+fields**: with them, every answer was cut off at the thinking-off cap, so it runs only with
+thinking on, at a mean of 2.5 to 2.8 s a question.
+
+## The verdict
+
+**By the user, 2026-12-15**, recorded in the amendment as ruling 12:
+- **Gemma 4 31B with thinking off is the model that passes**, on both sets.
+- **Flash-Next is on the line**: it passes `test2` and fails Warcraft.
+- **Qwen 4 Q8 fails** on false yeses on both sets.
+- **CLIP fails, so it orders the vision check's queue and never cuts it**: the vision check
+  runs on every image. At Gemma's pace that is about 3 to 4 minutes per detail for 800
+  images.
+
+## What it leaves open
+
+- **Why the Qwen models say yes more easily than Gemma.** Size of the active model and the
+  engine do not explain it: the dense Qwen 3.8 27B, in LM Studio like Gemma, did no better
+  than Flash-Next, which activates about 3B weights per token and ran in Strata. All three
+  Qwen models lean towards yes; whether that is the family, the quantization or the
+  question's wording for them is not measured.
+- **"Glowing magic effects" is a weak phrase for still images**, as the glasses glare shows.
+  G2 may want a way to rule things out, or clearer wording than the bare phrase.

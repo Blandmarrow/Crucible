@@ -1515,11 +1515,11 @@ def report_stratified(name: str, data: dict, rank: dict | None, runs: list[dict]
                   "were not sampled.", ""]
 
     # CLIP
-    lines += ["### CLIP text search", ""]
+    # clip_caption_lines writes the section's heading itself (and labels its table as the
+    # caption-truth one), so only the no-rank branch writes it here: one heading, not two
     if not rank:
-        lines += [f"No rank-{name}.json; `rank` was not run.", ""]
+        lines += ["### CLIP text search", "", f"No rank-{name}.json; `rank` was not run.", ""]
     else:
-        lines += ["Caption-truth table (judgements applied):", ""]
         lines += clip_caption_lines(name, data, rank, truth_table(data, judged), final_verdict=False)
         lines += ["Corrected recall: the truth of an image is its judgement if judged, else its "
                   "reference stratum (AY 1, AN 0, YN p_YN, NY p_NY), else the caption truth; recall at a "
@@ -1555,9 +1555,21 @@ def report_stratified(name: str, data: dict, rank: dict | None, runs: list[dict]
     return lines
 
 
+def resolve_judged(arg: str | None, work: Path) -> dict[str, str]:
+    """The judgements `--judged` names: the path as given, else relative to the work folder.
+    A file in neither place is an error, never an empty set: an empty one reads as "nothing
+    judged" and quietly produces a report without the review (G1b, 2026-12-15)."""
+    if not arg:
+        return {}
+    for path in (Path(arg), work / arg):
+        if path.is_file():
+            return load_json(path, {})
+    sys.exit(f"--judged {arg!r}: no such file, as given or in the work folder {work}")
+
+
 def cmd_report(args) -> None:
     work = Path(args.work)
-    judged = load_json(Path(args.judged), {}) if args.judged else {}
+    judged = resolve_judged(args.judged, work)
     run_files = expand_runs(args.runs, work) if args.runs else []
     lines = ["# Detail finding: measurement report", "",
              "Numbers and detail phrases only. Marks: "

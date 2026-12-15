@@ -10,8 +10,9 @@ service. What G1 measured, and why CLIP orders the queue but never cuts it, is
 [look-for-measurement.md](look-for-measurement.md). The question, its read and the logprobs
 probe are the caption check's ([caption-check-job.md](caption-check-job.md)).
 
-G2a built the backend described here. G2b adds the gallery's dialog, G2c the chat action
-and G2d the trials and the live check (`docs/dev/roadmap.md` under M12).
+G2a built the backend and G2b the gallery's dialog, both described here; G2c adds the chat
+action and G2d the trials and the live check (`docs/dev/roadmap.md` under M12). The user's
+guide is `docs/look-for.md`.
 
 ## Storage
 
@@ -111,3 +112,38 @@ every other read does, so an image moved to another dataset leaves the run. A ba
 `filterLink.ts`, so a run's matches open as a gallery link. **A model may not send them**:
 `ToolFilter` refuses both, since a run is named by the filter number the chat gives it
 (G2c), never by its id.
+
+## The gallery dialog
+
+`frontend/src/components/gallery/LookForDialog.tsx`, opened by the gallery toolbar's
+**Look for…** (`GalleryPage.tsx`, `look-for-btn`); the API wrappers and query keys are
+`frontend/src/api/lookFor.ts`.
+
+- **The scope** is the selection in this dataset, else the whole dataset when no filter is
+  set (`image_ids` null, so the server reads the dataset itself; a `subfolder` of `""` is
+  the (root) folder, a filter, not its absence), else the filters' ids from
+  `GET /images/ids`. Past its 20,000 cap the dialog refuses and asks for a narrower filter,
+  rather than running on a truncated list.
+- **The model choice is the caption check's** (`useCheckChoice`, `CheckModelPicker`), so
+  one remembered choice serves both, and a model is ready only once it passed the logprobs
+  probe.
+- **The views**: the form (phrase, "Not this", the model, the scope's counts and the
+  no-vector note, the billed warning, **Try on 25** or **Run on all N**, and Recent runs),
+  then one run (`RunView`: progress through `useJobSSE` and the job store, as Check mode
+  does; the counts and the first 24 yeses; Reword, Run the rest, Open in gallery or the
+  noes, Add as label, Delete run). Reword returns to the form with both fields kept.
+- **The buttons wait for the server**, not only the job store: a Stop marks the job
+  cancelled at once, but the server finishes the image in hand and refuses another job or a
+  delete until then, so they also wait on the run's `running`, which TopBar refetches on the
+  job's real end. Deleting a run refetches the gallery too, which a chip on that run may show.
+- **Open in gallery** closes the dialog and navigates the pane with a `?filter=` link,
+  `{look_for_run, look_for_answer}`, labelled `Found "…"` or `Not "…"`.
+- **Add as label** takes a typed name with the existing labels as suggestions, since the
+  route creates one by name; `LabelCheckList` only picks existing labels.
+- **The query keys are under `look-for`**, not `images`, so an image job's end does not
+  refetch a preview. A `look_for` job's end invalidates `["images", dataset]` and
+  `["look-for", dataset]` in `TopBar.tsx`, beside the caption check's block; it is not in
+  `IMAGE_MODIFYING_JOB_TYPES`, since no image column changes.
+- **The e2e journey** is `frontend/e2e/look-for.spec.ts`. It looks for a bare colour, which
+  the fake LLM answers by the image's centre pixel (`docs/dev/backend-tests.md`), over
+  solid-colour PNGs the spec draws itself.

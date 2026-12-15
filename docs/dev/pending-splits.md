@@ -60,6 +60,19 @@ Executed splits, and what each one taught, are recorded newest first in
 [roadmap-archive/splits-executed.md](roadmap-archive/splits-executed.md). Executing a split
 deletes its entry below and adds a paragraph to the top of that record.
 
+## CLAUDE.md
+
+- **Moves:** nothing yet: this is the budget decision the note above foresaw, and it is the
+  user's. CLAUDE.md went 26 words over (6,526) on 2026-12-15, on `feat/analyst` only, when G2a
+  added one sentence to the join-table invariant: `look_for_results` is not such a table.
+- **New file:** none proposed.
+- **Why here:** the sentence guards an invariant every sweep reads, so it belongs in
+  CLAUDE.md rather than only in `docs/dev/analyst/look-for.md`, which says it too.
+- **Watch for:** the two candidates are a raised budget (decision 2's route, as on
+  2026-11-04) or moving § Key invariants' M12 analyst bullets (the `build_context` and
+  confirmed-action rules, about 150 words) into `docs/dev/analyst.md`'s hub with a one-line
+  pointer left behind. Ask before either; never trim the invariants' prose to fit.
+
 ## docs/dev/roadmap.md
 
 - **Moves:** § Now's M12 checklist (about 965 words) to a new `docs/dev/roadmap-archive/` record

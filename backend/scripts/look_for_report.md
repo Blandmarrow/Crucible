@@ -12,11 +12,9 @@ lone answers are measured, not assumed. The per-stratum rates use the first 100 
 
 Numbers and detail phrases only. Marks: CLIP passes on a dataset if 75% of details with 5+ positives reach 90% recall in the top 20%; a yes/no run passes if pooled recall is at least 80% and the pooled false-yes rate at most 5%, over the captioned details.
 
-Numbers and detail phrases only. Marks: CLIP passes on a dataset if 75% of details with 5+ positives reach 90% recall in the top 20%; a yes/no run passes if pooled recall is at least 80% and the pooled false-yes rate at most 5%, over the captioned details.
-
 ## test2 (stratified)
 
-Reference run: google/gemma-4-31b (no thinking), seed 0. 50 pairs were sampled and judged by a human; rates below come from the yes/no judgements of those pairs only (unclear and unjudged are left out).
+Reference run: google/gemma-4-31b (no thinking), seed 0. 50 pairs were sampled for a human to judge, and 50 of them are judged; 145 judgements in all apply to this set. The stratum rates below come from the yes/no judgements of the sampled pairs only (unclear and unjudged are left out); a judgement of any other pair is used as that pair's truth.
 
 ### Strata
 
@@ -75,7 +73,7 @@ Expected counts: TP 808.0, FN 60.8, FP 150.0, TN 8629.2.
 (b) Approximation, expected metrics over the captioned pairs it answered. The truth of a pair is its judgement if judged, else its reference stratum (AY 1, AN 0, YN p_YN, NY p_NY); pairs in no stratum are excluded. It assumes the run's answers are independent of the truth within a reference stratum, except on judged pairs, and a sampled run's pairs over-represent caption hits.
 
 Pairs used 1822, excluded 3. Expected: TP 405.0, FN 46.7, FP 64.0, TN 1306.2.
-**qwen3.8-flash-next-unsloth-ud-iq4_xs (no thinking) on test2 (approximate): PASS** — recall 89.7% (need 80%), false-yes 4.7% (at most 5%).
+**qwen3.8-flash-next-unsloth-ud-iq4_xs (no thinking) on test2 (approximate): PASS** — recall 89.7% (86.8% to 92.6%) (need 80%), false-yes 4.7% (3.7% to 5.6%) (at most 5%). The ranges carry only the p_YN and p_NY intervals, not the approximation's own error.
 
 ### Run: qwen4-35b-a3b-ud-q8_k_xl (thinking)
 
@@ -90,7 +88,7 @@ Pairs used 1822, excluded 3. Expected: TP 405.0, FN 46.7, FP 64.0, TN 1306.2.
 (b) Approximation, expected metrics over the captioned pairs it answered. The truth of a pair is its judgement if judged, else its reference stratum (AY 1, AN 0, YN p_YN, NY p_NY); pairs in no stratum are excluded. It assumes the run's answers are independent of the truth within a reference stratum, except on judged pairs, and a sampled run's pairs over-represent caption hits.
 
 Pairs used 1822, excluded 3. Expected: TP 405.0, FN 46.7, FP 96.0, TN 1274.3.
-**qwen4-35b-a3b-ud-q8_k_xl (thinking) on test2 (approximate): FAIL** — recall 89.7% (need 80%), false-yes 7.0% (at most 5%).
+**qwen4-35b-a3b-ud-q8_k_xl (thinking) on test2 (approximate): FAIL** — recall 89.7% (87.2% to 92.1%) (need 80%), false-yes 7.0% (6.0% to 8.0%) (at most 5%). The ranges carry only the p_YN and p_NY intervals, not the approximation's own error.
 
 ### Uncaptioned details
 
@@ -168,7 +166,7 @@ Corrected recall: the truth of an image is its judgement if judged, else its ref
 
 ## warcraft (stratified)
 
-Reference run: google/gemma-4-31b (no thinking), seed 0. 50 pairs were sampled and judged by a human; rates below come from the yes/no judgements of those pairs only (unclear and unjudged are left out).
+Reference run: google/gemma-4-31b (no thinking), seed 0. 50 pairs were sampled for a human to judge, and 50 of them are judged; 166 judgements in all apply to this set. The stratum rates below come from the yes/no judgements of the sampled pairs only (unclear and unjudged are left out); a judgement of any other pair is used as that pair's truth.
 
 ### Strata
 
@@ -227,7 +225,7 @@ Expected counts: TP 595.0, FN 44.7, FP 147.0, TN 7145.3.
 (b) Approximation, expected metrics over the captioned pairs it answered. The truth of a pair is its judgement if judged, else its reference stratum (AY 1, AN 0, YN p_YN, NY p_NY); pairs in no stratum are excluded. It assumes the run's answers are independent of the truth within a reference stratum, except on judged pairs, and a sampled run's pairs over-represent caption hits.
 
 Pairs used 1817, excluded 8. Expected: TP 320.0, FN 34.9, FP 91.0, TN 1371.1.
-**qwen3.8-flash-next-unsloth-ud-iq4_xs (no thinking) on warcraft (approximate): FAIL** — recall 90.2% (need 80%), false-yes 6.2% (at most 5%).
+**qwen3.8-flash-next-unsloth-ud-iq4_xs (no thinking) on warcraft (approximate): FAIL** — recall 90.2% (85.7% to 94.0%) (need 80%), false-yes 6.2% (5.1% to 7.2%) (at most 5%). The ranges carry only the p_YN and p_NY intervals, not the approximation's own error.
 
 ### Run: qwen4-35b-a3b-ud-q8_k_xl (thinking)
 
@@ -242,7 +240,7 @@ Pairs used 1817, excluded 8. Expected: TP 320.0, FN 34.9, FP 91.0, TN 1371.1.
 (b) Approximation, expected metrics over the captioned pairs it answered. The truth of a pair is its judgement if judged, else its reference stratum (AY 1, AN 0, YN p_YN, NY p_NY); pairs in no stratum are excluded. It assumes the run's answers are independent of the truth within a reference stratum, except on judged pairs, and a sampled run's pairs over-represent caption hits.
 
 Pairs used 1817, excluded 8. Expected: TP 318.1, FN 36.8, FP 131.9, TN 1330.2.
-**qwen4-35b-a3b-ud-q8_k_xl (thinking) on warcraft (approximate): FAIL** — recall 89.6% (need 80%), false-yes 9.0% (at most 5%).
+**qwen4-35b-a3b-ud-q8_k_xl (thinking) on warcraft (approximate): FAIL** — recall 89.6% (84.9% to 93.7%) (need 80%), false-yes 9.0% (8.1% to 9.9%) (at most 5%). The ranges carry only the p_YN and p_NY intervals, not the approximation's own error.
 
 ### Uncaptioned details
 

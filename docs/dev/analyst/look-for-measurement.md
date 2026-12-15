@@ -26,7 +26,9 @@ python -m backend.scripts.look_for report --names A B --work DIR --runs "ask-*.j
 
 `--judged` is looked for as given, then in the work folder, and **a file in neither place
 stops the report**. It used to read as "nothing judged": the first G1b report came out with
-every judged count at 0 before that was caught (2026-12-15). To ask only chosen pairs, as
+every judged count at 0 before that was caught (2026-12-15). A file that exists but judges
+no image of the sets named stops it too, and each stratified section says how many
+judgements apply to its set. To ask only chosen pairs, as
 for a model added after the review, give `ask` `--sample 0 --extra-keys FILE`.
 
 **The work folder holds captions and file paths, so it never goes in the repo**: the run uses
@@ -81,9 +83,10 @@ true matches. A vision model passes if, pooled over the captioned details, it ca
 80% of the true matches and says yes to at most 5% of the rest. A detail whose top 20% cannot
 hold 90% of its positives, being too common, is left out of the CLIP verdict.
 
-**The review is 100 images, stratified** (rulings 8 to 10 of the amendment). Gemma's run left
-about 1,900 images where it and the captions disagreed, or on the uncaptioned details, against
-the user's limit of 100. Gemma's answers define the strata, and per dataset the user judges:
+**The first review is 100 images, stratified** (rulings 8 to 10 of the amendment); two later
+rounds went past that limit (§ Three rounds of review). Gemma's run left about 1,900 images
+where it and the captions disagreed, or on the uncaptioned details, against the user's limit
+of 100. Gemma's answers define the strata, and per dataset the user judges:
 - **25 images where Gemma said yes and the caption is silent.** These give how often its
   extra yeses are real. That stratum held 400 pairs on `test2` and 334 on Warcraft, and it
   decides the false-yes rate.
@@ -102,8 +105,8 @@ give.
 |---|---|---|---|---|
 | Gemma 4 31B, thinking off (LM Studio), every image, `test2` | 12,060 | 0 | 0 | 0.23 s |
 | Gemma 4 31B, the same, Warcraft | 9,915 | 0 | 0 | 0.30 s |
-| Qwen 4 Q8, thinking (Strata), sample and review pairs, `test2` | 2,283 | 0 | 0 | 1.09 s |
-| Qwen 4 Q8, the same, Warcraft | 2,278 | 0 | 0 | 0.47 s |
+| Qwen 4 Q8, thinking (Strata), sample and review pairs, `test2` | 2,283 | 0 | 0 | 1.11 s |
+| Qwen 4 Q8, the same, Warcraft | 2,278 | 0 | 0 | 0.48 s |
 | Qwen3.8-Flash-Next IQ4_XS, thinking off (Strata), the same sample and judged pairs, `test2` | 2,283 | 0 | 0 | 0.51 s |
 | Qwen3.8-Flash-Next, the same, Warcraft | 2,278 | 0 | 0 | 0.59 s |
 
@@ -122,14 +125,17 @@ the user's go (ruling 11 in the amendment):
 1. **Gemma's strata, 100 pairs**, as § The bar and the review describes.
 2. **Qwen 4's lone answers, 169 pairs.** The first report failed Qwen 4 only on assumed
    truth: its yes on a pair Gemma and the caption both called no counted as false unseen.
-   The user judged every one of them (59 on `test2`, 82 on Warcraft, unclear left out),
-   plus its 23 lone noes on agreed-yes pairs.
+   The user judged every one of them, 61 on `test2` and 85 on Warcraft (59 and 82 once the
+   unclear ones are left out), plus its 23 lone noes on agreed-yes pairs (one unclear).
 3. **Flash-Next's lone answers, 42 more pairs**, the rest being already judged. Flash-Next
    made 33 lone yeses on `test2` and 42 on Warcraft, against Qwen 4's 61 and 85.
 
 The report takes a judged pair as its own truth, so the lone answers of both models are
 measured, not assumed. The stratum rates still come from the first 100 only, since the
-later rounds were picked by a model's answer and are no random sample of a stratum.
+later rounds were picked by a model's answer and are no random sample of a stratum. That
+leaves the rates sound: every pair the later rounds judged is one Gemma and the caption
+agreed on (AY or AN), so the YN, NY and UY pairs not yet judged are still the rest of a
+random sample.
 
 ## The rules the user judged by
 
@@ -146,14 +152,20 @@ whether the user would want the image under that phrase in a label:
 
 ## The results
 
-Against the bar (`backend/scripts/look_for_report.md` has the full tables):
+Against the bar (`backend/scripts/look_for_report.md` has the full tables). Gemma's row is
+estimated over its whole population; the two Qwen rows are the report's approximation over
+their sample, with a range that carries only the two stratum rates' intervals, not the
+approximation's own error:
 
 | Model | `test2` recall / false yes | Warcraft recall / false yes | Verdict |
 |---|---|---|---|
 | Gemma 4 31B, thinking off | 93.0% / 1.7% | 93.0% / 2.0% | **pass** on both |
-| Qwen3.8-Flash-Next, thinking off | 89.7% / 4.7% | 90.2% / 6.2% | pass `test2`, fail Warcraft |
-| Qwen 4 Q8, thinking | 89.7% / 7.0% | 89.6% / 9.0% | fail on both |
+| Qwen3.8-Flash-Next, thinking off (approximate) | 89.7% / 4.7% (3.7 to 5.6%) | 90.2% / 6.2% (5.1 to 7.2%) | pass `test2`, fail Warcraft |
+| Qwen 4 Q8, thinking (approximate) | 89.7% / 7.0% (6.0 to 8.0%) | 89.6% / 9.0% (8.1 to 9.9%) | fail on both |
 | CLIP, top 20% | 0 of 12 details | 0 of 9 details | fail on both |
+
+The counts in the bullets below and the 27B table are hand counts over the work folder's
+runs and judgements, not lines of the report.
 
 - **Qwen 4's lone yeses were mostly wrong**: 12 of 59 real on `test2`, 5 of 82 on Warcraft.
   It finds as much as Flash-Next, but sees details that are not there.
@@ -161,8 +173,9 @@ Against the bar (`backend/scripts/look_for_report.md` has the full tables):
   pairs and each finds about 18.7 expected matches the other misses) with about a third fewer
   false yeses. Both its rates are near 5%, and the stratum intervals behind them are wide.
 - **Gemma's recall is a little high.** Its numbers assume the agreed pairs are right; the
-  later rounds found 19 true matches among its and the caption's agreed noes (12 and 7), so
-  its `test2` recall is nearer 91 to 92%. It still passes. Of the 31 agreed-yes pairs judged
+  later rounds found 19 true matches among its and the caption's agreed noes (12 on `test2`, 7 on
+  Warcraft), so
+  its recall is nearer 91.7% on `test2` and 92.0% on Warcraft. It still passes. Of the 31 agreed-yes pairs judged
   (picked by another model's no), 12 were wrong: a selected sample, so not scaled up.
 - **The uncaptioned details:** of Gemma's yeses, 4 of 9 were real on `test2` and 10 of 10 on
   Warcraft. The misses were mostly glasses glare under "glowing magic effects".
@@ -180,11 +193,12 @@ picked them; a model scores badly on its own group by design:
 | Flash-Next | 68 | 126 | 8 | 71 | 77 |
 | Qwen 3.8 27B | 67 | 105 | 30 | 69 | 75 |
 
-On the two groups neither picked, Flash-Next is right on 194 of 258 and the 27B on 172, and
-the 27B says yes to a true no as often as Flash-Next. It has no verdict: that needs a sampled
-run and a review of its lone answers. **Served by LM Studio it ignores the thinking-off
-fields**: with them, every answer was cut off at the thinking-off cap, so it runs only with
-thinking on, at a mean of 2.5 to 2.8 s a question.
+On the two groups neither picked, Flash-Next is right on 194 of 258 and the 27B on 172; of
+the 172 true noes there, the 27B says yes to 66 and Flash-Next to 47. It has no verdict: that
+needs a sampled run and a review of its lone answers. **Served by LM Studio it ignores the
+thinking-off fields**: with them, all 3 questions of a first try were cut off at the
+thinking-off cap and its retry, so it ran with thinking on, at a mean of 2.5 to 2.8 s a
+question.
 
 ## The verdict
 
@@ -198,10 +212,12 @@ thinking on, at a mean of 2.5 to 2.8 s a question.
 
 ## What it leaves open
 
-- **Why the Qwen models say yes more easily than Gemma.** Size of the active model and the
-  engine do not explain it: the dense Qwen 3.8 27B, in LM Studio like Gemma, did no better
-  than Flash-Next, which activates about 3B weights per token and ran in Strata. All three
-  Qwen models lean towards yes; whether that is the family, the quantization or the
-  question's wording for them is not measured.
+- **Why the Qwen models say yes more easily than Gemma.** One check gives no sign that the
+  size of the active model or the engine explains it: the dense Qwen 3.8 27B, in LM Studio
+  like Gemma, did no better than Flash-Next, which activates about 3B weights per token and
+  ran in Strata. That check covers the judged pairs only, which other models picked, and the
+  27B ran with thinking on where Flash-Next ran with it off. All three Qwen models lean
+  towards yes; whether that is the family, the quantization, thinking or the question's
+  wording for them is not measured.
 - **"Glowing magic effects" is a weak phrase for still images**, as the glasses glare shows.
   G2 may want a way to rule things out, or clearer wording than the bare phrase.

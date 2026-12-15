@@ -762,3 +762,49 @@ def test_judged_resolves_in_the_work_folder_and_a_missing_file_stops(tmp_path, m
     assert lf.resolve_judged(None, tmp_path) == {}
     with pytest.raises(SystemExit, match="no such file"):
         lf.resolve_judged("missing.json", tmp_path)
+
+
+def _stratified_work(tmp_path):
+    """A work folder with a set, a reference run, another run, judgements and a strata file."""
+    data, ref, st, sampled, judged = _strata_fixture()
+    other = _run({"i0|s": _ans(1.0), "i2|s": _ans(-1.0), "i1|s": _ans(1.0)}, model="other")
+    sf = {"ref": "ask-t-ref.json", "seed": 0, "sampled": sampled}
+    for fname, obj in (("set-t.json", data), ("ask-t-ref.json", ref), ("ask-t-other.json", other),
+                       ("judged.json", judged), ("review-t-strata.json", sf)):
+        (tmp_path / fname).write_text(json.dumps(obj), encoding="utf-8")
+    return judged
+
+
+def test_report_reads_a_bare_judged_name_from_the_work_folder(tmp_path, monkeypatch):
+    judged = _stratified_work(tmp_path)
+    monkeypatch.chdir(tmp_path.parent)                     # the bug: a bare name read from the cwd
+    args = argparse.Namespace(work=str(tmp_path), names=["t"], runs=["ask-t-*.json"],
+                              judged="judged.json", stratified=True)
+    lf.cmd_report(args)
+    out = (tmp_path / "report.md").read_text(encoding="utf-8")
+    n = sum(1 for k in judged if k.startswith("i"))
+    assert f"{n} judgements in all apply to this set" in out
+    assert "p_YN: 50.0%" in out                            # the judgements were used, not dropped
+    assert out.count("### CLIP text search") == 1          # no rank file: one heading still
+    assert "`rank` was not run" in out
+    assert "approximate" in out and "The ranges carry only" in out
+
+
+def test_report_stops_when_no_judgement_is_of_the_set(tmp_path):
+    _stratified_work(tmp_path)
+    (tmp_path / "other.json").write_text(json.dumps({"x9|s": "yes"}), encoding="utf-8")
+    args = argparse.Namespace(work=str(tmp_path), names=["t"], runs=["ask-t-*.json"],
+                              judged="other.json", stratified=True)
+    with pytest.raises(SystemExit, match="none of its 1 judgements"):
+        lf.cmd_report(args)
+
+
+def test_other_run_expected_range_brackets_the_point():
+    data, ref, st, sampled, judged = _strata_fixture()
+    other = _run({"i0|s": _ans(1.0), "i2|s": _ans(-1.0), "i1|s": _ans(1.0)}, model="other")
+    rates = lf.stratum_rates(sampled, judged)
+    x = lf.other_run_expected(data, other, st, judged, rates["YN"], rates["NY"])
+    for key in ("recall", "false_yes"):
+        lo, hi = x[key + "_range"]
+        assert lo <= x[key] <= hi
+    assert lf.other_run_expected(data, other, st, judged, None, rates["NY"])["recall_range"] is None

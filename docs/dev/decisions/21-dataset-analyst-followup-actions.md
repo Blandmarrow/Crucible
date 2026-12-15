@@ -154,11 +154,14 @@ These are decision 21's amendments for the follow-up batches about what the chat
   `docs/dev/analyst/look-for-measurement.md` § Three rounds of review):
   11. **The review goes past 100 where a verdict rests on unseen pairs.** Qwen 4 failed the
       first report only because its yeses on pairs Gemma and the caption both called no
-      counted as false unseen. The user judged every such lone answer instead, of Qwen 4
-      (169 pairs) and then of **Qwen3.8-Flash-Next, added as a third model** on the same
-      sample with thinking off (42 more): 311 judgements in all.
+      counted as false unseen. The user judged every such lone answer instead: Qwen 4's lone
+      yeses and its lone noes on agreed-yes pairs (169 pairs), then those of
+      **Qwen3.8-Flash-Next, added as a third model** on the same sample with thinking off (42
+      more): 311 judgements in all.
   12. **The verdict**: Gemma 4 31B with thinking off passes on both sets and is the model G
-      is built against; Flash-Next is on the line, passing `test2` and failing Warcraft at a
-      6.2% false-yes rate; Qwen 4 Q8 fails on false yeses on both. CLIP fails on both, so in
+      is built against; Flash-Next is on the line, passing `test2` (a 4.7% false-yes rate,
+      3.7 to 5.6%) and failing Warcraft (6.2%, 5.1 to 7.2%); Qwen 4 Q8 fails on false yeses
+      on both (7.0% and 9.0%). The Qwen figures are the report's approximation over their
+      sample, the ranges from the stratum rates' intervals only. CLIP fails on both, so in
       G2 **it orders the vision check's queue and never cuts it**, and the vision check runs
       on every image.

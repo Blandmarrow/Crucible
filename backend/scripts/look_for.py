@@ -1127,7 +1127,7 @@ def report_dataset(name: str, data: dict, rank: dict | None, runs: list[dict],
     capt = [d for d in details if d["kind"] == "captioned"]
     unc = [d for d in details if d["kind"] == "uncaptioned"]
     ids = {r["id"] for r in data["images"]}
-    n_judged = sum(1 for k in judged if k.split("|", 1)[0] in ids)
+    n_judged = len(judged_in_set(data, judged))
     lines = [f"## {name}", "",
              f"{len(data['images'])} images, {len(details)} details, {n_judged} judgements applied.", ""]
 
@@ -1334,7 +1334,23 @@ def other_run_expected(data: dict, run: dict, strata: dict[str, str], judged: di
                        r_yn: dict | None, r_ny: dict | None) -> dict:
     """Expected metrics of a non-reference run over the captioned pairs it answered. t = the
     judgement if judged yes/no, else the pair's stratum truth; a pair in no stratum, a judged
-    `unclear` and a cut-off answer are excluded; another unsure answer counts as no."""
+    `unclear` and a cut-off answer are excluded; another unsure answer counts as no. The ranges
+    are the min and max over the four corners of the (p_YN, p_NY) Wilson intervals, as in
+    `ref_expected`; None when a rate was not measured."""
+    out = _other_point(data, run, strata, judged, r_yn, r_ny)
+    if r_yn is None or r_ny is None:
+        out["recall_range"] = out["false_yes_range"] = None
+        return out
+    corners = [_other_point(data, run, strata, judged, {"p": a}, {"p": b})
+               for a in (r_yn["lo"], r_yn["hi"]) for b in (r_ny["lo"], r_ny["hi"])]
+    for key in ("recall", "false_yes"):
+        vals = [c[key] for c in corners if c[key] is not None]
+        out[key + "_range"] = (min(vals), max(vals)) if vals else None
+    return out
+
+
+def _other_point(data: dict, run: dict, strata: dict[str, str], judged: dict[str, str],
+                 r_yn: dict | None, r_ny: dict | None) -> dict:
     kind = {d["key"]: d["kind"] for d in data["details"]}
     ids = {r["id"] for r in data["images"]}
     tp = fn = fp = tn = 0.0
@@ -1424,6 +1440,8 @@ def report_stratified(name: str, data: dict, rank: dict | None, runs: list[dict]
     rates = stratum_rates(sampled, judged)
     r_yn, r_ny, r_uy = rates["YN"], rates["NY"], rates["UY"]
     n_sampled = {s: sum(1 for v in sampled.values() if v == s) for s in SAMPLED_STRATA}
+    n_judged_set = len(judged_in_set(data, judged))
+    n_judged_sampled = sum(1 for pk in sampled if pk in judged)
     labels: dict[int, str] = {}
     seen: Counter = Counter()
     for run in [ref_run] + runs:
@@ -1433,8 +1451,10 @@ def report_stratified(name: str, data: dict, rank: dict | None, runs: list[dict]
     ref_label = labels[id(ref_run)]
     lines = [f"## {name} (stratified)", "",
              f"Reference run: {ref_label}, seed {strata_file.get('seed')}. {len(sampled)} pairs were "
-             f"sampled and judged by a human; rates below come from the yes/no judgements of those "
-             "pairs only (unclear and unjudged are left out).", "",
+             f"sampled for a human to judge, and {n_judged_sampled} of them are judged; "
+             f"{n_judged_set} judgements in all apply to this set. The stratum rates below come from "
+             "the yes/no judgements of the sampled pairs only (unclear and unjudged are left out); "
+             "a judgement of any other pair is used as that pair's truth.", "",
              "### Strata", "",
              "Each pair is put in a stratum by the reference answer (yes is log-odds of 0 or more) and "
              "the caption/label truth. AY and AN (they agree) are assumed right and not judged. A "
@@ -1504,8 +1524,10 @@ def report_stratified(name: str, data: dict, rank: dict | None, runs: list[dict]
                   f"Pairs used {x['used']}, excluded {x['excluded']}. Expected: TP {x['tp']:.1f}, "
                   f"FN {x['fn']:.1f}, FP {x['fp']:.1f}, TN {x['tn']:.1f}.",
                   f"**{label} on {name} (approximate): {mark(run_verdict(x))}** — recall "
-                  f"{pct1(x['recall'])} (need {RUN_RECALL_PASS:.0%}), false-yes {pct1(x['false_yes'])} "
-                  f"(at most {RUN_FALSE_YES_MAX:.0%}).", ""]
+                  f"{pct1(x['recall'])}{_range_note(x['recall_range'])} (need {RUN_RECALL_PASS:.0%}), "
+                  f"false-yes {pct1(x['false_yes'])}{_range_note(x['false_yes_range'])} "
+                  f"(at most {RUN_FALSE_YES_MAX:.0%}). The ranges carry only the p_YN and p_NY "
+                  "intervals, not the approximation's own error.", ""]
 
     # uncaptioned details
     if unc:
@@ -1515,12 +1537,10 @@ def report_stratified(name: str, data: dict, rank: dict | None, runs: list[dict]
                   "were not sampled.", ""]
 
     # CLIP
-    # clip_caption_lines writes the section's heading itself (and labels its table as the
-    # caption-truth one), so only the no-rank branch writes it here: one heading, not two
-    if not rank:
-        lines += ["### CLIP text search", "", f"No rank-{name}.json; `rank` was not run.", ""]
-    else:
-        lines += clip_caption_lines(name, data, rank, truth_table(data, judged), final_verdict=False)
+    # clip_caption_lines writes the section's heading (and its no-rank note) itself, and labels
+    # its table as the caption-truth one: one heading, not two
+    lines += clip_caption_lines(name, data, rank, truth_table(data, judged), final_verdict=False)
+    if rank:
         lines += ["Corrected recall: the truth of an image is its judgement if judged, else its "
                   "reference stratum (AY 1, AN 0, YN p_YN, NY p_NY), else the caption truth; recall at a "
                   "share is the expected positives in the top of the ranking over all expected positives. "
@@ -1555,6 +1575,16 @@ def report_stratified(name: str, data: dict, rank: dict | None, runs: list[dict]
     return lines
 
 
+def judged_in_set(data: dict, judged: dict[str, str]) -> dict[str, str]:
+    """The judgements whose image is in this set (a judgements file may hold several sets')."""
+    ids = {r["id"] for r in data["images"]}
+    return {k: v for k, v in judged.items() if k.split("|", 1)[0] in ids}
+
+
+def _range_note(rng: tuple[float, float] | None) -> str:
+    return "" if rng is None else f" ({pct1(rng[0])} to {pct1(rng[1])})"
+
+
 def resolve_judged(arg: str | None, work: Path) -> dict[str, str]:
     """The judgements `--judged` names: the path as given, else relative to the work folder.
     A file in neither place is an error, never an empty set: an empty one reads as "nothing
@@ -1577,6 +1607,9 @@ def cmd_report(args) -> None:
              f"positives reach {CLIP_RECALL_PASS:.0%} recall in the top {CLIP_TOP_FRAC:.0%}; a yes/no run passes "
              f"if pooled recall is at least {RUN_RECALL_PASS:.0%} and the pooled false-yes rate at most "
              f"{RUN_FALSE_YES_MAX:.0%}, over the captioned details.", ""]
+    if args.judged and not any(judged_in_set(load_set(work, name), judged) for name in args.names):
+        sys.exit(f"--judged {args.judged!r}: none of its {len(judged)} judgements is of an image in "
+                 f"{', '.join(args.names)}; is it the right file?")
     for name in args.names:
         data = load_set(work, name)
         rank = load_json(work / f"rank-{name}.json", None)

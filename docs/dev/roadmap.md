@@ -43,7 +43,8 @@ of 2026-12-10).
    Merge once CI is green and the Opus review's findings are fixed.
 2. **Then G2b**, the gallery's "Look for…" dialog. Its e2e journey needs the fake LLM to
    answer yes for some images and no for others in one run; pytest does it by wrapping
-   `yes_no_call.ask`, which e2e cannot.
+   `yes_no_call.ask`, which e2e cannot. Add `look_for` to the job types whose end
+   refreshes the gallery (`TopBar.tsx`), as `caption_check` is.
 3. **Split `trial-results.md` first** when next appending to it (G2d will): it is over
    budget, and its seam is queued in `pending-splits.md`.
 4. **Gemma 4 31B has no result** in batch F's trials: retry at a 32k context only with the

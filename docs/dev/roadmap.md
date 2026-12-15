@@ -32,24 +32,24 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-14, G1b next)
+## Next session (updated 2026-12-15, G1b in review)
 
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done, follow-up batches D to H included (ruling 9
-of 2026-12-10). Batch F is closed, and its Gemma finding corrected in PR #253: the darker
-colours were flat one-colour test images only (`docs/dev/analyst/trial-results.md`
-§ Batch F, images).
+of 2026-12-10).
 
-1. **Finish G1 as G1b** (`docs/dev/analyst/look-for-measurement.md` § What is left): with
-   the GPU free, start Strata with Qwen 4 Q8 (vision on, 32k) and resume Qwen's Warcraft
-   sample, then draw the stratified samples from Gemma's runs, ask Qwen the 100 review
-   images (`--extra-keys`), and give the user the two review pages. Then `report
-   --stratified` and the user's verdict. The work folder is `.claude/local/look-for/`.
-2. **Split `trial-results.md` first** when next appending to it: it is over budget, and its
+1. **G1b is PR #257** into `feat/analyst`, from `feat/analyst-g1b`: the look-for verdict
+   (ruling 12 of decision 21's batch G amendment) and the `--judged` fix. Merge once CI is
+   green and the Opus review's findings are fixed.
+2. **Then plan G2 with the user**, from the verdict (`docs/dev/analyst/look-for-measurement.md`
+   § The verdict and § What it leaves open): the vision check runs on every image, CLIP only
+   orders its queue, Gemma 4 31B is the measured model and Flash-Next sits on the line. Open:
+   how a weak phrase such as "glowing magic effects" is narrowed.
+3. **Split `trial-results.md` first** when next appending to it: it is over budget, and its
    seam is queued in `pending-splits.md`.
-3. **Gemma 4 31B has no result**: retry at a 32k context only with the GPU free and the
-   user's go, timing one request first.
-4. **Merge `main` into `feat/analyst` regularly**, with `check_migrations.py` after each;
+4. **Gemma 4 31B has no result** in batch F's trials: retry at a 32k context only with the
+   GPU free and the user's go, timing one request first.
+5. **Merge `main` into `feat/analyst` regularly**, with `check_migrations.py` after each;
    split `docs/dev/gallery/drag-drop.md` first when next appending to it
    (`pending-splits.md`). Earlier blocks:
    [roadmap-archive/handoff-2026-12-11.md](roadmap-archive/handoff-2026-12-11.md).
@@ -302,15 +302,16 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
     `docs/dev/decisions/21-dataset-analyst-followup-actions.md`):
     - [x] G0, the batch G amendment and these boxes: PR #255 into `feat/analyst`,
       2026-12-14.
-    - [ ] G1, the measurement, with no app code (record:
+    - [x] G1, the measurement, with no app code (record:
       `docs/dev/analyst/look-for-measurement.md`), in two PRs, paused between them at the
       user's call of 2026-12-14:
       - [x] G1a, `backend/scripts/look_for.py` and its tests, the detail list, the CLIP
         ranking, Gemma 4 31B on every image of both sets, and Qwen 4's sample on `test2`:
         PR #256 into `feat/analyst`, 2026-12-14.
-      - [ ] G1b, Qwen 4's sample on Warcraft, Qwen on the 100 review images, the user's
-        review of those 100, the report, and the user's verdict.
-    - [ ] G2 onward, the app: planned after the verdict.
+      - [x] G1b, Qwen 4's sample on Warcraft, three rounds of review (311 judgements),
+        Qwen3.8-Flash-Next added, the report and the user's verdict (ruling 12): PR #257
+        into `feat/analyst`, 2026-12-15.
+    - [ ] G2 onward, the app: to be planned with the user from the verdict.
   - [ ] H, content balance from the stored embeddings (ruling 6): the largest, and last.
 - [ ] The final PR from `feat/analyst` to `main`, with the user docs complete, after the
   follow-up batches above: re-audit the docs changed since commit `035de0f`, then

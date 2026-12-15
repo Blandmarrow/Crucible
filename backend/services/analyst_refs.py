@@ -152,7 +152,8 @@ def _score_name(field: str | None) -> str:
     return (field or "aesthetic_score").removesuffix("_score").replace("_", " ")
 
 
-def describe_filter(spec: dict, label_names: dict[str, str] | None = None) -> str:
+def describe_filter(spec: dict, label_names: dict[str, str] | None = None,
+                    run_phrases: dict[str, str] | None = None) -> str:
     """Crucible's own words for a filter, for the tool result and the chip: "captioned ·
     short side under 768 px". Written from the spec, never by the model, so a chip says
     what it opens. A key this does not know is shown as itself rather than dropped.
@@ -229,7 +230,11 @@ def describe_filter(spec: dict, label_names: dict[str, str] | None = None) -> st
     run = take("look_for_run")
     answer = take("look_for_answer")
     if run is not None:
-        parts.append("answered no by a look-for run" if answer == "no" else "found by a look-for run")
+        # The chip names the phrase, from the run (`run_phrases`, the page's words); the
+        # tool result does not need it, since the context lists each run with its number.
+        phrase = (run_phrases or {}).get(run) if named else None
+        what = f'looking for "{phrase}"' if phrase else "a look-for run"
+        parts.append(f"answered no by {what}" if answer == "no" else f"found by {what}")
     parts += [f"{k}: {v}" for k, v in sorted(rest.items())]
     return " · ".join(parts) or "all images"
 
@@ -263,6 +268,14 @@ async def chat_refs(db: AsyncSession, chat_id: str, dataset_id: str) -> dict:
         from backend.models import Label
 
         label_names = dict((await db.execute(select(Label.id, Label.name).where(Label.id.in_(label_ids)))).all())
+    run_ids = {str(r.filter_spec["look_for_run"]) for r in rows
+               if r.kind == "filter" and (r.filter_spec or {}).get("look_for_run")}
+    run_phrases: dict[str, str] = {}
+    if run_ids:
+        from backend.models import LookForRun
+
+        run_phrases = dict((await db.execute(
+            select(LookForRun.id, LookForRun.phrase).where(LookForRun.id.in_(run_ids)))).all())
     images, filters = [], []
     for r in rows:
         if r.kind == "image":
@@ -270,5 +283,5 @@ async def chat_refs(db: AsyncSession, chat_id: str, dataset_id: str) -> dict:
             images.append({"n": r.n, "image_id": r.key if known else None, "file_name": names.get(r.key)})
         elif r.kind == "filter":
             spec = r.filter_spec or {}
-            filters.append({"n": r.n, "spec": spec, "label": describe_filter(spec, label_names)})
+            filters.append({"n": r.n, "spec": spec, "label": describe_filter(spec, label_names, run_phrases)})
     return {"images": images, "filters": filters}

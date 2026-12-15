@@ -11,6 +11,7 @@
 // without re-driving unrelated screens.
 import type { APIRequestContext, Locator, Page } from '@playwright/test'
 import { expect } from '@playwright/test'
+import { deflateSync } from 'node:zlib'
 
 // A real 32×32 PNG, inlined as base64 so no binary fixture lives in git.
 const PNG_BASE64 =
@@ -273,4 +274,40 @@ export async function expandFinding(row: import('@playwright/test').Locator): Pr
   const caret = row.locator('button[aria-expanded]').first()
   if ((await caret.getAttribute('aria-expanded')) !== 'true') await caret.click()
   await expect(caret).toHaveAttribute('aria-expanded', 'true')
+}
+
+// A solid-colour PNG drawn in place, for a spec that needs images the fake LLM tells apart by
+// colour (look-for, batch G2b).
+const CRC_TABLE = Array.from({ length: 256 }, (_, n) => {
+  let c = n
+  for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
+  return c >>> 0
+})
+function crc32(buf: Buffer): number {
+  let c = 0xffffffff
+  for (const b of buf) c = CRC_TABLE[(c ^ b) & 0xff] ^ (c >>> 8)
+  return (c ^ 0xffffffff) >>> 0
+}
+function chunk(type: string, data: Buffer): Buffer {
+  const len = Buffer.alloc(4)
+  len.writeUInt32BE(data.length)
+  const body = Buffer.concat([Buffer.from(type, 'ascii'), data])
+  const crc = Buffer.alloc(4)
+  crc.writeUInt32BE(crc32(body))
+  return Buffer.concat([len, body, crc])
+}
+/** A 16x16 PNG of one colour. */
+export function solidPng(r: number, g: number, b: number): Buffer {
+  const size = 16
+  const ihdr = Buffer.alloc(13)
+  ihdr.writeUInt32BE(size, 0)
+  ihdr.writeUInt32BE(size, 4)
+  ihdr[8] = 8 // bit depth
+  ihdr[9] = 2 // truecolour
+  const row = Buffer.concat([Buffer.from([0]), Buffer.from(Array.from({ length: size }, () => [r, g, b]).flat())])
+  const raw = Buffer.concat(Array.from({ length: size }, () => row))
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk('IHDR', ihdr), chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0)),
+  ])
 }

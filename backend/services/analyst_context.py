@@ -47,7 +47,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.licenses import LICENSE_IDS, license_label
-from backend.models import Chat, ChatMessage, Dataset, Image, OpenAIProvider
+from backend.models import Chat, ChatAction, ChatMessage, Dataset, Image, OpenAIProvider
 from backend.models.notes import AppNoteItem, DatasetNoteItem
 from backend.schemas.chat import (
     PRIVACY_CATEGORIES,
@@ -514,8 +514,50 @@ def _default_license(value: str | None) -> str:
     return "a custom licence (its text is not shared)"
 
 
+# How many of the chat's look-for runs the context lists, newest first.
+LOOK_FOR_RUNS_SHOWN = 10
+
+
+async def _look_for_lines(db: AsyncSession, chat: Chat) -> list[str]:
+    """The look-for runs this chat's actions started (batch G2c), newest first, each with
+    its counts and its yeses as a filter number the chat gives out here, so `add_label` or
+    a tool can name them. Numbered in the build, as a tool numbers a filter: the send
+    commits it with the reply. The phrase and "not this" came from this chat, but are
+    cleaned like any text Crucible did not write."""
+    from backend.models import LookForRun
+    from backend.services import analyst_refs
+    from backend.services.look_for_service import run_out
+
+    runs = (await db.execute(
+        select(LookForRun)
+        .join(ChatAction, ChatAction.id == LookForRun.chat_action_id)
+        .join(ChatMessage, ChatMessage.id == ChatAction.message_id)
+        .where(ChatMessage.chat_id == chat.id, LookForRun.dataset_id == chat.dataset_id)
+        .order_by(LookForRun.created_at.desc())
+        .limit(LOOK_FOR_RUNS_SHOWN)
+    )).scalars().all()
+    lines = []
+    for run in runs:
+        out = await run_out(db, run)
+        what = f'"{_clean(run.phrase, 64)}"'
+        if run.exclude:
+            what += f', not counting "{_clean(run.exclude, 64)}"'
+        counts = f"{out.yes} yes, {out.no} no of {out.total}"
+        if out.running:
+            counts += ", still running"
+        elif out.unasked:
+            counts += f", {out.unasked} not asked yet (the user can run the rest from its card)"
+        line = f"- Look for {what}: {counts}."
+        if out.yes:
+            n = await analyst_refs.number_filter(db, chat.id, {"look_for_run": run.id})
+            line += f" Its yeses: [[filter:{n}]]."
+        lines.append(line)
+    return lines
+
+
 def _numbers_section(
     ds: Dataset, report: HealthReport, stats: dict, delta: str | None, extras: str | None = None,
+    look_for: list[str] | None = None,
 ) -> _Section:
     lines: list[str] = []
     total = int(stats.get("image_count") or 0)
@@ -563,6 +605,8 @@ def _numbers_section(
     if report.dismissed:
         lines.append("Dismissed by the user (their reasons, when notes are shared, are under Notes):")
         lines += [f"- [[finding:{f.id}]] {f.title}: {f.count} {f.unit}" for f in report.dismissed]
+    if look_for:
+        lines += ["", "## Look-for runs in this chat (newest first)", *look_for]
     return _Section("numbers", "\n".join(lines), items=len(report.findings) + len(report.dismissed))
 
 
@@ -963,7 +1007,8 @@ async def build_context(
         from backend.services.analyst_breakdown import summary_line
 
         parts.sections.append(_numbers_section(
-            ds, report, stats, _delta_text(prev_reply, summary, image_count), await summary_line(db, ds)))
+            ds, report, stats, _delta_text(prev_reply, summary, image_count), await summary_line(db, ds),
+            await _look_for_lines(db, chat)))
     if privacy["notes"]:
         section, note_numbers = await _notes_section(db, ds)
         parts.sections.append(section)

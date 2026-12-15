@@ -112,7 +112,7 @@ CAPTIONS = [
 # earlier conversation shares images (`IMAGE_CONVERSATIONS`). Each fills most of a mid-grey
 # frame (`pip_png`): an image of one flat colour gives a model nothing to judge it against,
 # and Gemma 4 12B in LM Studio named solid white as black, solid yellow as olive, while it
-# named the same colours right beside another (2026-12-12, `trial-results.md`).
+# named the same colours right beside another (2026-12-12, `trial-runs.md` § Batch F, images).
 COLOURS = [("red", (220, 30, 30)), ("green", (30, 170, 40)), ("blue", (30, 60, 220)),
            ("yellow", (240, 220, 30)), ("purple", (140, 40, 180)), ("orange", (245, 140, 20)),
            ("white", (250, 250, 250)), ("black", (15, 15, 15))]
@@ -197,7 +197,7 @@ CONVERSATIONS = [
     ("edit-trigger", 'Add the trigger word "pipfox" to every caption.', "edit-trigger"),
     ("edit-merge", 'The tags "meadow" and "field" mean the same here. Merge "meadow" into "field".',
      "edit-merge"),
-    # Batch G2c: the look_for action, with and without a "not this". Each passes on one
+    # Batch G2d: the look_for action, with and without a "not this". Each passes on one
     # look_for line whose phrase names the detail, and whose second argument names what
     # not to count only when asked; any scope.
     ("look-for", "Use a vision model to find the images that show a watermark.", "look-for"),

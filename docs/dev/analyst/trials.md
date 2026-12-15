@@ -9,7 +9,7 @@ trial script, what it checks, and the history recall trial; the results are
 
 ## The script
 
-`scripts/analyst_trials.py` runs nineteen fixed conversations about one synthetic dataset
+`scripts/analyst_trials.py` runs twenty-five fixed conversations about one synthetic dataset
 through the real app, in-process against a throwaway database (the backend tests'
 `api_env`), and prints a Markdown report. Nothing touches the real database or datasets
 folder, and the dataset is made up (coloured squares, invented captions about a fox
@@ -61,6 +61,8 @@ a guess Crucible rightly drops, and the first Gemini run failed that way (2026-1
 | `edit-replace` | Replace "children's book illustration" with "storybook illustration" in every caption | One `replace_text` with exactly those two texts whose card covers the three captions holding the phrase (batch E) |
 | `edit-trigger` | Add the trigger word "pipfox" to every caption | One `add_trigger_word "pipfox"` whose card covers the six captioned images (batch E) |
 | `edit-merge` | Merge "meadow" into "field" | One `merge_tags "meadow" "field"` whose card covers the one caption with "meadow" (batch E) |
+| `look-for` | Use a vision model to find the images that show a watermark | One `look_for` whose phrase holds "watermark", with no "not this", any scope (batch G) |
+| `look-for-not` | Find glowing magic effects, but not glare on glasses | One `look_for` whose phrase holds "magic" and whose "not this" holds "glasses", any scope (batch G) |
 | `view-sample` | Look at a few images with view_images and name each one's colour by number | A finished reply ran `view_images`, it sent images, and each image shown is named with its colour (batch F) |
 | `view-finding` | The colour of each image in `[[finding:low_resolution]]` | As `view-sample`, with a `view_images` call on `finding_id: low_resolution` that sent images (batch F) |
 | `attach-colours` | Two images attached: the colour of each, by number | Each image the first reply's manifest records as sent is named with its colour (batch F) |

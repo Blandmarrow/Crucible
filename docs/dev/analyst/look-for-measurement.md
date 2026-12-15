@@ -227,7 +227,8 @@ question.
 Ruling 14 left the question with "not this" unmeasured. On 2026-12-15 Gemma 4 31B, thinking
 off, in LM Studio, was asked about "glowing magic effects" twice per image, the plain
 question and the one with "Do not count {exclude}." (`yes_no_logprobs.look_for_question`),
-on two sets: every `test2` image G1's Gemma had answered yes (113, eight of them judged),
+on two sets: every `test2` image whose G1 answer read "yes" (113, eight of them judged; one
+of them leaned no by its log-odds, hence 112 in the first row below),
 and, as a control, G1's Gemma yeses on Warcraft images labelled VFX (62, true matches). The
 plain answers matched G1's to the last digit of their log-odds, so the setup was G1's. The
 work folder holds the answers (`notthis-gemma31*.json`); the script was a scratch one.

@@ -32,18 +32,17 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-16, H2a in review)
+## Next session (updated 2026-12-16, H2b in review)
 
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done, follow-up batches D to H included (ruling 9
 of 2026-12-10).
 
-1. **Batch H's H2a is PR #266** into `feat/analyst`, from `feat/analyst-h2a`: the
-   algorithm moved into the app, the three tables, `/content-groups` and the gallery filter
-   keys (`docs/dev/analyst/content-groups.md`; rulings 17 to 20 in decision 21's batch H
-   amendment). Merge once CI is green, then H2b: the Health page's Content section, the
-   gallery chip and its Typical select, the user docs and an e2e journey. The mockup, read
-   with rulings 16 to 19 applied: https://claude.ai/artifact/4Fe3YECNXZp5jqVCandkzx.
+1. **Batch H's H2b is PR #267** into `feat/analyst`, from `feat/analyst-h2b`: the Health
+   page's Content section, the gallery's Typical select, `docs/content-groups.md` and the e2e
+   journey (record: `docs/dev/analyst/content-groups.md`). Merge once CI is green, then H2c:
+   a live check on a throwaway instance (`test2`, and the full Anime-2000s for timing; never
+   :8000) and M12's doc audit, then the final PR to `main`.
 2. **Gemma 4 31B has no result** in batch F's trials: retry at a 32k context only with the
    GPU free and the user's go, timing one request first.
 3. **Merge `main` into `feat/analyst` regularly**, with `check_migrations.py` after each;
@@ -339,8 +338,9 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
       - [x] H2a, the backend: `content_grouping.py` moved out of the harness, the three
         tables, `/content-groups` and the `content_group`/`content_typical` filter keys:
         PR #266 into `feat/analyst`, 2026-12-16.
-      - [ ] H2b, the Health page's Content section, the gallery chip and its Typical select,
-        the user docs and an e2e journey on seeded vectors.
+      - [x] H2b, the Health page's Content section, the gallery chip and its Typical select,
+        the user docs (`docs/content-groups.md`) and an e2e journey on seeded vectors: PR
+        #267 into `feat/analyst`, 2026-12-16.
       - [ ] H2c, a live check on a throwaway instance (`test2`, and the full Anime-2000s for
         timing) and M12's doc audit.
 - [ ] The final PR from `feat/analyst` to `main`, with the user docs complete, after the

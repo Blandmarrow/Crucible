@@ -41,7 +41,8 @@ of 2026-12-10).
 1. **Plan batch H's PRs with the user**, starting with H0 (the boxes) and H1, the
    measurement: its script, contact sheets and judging. The design is approved, and nothing
    is built yet: decision 21's batch H amendment
-   (`docs/dev/decisions/21-dataset-analyst-content-balance.md`), which holds H1's pass mark.
+   (`docs/dev/decisions/21-dataset-analyst-content-balance.md`, PR #263), which holds H1's
+   pass mark.
    It was reviewed beside a mockup of the Health page's Content section and the gallery's
    Typical filter: https://claude.ai/artifact/4Fe3YECNXZp5jqVCandkzx.
 2. **Gemma 4 31B has no result** in batch F's trials: retry at a 32k context only with the
@@ -321,7 +322,8 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
   - [ ] H, content balance from the stored embeddings (ruling 6): the largest, and last. Designed
     with the user on 2026-12-16 (rulings: decision 21's batch H amendment, in
     `docs/dev/decisions/21-dataset-analyst-content-balance.md`): a measurement first, then a
-    Content section on the Health page. Its PRs are planned next, starting with H0 and H1.
+    Content section on the Health page; recorded in PR #263 into `feat/analyst`, 2026-12-16.
+    Its PRs are planned next, starting with H0 and H1.
 - [ ] The final PR from `feat/analyst` to `main`, with the user docs complete, after the
   follow-up batches above: re-audit the docs changed since commit `035de0f`, then
   `qa-smoke`, and archive M12 into one Landed line.

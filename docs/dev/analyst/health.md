@@ -20,7 +20,10 @@ A `Finding` (`backend/schemas/health.py`) carries:
 - `numbers`: the evidence, including the threshold that applied.
 - `filter_spec`: a `FilterSpec`, the closed subset of `ImageFilterParams` that selects the
   affected images. `None` when no single filter does (aspect-ratio spread, tags used once, a
-  tag in nearly every caption).
+  tag in nearly every caption). No finding uses four of its keys: `look_for_run` and
+  `look_for_answer` carry a look-for run's answers ([look-for.md](look-for.md)), and
+  `content_group` and `content_typical` a content group ([content-groups.md](content-groups.md)),
+  for the gallery links those features write.
 - `fix`: a dataset page (a pane `PageType`) and button text. The page must be a key of
   `health_service.FIX_PAGES`, which `_fix` enforces. The analyst's system prompt lists those
   pages by their sidebar names ([chat.md](chat.md) § The system prompt), so a new page needs

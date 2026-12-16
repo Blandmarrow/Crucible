@@ -36,7 +36,7 @@ When you agree on them, the analyst can also suggest:
 - **dismissing a finding**, with the reason it is fine. It works like
   [dismissing it yourself](analyst.md#dismissing-a-finding): the reason becomes a note, and
   the finding comes back if its count more than doubles. To keep it dismissed for good,
-  restore it on the Health page and dismiss it again with **for good** ticked. A finding
+  restore it on the Health page and dismiss it again with **Keep it dismissed even if it gets worse** ticked. A finding
   that came back can be dismissed again: the card shows the old reason it replaces.
 
 These cards work like suggested notes. A setting shows the old value struck out and the new
@@ -55,7 +55,9 @@ only that the dataset has one.
 
 The analyst can also suggest an action, for a finding or for images it names. Each
 suggestion shows under the reply as a card, such as "Score 40 images with no technical
-score". These are the actions it can suggest:
+score". Actions are offered only while **Numbers** is on under
+[What gets sent](analyst-context.md#what-gets-sent): with it off the analyst is not shown
+the findings, and suggests no action at all. These are the actions it can suggest:
 
 - **Score** the images that have no technical or aesthetic score, or whose scores are out of
   date because the images were edited since.
@@ -68,7 +70,7 @@ score". These are the actions it can suggest:
 - **Delete duplicates**, keeping one image in each duplicate group. The card asks which one:
   **Keep best** keeps the highest aesthetic score, and skips a group with nothing scored or
   scored by two different models; **Keep first** keeps the image the scan saw first. These
-  are the two buttons on [Score images](reading-scores.md). The files are deleted, and the
+  are the two buttons described in [Duplicate Resolution](duplicates.md). The files are deleted, and the
   snapshot keeps them.
 - **Caption** the images that have no caption. It uses the setup you last used on the
   [Captioning page](captioning.md): its style, prompt and clean-up options. It never

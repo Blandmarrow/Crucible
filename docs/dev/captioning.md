@@ -15,7 +15,7 @@ detail page is `docs/dev/image-detail.md`.
 
 | File | Covers |
 |---|---|
-| [jobs.md](captioning/jobs.md) | A caption job: the post-processing and merge fields on `CaptionJobRequest` and `PipelineStep` (delimiter modes, refusal stripping, rename-on-caption), `{previous_caption}`, requests in flight (`InOrderCalls`, Max concurrent requests), job queuing, which job `CaptioningPage`'s progress panel shows, sidecar writes off the event loop |
+| [jobs.md](captioning/jobs.md) | A caption job: the post-processing and merge fields on `CaptionJobRequest` and `PipelineStep` (delimiter modes, refusal stripping, rename-on-caption), `{previous_caption}`, requests in flight (`InOrderCalls`, Max concurrent requests), job queuing, which job `CaptioningPage`'s progress panel shows, the page's Write and Check modes with `POST /captioning/preview`, sidecar writes off the event loop |
 | [failures.md](captioning/failures.md) | How a job reports a failure: `failure_summary` and `result_data`, `_failure_headline`, what a failed or cancelled job counts in `done_items`, the empty-caption guard, HTTP 429, the Ollama timeout |
 | [model-picker.md](captioning/model-picker.md) | Which models a picker offers and a request accepts: the registry's `kind`/`description`, `GET /captioning/models`, `_caption_backend`'s 422 (the silent no-op), `captionBackend` and `takesPrompt`, why `modelType` is the wrong gate |
 | [editor.md](captioning/editor.md) | `ImageDetailPage`'s caption panel: the token counter, the image-keyed draft, Generate with AI and Fix mode, the Other captions panel (`similar-captions`), Check tags (`/booru/check`) and the synonym card — `canTakeTags`, `replaceTag`, `replaceSpan` |
@@ -44,7 +44,7 @@ not a see-also, and says which part of the code it owns.
 
 | Editing… | Read |
 |---|---|
-| `frontend/src/pages/CaptioningPage.tsx` | `docs/dev/captioning/jobs.md` for the scope rules and the progress panel; + `docs/dev/captioning/model-picker.md` for its picker |
+| `frontend/src/pages/CaptioningPage.tsx`, `frontend/src/components/captioning/` | `docs/dev/captioning/jobs.md` for the scope rules, the progress panel and § The page's two modes; + `docs/dev/captioning/model-picker.md` for its picker (`StepModelPicker`); + `docs/dev/analyst/caption-check-panel.md` for Check mode |
 | `frontend/src/constants/captionModels.ts` | `docs/dev/captioning/model-picker.md`; + `docs/dev/captioning/jobs.md` for `withPreviousCaption`; + `docs/dev/captioning/editor.md` for `buildFixPrompt` |
 | `frontend/src/constants/captionStyles.ts` (the caption style table) | `docs/dev/frontend/constants.md` § `constants/captionStyles.ts` |
 | `frontend/src/pages/ImageDetailPage.tsx` (its caption panel) | `docs/dev/captioning/editor.md`; + `docs/dev/captioning/model-picker.md` for the AI section's picker |

@@ -38,7 +38,9 @@ finished card with none says so (`action-no-snapshot`). Settings → Analyst's s
 invalidates every pending card's preview.
 
 **What refreshes a card**: `TopBar`, when an `analyst_action` job ends, invalidates every
-`["chat"]` detail, the dataset's `["versions"]` and its `["branches"]`. The branches
+`["chat"]` detail, the dataset's `["versions"]` and its `["branches"]`, and, since the
+event does not say which action ran, what the two that change rows need: the dataset's
+content scope (`invalidateDatasetContentScope`) and its `["duplicates"]`. The branches
 matter: a never-branched dataset's first snapshot creates `main`, and the sidebar's cached
 empty list otherwise left the Versions page saying "No snapshots yet". **Any** job that ends
 invalidates the `["chat-action-preview"]` prefix: a snapshot, restore or prune releases

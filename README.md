@@ -48,7 +48,7 @@ Every feature has its own page. The [feature index](docs/features.md) lists them
 
 Python and Node.js will be installed by `setup` if missing — you will be prompted before each download. GPU inference requires ~6 GB VRAM for most models; JoyCaption requires ~17 GB. The technical scorer and duplicate detector run on CPU only.
 
-Nothing else needs installing up front. The ComfyUI generation page is the one feature that talks to an outside program — it needs a running ComfyUI server (local or remote) reachable from the machine running Crucible, and only if you use that page → [details](docs/comfyui.md).
+Nothing else needs installing up front. Two kinds of feature talk to an outside program, and only if you use them. The ComfyUI generation page needs a running ComfyUI server (local or remote) reachable from the machine running Crucible → [details](docs/comfyui.md). The dataset analyst's chat, the caption check and Look for need an LLM provider, a local server such as LM Studio or a hosted API → [details](docs/llm-providers.md).
 
 ---
 

@@ -343,9 +343,15 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
       - [x] H2c, a live check on a throwaway instance (`test2` reproduced H1 exactly; 9,247
         vectors in 0.72 s) and batch H's doc audit; M12's whole re-audit is the final PR's:
         PR #268 into `feat/analyst`, 2026-12-16.
+- [ ] The final review of 2026-12-16, at commit `5364d177`: the whole branch read again
+  before it goes to `main`, with every finding held to the user's bar of that day (a real
+  user or API call can trigger it, and it has real impact). Two PRs:
+  - [x] The doc audit, the re-audit of every doc changed since `035de0f`: 33 files brought
+    up to the final code (record: the topic files each correction touched): PR #269 into
+    `feat/analyst`, 2026-12-16.
+  - [ ] The eight code findings, each with its test.
 - [ ] The final PR from `feat/analyst` to `main`, with the user docs complete, after the
-  follow-up batches above: re-audit the docs changed since commit `035de0f`, then
-  `qa-smoke`, and archive M12 into one Landed line.
+  final review above: `qa-smoke`, and archive M12 into one Landed line.
 
 ## Waiting
 

@@ -33,12 +33,13 @@ in [caption-edits.md](caption-edits.md); this file is the machinery they share.
 - `backend/models/chat.py::ChatAction`, migration `e3a7c5d1f9b2`; its `snapshot` column and
   `ThresholdSettings.analyst_snapshot_before_action`, migration `e8b2d6f4a1c7`; its scope
   columns (`scope_kind`, `scope_refs`, `arg`, a nullable `finding_id`) and
-  `ChatActionChange` (table `chat_action_changes`), migration `f3a9c7e5b2d4`.
+  `ChatActionChange` (table `chat_action_changes`), migration `f3a9c7e5b2d4`; its second
+  quoted argument `arg2`, migration `a4c8e2f6b9d1`.
 - `backend/services/analyst_refs.py`: `resolve_filter` and `resolve_images`, which a filter or
   image scope resolves through ([refs.md](refs.md)).
 - `backend/routers/chats.py`: `GET /chats/{id}/actions/{aid}/preview`,
-  `POST …/confirm` with `{expected_count, choice, detail}` and an optional `label` for the
-  job, and `POST …/reject` and `…/undo`.
+  `POST …/confirm` with `{expected_count, choice, detail, snapshot}` (§ The snapshot
+  setting) and an optional `label` for the job, and `POST …/reject` and `…/undo`.
 - `frontend/src/components/chat/ActionList.tsx`: the card; the types, calls and `stripBlocks`
   are in `frontend/src/api/chats.ts`.
 - `backend/schemas/chat.py`: `ActionOut` (on every `ChatMessageOut` as `actions`, with a computed
@@ -110,7 +111,8 @@ own `try`, only for a reply that ended `complete` with no `error_kind`: a cut-of
 hold half a block. A parsed line is stored as a pending action only when all of these hold:
 
 - the reply's prompt offered the action (`context_manifest.actions_offered`);
-- the action takes the finding (`Action.findings`);
+- the action takes the finding (`Action.findings`; an action with none of its own, such as
+  a label action or a caption edit, takes any);
 - **the finding is in the reply's own `findings_summary`**, what its context showed. The
   column is NULL when the `numbers` category is off, and then the prompt leaves the action
   section out and `actions_offered` is empty, so nothing is stored;
@@ -147,10 +149,11 @@ what this chat gave out ([refs.md](refs.md)).
   `Finding` (`Action._x`), and its title is still `title(finding_id, n)`. One that takes
   more gets the `Scope`, and its title is `title(scope, n)`; `ActionOut.title` builds the
   scope from the row without resolving it.
-- **In D only the label actions take filter and image scopes**; the five earlier actions
-  stay on findings, since `move_to_rejects` and the duplicate delete depend on their
-  finding. The caption edits take `all` (batch E), and so do the label actions since E3's
-  trials, where a model asked to act on "every image" wrote `all` for one.
+- **In D only the label actions and `upscale` take filter and image scopes** (ruling 2); the
+  five earlier actions stay on findings, since `move_to_rejects` and the duplicate delete
+  depend on their finding. The caption edits take `all` (batch E), and so do the label
+  actions since E3's trials, where a model asked to act on "every image" wrote `all` for
+  one. `look_for` takes a filter, images or `all`, and no finding (batch G's ruling 17).
 
 ## The registry
 

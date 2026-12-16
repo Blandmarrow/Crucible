@@ -74,9 +74,11 @@ loop the chat will run:
 2. Answer the call with a random check code, and pass if the reply repeats it.
 
 The tool's schema is shaped like the analyst's own tools' (a nested object with no
-required fields, integer bounds, an enum, a length cap), so a server that accepts the
-probe's schema accepts theirs and a pass is not undone by the first real request; the
-model need not fill the nested part. Gemini 2.5 Flash accepted both on 2026-11-19, and
+required fields, integer bounds, an enum, a length cap), so that a pass is not undone by
+the first real request; the model need not fill the nested part. The match is no longer
+whole: since batches B and F the real tools also use arrays (with `items`, `minItems` and
+`maxItems`), booleans and plain numbers, which the probe never sends. No server is known to
+pass the probe and refuse those. Gemini 2.5 Flash accepted both on 2026-11-19, and
 asked for "captions of images below 512 pixels" it called `sample_captions` with
 `{"filter": {"short_side_max": 512}, "limit": 3}`.
 

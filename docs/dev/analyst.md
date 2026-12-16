@@ -69,8 +69,8 @@ through are `docs/dev/image-filters.md`; the Stats cache and index pin the repor
 | `backend/services/analyst_tools.py`, `backend/services/analyst_breakdown.py`, `render_tool_result` and `ContextItem` in `backend/services/analyst_context.py` | `docs/dev/analyst/tool-registry.md` |
 | `backend/services/analyst_refs.py`, `backend/models/chat.py` (`ChatRef`), `ChatDetail.refs`, `frontend/src/components/chat/chatRefIndex.ts` and `chatRefs.tsx` | `docs/dev/analyst/refs.md`; + `docs/dev/analyst/chat-ui.md` § Rendering a reply for the chips |
 | `Image.caption_match_*` and `caption_hash`, `utils.caption_match_clause`, `VersionImageState.caption_match`, `openai_providers.send_images` | `docs/dev/analyst/caption-check.md` |
-| `openai_providers.logprobs_probe`, `backend/services/logprobs_probe.py`, `backend/ml/yes_no_logprobs.py`, `backend/services/caption_check.py`, `backend/services/yes_no_call.py`, `frontend/src/components/providers/LogprobsCheck.tsx` | `docs/dev/analyst/caption-check-job.md` |
-| `frontend/src/components/captioning/CheckCaptionsMode.tsx`, `CheckCaptionsDialog.tsx`, `CheckModelPicker.tsx`, `CaptionCheckButton.tsx`, `CaptionCheckLine.tsx`, `frontend/src/hooks/useCheckChoice.ts`, `GET /captioning/check/options` | `docs/dev/analyst/caption-check-panel.md` |
+| `openai_providers.logprobs_probe`, `backend/services/logprobs_probe.py`, `backend/ml/yes_no_logprobs.py`, `backend/services/caption_check.py`, `backend/services/yes_no_call.py`, `backend/schemas/caption_check.py` | `docs/dev/analyst/caption-check-job.md` |
+| `frontend/src/components/captioning/CheckCaptionsMode.tsx`, `CheckCaptionsDialog.tsx`, `CheckModelPicker.tsx`, `frontend/src/components/caption/CaptionCheckButton.tsx`, `CaptionCheckLine.tsx`, `frontend/src/components/providers/LogprobsCheck.tsx`, `frontend/src/hooks/useCheckChoice.ts`, `GET /captioning/check/options` | `docs/dev/analyst/caption-check-panel.md` |
 | `backend/services/analyst_images.py`, `backend/services/vision_probe.py`, `backend/services/probe_round.py`, `openai_providers.vision_probe`, `frontend/src/components/providers/VisionCheck.tsx` and `ProbeCheck.tsx` | `docs/dev/analyst/images.md` |
 | `backend/services/tool_probe.py`, `POST /providers/{id}/probe-tools`, `openai_providers.tools_probe`, the tool calls in `backend/ml/chat_stream.py` | `docs/dev/analyst/tools.md` |
 | `frontend/src/components/chat/ToolCalls.tsx`, `frontend/src/components/providers/ToolCheck.tsx`, `ToolSupport` in `AnalystPanel.tsx` | `docs/dev/analyst/chat-ui.md` § Tool calls and `docs/dev/analyst/chat-settings.md` § Settings → Analyst |
@@ -93,7 +93,7 @@ is applied there and nowhere else (`analyst/chat.md` § `build_context`: the one
 These two were CLAUDE.md key invariants until 2026-12-15, when they moved here word for word
 to keep CLAUDE.md within its budget; CLAUDE.md keeps a one-line pointer to this section.
 
-- **Everything an LLM sees about a dataset is built by `analyst_context.build_context`, or `render_tool_result` for a tool's result**, and the privacy toggles are applied there and nowhere else, so the "what gets sent" preview cannot drift from what is sent. A new category goes through them; a tool returns `ContextItem`s, never a string. Every string Crucible did not write goes through `_clean`, and history obeys the toggles too. See `docs/dev/analyst/chat.md` and `docs/dev/analyst/tool-registry.md`.
+- **Everything an LLM sees about a dataset is built by `analyst_context.build_context`, or `render_tool_result` for a tool's result**, and the privacy toggles are applied there and nowhere else, so the "what gets sent" preview cannot drift from what is sent. A new category goes through them; a tool returns `ContextItem`s, never a string. Every string Crucible did not write goes through `_clean`, and history obeys the toggles too. See `docs/dev/analyst/chat.md` and `docs/dev/analyst/tool-registry.md`. The rule is the chat's: the caption check and look for send one image with its caption or phrase through `yes_no_call`, behind the provider's Send images switch (`docs/dev/analyst/caption-check.md`).
 - **An analyst action runs only from a confirmed `chat_actions` row, and snapshots first unless the setting says not, it has an Undo, or it changes no image.** The model names an action and a finding or a numbered scope, never a path, filter or id list; confirm claims the row (the idempotency key) and pins the snapshot plan. A new action goes in `analyst_actions.py`'s registry and calls the service the UI's own route uses. See `docs/dev/analyst/actions.md`.
 
 ## Open questions
@@ -102,8 +102,9 @@ Carried from the design plan when it was retired, none blocking:
 
 - **Panes or an overlay** for a chat visible at all times. Panes are the answer so far
   ("Open beside", `analyst/chat-ui.md`); decision 21 names the overlay as a revisit trigger.
-- **Which local models are good enough.** Gemini 2.5 Flash, Qwen 3.8 27B and Qwen 4 35B-A3B
-  pass the trials (`analyst/trial-runs.md`); smaller local models are untested.
+- **Which local models are good enough.** Gemini 2.5 Flash, Qwen 3.8 27B, Qwen 4 35B-A3B
+  and Gemma 4 12B pass the trials (`analyst/trial-runs.md`); Gemma 4 12B is the smallest
+  tried, and local models smaller than it are untested.
 - **Whether the system prompt becomes user-editable** through the app-stored prompts (M5).
 - **Chats across several datasets** ("compare these two"): one dataset per chat until asked
   for, also a revisit trigger of decision 21's.

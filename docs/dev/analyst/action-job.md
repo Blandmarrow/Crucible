@@ -61,24 +61,26 @@ interrupted message, as it does for every job it stops itself). Before this the 
 "Delete duplicates" still deleted, while a stopped caption action still queued its paid
 run. **A new step between the snapshot and `execute` goes before the second read.**
 `execute` itself is not interruptible: the two actions that change rows commit once, and
-the three that queue a job return at once, with that job stoppable on its own.
+the five that queue a job return at once, with that job stoppable on its own.
 
 ## Two actions on one finding
 
-An action with `queues_job` set (`score`, `caption_uncaptioned`, `check_captions`) is done
+An action with `queues_job` set (`score`, `caption_uncaptioned`, `check_captions`, `upscale`
+and `look_for`) is done
 once its job is queued, and its images go on matching the finding until that job reaches
 them. A second action on the same finding, run in between, takes the same ids: a caption
 job fixes its rows when queued and never re-checks at save, so every caption is written
 twice and every call paid twice. The recount does not catch it, because nothing has
 changed yet.
 
-`_in_flight` is the guard: another `ChatAction` with the same `action` and `finding_id`
-whose `analyst_action` job, or the job it handed on (`config["analyst_action_id"]`), is
+`_in_flight` is the guard: another `ChatAction` with the same `action` on the same scope
+(`Scope.same_as`: the same finding, filter number, image numbers or `all`, and the same
+quoted arguments) whose `analyst_action` job, or the job it handed on (`config["analyst_action_id"]`), is
 `pending` or `running` on the dataset. A retry of the handed-on job from the Logs page
 carries that id on (`job_retry._carried`), so it counts too. Only the two keys are read
 (`json_extract`), never the whole config: a score job's holds its image ids, and every
-pending card's preview asks each time a job ends. The same action on another finding runs other
-checks and is not held back. Confirm refuses with `IN_FLIGHT_MSG` before the recount, since
+pending card's preview asks each time a job ends. The same action on another scope (another
+finding, or another filter) runs other checks and is not held back. Confirm refuses with `IN_FLIGHT_MSG` before the recount, since
 the earlier job changes the count as it works and "the images changed" would send the user
 to confirm again into the same race. The queue runs in order on one worker, so the gap is
 real only until the first action's own job has run; the handed-on job is counted as well so

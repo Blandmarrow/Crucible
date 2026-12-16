@@ -36,7 +36,7 @@ and tool calls are in [chat-ui.md](chat-ui.md); the stream and the context meter
 `["settings", "thresholds"]` and `["providers"]`. The budgets save on their own button
 through the thresholds route, sending only the two fields; `NumberField` clamps them to
 1,000 and the column's ceiling, the schema's bounds. Each provider row toggles one category
-by sending the whole set, `images` left out, as `analyst_privacy`. **Back to the defaults**
+by sending the whole set, all nine categories with `images` among them, as `analyst_privacy`. **Back to the defaults**
 sends `analyst_privacy_reset`. The tab's copy states the two facts a user cannot see from the
 boxes: the defaults follow the provider's `billed` box rather than its address, and a
 reasoning model needs Max tokens room.
@@ -50,6 +50,12 @@ values: both caps ÷ 4 (`CHARS_PER_TOKEN` in `components/health/notesShare.ts`, 
 reads it too, `ui.md` § The notes rail) against `GET /providers/{id}/context-window` for the default model, under the
 `["provider-context-window", id, model]` key the LLM Providers tab invalidates on save. Past a
 quarter it warns. An unknown or unloaded window, or no default model, says so instead.
+
+Two more sections each save one thresholds field. **History for billed providers**
+(`BilledHistory`) saves `analyst_billed_history_chars` on its own button
+([chat.md](chat.md) § Sizing to the window), and **Snapshots before actions**
+(`ActionSnapshots`) saves `analyst_snapshot_before_action` as the box is ticked
+([actions.md](actions.md) § The snapshot setting).
 
 Each row also has `ToolSupport`: `ToolCheck` for the provider's default model, and the
 other models checked on it. `ToolCheck` (`frontend/src/components/providers/`, shared with

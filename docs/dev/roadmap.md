@@ -32,20 +32,22 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-16, batch H done)
+## Next session (updated 2026-12-16, the final review done)
 
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done, follow-up batches D to H included (ruling 9
 of 2026-12-10).
 
-1. **The final PR from `feat/analyst` to `main`**: every follow-up batch, A to H, has landed
-   (H2c, PR #268, was the last). Merge `main` in first and run `check_migrations.py`, then
-   re-audit the docs changed since commit `035de0f` (the `doc-maintenance` skill), run
-   `qa-smoke`, and archive M12 into one Landed line. Then M7's remaining stages (Waiting).
+1. **The final PR from `feat/analyst` to `main`**: every follow-up batch, A to H, has landed,
+   and so has the final review of 2026-12-16 (the doc audit, PR #269; its eight fixes, PR
+   #270, with `qa-smoke` green on them). Merge `main` in first and run
+   `check_migrations.py`, run `qa-smoke` again if `main` brought anything, and archive M12
+   into one Landed line. Then M7's remaining stages (Waiting).
 2. **Gemma 4 31B has no result** in batch F's trials: retry at a 32k context only with the
    GPU free and the user's go, timing one request first.
 3. **Merge `main` into `feat/analyst` regularly**, with `check_migrations.py` after each;
-   split `docs/dev/gallery/drag-drop.md` first when next appending to it. Earlier
+   split `docs/dev/gallery/drag-drop.md` or `docs/dev/analyst/sending.md` first when next
+   appending to either (`pending-splits.md`). Earlier
    blocks: [roadmap-archive/handoff-2026-12-11.md](roadmap-archive/handoff-2026-12-11.md).
 
 ## Now
@@ -343,13 +345,19 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
       - [x] H2c, a live check on a throwaway instance (`test2` reproduced H1 exactly; 9,247
         vectors in 0.72 s) and batch H's doc audit; M12's whole re-audit is the final PR's:
         PR #268 into `feat/analyst`, 2026-12-16.
-- [ ] The final review of 2026-12-16, at commit `5364d177`: the whole branch read again
+- [x] The final review of 2026-12-16, at commit `5364d177`: the whole branch read again
   before it goes to `main`, with every finding held to the user's bar of that day (a real
   user or API call can trigger it, and it has real impact). Two PRs:
   - [x] The doc audit, the re-audit of every doc changed since `035de0f`: 33 files brought
     up to the final code (record: the topic files each correction touched): PR #269 into
     `feat/analyst`, 2026-12-16.
-  - [ ] The eight code findings, each with its test.
+  - [x] The eight code findings, seven with a test seen to fail on the old code: a queued
+    action job that ran a card nobody confirmed
+    (`docs/dev/postmortems/PM-039-a-reused-rowid-named-another-chats-action.md`), the
+    history rule following a quote through a later reply, the budget hold, and five smaller
+    ones (record: `docs/dev/analyst/action-job.md` § The job, `chat.md` § History,
+    `sending.md` § Budgets; the user's three calls of 2026-12-16 on findings 5, 7 and 8 are
+    in the PR): PR #270 into `feat/analyst`, 2026-12-16.
 - [ ] The final PR from `feat/analyst` to `main`, with the user docs complete, after the
   final review above: `qa-smoke`, and archive M12 into one Landed line.
 

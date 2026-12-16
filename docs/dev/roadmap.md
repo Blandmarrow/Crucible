@@ -32,17 +32,16 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-16, H2b in review)
+## Next session (updated 2026-12-16, batch H done)
 
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done, follow-up batches D to H included (ruling 9
 of 2026-12-10).
 
-1. **Batch H's H2b is PR #267** into `feat/analyst`, from `feat/analyst-h2b`: the Health
-   page's Content section, the gallery's Typical select, `docs/content-groups.md` and the e2e
-   journey (record: `docs/dev/analyst/content-groups.md`). Merge once CI is green, then H2c:
-   a live check on a throwaway instance (`test2`, and the full Anime-2000s for timing; never
-   :8000) and M12's doc audit, then the final PR to `main`.
+1. **The final PR from `feat/analyst` to `main`**: every follow-up batch, A to H, has landed
+   (H2c, PR #268, was the last). Merge `main` in first and run `check_migrations.py`, then
+   re-audit the docs changed since commit `035de0f` (the `doc-maintenance` skill), run
+   `qa-smoke`, and archive M12 into one Landed line. Then M7's remaining stages (Waiting).
 2. **Gemma 4 31B has no result** in batch F's trials: retry at a 32k context only with the
    GPU free and the user's go, timing one request first.
 3. **Merge `main` into `feat/analyst` regularly**, with `check_migrations.py` after each;
@@ -317,7 +316,7 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
         #261 into `feat/analyst`, 2026-12-15.
       - [x] G2d, the chat trials, a live check on Gemma 4 31B, the "not this" check on G1's
         glasses-glare images, and the doc audit: PR #262 into `feat/analyst`, 2026-12-15.
-  - [ ] H, content balance from the stored embeddings (ruling 6): the largest, and last. Designed
+  - [x] H, content balance from the stored embeddings (ruling 6): the largest, and last. Designed
     with the user on 2026-12-16 (rulings: decision 21's batch H amendment, in
     `docs/dev/decisions/21-dataset-analyst-content-balance.md`): a measurement first, then a
     Content section on the Health page; recorded in PR #263 into `feat/analyst`, 2026-12-16.
@@ -331,7 +330,7 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
         test was added before it was judged), the report and the verdict: CLIP failed on
         `test2` (60% against 70%) and passed on Warcraft, and the user chose a smaller H
         (ruling 16): PR #265 into `feat/analyst`, 2026-12-16.
-    - [ ] H2, the app, smaller by ruling 16: the Health page's Content section and the
+    - [x] H2, the app, smaller by ruling 16: the Health page's Content section and the
       gallery's Typical filter, with no findings and no chat view (record:
       `docs/dev/analyst/content-groups.md`). Planned with the user on 2026-12-16 (rulings
       17 to 20), in three PRs:
@@ -341,8 +340,9 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
       - [x] H2b, the Health page's Content section, the gallery chip and its Typical select,
         the user docs (`docs/content-groups.md`) and an e2e journey on seeded vectors: PR
         #267 into `feat/analyst`, 2026-12-16.
-      - [ ] H2c, a live check on a throwaway instance (`test2`, and the full Anime-2000s for
-        timing) and M12's doc audit.
+      - [x] H2c, a live check on a throwaway instance (`test2` reproduced H1 exactly; 9,247
+        vectors in 0.72 s) and batch H's doc audit; M12's whole re-audit is the final PR's:
+        PR #268 into `feat/analyst`, 2026-12-16.
 - [ ] The final PR from `feat/analyst` to `main`, with the user docs complete, after the
   follow-up batches above: re-audit the docs changed since commit `035de0f`, then
   `qa-smoke`, and archive M12 into one Landed line.

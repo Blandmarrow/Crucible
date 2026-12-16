@@ -186,8 +186,10 @@ another setup (fewer groups, or the DINO vectors), and building it in full.
 
 ## What it leaves open
 
-- **How the app picks k.** Only the count rule's groupings were judged; the silhouette picked
-  2 on Warcraft and on the full Anime-2000s, outside the sensible range, and its scores were
-  low throughout (0.08 to 0.28). The count rule is the measured one; H2's plan confirms it.
+- **How the app picks k: settled.** Only the count rule's groupings were judged; the
+  silhouette picked 2 on Warcraft and on the full Anime-2000s, outside the sensible range,
+  and its scores were low throughout (0.08 to 0.28). H2's plan kept the count rule alone
+  (batch H's ruling 17), and the algorithm moved into the app
+  ([content-groups.md](content-groups.md)), where the harness now imports it from.
 - **Whether a set of one show's frames can be grouped better.** Not measured: fewer groups,
   or other vectors, are the obvious tries.

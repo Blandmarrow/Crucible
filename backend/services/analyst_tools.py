@@ -242,6 +242,10 @@ class ToolFilter(FilterSpec):
         # the run's id (batch G).
         if self.look_for_run is not None or self.look_for_answer is not None:
             raise ValueError("a look-for run's images are named by their filter number")
+        # Content groups never reach the chat (batch H's ruling 16): a loose group would
+        # read as a fact there.
+        if self.content_group is not None or self.content_typical is not None:
+            raise ValueError("content groups are not offered to the chat")
         return self
 
 

@@ -46,6 +46,9 @@ class FilterSpec(BaseModel):
     # Batch G: a look-for run's answers. `look_for_answer` defaults to "yes" there too.
     look_for_run: str | None = None
     look_for_answer: Literal["yes", "no"] | None = None
+    # Batch H: a content group, or its quarter nearest or farthest from the centre.
+    content_group: str | None = None
+    content_typical: Literal["most", "least"] | None = None
 
 
 class FindingFix(BaseModel):

@@ -280,6 +280,11 @@ class ImageFilterParams(BaseModel):
     # `caption_match` is one: a bad value is a 400 from the shared filter builder.
     look_for_run: str | None = None
     look_for_answer: str | None = None
+    # A content group (M12 batch H): the images of group `content_group`, or with
+    # `content_typical` its quarter nearest the centre (`most`) or farthest (`least`).
+    # Plain `str`s for the same reason as above.
+    content_group: str | None = None
+    content_typical: str | None = None
 
 
 class ImageIdsParams(ImageFilterParams):

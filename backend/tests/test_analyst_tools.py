@@ -190,9 +190,11 @@ def test_each_schema_names_its_models_fields():
         assert "anyOf" not in text and '"null"' not in text, tool.name
     # The model names labels and a detection class in words; `resolve_filter` makes them
     # the builder's `label_filter` ids and `detection_label_exact`. A look-for run's keys
-    # are not offered at all: the model names a run by its filter number (batch G).
+    # are not offered at all: the model names a run by its filter number (batch G). Content
+    # groups are not offered either: they never reach the chat (batch H's ruling 16).
     assert set(TOOLS["sample_captions"].parameters["properties"]["filter"]["properties"]) == (
-        set(FilterSpec.model_fields) - {"label_filter", "detection_label_exact", "look_for_run", "look_for_answer"}
+        set(FilterSpec.model_fields) - {"label_filter", "detection_label_exact", "look_for_run", "look_for_answer",
+                                        "content_group", "content_typical"}
         | {"labels", "detection_class"})
     # The filter's allowed values are the router's, which validates them.
     from backend.routers.images import _ALLOWED_SCORE_FIELDS

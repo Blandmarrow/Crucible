@@ -191,7 +191,7 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
   tool only, no context section; Sources follows the billed default like the other boxes
   (record: `docs/dev/analyst/tool-registry.md`, `docs/dev/analyst/chat.md` § The categories):
   PR #225 into `feat/analyst`, 2026-12-10.
-- [ ] Follow-ups from the review of 2026-12-10 of what the chat sees and does (rulings:
+- [x] Follow-ups from the review of 2026-12-10 of what the chat sees and does (rulings:
   decision 21's amendment "images, labels, looking for a detail, and the action snapshot"),
   in eight batches. None is designed yet. A and C depend on nothing; then two chains,
   B → D → E and B → F → G; H last. They land on `feat/analyst` before the final PR, by the

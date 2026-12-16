@@ -32,7 +32,7 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-16, batch H designed)
+## Next session (updated 2026-12-16, H1a landed)
 
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done, follow-up batches D to H included (ruling 9
@@ -326,8 +326,9 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
     Its PRs, planned with the user on 2026-12-16 (H0 folded into H1a, at the user's call):
     - [ ] H1, the measurement, with no app code (record:
       `docs/dev/analyst/content-measurement.md`), in two PRs:
-      - [ ] H1a, the roadmap boxes, `backend/scripts/content_groups.py` and its tests, the
-        groupings of `test2` and Warcraft, the timing and the judging sheet.
+      - [x] H1a, the roadmap boxes, `backend/scripts/content_groups.py` and its tests, the
+        groupings of `test2` and Warcraft, the timing and the judging sheet: PR #264 into
+        `feat/analyst`, 2026-12-16.
       - [ ] H1b, the user's judging, the report, the two findings' thresholds and the
         verdict. If CLIP fails, the results go back to the user before anything is built
         (ruling 12).

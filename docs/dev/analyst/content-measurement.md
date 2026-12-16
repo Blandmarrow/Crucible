@@ -7,7 +7,10 @@ the captions fit them, measured before any app code, as G1 measured "look for X"
 batch H amendment
 ([../decisions/21-dataset-analyst-content-balance.md](../decisions/21-dataset-analyst-content-balance.md));
 the family hub is [../analyst.md](../analyst.md). H1a (this harness, the groupings, the
-timing and the sheet) is done; H1b (the judging and the verdict) is next.
+timing and the sheet) and H1b (the judging and the verdict) are done. **CLIP failed on
+`test2` and passed on Warcraft** (§ The result), and the user chose a smaller batch H: the
+parts a person reads with their own eyes, without the findings or the chat's view. The
+report's numbers are `backend/scripts/content_groups_report.md`.
 
 ## The harness
 
@@ -17,7 +20,8 @@ and torch-free. It opens the database through a `mode=ro` URI and never writes i
 ```text
 python -m backend.scripts.content_groups group  --db DB --dataset NAME [--captioned-only] [--vectors-npz F] --name ALIAS --work DIR
 python -m backend.scripts.content_groups sheet  --names A B --work DIR
-python -m backend.scripts.content_groups report --names A B [--data-only C] --work DIR --judged J
+python -m backend.scripts.content_groups odd    --names A B --work DIR
+python -m backend.scripts.content_groups report --names A B [--data-only C] --work DIR --judged J [--odd O]
 python -m backend.scripts.content_groups time   --db DB --dataset NAME --work DIR [--sizes 20000 40000]
 ```
 
@@ -54,13 +58,12 @@ All of it is constants at the top of the script, set before any grouping was loo
 
 ## The bar and the sheet
 
-The pass mark is the amendment's: on **each** set, groups judged one kind hold at least 80%
+The first sheet's pass mark was the amendment's (ruling 1): on **each** set, groups judged one kind hold at least 80%
 of the grouped images, and pooled over both sets at least 2 of every 3 names are right or
 partly right, a "Group N" counting as wrong.
 
 **An Opus review before the run** found the first draft too kind, and every fix went in before
-any grouping was made. The two that change the judging are for the user to confirm before
-judging:
+any grouping was made. The two that changed the judging are batch H's ruling 14:
 - **"One kind" has a fixed meaning, printed on the sheet**: one short phrase naming a subject
   or a scene, narrower than the dataset as a whole, fits about 9 in 10 of the images shown.
   Without it, "frames of this anime" would make every group one kind, and a call counts
@@ -98,10 +101,10 @@ Read-only from the rig's production database:
 **The silhouette picked 2 on Warcraft**, outside 4 to 12, so both judged sets use the count
 rule's 6 groups. It picked 2 on the full Anime-2000s too. Its scores are low throughout
 (0.08 to 0.28), as expected of CLIP vectors, which hold no tight clusters. Whether the app
-keeps the silhouette at all is a question for H1b's verdict.
+keeps the silhouette at all is left open (§ What it leaves open).
 
-**Timing** (numpy 2.5.4, 32 CPUs, the whole of `choose_groupings`, eleven k-means runs and the
-silhouette):
+**Timing** (numpy 2.5.4 on the development PC; the whole of `choose_groupings`, eleven
+k-means runs and the silhouette):
 
 | Vectors | Seconds | Of which the silhouette |
 |---|---|---|
@@ -115,11 +118,76 @@ The design's estimate was 14 s for 20,000 (ruling 5); the one-hot centre update 
 40,000 costs no more than 20,000 because the fit is capped at a sample of 20,000. The
 resampled sets are real vectors with a small jitter (a cosine of about 0.98 to their source).
 
-## What H1b does
+## The first sheet, and why it does not decide
 
-The user judges `sheet-test2-warcraft.html` (12 groups) and exports `judgements.json` into the
-work folder; `report --names test2 warcraft --data-only anime-full` then gives the pass mark,
-the threshold data for `content_dominant` and `content_thin` (the largest group's share, and
-the images in groups under 3%, 5% and 8%) and the timing table. Its numbers go to a
-`content_groups_report.md` beside the script, as `look_for_report.md` sits beside
-`look_for.py`, and the user's verdict to the amendment.
+**The user judged it on 2026-12-16**: all 12 groups one kind, and of the 12 names 6 right and
+6 partly right, none wrong. By the first bar that is a pass, 100% on both sets. **The user
+doubted the question**: whether a group is one kind depends on what it was grouped by, and
+that is not obvious without knowing it. CLIP groups on no single axis: subject, framing,
+colour and setting all pull at once, so some phrase fits almost any group once its axis is
+guessed, and a question nothing fails cannot tell good groups from bad. The names verdict
+stands, since the names are what tells a user which axis a group is on. The group calls stay
+in the report for the record.
+
+## The odd-one-out test
+
+The standard check for a grouping with no stated axis, decided by the user on 2026-12-16
+before it was judged (batch H's ruling 15). `odd` writes `odd-test2-warcraft.html` and its
+answer key `odd-key.json`, which the page never contains:
+- **10 rounds per group, 120 in all.** A round shows six images: 5 of the group, drawn from
+  the whole group and not reused until it runs out, and 1 intruder from another group of the
+  same set, picked from the half of that group nearest its centre, so it clearly belongs
+  elsewhere. Its place among the six is random, and rounds of both sets are shuffled
+  together. The page names no set or group.
+- **The judge clicks the one that does not belong**, guessing when unsure, since a guess is
+  part of the measure. Guessing finds it 1 time in 6, about 17%.
+- **A set passes when the intruder is found in at least 70% of its rounds**, about four times
+  chance; a group under 50% is reported as weak either way. An unanswered round leaves the
+  verdict open.
+- **The verdict**: the odd-one-out test on both sets, and the names' pooled bar.
+- **The answers are tied to the plan**: the page stamps the key's fingerprint (the groupings'
+  and every round's images and answer) into its export, and `report --odd` refuses answers
+  or a key made on anything else.
+
+## The result
+
+**Judged by the user on 2026-12-16**, 120 rounds (`backend/scripts/content_groups_report.md`
+has the full tables):
+
+| Set | Intruder found | 95% Wilson range | Bar 70% |
+|---|---|---|---|
+| `test2` | 36 of 60, 60% | 47% to 71% | **fail** |
+| Warcraft | 45 of 60, 75% | 63% to 84% | pass |
+
+Names, pooled: 6 right and 6 partly right, a pass. **The verdict is fail**, on `test2`.
+
+- **The groups are real, not chance**: guessing finds 1 in 6, and both sets are far above it.
+- **They are loose on one show's frames.** On `test2` the groups named "round, straight,
+  face" and "young, blue, spiky" were found 9 of 10 times each, and "sky, rectangular, low"
+  7; the three named after hands and men only 3 or 4 of 10, so CLIP splits those frames in
+  ways that do not hold. Warcraft's groups, named by sex, race and render type, scored 7 to 9 of 10 but
+  for the largest ("solo male, default character underwear, 3d game model render"), at 5.
+- **More rounds would not change it**: `test2`'s range reaches 71% at most.
+- **The app cannot flag a loose group by itself**: a group's mean cosine to its centre does
+  not follow its score. `test2`'s loosest group (0.846) scored 7 of 10, and its three weak
+  ones (0.865 to 0.881) sit among the others (0.846 to 0.898).
+- **No threshold was set** for `content_dominant` or `content_thin`, since the verdict drops
+  both findings. The size data is in the report should they return.
+
+## The verdict
+
+**By the user, 2026-12-16**, recorded as batch H's ruling 16: **a smaller batch H**. It keeps
+what a person reads with their own eyes, where a loose group shows itself in its thumbnails:
+the Health page's Content section (the groups, their names and thumbnails, Show in gallery)
+and the gallery's Typical filter. It drops the parts that would state a loose group as a
+fact: the two findings (ruling 10) and the chat's `breakdown` view `by="content"` and its
+context line (ruling 11). Rejected: parking H for the final PR to `main`, measuring again on
+another setup (fewer groups, or the DINO vectors), and building it in full.
+
+## What it leaves open
+
+- **How the app picks k.** Only the count rule's groupings were judged; the silhouette picked
+  2 on Warcraft and on the full Anime-2000s, outside the sensible range, and its scores were
+  low throughout (0.08 to 0.28). The count rule is the measured one; H2's plan confirms it.
+- **Whether a set of one show's frames can be grouped better.** Not measured: fewer groups,
+  or other vectors, are the obvious tries.

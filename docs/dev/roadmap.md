@@ -330,7 +330,7 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
       - [x] H1b, the user's judging (the first sheet could not fail, so an odd-one-out
         test was added before it was judged), the report and the verdict: CLIP failed on
         `test2` (60% against 70%) and passed on Warcraft, and the user chose a smaller H
-        (ruling 16): PR #PRNUM into `feat/analyst`, 2026-12-16.
+        (ruling 16): PR #265 into `feat/analyst`, 2026-12-16.
     - [ ] H2, the app, smaller by ruling 16: the Health page's Content section and the
       gallery's Typical filter, with no findings and no chat view. Its PRs are planned with
       the user next.

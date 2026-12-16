@@ -32,19 +32,17 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-16, H1a landed)
+## Next session (updated 2026-12-16, H1 done)
 
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done, follow-up batches D to H included (ruling 9
 of 2026-12-10).
 
-1. **Batch H's H1b: the user judges the content groups.** H1a built the harness
-   (`backend/scripts/content_groups.py`) and wrote the judging sheet to the git-ignored
-   `.claude/local/content-groups/`; the record is `docs/dev/analyst/content-measurement.md`
-   and the pass mark is decision 21's batch H amendment
-   (`docs/dev/decisions/21-dataset-analyst-content-balance.md`). Next: the judgements,
-   `report`, the thresholds and the verdict. The mockup:
-   https://claude.ai/artifact/4Fe3YECNXZp5jqVCandkzx.
+1. **Plan batch H's H2 with the user**: the smaller H of ruling 16 in decision 21's batch H
+   amendment (`docs/dev/decisions/21-dataset-analyst-content-balance.md`), the Health page's
+   Content section and the gallery's Typical filter, with no findings and no chat view. H1's
+   record (`docs/dev/analyst/content-measurement.md`) leaves open how the app picks k: only
+   the count rule was judged. The mockup: https://claude.ai/artifact/4Fe3YECNXZp5jqVCandkzx.
 2. **Gemma 4 31B has no result** in batch F's trials: retry at a 32k context only with the
    GPU free and the user's go, timing one request first.
 3. **Merge `main` into `feat/analyst` regularly**, with `check_migrations.py` after each;
@@ -329,17 +327,13 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
       - [x] H1a, the roadmap boxes, `backend/scripts/content_groups.py` and its tests, the
         groupings of `test2` and Warcraft, the timing and the judging sheet: PR #264 into
         `feat/analyst`, 2026-12-16.
-      - [ ] H1b, the user's judging, the report, the two findings' thresholds and the
-        verdict. If CLIP fails, the results go back to the user before anything is built
-        (ruling 12).
-    - [ ] H2, the app, planned after H1's verdict, in four PRs:
-      - [ ] H2a, the backend: the tables, the grouping and its names, the route, the
-        filters and the findings.
-      - [ ] H2b, the Health page's Content section, the gallery chip and the Typical
-        filter, the user docs and an e2e journey on seeded vectors.
-      - [ ] H2c, the chat's `breakdown` view `by="content"`, the context line and the
-        prompt lines.
-      - [ ] H2d, trials on Qwen 4 and Gemma 4 12B, a live check and the doc audit.
+      - [x] H1b, the user's judging (the first sheet could not fail, so an odd-one-out
+        test was added before it was judged), the report and the verdict: CLIP failed on
+        `test2` (60% against 70%) and passed on Warcraft, and the user chose a smaller H
+        (ruling 16): PR #PRNUM into `feat/analyst`, 2026-12-16.
+    - [ ] H2, the app, smaller by ruling 16: the Health page's Content section and the
+      gallery's Typical filter, with no findings and no chat view. Its PRs are planned with
+      the user next.
 - [ ] The final PR from `feat/analyst` to `main`, with the user docs complete, after the
   follow-up batches above: re-audit the docs changed since commit `035de0f`, then
   `qa-smoke`, and archive M12 into one Landed line.

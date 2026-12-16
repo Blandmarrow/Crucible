@@ -6,9 +6,10 @@ amendment fixed before the run (`docs/dev/decisions/21-dataset-analyst-content-b
 the record is `docs/dev/analyst/content-measurement.md`).
 
 Everything is written to a work folder **outside the repo** (it holds file paths and
-caption words); only the report, which holds numbers alone, is meant to be copied in by
-hand. The dataset database is opened read-only and NEVER written. Torch-free: the vectors
-are the stored ones, or `look_for.py rank`'s cached computed ones (`--vectors-npz`).
+caption words); only the report, which holds numbers and the groups' names alone, is meant
+to be copied in by hand. The dataset database is opened read-only and NEVER written.
+Torch-free: the vectors are the stored ones, or `look_for.py rank`'s cached computed ones
+(`--vectors-npz`).
 
     python -m backend.scripts.content_groups group --db DB --dataset NAME [--captioned-only] [--vectors-npz F] --name ALIAS --work DIR
     python -m backend.scripts.content_groups sheet --names A B --work DIR

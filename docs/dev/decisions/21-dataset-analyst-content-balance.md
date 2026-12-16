@@ -110,3 +110,15 @@ This is decision 21's amendment for follow-up batch H, the last of M12's follow-
       judgements stand; the group calls stay in the report for the record and no longer
       decide. Rejected: accepting the first sheet's pass with the doubt noted, and judging the
       same sheet again with a question about usefulness.
+
+- **2026-12-16, by the user: H1's verdict.** After judging the odd-one-out sheet.
+  16. **CLIP failed H1, and batch H is built smaller.** The odd-one-out test found the
+      intruder in 36 of 60 rounds on `test2` (60%, a 95% range of 47% to 71%) and 45 of 60 on
+      Warcraft (75%); the names passed, 12 of 12 right or partly right. By ruling 12 the
+      result came back to the user, who chose to keep what a person reads with their own eyes,
+      where a loose group shows itself: the Health page's Content section (ruling 8) and the
+      gallery's Typical filter (ruling 9). **Rulings 10 and 11 are withdrawn**: no
+      `content_dominant` or `content_thin` finding, and no `breakdown` view `by="content"` or
+      context line, since both would state a loose group as a fact. Rejected: parking H and
+      taking the final PR to `main` without it (which ruling 12 had rejected in advance),
+      measuring again on fewer groups or the DINO vectors, and building H in full.

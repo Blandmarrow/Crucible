@@ -21,10 +21,17 @@ name a group even by guessing an id, and no "Ask the analyst about this group" b
 
 ## The algorithm
 
-`backend/services/content_grouping.py`, pure numpy and torch-free, moved word for word from
-the H1 harness `backend/scripts/content_groups.py`, which now imports it from there, so the
-measured and the built cannot drift. Its rules are [content-measurement.md](content-measurement.md)
-§ The algorithm, fixed before the run; the app adds `group_by_count`:
+`backend/services/content_grouping.py`, pure numpy and torch-free, moved from the H1 harness
+`backend/scripts/content_groups.py`, which now imports it from there, so the algorithm
+measured and the one built cannot drift. Its rules are [content-measurement.md](content-measurement.md)
+§ The algorithm, fixed before the run; the app adds `group_by_count`. The H2a review's
+changes are about memory alone: `describe` takes each cosine from the n × k product rather
+than two more arrays the size of the vectors, and `group_by_count` normalises in place.
+
+**The inputs differ from H1's on some sets**, so H1's groupings reproduce only on a set like
+`test2` (stored vectors, every image, every file present): the harness dropped images whose
+file was missing and could take `--captioned-only` or computed vectors (`--vectors-npz`,
+which Warcraft was judged on), while the app groups every stored vector of the dataset.
 
 - **k is the count rule alone** (ruling 17): `clamp(round(sqrt(n / 20)), 2, 12)`, the rule H1
   judged. The silhouette stayed in the harness: it picked 2 on two of the three real sets.
@@ -67,11 +74,16 @@ worker would hold it behind a caption job (ruling 5):
   here embeds an image, and the 409 under `MIN_VECTORS` (30) points at the Quality page's
   CLIP embeddings check, leaving any older grouping as it was.
 - Decoding, k-means and names run on the default CPU pool (`run_in_executor(None, …)`), never
-  `run_on_gpu`. H1 timed 0.4 s for 800 vectors and about 6 s for 20,000 or more, since the fit
-  is capped at a seeded sample of 20,000 (`FIT_CAP`).
+  `run_on_gpu`. The vectors are decoded into one preallocated float32 array. **One grouping
+  is one k-means run** (H1's 6 s for 20,000 timed eleven runs and the silhouette): measured
+  in the H2a review at 0.76 s and 123 MB above the input for 20,000 synthetic vectors, and
+  2.4 s and 615 MB for 100,000. Memory grows with the vectors, about twice their float32
+  size; the fit itself is capped at a seeded sample of 20,000 (`FIT_CAP`).
 - The old grouping is deleted (FK cascade) and the new one inserted, members in chunks of
   2,000, in one commit. A per-dataset `asyncio.Lock` serialises two regroups in this process;
   the unique index is the backstop.
+- **No busy guard**: a regroup during a restore groups whatever rows it reads, which the
+  next Regroup puts right; it changes no image, so it does not wait for `dataset_busy`.
 
 ## The routes
 
@@ -85,10 +97,18 @@ worker would hold it behind a caption job (ruling 5):
 
 `summary`'s groups come in `index` order, each with its stored `size`, its `live_size` (members
 still in the dataset), `share` of all live members, and the 12 live members nearest the centre
-(`most_typical`, nearest first) and farthest (`least_typical`, farthest first). **`changed`**
-counts images with a vector the grouping does not hold (`added`), members gone from the
-dataset (`removed`), and members whose vector is now NULL (`cleared`), which
-`utils.record_in_place` → `clear_embeddings` does on every in-place pixel edit.
+(`most_typical`, nearest first) and farthest (`least_typical`, farthest first); a group of 12
+or fewer gives the same images both ways round. **`changed`** counts images with a vector
+the grouping does not hold (`added`), members gone from the dataset (`removed`), and members
+whose vector is now NULL (`cleared`), which `utils.record_in_place` → `clear_embeddings` does
+on every in-place pixel edit. Once the Quality page scores the edited image again its vector
+is back and `cleared` forgets it, though it keeps the rank its old pixels earned: a known
+gap, closed by a Regroup.
+
+**The counts are driven from the members**, each probing `images` by its key, and the two
+dataset-wide counts read through the Stats scans' pinned index: unpinned, all four planned
+as a walk over `ix_images_dataset_updated_at` (decision 15's slow read). The H2a review
+measured the whole `summary` at about 0.2 s of SQL on 20,000 images, warm.
 
 ## The gallery filter
 
@@ -105,9 +125,10 @@ refuses both (§ What it is not).
 ## Tests
 
 `backend/tests/test_content_groups.py` seeds rows straight through the session with planted
-vectors: three tight clusters of 80, 60 and 40, which the count rule's k of 3 recovers. It
-covers the count rule, determinism, names, the 409 and a failed regroup that keeps the old
-grouping, replace, changed-since, the filter's agreement across the three routes and its
-quarters, a moved image, the dataset's cascade and `ToolFilter`'s refusal. The harness keeps
+vectors: three tight clusters of 81, 59 and 41, which the count rule's k of 3 recovers, and
+which 4 does not divide, so the quarters' ceiling runs. It covers the count rule,
+determinism, names, the 409, a regroup that fails mid-insert and keeps the old grouping,
+replace, changed-since, a small group's two ends, the filter's agreement across the three
+routes and its quarters, a moved image, the dataset's cascade and `ToolFilter`'s refusal. The harness keeps
 its own tests (`test_content_groups_script.py`), which patch the app module for `FIT_CAP` and
 the k-means++ start.

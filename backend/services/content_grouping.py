@@ -209,7 +209,9 @@ def describe(ids: list[str], x: np.ndarray, labels: np.ndarray, centres: np.ndar
     """A grouping as `groups-ALIAS.json` keeps it: per group its size, names and members
     ordered from the centre out, with their cosine to it."""
     k = len(centres)
-    cos = (x * centres[labels]).sum(axis=1)
+    # From the n x k product, not `x * centres[labels]`, which would hold two more arrays
+    # the size of `x` (the H2a review measured 1.2 GB at 100,000 vectors).
+    cos = (x @ centres.T)[np.arange(len(x)), labels]
     names = name_groups(labels, captions, k)
     groups = []
     for g in range(k):
@@ -224,8 +226,9 @@ def describe(ids: list[str], x: np.ndarray, labels: np.ndarray, centres: np.ndar
 def group_by_count(ids: list[str], x: np.ndarray, captions: list[str | None],
                    seed: int = SEED) -> dict:
     """The app's grouping (ruling 17): k by the count rule, then `describe`. `x` holds the
-    vectors of `ids`, in the same order; they are normalised here. CPU-bound: the caller
-    runs it off the event loop."""
-    x = normalise(x)
+    vectors of `ids` as float32, in the same order; they are normalised here, **in place**,
+    to save a copy. CPU-bound: the caller runs it off the event loop."""
+    norms = np.linalg.norm(x, axis=1, keepdims=True)
+    x /= np.where(norms == 0, 1, norms)
     labels, centres = spherical_kmeans(x, count_k(len(x)), seed)
     return describe(ids, x, labels, centres, captions)

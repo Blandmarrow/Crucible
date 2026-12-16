@@ -63,13 +63,11 @@ def upgrade() -> None:
         sa.ForeignKeyConstraint(["group_id"], ["content_groups.id"], ondelete="CASCADE"),
         sa.PrimaryKeyConstraint("group_id", "image_id"),
     )
-    op.create_index("ix_content_group_members_image", "content_group_members", ["image_id"])
     op.create_index("ix_content_group_members_group_rank", "content_group_members", ["group_id", "rank"])
 
 
 def downgrade() -> None:
     op.drop_index("ix_content_group_members_group_rank", table_name="content_group_members")
-    op.drop_index("ix_content_group_members_image", table_name="content_group_members")
     op.drop_table("content_group_members")
     op.drop_index("ix_content_groups_grouping_id", table_name="content_groups")
     op.drop_table("content_groups")

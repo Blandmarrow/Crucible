@@ -80,8 +80,7 @@ class ContentGroupMember(Base):
     cosine: Mapped[float] = mapped_column(Float, nullable=False)
     rank: Mapped[int] = mapped_column(Integer, nullable=False)
 
-    __table_args__ = (
-        # The gallery filter's EXISTS looks an image's group up by image.
-        Index("ix_content_group_members_image", "image_id"),
-        Index("ix_content_group_members_group_rank", "group_id", "rank"),
-    )
+    # The gallery filter and the summary find a member through the key (`group_id`,
+    # `image_id`); the ends of a group through (`group_id`, `rank`). No index on `image_id`
+    # alone: no read uses one (the H2a review), and every regroup would write it.
+    __table_args__ = (Index("ix_content_group_members_group_rank", "group_id", "rank"),)

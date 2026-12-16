@@ -57,8 +57,11 @@ async def _require_dataset(db: AsyncSession, dataset_id: str) -> None:
 
 
 def _compute(ids: list[str], blobs: list[bytes], captions: list[str | None]) -> dict:
-    """Decode, group and name: CPU-bound, run on the default pool."""
-    x = np.stack([np.frombuffer(b, np.float16).astype(np.float32) for b in blobs])
+    """Decode, group and name: CPU-bound, run on the default pool. The vectors are decoded
+    into one preallocated array, so a large dataset holds one float32 copy, not two."""
+    x = np.empty((len(blobs), content_grouping.VECTOR_BYTES // 2), np.float32)
+    for i, b in enumerate(blobs):
+        x[i] = np.frombuffer(b, np.float16)
     return content_grouping.group_by_count(ids, x, captions)
 
 
@@ -118,15 +121,6 @@ async def regroup(db: AsyncSession, dataset_id: str) -> ContentSummaryOut:
     return await summary(db, dataset_id)
 
 
-def _live_members(group_ids, dataset_id: str):
-    """Members of `group_ids` whose image is still in the dataset."""
-    return (
-        select(ContentGroupMember)
-        .join(Image, Image.id == ContentGroupMember.image_id)
-        .where(ContentGroupMember.group_id.in_(group_ids), Image.dataset_id == dataset_id)
-    )
-
-
 async def _ends(db: AsyncSession, group_id: str, dataset_id: str, farthest: bool) -> list[str]:
     rank = ContentGroupMember.rank
     return list((await db.execute(
@@ -141,10 +135,11 @@ async def summary(db: AsyncSession, dataset_id: str) -> ContentSummaryOut:
     """The Content section's whole state: coverage, the grouping and what changed since,
     and each group with its live size and the images at both of its ends."""
     await _require_dataset(db, dataset_id)
-    total, with_vector = (await db.execute(
+    total, with_vector = (await db.execute(indexed_by(
         select(func.count(Image.id), func.coalesce(func.sum(case((_HAS_VECTOR, 1), else_=0)), 0))
-        .where(Image.dataset_id == dataset_id)
-    )).one()
+        .where(Image.dataset_id == dataset_id),
+        Image, STATS_SCAN_INDEX,
+    ))).one()
     out = ContentSummaryOut(dataset_id=dataset_id, image_total=total, with_vector=with_vector,
                             min_vectors=content_grouping.MIN_VECTORS, grouping=None,
                             changed=None, groups=[])
@@ -158,22 +153,29 @@ async def summary(db: AsyncSession, dataset_id: str) -> ContentSummaryOut:
         select(ContentGroup).where(ContentGroup.grouping_id == grouping.id).order_by(ContentGroup.index)
     )).scalars().all()
     group_ids = select(ContentGroup.id).where(ContentGroup.grouping_id == grouping.id)
-    live = _live_members(group_ids, dataset_id).subquery()
-    live_sizes = {gid: n for gid, n in (await db.execute(
-        select(live.c.group_id, func.count()).group_by(live.c.group_id)
-    )).all()}
-    cleared = (await db.execute(
-        select(func.count()).select_from(_live_members(group_ids, dataset_id)
-                                         .where(~_HAS_VECTOR).subquery())
-    )).scalar_one()
-    added = (await db.execute(
+    # Driven from the members, each probing `images` by its key: a join from `images`
+    # plans as a walk over the dataset by an unpinned index, the read the Stats scans
+    # pin away (decision 15).
+    in_dataset = select(Image.id).where(Image.id == ContentGroupMember.image_id,
+                                        Image.dataset_id == dataset_id)
+    counted = (await db.execute(
+        select(ContentGroupMember.group_id,
+               func.sum(case((in_dataset.exists(), 1), else_=0)),
+               func.sum(case((in_dataset.where(_HAS_VECTOR).exists(), 1), else_=0)))
+        .where(ContentGroupMember.group_id.in_(group_ids))
+        .group_by(ContentGroupMember.group_id)
+    )).all()
+    live_sizes = {gid: int(live or 0) for gid, live, _ in counted}
+    cleared = sum(int(live or 0) - int(vec or 0) for _, live, vec in counted)
+    added = (await db.execute(indexed_by(
         select(func.count(Image.id)).where(
             Image.dataset_id == dataset_id, _HAS_VECTOR,
             ~select(ContentGroupMember.image_id)
             .where(ContentGroupMember.image_id == Image.id, ContentGroupMember.group_id.in_(group_ids))
             .exists(),
-        )
-    )).scalar_one()
+        ),
+        Image, STATS_SCAN_INDEX,
+    ))).scalar_one()
     stored = sum(g.size for g in groups)
     live_total = sum(live_sizes.values())
 

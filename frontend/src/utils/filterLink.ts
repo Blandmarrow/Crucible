@@ -11,7 +11,7 @@ export interface FilterLink {
   spec: FilterSpec;
 }
 
-type Kind = "bool" | "int" | "num" | "str" | "flag" | "scoreField" | "captionMatch" | "subfolder" | "labelIds" | "runId" | "yesNo";
+type Kind = "bool" | "int" | "num" | "str" | "flag" | "scoreField" | "captionMatch" | "subfolder" | "labelIds" | "runId" | "yesNo" | "typical";
 
 /** Every key a link may carry, and what its value must be. Closed: an unknown key or a
  *  wrong value rejects the whole link rather than half-applying it, since an ignored
@@ -36,6 +36,8 @@ export const FILTER_SPEC_KINDS: Record<keyof FilterSpec, Kind> = {
   detection_label_exact: "str",
   look_for_run: "runId",
   look_for_answer: "yesNo",
+  content_group: "runId",
+  content_typical: "typical",
 };
 
 /** `utils.ALLOWED_FLAG_KEYS` and `routers/images.py::_ALLOWED_SCORE_FIELDS`: a value
@@ -89,6 +91,7 @@ function valid(kind: Kind, v: unknown): boolean {
     case "captionMatch": return typeof v === "string" && CAPTION_MATCH_KEYS.includes(v);
     case "runId": return typeof v === "string" && v.length >= 1 && v.length <= 36;
     case "yesNo": return v === "yes" || v === "no";
+    case "typical": return v === "most" || v === "least";
   }
 }
 
@@ -112,6 +115,10 @@ export function sanitizeFilterLink(raw: unknown, { asChip = false } = {}): Filte
     out[k] = v;
   }
   if (Object.keys(out).length === 0) return null;
+  // A narrowing key without what it narrows is a 400 from `GET /images/`: an empty grid
+  // with the chip on. Refused whole instead, like any link that cannot mean what it says.
+  if (out.content_typical !== undefined && out.content_group === undefined) return null;
+  if (out.look_for_answer !== undefined && out.look_for_run === undefined) return null;
   return { label, spec: out as FilterSpec };
 }
 

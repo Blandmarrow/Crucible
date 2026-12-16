@@ -350,7 +350,7 @@
     font: inherit; font-size: 13px; font-weight: 500; padding: 6px 16px; border: 0; border-radius: var(--r);
     background: transparent; color: var(--fg-mute); cursor: pointer;
   }
-  .seg > button[aria-selected="true"] { background: var(--surface-3); color: var(--fg); }
+  .seg > button[aria-selected="true"], .seg > button[aria-pressed="true"] { background: var(--surface-3); color: var(--fg); }
 
   /* ── Scope options: a radio row drawn as buttons, each with a count ── */
   .scope-opt {

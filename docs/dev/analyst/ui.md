@@ -19,6 +19,7 @@ dataset dialogs and the card badge. The report and the routes they call are
 | `frontend/src/components/datasets/GoalFields.tsx`, `goalDraft.ts` | The goal and target resolution fields in `NewDatasetDialog` and `EditDatasetDialog`, and the draft's parsing |
 | `frontend/src/components/datasets/HealthBadge.tsx` | The card and compact-row badge |
 | `frontend/src/api/health.ts`, `frontend/src/api/notes.ts` | The clients, `FilterSpec` and `filterSpecParams`, and the notes query keys |
+| `frontend/src/components/health/ContentSection.tsx`, `frontend/src/api/contentGroups.ts` | The Content section below the findings, with its own query: `docs/dev/analyst/content-groups.md` § The Health section |
 
 Query keys:
 
@@ -82,6 +83,9 @@ basis beside the findings and fills the row when a narrow pane wraps it below th
   `data-testid="dismissed"`.
 - **No per-finding "Ask the analyst"**: the mockup drew one in the expanded part, and the
   user left it out (2026-12-09); the chat has no way to start with a message filled in.
+- **The Content section** sits last in the findings column, outside the report's loading
+  and error branches, since it has its own query and no finding comes of it
+  (`docs/dev/analyst/content-groups.md` § The Health section).
 
 ## The finding row
 

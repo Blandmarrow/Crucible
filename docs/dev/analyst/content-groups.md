@@ -8,8 +8,9 @@ Typical filter. What H1 measured, and why CLIP's groups are shown to a person ra
 stated as facts, is [content-measurement.md](content-measurement.md); the rulings are
 decision 21's batch H amendment
 ([../decisions/21-dataset-analyst-content-balance.md](../decisions/21-dataset-analyst-content-balance.md)),
-16 to 20 for this smaller H. H2a built the backend described here; H2b adds the Health
-section and the gallery chip, and H2c the live check (`docs/dev/roadmap.md` under M12).
+16 to 20 for this smaller H. H2a built the backend, H2b the Health section and the gallery
+chip; H2c adds the live check (`docs/dev/roadmap.md` under M12). The user's guide is
+`docs/content-groups.md`.
 
 ## What it is not
 
@@ -122,6 +123,58 @@ put as images come and go: a deleted image leaves a gap rather than pulling in t
 builder. Both keys are on `FilterSpec`, so a group opens as a gallery link, and `ToolFilter`
 refuses both (§ What it is not).
 
+## The Health section
+
+`frontend/src/components/health/ContentSection.tsx`, last in the Health page's findings
+column, with its own query (`contentGroupKeys.summary`, `["content-groups", datasetId]`), not
+the report's: no finding comes of it, and the report's cache key does not include it.
+
+- **Three states**: too few vectors (under `min_vectors`, with a button to the Quality page),
+  not grouped yet (**Group images**), and grouped. Grouped shows the coverage line (the live
+  members, the images without a vector with a link to Quality, the age, what changed since
+  and a nudge to Regroup), then one row per group: its name (muted when it is "Group N"), a
+  bar of its share with the percent and count, six thumbnails from `most_typical` and
+  **Show in gallery**. Opened, a row switches between 12 most and 12 least typical
+  thumbnails (a `.seg` tablist), says why the group has its name from `terms`, and opens
+  either quarter in the gallery.
+- **No line, badge or judgement on a group's size** (ruling 19), and **no "Ask the analyst"**
+  (ruling 18). The intro tells the user to judge a group by its thumbnails, since groups can
+  be loose (ruling 16).
+- **The numbers**: "grouped" is the live members; "no CLIP vector" leaves out the members an
+  edit cleared, which "changed since" already counts as edited; the groups keep the order
+  they had when grouped ("largest first when grouped"). A group every image has left shows
+  no Show in gallery and does not open.
+- **Group and Regroup are one mutation**, the `POST`, whose answer is written into the
+  summary's cache. It also **invalidates every group lookup** (`contentGroupKeys.groups()`)
+  **and `["images", datasetId]`**: the app's 30-second `staleTime` would otherwise keep a
+  replaced group, and the gallery's tiles for it, looking live; the e2e journey caught the
+  first, the H2b review the second.
+- **The summary rides `DATASET_CONTENT_SCOPE`** (`constants/queryKeys.ts`), beside the
+  report, since every number in it is a read over the dataset's rows: a delete, an import or
+  an image job's end refreshes it, a pane beside the gallery included. **Check again**
+  refreshes it too. Only `["content-groups", id]` matches the scope; the chip's lookups sit
+  under `["content-groups", "group", …]`.
+
+## The gallery chip
+
+**Show in gallery** and the two quarter buttons open a `?filter=` link,
+`{content_group[, content_typical]}`, labelled `Content: <name>`; `filterLink.ts` validates
+`content_group` as an id and `content_typical` as `most` or `least`. While the gallery's chip
+holds a group, `frontend/src/components/gallery/ContentTypicalControl.tsx` sits beside it:
+
+- **The Typical select** (All of the group, Most typical 25%, Least typical 25%) rewrites the
+  chip's spec and resets the page, so the grid, the count, select-all and the saved
+  `gallery-state-*` blob all follow it (`docs/dev/gallery/state.md` § The `?filter=` deep link).
+- **A replaced group** answers 404 from `GET /content-groups/groups/{id}`, and the control
+  says so (`role="status"`) in place of the select; the grid is empty, since the filter
+  matches nothing and the Regroup refetched it.
+- **The chip's label** is cut to `filterLink.ts`'s 200 characters, since three long tags can
+  pass it and the whole link would be refused. And `sanitizeFilterLink` refuses a spec with
+  `content_typical` but no `content_group` (and `look_for_answer` with no `look_for_run`),
+  a 400 that would otherwise leave an empty grid under the chip.
+- **No action picks images to remove** (ruling 9): thinning a crowded group is the gallery's
+  ordinary selection and its tools.
+
 ## Tests
 
 `backend/tests/test_content_groups.py` seeds rows straight through the session with planted
@@ -132,3 +185,10 @@ replace, changed-since, a small group's two ends, the filter's agreement across 
 routes and its quarters, a moved image, the dataset's cascade and `ToolFilter`'s refusal. The harness keeps
 its own tests (`test_content_groups_script.py`), which patch the app module for `FIT_CAP` and
 the k-means++ start.
+
+The e2e journey is `frontend/e2e/content-groups.spec.ts`. e2e has no torch, so it plants
+vectors and captions straight into the throwaway DB (`e2eDbPath`, shared with `stats.spec.ts`
+in `helpers.ts`): two clusters of 24 and 12. It walks too few, grouping, a row's two ends and
+its name, Show in gallery and the Typical quarters (3 of 12), then a Regroup that the chip
+reports as replaced. It moves between pages by the sidebar's links, since the gallery saves
+its state on unmount and a page load would skip that.

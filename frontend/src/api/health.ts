@@ -26,6 +26,8 @@ export type FilterSpec = Partial<
     | "detection_label_exact"
     | "look_for_run"
     | "look_for_answer"
+    | "content_group"
+    | "content_typical"
   >
 >;
 

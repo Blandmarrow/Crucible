@@ -1,0 +1,87 @@
+# Decision 21: amendment for batch H, content balance
+
+**Status: living.**
+
+*Index: [decisions.md](../decisions.md). The record: [21-dataset-analyst.md](21-dataset-analyst.md). The review that set the follow-up batches: [21-dataset-analyst-followups.md](21-dataset-analyst-followups.md).*
+
+This is decision 21's amendment for follow-up batch H, the last of M12's follow-up batches: content balance, the step that ruling 6 of 2026-12-10 left for later ("grouping images by their stored embeddings"). It has its own file because [21-dataset-analyst-followups.md](21-dataset-analyst-followups.md), where batches A, B, C and F are, had no room left in its word budget. The rulings are numbered from 1 and cited as "batch H's ruling N".
+
+- **2026-12-16, by the user: batch H, content balance.** The design the user approved, twelve
+  recommendations and four choices with them, reviewed beside a mockup of the Health page's
+  Content section and the gallery's Typical filter. Its PRs and H1's details are planned in
+  a later session; nothing is built yet (the box is in `docs/dev/roadmap.md` under M12):
+  1. **A measurement first, H1, with no app code**, as G1 was. A script groups `test2` (the
+     804 frames, CLIP vectors stored) and Warcraft (661 images, vectors computed the app's
+     way) and makes a contact sheet per group: 12 images near its centre, 4 from its edge,
+     and the name the app would give it. The user judges each group as one kind of content
+     or mixed, and each name as right, partly right or wrong. **The pass mark, fixed before
+     the run**: groups judged one kind hold at least 80% of the images on both sets, and at
+     least 2 of every 3 names are right or partly right. H1 also sets the two findings'
+     thresholds (ruling 10), checks that the silhouette picks a sensible number of groups on
+     real images (if not, the number comes from the image count), and times a grouping of
+     20,000 images.
+  2. **The CLIP vectors, not DINO's.** `clip_embedding` (CLIP ViT-L/14) describes what an
+     image shows, and look_for already reads it; the DINO vectors were tuned to match style,
+     which is M7's question.
+  3. **Images without a vector are left out and counted**, never embedded by the grouping,
+     which would need the GPU and a job. The section links the Quality page's CLIP
+     embeddings check, which adds them. A grouping needs at least 30 vectors, and its
+     findings fire only when at least 80% of the dataset's images have one, so a grouping of
+     a part never passes for the whole.
+  4. **Spherical k-means in numpy alone**, since CI installs neither scipy nor scikit-learn:
+     cosine on normalised vectors, the number of groups from 2 to 12 picked by the silhouette
+     on a fixed sample of 2,000, and seeded, so the same vectors always give the same
+     groups. One level, with no sub-groups, since small models handle a flat list better.
+  5. **Computed in the request on the CPU pool, not the job queue**, whose one worker would
+     keep it behind a long caption job, as D3 found for the label actions. Timed with
+     synthetic vectors on the development PC: 0.3 s for 800 images, 2.3 s for 5,000, 14 s
+     for 20,000. Above 20,000 vectors the centres come from a sample of 20,000, and every
+     image is then put in its nearest group.
+  6. **One stored grouping per dataset** (the user's choice): a runs table and a members
+     table (the image, its group, its cosine to the group's centre), with no foreign key to
+     the image and not mirrored on `VersionImageState`, by batch G's ruling 19: it records
+     what a run found, not something about the image. It pins its images, and the section
+     counts what changed since (images added, removed, or with a vector cleared by a pixel
+     edit). **Regroup replaces it**, so in an older chat a filter number on a replaced group
+     resolves to nothing, and its chip says the grouping was replaced. Rejected: keeping past
+     groupings, as look_for keeps its runs.
+  7. **Names come from the captions, never from a model**: the three tags, or prose words, a
+     group has far more often than the rest of the dataset. A group without captions is
+     "Group N", shown by its thumbnails. Free, the same every time, and no image leaves the
+     machine. A name made of tags is under the chat's Tags category, one of prose words under
+     Captions.
+  8. **A Content section on the Health page** (the user's choice). One row per group, largest
+     first: its share bar, its name, 6 thumbnails near the centre and Show in gallery. Opened,
+     a row shows a Most typical / Least typical switch over 12 thumbnails and why it has its
+     name. Above the rows: the coverage, the grouping's age and what changed since, and Group
+     or Regroup. A group opens in the gallery through a filter built as look_for's
+     (`ImageFilterParams`, `FilterSpec`, the deep link, a chip), which `ToolFilter` refuses,
+     so a model names a group only by the filter number the chat gave it. Rejected for now:
+     a Stats page panel, and a page of its own.
+  9. **A Typical filter in the gallery** (the user's choice, in place of a "most typical
+     first" sort): within a group, all of it, the 25% nearest its centre (where repeats pile
+     up) or the 25% farthest (the odd ones out). **No action picks images to remove** (the
+     user's choice): a crowded group is thinned by hand, from that filter.
+  10. **Two findings, both info, absent until a grouping exists**, as `style_outliers` is:
+      `content_dominant` when the largest group holds more than about 40% of the grouped
+      images, and `content_thin` when at least 3 images sit in groups that each hold under
+      about 5%, after `aspect_ratio_spread`. H1 sets both figures. Info, not warn, since
+      whether either is bad depends on the dataset's goal. Each has a filter that selects
+      exactly its count, and the health cache key gains the grouping.
+  11. **The chat gets an eighth `breakdown` view, `by="content"`**, not a new tool (batch B's
+      ruling 5): each group's count and share as a filter number, its name behind its
+      category, and one line in the context naming the groups, the largest share, the
+      grouping's age and its coverage. **No new actions**: a group's filter number already
+      serves `add_label`, `look_for`, `view_images` and the caption edits. Tools stay
+      read-only, so a model cannot start a grouping; with none, the view tells the user to
+      group on the Health page.
+  12. **If CLIP fails H1, the results come back to the user** before anything is built (the
+      user's choice). Rejected: trying the DINO vectors in the same measurement unasked, and
+      dropping H for the final PR to `main`.
+
+  The order proposed with the design, to be confirmed with the PR plan: H0, this amendment's
+  roadmap boxes; H1a and H1b, the measurement and the user's verdict; H2a, the backend (the
+  tables, the grouping and its names, the route, the filters, the findings); H2b, the Health
+  section, the gallery chip and the Typical filter, the user docs and an e2e journey, which
+  needs seeded vectors since e2e has no torch; H2c, the chat's view, the context line and the
+  prompt lines; H2d, trials on Qwen 4 and Gemma 4 12B, a live check and the doc audit.

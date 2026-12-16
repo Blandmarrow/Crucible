@@ -126,4 +126,4 @@
     `docs/dev/analyst/caption-check-job.md` § The job; the live check on Strata, which found
     identical thinking-off scores and no flipped verdict with thinking on, is
     `docs/dev/analyst/caption-check-panel.md` § Temperature, 2026-12-10.
-  - **2026-12-10 onwards, by the user: the follow-up batches A to H.** The review of what the chat sees and does, and batches A, B and C, are in [21-dataset-analyst-followups.md](21-dataset-analyst-followups.md); the action batches (D, E, then G) are in [21-dataset-analyst-followup-actions.md](21-dataset-analyst-followup-actions.md).
+  - **2026-12-10 onwards, by the user: the follow-up batches A to H.** The review of what the chat sees and does, and batches A, B and C, are in [21-dataset-analyst-followups.md](21-dataset-analyst-followups.md); the action batches (D, E, then G) are in [21-dataset-analyst-followup-actions.md](21-dataset-analyst-followup-actions.md); batch H, content balance, is in [21-dataset-analyst-content-balance.md](21-dataset-analyst-content-balance.md).

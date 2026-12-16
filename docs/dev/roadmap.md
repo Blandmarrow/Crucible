@@ -38,7 +38,7 @@ This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `
 docs included, until the whole feature is done, follow-up batches D to H included (ruling 9
 of 2026-12-10).
 
-1. **Batch H's H2a is in review** into `feat/analyst`, from `feat/analyst-h2a`: the
+1. **Batch H's H2a is PR #266** into `feat/analyst`, from `feat/analyst-h2a`: the
    algorithm moved into the app, the three tables, `/content-groups` and the gallery filter
    keys (`docs/dev/analyst/content-groups.md`; rulings 17 to 20 in decision 21's batch H
    amendment). Merge once CI is green, then H2b: the Health page's Content section, the
@@ -336,8 +336,9 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
       gallery's Typical filter, with no findings and no chat view (record:
       `docs/dev/analyst/content-groups.md`). Planned with the user on 2026-12-16 (rulings
       17 to 20), in three PRs:
-      - [ ] H2a, the backend: `content_grouping.py` moved out of the harness, the three
-        tables, `/content-groups` and the `content_group`/`content_typical` filter keys.
+      - [x] H2a, the backend: `content_grouping.py` moved out of the harness, the three
+        tables, `/content-groups` and the `content_group`/`content_typical` filter keys:
+        PR #266 into `feat/analyst`, 2026-12-16.
       - [ ] H2b, the Health page's Content section, the gallery chip and its Typical select,
         the user docs and an e2e journey on seeded vectors.
       - [ ] H2c, a live check on a throwaway instance (`test2`, and the full Anime-2000s for

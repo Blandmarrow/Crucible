@@ -56,6 +56,12 @@ adds is exactly such a link. The same validator reads `linkFilter` back from the
 `asChip`, which also refuses a key a toolbar control owns, since the chip is spread last and
 would override the control silently.
 
+**A content group's chip carries a control of its own.** While `linkFilter.spec` holds
+`content_group`, `ContentTypicalControl` sits beside the chip: its Typical select rewrites the
+chip's `content_typical` and resets the page, so the blob saves it with the chip, and once a
+regroup has replaced the group it says so instead (`docs/dev/analyst/content-groups.md`
+§ The gallery chip).
+
 **Applied once, during render, as a replacement.** Like `subfolder` and `source_video_id`, it is
 applied in a render-phase block guarded by the last applied value, so the previous view's images
 are never fetched first. Unlike them it clears every other filter (captions, flags, licence,

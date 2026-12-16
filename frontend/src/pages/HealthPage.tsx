@@ -9,6 +9,7 @@ import { datasetNotesKey, notesApi } from "../api/notes";
 import { apiErrorDetail } from "../utils/apiError";
 import { formatTimeAgo } from "../utils/duration";
 import FilteredImagesModal from "../components/common/FilteredImagesModal";
+import ContentSection from "../components/health/ContentSection";
 import DismissDialog from "../components/health/DismissDialog";
 import FindingCard from "../components/health/FindingCard";
 import GoalCard from "../components/health/GoalCard";
@@ -114,6 +115,9 @@ function HealthBody({ datasetId }: { datasetId: string }) {
                 <DismissedList report={report} datasetId={datasetId} onChange={afterChange} />
               </>
             )}
+
+            {/* Its own query, outside the report and its cache: no finding comes of it. */}
+            <ContentSection datasetId={datasetId} />
           </div>
 
           <NotesRail datasetId={datasetId} />

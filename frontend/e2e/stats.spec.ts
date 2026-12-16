@@ -1,9 +1,7 @@
 import { test, expect, type Page } from '@playwright/test'
 import { execFileSync } from 'child_process'
 import * as fs from 'fs'
-import * as os from 'os'
-import * as path from 'path'
-import { createDatasetViaApi, uploadViaApi } from './helpers'
+import { createDatasetViaApi, e2eDbPath, uploadViaApi } from './helpers'
 
 // The Analytics (Stats) page renders its always-present panels for a dataset.
 test('stats page renders its summary panels', async ({ page, request }) => {
@@ -15,24 +13,6 @@ test('stats page renders its summary panels', async ({ page, request }) => {
   await expect(page.getByRole('heading', { name: 'Analytics' })).toBeVisible()
   await expect(page.getByText('Total images', { exact: true })).toBeVisible()
 })
-
-// The throwaway DB `serve.mjs` created for this run. Scores are written by the
-// scorers alone (cv2/torch, which CI does not have) and no route sets one, so the
-// only way to stage "a score exactly on a bucket edge" is to write the column.
-// `serve.mjs` puts the DB at `${TMP}/e2e.db` and every dataset under
-// `${TMP}/data/datasets/`, so a dataset's own `folder_path` locates it — and the
-// tmpdir check refuses anything that is not that throwaway DB.
-function e2eDbPath(datasetFolder: string): string {
-  const db = path.resolve(datasetFolder, '..', '..', '..', 'e2e.db')
-  if (!fs.existsSync(db)) throw new Error(`no e2e DB where serve.mjs puts it: ${db}`)
-  // `.native` on both sides: it expands a Windows 8.3 temp path (`RUNNER~1`),
-  // which the backend's own `resolve()` has already expanded in folder_path.
-  const tmp = fs.realpathSync.native(os.tmpdir())
-  if (!fs.realpathSync.native(db).startsWith(tmp + path.sep)) {
-    throw new Error(`refusing to write a DB outside the temp dir: ${db}`)
-  }
-  return db
-}
 
 /** `{image id: {column: value}}` straight into the e2e DB. */
 function setColumns(db: string, rows: Record<string, Record<string, number | null>>) {

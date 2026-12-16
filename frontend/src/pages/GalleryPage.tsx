@@ -29,6 +29,7 @@ import { showUploadSummaryToast, tallyUpload } from "../utils/uploadToast";
 import ImageCard, { SortableImageCard } from "../components/gallery/ImageCard";
 import DropZone from "../components/gallery/DropZone";
 import LookForDialog from "../components/gallery/LookForDialog";
+import ContentTypicalControl from "../components/gallery/ContentTypicalControl";
 import SubfolderRowDnd from "../components/gallery/SubfolderRowDnd";
 import MoveSubfolderModal from "../components/gallery/MoveSubfolderModal";
 import ContextMenu, { type ContextMenuAction } from "../components/common/ContextMenu";
@@ -2076,6 +2077,9 @@ export default function GalleryPage() {
                 style={{ marginLeft: 4, width: 16, height: 16, fontSize: 13 }}
               >×</button>
             </span>
+          )}
+          {linkFilter?.spec.content_group && (
+            <ContentTypicalControl link={linkFilter} onChange={(link) => { setLinkFilter(link); resetPage(); }} />
           )}
 
           {canClearFilters && (

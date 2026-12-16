@@ -5,7 +5,8 @@ involved: images with no caption, images below your target resolution, duplicate
 scores, missing licences and more. Each finding says how many images it affects, shows them,
 and points at the page that fixes it. In a column beside the findings you keep **notes**
 about the dataset: your standing preferences, the decisions you made, and what is still to
-do.
+do. Below the findings, a **Content** section groups the images by what they show, so you
+can see what the dataset is made of: see [Content groups](content-groups.md).
 
 The **Analyst** page is a chat about the dataset with an AI model you choose. The model reads
 the findings, your goal and your notes, explains what matters most for what you are making,

@@ -11,6 +11,9 @@
 // without re-driving unrelated screens.
 import type { APIRequestContext, Locator, Page } from '@playwright/test'
 import { expect } from '@playwright/test'
+import * as fs from 'node:fs'
+import * as os from 'node:os'
+import * as path from 'node:path'
 import { deflateSync } from 'node:zlib'
 
 // A real 32×32 PNG, inlined as base64 so no binary fixture lives in git.
@@ -310,4 +313,22 @@ export function solidPng(r: number, g: number, b: number): Buffer {
     Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
     chunk('IHDR', ihdr), chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0)),
   ])
+}
+
+// The throwaway DB `serve.mjs` created for this run, for the specs that stage what no
+// route writes: a score exactly on a bucket edge (stats.spec), a CLIP vector
+// (content-groups.spec), both written by models CI does not have.
+// `serve.mjs` puts the DB at `${TMP}/e2e.db` and every dataset under
+// `${TMP}/data/datasets/`, so a dataset's own `folder_path` locates it — and the
+// tmpdir check refuses anything that is not that throwaway DB.
+export function e2eDbPath(datasetFolder: string): string {
+  const db = path.resolve(datasetFolder, '..', '..', '..', 'e2e.db')
+  if (!fs.existsSync(db)) throw new Error(`no e2e DB where serve.mjs puts it: ${db}`)
+  // `.native` on both sides: it expands a Windows 8.3 temp path (`RUNNER~1`),
+  // which the backend's own `resolve()` has already expanded in folder_path.
+  const tmp = fs.realpathSync.native(os.tmpdir())
+  if (!fs.realpathSync.native(db).startsWith(tmp + path.sep)) {
+    throw new Error(`refusing to write a DB outside the temp dir: ${db}`)
+  }
+  return db
 }

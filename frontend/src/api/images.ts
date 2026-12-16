@@ -162,6 +162,10 @@ export interface ImageListParams {
    *  `look_for_answer` ("yes" by default). `look_for_answer` alone is a 400. */
   look_for_run?: string;
   look_for_answer?: "yes" | "no";
+  /** A content group (M12 batch H), or with `content_typical` its quarter nearest the
+   *  centre ("most") or farthest ("least"). `content_typical` alone is a 400. */
+  content_group?: string;
+  content_typical?: "most" | "least";
 }
 
 export type CaptionMatch = "no" | "unchecked" | "stale" | "needs_check";

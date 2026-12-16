@@ -32,341 +32,28 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-16, the final review done)
+## Next session (updated 2026-12-16, M12's final PR open)
 
-This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
-docs included, until the whole feature is done, follow-up batches D to H included (ruling 9
-of 2026-12-10).
-
-1. **The final PR from `feat/analyst` to `main`**: every follow-up batch, A to H, has landed,
-   and so has the final review of 2026-12-16 (the doc audit, PR #269; its eight fixes, PR
-   #270, with `qa-smoke` green on them). Merge `main` in first and run
-   `check_migrations.py`, run `qa-smoke` again if `main` brought anything, and archive M12
-   into one Landed line. Then M7's remaining stages (Waiting).
-2. **Gemma 4 31B has no result** in batch F's trials: retry at a 32k context only with the
+1. **PR #271, `feat/analyst` to `main`, waits for the user to merge it** (the user's call of
+   2026-12-16: not merged on green checks). Its code was green locally and in CI as PR
+   #270 (`96ee5118`); the commits after that are docs only. Until it merges, only fixes go
+   onto `feat/analyst`.
+2. **M7's Stage 3 is next** (Now): dense features for prompt-free subject masks. It is
+   untested and has no design, so it starts with the user, not with code.
+3. **Gemma 4 31B has no result** in batch F's trials: retry at a 32k context only with the
    GPU free and the user's go, timing one request first.
-3. **Merge `main` into `feat/analyst` regularly**, with `check_migrations.py` after each;
-   split `docs/dev/gallery/drag-drop.md` or `docs/dev/analyst/sending.md` first when next
-   appending to either (`pending-splits.md`). Earlier
-   blocks: [roadmap-archive/handoff-2026-12-11.md](roadmap-archive/handoff-2026-12-11.md).
+4. **Split `docs/dev/gallery/drag-drop.md` or `docs/dev/analyst/sending.md` first** when
+   next appending to either (`pending-splits.md`).
+
+Earlier blocks: [roadmap-archive/handoff-2026-12-16.md](roadmap-archive/handoff-2026-12-16.md).
 
 ## Now
 
-### M12 — Dataset analyst
-
-Issue #129, expanded on 2026-11-18 under [decision 21](decisions/21-dataset-analyst.md).
-Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendments. Gate: every phase below merged into
-`feat/analyst` with its tests and docs, then one PR to `main`. Each phase is a branch off
-`feat/analyst`, reviewed by Opus before it merges back.
-
-- [x] Phase 0: the test harness, a fake OpenAI-compatible server for pytest and e2e, and
-  `openai` in CI's install (`docs/dev/backend-tests.md` § The fake LLM server). PR #178
-  into `feat/analyst`, 2026-11-18.
-- [x] Phase 1: the health report, the goal field and dataset notes, with no LLM
-  (record: `docs/dev/analyst.md`), in three PRs:
-  - [x] 1a, the backend: PR #179 into `feat/analyst`, 2026-11-18.
-  - [x] 1b, the Health page, the dialogs' goal fields and the card badge, with the user docs:
-    PR #180 into `feat/analyst`, 2026-11-18.
-  - [x] 1c, the gallery `?filter=` deep link: PR #181 into `feat/analyst`, 2026-11-18.
-- [x] Phase 2: the analyst chat without tools, its privacy filter, budgets and streaming
-  (record: `docs/dev/analyst/chat.md` and its siblings), in six PRs:
-  - [x] 2a, the chat tables, budget settings, provider privacy and `build_context` with the
-    preview route (record: `docs/dev/analyst/chat.md`): PR #183 into `feat/analyst`,
-    2026-11-19.
-  - [x] 2b, sending: the streaming call, a per-provider limiter shared with caption jobs,
-    budgets, cancel, the startup sweep and dataset-delete cancel, finding references
-    (record: `docs/dev/analyst/sending.md`): PR #184 into `feat/analyst`, 2026-11-19.
-  - [x] 2c, the chat page: `chatStore`, the components, `react-markdown`, the Settings
-    Analyst tab and the user docs (record: `docs/dev/analyst/chat-ui.md`): PR #185 into
-    `feat/analyst`, 2026-11-19.
-  - [x] 2d, note proposals: the `crucible-notes` parser, accept and undo, the notes' chat
-    columns (record: `docs/dev/analyst/proposals.md`): PR #186 into `feat/analyst`,
-    2026-11-19.
-  - [x] 2e, "Open chat beside" with the pane layout persisted (record:
-    `docs/dev/analyst/chat-ui.md` § Open beside): PR #187 into `feat/analyst`, 2026-11-19.
-  - [x] 2e, part two: scripted trials against local models and Gemini Flash, and the
-    minimum-model line in `docs/analyst.md` (record: `docs/dev/analyst/trials.md`): PR #188
-    into `feat/analyst`, 2026-11-19.
-- [x] Phase 3: read-only tools for models that pass a tool-call probe (record:
-  `docs/dev/analyst/tools.md`, `tool-registry.md`, `tool-loop.md`; rulings: decision 21's
-  amendment of 2026-11-19), in six PRs, #189 to #194, into `feat/analyst`, 2026-11-19.
-- [x] Phase 4: actions behind confirmation, each taking a snapshot first (record:
-  `docs/dev/analyst/actions.md` and `action-kinds.md`; rulings: decision 21's amendment of
-  2026-12-05), planned on 2026-12-05 in five PRs:
-  - [x] 4a, the backend with the `score` action only (record: `docs/dev/analyst/actions.md`;
-    rulings 4 and 5 on stale scores): PR #198 into `feat/analyst`, 2026-12-05.
-  - [x] 4b, the confirm card, the user docs and the e2e journey (record:
-    `docs/dev/analyst/action-card.md` § The card; three rulings of 2026-12-06 there): PR #199 into
-    `feat/analyst`, 2026-12-06.
-  - [x] 4c, `move_to_rejects` and `delete_duplicate_copies` (record: `docs/dev/analyst/actions.md`;
-    rulings 6 to 9 of 2026-12-06 in decision 21's phase 4 amendment): PR #200 into `feat/analyst`, 2026-12-06.
-  - [x] 4d, `caption_uncaptioned`, the first card choice of a captioning model (record:
-    `docs/dev/analyst/actions.md`; rulings 10 to 13 of 2026-12-06 in decision 21's phase 4 amendment): PR #201 into
-    `feat/analyst`, 2026-12-06.
-  - [x] 4e, the trials with two action conversations, the decision 21 amendment, the
-    CLAUDE.md invariant, the `actions.md` split, and an action named alone read as its one
-    finding (record: `docs/dev/analyst/trials.md`): PR #202 into `feat/analyst`, 2026-12-06.
-- [x] Phase 5: measure caption–image agreement, then build what measures well (record:
-  `docs/dev/analyst/caption-agreement.md` and `caption-check.md`; rulings: decision 21's
-  amendment of 2026-12-06 to 2026-12-08), planned on 2026-12-06 in PR #203:
-  - [x] 5a, the measurement, with no app code (record: `docs/dev/analyst/caption-agreement.md`;
-    ruling 5 in decision 21's phase 5 amendment): PR #204 into `feat/analyst`, 2026-12-06.
-  - [x] 5b, the caption check, in five PRs after the second measurement (record:
-    `docs/dev/analyst/caption-agreement.md`; rulings 6 to 11), planned in PR #205.
-    - [x] 5b-1, storage and providers (record: `docs/dev/analyst/caption-check.md`; a stale
-      "no" is not a "no", the user's ruling of 2026-12-07): PR #206 into `feat/analyst`,
-      2026-12-07.
-    - [x] 5b-2, the job and the findings (record: `docs/dev/analyst/caption-check-job.md` § The
-      job; three rulings of 2026-12-07 there): PR #207 into `feat/analyst`, 2026-12-07.
-    - [x] 5b-3, the UI (record: `docs/dev/analyst/caption-check-panel.md` § The panel; rulings 12
-      to 14 of 2026-12-08 in decision 21's phase 5 amendment): PR #208 into `feat/analyst`, 2026-12-08.
-    - [x] 5b-4, the `check_captions` chat action (record: `docs/dev/analyst/action-kinds.md`
-      § `check_captions`; rulings 15 and 16 of 2026-12-08 in decision 21's phase 5 amendment): PR #209 into
-      `feat/analyst`, 2026-12-08.
-    - [x] 5b-5, trials and wrap-up: the live check with Qwen 4 on Strata, the `actions-check`
-      trial, decision 21's phase 5 amendment and the plan folder retired (record:
-      `docs/dev/analyst/caption-check-panel.md` § The live check, `trials.md`): PR #210 into
-      `feat/analyst`, 2026-12-08.
-- [x] The chat's context meter, and wording that names a context overflow as one (the user's
-  call of 2026-12-08, to land before the final PR; record: `docs/dev/analyst/sending.md`
-  § The context window; four rulings in decision 21's amendment of 2026-12-08), live-checked
-  on Strata and LM Studio, with the Images box reworded: PR #212 into `feat/analyst`,
-  2026-12-08.
-- [x] The review pass of 2026-12-09: the sidebar in split view, notes limits as settings,
-  Check captions from the gallery and image detail with captioning's scope options, the
-  Captioning page's Write and Check modes, the Health page's layout, and the gallery's docked
-  selection bar and filter row (the user's rulings: decision 21's amendment of 2026-12-09),
-  six PRs into `feat/analyst`.
-  - [x] 1, the sidebar fix: the URL follows the first pane (record: `docs/dev/panes-routing.md`
-    § Split view pane manager): PR #214 into `feat/analyst`, 2026-12-09.
-  - [x] 2, notes limits as settings, with each provider's context share in Settings → Analyst
-    (record: `docs/dev/analyst/notes.md` § The caps): PR #215 into `feat/analyst`, 2026-12-09.
-  - [x] 3, Check captions' scope options, the preview count, and its start from the gallery's
-    selection bar and the image detail page (record: `docs/dev/analyst/caption-check-job.md`
-    § The job, `caption-check-panel.md` § The panel): PR #216 into `feat/analyst`, 2026-12-09.
-  - [x] 4, the Captioning page's Write and Check modes, sharing one "Which images" block, with
-    `POST /captioning/preview` behind the run rail's count (record: `docs/dev/captioning/jobs.md`
-    § The page's two modes; rulings 8 and 9 in decision 21's amendment): PR #217 into `feat/analyst`, 2026-12-09.
-  - [x] 5, the Health page's layout: severity tiles, the goal in place, grouped findings that
-    fold, the notes rail, and "Info" for "Note" (record: `docs/dev/analyst/ui.md` § The layout,
-    § The notes rail): PR #218 into `feat/analyst`, 2026-12-09.
-  - [x] 6a, the gallery's selection bar docked below the grid, customizable and saved on the
-    server, with a compact mode for narrow panes (record: `docs/dev/frontend/core.md`,
-    `docs/dev/app-stored-data.md`): PR #219 into `feat/analyst`, 2026-12-09.
-  - [x] 6b, the gallery's tidy filter row: "Filters · N" with per-dataset pins (a pinned
-    filter shows its real control; none pinned by default), chips, and "Add images ▾"
-    (record: `docs/dev/gallery/filters.md` § The filter row): PR #220 into `feat/analyst`,
-    2026-12-09.
-  - [x] The wrap-up: the rulings into decision 21's amendment of 2026-12-09, their rationale
-    into the topic files, the plan folder retired: PR #227 into `feat/analyst`, 2026-12-10.
-- [x] The branch review of 2026-12-09, at commit `035de0f`: six fixes before the final PR,
-  then its smaller code items and doc corrections. Its findings file was deleted with every
-  box ticked, in the wrap-up's PR #227; each fix's record is its topic file.
-  - [x] The six fixes, each with its test, and finding 6 by the user's ruling of 2026-12-09
-    (record: `docs/dev/analyst/action-job.md` § Stopping the job, § Two actions on one finding;
-    `docs/dev/analyst/chat-ui.md` § Open beside): PR #221 into `feat/analyst`, 2026-12-10.
-  - [x] The smaller code items, with three of the review's claims found to be no fault (record:
-    `docs/dev/analyst/sending.md` § Cancel, delete
-    and shutdown, `docs/dev/analyst/action-job.md` § The job): PR #222 into `feat/analyst`,
-    2026-12-10.
-  - [x] The doc corrections, with the four queued doc splits (record: the topic files each
-    correction touched; `docs/dev/roadmap-archive/splits-executed.md`): PR #223 into `feat/analyst`, 2026-12-10.
-- [x] The caption check sends no temperature, so the model's own setting applies (the user's
-  ruling of 2026-12-10, in decision 21's amendment of that day; record:
-  `docs/dev/analyst/caption-check-job.md` § The job), live-checked on Strata: PR #224 into
-  `feat/analyst`, 2026-12-10.
-- [x] Bug: a chat deleted while its action's job took the snapshot failed the job on a stale
-  row; it now ends quietly, and two tests whose blocker never held now hold (record:
-  `docs/dev/analyst/action-job.md` § The job): PR #226 into `feat/analyst`, 2026-12-10.
-- [x] Bug: the yes/no read takes a channel-format model's restated question for its answer
-  (`muse-glimmer-30b` in LM Studio, found 2026-12-10; record:
-  `docs/dev/analyst/caption-check-job.md` § The logprobs probe). The model was deleted, so
-  it cannot be reproduced: the user's call of 2026-12-11 is a fix from the recorded reply,
-  checked by unit tests only (decision 21's batch D amendment, ruling 8): PR #237 into
-  `feat/analyst`, 2026-12-11.
-- [x] An accepted suggestion offers Undo only when the server would take it: the user's call
-  of 2026-12-11, after the live check found the row offering an Undo that could only answer
-  409 (record: `docs/dev/analyst/proposals.md` § The page): PR #235 into `feat/analyst`,
-  2026-12-11.
-- [x] The `source_stats` tool and a Sources privacy toggle: image counts by resolved source
-  and license, found missing in a live chat on 2026-12-10. The user's rulings of that day: a
-  tool only, no context section; Sources follows the billed default like the other boxes
-  (record: `docs/dev/analyst/tool-registry.md`, `docs/dev/analyst/chat.md` § The categories):
-  PR #225 into `feat/analyst`, 2026-12-10.
-- [x] Follow-ups from the review of 2026-12-10 of what the chat sees and does (rulings:
-  decision 21's amendment "images, labels, looking for a detail, and the action snapshot"),
-  in eight batches. None is designed yet. A and C depend on nothing; then two chains,
-  B → D → E and B → F → G; H last. They land on `feat/analyst` before the final PR, by the
-  user's ruling of 2026-12-10: M12 is not merged until they are done.
-  - [x] A, context sizing: history and tool results sized to the context window, a billed
-    cap in Settings → Analyst (record: `docs/dev/analyst/chat.md` § Sizing to the window;
-    rulings in decision 21's batch A amendment): PR #229 into `feat/analyst`, 2026-12-10.
-    The recall trial ran on 2026-12-11 on two local models and kept the ceiling at 96,000
-    (record: `docs/dev/analyst/trials.md` § History recall).
-  - [x] B, the read tools (ruling 6). First, image numbers the server resolves, as it does
-    note numbers, which the label action, `get_image` and `view_images` all name images by.
-    Then `get_image`; a tool that returns a filter's count as a gallery link chip, so the app
-    finds and the model picks the filter; paging on `sample_captions`, whose same filter now
-    always returns the same 20; subfolder, label and detection filters; and the small views:
-    subfolder, label and detection counts, edit history, captions by model, frames per video,
-    and generated images from the metadata already stored, with prompts behind a privacy
-    category. Designed with the user on 2026-12-11 (rulings: decision 21's batch B
-    amendment), in three PRs:
-    - [x] B1, image and filter numbers per chat, `get_image`, `count_images`, the chips and
-      the Prompts category (record: `docs/dev/analyst/refs.md`): PR #230 into
-      `feat/analyst`, 2026-12-11.
-    - [x] B2, subfolder, label and detection-class filters, their privacy gate and the
-      gallery link, `sample_captions` paging (record: `docs/dev/analyst/tool-registry.md`,
-      `docs/dev/gallery/state.md`): PR #231 into `feat/analyst`, 2026-12-11.
-    - [x] B3, `breakdown`, the context line and the trials (record:
-      `docs/dev/analyst/tool-registry.md`, `trials.md`): PR #232 into `feat/analyst`,
-      2026-12-11. Live-checked in the app (`docs/dev/analyst/refs.md` § The live check),
-      and the trials run on Qwen 4 and Gemma 4 12B on 2026-12-11.
-  - [x] C, proposals (ruling 7): set the goal, target resolution and default licence, and
-    dismiss a finding, on the note proposals' machinery rather than actions (record:
-    `docs/dev/analyst/proposals.md` § Settings and dismissals; rulings in decision 21's
-    batch C amendment): PR #228 into `feat/analyst`, 2026-12-10. Live-checked on Qwen 4,
-    2026-12-11 (`docs/dev/analyst/proposals.md` § The live check).
-  - [x] D, the action framework and labels, after B: the snapshot setting (ruling 5); a
-    filter or image scope for an action; a per-action Undo; the label action, which creates,
-    applies and removes, with no snapshot (rulings 2 and 3); and an upscale action for
-    `low_resolution` (ruling 7). Designed with the user on 2026-12-11 (rulings: decision
-    21's batch D amendment), in four PRs:
-    - [x] D1, the snapshot setting in Settings → Analyst, pinned at Confirm, and the card
-      saying whether a snapshot will be taken (record: `docs/dev/analyst/actions.md` § The
-      snapshot setting): PR #238 into `feat/analyst`, 2026-12-11.
-    - [x] D2, filter and image scopes, `add_label` and `remove_label` run at Confirm, the
-      change-record table and their Undo, and thumbnails on every pending card (record:
-      `docs/dev/analyst/actions.md` § Scopes, `action-kinds.md` § `add_label` and
-      `remove_label`): PR #239 into `feat/analyst`, 2026-12-11.
-    - [x] D3, the upscale action, shrinking to the target short side, with the two buttons
-      when it replaces images and the setting is off (record: `docs/dev/analyst/action-kinds.md`
-      § `upscale`): PR #240 into `feat/analyst`, 2026-12-11.
-    - [x] D4, the trials with label and upscale conversations on local models, a live check
-      in the app, four prompt lines and the doc audit (record: `docs/dev/analyst/trial-runs.md`
-      § Batch D, four runs each): PR #242 into `feat/analyst`, 2026-12-11.
-  - [x] E, caption edits, after D (rulings 7 and 8): find and replace, a trigger word, tag
-    synonyms, on D's scope, with an Undo that skips a caption edited since. Designed with the
-    user on 2026-12-11 (rulings: decision 21's batch E amendment, in
-    `docs/dev/decisions/21-dataset-analyst-followup-actions.md`), in four PRs:
-    - [x] E0, the doc splits E appends to (`trials.md`, decision 21, `docs/analyst-chat.md`)
-      and the batch E amendment (record: `docs/dev/roadmap-archive/splits-executed.md`): PR
-      #243 into `feat/analyst`, 2026-12-11.
-    - [x] E1, a second quoted argument and the `all` scope, `replace_text`, the shared
-      caption-edit core, Undo by caption hash, the card's before and after examples, and
-      "Whole words only" on the Bulk Edit page (record: `docs/dev/analyst/caption-edits.md`):
-      PR #244 into `feat/analyst`, 2026-12-11.
-    - [x] E2, `add_trigger_word`, `remove_trigger_word` and `merge_tags`, with an e2e journey
-      (record: `docs/dev/analyst/caption-edits.md`): PR #245 into `feat/analyst`, 2026-12-12.
-    - [x] E3, the trials on Qwen 4 and Gemma 4 12B, a live check, prompt lines and the doc
-      audit, with `all` for the label actions too (record: `docs/dev/analyst/trial-runs.md`
-      § Batch E, four runs each; `docs/dev/analyst/caption-edits.md` § The live check): PR
-      #246 into `feat/analyst`, 2026-12-12.
-  - [x] F, images in the chat, after B (ruling 1): the Images category unlocked, a
-    per-model vision check, `view_images`, attaching from the gallery and the detail page,
-    and an image sent once rather than with every turn's history. Designed with the user on
-    2026-12-12 (rulings: decision 21's batch F amendment, in
-    `docs/dev/decisions/21-dataset-analyst-followups.md`), in five PRs:
-    - [x] F0, the batch F amendment and the split of `splits-executed.md`, queued since
-      batch E (record: `docs/dev/roadmap-archive/splits-executed.md`): PR #247 into
-      `feat/analyst`, 2026-12-12.
-    - [x] F1, the vision check and its button, the Images category behind its four gates,
-      and the image payload (record: `docs/dev/analyst/images.md`): PR #248 into
-      `feat/analyst`, 2026-12-12. Live-checked on Gemini 2.5 Flash; a local model not yet.
-    - [x] F2, attachments: numbers per chat, the send-once rule, the chips, "Ask the
-      analyst" in the gallery's selection bar and on the image detail page, and thumbnails
-      in "What gets sent" (record: `docs/dev/analyst/images.md` § Attachments): PR #249 into
-      `feat/analyst`, 2026-12-12. Live-checked on Gemini 2.5 Flash.
-    - [x] F3, `view_images`, its images in a user message after the tool results, and
-      thumbnails in a tool call's details (record: `docs/dev/analyst/images.md`
-      § view_images): PR #250 into `feat/analyst`, 2026-12-12.
-    - [x] F4, a drop onto the chat, the trials on Qwen 4, Gemma 4 12B and Gemini 2.5 Flash,
-      a live check and the doc audit (record: `docs/dev/gallery/drag-drop.md` § Dropping
-      cards onto the analyst chat; `docs/dev/analyst/trial-runs.md` § Batch F, images):
-      PR #251 into `feat/analyst`, 2026-12-12.
-    - [x] After F4, Gemma 4 12B's darker colours found to be flat one-colour images only, the
-      docs corrected, and the trial squares framed in grey; asking the vision check for the
-      background's colour was built and dropped, PR #252 closed (record:
-      `docs/dev/analyst/trial-runs.md` § Batch F, images): PR #253 into `feat/analyst`,
-      2026-12-12.
-  - [x] G, "look for X", after D and F (rulings 4 and 7): a CLIP text search ranks the
-    candidates, the vision yes/no job decides, and its matches become a label. Its design
-    includes a measurement on real images of how well each model finds the detail asked
-    for, as phase 5a measured before the caption check was built (the user's call of
-    2026-12-12): the vision check is a gate, and an easy one. Measurement designed with
-    the user on 2026-12-12 to 2026-12-14 (rulings: decision 21's batch G amendment, in
-    `docs/dev/decisions/21-dataset-analyst-followup-actions.md`):
-    - [x] G0, the batch G amendment and these boxes: PR #255 into `feat/analyst`,
-      2026-12-14.
-    - [x] G1, the measurement, with no app code (record:
-      `docs/dev/analyst/look-for-measurement.md`), in two PRs, paused between them at the
-      user's call of 2026-12-14:
-      - [x] G1a, `backend/scripts/look_for.py` and its tests, the detail list, the CLIP
-        ranking, Gemma 4 31B on every image of both sets, and Qwen 4's sample on `test2`:
-        PR #256 into `feat/analyst`, 2026-12-14.
-      - [x] G1b, Qwen 4's sample on Warcraft, three rounds of review (311 judgements),
-        Qwen3.8-Flash-Next added, the report and the user's verdict (ruling 12): PR #257
-        into `feat/analyst`, 2026-12-15.
-    - [x] G2, the app, planned with the user on 2026-12-15 (rulings 13 to 19 of the batch G
-      amendment; record: `docs/dev/analyst/look-for.md`), in four PRs:
-      - [x] G2a, the backend: the run tables, the CLIP order, the `look_for` job on the
-        caption check's per-image call, the routes, the gallery filter and the label route:
-        PR #258 into `feat/analyst`, 2026-12-15.
-      - [x] G2b, the gallery's "Look for…" dialog, its past runs and the filter chip, with
-        the user docs and an e2e journey: PR #259 into `feat/analyst`, 2026-12-15.
-      - [x] G2c, the chat action `look_for`, its card and what the model sees of a run: PR
-        #261 into `feat/analyst`, 2026-12-15.
-      - [x] G2d, the chat trials, a live check on Gemma 4 31B, the "not this" check on G1's
-        glasses-glare images, and the doc audit: PR #262 into `feat/analyst`, 2026-12-15.
-  - [x] H, content balance from the stored embeddings (ruling 6): the largest, and last. Designed
-    with the user on 2026-12-16 (rulings: decision 21's batch H amendment, in
-    `docs/dev/decisions/21-dataset-analyst-content-balance.md`): a measurement first, then a
-    Content section on the Health page; recorded in PR #263 into `feat/analyst`, 2026-12-16.
-    Its PRs, planned with the user on 2026-12-16 (H0 folded into H1a, at the user's call):
-    - [x] H1, the measurement, with no app code (record:
-      `docs/dev/analyst/content-measurement.md`), in two PRs:
-      - [x] H1a, the roadmap boxes, `backend/scripts/content_groups.py` and its tests, the
-        groupings of `test2` and Warcraft, the timing and the judging sheet: PR #264 into
-        `feat/analyst`, 2026-12-16.
-      - [x] H1b, the user's judging (the first sheet could not fail, so an odd-one-out
-        test was added before it was judged), the report and the verdict: CLIP failed on
-        `test2` (60% against 70%) and passed on Warcraft, and the user chose a smaller H
-        (ruling 16): PR #265 into `feat/analyst`, 2026-12-16.
-    - [x] H2, the app, smaller by ruling 16: the Health page's Content section and the
-      gallery's Typical filter, with no findings and no chat view (record:
-      `docs/dev/analyst/content-groups.md`). Planned with the user on 2026-12-16 (rulings
-      17 to 20), in three PRs:
-      - [x] H2a, the backend: `content_grouping.py` moved out of the harness, the three
-        tables, `/content-groups` and the `content_group`/`content_typical` filter keys:
-        PR #266 into `feat/analyst`, 2026-12-16.
-      - [x] H2b, the Health page's Content section, the gallery chip and its Typical select,
-        the user docs (`docs/content-groups.md`) and an e2e journey on seeded vectors: PR
-        #267 into `feat/analyst`, 2026-12-16.
-      - [x] H2c, a live check on a throwaway instance (`test2` reproduced H1 exactly; 9,247
-        vectors in 0.72 s) and batch H's doc audit; M12's whole re-audit is the final PR's:
-        PR #268 into `feat/analyst`, 2026-12-16.
-- [x] The final review of 2026-12-16, at commit `5364d177`: the whole branch read again
-  before it goes to `main`, with every finding held to the user's bar of that day (a real
-  user or API call can trigger it, and it has real impact). Two PRs:
-  - [x] The doc audit, the re-audit of every doc changed since `035de0f`: 33 files brought
-    up to the final code (record: the topic files each correction touched): PR #269 into
-    `feat/analyst`, 2026-12-16.
-  - [x] The eight code findings, seven with a test seen to fail on the old code: a queued
-    action job that ran a card nobody confirmed
-    (`docs/dev/postmortems/PM-039-a-reused-rowid-named-another-chats-action.md`), the
-    history rule following a quote through a later reply, the budget hold, and five smaller
-    ones (record: `docs/dev/analyst/action-job.md` § The job, `chat.md` § History,
-    `sending.md` § Budgets; the user's three calls of 2026-12-16 on findings 5, 7 and 8 are
-    in the PR): PR #270 into `feat/analyst`, 2026-12-16.
-- [ ] The final PR from `feat/analyst` to `main`, with the user docs complete, after the
-  final review above: `qa-smoke`, and archive M12 into one Landed line.
-
-## Waiting
-
 ### M7 — Style embedding
 
-Waits on M12, which grew out of M11's #129, by the user's ordering of 2026-11-13 (M11 ahead
-of M7's Stage 3); nothing else blocks it.
+It waited on M12, which grew out of M11's #129, by the user's ordering of 2026-11-13 (M11
+ahead of M7's Stage 3). M12 went to `main` in PR #271, so nothing blocks it. Stage 3 is not
+designed: it is expanded into boxes here, with the user, before any code.
 Gate: the layer and blend change merged with its docs, then the remaining stages expanded here
 in their plan's order. Plan: [style-embedding-plan/README.md](style-embedding-plan/README.md).
 Stage 2 there (DINOv3) is not built, by
@@ -395,6 +82,8 @@ Stage 2 there (DINOv3) is not built, by
   the Quality page's coverage line and the Stats page's Aesthetic tile, with no page errors.
 - [ ] Stage 3: dense features for prompt-free subject masks. Untested; separate from style
   scoring.
+
+## Waiting
 
 ### M4 — Rating feature (held)
 
@@ -494,8 +183,8 @@ Each line links the record that holds the full text.
   ([throughput-plan/README.md § T6](throughput-plan/README.md#t6--fetch-model-weights-off-the-gpu-thread-parked)),
   and the plan's untimed
   [open questions](throughput-plan/README.md#open-questions-for-later).
-- One docs seam is queued in [pending-splits.md](pending-splits.md): this file's own M12
-  record, archived at the final PR to `main`.
+- Two docs seams are queued in [pending-splits.md](pending-splits.md):
+  `docs/dev/gallery/drag-drop.md` and `docs/dev/analyst/sending.md`.
 - `model_manager._load_aesthetic_sync`'s first-run check looks for CLIP in
   `openai/clip-vit-large-patch14`, but open_clip loads it from
   `timm/vit_large_patch14_clip_224.openai`. Only the "Downloading…" progress message is
@@ -584,6 +273,14 @@ Each line links the record that holds the full text.
   clearing, re-captioning with the existing caption, light mode, the three caption helpers and
   the Compare page. #129 became M12; #48 waits on its reporter, under Waiting. Record:
   [roadmap-archive/m11-open-enhancements.md](roadmap-archive/m11-open-enhancements.md).
+- **M12 — Dataset analyst** (2026-11-18 to 2026-12-16, PRs #178 to #270, to `main` as
+  PR #271): the health report with goals, notes and dismissals; the analyst chat with its
+  privacy filter, budgets, read-only tools and images; suggestions and thirteen actions
+  behind Confirm; the caption check, look for and content groups; and the gallery's filter
+  row and docked selection bar, the Captioning page's two modes and the saved pane layout.
+  Record: [roadmap-archive/m12-dataset-analyst.md](roadmap-archive/m12-dataset-analyst.md),
+  its follow-up batches in
+  [roadmap-archive/m12-dataset-analyst-followups.md](roadmap-archive/m12-dataset-analyst-followups.md).
 - **Handoff notes, 18 November 2026**: the Next session block of 2026-11-15, closed when
   #129 was designed. Record:
   [roadmap-archive/handoff-2026-11-18.md](roadmap-archive/handoff-2026-11-18.md).
@@ -609,6 +306,12 @@ Each line links the record that holds the full text.
   review), closed when #221 merged, and its successor, closed when #222 merged and the doc
   corrections went to review. Record:
   [roadmap-archive/handoff-2026-12-10.md](roadmap-archive/handoff-2026-12-10.md).
+- **Handoff notes, 11 December 2026**: the Next session blocks of 2026-12-10 to 2026-12-15
+  (the follow-up batches A to H in review, one after another). Record:
+  [roadmap-archive/handoff-2026-12-11.md](roadmap-archive/handoff-2026-12-11.md).
+- **Handoff notes, 16 December 2026**: the Next session block of 2026-12-16 (the final
+  review done), closed when M12's final PR, #271, was opened. Record:
+  [roadmap-archive/handoff-2026-12-16.md](roadmap-archive/handoff-2026-12-16.md).
 - **Executed doc splits** (2026-12-09): the history of every split carried out from
   `pending-splits.md`'s queue, moved out of that file when it went over budget. Record:
   [roadmap-archive/splits-executed.md](roadmap-archive/splits-executed.md), its splits

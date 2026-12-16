@@ -13,6 +13,20 @@ Splits executed before 2026-11-14 are in
 
 ## December 2026
 
+`docs/dev/roadmap.md` was split on 2026-12-16 on `feat/analyst`, in the commit that archived
+M12 for its final PR to `main` (#271), as the entry recorded: § Now's M12 section moved word
+for word to `docs/dev/roadmap-archive/m12-dataset-analyst.md`, leaving one Landed line, and
+M7 moved from Waiting into Now in its place. The entry's size was long out of date: it
+recorded "about 965 words" on 2026-12-09, and the section was 3,407 by the time it moved,
+after the review pass, the follow-up batches and the final review. So the seam held and the
+record did not fit: at 3,531 words it was over the budget it was written to relieve. It was
+cut in two as it was made, at the one box that is half of it: the follow-up batches A to H
+went to `docs/dev/roadmap-archive/m12-dataset-analyst-followups.md` (1,788 words) and the
+rest stayed (1,895), each near half the budget. The roadmap is at about 2,700 words, 77% of
+budget and past the 60% target, with the entry's next seam, § Waiting's M4 entries, still
+there if it grows again. Lesson: re-measure a queued seam's destination as well as its
+source, since an archive record counts against the same budget.
+
 `docs/dev/analyst/trial-results.md` was split on 2026-12-15 on `feat/analyst-g2d`, as the
 first step of G2d, which was about to add the `look_for` trials to it. As the entry recorded,
 § Results with its per-batch sections moved word for word to

@@ -25,8 +25,8 @@ suite's collection path goes there, not into a workflow's install line.
 `openai` is in it although no import needs it (every app import of the SDK is lazy). The
 fake LLM below serves the real SDK, and a fake checked only against a hand-made stand-in
 can drift from what the SDK actually parses. It also means e2e provider calls reach the
-network on CI as they do on a dev PC, instead of failing on the missing package. This
-holds on `feat/analyst` (M12, phase 0); `main` gets it when M12 lands.
+network on CI as they do on a dev PC, instead of failing on the missing package. It came
+in with M12's phase 0 (PR #178) and reached `main` with M12.
 
 ## Gating tests on optional dependencies
 

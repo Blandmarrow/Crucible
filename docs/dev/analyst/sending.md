@@ -182,7 +182,7 @@ agreeing each time, which is why a found size is cached for 30 s only.
 **`context_full`: a reply the context cut off.** Max tokens and a full context both end a
 reply at `finish_reason: "length"`. `chat_runner.length_ending` tells them apart by the
 reply's own size: one that wrote under 95% of Max tokens (`MAX_TOKENS_SHARE`) did not
-spend it. With the window known, the request and reply reaching it is `context_full`, said
+spend it. With the window known, the request and reply reaching the same 95% of it is `context_full`, said
 for certain; falling well short of it is `length` again, blamed on the server's own cap on a
 reply (llama.cpp's `-n`, a model's limit below Max tokens), since a new chat would not help.
 With no window known it is `context_full`, hedged with "probably". With estimated usage it

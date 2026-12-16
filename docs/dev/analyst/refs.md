@@ -56,6 +56,12 @@ Where numbers come from:
 - `get_image` numbers an image it was asked for by file name. A duplicate's root is named
   by its number only if it already has one (`number_of`), so reading one image never
   numbers another.
+- An attachment is numbered when its message is sent (`chat_runner._start`), and
+  `view_images` numbers what it shows ([images.md](images.md) § Attachments,
+  § view_images).
+- A look-for run's line in the context numbers the run's filter (`number_filter` in
+  `analyst_context`, [look-for.md](look-for.md)). The preview only looks: it calls
+  `peek_numbers` and `peek_filter`, which hand out nothing.
 
 ## The filter's words
 

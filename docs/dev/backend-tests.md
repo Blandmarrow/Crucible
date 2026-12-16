@@ -103,8 +103,9 @@ After them, in this order:
   spec chooses through prompt text alone: `refusal`, `empty`, `length`, `context-full` (a
   `length` stop well under `max_tokens`, as a full context ends a reply; `length` itself
   reports `max_tokens` as its completion tokens), `overflow` (a 400
-  `exceed_context_size_error`), `notes`, `notes-malformed`, `actions`, `actions-malformed`,
-  `caption-action`, `check-action`, `tool`, `view` (calls `view_images` with `{}`),
+  `exceed_context_size_error`), `notes`, `notes-malformed`, `settings`, `settings-malformed`, `actions`,
+  `actions-malformed`, `caption-action`, `check-action`, `label-action`, `look-for-action`,
+  `caption-edit`, `tool`, `refs`, `view` (calls `view_images` with `{}`),
   `no-usage`, `no` (a caption check's "no", with logprobs, so a marker inside one image's
   caption answers that image alone), `slow`, `stall`, `429`, `500` and `401`. An unknown
   marker is a 400 naming it. `slow` and `stall` work on plain requests too, which matters

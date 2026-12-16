@@ -78,9 +78,11 @@ turned on from the routed chat page. With plain `go` the chat's own pane moved, 
 reopening Analyst there showed the newest chat rather than the one being read. The Health
 page shares the hook without `beside`, and moves its own pane as any page link does.
 
-Two callers: the button beside the sidebar's Analyst item ("Open the analyst beside this
-page"), from outside any pane, where the active pane is the one beside which it opens; and
-"Ask the analyst" on the Health page. `RouteSyncer` only drives the first pane, so the
+Four callers: the button beside the sidebar's Analyst item ("Open the analyst beside this
+page"), from outside any pane, where the active pane is the one beside which it opens;
+"Ask the analyst" on the Health page; and the two that attach images, "Ask the analyst" in
+the gallery's selection bar and on the image detail page ([images.md](images.md)
+§ Attachments). `RouteSyncer` only drives the first pane, so the
 sidebar's links move the page on the left and leave the chat alone. The layout, and with it
 each pane's chat, is saved and restored on reload, the first pane's included
 (`docs/dev/panes-routing.md` § The layout survives a reload).

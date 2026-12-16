@@ -52,6 +52,12 @@ opened on every page that caches. Still not a reason to raise the constant: both
 payloads are small (a list of findings; a few counts and up to 30 tag names), so the
 heavy `"stats"` and `"scores"` arrays remain what an eviction costs.
 
+**The analyst chat adds three more slots**, all dataset-wide and small: `"analyst_summary"`
+(`analyst_breakdown.py`, the context's one-line summary, on its own `_summary_validator`)
+and `"analyst_sample:0"` and `"analyst_sample:1"` (`analyst_context.py`, the caption sample's
+rows). A dataset with a chat can so hold eight kinds, and the 64 entries then cover about
+eight such datasets.
+
 **`DatasetStats` subfolder invariant**: When subfolder is not None, all out-of-row-scan queries in `get_dataset_stats()` must include `.where(Image.subfolder == subfolder)`: (a) embedding count, (b) score coverage (`func.count` per score column), (c) quality flag counts (`json_extract` + `SUM(CASE …)` per flag key). `total_size_mb` derives from the filtered `file_sizes_mb` list; `ds.total_size_bytes` only used for the all-images case.
 
 **Scope: images only.** `DatasetStats` carries no video field and `get_dataset_stats` scans `images` alone, so a dataset holding 40 videos shows nothing about them anywhere on this page — the counts, every histogram, and `total_size_mb` (which falls back to `ds.total_size_bytes`, itself images-only by design) all describe the dataset's images. `Dataset.video_count`/`video_size_bytes` are separate columns, surfaced on the dataset card rather than here; see `docs/dev/video/storage.md` § Stats.

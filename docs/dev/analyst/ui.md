@@ -159,4 +159,7 @@ render it; change them together, as with the video badge.
 under Dismissed and as a preference note, opens another finding's images and restores the
 dismissal; another filters by a tile and back, edits the goal in place (a bad target refuses,
 a saved goal clears `no_goal` and survives a reload) and switches the notes tabs; a third
-checks the card badge. The goal fields are in `datasets.spec.ts`.
+checks the card badge. Five more cover the gallery's `?filter=` link that "Open in gallery"
+writes (`docs/dev/gallery/state.md`): the chip, a malformed link, the detail view's round
+trip, a link the caption select holds, and subfolder and label links. The goal fields are in
+`datasets.spec.ts`.

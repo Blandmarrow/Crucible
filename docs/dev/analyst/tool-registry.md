@@ -112,7 +112,10 @@ Notes on the choices:
 - **The model's filter is a `ToolFilter`, not a `FilterSpec`** (batch B2). It names
   labels in words (`labels`, any case) and a detection class as `detection_class`, and
   `resolve_filter` turns them into the builder's `label_filter` ids and
-  `detection_label_exact`; the raw keys are refused, so a model never sends an id. Names
+  `detection_label_exact`; the raw keys are refused, so a model never sends an id. It
+  refuses four more keys: `look_for_run` and `look_for_answer`, since a run's answers go by
+  the filter number the chat gives them ([look-for.md](look-for.md)), and `content_group`
+  and `content_typical`, since content groups never reach the chat (batch H's ruling 16). Names
   match by `casefold()` in Python, not SQLite's `lower()`, which folds ASCII only ("Ödland"
   never matched itself), and a name that two labels share once folded keeps both. An
   unknown name is answered, not refused, with the close names as `tags` items, so the
@@ -226,7 +229,7 @@ Notes on the choices:
 - **The sentinel test**: a dataset with a sentinel in every category (a snapshot's name
   and description, a dismissal reason, captions, tags, file names, a subfolder, source
   names and a custom license, a label, a detection class and generation prompts), and
-  sixteen tool calls under all 256 combinations of toggles. A tool needing an off category
+  twenty-nine tool calls under all 256 combinations of toggles. A tool needing an off category
   is not offered and refuses to run. One that runs sends no disabled category's sentinel,
   no absolute path, and none of the source URL, attribution or raw metadata sentinels, and
   its `categories` are all on. With everything on, every sentinel arrives somewhere.

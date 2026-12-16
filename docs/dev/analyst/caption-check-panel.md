@@ -53,8 +53,9 @@ estimate is a count before the start and a time left while running.
   `caption_check` job of the dataset, from `GET /jobs/?dataset_id=…&job_type=…`.
 - **`CheckModelPicker` and `useCheckChoice`** (`frontend/src/hooks/`) are shared by the panel
   and the two entry points below. Any model of a listed provider can be typed into
-  `ModelPicker`, and the passed ones show as buttons. `LogprobsCheck` (`ToolCheck`'s twin,
-  kept apart) checks the model; Start is disabled until it passed. The last provider and
+  `ModelPicker`, and the passed ones show as buttons. `LogprobsCheck` (a wrapper over the
+  shared `ProbeCheck`, as `ToolCheck` and `VisionCheck` are, [images.md](images.md) § The
+  vision check) checks the model; Start is disabled until it passed. The last provider and
   model are `CAPTION_CHECK_CHOICE_KEY` in this browser, owned by the hook; a remembered
   provider no longer listed falls to the first, and `remembered` says whether the choice was
   saved rather than fallen back to. Every instance reloads the key when another saves it (a

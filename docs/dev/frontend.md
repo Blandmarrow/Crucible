@@ -15,7 +15,7 @@ cancellation) is `docs/dev/backend-infrastructure.md`.
 
 | File | Covers |
 |---|---|
-| [core.md](frontend/core.md) | TanStack Query and the Zustand stores, the `SelectionToolbar` (its sticky placement, action modals, dataset breakdown, and refreshing every dataset a selection spans), `uploadStore`, the JS error console, `FileDropGuard` and `NumberField` |
+| [core.md](frontend/core.md) | TanStack Query and the Zustand stores, the `SelectionToolbar` (its docked placement, action modals, dataset breakdown, and refreshing every dataset a selection spans), `uploadStore`, the JS error console, `FileDropGuard` and `NumberField` |
 | [constants.md](frontend/constants.md) | The shared modules under `frontend/src/constants/` that more than one page imports, one section each, from the caption style table to the `queryKeys.ts` invalidation helpers, plus `utils/apiError.ts` |
 | [jobs.md](frontend/jobs.md) | `useJobSSE`/`useAllJobsSSE` and `jobStore`, reconciling from the durable rows after an SSE gap, job labels, the partial-failure line and the stale-thumbnail warning with its terminal-emit ordering rule |
 | [invalidation.md](frontend/invalidation.md) | What a finished job invalidates: the single-job and id-list watcher patterns, `TopBar`'s global watcher, `IMAGE_MODIFYING_JOB_TYPES` and `LIVE_IMAGE_JOB_TYPES`, the import and rescan branches, detection and per-image invalidation |

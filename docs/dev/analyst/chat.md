@@ -77,8 +77,11 @@ the rest, with defaults that follow `billed`, and an unknown category is still a
 
 ## `build_context`: the one choke point
 
-`backend/services/analyst_context.py::build_context(db, chat, *, draft="")` returns the
-messages, a `ContextManifest` and the effective privacy. **It is the only code that assembles
+`backend/services/analyst_context.py::build_context(db, chat, *, draft="", window=None,
+draft_images=(), assign_numbers=True)` returns the
+messages, a `ContextManifest` and the effective privacy. `draft_images` are the ids attached
+to a draft, and the preview passes `assign_numbers=False` so that looking never hands out a
+number ([images.md](images.md) § Attachments). **It is the only code that assembles
 what an LLM sees about a dataset**, and the privacy filter is applied there and nowhere else.
 The send path (2b) and `POST /chats/{id}/preview-context` both call it, so the preview cannot
 drift from what is sent. A new category goes through it too. A phase 3 tool's result goes
@@ -169,7 +172,8 @@ replaced by `WITHHELD_REPLY` and counted in the manifest's `history_withheld`. A
 captions and names freely, so without this, turning captions off, or switching a chat to a
 billed provider, would still send them through the history. The test is the reply's own
 `context_manifest`: if any category it sent is off now, it is withheld. A reply with no
-manifest is treated as having seen everything. The user's own turns are kept as typed.
+manifest is treated as having seen every category but `images`, which no reply could see
+before batch F (`_sent_then`). The user's own turns are kept as typed.
 
 **"Since your last reply"** diffs the newest reply the model wrote (an `error` row is
 skipped) against now: "images 130 → 100; blurry 30 → 0 (resolved)". It reads that reply's
@@ -243,7 +247,8 @@ sent" names which one held the history. `_execute` takes the turn's cap from the
   `tight` reads Max tokens alone (`reply_reserve`). `tool_reserve`, the send's tool turn
   (§ Sizing to the window) ÷ 4 when tools are offered, is what later tool rounds may add; it is shown, not counted, since
   on an 8k model it would make every chat `tight` from the first message. See
-  [sending.md](sending.md) § The context window.
+  [sending.md](sending.md) § The context window. It also takes the draft's `image_ids` and
+  answers with `images` and `dropped_images` ([images.md](images.md) § Attachments).
 - Sending, resuming and cancelling a reply: [sending.md](sending.md) § Events and § Cancel,
   delete and shutdown.
 

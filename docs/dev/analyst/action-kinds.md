@@ -1,6 +1,8 @@
 # Action kinds
 
-**Status: living.** What each of the analyst's eight actions does (M12 phases 4 and 5b, batches D2 and D3): the
+**Status: living.** What eight of the analyst's thirteen actions do (M12 phases 4 and 5b, batches D2 and D3;
+the four caption edits are in [caption-edits.md](caption-edits.md) and `look_for` in
+[look-for.md](look-for.md)): the
 findings it takes, its scope and count, its choices, its refusals and warnings, what
 `execute` calls and how its status follows the counts. The machinery every action shares,
 the block and its parser, the registry, preview and confirm, the `analyst_action` job and the

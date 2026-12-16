@@ -20,8 +20,8 @@ groups are never a Health finding, and the analyst chat does not see them.
 ## Before you start
 
 Grouping needs at least 30 images with a CLIP vector. If the section says **Too few CLIP
-vectors to group**, its button takes you to the Quality page, where the **CLIP
-embeddings** check adds them (it needs the GPU). Images without a vector are left out of
+vectors to group**, its button takes you to the Quality page, where the **Style
+embeddings · CLIP** check adds them (it needs the GPU). Images without a vector are left out of
 the groups and counted.
 
 ## Grouping

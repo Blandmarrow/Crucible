@@ -178,17 +178,29 @@ def clean_label_name(value: str) -> str:
 
 
 async def label_by_name(db: AsyncSession, name: str) -> Label | None:
-    """The label with this name, matched case-insensitively as the uniqueness rule is."""
-    return (await db.execute(select(Label).where(func.lower(Label.name) == name.strip().lower()))).scalars().first()
+    """The label with this name, matched case-insensitively as the uniqueness rule is.
+
+    Folded in Python (`casefold`), never by SQLite's `lower()`, which folds ASCII only:
+    "Überprüfen" stayed as written in SQL while Python lowered the name asked for, so the
+    label never matched itself. The analyst's `add_label` then offered to create it and
+    every Confirm answered 409, and `remove_label` was dropped (the final review of
+    2026-12-16). The vocabulary is app-wide and small, so reading it whole costs nothing;
+    `analyst_tools.resolve_filter` folds the same way."""
+    wanted = name.strip().casefold()
+    for label in (await db.execute(select(Label).order_by(Label.sort_order, Label.id))).scalars():
+        if label.name.casefold() == wanted:
+            return label
+    return None
 
 
 async def assert_label_name_free(db: AsyncSession, name: str, exclude_id: str | None = None) -> None:
     """Case-insensitive uniqueness — SQLite's default collation is case-sensitive,
     so the column's `unique=True` alone would let "Reject" and "reject" coexist."""
-    q = select(Label.id).where(func.lower(Label.name) == name.lower())
-    if exclude_id:
-        q = q.where(Label.id != exclude_id)
-    if (await db.execute(q)).scalar_one_or_none() is not None:
+    # Folded in Python, as `label_by_name` is: SQLite's `lower()` let "Über" and "über"
+    # both in.
+    wanted = name.casefold()
+    rows = (await db.execute(select(Label.id, Label.name))).all()
+    if any(other.casefold() == wanted and label_id != exclude_id for label_id, other in rows):
         raise HTTPException(409, f"A label named '{name}' already exists")
 
 

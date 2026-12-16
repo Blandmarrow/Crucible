@@ -249,6 +249,77 @@ def test_budgets_refuse_count_failures_and_skip_free_providers(fake_llm, tmp_pat
     run(scenario())
 
 
+def test_a_provider_deleted_mid_reply_keeps_the_usage_and_the_reply(fake_llm, tmp_path):
+    """`llm_usage.provider_id` is an enforced foreign key, so the insert failed once the
+    provider was gone: a billed call left no row, and the reply, which had arrived whole,
+    was stored as "could not save this reply" (the final review of 2026-12-16)."""
+    from backend.models import Chat
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            _ds, prov, chat_id = await _setup(env, billed=True, max_tokens=256)
+            fake_llm.replies.append(_slow_reply())
+            async with env.Session() as db:
+                reply = await chat_runner.start(db, await db.get(Chat, chat_id), "Go")
+            await _until(lambda: len(reply.text) > 10)
+            assert (await env.client.delete(f"{API}/providers/{prov['id']}")).status_code == 204
+            await asyncio.wait({reply.task})
+            async with env.Session() as db:
+                row = await db.get(ChatMessage, reply.message_id)
+                (usage,) = (await db.execute(select(LlmUsage))).scalars().all()
+            assert (row.status, row.error_kind) == ("complete", None) and row.content == reply.text
+            # Still counted: `billed` is on the row, and the budgets sum on it alone.
+            assert usage.provider_id is None and usage.billed is True and usage.message_id == row.id
+
+    run(scenario())
+
+
+def test_a_send_in_flight_holds_its_estimate_against_the_daily_budget(fake_llm, tmp_path):
+    """A reply records its usage only when its call ends, so two chats on one billed
+    provider, sent together, each passed the daily budget's check on the same room: with
+    the budget at one and a half sends, the day ended at 3,136 of 2,623 tokens (the final
+    review of 2026-12-16)."""
+    from backend.models import Chat
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds, prov, first = await _setup(env, billed=True, max_tokens=256, max_concurrent=2)
+            second = (await env.client.post(
+                f"{API}/datasets/{ds['id']}/chats", json={"provider_id": prov["id"]})).json()["id"]
+
+            async def preview(chat_id):
+                r = await env.client.post(f"{API}/chats/{chat_id}/preview-context", json={"draft": "Go"})
+                return r.json()["budget"]
+
+            estimate = (await preview(first))["estimate"]
+            budget = int(estimate * 1.5)
+            await env.client.patch(f"{API}/settings/thresholds", json={
+                "analyst_chat_budget_tokens": 10_000_000, "analyst_daily_budget_tokens": budget})
+            fake_llm.replies.append(_slow_reply())
+            async with env.Session() as db:
+                reply = await chat_runner.start(db, await db.get(Chat, first), "Go")
+            await _until(lambda: len(reply.text) > 10)
+
+            # Nothing is recorded yet, and the other chat is refused all the same.
+            held = await preview(second)
+            assert (held["day_used"], held["day_held"], held["would_exceed"]) == (0, estimate, True)
+            r, _ = await _send(env, second, "Go")
+            assert r.status_code == 409 and "held for replies still being written" in r.json()["detail"]
+            # The chat that holds it does not count its own hold twice.
+            assert chat_runner.held(reply.hold) == 0
+
+            await asyncio.wait({reply.task})
+            await _until(lambda: chat_runner.held() == 0)
+            after = await preview(second)
+            # Its usage is in the rows now, and still leaves no room for a second send.
+            assert after["day_held"] == 0 and 0 < after["day_used"] <= budget and after["would_exceed"] is True
+            # A refused send holds nothing after it.
+            r, _ = await _send(env, second, "Go")
+            assert r.status_code == 409 and chat_runner.held() == 0
+
+    run(scenario())
+
+
 def _slow_reply() -> Reply:
     return Reply(text="word " * 200, chunk_size=5, chunk_delay=0.02)
 

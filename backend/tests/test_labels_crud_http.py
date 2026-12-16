@@ -47,6 +47,9 @@ def test_duplicate_name_is_409_case_insensitively(tmp_path):
             assert r.status_code == 409, r.text
             # And whitespace does not buy a second one either.
             assert (await _create(env, name="  reject  ")).status_code == 409
+            # Folded in Python: SQLite's `lower()` folds ASCII only, and let these two in.
+            assert (await _create(env, name="Über")).status_code == 201
+            assert (await _create(env, name="über")).status_code == 409
 
     run(scenario())
 

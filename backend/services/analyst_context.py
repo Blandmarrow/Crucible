@@ -837,16 +837,24 @@ def render_tool_result(
 def _sent_then(m: ChatMessage) -> set[str]:
     """The categories an assistant reply's context carried. A reply with no manifest is
     taken to have seen everything but images, which no reply could see before batch F,
-    so it is withheld unless every other category is on now."""
+    so it is withheld unless every other category is on now.
+
+    With the categories of the earlier replies its history carried
+    (`history_categories`): a reply can restate what one of those quoted from a tool, and
+    its own context never held it. Asked to "say that again", the reply after a
+    `get_image` repeated the image's prompt with no `prompts` of its own, and went out
+    after Prompts was turned off while the reply it copied was withheld (the final review
+    of 2026-12-16). A reply stored before then has no such list and is read as before."""
     manifest = m.context_manifest
     if not manifest:
         return set(PRIVACY_CATEGORIES) - {"images"}
-    return {c for c, v in (manifest.get("categories") or {}).items() if (v or {}).get("sent")}
+    own = {c for c, v in (manifest.get("categories") or {}).items() if (v or {}).get("sent")}
+    return own | set(manifest.get("history_categories") or [])
 
 
 def _history(
     messages: list[ChatMessage], budget: int, privacy: dict[str, bool], floor: int = HISTORY_FLOOR_MESSAGES,
-    lines: dict[int, str] | None = None,
+    lines: dict[int, str] | None = None, carried: set[str] | None = None,
 ) -> tuple[list[ContextMessage], int, int, int]:
     """The conversation, newest first within `budget` characters, the newest `floor`
     usable messages whatever their size, then put back in order with same-role
@@ -858,7 +866,9 @@ def _history(
     would otherwise carry them past the toggle, or past a switch to a billed provider.
     The user's own turns are kept as typed, with `lines[id]` added under a message that
     has one: Crucible's line naming its attached images (batch F2).
-    Returns (messages, kept, dropped, withheld).
+    Returns (messages, kept, dropped, withheld). `carried`, when given, is filled with
+    the categories of every reply that went out as written (`_sent_then`), for the new
+    reply's manifest: an argument, not a fifth value, so no caller's unpacking changes.
     """
     now_off = {c for c, on in privacy.items() if not on}
     usable = [
@@ -895,6 +905,10 @@ def _history(
         else:
             out.append(ContextMessage(role=m.role, content=text))
     withheld = sum(1 for m in kept if id(m) in withheld_ids)
+    if carried is not None:
+        for m in kept:
+            if m.role == "assistant" and id(m) not in withheld_ids:
+                carried |= _sent_then(m)
     return out, len(kept), len(usable) - len(kept), withheld
 
 
@@ -1092,9 +1106,10 @@ async def build_context(
     if draft_line:
         draft = draft + "\n\n" + draft_line if draft.strip() else draft_line
     pending = bool(draft.strip())
+    carried: set[str] = set()
     history, kept, dropped, withheld = _history(
         history_rows, sizing.history_chars - (len(draft) if pending else 0), privacy,
-        floor=HISTORY_FLOOR_MESSAGES - (1 if pending else 0), lines=lines,
+        floor=HISTORY_FLOOR_MESSAGES - (1 if pending else 0), lines=lines, carried=carried,
     )
     messages = [ContextMessage(role="system", content=system), *history]
     if draft.strip():
@@ -1130,6 +1145,7 @@ async def build_context(
         history_messages=kept,
         history_dropped=dropped,
         history_withheld=withheld,
+        history_categories=sorted(carried),
         total_chars=total_chars,
         estimated_tokens=math.ceil(total_chars / CHARS_PER_TOKEN) + len(pixels) * IMAGE_TOKENS,
         history_budget_chars=sizing.history_chars,

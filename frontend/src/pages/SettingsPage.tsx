@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import toast from "react-hot-toast";
 import { apiErrorDetail } from "../utils/apiError";
@@ -132,6 +132,16 @@ const FIELDS: ThresholdField[] = [
   },
 ];
 
+/** The form after the server's row changed from `before` to `now`: each field the user
+ *  has edited (it differs from what the form was filled from) is kept, the rest follow. */
+function followServer(form: Thresholds, before: Thresholds, now: Thresholds): Thresholds {
+  const next: Record<string, unknown> = { ...now };
+  for (const key of Object.keys(form) as (keyof Thresholds)[]) {
+    if (form[key] !== before[key]) next[key] = form[key];
+  }
+  return next as unknown as Thresholds;
+}
+
 export default function SettingsPage() {
   const qc = useQueryClient();
   const [form, setForm] = useState<Thresholds>(DEFAULTS);
@@ -193,13 +203,23 @@ export default function SettingsPage() {
     staleTime: 60_000,
   });
 
+  // The first load fills the form. After that a field follows the server only while the
+  // user has not edited it. Taking the whole row each time it changed threw unsaved edits
+  // away: Settings → Analyst saves into this same query from its own sections, so a budget
+  // saved there emptied an unsaved threshold on another tab, with no warning.
+  const filledFrom = useRef<Thresholds | null>(null);
   useEffect(() => {
-    if (thresholds) setForm(thresholds);
+    if (!thresholds) return;
+    const before = filledFrom.current;
+    filledFrom.current = thresholds;
+    setForm((form) => (before ? followServer(form, before, thresholds) : thresholds));
   }, [thresholds]);
 
   const mutation = useMutation({
     mutationFn: settingsApi.updateThresholds,
-    onSuccess: () => {
+    onSuccess: (saved, sent) => {
+      // What was sent shows as the server stored it (a trimmed URL), not as typed.
+      setForm((form) => ({ ...form, ...Object.fromEntries(Object.keys(sent).map((k) => [k, saved[k as keyof Thresholds]])) }));
       qc.invalidateQueries({ queryKey: ["settings", "thresholds"] });
       toast.success("Thresholds saved");
     },

@@ -639,6 +639,42 @@ def test_deleting_the_chat_while_the_job_waits_is_harmless(fake_llm, tmp_path, m
     run(scenario())
 
 
+def test_a_waiting_job_never_runs_the_card_that_took_its_deleted_actions_id(fake_llm, tmp_path, monkeypatch):
+    """`chat_actions.id` is a plain integer key, and SQLite gives a freed id to the next
+    row. A chat deleted while its action's job waits frees its ids; a new chat's reply
+    takes them. The job must not run that card, which nobody confirmed, nor write an
+    outcome on it (the final review of 2026-12-16: it ended `done` with its score job
+    queued)."""
+    calls = _record_score_jobs(monkeypatch)
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds, prov, chat_id = await _setup(env)
+            await _versioning(env, "auto")
+            technical, _ = await _actions_reply(env, chat_id)
+            gate = await _hold_worker(env)
+            r = await _confirm(env, chat_id, technical["id"], 1)
+            assert r.status_code == 200, r.text
+            assert (await env.client.delete(f"{API}/chats/{chat_id}")).status_code == 204
+            second = (await env.client.post(
+                f"{API}/datasets/{ds['id']}/chats", json={"provider_id": prov["id"], "model": ""})).json()["id"]
+            again, _ = await _actions_reply(env, second)
+            # The premise: without the reused id this test proves nothing.
+            assert again["id"] == technical["id"]
+            gate.set()
+            job = await wait_for_job(env, r.json()["job_id"])
+            card = await _action(env, again["id"])
+            assert job["status"] == "completed" and calls == []
+            assert (card.status, card.result, card.error, card.job_id) == ("pending", None, None, None)
+            # And the card still works: it is confirmed and runs as its own.
+            r = await _confirm(env, second, again["id"], 1)
+            assert r.status_code == 200, r.text
+            await wait_for_job(env, r.json()["job_id"])
+            assert (await _action(env, again["id"])).status == "done" and len(calls) == 1
+
+    run(scenario())
+
+
 def test_deleting_the_chat_while_the_snapshot_is_taken_ends_the_job_quietly(fake_llm, tmp_path, monkeypatch):
     """The window the waiting test cannot reach: the job has loaded its action, and the
     chat goes while the snapshot is taken. It ends as a chat deleted while it waited does,

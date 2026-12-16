@@ -384,6 +384,10 @@ class ContextManifest(BaseModel):
     # Earlier replies sent as a placeholder, because their context shared a category
     # that is off now (`analyst_context._history`).
     history_withheld: int = 0
+    # The categories of the earlier replies this context carried as written. A reply may
+    # restate what one of them quoted, so it is withheld on these too
+    # (`analyst_context._sent_then`).
+    history_categories: list[str] = Field(default_factory=list)
     total_chars: int = 0
     # A character estimate (chars / 4); the real count comes from the server's usage.
     estimated_tokens: int = 0
@@ -424,6 +428,9 @@ class BudgetOut(BaseModel):
     chat_used: int
     chat_budget: int
     day_used: int
+    # What billed replies still being written hold of the day's budget: their usage is
+    # recorded only when each ends, and `would_exceed` counts it beside `day_used`.
+    day_held: int = 0
     day_budget: int
     would_exceed: bool
 

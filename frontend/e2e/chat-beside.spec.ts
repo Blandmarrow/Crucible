@@ -83,6 +83,34 @@ test('the sidebar opens beside the routed pane, never over it', async ({ page, r
   await expect(panes.nth(1).getByRole('combobox').first()).toHaveValue('chat')
 })
 
+test('asked for with split view off, the analyst brings the arranged panes back', async ({ page, request }) => {
+  const ds = await createDatasetViaApi(request, `e2e-beside-kept-${Date.now()}`)
+  for (const title of ['First chat', 'Second chat']) {
+    const r = await request.post(`/api/v1/datasets/${ds.id}/chats`, { data: { title } })
+    expect(r.status(), await r.text()).toBe(201)
+  }
+  await page.goto(`/datasets/${ds.id}/gallery`)
+  await page.getByRole('button', { name: 'Open the analyst beside this page' }).click()
+  const panes = page.getByTestId('pane-leaf')
+  await expect(panes).toHaveCount(2)
+  // Three panes: the gallery, the chat on a chosen chat, and Stats split off it.
+  await panes.nth(1).getByRole('button', { name: /^First chat/ }).click()
+  await panes.nth(1).getByTitle('Split horizontal (side by side)').click()
+  await expect(panes).toHaveCount(3)
+  await panes.nth(2).getByRole('combobox').first().selectOption('stats')
+
+  await page.getByTitle('Exit split view').click()
+  await expect(panes).toHaveCount(0)
+  // The arrangement comes back, with the chat pane focused on the chat it was showing:
+  // it used to be replaced by a fresh two-pane split, and the saved layout with it.
+  await page.getByRole('button', { name: 'Open the analyst beside this page' }).click()
+  await expect(panes).toHaveCount(3)
+  await expect(panes.nth(0).getByRole('combobox').first()).toHaveValue('gallery')
+  await expect(panes.nth(1).getByLabel('Chat title')).toHaveValue('First chat')
+  await expect(panes.nth(1)).toHaveAttribute('data-active', 'true')
+  await expect(panes.nth(2).getByRole('combobox').first()).toHaveValue('stats')
+})
+
 test('on the routed chat page the button opens nothing, and the chat carries into split view', async ({ page, request }) => {
   const ds = await createDatasetViaApi(request, `e2e-beside-routed-${Date.now()}`)
   for (const title of ['First chat', 'Second chat']) {

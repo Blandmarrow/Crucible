@@ -389,7 +389,7 @@ export default function TopBar() {
             // `rejects/` folder that may be new, as the gate does (`run_gate` below),
             // and `delete_duplicate_copies` removes rows and regroups the rest, as the
             // Quality page's own resolve does. Actions are rare, so the extra keys cost
-            // little for the three that only queue a job.
+            // little for the five that only queue a job.
             invalidateDatasetContentScope(qc, progress.dataset_id);
             qc.invalidateQueries({ queryKey: ["duplicates", progress.dataset_id] });
           }

@@ -285,6 +285,32 @@ def test_a_reply_that_quoted_a_tool_is_withheld_once_its_category_is_off(fake_ll
     run(scenario())
 
 
+def test_a_reply_that_restates_a_quoted_tool_is_withheld_with_it(fake_llm, tmp_path):
+    """The reply after a tool reply calls no tool, and its own context sends no captions:
+    asked to "say that again", it repeats them from the history. Its manifest carries the
+    earlier reply's categories (`history_categories`), so the history rule withholds both.
+    It used to go out as written, after the reply it copied was withheld (the final review
+    of 2026-12-16)."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            _ds, _p, chat_id = await _setup(env, captions=False, privacy=SHARE_ALL)
+            fake_llm.replies.append(_call("sample_captions"))
+            await _send(env, chat_id, "Show me captions")
+            _r, events = await _send(env, chat_id, "Say that again, shorter")
+            async with env.Session() as db:
+                again = await db.get(ChatMessage, events[-1][1]["id"])
+            assert again.context_manifest["categories"]["captions"]["sent"] is False
+            assert "captions" in again.context_manifest["history_categories"]
+
+            await env.client.patch(f"{API}/chats/{chat_id}", json={"privacy": {**SHARE_ALL, "captions": False}})
+            preview = (await env.client.post(f"{API}/chats/{chat_id}/preview-context", json={})).json()
+            assert preview["manifest"]["history_withheld"] == 2
+            # A reply written now carries neither, so it is clean of captions.
+            assert "captions" not in preview["manifest"]["history_categories"]
+
+    run(scenario())
+
+
 def test_cancel_and_resume_in_the_second_round(fake_llm, tmp_path):
     async def scenario():
         async with api_env(tmp_path) as env:

@@ -53,7 +53,7 @@ function findLeaf(tree: PaneTree, id: string): PaneLeaf | null {
   return findLeaf(tree.children[0], id) ?? findLeaf(tree.children[1], id);
 }
 
-function firstLeafId(tree: PaneTree): string {
+export function firstLeafId(tree: PaneTree): string {
   if (tree.type === "leaf") return tree.id;
   return firstLeafId(tree.children[0]);
 }
@@ -209,7 +209,7 @@ export const usePaneStore = create<PaneStore>((set, get) => ({
 
   openBeside: (fromPaneId, view) => {
     const s = get();
-    if (!s.enabled) {
+    if (!s.enabled && s.layout.type === "leaf") {
       // The left pane is a placeholder: RouteSyncer fills it from the route as split
       // view turns on, so the page that asked stays where it was.
       const leaf = makeLeaf(view);
@@ -220,6 +220,12 @@ export const usePaneStore = create<PaneStore>((set, get) => ({
       });
       return leaf.id;
     }
+    // Split view off over panes the user arranged: the toggle only flips `enabled` and
+    // keeps them, so this does too. They come back as they were, and the view opens
+    // beside the first pane as it does with split view on. A fresh two-pane layout here
+    // threw the arrangement away, and the save overwrote it 250 ms later. RouteSyncer
+    // gives the first pane the routed page as `enabled` turns on.
+    if (!s.enabled) set({ enabled: true });
     // From outside any pane (the sidebar), "this page" is the routed one: the first pane.
     const routed = firstLeafId(s.layout);
     const from = fromPaneId && findLeaf(s.layout, fromPaneId) ? fromPaneId : routed;
@@ -243,10 +249,10 @@ function replaceLeaf(tree: PaneTree, id: string, f: (leaf: PaneLeaf) => PaneTree
   return { ...tree, children: [replaceLeaf(tree.children[0], id, f), replaceLeaf(tree.children[1], id, f)] };
 }
 
-/** The first leaf for which `match` holds, in reading order. */
-export function findLeafWhere(tree: PaneTree, match: (view: PaneView) => boolean): PaneLeaf | null {
-  if (tree.type === "leaf") return match(tree.view) ? tree : null;
-  return findLeafWhere(tree.children[0], match) ?? findLeafWhere(tree.children[1], match);
+/** The first leaf for which `match` holds, in reading order, `skipId`'s aside. */
+export function findLeafWhere(tree: PaneTree, match: (view: PaneView) => boolean, skipId?: string): PaneLeaf | null {
+  if (tree.type === "leaf") return tree.id !== skipId && match(tree.view) ? tree : null;
+  return findLeafWhere(tree.children[0], match, skipId) ?? findLeafWhere(tree.children[1], match, skipId);
 }
 
 // ── Persistence ───────────────────────────────────────────────────────────────

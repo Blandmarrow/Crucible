@@ -75,7 +75,8 @@ async def _record_usage(cfg, response, estimate_in: int) -> None:
     estimated = tokens_in is None or tokens_out is None
     async with AsyncSessionLocal() as s:
         s.add(LlmUsage(
-            day=chat_runner.local_day(), chat_id=None, message_id=None, provider_id=cfg.id,
+            day=chat_runner.local_day(), chat_id=None, message_id=None,
+            provider_id=await chat_runner.live_provider_id(s, cfg.id),
             tokens_in=tokens_in if tokens_in is not None else estimate_in,
             tokens_out=tokens_out if tokens_out is not None else 1,
             estimated=estimated, billed=cfg.billed,

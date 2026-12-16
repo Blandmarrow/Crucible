@@ -12,7 +12,8 @@ against (the block, the registry, preview and confirm, the snapshot setting), an
 
 `_job` builds the `analyst_action` job's coroutine. In order:
 
-1. The chat gone (deleted while the job waited) ends it quietly. Versioning turned off
+1. The chat gone (deleted while the job waited) ends it quietly, and so does a row that
+   is not this job's (below). Versioning turned off
    since, or the finding gone, ends the action with nothing done. So does work an earlier
    action already handed to a job (§ Two actions on one finding), and so does a stop
    (§ Stopping the job).
@@ -45,6 +46,17 @@ Those are the two keys the Logs page's amber line reads (`docs/dev/frontend/jobs
 without them the job list showed a clean success for a delete that left files behind
 (PM-023). It runs after `_end` and cannot fail the job: the action's row already holds the
 outcome.
+
+**The job runs only the row its own confirm claimed** (`_is_this_jobs`: the id, with
+`status == "running"` and `job_id` this job's). `chat_actions.id` is a plain integer key,
+and SQLite gives the highest freed id to the next row. A chat deleted while its action's
+job waited frees its ids, and the next reply's actions, in any chat, take them. Loaded by
+id alone, the job found a `pending` card nobody had confirmed, ran it, and wrote `done` on
+it (the final review of 2026-12-16;
+`docs/dev/postmortems/PM-039-a-reused-rowid-named-another-chats-action.md`). So `_attempt`
+returns as for a deleted chat unless the row is its own, the two conditional `UPDATE`s in
+step 2 match on the pair, and so does `_end`: no path writes on a row by its id alone. A new
+write from the job goes through `_is_this_jobs` too.
 
 ## Stopping the job
 

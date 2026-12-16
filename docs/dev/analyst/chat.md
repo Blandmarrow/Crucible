@@ -175,6 +175,17 @@ billed provider, would still send them through the history. The test is the repl
 manifest is treated as having seen every category but `images`, which no reply could see
 before batch F (`_sent_then`). The user's own turns are kept as typed.
 
+**The rule follows a quote through a later reply.** A reply's manifest also lists
+`history_categories`: every category of the earlier replies its context carried as written
+(`_history`'s `carried`), and `_sent_then` counts them with its own. Without that, a reply
+that restates what an earlier one quoted from a tool was marked clean: `prompts` and
+`sources` have no context section, and neither has an image seen through `view_images` or
+an attachment, so the reply after a `get_image`, asked to "say that again", carried the
+prompt with no `prompts` of its own, and went out after Prompts was turned off while the
+reply it copied was withheld (the final review of 2026-12-16). A withheld reply is not
+carried, so it passes nothing on, and a reply stored before this has no list and is read as
+before.
+
 **"Since your last reply"** diffs the newest reply the model wrote (an `error` row is
 skipped) against now: "images 130 → 100; blurry 30 → 0 (resolved)". It reads that reply's
 `findings_summary` and `image_count`. They are a `numbers` fact, so a reply sent without

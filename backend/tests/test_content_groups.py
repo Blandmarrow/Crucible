@@ -90,8 +90,13 @@ def test_group_by_count_is_deterministic_and_finds_the_planted_clusters():
     x = np.stack([np.frombuffer(_planted(rng, c), np.float16).astype(np.float32) for c in truth])
     ids = [f"{i:04d}" for i in range(len(x))]
     caps = [CAPTIONS[c] for c in truth]
-    one = content_grouping.group_by_count(ids, x, caps)
-    assert one == content_grouping.group_by_count(ids, x, caps)
+    # A copy each: `group_by_count` normalises its vectors in place, so a second call on
+    # the same array got vectors normalised twice, a few ulps off the first call's. One
+    # cosine then rounded to 0.96592 against 0.96593 on the Windows CI runner, and this
+    # failed there alone (the manual run of 2026-12-16). The app reads its vectors fresh
+    # for every grouping, so only this test ever passed one array twice.
+    one = content_grouping.group_by_count(ids, x.copy(), caps)
+    assert one == content_grouping.group_by_count(ids, x.copy(), caps)
     assert one["k"] == 3
     assert [g["size"] for g in one["groups"]] == list(SIZES)
     for g, c in zip(one["groups"], range(3)):

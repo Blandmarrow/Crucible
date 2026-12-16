@@ -141,7 +141,13 @@ dataset.
 `openBeside(fromPaneId, view)` is the store's "show this next to that" action: the
 neighbouring pane (`neighbourLeafId`) when there is one, otherwise a new pane split off
 `fromPaneId` at 62/38, and with split view off it turns it on with a placeholder left pane
-that `RouteSyncer` fills from the route. It returns the pane it used. **It never uses the
+that `RouteSyncer` fills from the route. That placeholder is only for a layout of one pane:
+panes the user arranged before turning split view off are kept by the toggle, so they come
+back as they were and the view opens beside the first of them, as with split view on. A
+fresh two-pane split there threw the arrangement away, and the save overwrote it 250 ms
+later (the final review of 2026-12-16). `useOpenChatBeside` looks through those kept panes
+for the dataset's chat too, the first pane's aside, since the route is about to take that
+one. It returns the pane it used. **It never uses the
 first pane**: the sidebar drives that one, so anything opened there would be replaced by
 the next click. With no `fromPaneId` (a caller outside any pane, like the sidebar) it opens
 beside the first pane, not the active one; a neighbour that is the first pane means a split

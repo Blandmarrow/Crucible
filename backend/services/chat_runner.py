@@ -33,6 +33,7 @@ event or a stored row; an error message is scrubbed of it. See docs/dev/analyst/
 """
 import asyncio
 import contextlib
+import itertools
 import json
 import logging
 import math
@@ -148,6 +149,8 @@ class _Run:
     # The stored tool calls so far, as `ToolCallOut` payloads, for a listener that joins
     # mid-reply.
     tool_calls: list[dict] = field(default_factory=list)
+    # This send's hold on the daily budget (`_hold`), None for a provider that is not billed.
+    hold: int | None = None
 
     @property
     def text(self) -> str:
@@ -221,16 +224,48 @@ async def billed_used(db: AsyncSession, *, chat_id: str | None = None) -> int:
     return int(await db.scalar(select(total).where(where, LlmUsage.billed.is_(True))) or 0)
 
 
-async def budget_status(db: AsyncSession, chat: Chat, provider: OpenAIProvider | None, estimate: int) -> BudgetOut:
+# The estimates of billed sends still in flight. A reply records its usage only when its
+# call ends, so until then the rows say nothing of it: two chats on one billed provider,
+# sent together, each passed the daily budget's check on the same room and went past it
+# between them (the final review of 2026-12-16). A send holds its estimate from before
+# its check until its task is done, and every other check counts the holds. In memory
+# only: a restart ends the replies in flight with it. The chat's own budget needs none,
+# since a chat writes one reply at a time. A caption check or look-for job is not held:
+# it records each call as it ends, so only its calls in flight are unseen.
+_holds: dict[int, int] = {}
+_hold_ids = itertools.count(1)
+
+
+def _hold(estimate: int) -> int:
+    key = next(_hold_ids)
+    _holds[key] = estimate
+    return key
+
+
+def _release(key: int | None) -> None:
+    if key is not None:
+        _holds.pop(key, None)
+
+
+def held(own: int | None = None) -> int:
+    """Tokens held for billed replies still being written, `own`'s aside."""
+    return sum(estimate for key, estimate in _holds.items() if key != own)
+
+
+async def budget_status(
+    db: AsyncSession, chat: Chat, provider: OpenAIProvider | None, estimate: int, *, own_hold: int | None = None,
+) -> BudgetOut:
     """Where this chat and today stand against the budgets, for a send of about
-    `estimate` tokens. Only billed providers meet them; billed usage alone counts."""
+    `estimate` tokens. Only billed providers meet them; billed usage alone counts, with
+    what other sends in flight hold (`_hold`) beside the day's."""
     settings = await get_thresholds(db)
     billed = provider is not None and provider_is_billed(provider)
     chat_used = await billed_used(db, chat_id=chat.id)
     day_used = await billed_used(db)
+    day_held = held(own_hold)
     over = billed and (
         chat_used + estimate > settings.analyst_chat_budget_tokens
-        or day_used + estimate > settings.analyst_daily_budget_tokens
+        or day_used + day_held + estimate > settings.analyst_daily_budget_tokens
     )
     return BudgetOut(
         billed=billed,
@@ -238,9 +273,27 @@ async def budget_status(db: AsyncSession, chat: Chat, provider: OpenAIProvider |
         chat_used=chat_used,
         chat_budget=settings.analyst_chat_budget_tokens,
         day_used=day_used,
+        day_held=day_held,
         day_budget=settings.analyst_daily_budget_tokens,
         would_exceed=over,
     )
+
+
+def _held_words(day_held: int) -> str:
+    return f" (and {day_held:,} more held for replies still being written)" if day_held else ""
+
+
+async def live_provider_id(s: AsyncSession, provider_id: str | None) -> str | None:
+    """`provider_id` for an `llm_usage` row: None once the provider is gone.
+
+    The column is a foreign key and foreign keys are enforced, so a provider deleted
+    while its call ran failed the insert: the call was billed, no row recorded it, the
+    budgets under-counted, and the chat stored a reply that had arrived whole as "could
+    not save this reply" (the final review of 2026-12-16). `billed` is on the row itself,
+    so one with no provider still counts."""
+    if provider_id is None:
+        return None
+    return await s.scalar(select(OpenAIProvider.id).where(OpenAIProvider.id == provider_id))
 
 
 def send_estimate(input_tokens: int, provider: OpenAIProvider | None) -> int:
@@ -351,14 +404,31 @@ async def _start(
     # anything is stored.
     image_ids, _gone = await analyst_images.check_attachable(db, chat.dataset_id, image_ids)
     preview = await build_context(db, chat, draft=content, window=window, draft_images=image_ids)
-    budget = await budget_status(db, chat, provider, send_estimate(preview.manifest.estimated_tokens, provider))
-    if budget.would_exceed:
-        raise HTTPException(409, (
-            f"This message could use up to about {budget.estimate:,} tokens, which would pass a budget: "
-            f"this chat has used {budget.chat_used:,} of {budget.chat_budget:,}, and today's chats "
-            f"{budget.day_used:,} of {budget.day_budget:,}. Raise the budgets in Settings → Analyst, "
-            f"or use a provider that is not billed."
-        ))
+    estimate = send_estimate(preview.manifest.estimated_tokens, provider)
+    # Held before the check, with no await between: of two sends at once, the second
+    # sees the first's hold whichever way their checks interleave (`_hold`).
+    hold = _hold(estimate) if provider_is_billed(provider) else None
+    try:
+        budget = await budget_status(db, chat, provider, estimate, own_hold=hold)
+        if budget.would_exceed:
+            raise HTTPException(409, (
+                f"This message could use up to about {budget.estimate:,} tokens, which would pass a budget: "
+                f"this chat has used {budget.chat_used:,} of {budget.chat_budget:,}, and today's chats "
+                f"{budget.day_used:,} of {budget.day_budget:,}{_held_words(budget.day_held)}. Raise the "
+                f"budgets in Settings → Analyst, or use a provider that is not billed."
+            ))
+        return await _begin(db, chat, content, provider, model, image_ids, window, hold)
+    except BaseException:
+        # Nothing was sent: the run that would have released the hold never started.
+        _release(hold)
+        raise
+
+
+async def _begin(
+    db: AsyncSession, chat: Chat, content: str, provider: OpenAIProvider, model: str, image_ids: list[str],
+    window: int | None, hold: int | None,
+) -> _Run:
+    """Store both rows and start the call, once `_start` has let the send through."""
     next_seq = int(await db.scalar(
         select(func.coalesce(func.max(ChatMessage.seq), -1)).where(ChatMessage.chat_id == chat.id)
     )) + 1
@@ -393,11 +463,14 @@ async def _start(
     await db.commit()
 
     cfg = provider_snapshot(provider)
-    run = _Run(chat_id=chat.id, dataset_id=chat.dataset_id, message_id=reply.id, user_message_id=user_msg.id)
+    run = _Run(chat_id=chat.id, dataset_id=chat.dataset_id, message_id=reply.id, user_message_id=user_msg.id,
+               hold=hold)
     _runs[reply.id] = run
     run.task = asyncio.create_task(
         _execute(run, cfg, model, messages, built.tools, built.privacy, window, built.sizing,
                  images_ok=built.images_ok))
+    # However the task ends, and after its usage is recorded: the rows speak for it then.
+    run.task.add_done_callback(lambda _task: _release(hold))
     return run
 
 
@@ -446,13 +519,16 @@ async def _budget_stop(run: _Run, cfg: _Provider, chars: int) -> str | None:
         settings = await get_thresholds(s)
         chat_used = await billed_used(s, chat_id=run.chat_id)
         day_used = await billed_used(s)
+    # Other sends' holds count; this one's own covered its first call, now recorded.
+    day_held = held(run.hold)
     if (chat_used + estimate <= settings.analyst_chat_budget_tokens
-            and day_used + estimate <= settings.analyst_daily_budget_tokens):
+            and day_used + day_held + estimate <= settings.analyst_daily_budget_tokens):
         return None
     return (
         f"The reply stopped before its next step, which could use about {estimate:,} tokens: this chat "
         f"has used {chat_used:,} of {settings.analyst_chat_budget_tokens:,}, and today's chats {day_used:,} "
-        f"of {settings.analyst_daily_budget_tokens:,}. Raise the budgets in Settings → Analyst."
+        f"of {settings.analyst_daily_budget_tokens:,}{_held_words(day_held)}. Raise the budgets in "
+        f"Settings → Analyst."
     )
 
 
@@ -464,7 +540,8 @@ async def _record_round(run: _Run, cfg: _Provider, tokens: tuple[int, int, bool]
     tokens_in, tokens_out, estimated = tokens
     async with AsyncSessionLocal() as s:
         s.add(LlmUsage(
-            day=local_day(), chat_id=run.chat_id, message_id=run.message_id, provider_id=cfg.id,
+            day=local_day(), chat_id=run.chat_id, message_id=run.message_id,
+            provider_id=await live_provider_id(s, cfg.id),
             tokens_in=tokens_in, tokens_out=tokens_out, estimated=estimated, billed=cfg.billed,
         ))
         await s.commit()
@@ -815,7 +892,7 @@ async def _finish(
                 day=local_day(),
                 chat_id=run.chat_id if msg is not None else None,
                 message_id=run.message_id if msg is not None else None,
-                provider_id=cfg.id, tokens_in=tokens_in, tokens_out=tokens_out,
+                provider_id=await live_provider_id(s, cfg.id), tokens_in=tokens_in, tokens_out=tokens_out,
                 estimated=estimated, billed=cfg.billed,
             ))
             # Usage before the reply: a failure writing the reply must not lose it.

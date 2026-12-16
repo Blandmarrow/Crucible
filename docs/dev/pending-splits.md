@@ -88,3 +88,22 @@ deletes its entry below and adds a paragraph to the top of that record.
   images onto subfolders refers to "§ Dragging a subfolder onto another" and the chat step,
   and those pointers become cross-file. The hub's `GalleryPage.tsx` row names
   `drag-drop.md` "for the `DndContext` and every drop".
+
+## docs/dev/analyst/sending.md
+
+- **Moves:** § The context window (about 840 words) to one new file; § Budgets and § One
+  limit per provider, shared with captioning (about 750 words together) to another. That
+  leaves about 2,100.
+- **New file:** docs/dev/analyst/context-window.md and docs/dev/analyst/budgets.md, each with
+  a row in `docs/dev/analyst.md`'s routing table (the analyst family is hubbed, so no CLAUDE.md
+  row)
+- **Why here:** 3,711 words on 2026-12-16, after the final review's fixes added the budget
+  hold and the usage row that outlives its provider to § Budgets. The window is
+  `context_window.py`, a module of its own that the preview and the notes rail also read;
+  what a send may spend and how many run at once is `budget_status`, `_hold` and
+  `llm_limiter`. What stays is the send itself: its order, the call, events, cancel.
+- **Watch for:** `docs/dev/analyst/chat.md` points at § The context window three times, and
+  `docs/dev/captioning/jobs.md` § Requests in flight at § One limit per provider; the hub's
+  rows for `context_window.py` and `llm_limiter.py` move with them. § The order of a send
+  refers to "a provider slot (below)" and "a budget (409, below)", which become cross-file.
+  § Tests lists the budget and limiter tests in one bullet list: split it by file.

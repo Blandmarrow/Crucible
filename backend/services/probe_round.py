@@ -39,7 +39,8 @@ async def _record_usage(cfg, result: StreamResult | None, prompt_chars: int, tex
         tokens_out = chat_runner.estimate_tokens(len(text))
     async with AsyncSessionLocal() as s:
         s.add(LlmUsage(
-            day=chat_runner.local_day(), chat_id=None, message_id=None, provider_id=cfg.id,
+            day=chat_runner.local_day(), chat_id=None, message_id=None,
+            provider_id=await chat_runner.live_provider_id(s, cfg.id),
             tokens_in=tokens_in, tokens_out=tokens_out, estimated=estimated, billed=cfg.billed,
         ))
         await s.commit()

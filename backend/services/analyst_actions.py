@@ -2059,8 +2059,8 @@ async def _sample_ids(db: AsyncSession, dataset_id: str, action: Action, s: Scop
     """A pending card's thumbnails, without the full id list a preview would otherwise
     read every time any job ends (up to the id cap, for 12 pictures): every image of an
     image scope (at most `MAX_SCOPE_IMAGES`), else the first `SAMPLE_IDS` of the filter,
-    shown even past the cap. An action with its own `scope_ids` (the duplicate delete,
-    `remove_label`) reads its own list."""
+    shown even past the cap. An action with its own `scope_ids` (`upscale`, `remove_label`,
+    the caption edits) reads its own list."""
     if n <= 0:
         return []
     if s.kind == "images":
@@ -2374,9 +2374,11 @@ async def undo(db: AsyncSession, chat: Chat, a: ChatAction) -> ChatAction:
 # --- The job -----------------------------------------------------------------------------
 
 
-async def _end(action_id: int, status: str, *, result: dict | None = None, error: str | None = None) -> None:
+async def _end(action_id: int, job_id: str, status: str, *, result: dict | None = None,
+               error: str | None = None) -> None:
     """Record the action's outcome from a fresh session, whatever the job's session
-    went through."""
+    went through. Only on the row this job was confirmed for (`_is_this_jobs`): an id
+    alone may by now name another chat's card."""
     from backend.database import AsyncSessionLocal
 
     async with AsyncSessionLocal() as s:
@@ -2385,8 +2387,18 @@ async def _end(action_id: int, status: str, *, result: dict | None = None, error
             values["result"] = result
         if error is not None:
             values["error"] = error[:500]
-        await s.execute(update(ChatAction).where(ChatAction.id == action_id).values(**values))
+        await s.execute(update(ChatAction).where(*_is_this_jobs(action_id, job_id)).values(**values))
         await s.commit()
+
+
+def _is_this_jobs(action_id: int, job_id: str) -> tuple:
+    """The row `job_id` was confirmed for, and no other. `chat_actions.id` is a plain
+    integer key, and SQLite gives the highest freed id to the next row: a chat deleted
+    while its action's job waited frees its ids, and the next reply's actions take them. The
+    id alone then names a card nobody confirmed, in whatever chat got it (the final review
+    of 2026-12-16). Confirm writes `job_id` in the commit that queues the job, so the pair
+    names one confirm."""
+    return (ChatAction.id == action_id, ChatAction.job_id == job_id)
 
 
 def _job(action_id: int, title: str, *, snapshot: bool = True):
@@ -2407,10 +2419,10 @@ def _job(action_id: int, title: str, *, snapshot: bool = True):
             outcome = await _attempt(action_id, title, job_id, snapshot)
         except (HTTPException, _Refused) as e:
             message = str(e.detail) if isinstance(e, HTTPException) else str(e)
-            await _end(action_id, "failed", error=message)
+            await _end(action_id, job_id, "failed", error=message)
             raise RuntimeError(message) from e
         except _Stopped as e:
-            await _end(action_id, "failed", error=str(e))
+            await _end(action_id, job_id, "failed", error=str(e))
             # The queue's own word for a job that stopped when asked: it records
             # `cancelled`, or `failed` with its interrupted message at shutdown.
             raise asyncio.CancelledError() from e
@@ -2419,11 +2431,11 @@ def _job(action_id: int, title: str, *, snapshot: bool = True):
             # `running` until the next startup's sweep.
             stopped = STOPPED_MSG if snapshot else STOPPED_NO_SNAPSHOT_MSG
             message = stopped if isinstance(e, asyncio.CancelledError) else (str(e) or type(e).__name__)
-            await asyncio.shield(_end(action_id, "failed", error=message))
+            await asyncio.shield(_end(action_id, job_id, "failed", error=message))
             raise
         if outcome is None:
-            return  # the chat was deleted while the job waited
-        await _end(action_id, outcome.status, result=outcome.result, error=outcome.error)
+            return  # the chat was deleted while the job waited, or its card is not this job's
+        await _end(action_id, job_id, outcome.status, result=outcome.result, error=outcome.error)
         if outcome.status == "partial":
             await _note_partial(job_id, outcome)
         if outcome.status == "failed":
@@ -2463,7 +2475,12 @@ async def _attempt(action_id: int, title: str, job_id: str, snapshot: bool) -> O
 
     async with AsyncSessionLocal() as s:
         a = await s.get(ChatAction, action_id)
-        msg = await s.get(ChatMessage, a.message_id) if a is not None else None
+        # Not `a is None` alone: a deleted chat's ids are given out again, so the row
+        # under this id may be another chat's card, pending and never confirmed
+        # (`_is_this_jobs`). Only the row confirm claimed for this job runs.
+        if a is None or a.status != "running" or a.job_id != job_id:
+            return None
+        msg = await s.get(ChatMessage, a.message_id)
         chat = await s.get(Chat, msg.chat_id) if msg is not None else None
         if chat is None:
             return None
@@ -2495,7 +2512,7 @@ async def _attempt(action_id: int, title: str, job_id: str, snapshot: bool) -> O
                 # deleted while the job got going; with no snapshot, the same probe, so a
                 # card that no longer exists runs nothing (no paid caption run, no move).
                 alive = await s.execute(
-                    update(ChatAction).where(ChatAction.id == action_id).values(updated_at=datetime.utcnow())
+                    update(ChatAction).where(*_is_this_jobs(action_id, job_id)).values(updated_at=datetime.utcnow())
                     .execution_options(synchronize_session=False)
                 )
                 await s.commit()
@@ -2516,7 +2533,7 @@ async def _attempt(action_id: int, title: str, job_id: str, snapshot: bool) -> O
                 # "0 rows matched". It ends as a chat deleted while the job waited does,
                 # quietly and with nothing done; the snapshot it already took stays.
                 stored = await s.execute(
-                    update(ChatAction).where(ChatAction.id == action_id).values(version_id=version.id)
+                    update(ChatAction).where(*_is_this_jobs(action_id, job_id)).values(version_id=version.id)
                     .execution_options(synchronize_session=False)
                 )
                 await s.commit()

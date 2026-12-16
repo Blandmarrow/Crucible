@@ -71,8 +71,14 @@ repeating because each is the kind of thing a later change would undo:
   only on the live path, never in a helper-level unit test. Every read is an
   explicit `select(ImageLabel...)` through `services/label_service.py`.
 
-Case-insensitive name uniqueness is enforced in the router
-(`func.lower(Label.name) == body.name.lower()` → 409). The column's `unique=True`
+Case-insensitive name uniqueness is enforced in `label_service.assert_label_name_free`,
+which reads the vocabulary and compares by `casefold()` in Python (→ 409);
+`label_by_name`, which the analyst's label actions and look for's "Add as label" find a
+label through, folds the same way. Not by SQLite's `lower()`, which folds ASCII only:
+"Überprüfen" stayed as written in SQL while Python lowered the name asked for, so the
+label never matched itself, `add_label` offered to create it and every Confirm answered
+409 (the final review of 2026-12-16). The index below folds ASCII only too, so it backs
+the rule up for ASCII names and no further. The column's `unique=True`
 backstops an **exact-case** duplicate only — SQLite's default collation is
 case-sensitive — so the case-insensitive backstop is a second, *functional* index,
 `Index("uq_labels_name_lower", func.lower(name), unique=True)`. A functional index

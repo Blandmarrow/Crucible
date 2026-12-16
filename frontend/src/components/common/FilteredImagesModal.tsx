@@ -149,7 +149,9 @@ export default function FilteredImagesModal({
 
   const { data: images = [], isLoading } = useQuery({
     queryKey,
-    queryFn: () => imagesApi.list({ dataset_id: datasetId, limit: 200, ...params, subfolder }),
+    // The prop only when given: spread last as `subfolder: undefined` it replaced a subfolder
+    // inside `params` (a chat filter's), and the list showed every folder's images.
+    queryFn: () => imagesApi.list({ dataset_id: datasetId, limit: 200, ...params, ...(subfolder !== undefined ? { subfolder } : {}) }),
   });
 
   useEffect(() => {

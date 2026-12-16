@@ -230,6 +230,26 @@ comparison uses the most the send could use: the context's estimate plus the pro
 both numbers and where to raise them. `POST /chats/{id}/preview-context` returns the same
 figures as `budget`, so the composer can warn before Send.
 
+**A send in flight holds its estimate against the day** (`_hold`, `held`). A reply records
+its usage only when its call ends, so the rows say nothing of it until then: two chats on
+one billed provider, sent together, each passed the daily check on the same room, and the
+day ended at 3,136 tokens against a budget of 2,623 (the final review of 2026-12-16). The
+hold is taken before the check with no await between, so of two sends at once the second
+sees the first's however their checks interleave; it is released by the run's task ending,
+after its usage is recorded, or at once when the send is refused. `budget_status` adds the
+other sends' holds to the day's total (`BudgetOut.day_held`, named in the 409), and so does
+`_budget_stop` between tool rounds. It is in memory only, since a restart ends the replies
+with it. The chat's own budget needs none: a chat writes one reply at a time. **Known
+limit:** a caption check or look-for job on the same billed provider is not held. It
+records each call as it ends, so only its calls in flight are unseen.
+
+**A usage row outlives its provider** (`live_provider_id`). `llm_usage.provider_id` is an
+enforced foreign key, so a provider deleted while its call ran failed the insert: the call
+was billed and no row recorded it, and the chat stored a reply that had arrived whole as
+"could not save this reply". The row now goes in with no provider, and still counts, since
+`billed` is on the row. The probes and the yes/no calls (`probe_round.py`,
+`yes_no_call.py`) write theirs the same way.
+
 ## Cancel, delete and shutdown
 
 - `POST /chats/{id}/messages/{mid}/cancel` stops the task, waits for it to store the text so

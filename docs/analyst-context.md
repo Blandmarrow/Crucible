@@ -135,4 +135,6 @@ For a billed provider, two token budgets apply: one per chat and one per day, se
 Settings → [Analyst](llm-providers.md#analyst). The line under the message box shows the most the
 next message could use, and how much of each budget is spent. A message that could pass
 either budget is not sent, and the line turns red with both figures and where to raise them. A free provider has no
-budget. Deleting a chat does not give its tokens back to the day.
+budget. Deleting a chat does not give its tokens back to the day. A reply still being written counts against
+the day at the most it could use, so two chats sending at once cannot pass the daily budget between them; the
+figure settles to what it really used when the reply ends.

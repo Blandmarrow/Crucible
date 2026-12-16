@@ -228,6 +228,33 @@ def test_add_creates_the_label_and_undo_deletes_it_when_unused(fake_llm, tmp_pat
     run(scenario())
 
 
+def test_a_label_with_a_non_ascii_capital_is_found_in_any_case(fake_llm, tmp_path):
+    """SQLite's `lower()` folds ASCII only, so "Überprüfen" never matched itself: `add_label`
+    offered to create a label that exists, every Confirm answered 409, and `remove_label`
+    was dropped when stored (the final review of 2026-12-16)."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds, _prov, chat_id = await _setup(env)
+            label_id = await _label(env, "Überprüfen")
+            nums = await _numbers(env, chat_id, ds["id"], ["a.png"])
+            (add,) = await _propose(env, fake_llm, chat_id, f'add_label "überprüfen" images:{nums["a.png"]}')
+            p = await _preview(env, chat_id, add["id"])
+            assert p["detail"]["label_id"] == label_id and p["refusals"] == []
+            assert not any("Creates the new label" in n for n in p["detail"]["notes"])
+            r = await _confirm(env, chat_id, add["id"], 1, detail=p["detail"], snapshot=False)
+            assert r.status_code == 200, r.text
+            assert await _labels_on(env, ds["id"], "Überprüfen") == ["a.png"]
+
+            # Dropped when stored before: no card at all.
+            (remove,) = await _propose(env, fake_llm, chat_id, f'remove_label "ÜBERPRÜFEN" images:{nums["a.png"]}')
+            p = await _preview(env, chat_id, remove["id"])
+            r = await _confirm(env, chat_id, remove["id"], 1, detail=p["detail"], snapshot=False)
+            assert r.status_code == 200, r.text
+            assert await _labels_on(env, ds["id"], "Überprüfen") == []
+
+    run(scenario())
+
+
 def test_undo_takes_back_only_what_the_action_did(fake_llm, tmp_path):
     async def scenario():
         async with api_env(tmp_path) as env:

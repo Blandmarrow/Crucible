@@ -4,7 +4,7 @@
 
 *Index: [decisions.md](../decisions.md). The record: [21-dataset-analyst.md](21-dataset-analyst.md). Phases 3 to 5: [21-dataset-analyst-phases.md](21-dataset-analyst-phases.md).*
 
-These are decision 21's amendments for the follow-up batches of M12: the review of 2026-12-10 that set them (rulings 1 to 9), and the design of each batch about what the chat sees (A, B and C; later F and H), moved word for word out of [21-dataset-analyst.md](21-dataset-analyst.md) on 2026-12-11 when that record outgrew its word budget. The "ruling N" numbers are the ones the code, tests and docs cite, and they have not changed. The batches about what the chat does, actions (D, then E and G), are in [21-dataset-analyst-followup-actions.md](21-dataset-analyst-followup-actions.md).
+These are decision 21's amendments for the follow-up batches of M12: the review of 2026-12-10 that set them (rulings 1 to 9), and the design of each batch about what the chat sees (A, B and C; later F), moved word for word out of [21-dataset-analyst.md](21-dataset-analyst.md) on 2026-12-11 when that record outgrew its word budget. The "ruling N" numbers are the ones the code, tests and docs cite, and they have not changed. The batches about what the chat does, actions (D, then E and G), are in [21-dataset-analyst-followup-actions.md](21-dataset-analyst-followup-actions.md), and batch H, content balance, is in [21-dataset-analyst-content-balance.md](21-dataset-analyst-content-balance.md).
 
 - **2026-12-10, by the user: images, labels, looking for a detail, and the action
   snapshot.** Rulings made in a review of what the chat sees and does, none built yet; the

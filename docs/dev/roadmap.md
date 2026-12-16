@@ -32,20 +32,22 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-15, G2d in review)
+## Next session (updated 2026-12-16, batch H designed)
 
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done, follow-up batches D to H included (ruling 9
 of 2026-12-10).
 
-1. **G2d is PR #262** into `feat/analyst`, from `feat/analyst-g2d`: the "not this" check,
-   the look_for trials and the live check, which end batch G. Merge once CI is green and the
-   Opus review's findings are fixed.
-2. **Then plan batch H with the user**: content balance from the stored embeddings (ruling 6
-   of 2026-12-10), the largest and last follow-up batch before the final PR to `main`.
-3. **Gemma 4 31B has no result** in batch F's trials: retry at a 32k context only with the
+1. **Plan batch H's PRs with the user**, starting with H0 (the boxes) and H1, the
+   measurement: its script, contact sheets and judging. The design is approved, and nothing
+   is built yet: decision 21's batch H amendment
+   (`docs/dev/decisions/21-dataset-analyst-content-balance.md`, PR #263), which holds H1's
+   pass mark.
+   It was reviewed beside a mockup of the Health page's Content section and the gallery's
+   Typical filter: https://claude.ai/artifact/4Fe3YECNXZp5jqVCandkzx.
+2. **Gemma 4 31B has no result** in batch F's trials: retry at a 32k context only with the
    GPU free and the user's go, timing one request first.
-4. **Merge `main` into `feat/analyst` regularly**, with `check_migrations.py` after each;
+3. **Merge `main` into `feat/analyst` regularly**, with `check_migrations.py` after each;
    split `docs/dev/gallery/drag-drop.md` first when next appending to it. Earlier
    blocks: [roadmap-archive/handoff-2026-12-11.md](roadmap-archive/handoff-2026-12-11.md).
 
@@ -317,7 +319,11 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
         #261 into `feat/analyst`, 2026-12-15.
       - [x] G2d, the chat trials, a live check on Gemma 4 31B, the "not this" check on G1's
         glasses-glare images, and the doc audit: PR #262 into `feat/analyst`, 2026-12-15.
-  - [ ] H, content balance from the stored embeddings (ruling 6): the largest, and last.
+  - [ ] H, content balance from the stored embeddings (ruling 6): the largest, and last. Designed
+    with the user on 2026-12-16 (rulings: decision 21's batch H amendment, in
+    `docs/dev/decisions/21-dataset-analyst-content-balance.md`): a measurement first, then a
+    Content section on the Health page; recorded in PR #263 into `feat/analyst`, 2026-12-16.
+    Its PRs are planned next, starting with H0 and H1.
 - [ ] The final PR from `feat/analyst` to `main`, with the user docs complete, after the
   follow-up batches above: re-audit the docs changed since commit `035de0f`, then
   `qa-smoke`, and archive M12 into one Landed line.

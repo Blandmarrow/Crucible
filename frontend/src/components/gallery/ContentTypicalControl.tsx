@@ -22,7 +22,7 @@ export default function ContentTypicalControl({ link, onChange }: {
   });
   if (isNotFound(error)) {
     return (
-      <span data-testid="content-replaced" style={{ fontSize: 12, color: "var(--warn)" }}>
+      <span role="status" data-testid="content-replaced" style={{ fontSize: 12, color: "var(--warn)" }}>
         A regroup replaced this group: open it again from the Health page.
       </span>
     );

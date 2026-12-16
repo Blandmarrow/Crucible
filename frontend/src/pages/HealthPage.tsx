@@ -10,6 +10,7 @@ import { apiErrorDetail } from "../utils/apiError";
 import { formatTimeAgo } from "../utils/duration";
 import FilteredImagesModal from "../components/common/FilteredImagesModal";
 import ContentSection from "../components/health/ContentSection";
+import { contentGroupKeys } from "../api/contentGroups";
 import DismissDialog from "../components/health/DismissDialog";
 import FindingCard from "../components/health/FindingCard";
 import GoalCard from "../components/health/GoalCard";
@@ -68,7 +69,10 @@ function HealthBody({ datasetId }: { datasetId: string }) {
               className="btn sm"
               aria-label="Check again"
               disabled={isFetching}
-              onClick={() => qc.invalidateQueries({ queryKey: ["dataset-health", datasetId] })}
+              onClick={() => {
+                qc.invalidateQueries({ queryKey: ["dataset-health", datasetId] });
+                qc.invalidateQueries({ queryKey: contentGroupKeys.summary(datasetId) });
+              }}
             >
               <RefreshCw size={13} /> Check again
             </button>

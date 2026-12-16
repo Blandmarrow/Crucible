@@ -16,6 +16,12 @@ import { apiErrorDetail } from "../../utils/apiError";
 import { formatTimeAgo } from "../../utils/duration";
 import { encodeFilterLink } from "../../utils/filterLink";
 
+// `filterLink.ts`'s LABEL_MAX is 200; a name of three long tags can pass it, and the link
+// would then be refused whole.
+const chipLabel = (g: ContentGroup) => {
+  const label = `Content: ${contentGroupName(g)}`;
+  return label.length > 200 ? `${label.slice(0, 199)}…` : label;
+};
 const pct = (share: number) => `${(share * 100).toFixed(1)}%`;
 const plural = (n: number, one: string, many: string) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
 
@@ -35,9 +41,11 @@ export default function ContentSection({ datasetId }: { datasetId: string }) {
     mutationFn: () => contentGroupsApi.regroup(datasetId),
     onSuccess: (summary) => {
       qc.setQueryData(key, summary);
-      // Every group of the old grouping is gone: drop the gallery chip's cached lookups,
-      // or the app's 30 s staleTime would keep showing a replaced group as live.
-      qc.removeQueries({ queryKey: contentGroupKeys.groups() });
+      // Every group of the old grouping is gone. The gallery chip's lookups and the
+      // gallery's own queries on a group are refetched, or the app's 30 s staleTime would
+      // keep showing a replaced group, and its old tiles, as live.
+      qc.invalidateQueries({ queryKey: contentGroupKeys.groups() });
+      qc.invalidateQueries({ queryKey: ["images", datasetId] });
     },
     onError: (err) => toast.error(apiErrorDetail(err, "Could not group the images")),
   });
@@ -45,7 +53,7 @@ export default function ContentSection({ datasetId }: { datasetId: string }) {
   const openQuality = () => go(`/datasets/${datasetId}/quality`, { page: "quality", datasetId });
   const openGroup = (g: ContentGroup, typical?: ContentTypical) => {
     const filter = encodeFilterLink({
-      label: `Content: ${contentGroupName(g)}`,
+      label: chipLabel(g),
       spec: { content_group: g.id, ...(typical ? { content_typical: typical } : {}) },
     });
     go(`/datasets/${datasetId}/gallery?filter=${filter}`, { page: "gallery", datasetId, filter });
@@ -119,7 +127,9 @@ function Grouped({ data, onOpenGroup, onOpenQuality }: {
   const changed = data.changed ?? { added: 0, removed: 0, cleared: 0 };
   const changedTotal = changed.added + changed.removed + changed.cleared;
   const live = data.groups.reduce((n, g) => n + g.live_size, 0);
-  const missing = data.image_total - data.with_vector;
+  // Images with no vector and not grouped: an edited member lost its vector but is still
+  // in its group, and the changed-since line counts it as edited.
+  const missing = data.image_total - data.with_vector - changed.cleared;
   const changedParts = [
     changed.added && `${changed.added.toLocaleString()} added`,
     changed.removed && `${changed.removed.toLocaleString()} removed`,
@@ -144,7 +154,7 @@ function Grouped({ data, onOpenGroup, onOpenQuality }: {
             </span>
           )}
         </span>
-        <span style={{ marginLeft: "auto" }}>{plural(data.groups.length, "group", "groups")} · largest first</span>
+        <span style={{ marginLeft: "auto" }}>{plural(data.groups.length, "group", "groups")} · largest first when grouped</span>
       </div>
 
       <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: 8 }}>
@@ -211,18 +221,22 @@ function GroupRow({ g, open, view, onToggle, onView, onOpen }: {
             <span className="mono" data-testid="content-group-count">{plural(g.live_size, "image", "images")}</span>
           </div>
         </div>
-        <div style={{ display: "flex", gap: 4 }} aria-label="Six images near the group's centre">
+        <div role="group" style={{ display: "flex", gap: 4 }} aria-label="Six images near the group's centre">
           {g.most_typical.slice(0, 6).map((id) => <Thumb key={id} id={id} size={30} />)}
         </div>
-        <button className="btn sm" onClick={() => onOpen()} aria-label={`Show in gallery: ${name}`}>Show in gallery</button>
+        {g.live_size > 0 ? (
+          <button className="btn sm" onClick={() => onOpen()} aria-label={`Show in gallery: ${name}`}>Show in gallery</button>
+        ) : (
+          <span style={{ fontSize: 12, color: "var(--fg-mute)" }}>Every image has left this group</span>
+        )}
       </div>
 
-      {open && (
+      {open && g.live_size > 0 && (
         <div id={bodyId} style={{ display: "flex", flexDirection: "column", gap: 10, padding: "10px 0 2px 18px", borderTop: "1px solid var(--line)" }}>
           <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
-            <div className="seg" role="tablist" aria-label="Which images">
-              <button type="button" role="tab" aria-selected={view === "most"} onClick={() => onView("most")}>Most typical</button>
-              <button type="button" role="tab" aria-selected={view === "least"} onClick={() => onView("least")}>Least typical</button>
+            <div className="seg" role="group" aria-label="Which images">
+              <button type="button" aria-pressed={view === "most"} onClick={() => onView("most")}>Most typical</button>
+              <button type="button" aria-pressed={view === "least"} onClick={() => onView("least")}>Least typical</button>
             </div>
             <span style={{ fontSize: 12, color: "var(--fg-mute)" }}>
               {view === "most"

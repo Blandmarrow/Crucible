@@ -140,12 +140,20 @@ the report's: no finding comes of it, and the report's cache key does not includ
 - **No line, badge or judgement on a group's size** (ruling 19), and **no "Ask the analyst"**
   (ruling 18). The intro tells the user to judge a group by its thumbnails, since groups can
   be loose (ruling 16).
+- **The numbers**: "grouped" is the live members; "no CLIP vector" leaves out the members an
+  edit cleared, which "changed since" already counts as edited; the groups keep the order
+  they had when grouped ("largest first when grouped"). A group every image has left shows
+  no Show in gallery and does not open.
 - **Group and Regroup are one mutation**, the `POST`, whose answer is written into the
-  summary's cache. It also **removes every cached group lookup**
-  (`contentGroupKeys.groups()`): the app's 30-second `staleTime` would otherwise keep a
-  replaced group looking live in the gallery chip, which the e2e journey caught.
-- **The summary is not refreshed by image jobs**: its key is under `content-groups`, so
-  "changed since" can lag by the `staleTime` after an edit in another pane.
+  summary's cache. It also **invalidates every group lookup** (`contentGroupKeys.groups()`)
+  **and `["images", datasetId]`**: the app's 30-second `staleTime` would otherwise keep a
+  replaced group, and the gallery's tiles for it, looking live; the e2e journey caught the
+  first, the H2b review the second.
+- **The summary rides `DATASET_CONTENT_SCOPE`** (`constants/queryKeys.ts`), beside the
+  report, since every number in it is a read over the dataset's rows: a delete, an import or
+  an image job's end refreshes it, a pane beside the gallery included. **Check again**
+  refreshes it too. Only `["content-groups", id]` matches the scope; the chip's lookups sit
+  under `["content-groups", "group", …]`.
 
 ## The gallery chip
 
@@ -158,7 +166,12 @@ holds a group, `frontend/src/components/gallery/ContentTypicalControl.tsx` sits 
   chip's spec and resets the page, so the grid, the count, select-all and the saved
   `gallery-state-*` blob all follow it (`docs/dev/gallery/state.md` § The `?filter=` deep link).
 - **A replaced group** answers 404 from `GET /content-groups/groups/{id}`, and the control
-  says so in place of the select; the grid is empty, since the filter matches nothing.
+  says so (`role="status"`) in place of the select; the grid is empty, since the filter
+  matches nothing and the Regroup refetched it.
+- **The chip's label** is cut to `filterLink.ts`'s 200 characters, since three long tags can
+  pass it and the whole link would be refused. And `sanitizeFilterLink` refuses a spec with
+  `content_typical` but no `content_group` (and `look_for_answer` with no `look_for_run`),
+  a 400 that would otherwise leave an empty grid under the chip.
 - **No action picks images to remove** (ruling 9): thinning a crowded group is the gallery's
   ordinary selection and its tools.
 

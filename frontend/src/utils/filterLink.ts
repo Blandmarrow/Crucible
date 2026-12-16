@@ -115,6 +115,10 @@ export function sanitizeFilterLink(raw: unknown, { asChip = false } = {}): Filte
     out[k] = v;
   }
   if (Object.keys(out).length === 0) return null;
+  // A narrowing key without what it narrows is a 400 from `GET /images/`: an empty grid
+  // with the chip on. Refused whole instead, like any link that cannot mean what it says.
+  if (out.content_typical !== undefined && out.content_group === undefined) return null;
+  if (out.look_for_answer !== undefined && out.look_for_run === undefined) return null;
   return { label, spec: out as FilterSpec };
 }
 

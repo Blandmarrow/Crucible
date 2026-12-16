@@ -67,8 +67,8 @@ test('content groups: group on Health, open one in the gallery, narrow it, regro
   // Opened, a row shows both ends of the group and why it has its name.
   await groups.nth(0).locator('button[aria-expanded]').click()
   await expect(groups.nth(0).getByText(/Named from the tags/)).toBeVisible()
-  await groups.nth(0).getByRole('tab', { name: 'Least typical' }).click()
-  await expect(groups.nth(0).getByRole('tab', { name: 'Least typical' })).toHaveAttribute('aria-selected', 'true')
+  await groups.nth(0).getByRole('button', { name: 'Least typical', exact: true }).click()
+  await expect(groups.nth(0).getByRole('button', { name: 'Least typical', exact: true })).toHaveAttribute('aria-pressed', 'true')
 
   // Show in gallery: the group as a link chip, its images only.
   await groups.nth(1).getByRole('button', { name: /^Show in gallery/ }).click()
@@ -77,7 +77,7 @@ test('content groups: group on Health, open one in the gallery, narrow it, regro
   await expect(chip).toContainText('castle')
   const tiles = page.getByTestId('gallery-tile')
   await expect(tiles).toHaveCount(B)
-  for (const name of await tiles.allTextContents()) expect(name).toContain('b')
+  for (const name of await tiles.allTextContents()) expect(name).toMatch(/b\d\d\.png/)
 
   // Typical narrows it to a quarter, ceil(12 / 4) = 3, and back.
   const typical = page.getByTestId('content-typical')
@@ -102,4 +102,6 @@ test('content groups: group on Health, open one in the gallery, narrow it, regro
   await page.getByRole('link', { name: /^Gallery/ }).click()
   await expect(page.getByTestId('link-filter')).toContainText('castle')
   await expect(page.getByTestId('content-replaced')).toBeVisible()
+  // The grid follows: a replaced group matches nothing.
+  await expect(tiles).toHaveCount(0)
 })

@@ -102,6 +102,10 @@ const DATASET_CONTENT_SCOPE = [
   "embedding-coverage",
   // The Health page's report (M12): every finding is a count over these rows.
   "dataset-health",
+  // Its Content section's summary (M12 batch H): live sizes, both ends of each group and
+  // what changed since are reads over these rows too. `["content-groups", id]` only: the
+  // gallery chip's lookups sit under `["content-groups", "group", …]` and match nothing here.
+  "content-groups",
 ] as const;
 
 /**

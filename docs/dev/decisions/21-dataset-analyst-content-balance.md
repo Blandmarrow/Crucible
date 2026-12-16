@@ -122,3 +122,21 @@ This is decision 21's amendment for follow-up batch H, the last of M12's follow-
       context line, since both would state a loose group as a fact. Rejected: parking H and
       taking the final PR to `main` without it (which ruling 12 had rejected in advance),
       measuring again on fewer groups or the DINO vectors, and building H in full.
+
+- **2026-12-16, by the user: H2's plan.** Planning the smaller H, beside the mockup drawn
+  before the verdict, whose findings, 40% line and chat button rulings 16 and 18 to 19 drop.
+  The record is [../analyst/content-groups.md](../analyst/content-groups.md).
+  17. **k is the count rule alone**, `clamp(round(sqrt(n / 20)), 2, 12)`, the rule H1 judged.
+      Rejected: the silhouette with the count rule as a fallback (it picked 2 on two of H1's
+      three real sets), and a control to regroup with another k (unmeasured).
+  18. **No "Ask the analyst about this group" button.** The chat learns nothing of content
+      groups, as ruling 16 says; selecting images in the gallery and asking there still
+      sends them as images. Rejected: the button, sending the row's 12 thumbnails.
+  19. **A group's bar shows its share only**: the bar, the percent and the count, with no 40%
+      line and no "over 40%" or "under 5%" badges, which were the withdrawn findings'
+      placeholder thresholds. Rejected: keeping them as neutral marks.
+  20. **Three PRs**: H2a, the backend (the algorithm moved into the app, the tables, the
+      routes, the filter keys); H2b, the Health page's Content section, the gallery chip and
+      its Typical select, the user docs and an e2e journey; H2c, a live check on a throwaway
+      instance and M12's doc audit. Rejected: two PRs, the live check and audit folded into
+      H2b.

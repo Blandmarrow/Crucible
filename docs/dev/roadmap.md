@@ -32,17 +32,18 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-16, H1 done)
+## Next session (updated 2026-12-16, H2a in review)
 
 This block lives on `feat/analyst` only: by decision 21 nothing of M12 reaches `main`, the
 docs included, until the whole feature is done, follow-up batches D to H included (ruling 9
 of 2026-12-10).
 
-1. **Plan batch H's H2 with the user**: the smaller H of ruling 16 in decision 21's batch H
-   amendment (`docs/dev/decisions/21-dataset-analyst-content-balance.md`), the Health page's
-   Content section and the gallery's Typical filter, with no findings and no chat view. H1's
-   record (`docs/dev/analyst/content-measurement.md`) leaves open how the app picks k: only
-   the count rule was judged. The mockup: https://claude.ai/artifact/4Fe3YECNXZp5jqVCandkzx.
+1. **Batch H's H2a is in review** into `feat/analyst`, from `feat/analyst-h2a`: the
+   algorithm moved into the app, the three tables, `/content-groups` and the gallery filter
+   keys (`docs/dev/analyst/content-groups.md`; rulings 17 to 20 in decision 21's batch H
+   amendment). Merge once CI is green, then H2b: the Health page's Content section, the
+   gallery chip and its Typical select, the user docs and an e2e journey. The mockup, read
+   with rulings 16 to 19 applied: https://claude.ai/artifact/4Fe3YECNXZp5jqVCandkzx.
 2. **Gemma 4 31B has no result** in batch F's trials: retry at a 32k context only with the
    GPU free and the user's go, timing one request first.
 3. **Merge `main` into `feat/analyst` regularly**, with `check_migrations.py` after each;
@@ -322,7 +323,7 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
     `docs/dev/decisions/21-dataset-analyst-content-balance.md`): a measurement first, then a
     Content section on the Health page; recorded in PR #263 into `feat/analyst`, 2026-12-16.
     Its PRs, planned with the user on 2026-12-16 (H0 folded into H1a, at the user's call):
-    - [ ] H1, the measurement, with no app code (record:
+    - [x] H1, the measurement, with no app code (record:
       `docs/dev/analyst/content-measurement.md`), in two PRs:
       - [x] H1a, the roadmap boxes, `backend/scripts/content_groups.py` and its tests, the
         groupings of `test2` and Warcraft, the timing and the judging sheet: PR #264 into
@@ -332,8 +333,15 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
         `test2` (60% against 70%) and passed on Warcraft, and the user chose a smaller H
         (ruling 16): PR #265 into `feat/analyst`, 2026-12-16.
     - [ ] H2, the app, smaller by ruling 16: the Health page's Content section and the
-      gallery's Typical filter, with no findings and no chat view. Its PRs are planned with
-      the user next.
+      gallery's Typical filter, with no findings and no chat view (record:
+      `docs/dev/analyst/content-groups.md`). Planned with the user on 2026-12-16 (rulings
+      17 to 20), in three PRs:
+      - [ ] H2a, the backend: `content_grouping.py` moved out of the harness, the three
+        tables, `/content-groups` and the `content_group`/`content_typical` filter keys.
+      - [ ] H2b, the Health page's Content section, the gallery chip and its Typical select,
+        the user docs and an e2e journey on seeded vectors.
+      - [ ] H2c, a live check on a throwaway instance (`test2`, and the full Anime-2000s for
+        timing) and M12's doc audit.
 - [ ] The final PR from `feat/analyst` to `main`, with the user docs complete, after the
   follow-up batches above: re-audit the docs changed since commit `035de0f`, then
   `qa-smoke`, and archive M12 into one Landed line.

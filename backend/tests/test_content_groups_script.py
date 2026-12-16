@@ -9,6 +9,7 @@ import pytest
 from PIL import Image
 
 from backend.scripts import content_groups as cg
+from backend.services import content_grouping
 
 
 def planted(k: int, per: int, dim: int = 64, spread: float = 0.05, seed: int = 3) -> tuple[np.ndarray, np.ndarray]:
@@ -59,7 +60,8 @@ def test_an_empty_group_is_reseeded(monkeypatch):
     rng = np.random.default_rng(1)
     a, b, c = cg.normalise(rng.normal(size=(3, 16)))
     x = np.stack([a] * 6 + [b, c])
-    monkeypatch.setattr(cg, "_kpp_init", lambda xx, k, r: xx[[0, 1, 2]].copy())
+    # The algorithm lives in the app module since H2a; patch it there.
+    monkeypatch.setattr(content_grouping, "_kpp_init", lambda xx, k, r: xx[[0, 1, 2]].copy())
     labels, _ = cg.spherical_kmeans(x, 3)
     assert sorted(np.bincount(labels, minlength=3).tolist()) == [1, 1, 6]
 
@@ -77,7 +79,7 @@ def test_exact_duplicates_never_leave_an_empty_group():
 
 
 def test_above_the_cap_centres_come_from_a_sample(monkeypatch):
-    monkeypatch.setattr(cg, "FIT_CAP", 60)
+    monkeypatch.setattr(content_grouping, "FIT_CAP", 60)
     x, truth = planted(3, 50)
     labels, centres = cg.spherical_kmeans(x, 3)
     assert len(labels) == 150            # every vector is placed, not just the sample

@@ -1,0 +1,113 @@
+# Content groups
+
+**Status: living.**
+
+M12 batch H in the app: a dataset's images grouped by what they show, by spherical k-means
+over their stored CLIP vectors, for the Health page's Content section and the gallery's
+Typical filter. What H1 measured, and why CLIP's groups are shown to a person rather than
+stated as facts, is [content-measurement.md](content-measurement.md); the rulings are
+decision 21's batch H amendment
+([../decisions/21-dataset-analyst-content-balance.md](../decisions/21-dataset-analyst-content-balance.md)),
+16 to 20 for this smaller H. H2a built the backend described here; H2b adds the Health
+section and the gallery chip, and H2c the live check (`docs/dev/roadmap.md` under M12).
+
+## What it is not
+
+By ruling 16, nothing here states a group as a fact: **no finding** (`content_dominant` and
+`content_thin` were withdrawn with ruling 10) and **nothing in the chat** (no `breakdown`
+view, no context line, ruling 11). `ToolFilter` refuses both filter keys, so a model cannot
+name a group even by guessing an id, and no "Ask the analyst about this group" button exists
+(ruling 18). A group is only ever shown with its thumbnails, where a loose one shows itself.
+
+## The algorithm
+
+`backend/services/content_grouping.py`, pure numpy and torch-free, moved word for word from
+the H1 harness `backend/scripts/content_groups.py`, which now imports it from there, so the
+measured and the built cannot drift. Its rules are [content-measurement.md](content-measurement.md)
+§ The algorithm, fixed before the run; the app adds `group_by_count`:
+
+- **k is the count rule alone** (ruling 17): `clamp(round(sqrt(n / 20)), 2, 12)`, the rule H1
+  judged. The silhouette stayed in the harness: it picked 2 on two of the three real sets.
+  Exact duplicate vectors can leave fewer groups than k.
+- **The order is the images' ids**, as the harness read them. The fit is seeded, so the same
+  vectors always give the same groups. The service reads the rows through the Stats scans'
+  pinned index (`dataset_service.STATS_SCAN_INDEX`) and sorts by id in Python: an `ORDER BY`
+  would sort rows that carry the blobs.
+- **Names come from `caption_text`** (ruling 7): up to three terms the group has far more often
+  than the rest, by the app's own tag/prose split; ties go by the term. No name is "Group N".
+
+## Storage
+
+Three tables, `backend/models/content_groups.py`:
+
+| Table | Holds |
+|---|---|
+| `content_groupings` | The dataset's one grouping (unique index on `dataset_id`, cascade): `k`, `image_total` and `vector_count` when grouped, `seconds`, `created_at` |
+| `content_groups` | One per group (cascade with the grouping): `index` (0 = largest when grouped), the stored `size`, `name` (NULL for "Group N"), `category` (`Tags` or `Captions`), and `terms`, each with its share in the group and in the rest |
+| `content_group_members` | One per grouped image (cascade with the group): `cosine` to the centre and `rank`, 0 nearest it |
+
+- **One grouping per dataset; Regroup replaces it** (ruling 6). A filter on a replaced group
+  matches nothing, and `GET /content-groups/groups/{id}` answers 404 so the gallery chip can
+  say why.
+- **It pins its images.** Images added since are not in it; `summary` counts what changed
+  instead of regrouping (§ The routes).
+- **No foreign key to the image, and not mirrored on `VersionImageState`**, as look-for's
+  answers are (batch G's ruling 19): a grouping records what one run found, not something
+  about the image. Every read joins `images` on the grouping's dataset, so a deleted or moved
+  image drops out, and one a restore brings back counts again. Dataset duplication and
+  cross-dataset copies carry nothing.
+
+## Grouping in the request
+
+`content_groups_service.regroup` runs in the `POST` itself, not on the job queue, whose one
+worker would hold it behind a caption job (ruling 5):
+
+- One streamed pass reads every image's id, vector and caption; a vector of the wrong length
+  counts as none. **Images without a vector are left out and counted** (ruling 3): nothing
+  here embeds an image, and the 409 under `MIN_VECTORS` (30) points at the Quality page's
+  CLIP embeddings check, leaving any older grouping as it was.
+- Decoding, k-means and names run on the default CPU pool (`run_in_executor(None, …)`), never
+  `run_on_gpu`. H1 timed 0.4 s for 800 vectors and about 6 s for 20,000 or more, since the fit
+  is capped at a seeded sample of 20,000 (`FIT_CAP`).
+- The old grouping is deleted (FK cascade) and the new one inserted, members in chunks of
+  2,000, in one commit. A per-dataset `asyncio.Lock` serialises two regroups in this process;
+  the unique index is the backstop.
+
+## The routes
+
+`backend/routers/content_groups.py`, under `/api/v1/content-groups`:
+
+| Route | Does |
+|---|---|
+| `GET /?dataset_id=` | `summary`: the dataset's images and those with a vector, `min_vectors`, and once grouped the grouping, `changed` and the groups |
+| `POST /` `{dataset_id}` | `regroup`, then `summary`; 409 under 30 vectors, 404 for no dataset |
+| `GET /groups/{id}` | The group's dataset, index and name, or 404 once replaced |
+
+`summary`'s groups come in `index` order, each with its stored `size`, its `live_size` (members
+still in the dataset), `share` of all live members, and the 12 live members nearest the centre
+(`most_typical`, nearest first) and farthest (`least_typical`, farthest first). **`changed`**
+counts images with a vector the grouping does not hold (`added`), members gone from the
+dataset (`removed`), and members whose vector is now NULL (`cleared`), which
+`utils.record_in_place` → `clear_embeddings` does on every in-place pixel edit.
+
+## The gallery filter
+
+`content_group` and `content_typical` on `ImageFilterParams`, built by
+`content_groups_service.group_filter` as a correlated EXISTS, so `/images/`, `/images/count`
+and `/images/ids` agree. The clause ties the grouping to the image's dataset, as look-for's
+does. **`content_typical`** is `most` (rank below ceil(size / 4)) or `least` (the last
+ceil(size / 4) ranks), cut from the size and ranks stored when grouped, so the quarters stay
+put as images come and go: a deleted image leaves a gap rather than pulling in the next one
+(ruling 9). A bad value, or `content_typical` without a group, is a 400 from the shared
+builder. Both keys are on `FilterSpec`, so a group opens as a gallery link, and `ToolFilter`
+refuses both (§ What it is not).
+
+## Tests
+
+`backend/tests/test_content_groups.py` seeds rows straight through the session with planted
+vectors: three tight clusters of 80, 60 and 40, which the count rule's k of 3 recovers. It
+covers the count rule, determinism, names, the 409 and a failed regroup that keeps the old
+grouping, replace, changed-since, the filter's agreement across the three routes and its
+quarters, a moved image, the dataset's cascade and `ToolFilter`'s refusal. The harness keeps
+its own tests (`test_content_groups_script.py`), which patch the app module for `FIT_CAP` and
+the k-means++ start.

@@ -9,7 +9,7 @@ stated as facts, is [content-measurement.md](content-measurement.md); the ruling
 decision 21's batch H amendment
 ([../decisions/21-dataset-analyst-content-balance.md](../decisions/21-dataset-analyst-content-balance.md)),
 16 to 20 for this smaller H. H2a built the backend, H2b the Health section and the gallery
-chip; H2c adds the live check (`docs/dev/roadmap.md` under M12). The user's guide is
+chip, and H2c checked both on real data (§ The live check). The user's guide is
 `docs/content-groups.md`.
 
 ## What it is not
@@ -135,8 +135,8 @@ the report's: no finding comes of it, and the report's cache key does not includ
   and a nudge to Regroup), then one row per group: its name (muted when it is "Group N"), a
   bar of its share with the percent and count, six thumbnails from `most_typical` and
   **Show in gallery**. Opened, a row switches between 12 most and 12 least typical
-  thumbnails (a `.seg` tablist), says why the group has its name from `terms`, and opens
-  either quarter in the gallery.
+  thumbnails (two `aria-pressed` buttons styled as `.seg`), says why the group has its name
+  from `terms`, and opens either quarter in the gallery.
 - **No line, badge or judgement on a group's size** (ruling 19), and **no "Ask the analyst"**
   (ruling 18). The intro tells the user to judge a group by its thumbnails, since groups can
   be loose (ruling 16).
@@ -190,5 +190,28 @@ The e2e journey is `frontend/e2e/content-groups.spec.ts`. e2e has no torch, so i
 vectors and captions straight into the throwaway DB (`e2eDbPath`, shared with `stats.spec.ts`
 in `helpers.ts`): two clusters of 24 and 12. It walks too few, grouping, a row's two ends and
 its name, Show in gallery and the Typical quarters (3 of 12), then a Regroup that the chip
-reports as replaced. It moves between pages by the sidebar's links, since the gallery saves
+reports as replaced, over a grid that has emptied. It moves between pages by the sidebar's links, since the gallery saves
 its state on unmount and a page load would skip that.
+
+## The live check (H2c)
+
+On 2026-12-16, a throwaway instance (port 8303, its own database and data folder) on a
+backup-API copy of the rig's production database, trimmed to two datasets: `test2`, the 804
+captioned frames of Anime-2000s that H1 judged, with their thumbnails copied and every path
+rewritten into the scratch tree, and the other 9,247 frames of Anime-2000s, with no files,
+for timing. No row pointed at production's datasets folder, so the startup sweep had nothing
+of production's to judge.
+
+- **`test2` reproduced H1 exactly**: k 6, sizes 193, 178, 151, 106, 99 and 77, the same
+  six names, and every group's members identical in the same centre-out order to H1's
+  stored grouping, so the H2a review's memory changes moved nothing. Grouping took 0.11 s
+  (0.17 s for the request).
+- **9,247 vectors**: 12 groups, all "Group N" (those frames are uncaptioned), in 0.31 s of
+  grouping and 0.72 s for the request; the summary loaded in 0.14 s.
+- **The filter's quarters** counted ceil(size / 4) on real groups (49 of 193, 45 of 178), in
+  under 20 ms a count.
+- **In a browser**: the Health section showed `test2`'s six groups. "young, blue, spiky"
+  showed one character's frames as most typical and a mixed set as least typical, which is
+  the view's purpose. Its most typical 25% opened in the gallery under the chip with the
+  Typical select on "Most typical 25%".
+

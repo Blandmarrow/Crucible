@@ -215,6 +215,10 @@ feature is done on `feat/analyst`. Amended since, by the user:
   by their stored CLIP vectors in a Content section on the Health page, with a gallery
   filter for a group's most and least typical images, two info findings and a `breakdown`
   view; no action removes images.
+- 2026-12-16 for batch H, after H1's verdict: CLIP's groups failed the odd-one-out test on
+  one show's frames, so a smaller H keeps the Content section and the Typical filter and
+  withdraws the two findings and the `breakdown` view (ruling 16); k is the count rule, with
+  no chat button and no size badges (rulings 17 to 20).
 
 Full record:
 [decisions/21-dataset-analyst.md](decisions/21-dataset-analyst.md). The amendments for phases 3 to 5 are in

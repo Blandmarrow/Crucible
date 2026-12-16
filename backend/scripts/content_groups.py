@@ -12,7 +12,8 @@ are the stored ones, or `look_for.py rank`'s cached computed ones (`--vectors-np
 
     python -m backend.scripts.content_groups group --db DB --dataset NAME [--captioned-only] [--vectors-npz F] --name ALIAS --work DIR
     python -m backend.scripts.content_groups sheet --names A B --work DIR
-    python -m backend.scripts.content_groups report --names A B [--data-only C] --work DIR --judged J
+    python -m backend.scripts.content_groups odd    --names A B --work DIR
+    python -m backend.scripts.content_groups report --names A B [--data-only C] --work DIR --judged J [--odd O]
     python -m backend.scripts.content_groups time --db DB --dataset NAME --work DIR [--sizes 20000 40000]
 
 `group` keeps two groupings per set: the one with the silhouette's pick of k and the one
@@ -576,6 +577,142 @@ def cmd_sheet(args) -> None:
     print(f"{n} groups; sheet: {out} (fingerprint {fingerprint(sets, rule)})")
 
 
+# ── odd one out ────────────────────────────────────────────────────────────────
+# Added in H1b at the user's call (2026-12-16), after the first sheet passed every group:
+# "is it one kind?" cannot fail, since CLIP groups on no single axis and some phrase fits
+# any group once its axis is guessed. The odd-one-out test needs no axis: 5 images from a
+# group and 1 from another group of the same set; the judge picks the one that does not
+# belong. Guessing finds it 1 time in 6.
+
+ODD_ROUNDS = 10               # rounds per group
+ODD_SHOWN = 5                 # images from the group in a round; one intruder makes six
+PASS_ODD_SHARE = 0.70         # per set: the intruder found in at least this share of rounds
+WEAK_GROUP_SHARE = 0.50       # a group under this is reported as weak, pass or fail
+
+
+def plan_odd(sets: list[dict], rule: str, seed: int = SEED) -> list[dict]:
+    """The rounds, in the order the sheet shows them. Per group, `ODD_ROUNDS` rounds of
+    `ODD_SHOWN` members drawn from the **whole** group (without reuse until it runs out),
+    plus one intruder: a member of another group of the same set, picked at random, from
+    the half of that group nearest its centre, so it clearly belongs elsewhere. Its place
+    among the six is random. Rounds of both sets are shuffled together."""
+    rng = np.random.default_rng(seed + 3)
+    rounds = []
+    for s in sets:
+        groups = s["groupings"][rule]["groups"]
+        for grp in groups:
+            ids = [m[0] for m in grp["members"]]
+            others = [g for g in groups if g["index"] != grp["index"]]
+            pool: list[str] = []
+            for r in range(ODD_ROUNDS):
+                shown = []
+                while len(shown) < min(ODD_SHOWN, len(ids)):
+                    if not pool:
+                        pool = [ids[i] for i in rng.permutation(len(ids))]
+                    pick = pool.pop()
+                    if pick not in shown:
+                        shown.append(pick)
+                other = others[int(rng.integers(len(others)))]
+                typical = [m[0] for m in other["members"][:max(1, len(other["members"]) // 2)]]
+                intruder = typical[int(rng.integers(len(typical)))]
+                pos = int(rng.integers(len(shown) + 1))
+                shown.insert(pos, intruder)
+                rounds.append({"set": s["name"], "group": grp["index"], "round": r,
+                               "ids": shown, "odd": pos, "odd_group": other["index"]})
+    order = rng.permutation(len(rounds))
+    return [dict(rounds[i], n=k) for k, i in enumerate(order)]
+
+
+def odd_fingerprint(sets: list[dict], rule: str, rounds: list[dict]) -> str:
+    shape = [fingerprint(sets, rule), [[r["ids"], r["odd"]] for r in rounds]]
+    return hashlib.sha1(json.dumps(shape).encode()).hexdigest()[:16]
+
+
+ODD_JS = """
+const K=%s, FP=%s;
+function load(){return JSON.parse(localStorage.getItem(K)||'{}')}
+function save(){const o=load();o._sheet=FP;
+ document.querySelectorAll('input[type=radio]:checked').forEach(e=>o[e.name]=e.value);
+ localStorage.setItem(K,JSON.stringify(o));
+ document.getElementById('done').textContent=document.querySelectorAll('input[type=radio]:checked').length}
+function exp(){save();const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(
+ [localStorage.getItem(K)],{type:'application/json'}));a.download='odd-one-out.json';a.click()}
+const S=load();
+document.querySelectorAll('input[type=radio]').forEach(e=>{if(S[e.name]===e.value)e.checked=true});
+save()
+"""
+
+
+def write_odd_sheet(work: Path, sets: list[dict], rule: str, rounds: list[dict], img_url=None) -> Path:
+    """The page shows only the six images of each round: nothing on it says which set or
+    group a round tests, or where the intruder is. The answer key stays in the work folder."""
+    img_url = img_url or _data_url
+    paths = {i: p for s in sets for i, p in s["paths"].items()}
+    fp = odd_fingerprint(sets, rule, rounds)
+    storage = "cg-odd|" + work.resolve().as_posix() + "|" + fp
+    parts = ["<!doctype html><meta charset=utf-8><title>Which one does not belong?</title>",
+             "<style>body{font:14px sans-serif;max-width:1200px;margin:auto}.round{border-bottom:2px solid #999;"
+             "padding:10px 0}.six{display:grid;grid-template-columns:repeat(6,1fr);gap:6px}"
+             ".six label{cursor:pointer;border:4px solid transparent}.six input{display:none}"
+             ".six label:has(input:checked){border-color:#d22}.six img{width:100%;height:180px;"
+             "object-fit:contain;background:#eee;display:block}#bar{position:sticky;top:0;background:#fff;"
+             "padding:8px 0;border-bottom:2px solid #333;z-index:1}</style>",
+             f"<div id=bar><b>{len(rounds)} rounds</b> · <span id=done>0</span> answered · "
+             "<button onclick=exp()>Export odd-one-out.json</button></div>",
+             "<p>Each row holds six images. Five come from one group, and one from another group. "
+             "<b>Click the one that does not belong.</b> When you cannot tell, make your best guess: "
+             "a guess is part of the measure. Clicking another image changes your answer.</p>"]
+    for r in rounds:
+        cells = "".join(f"<label><input type=radio name='odd|{r['n']}' value={pos} onchange=save()>"
+                        f"<img loading=lazy src='{img_url(paths[i], THUMB_SIDE)}'></label>"
+                        for pos, i in enumerate(r["ids"]))
+        parts.append(f"<div class=round><p>Round {r['n'] + 1}</p><div class=six>{cells}</div></div>")
+    parts.append("<script>" + ODD_JS % (json.dumps(storage), json.dumps(fp)) + "</script>")
+    out = work / ("odd-" + "-".join(s["name"] for s in sets) + ".html")
+    out.write_text("\n".join(parts), encoding="utf-8", newline="")
+    return out
+
+
+def cmd_odd(args) -> None:
+    work = Path(args.work)
+    sets = [load_groups(work, n) for n in args.names]
+    rule = judged_rule(sets)
+    rounds = plan_odd(sets, rule)
+    fp = odd_fingerprint(sets, rule, rounds)
+    save_json(work / "odd-key.json", {"rule": rule, "fingerprint": fp, "rounds": rounds})
+    out = write_odd_sheet(work, sets, rule, rounds)
+    print(f"{len(rounds)} rounds over the {rule} groupings; sheet: {out}; key: odd-key.json "
+          f"(do not open it before judging); fingerprint {fp}")
+
+
+def score_odd(sets: list[dict], rounds: list[dict], answers: dict[str, str]) -> dict:
+    """Per set, the share of rounds whose intruder was found; per group, the same, a
+    group under `WEAK_GROUP_SHARE` marked weak. An unanswered round leaves the set open."""
+    per_set: dict = {}
+    per_group: dict = {}
+    for s in sets:
+        per_set[s["name"]] = {"rounds": 0, "found": 0, "missing": 0}
+    for r in rounds:
+        got = answers.get(f"odd|{r['n']}")
+        st = per_set[r["set"]]
+        g = per_group.setdefault((r["set"], r["group"]), {"rounds": 0, "found": 0, "missing": 0})
+        if got is None:
+            st["missing"] += 1
+            g["missing"] += 1
+            continue
+        hit = int(got) == r["odd"]
+        for d in (st, g):
+            d["rounds"] += 1
+            d["found"] += hit
+    for d in list(per_set.values()) + list(per_group.values()):
+        d["share"] = d["found"] / d["rounds"] if d["rounds"] else None
+    for s in per_set.values():
+        s["pass"] = None if s["missing"] or s["share"] is None else s["share"] >= PASS_ODD_SHARE
+    for g in per_group.values():
+        g["weak"] = g["share"] is not None and g["share"] < WEAK_GROUP_SHARE
+    return {"per_set": per_set, "per_group": per_group}
+
+
 # ── report ─────────────────────────────────────────────────────────────────────
 
 
@@ -630,22 +767,72 @@ def pct(x: float | None) -> str:
     return "n/a" if x is None else f"{x:.1%}"
 
 
+def verdict_word(v: bool | None) -> str:
+    return "not complete" if v is None else ("pass" if v else "fail")
+
+
+def odd_lines(sets: list[dict], odd: dict, res: dict) -> list[str]:
+    """The odd-one-out section and the verdict it decides: the intruder found in at least
+    `PASS_ODD_SHARE` of rounds on every set, and the names' pooled bar. The group calls stay
+    in the report for the record; they no longer decide."""
+    lines = ["The group calls above are kept for the record: \"one kind\" could not fail, so the "
+             "odd-one-out test below decides the groups (the user's call of 2026-12-16).", "",
+             "## Odd one out", "",
+             f"| Set | Rounds | Found | Share (chance 1 in {ODD_SHOWN + 1}) | Pass (>= {PASS_ODD_SHARE:.0%}) |",
+             "|---|---:|---:|---:|---|"]
+    for s in sets:
+        r = odd["per_set"][s["name"]]
+        lines.append(f"| {s['name']} | {r['rounds']} | {r['found']} | {pct(r['share'])} | {r['pass']}"
+                     + (f" ({r['missing']} unanswered)" if r["missing"] else "") + " |")
+    lines += ["", f"Per group (weak under {WEAK_GROUP_SHARE:.0%}):", "",
+              "| Set | Group | Size | Name | Found | Share | Weak |", "|---|---:|---:|---|---:|---:|---|"]
+    for s in sets:
+        rule = judged_rule(sets)
+        for grp in s["groupings"][rule]["groups"]:
+            g = odd["per_group"].get((s["name"], grp["index"]))
+            if g is None:
+                continue
+            lines.append(f"| {s['name']} | {grp['index'] + 1} | {grp['size']} | {grp['name'] or '(none)'} | "
+                         f"{g['found']} / {g['rounds']} | {pct(g['share'])} | {'weak' if g['weak'] else ''} |")
+    passes = [r["pass"] for r in odd["per_set"].values()]
+    verdict = None if None in passes or res["names_pass"] is None else (all(passes) and res["names_pass"])
+    lines += ["", f"**Verdict: {verdict_word(verdict)}** (odd one out per set, and the names pooled)"]
+    return lines
+
+
+def load_judged(arg: str, work: Path) -> dict:
+    """A judgements file, looked for as given, then in the work folder; a file in neither
+    place stops the report rather than reading as nothing judged."""
+    path = Path(arg)
+    if not path.is_file():
+        path = work / arg
+    if not path.is_file():
+        sys.exit(f"no judgements file {arg!r}, as given or in the work folder")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
 def cmd_report(args) -> None:
     work = Path(args.work)
     sets = [load_groups(work, n) for n in args.names]
     extra = [load_groups(work, n) for n in (args.data_only or [])]
     rule = judged_rule(sets)
-    path = Path(args.judged)
-    if not path.is_file():
-        path = work / args.judged
-    if not path.is_file():
-        sys.exit(f"no judgements file {args.judged!r}, as given or in the work folder")
-    judged = json.loads(path.read_text(encoding="utf-8"))
+    judged = load_judged(args.judged, work)
     fp = fingerprint(sets, rule)
     if judged.get("_sheet") != fp:
         sys.exit(f"the judgements were made on sheet {judged.get('_sheet')!r}, not on these groupings "
                  f"({fp}): regrouped since, or another --names list")
     res = score(sets, rule, judged)
+    odd = None
+    if getattr(args, "odd", None):
+        answers = load_judged(args.odd, work)
+        key = load_json(work / "odd-key.json", None)
+        if key is None:
+            sys.exit("no odd-key.json in the work folder: run `odd` first")
+        ofp = odd_fingerprint(sets, rule, key["rounds"])
+        if key.get("fingerprint") != ofp or answers.get("_sheet") != ofp:
+            sys.exit(f"the odd-one-out answers ({answers.get('_sheet')!r}) or key ({key.get('fingerprint')!r}) "
+                     f"were not made on these groupings ({ofp})")
+        odd = score_odd(sets, key["rounds"], answers)
     picks = ", ".join(f"{s['name']} k={s['k_silhouette']}" for s in sets)
     lines = ["# Content balance: the measurement's report", "",
              f"Judged groupings: **{rule}** (silhouette picks {picks}; sensible "
@@ -671,9 +858,14 @@ def cmd_report(args) -> None:
     lines += ["", f"Names, pooled: right {n.get('right', 0)}, partly {n.get('partly', 0)}, "
               f"wrong {n.get('wrong', 0)}, unnamed {n.get('unnamed', 0)}: "
               f"{pct(res['name_share'])} right or partly (pass at {PASS_NAME_SHARE:.0%}): {res['names_pass']}.",
-              "", f"**Verdict: {'not complete' if res['verdict'] is None else ('pass' if res['verdict'] else 'fail')}**"
-              + (f" ({len(res['missing'])} calls missing)" if res["missing"] else "")
-              + ("; a set is over the unclear cap" if any(r["too_unclear"] for r in res["per_set"].values()) else ""),
+              ""]
+    if odd is None:
+        lines.append(f"**Verdict: {verdict_word(res['verdict'])}**"
+                     + (f" ({len(res['missing'])} calls missing)" if res["missing"] else "")
+                     + ("; a set is over the unclear cap" if any(r["too_unclear"] for r in res["per_set"].values()) else ""))
+    else:
+        lines += odd_lines(sets, odd, res)
+    lines += [
               "", "## Group sizes (the findings' threshold data)", "",
               "| Set | Rule | k | Images | Largest share | "
               + " | ".join(f"Under {round(f * 100)}%: groups / images" for f in SMALL_GROUP_SHARES) + " |",
@@ -751,6 +943,11 @@ def main() -> None:
     p.add_argument("--data-only", nargs="*", help="sets grouped for the size and timing data only")
     p.add_argument("--work", required=True)
     p.add_argument("--judged", required=True)
+    p.add_argument("--odd", help="the odd-one-out answers (odd-one-out.json): they then decide the groups")
+
+    p = sub.add_parser("odd")
+    p.add_argument("--names", nargs="+", required=True)
+    p.add_argument("--work", required=True)
 
     p = sub.add_parser("time")
     p.add_argument("--db", required=True)
@@ -759,7 +956,8 @@ def main() -> None:
     p.add_argument("--sizes", nargs="+", type=int, default=[20000, 40000])
 
     args = ap.parse_args()
-    {"group": cmd_group, "sheet": cmd_sheet, "report": cmd_report, "time": cmd_time}[args.cmd](args)
+    {"group": cmd_group, "sheet": cmd_sheet, "odd": cmd_odd, "report": cmd_report,
+     "time": cmd_time}[args.cmd](args)
 
 
 if __name__ == "__main__":

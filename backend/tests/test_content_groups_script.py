@@ -346,3 +346,94 @@ def test_resample_keeps_unit_vectors_near_their_source():
     assert xs.shape == (500, 768)
     assert np.allclose(np.linalg.norm(xs, axis=1), 1.0, atol=1e-5)
     assert (xs @ x.T).max(axis=1).min() > 0.95
+
+
+# ── odd one out (H1b) ──────────────────────────────────────────────────────────
+
+
+def _grouped(name, sizes):
+    """A set with groups of the given sizes, members ordered from the centre out."""
+    groups, start = [], 0
+    for gi, size in enumerate(sizes):
+        members = [[f"{name}-{start + i:03}", 1 - i / 1000] for i in range(size)]
+        groups.append({"index": gi, "size": size, "name": f"n{gi}", "members": members})
+        start += size
+    paths = {m[0]: f"/x/{m[0]}.png" for g in groups for m in g["members"]}
+    return {"name": name, "k_silhouette": 2, "paths": paths,
+            "groupings": {"count": {"k": len(sizes), "groups": groups},
+                          "silhouette": {"k": len(sizes), "groups": groups}}}
+
+
+def test_odd_rounds_are_fair_and_fixed():
+    sets = [_grouped("a", [40, 30, 20]), _grouped("b", [25, 12])]
+    rounds = cg.plan_odd(sets, "count")
+    assert rounds == cg.plan_odd(sets, "count")                  # the same plan every time
+    assert len(rounds) == 5 * cg.ODD_ROUNDS
+    assert [r["n"] for r in rounds] == list(range(len(rounds)))
+    owner = {m[0]: (s["name"], g["index"], j) for s in sets
+             for g in s["groupings"]["count"]["groups"] for j, m in enumerate(g["members"])}
+    sizes = {(s["name"], g["index"]): g["size"] for s in sets for g in s["groupings"]["count"]["groups"]}
+    for r in rounds:
+        assert len(r["ids"]) == 6 and len(set(r["ids"])) == 6
+        for pos, i in enumerate(r["ids"]):
+            st, g, j = owner[i]
+            assert st == r["set"]                                  # never across sets
+            if pos == r["odd"]:
+                assert g == r["odd_group"] != r["group"]
+                assert j < max(1, sizes[(st, g)] // 2)             # typical of its own group
+            else:
+                assert g == r["group"]
+    assert len({r["odd"] for r in rounds}) == 6                   # every place is used
+    # The group's images come from the whole group, not only its centre.
+    seen = {i for r in rounds if (r["set"], r["group"]) == ("a", 0) for p, i in enumerate(r["ids"]) if p != r["odd"]}
+    assert max(owner[i][2] for i in seen) >= 30
+
+
+def test_the_odd_sheet_reveals_nothing(tmp_path):
+    sets = [_grouped("a", [20, 20])]
+    rounds = cg.plan_odd(sets, "count")
+    out = cg.write_odd_sheet(tmp_path, sets, "count", rounds, img_url=lambda p, side: "data:" + str(abs(hash(p))))  # opaque, like a real data URL
+    page = out.read_text(encoding="utf-8")
+    assert page.count("class=round") == len(rounds)
+    for word in ("n0", "n1", "odd_group", '"odd"', "a-0"):        # no name, key or image id
+        assert word not in page
+    assert json.dumps(cg.odd_fingerprint(sets, "count", rounds)) in page
+
+
+def test_score_odd():
+    sets = [_grouped("a", [20, 20])]
+    rounds = cg.plan_odd(sets, "count")
+    answers = {f"odd|{r['n']}": str(r["odd"] if r["group"] == 0 or r["round"] < 4 else (r["odd"] + 1) % 6)
+               for r in rounds}
+    res = cg.score_odd(sets, rounds, answers)
+    assert res["per_set"]["a"] == {"rounds": 20, "found": 14, "missing": 0, "share": 0.7, "pass": True}
+    assert res["per_group"][("a", 1)]["share"] == 0.4 and res["per_group"][("a", 1)]["weak"]
+    del answers["odd|0"]
+    res = cg.score_odd(sets, rounds, answers)
+    assert res["per_set"]["a"]["missing"] == 1 and res["per_set"]["a"]["pass"] is None
+
+
+def test_report_with_odd_decides_by_it(tmp_path):
+    work = tmp_path
+    s = _grouped("a", [20, 20])
+    s.update({"dataset": "A", "captioned_only": True, "images": 40, "missing_files": 0,
+              "vectors": {"stored": 40}, "captions": {"tags": 40}, "silhouette": {},
+              "seconds": {"total": 0, "kmeans": 0, "silhouette": 0}})
+    (work / "groups-a.json").write_text(json.dumps(s), encoding="utf-8")
+    rule = cg.judged_rule([s])
+    judged = {"_sheet": cg.fingerprint([s], rule), "grp|a|0": "one", "grp|a|1": "one",
+              "name|a|0": "right", "name|a|1": "partly"}
+    (work / "j.json").write_text(json.dumps(judged), encoding="utf-8")
+    rounds = cg.plan_odd([s], rule)
+    ofp = cg.odd_fingerprint([s], rule, rounds)
+    (work / "odd-key.json").write_text(json.dumps({"rule": rule, "fingerprint": ofp, "rounds": rounds}),
+                                       encoding="utf-8")
+    wrong = {f"odd|{r['n']}": str((r["odd"] + 1) % 6) for r in rounds}   # never found: 0%
+    (work / "o.json").write_text(json.dumps({"_sheet": ofp, **wrong}), encoding="utf-8")
+    args = SimpleNamespace(names=["a"], data_only=None, work=str(work), judged="j.json", odd="o.json")
+    cg.cmd_report(args)
+    report = (work / "report.md").read_text(encoding="utf-8")
+    assert "## Odd one out" in report and "**Verdict: fail**" in report    # names pass, groups do not
+    (work / "o.json").write_text(json.dumps({"_sheet": "stale", **wrong}), encoding="utf-8")
+    with pytest.raises(SystemExit, match="not made on these groupings"):
+        cg.cmd_report(args)

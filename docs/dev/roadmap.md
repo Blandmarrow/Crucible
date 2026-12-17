@@ -38,8 +38,8 @@ restates its stages.
    untested and has no design, so it starts with the user, not with code.
 2. **Gemma 4 31B has no result** in batch F's trials: retry at a 32k context only with the
    GPU free and the user's go, timing one request first.
-3. **Split `docs/dev/gallery/drag-drop.md` or `docs/dev/analyst/sending.md` first** when
-   next appending to either (`pending-splits.md`).
+3. **Split `docs/gallery.md`, `docs/dev/gallery/drag-drop.md` or
+   `docs/dev/analyst/sending.md` first** when next appending to one (`pending-splits.md`).
 4. **The Windows job on `main` is advisory and slow**: #271's merge started run
    50006541531. Read the `backend-tests-windows` job's own result, since the run shows
    green either way; it takes up to 2 h 40 min.
@@ -318,6 +318,10 @@ Each line links the record that holds the full text.
   provider reports, recorded and shown; the chat history cut in steps; the context ordered
   from its steadiest section to the one that changes most (decision 21's rulings 21 to
   23). Topic file: `docs/dev/analyst/request-cost.md`.
+- **ComfyUI prompts and the workflow dialog** (2026-12-17, PR #274): the prompt read from
+  the sampler's own positive and negative inputs, run-time (LLM) parts named rather than
+  shown as prompt text, a once-per-version startup re-read, and the workflow in a dialog
+  with a node graph. Topic file: `docs/dev/image-detail.md` § ComfyUI prompts.
 - **Handoff notes, 17 December 2026**: the Next session block of 2026-12-17 (M12's final
   PR open), closed when #271 and #272 merged. Record:
   [roadmap-archive/handoff-2026-12-17.md](roadmap-archive/handoff-2026-12-17.md).

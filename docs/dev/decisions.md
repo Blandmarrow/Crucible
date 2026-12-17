@@ -165,7 +165,10 @@ record: [decisions/18-synonym-dictionary-install.md](decisions/18-synonym-dictio
 migration that runs on its own included), MAJOR only when updating needs a manual step
 beyond `manage update`. No fourth number. Tags are `vX.Y.Z` from v1.4.0 on, the old
 `Version-*` tags stay, and the version lives in `backend/version.py`, shown in Settings.
-Release when users gain something; the `release` skill is the procedure. Full record:
+Release when users gain something; the `release` skill is the procedure. Amended
+2026-12-17 (by the user): a small addition that serves a fix, such as a better view of
+data an existing screen shows, is still a patch; MINOR is for a new page, tool, job type or
+setting. Full record:
 [decisions/19-release-versioning.md](decisions/19-release-versioning.md).
 
 ## 20. Compare is a page opened from images, with download-only sheets

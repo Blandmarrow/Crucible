@@ -211,6 +211,22 @@ export interface GenerationMetadata {
   vae?: string;
   raw?: string;
   comfyui_workflow?: Record<string, unknown>;
+  /** ComfyUI parser version (absent on A1111 and on rows read before v2). */
+  parser_version?: number;
+  scheduler?: string;
+  loras?: { name: string; strength?: number }[];
+  /** Parts of the prompt made at run time (an LLM node): not in the file. */
+  prompt_runtime?: PromptRuntimePart[];
+  negative_prompt_runtime?: PromptRuntimePart[];
+  /** Node ids (as strings, matching the UI workflow's top-level node ids) on
+   *  the sampler's positive and negative paths. Drives the graph highlight. */
+  trace?: { sampler?: string | number; positive?: (string | number)[]; negative?: (string | number)[] };
+}
+
+export interface PromptRuntimePart {
+  node_id: string | number;
+  class_type: string;
+  instruction?: string;
 }
 
 export interface Detection {

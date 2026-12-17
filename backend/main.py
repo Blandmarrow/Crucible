@@ -88,6 +88,7 @@ async def lifespan(app: FastAPI):
     # already serving. The reference keeps the task from being garbage-collected
     # mid-run (asyncio only holds a weak one).
     _background_tasks.add(asyncio.create_task(_startup_db_maintenance()))
+    _background_tasks.add(asyncio.create_task(_startup_comfy_metadata_sweep()))
     yield
     # Replies still streaming end as `error: interrupted`, with their usage recorded.
     await _stop_chats()
@@ -136,6 +137,18 @@ async def _startup_db_maintenance() -> None:
         await asyncio.get_running_loop().run_in_executor(None, run_startup_maintenance_sync)
     except Exception:
         logging.getLogger(__name__).exception("Startup database maintenance failed")
+    finally:
+        _background_tasks.discard(asyncio.current_task())
+
+
+async def _startup_comfy_metadata_sweep() -> None:
+    """Re-read ComfyUI metadata an older parser stored. Fire and forget, never fatal."""
+    from backend.services.generation_metadata_sweep import reparse_stale_comfy_metadata
+
+    try:
+        await reparse_stale_comfy_metadata()
+    except Exception:
+        logging.getLogger(__name__).exception("ComfyUI metadata sweep failed")
     finally:
         _background_tasks.discard(asyncio.current_task())
 

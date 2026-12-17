@@ -47,5 +47,13 @@
   - Keeping the `Version-` prefix: it matches the history, but `v` is what GitHub's tooling
     and most readers expect, and v1.4.0 is a clean point to switch.
   - Rewriting or deleting the old tags: they are public, and others may point at them.
+- **Amendments:**
+  - 2026-12-17, by the user: **a small addition that serves a fix is still a patch.**
+    MINOR is for a new capability: a new page, tool, job type or setting. A release of
+    fixes that also improves how an existing screen shows data the app already has is a
+    PATCH. The case that set it: v1.6.1 fixed ComfyUI images showing the negative prompt
+    as the prompt (PR #274), and the same PR replaced the panel's raw-JSON box with a
+    workflow window and a read-only node graph. The rule above read that as a minor bump;
+    the owner judged it a fix with a better view, so a patch.
 - **Revisit when:** a release needs a manual step that a major bump would make too much of,
   or the owner wants the number to carry something it cannot today.

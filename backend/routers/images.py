@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer, undefer
 
 from backend.config import settings
+from backend.services.comfy_metadata import needs_reparse
 from backend.job_outcome import failure_summary, note_failure
 from backend.utils import ALLOWED_FLAG_KEYS, OUT_OF_TREE_MSG, InsufficientDiskSpaceError, replace_retrying, caption_match_clause, chunked, contained_path, copy_with_sidecar, normalize_image_format, normalize_subfolder, parse_id_list_param, parse_license_filter_param, poster_path_for, record_in_place, rename_with_sidecar, require_free_space, safe_dataset_path, slugify_filename, sql_subtree, thumbnail_path_for, unique_filename_with_thumb, validate_label_filter_params
 from backend.database import get_db
@@ -924,13 +925,18 @@ async def get_image(image_id: str, db: AsyncSession = Depends(get_db)):
     )
     if not img:
         raise HTTPException(404, "Image not found")
-    if img.generation_metadata is None and img.file_path and Path(img.file_path).exists():
-        gen_meta = await asyncio.get_running_loop().run_in_executor(
-            None, extract_generation_metadata, img.file_path
-        )
-        if gen_meta:
-            img.generation_metadata = gen_meta
-            await db.commit()
+    # Re-read when nothing is stored, or when an older ComfyUI parser wrote it
+    # (docs: comfy_metadata.needs_reparse). The path is gated first: these bytes are
+    # opened and the result is served. A re-read that finds nothing keeps the stored value.
+    if img.generation_metadata is None or needs_reparse(img.generation_metadata):
+        src = contained_path(img.file_path, settings.datasets_dir, context="get_image", ident=img.id)
+        if src is not None and src.exists():
+            gen_meta = await asyncio.get_running_loop().run_in_executor(
+                None, extract_generation_metadata, str(src)
+            )
+            if gen_meta:
+                img.generation_metadata = gen_meta
+                await db.commit()
     det_result = await db.execute(
         select(Detection).where(Detection.image_id == image_id).order_by(Detection.id)
     )

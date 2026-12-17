@@ -2658,7 +2658,7 @@ export default function GalleryPage() {
                 {apiErrorDetail(genMetaQuery.error, "Could not load the generation info")}
               </div>
             ) : genMetaQuery.data?.generation_metadata ? (
-              <GenerationMetadata metadata={genMetaQuery.data.generation_metadata} />
+              <GenerationMetadata metadata={genMetaQuery.data.generation_metadata} filename={genMetaImage.filename} />
             ) : (
               <div style={{ fontSize: 12, color: "var(--fg-mute)" }}>No generation info recorded.</div>
             )}

@@ -135,7 +135,7 @@ function PreviewPanel({ entry, released, onClose }: PreviewPanelProps) {
         </div>
 
         {meta?.generation_metadata && (
-          <GenerationMetadata metadata={meta.generation_metadata as GenMeta} />
+          <GenerationMetadata metadata={meta.generation_metadata as GenMeta} filename={entry.name} />
         )}
       </div>
     </div>

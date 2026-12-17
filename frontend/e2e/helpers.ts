@@ -299,8 +299,9 @@ function chunk(type: string, data: Buffer): Buffer {
   crc.writeUInt32BE(crc32(body))
   return Buffer.concat([len, body, crc])
 }
-/** A 16x16 PNG of one colour. */
-export function solidPng(r: number, g: number, b: number): Buffer {
+/** A 16x16 PNG of one colour, with `text` written as tEXt chunks before the pixels
+ * (keys and values are Latin-1, as tEXt requires — keep them ASCII). */
+export function solidPng(r: number, g: number, b: number, text: Record<string, string> = {}): Buffer {
   const size = 16
   const ihdr = Buffer.alloc(13)
   ihdr.writeUInt32BE(size, 0)
@@ -311,7 +312,9 @@ export function solidPng(r: number, g: number, b: number): Buffer {
   const raw = Buffer.concat(Array.from({ length: size }, () => row))
   return Buffer.concat([
     Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-    chunk('IHDR', ihdr), chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0)),
+    chunk('IHDR', ihdr),
+    ...Object.entries(text).map(([k, v]) => chunk('tEXt', Buffer.from(`${k}\0${v}`, 'latin1'))),
+    chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0)),
   ])
 }
 

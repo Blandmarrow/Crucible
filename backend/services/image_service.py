@@ -6,6 +6,7 @@ from uuid import uuid4
 
 from PIL import Image, ImageOps
 
+from backend.services.comfy_metadata import COMFY_PARSER_VERSION, parse_comfy_prompt
 from backend.utils import image_save_kwargs
 
 
@@ -108,19 +109,6 @@ def _parse_a1111_params(text: str) -> dict:
     return result
 
 
-def _extract_comfyui_prompt(prompt_data: dict) -> str | None:
-    """Try to extract a human-readable prompt from ComfyUI prompt JSON."""
-    texts = []
-    for node in prompt_data.values():
-        cls = node.get("class_type", "")
-        inputs = node.get("inputs", {})
-        if cls in ("CLIPTextEncode", "CLIPTextEncodeSDXL") and "text" in inputs:
-            t = inputs["text"]
-            if isinstance(t, str) and t.strip():
-                texts.append(t.strip())
-    return "\n".join(texts) if texts else None
-
-
 def extract_generation_metadata(path: str) -> dict | None:
     """Extract AI generation parameters from PNG text chunks or EXIF."""
     try:
@@ -154,13 +142,15 @@ def _generation_metadata(img: Image.Image, info: dict) -> dict | None:
                 result["raw"] = info["workflow"]
         if "prompt" in info:
             try:
-                prompt_data = json.loads(info["prompt"])
-                extracted = _extract_comfyui_prompt(prompt_data)
-                if extracted:
-                    result["prompt"] = extracted
+                result.update(parse_comfy_prompt(json.loads(info["prompt"])))
             except Exception:
                 pass
-        return result if len(result) > 1 else None
+        if len(result) <= 1:
+            return None
+        # Every ComfyUI result carries the parser's version, workflow-only ones
+        # included, so a re-read knows what wrote it (comfy_metadata.needs_reparse).
+        result["parser_version"] = COMFY_PARSER_VERSION
+        return result
 
     # Generic "Comment" text chunk (used by some tools)
     if "Comment" in info:

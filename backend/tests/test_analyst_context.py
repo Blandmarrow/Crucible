@@ -280,7 +280,28 @@ def test_since_your_last_reply(tmp_path):
             # Nothing changed since a reply that saw the current state: no section.
             built = await _build(env, chat_id, ALL_ON)
             await reply(7, findings_summary=built.findings_summary, image_count=built.image_count)
-            assert "Since your last reply" not in (await _build(env, chat_id, ALL_ON)).messages[0].content
+            quiet = (await _build(env, chat_id, ALL_ON)).messages[0].content
+            assert "Since your last reply" not in quiet
+            # The section is the last thing in the context, so the send without it is the
+            # start of the send with it: a prompt cache keeps the whole context across both.
+            assert text.startswith(quiet) and text[len(quiet):].startswith("\n\n## Since your last reply")
+
+    run(scenario())
+
+
+def test_the_context_goes_from_the_steadiest_section_to_the_one_that_changes_most(tmp_path):
+    """A prompt cache matches a request up to its first changed character, so the name and
+    the notes come before the counts and findings an edit to the dataset moves."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            _ds, chat_id = await _seed(env)
+            built = await _build(env, chat_id, ALL_ON)
+            text = built.messages[0].content
+            order = [text.index(h) for h in (
+                "# Context", "## The dataset", "## Notes", "## Counts", "## Findings", "## Data from the dataset")]
+            assert order == sorted(order)
+            # Every section is counted where it was before the order changed.
+            assert all(built.manifest.categories[c].sent for c in ("identity", "notes", "numbers"))
 
     run(scenario())
 
@@ -361,6 +382,80 @@ def test_history_merges_skips_and_trims():
     # The oldest user turn goes, and then the reply that would open the history.
     assert [m.content[0] for m in out] == ["c"]
     assert (kept, dropped) == (1, 2)
+
+
+def _starts(n: int, budget: int, step: int, size: int = 100) -> list[int]:
+    """The seq the kept history opens on, for a chat of 1, 3, 5 ... `n` messages: each a
+    send, with the new question as the newest message."""
+    rows = [_msg(i, "user" if i % 2 == 0 else "assistant", f"{i:03d}" + "x" * (size - 3), sent=()) for i in range(n)]
+    out = []
+    for count in range(1, n + 1, 2):
+        history, _k, _d, _w = _history(rows[:count], budget, ALL_ON, step=step)
+        out.append(int(history[0].content[:3]))
+    return out
+
+
+def test_history_drops_a_block_at_a_time():
+    """The kept history opens on the same message send after send, then moves a block:
+    what a prompt cache needs. One message per send, as before, moved it every time."""
+    sliding = _starts(61, budget=1200, step=0)
+    stepped = _starts(61, budget=1200, step=400)
+    # Sliding: once the budget is full, every send opens two messages later.
+    assert sliding[-10:] == list(range(sliding[-10], sliding[-10] + 20, 2))
+    # In steps: the same opening message for several sends, then a jump of a whole block.
+    assert stepped[-10:] != sliding[-10:]
+    moves = [b - a for a, b in zip(stepped, stepped[1:]) if b != a]
+    assert moves and all(m == 4 for m in moves)
+    assert sum(1 for a, b in zip(stepped, stepped[1:]) if b == a) >= len(stepped) // 2
+    # Never older than what fits, and never more than a block newer than that.
+    assert all(0 <= b - a <= 4 for a, b in zip(sliding, stepped))
+
+    # The step never takes the floor: with messages this large every start past the
+    # oldest that fits would leave too few, so the history is the floor's.
+    rows = [_msg(i, "user" if i % 2 == 0 else "assistant", f"{i}" * 1000, sent=()) for i in range(9)]
+    out, kept, _d, _w = _history(rows, 0, ALL_ON, step=300)
+    assert kept == HISTORY_FLOOR_MESSAGES and [m.content[0] for m in out] == ["4", "5", "6", "7", "8"]
+
+    # A block that opens on a reply: the history opens on the user turn after it, and
+    # the floor is counted from there. Two user turns in a row, which a failed reply
+    # leaves, are what it takes (the review of 2026-12-17: one message too few).
+    rows = []
+    for i in range(10):
+        rows += [_msg(len(rows), "user", "u" * 300), _msg(len(rows) + 1, "assistant", "a" * 300, sent=())]
+    rows += [_msg(20, "user", "u" * 300), _msg(21, "assistant", "boom", status="error"),
+             _msg(22, "user", "u" * 300), _msg(23, "assistant", "a" * 300, sent=()), _msg(24, "user", "u" * 300)]
+    seen = set()
+    for budget in range(1500, 2300, 100):
+        _out, slid, _d, _w = _history(rows, budget, ALL_ON, step=0)
+        _out, kept, _d, _w = _history(rows, budget, ALL_ON, step=500)
+        # Never more than one message at a time kept, and never under the floor where
+        # that kept it. (At 1500 the five newest open on a reply, which goes: four, with
+        # or without a step.)
+        assert min(slid, HISTORY_FLOOR_MESSAGES) <= kept <= slid, budget
+        seen.add((slid, kept))
+    # The case the review found: the sliding history keeps six, a block opening on the
+    # reply left four, and now the block is not taken.
+    assert (6, 6) in seen
+
+    # What is sent can differ from what is stored (a withheld reply, an attachment's
+    # line) without moving a block: they are counted over the stored text.
+    rows = [_msg(i, "user" if i % 2 == 0 else "assistant", f"{i:03d}" + "x" * 97, sent=("captions",) if i % 2 else None)
+            for i in range(41)]
+    shared, _k, _d, _w = _history(rows, 1200, ALL_ON, step=400)
+    narrowed, _k, _d, withheld = _history(rows, 1200, {**ALL_ON, "captions": False}, step=400)
+    assert withheld and shared[0].content[:3] == narrowed[0].content[:3]
+
+
+def test_the_preview_and_the_send_cut_the_history_alike():
+    """The preview holds the draft apart, with a budget and a floor reduced by it; the
+    send has stored it as the newest message. Both must open on the same message."""
+    rows = [_msg(i, "user" if i % 2 == 0 else "assistant", f"{i:03d}" + "x" * 97, sent=()) for i in range(41)]
+    for count in range(5, 42, 2):
+        sent, _k, _d, _w = _history(rows[:count], 1200, ALL_ON, step=400)
+        draft = rows[count - 1].content
+        previewed, _k, _d, _w = _history(
+            rows[:count - 1], 1200 - len(draft), ALL_ON, floor=HISTORY_FLOOR_MESSAGES - 1, step=400)
+        assert previewed[0].content[:3] == sent[0].content[:3], count
 
 
 def test_history_keeps_its_floor_whatever_the_budget():

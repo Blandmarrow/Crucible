@@ -32,30 +32,19 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-17, the request's cost built)
+## Next session (updated 2026-12-17, M12 and the request's cost on `main`)
 
-1. **PR #271, `feat/analyst` to `main`, waits for the user to merge it**, planned for
-   2026-12-17 (the user's calls of 2026-12-16: not merged on green checks, and not before
-   the Windows job is seen green). It is green: the manual run 49906450982 on `706d2bb3`
-   ended `3050 passed, 13 skipped` in 2 h 39 min, and only this file and the Vite bump
-   came after it. Dependabot alert 44 (GHSA-p4f5-76q4-ffq7, critical: a Vite dev server
-   open to the network runs an attacker's code, so only `dev --lan` was exposed) is fixed
-   on the branch by Vite 8.3.8 and closes when the PR reaches `main`. A `semver` patch
-   bump beside it cleared `npm audit`'s one other finding (GHSA-rfgr-cjwv-66j6, moderate,
-   lint tools only). The archive records say "landed 2026-12-16"; change the date if the
-   user wants the merge day. Only fixes go onto `feat/analyst`.
-2. **M7's Stage 3 is next** (Now): dense features for prompt-free subject masks. It is
+1. **M7's Stage 3 is next** (Now): dense features for prompt-free subject masks. It is
    untested and has no design, so it starts with the user, not with code.
-3. **Gemma 4 31B has no result** in batch F's trials: retry at a 32k context only with the
+2. **Gemma 4 31B has no result** in batch F's trials: retry at a 32k context only with the
    GPU free and the user's go, timing one request first.
-4. **Split `docs/dev/gallery/drag-drop.md` or `docs/dev/analyst/sending.md` first** when
+3. **Split `docs/dev/gallery/drag-drop.md` or `docs/dev/analyst/sending.md` first** when
    next appending to either (`pending-splits.md`).
-5. **`feat/analyst-cache-cost` waits for #271**: cached input recorded, history cut in
-   steps, the context reordered (decision 21's rulings 21 to 23,
-   `docs/dev/analyst/request-cost.md`). It is local, branched from `feat/analyst` and
-   carries a migration: once #271 is merged, open its PR against `main`.
+4. **The Windows job on `main` is advisory and slow**: #271's merge started run
+   50006541531. Read the `backend-tests-windows` job's own result, since the run shows
+   green either way; it takes up to 2 h 40 min.
 
-Earlier blocks: [roadmap-archive/handoff-2026-12-16.md](roadmap-archive/handoff-2026-12-16.md).
+Earlier blocks: [roadmap-archive/handoff-2026-12-17.md](roadmap-archive/handoff-2026-12-17.md).
 
 ## Now
 
@@ -322,6 +311,13 @@ Each line links the record that holds the full text.
 - **Handoff notes, 16 December 2026**: the Next session block of 2026-12-16 (the final
   review done), closed when M12's final PR, #271, was opened. Record:
   [roadmap-archive/handoff-2026-12-16.md](roadmap-archive/handoff-2026-12-16.md).
+- **What a chat request costs to resend** (2026-12-17, PR #272): the cached input a
+  provider reports, recorded and shown; the chat history cut in steps; the context ordered
+  from its steadiest section to the one that changes most (decision 21's rulings 21 to
+  23). Topic file: `docs/dev/analyst/request-cost.md`.
+- **Handoff notes, 17 December 2026**: the Next session block of 2026-12-17 (M12's final
+  PR open), closed when #271 and #272 merged. Record:
+  [roadmap-archive/handoff-2026-12-17.md](roadmap-archive/handoff-2026-12-17.md).
 - **Executed doc splits** (2026-12-09): the history of every split carried out from
   `pending-splits.md`'s queue, moved out of that file when it went over budget. Record:
   [roadmap-archive/splits-executed.md](roadmap-archive/splits-executed.md), its splits

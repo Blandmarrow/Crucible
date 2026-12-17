@@ -208,6 +208,9 @@ Each line links the record that holds the full text.
   ([details](roadmap-later.md#keyboard-navigation)).
 - Face similarity (issue #90), researched 2026-11-13 and parked by the user
   ([details](roadmap-later.md#face-similarity)).
+- Content groups along an axis the user picks (tags, a typed phrase, WD14 on anime sets),
+  unmeasured; other vectors were measured on 2026-12-17 and CLIP stays
+  ([content-measurement.md § What it leaves open](analyst/content-measurement.md#what-it-leaves-open)).
 
 ## Landed
 

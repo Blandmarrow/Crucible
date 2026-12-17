@@ -140,3 +140,16 @@ This is decision 21's amendment for follow-up batch H, the last of M12's follow-
       its Typical select, the user docs and an e2e journey; H2c, a live check on a throwaway
       instance and M12's doc audit. Rejected: two PRs, the live check and audit folded into
       H2b.
+
+- **2026-12-17, by the user: other vectors.** After asking whether a model like CLIP could
+  group more accurately. The record is
+  [../analyst/content-measurement.md § Other vectors](../analyst/content-measurement.md#other-vectors-2026-12-17).
+  21. **DINOv2 and SigLIP were measured by H1's odd-one-out test, and CLIP stays.** One
+      blind sheet of 240 rounds over both sets, judged by the user: SigLIP found the
+      intruder in 60% on `test2` and 82% on Warcraft, DINOv2 in 38% and 78%, against CLIP's
+      60% and 75%. Neither is worth a new embedding pass and column. The user's reading is
+      that the data, not the model, sets the limit: a frame of one show fits several
+      groupings at once, and a miss was often an intruder that fits under another of them.
+      Grouping along an axis the user picks stays an open idea, unmeasured. Rejected: a CLIP
+      control in the same sheet (360 rounds), so the user's earlier sight of these images
+      may have helped the new models a little.

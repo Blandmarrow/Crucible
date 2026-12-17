@@ -49,8 +49,10 @@ outside service that changed (a host, an API).
 From the current `backend/version.py`, by decision 19:
 
 - any manual step beyond `manage update` → **MAJOR**
-- otherwise any new feature → **MINOR**
-- otherwise → **PATCH**
+- otherwise a new capability (a new page, tool, job type or setting) → **MINOR**
+- otherwise → **PATCH**: fixes, including a small addition that serves a fix, such as a
+  better view of data an existing screen already shows (decision 19's 2026-12-17
+  amendment; v1.6.1 is the example). Size alone never makes a minor.
 
 State the choice and its reason in one line.
 

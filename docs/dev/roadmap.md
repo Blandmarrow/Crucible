@@ -318,6 +318,10 @@ Each line links the record that holds the full text.
 - **Handoff notes, 17 December 2026**: the Next session block of 2026-12-17 (M12's final
   PR open), closed when #271 and #272 merged. Record:
   [roadmap-archive/handoff-2026-12-17.md](roadmap-archive/handoff-2026-12-17.md).
+- **v1.6.0** (2026-12-17): M12, the dataset analyst (PR #271); what a chat request costs
+  to resend (#272); the running version in the sidebar (#176); and the security updates
+  (#195, and Vite 8.3.8 for GHSA-p4f5-76q4-ffq7). The first release whose version bump was
+  one commit to `main`, not a PR (the `release` skill, step 7).
 - **Executed doc splits** (2026-12-09): the history of every split carried out from
   `pending-splits.md`'s queue, moved out of that file when it went over budget. Record:
   [roadmap-archive/splits-executed.md](roadmap-archive/splits-executed.md), its splits

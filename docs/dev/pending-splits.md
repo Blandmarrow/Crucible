@@ -61,6 +61,20 @@ Executed splits, and what each one taught, are recorded newest first in
 [roadmap-archive/splits-executed.md](roadmap-archive/splits-executed.md). Executing a split
 deletes its entry below and adds a paragraph to the top of that record.
 
+## docs/gallery.md
+
+- **Moves:** the "Per-image detail view" bullet and its five sub-bullets (caption check, Ask
+  the analyst, Other captions, Check tags on Danbooru, synonym suggestions) and the
+  "Generation Metadata" bullet with its three sub-bullets, all under § Browsing images
+- **New file:** docs/image-detail.md (mirrors docs/dev/image-detail.md)
+- **Why here:** the rest of the file is the grid (filters, selection, cards, sorting, manual
+  ordering); those bullets are the detail page, which already has its own dev topic file.
+  Tripped on `feat/comfy-generation-metadata` (2026-12-17) at 2640 words, by the ComfyUI
+  prompt and workflow-window sub-bullets
+- **Watch for:** `docs/features.md` row 2 links `gallery.md#browsing-images` for "the
+  detail view" and should point at the new file; `docs/editing.md` and `docs/subfolders.md`
+  link other anchors that stay. Add a README Docs-table row for the new file
+
 ## docs/dev/gallery/drag-drop.md
 
 - **Moves:** § Reading the drop target, § Dragging a subfolder onto another, § Dropping cards

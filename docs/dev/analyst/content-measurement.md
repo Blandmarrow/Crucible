@@ -10,7 +10,8 @@ the family hub is [../analyst.md](../analyst.md). H1a (this harness, the groupin
 timing and the sheet) and H1b (the judging and the verdict) are done. **CLIP failed on
 `test2` and passed on Warcraft** (§ The result), and the user chose a smaller batch H: the
 parts a person reads with their own eyes, without the findings or the chat's view. The
-report's numbers are `backend/scripts/content_groups_report.md`.
+report's numbers are `backend/scripts/content_groups_report.md`. On 2026-12-17 DINOv2 and
+SigLIP vectors were measured the same way and neither beat CLIP (§ Other vectors).
 
 ## The harness
 
@@ -184,6 +185,49 @@ fact: the two findings (ruling 10) and the chat's `breakdown` view `by="content"
 context line (ruling 11). Rejected: parking H for the final PR to `main`, measuring again on
 another setup (fewer groups, or the DINO vectors), and building it in full.
 
+## Other vectors (2026-12-17)
+
+The user asked whether another model's vectors would group `test2` better, and chose to
+measure DINOv2 and SigLIP on the same two sets, by the same test (batch H's ruling 21). No
+app code changed.
+
+**The run.** Each image of both sets was embedded anew, from its file, with the weights the
+app loads: `facebook/dinov2-base`'s CLS token, as `backend/ml/dino_scorer.py` takes it, and
+the pooled output of `google/siglip-so400m-patch14-384`'s vision tower, the one Aesthetic
+V2.5 loads. Every vector was computed so all three models saw the same files; the stored
+DINO vectors agreed with the computed ones on `test2` (cosine 0.9996 at least), while only
+236 of Warcraft's had one, a few of them stale. The harness grouped them with its own
+`choose_groupings` and `describe` (the count rule's 6 groups on each set) and built one
+`odd` sheet of 240 rounds, both models' rounds shuffled together. The harness has no flag
+for vectors that replace the stored ones (`assemble` lets a stored vector win), so two
+scratch scripts outside the repo drove it; the work folder is the git-ignored
+`.claude/local/content-groups-vectors/`.
+
+**The result**, judged by the user, every round answered:
+
+| Set | Model | Intruder found | 95% Wilson range | Bar 70% | Agreement with CLIP's groups (ARI) |
+|---|---|---|---|---|---|
+| `test2` | CLIP (H1) | 36 of 60, 60% | 47% to 71% | fail | — |
+| `test2` | SigLIP | 36 of 60, 60% | 47% to 71% | fail | 0.74 |
+| `test2` | DINOv2 | 23 of 60, 38% | 27% to 51% | fail | 0.14 |
+| Warcraft | CLIP (H1) | 45 of 60, 75% | 63% to 84% | pass | — |
+| Warcraft | SigLIP | 49 of 60, 82% | 70% to 89% | pass | 0.84 |
+| Warcraft | DINOv2 | 47 of 60, 78% | 66% to 87% | pass | 0.49 |
+
+- **SigLIP groups as CLIP does.** Its groups were mostly CLIP's, and so were the scores:
+  on `test2` the same groups held ("sky, rectangular, low" 9 of 10, "young, blue, spiky"
+  8) and the hands group failed again (2). Warcraft's 7 points are inside both ranges.
+- **DINOv2 split `test2` by framing**, with names such as "extreme, close, face" and
+  "rectangular, angle, above", and three of its six groups were weak (2 or 3 of 10). On
+  Warcraft three groups scored 10 of 10, and the tauren group 3.
+- **The judge had seen these images before**, in H1, which can only have helped the new
+  models; no CLIP control was in the sheet, by the user's choice.
+- **The user's reading**: most misses were not misjudged, since the intruder would often
+  have fitted the group under another way of dividing the frames. Every image belongs to
+  several groupings at once, and k-means picks one without saying which. The test stays the
+  right one for the app, since a group is shown to a person who must see what holds it
+  together.
+
 ## What it leaves open
 
 - **How the app picks k: settled.** Only the count rule's groupings were judged; the
@@ -191,5 +235,9 @@ another setup (fewer groups, or the DINO vectors), and building it in full.
   and its scores were low throughout (0.08 to 0.28). H2's plan kept the count rule alone
   (batch H's ruling 17), and the algorithm moved into the app
   ([content-groups.md](content-groups.md)), where the harness now imports it from.
-- **Whether a set of one show's frames can be grouped better.** Not measured: fewer groups,
-  or other vectors, are the obvious tries.
+- **Whether other vectors group one show's frames better: settled, no** (§ Other vectors).
+  CLIP stays; SigLIP tied it and DINOv2 did worse.
+- **Grouping along an axis the user picks** is the open idea, unmeasured: by tags or
+  captions on one subject (characters, framing, setting); along a typed phrase, through
+  CLIP's text side as look for uses it; or the WD14 tagger's tags on anime sets. Fewer
+  groups is untried too.

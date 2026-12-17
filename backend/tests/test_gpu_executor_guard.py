@@ -68,6 +68,7 @@ GPU_MODULES_WITHOUT_TORCH = {
 # (`test_every_torch_free_ml_module_is_triaged`).
 CPU_ONLY_MODULES = {
     "__init__": "package marker",
+    "chat_stream": "a streamed HTTP chat completion to an OpenAI-compatible server",
     "download_progress": "tqdm patch and SSE emits",
     "image_utils": "PIL opening and resizing",
     "lut_processor": "numpy colour grading",
@@ -79,6 +80,7 @@ CPU_ONLY_MODULES = {
     "similarity_scorer": "numpy over stored embeddings",
     "technical_scorer": "cv2/numpy",
     "wd14_tagger": "onnxruntime with CPUExecutionProvider",
+    "yes_no_logprobs": "pure reading of a chat reply's logprobs; no I/O",
 }
 
 EXECUTOR_ATTRS = {"run_in_executor", "to_thread"}

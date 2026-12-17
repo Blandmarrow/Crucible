@@ -16,8 +16,46 @@ export interface ProviderOut {
   billed: boolean | null;
   /** The effective value: billed, else is_remote. */
   is_billed: boolean;
+  /** What the analyst may send this provider: the stored override (null = follow
+   *  `billed`), and the result laid over the defaults. */
+  analyst_privacy: Partial<Record<string, boolean>> | null;
+  analyst_privacy_effective: Record<string, boolean>;
+  /** The tool-call check's verdict per model (docs/dev/analyst/tools.md); a model
+   *  missing here was never checked, and the analyst offers it no tools. */
+  tools_probe: Record<string, ToolProbe>;
+  /** Whether the caption check may send this provider images: the stored switch
+   *  (null = follow the URL) and what is in force either way. */
+  send_images: boolean | null;
+  sends_images: boolean;
+  /** The logprobs check's verdict per model (docs/dev/analyst/tools.md). */
+  logprobs_probe: Record<string, LogprobsProbe>;
+  /** The vision check's verdict per model; a model missing here was never checked, and a
+   *  chat on it sends no images. */
+  vision_probe: Record<string, VisionProbe>;
+  /** The typed context size in tokens; null = detect it from the server. */
+  context_tokens: number | null;
   created_at: string;
 }
+
+/** What the server says about a model's context size (`GET /providers/{id}/context-window`). */
+export interface ContextWindow {
+  model: string;
+  tokens: number | null;
+  source: "typed" | "server" | "not_loaded" | "unknown";
+  detail: string;
+}
+
+export interface ToolProbe {
+  ok: boolean;
+  /** ISO time, UTC. */
+  checked_at: string;
+  detail: string;
+}
+
+export type LogprobsProbe = ToolProbe & { thinking: "off" | "on" | null };
+
+/** Whether a model could name the colour and shape of a drawn image it was shown. */
+export type VisionProbe = ToolProbe;
 
 export interface ProviderCreate {
   name: string;
@@ -29,6 +67,9 @@ export interface ProviderCreate {
   timeout_s?: number;
   max_concurrent?: number;
   billed?: boolean;
+  send_images?: boolean;
+  /** 0 or absent = detect it from the server. */
+  context_tokens?: number;
 }
 
 export interface ProviderUpdate {
@@ -41,6 +82,13 @@ export interface ProviderUpdate {
   timeout_s?: number;
   max_concurrent?: number;
   billed?: boolean;
+  /** A new base_url resets it to follow the URL unless sent with it. */
+  send_images?: boolean;
+  analyst_privacy?: Partial<Record<string, boolean>>;
+  /** Back to NULL: follow `billed` again. */
+  analyst_privacy_reset?: boolean;
+  /** 0 = detect it from the server again. A new base_url clears it unless sent with it. */
+  context_tokens?: number;
 }
 
 export const providersApi = {
@@ -50,6 +98,24 @@ export const providersApi = {
   update: (id: string, body: ProviderUpdate) =>
     client.patch<ProviderOut>(`/providers/${id}`, body).then((r) => r.data),
   delete: (id: string) => client.delete(`/providers/${id}`),
+  /** Two real calls to the model, so it can take a while; a 502 is "no verdict". */
+  probeTools: (id: string, model?: string) =>
+    client.post<ToolProbe & { model: string }>(`/providers/${id}/probe-tools`, model ? { model } : {}, { timeout: 330_000 })
+      .then((r) => r.data),
+  /** One image question, asked again with room to think if the model needs it; a 502 is
+   *  "no verdict", a 409 says why it could not run (images off, already running, budget). */
+  probeLogprobs: (id: string, model?: string) =>
+    client.post<LogprobsProbe & { model: string }>(`/providers/${id}/probe-logprobs`, model ? { model } : {}, { timeout: 330_000 })
+      .then((r) => r.data),
+  /** One image question (a random coloured shape); a 502 is "no verdict", a 409 says why it could not
+   *  run (images off for the provider, already running, budget). */
+  probeVision: (id: string, model?: string) =>
+    client.post<VisionProbe & { model: string }>(`/providers/${id}/probe-vision`, model ? { model } : {}, { timeout: 330_000 })
+      .then((r) => r.data),
+  /** Metadata only: never loads the model. */
+  contextWindow: (id: string, model?: string) =>
+    client.get<ContextWindow>(`/providers/${id}/context-window`, { params: model ? { model } : {} })
+      .then((r) => r.data),
   fetchModels: (id: string) =>
     client.get<{ models: string[] }>(`/providers/${id}/models`).then((r) => r.data.models),
 };

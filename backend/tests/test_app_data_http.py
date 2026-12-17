@@ -221,6 +221,42 @@ def test_the_run_form_round_trips_apart_from_the_captioning_workflow(tmp_path):
     run(scenario())
 
 
+def test_the_selection_bar_round_trips_and_refuses_a_bad_shape(tmp_path):
+    """The gallery selection bar's choice (review pass ruling 6): NULL until saved, a
+    typed body, unknown ids kept for the client to drop, back to SQL NULL on delete, and
+    the run form beside it untouched."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            url = f"{BASE}/selection-bar"
+            assert (await env.client.get(url)).json() == {"value": None}
+            # With no settings row yet: DELETE must not fail, and PUT must create the row.
+            assert (await env.client.delete(url)).status_code == 200
+            await env.client.put(f"{BASE}/run-form", json={"value": {"keep": True}})
+
+            choice = {"v": 1, "order": ["compare", "caption", "gone-action"], "shown": ["compare"]}
+            r = await env.client.put(url, json={"value": choice})
+            assert r.status_code == 200, r.text
+            assert (await env.client.get(url)).json() == {"value": choice}
+
+            for bad in (
+                None,
+                {"v": 2, "order": [], "shown": []},
+                {"v": 1, "order": ["x" * 41], "shown": []},
+                {"v": 1, "order": ["a"] * 65, "shown": []},
+                {"v": 1, "order": [""], "shown": []},
+                {"v": 1, "order": []},
+            ):
+                assert (await env.client.put(url, json={"value": bad})).status_code == 422, bad
+            assert (await env.client.get(url)).json() == {"value": choice}
+
+            assert (await env.client.delete(url)).status_code == 200
+            assert (await env.client.get(url)).json() == {"value": None}
+            assert await _is_sql_null(env, "threshold_settings", "selection_bar")
+            assert (await env.client.get(f"{BASE}/run-form")).json() == {"value": {"keep": True}}
+
+    run(scenario())
+
+
 def test_workflow_save_leaves_thresholds_alone(tmp_path):
     """The workflow lives on the singleton settings row, so writing it first must seed
     that row with the real defaults rather than leaving other settings blank."""

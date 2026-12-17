@@ -1,5 +1,5 @@
 from typing import Any, Literal
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, computed_field, field_validator
 
 from backend.licenses import FIELD_MAX_LEN, normalize_license_input
 from backend.schemas import UtcDatetime
@@ -69,6 +69,24 @@ class ImageOut(BaseModel):
     # `select(ImageLabel...)` — there is no `Image.labels` relationship, because a
     # lazy load on an async session raises `MissingGreenlet` only on the live path.
     label_ids: list[str] = []
+
+    # The caption check's verdict (M12 5b), NULL until one runs. The two hashes are read
+    # only to work out `caption_match_stale` and never sent.
+    caption_match_verdict: str | None = None
+    caption_match_logodds: float | None = None
+    caption_match_model: str | None = None
+    caption_match_at: UtcDatetime | None = None
+    caption_hash: str | None = Field(default=None, exclude=True)
+    caption_match_hash: str | None = Field(default=None, exclude=True)
+
+    @computed_field
+    @property
+    def caption_match_stale(self) -> bool:
+        """`utils.caption_match_clause("stale")`'s test: a captioned image whose verdict's
+        caption hash no longer matches (a caption edit, or pixels rewritten since). A caption
+        cleared since is not stale, as the clause has it: no check asks an empty caption."""
+        return (self.caption_text != "" and self.caption_match_verdict is not None
+                and self.caption_match_hash != self.caption_hash)
 
     model_config = {"from_attributes": True}
 
@@ -213,6 +231,15 @@ class ImageFilterParams(BaseModel):
     mp_max: float | None = None
     ar_min: float | None = None
     ar_max: float | None = None
+    # Exclusive: `min(width, height) < short_side_max`. The health report's
+    # "below the target resolution" finding links through it.
+    short_side_max: int | None = None
+    # True = only images whose scores predate an in-place pixel rewrite; False =
+    # only fresh ones (see docs/dev/quality/scores-stale.md).
+    scores_stale: bool | None = None
+    # True = only images filed under a `rejects` folder at any depth; False = leave them
+    # out. The health report's flag findings link through `false` (M12 4c).
+    in_rejects: bool | None = None
     format_filter: str | None = None
     score_filters: str | None = None
     subfolder: str | None = None
@@ -244,6 +271,20 @@ class ImageFilterParams(BaseModel):
     # pins that contract.
     label_match: str | None = None
     label_missing: bool | None = None
+    # The caption check: `no`, `unchecked`, `stale` or `needs_check`. A plain `str`
+    # for the reason `label_match` is one — a bad value is a 400 from
+    # `utils.caption_match_clause`, identical across the three endpoints.
+    caption_match: str | None = None
+    # A look-for run's answers (M12 batch G): the images run `look_for_run` answered
+    # `look_for_answer` (`yes` by default, or `no`). A plain `str` for the reason
+    # `caption_match` is one: a bad value is a 400 from the shared filter builder.
+    look_for_run: str | None = None
+    look_for_answer: str | None = None
+    # A content group (M12 batch H): the images of group `content_group`, or with
+    # `content_typical` its quarter nearest the centre (`most`) or farthest (`least`).
+    # Plain `str`s for the same reason as above.
+    content_group: str | None = None
+    content_typical: str | None = None
 
 
 class ImageIdsParams(ImageFilterParams):

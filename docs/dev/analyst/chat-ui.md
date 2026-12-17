@@ -1,0 +1,195 @@
+# The chat page (frontend)
+
+Phase 2c of the analyst (M12): the browser side of the chat. It covers `ChatPage` and its
+components, routing, open beside, how a reply is rendered and the tool calls it shows. The
+stream that `chatStore` owns and the context meter are in [chat-stream.md](chat-stream.md);
+the Settings → Analyst tab and the controls that save as you use them are in
+[chat-settings.md](chat-settings.md). The routes it calls are [chat.md](chat.md) (chats,
+privacy, `build_context`, the preview) and [sending.md](sending.md) (sending, the events,
+cancel, budgets); the family hub is [../analyst.md](../analyst.md). How a user reads the page
+is `docs/analyst-chat.md`, and what it sends `docs/analyst-context.md`.
+
+## Files and query keys
+
+| File | What |
+|---|---|
+| `frontend/src/pages/ChatPage.tsx` | The page: the chat list, a chat's header (title, provider, model, "What gets sent", delete) and the empty state |
+| `frontend/src/components/chat/MessageList.tsx` | The stored messages with the live reply laid over them, a reply's ending and cost, the related-findings strip |
+| `frontend/src/components/chat/ChatMarkdown.tsx` | A reply's text as markdown, with finding references as chips |
+| `frontend/src/components/chat/ProposalList.tsx` | A reply's suggested notes: [proposals.md](proposals.md) § The page |
+| `frontend/src/components/chat/ActionList.tsx` | A reply's suggested actions: [action-card.md](action-card.md) § The card |
+| `frontend/src/components/chat/Composer.tsx` | The message box, Send or Stop, the context meter and the budget line |
+| `frontend/src/components/chat/ContextMeter.tsx` | The context meter: [chat-stream.md](chat-stream.md) § The context meter |
+| `frontend/src/components/chat/ContextDialog.tsx` | "What gets sent": the chat's privacy toggles and the preview |
+| `frontend/src/store/chatStore.ts` | The streams, outside React, and which chat each dataset last showed: [chat-stream.md](chat-stream.md) § The stream lives outside React |
+| `frontend/src/api/chats.ts` | The types, the routes, the privacy labels and `openReplyStream` ([chat-stream.md](chat-stream.md)) |
+| `frontend/src/components/settings/AnalystPanel.tsx` | Settings → Analyst: the budgets, the notes limits and their context bars, and each provider's privacy: [chat-settings.md](chat-settings.md) § Settings → Analyst |
+
+Query keys, from `api/chats.ts`:
+
+- `chatsKey(datasetId)`, `["chats", id]`: the list, with `message_count`.
+- `chatKey(chatId)`, `["chat", id]`: the chat and its messages.
+- `chatPreviewKey(chatId)` plus the draft, `["chat-preview", id, draft]`: the preview, which
+  also carries the budget figures. The draft is debounced (600 ms) before it joins the key,
+  and `keepPreviousData` holds the last line while the next loads. A chat update invalidates
+  its `["chat-preview", id]` prefix. A reply ending, and in Settings a budget or provider
+  privacy change, invalidate `["chat-preview"]` for every chat, since today's budget is
+  shared. A write in another pane (a note, the goal, a caption) invalidates nothing here, so
+  **opening "What gets sent" invalidates the chat's preview first**: the dialog promises
+  exactly what the next send would send.
+- `actionPreviewKey(chatId, actionId)`, `["chat-action-preview", chatId, id]`: a pending action
+  card's preview. TopBar invalidates the `["chat-action-preview"]` prefix whenever any job ends:
+  [action-card.md](action-card.md) § The card.
+
+The findings come from the Health page's own query (`useHealthReport`, [ui.md](ui.md)), so a
+chat beside a Health pane shares one report.
+
+## Routing
+
+`chat` is a routed, pickable dataset page at the same sites as Health ([ui.md](ui.md)
+§ Routing): `lazyPages.ts`, the `App.tsx` route `/datasets/:datasetId/chat`, `PageRenderer`,
+the `PageType` union, `PAGE_OPTIONS` and `NEEDS_DATASET` (label "Analyst"), and the
+Sidebar's Analyst entry.
+
+**`PageRenderer` does not key it, and `ChatPage` keys its body on the dataset**, as Health
+does: drafts and open dialogs reset on a switch. Neither key can stop a reply, because the
+reply is not in the component ([chat-stream.md](chat-stream.md) § The stream lives outside React). Each chat's view is keyed on the chat id, so its
+draft does not follow to another chat.
+
+## Open beside
+
+The chat is meant to stay visible while the user works elsewhere, and panes are how
+(the design plan's first attempt; decision 21 keeps an overlay as its revisit trigger). `useOpenChatBeside()` takes no argument and returns a function of `datasetId`, which calls `paneStore.openBeside`
+(`docs/dev/panes-routing.md` § The layout survives a reload): the neighbouring pane, or a
+new pane split off the current one, turning split view on if it is off, and never in the
+first pane, which the sidebar drives. **A pane already showing that dataset's chat is
+focused instead**, so asking twice never stacks two chats, and on the routed chat page with
+split view off the button does nothing, since the chat is already the page.
+The active pane is set in a microtask, as `useOpenBeside` does, because the calling pane
+makes itself active on the same click.
+
+**The chat's own buttons open beside it too, never over it** (the user's ruling of
+2026-12-09): "Open in gallery" and the fix button on a finding card
+(`useFindingActions(datasetId, { beside: true })`), and a finished action's "Versions"
+(`ActionList`'s `SnapshotLine`). They call `useOpenBeside` with `split: true`: the
+neighbouring pane when there is one, the first pane included, since the page beside the
+chat is the one the user means; otherwise a new pane split off the chat, with split view
+turned on from the routed chat page. With plain `go` the chat's own pane moved, and
+reopening Analyst there showed the newest chat rather than the one being read. The Health
+page shares the hook without `beside`, and moves its own pane as any page link does.
+
+Four callers: the button beside the sidebar's Analyst item ("Open the analyst beside this
+page"), from outside any pane, where the active pane is the one beside which it opens;
+"Ask the analyst" on the Health page; and the two that attach images, "Ask the analyst" in
+the gallery's selection bar and on the image detail page ([images.md](images.md)
+§ Attachments). `RouteSyncer` only drives the first pane, so the
+sidebar's links move the page on the left and leave the chat alone. The layout, and with it
+each pane's chat, is saved and restored on reload, the first pane's included
+(`docs/dev/panes-routing.md` § The layout survives a reload).
+
+Attached images (batch F2): the composer's chips, a sent message's image chips (plain
+thumbnails only on the optimistic row, before the chat's numbers are known) and the
+dialog's image parts are in [images.md](images.md) § Attachments.
+
+## Rendering a reply
+
+`ChatMarkdown` renders with `react-markdown` 10.1.0 and `remark-gfm` 4.0.1, both pinned to
+an exact version (the user's ruling of 2026-11-18). Four rules:
+
+- **Raw HTML is never rendered.** react-markdown escapes it unless a raw plugin is added, and
+  none is. Do not add `rehype-raw`.
+- **An image is never loaded.** The `img` component renders "[image not loaded]" with the
+  address as a tooltip. A reply can quote captions, which are untrusted, and an image address
+  is a way to carry data out of the page the moment it renders. Links still render, opening
+  in a new tab, since a link needs a click.
+- **A finding reference is a chip only for a known id.** `[[finding:id]]` (the pattern of
+  `chat_runner.FINDING_REF_RE`) naming a finding in the current report, active or dismissed,
+  becomes a link to `#crucible-finding-id`, which the `a` component renders as a badge built
+  from the report's data. An unknown id stays as typed. A model that writes that link
+  itself only gets the same chip, since the chip's text is Crucible's.
+- **An image or filter number is a chip only if the chat gave it out** (batch B,
+  [refs.md](refs.md)). `[[image:N]]` and `[[filter:N]]` are looked up in the chat's `refs`,
+  provided by `ChatPage` through `ChatRefsProvider` (`chatRefIndex.ts`), and become
+  `#crucible-image-N` and `#crucible-filter-N` links that the `a` component renders as
+  `ImageRefChip` and `FilterRefChip` (`chatRefs.tsx`). An unknown number stays as typed.
+  - The image chip's thumbnail is Crucible's own `<img>` from `thumbnailUrl`, not a markdown
+    image, so the rule above still holds. It opens the detail view beside the chat
+    (`useOpenBeside` with `split`); an image that has left the dataset reads "gone" and
+    opens nothing.
+  - The filter chip reads `describe_filter`'s words and a live count under
+    `imagesCountKey`, so it refreshes when images change. It opens the gallery through the
+    `?filter=` link, beside the chat, with its label cut to the link's 200 characters. A
+    filter with no keys is the whole dataset, which a link cannot carry
+    (`sanitizeFilterLink` refuses an empty one), so it opens the gallery as it is. A
+    `captioned`, `search` or `quality_flag` key lands in the gallery's own control rather
+    than the link chip (`docs/dev/gallery/state.md` § The `?filter=` deep link).
+  - `chatStore` invalidates the chat on each `tool_result` as well as at the end, so a
+    number is known before the text that cites it streams in.
+
+The **Related findings** strip under a reply is `related_findings` (`sending.md` § Finding
+references and the strip) mapped through the current report, as compact `FindingCard`s.
+An id the report no longer has is left out rather than shown as a dead card. The latest
+reply's strip starts open, older ones closed.
+
+A reply's ending reads `status` and `error_kind` (`sending.md` § The call and its time
+limits): `cancelled` shows "Stopped", an `error` shows the stored `error_detail`, and a
+`complete` reply with any `error_kind` shows a warning: `length`, cut off at Max tokens,
+`context_full`, cut off by a full context, or `budget`, stopped before a tool round that
+could pass a budget, which until phase 3e looked like a reply that had simply finished.
+`ERROR_TEXT` holds a fallback for each kind, `context` among them, shown only when the row
+has no `error_detail`. The model and the token counts sit under it.
+
+## Tool calls
+
+`ToolCalls` sits above a reply's text (M12 phase 3, `tool-loop.md`). Each stored call is a
+`<details>` keyed on its row `id`, never its `call_id`, which a server that sends no ids
+repeats across rounds. Its summary says in words what was looked up ("Read captions for
+low_resolution", "Looked at image 4", from the tool's name and arguments; an unknown tool
+shows its name). A
+failed call says so. Opened, it shows the exact `result_text` sent to the model and the
+categories it carried, so the transparency of "What gets sent" reaches the tools. The
+model's arguments are shown as text, quoted and cut to 60 characters, never trusted.
+A `view_images` call (batch F3) also shows the images whose pixels went, from its
+`images`, as the image chips a reply's `[[image:N]]` becomes (`ImageRefChip`, through the
+chat's numbers; a plain "image N" badge until those numbers refetch after the call): the
+model's view, one click from each image ([images.md](images.md) § view_images).
+
+While a reply runs, the stream holds the calls stored so far (`toolCalls`, from `start`
+and each `tool_result`) and the calls whose results have not arrived (`running`, from each
+`tool_call`), shown as "Read the finding blurry…". A `tool_result` takes the first running
+call with its `call_id` off the list. A resume gets the stored calls in `start`, so a
+reload mid-reply keeps them. Once the reply has ended the stored message's `tool_calls`
+take over.
+
+"What gets sent" says which tools the chat may call (the manifest's `tools_offered`), or
+why it has none: the chat's model has not passed the check, or the privacy allows none.
+With none offered it also shows `ToolCheck` for the chat's own model (its `model`, else the
+provider's default), since Settings → Analyst checks only each provider's default model
+([chat-settings.md](chat-settings.md) § Settings → Analyst).
+
+## Tests
+
+`frontend/e2e/chat-tools.spec.ts`, against the fake LLM: Settings → Analyst checks the
+provider (the fake calls the probe's tool itself); a chat sends `[[fake:tool]]`, and the
+reply shows the `list_snapshots` call, opening to its exact result; the two requests went
+out with the tools and then the tool's answer; "What gets sent" lists the tools, and turning
+Numbers off drops the ones that read it; a reload keeps the stored call. `chat.spec.ts`
+checks an unchecked model from "What gets sent" and sees the tools appear. Not covered: a
+call still running, a failed call's styling, the `budget` notice, and "Checking…" across
+leaving the tab.
+
+`frontend/e2e/chat-beside.spec.ts` opens the chat beside the gallery, picks a chat in that
+pane, follows the sidebar to Stats on the left, asks again without stacking, and reloads
+back onto the same chat; opens it from the Health page; reaches Settings with a restored
+split view; opens beside the routed pane when another is active; and, on the routed chat
+page, opens nothing and carries the chat being read into split view and across a reload. Two more open a finding's gallery from the chat: from the routed chat, which splits a
+pane off and reuses it when asked again, and from the chat beside a page, which opens in
+that page's pane with the URL following. `frontend/e2e/chat-actions.spec.ts` does the same
+for a finished action's "Versions".
+
+`frontend/e2e/m12-review-small.spec.ts` holds the review's small journeys: the breadcrumb
+naming the page Analyst, a failed chat delete leaving the chat in place (the resumed reply is
+not covered) and a working one asking for nothing that answers 404, a refused note edit
+keeping its editor and text with no second PATCH on blur and Enter saving it once the server
+agrees, the check label stopping at 200 characters, and the gallery saving `null` for an
+unset caption filter.

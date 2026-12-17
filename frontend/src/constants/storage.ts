@@ -45,6 +45,15 @@ export const CAPTION_DEFAULT_DELIMITER_KEY   = "caption-default-delimiter-mode";
 export const CAPTION_DEFAULT_STRIP_REFS_KEY  = "caption-default-strip-refusals"; // "true" | "false"
 export const CAPTION_DEFAULT_RENAME_KEY      = "caption-default-rename";         // "true" | "false"
 export const CAPTION_DEFAULT_SAVE_BACKUP_KEY = "caption-default-save-backup";    // "true" | "false"
+// The Captioning page's Check captions panel: the last provider and model, JSON {providerId, model}.
+export const CAPTION_CHECK_CHOICE_KEY        = "caption-check-choice";
+// The Check mode's "Which images" option: "needs" | "selected" | "no" | "all" (global, not per dataset).
+export const CAPTION_CHECK_SCOPE_KEY         = "caption-check-scope";
+// The Captioning page's mode, "write" | "check". CaptionCheckButton sets "check" before it
+// opens the page, so "pick a model first" lands where the model is picked.
+export const CAPTIONING_MODE_KEY             = "captioning-mode";
+// JSON {[section]: boolean}: which of the Captioning page's fold sections are open, both modes.
+export const CAPTIONING_SECTIONS_KEY         = "captioning-sections";
 
 // Remembered per-page "workflow" config — global blobs shared across all datasets.
 // Loaded/saved via loadPersisted/savePersisted/clearPersisted in utils/persistentState.ts
@@ -55,6 +64,7 @@ export const QUALITY_WORKFLOW_KEY    = "quality-workflow-config";
 export const BULK_EDIT_WORKFLOW_KEY  = "bulk-edit-workflow-config";
 export const TAG_CONSOLIDATE_WORKFLOW_KEY = "tag-consolidate-workflow-config";
 export const DATASETS_UI_KEY         = "datasets-ui-config"; // collapse / density / rail selection
+export const PANE_LAYOUT_KEY         = "pane-layout"; // {v, enabled, layout, activePaneId}: split view, restored on reload
 
 // Remembered per-page "filters/scope" config — per-dataset blobs.
 // Append `-${datasetId}` via datasetScopedKey() from utils/persistentState.ts

@@ -77,7 +77,7 @@ To copy a plan's workflow instead, use **Copy from plan…** on the **Workflow &
 **Draft from a description…** asks an LLM to write the blueprint for you. Describe the
 dataset in a sentence or two, for example *"a medieval set: six characters, each in four
 biomes, alone and in pairs, ten images each"*. Then pick a provider from Settings → LLM
-Providers → [details](settings.md), and click **Draft**.
+Providers → [details](llm-providers.md), and click **Draft**.
 
 The model invents the characters, their descriptors, the variation pieces and the
 scenarios. It never lists the combinations itself; Crucible does that. It follows the

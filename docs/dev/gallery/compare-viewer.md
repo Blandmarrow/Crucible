@@ -52,7 +52,7 @@ Quality page applies to *Keep best* (`bestMarks` in `ComparePage.tsx`). The "sho
 figure is written by the pane's layout callback, not rendered.
 
 `COMPARE_PREFS_KEY` (`constants/storage.ts`) remembers the mode, A/B's way of showing B,
-Match pixels and Pixelated per browser; see `docs/dev/persistence.md`.
+Match pixels and Pixelated per browser; see `docs/dev/frontend/storage-keys.md`.
 
 ## A/B
 

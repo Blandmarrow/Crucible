@@ -28,107 +28,38 @@ restates its stages.
 3. **Waiting**: work blocked on the user's decision or on something outside the repo. Each
    entry says what unblocks it.
 4. **Later**: open findings and parked designs with no milestone yet, one line each,
-   linking the record that holds the full text.
+   linking the record that holds the full text; where no other record holds it, that is
+   [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-05, frontend and models hubs)
+## Next session (updated 2026-12-17, the Windows job green)
 
-1. **#130 Compare landed** in five PRs, #168 to #172 (see Now), and the detail page's
-   Compare menu (With selection, With neighbours) followed in PR #173; the tray is under
-   Later. All of it shipped as v1.5.0. M11 now holds #129, design first, and #48, waiting
-   on its reporter.
-2. **CLAUDE.md has room again** (6,199 of 6,500): after detection and the file browser
-   (PR #182), the frontend plumbing and the shared model docs went behind hubs too,
-   `docs/dev/frontend.md` and `docs/dev/models.md`, on `docs/hub-frontend-models`
-   PR #196 (2026-12-05). The 105 words freed are for M12 phase 4's key invariant (every analyst
-   action snapshots first and calls the UI's own services), which lands on `feat/analyst`.
-   Merge `main` into `feat/analyst` next; its analyst docs name the old paths.
-3. M4 stays held, with its merge checklist under Waiting. The closed items of the
-   previous blocks are in
-   [roadmap-archive/handoff-2026-11-15.md](roadmap-archive/handoff-2026-11-15.md) and
-   [roadmap-archive/handoff-2026-11-14.md](roadmap-archive/handoff-2026-11-14.md).
+1. **PR #271, `feat/analyst` to `main`, waits for the user to merge it**, planned for
+   2026-12-17 (the user's calls of 2026-12-16: not merged on green checks, and not before
+   the Windows job is seen green). It is green: the manual run 49906450982 on `706d2bb3`
+   ended `3050 passed, 13 skipped` in 2 h 39 min, and only this file and the Vite bump
+   came after it. Dependabot alert 44 (GHSA-p4f5-76q4-ffq7, critical: a Vite dev server
+   open to the network runs an attacker's code, so only `dev --lan` was exposed) is fixed
+   on the branch by Vite 8.3.8 and closes when the PR reaches `main`. A `semver` patch
+   bump beside it cleared `npm audit`'s one other finding (GHSA-rfgr-cjwv-66j6, moderate,
+   lint tools only). The archive records say "landed 2026-12-16"; change the date if the
+   user wants the merge day. Only fixes go onto `feat/analyst`.
+2. **M7's Stage 3 is next** (Now): dense features for prompt-free subject masks. It is
+   untested and has no design, so it starts with the user, not with code.
+3. **Gemma 4 31B has no result** in batch F's trials: retry at a 32k context only with the
+   GPU free and the user's go, timing one request first.
+4. **Split `docs/dev/gallery/drag-drop.md` or `docs/dev/analyst/sending.md` first** when
+   next appending to either (`pending-splits.md`).
+
+Earlier blocks: [roadmap-archive/handoff-2026-12-16.md](roadmap-archive/handoff-2026-12-16.md).
 
 ## Now
 
-### M11 — Open enhancement issues
-
-Ordered first by the user on 2026-11-13, ahead of M7's Stage 3 (now under Waiting). It holds
-every open GitHub issue labelled `enhancement` except #90, #9 and #16, which stay parked
-under Later.
-Each issue holds the *what*; a box adds only the code pointer found when the issues were
-reviewed. Gate: each box ships with its user docs (`README.md` and the matching
-`docs/*.md`), on its own branch unless it says otherwise. The two design-first items get a
-plan folder and are expanded here before any code. The tiers are the order.
-
-Tier 1, small:
-
-- [x] #24 Remove captions: a `clear` operation for caption bulk edit, merged 2026-11-13 as
-  PR #157, which closed the issue. The user chose to delete a cleared caption's
-  `.txt`, and to make that the rule for every path that empties a caption
-  (`docs/dev/image-import.md` § Caption sidecars).
-- [x] #105 Re-caption with the existing caption: merged 2026-11-13 as PR #159, which closed
-  the issue. `{previous_caption}` now works on every pipeline step and on `/run`, the
-  detail page's AI panel has a Fix current mode, and the Captioning page's step 1 has an
-  "Include current caption" toggle (`docs/dev/captioning/jobs.md` § The `{previous_caption}`
-  placeholder).
-- [ ] #48 Toggle thumbnails: ask the reporter what the problem is first. The likely fix is a
-  thumbnail size setting (today `thumbnail_size = 256` in `backend/config.py`, set only by
-  environment variable) plus the existing Rebuild thumbnails job. Full resolution in the
-  gallery as an opt-in at most; thumbnails stay on, since other views depend on them.
-
-Tier 2, medium:
-
-- [x] #19 Light mode: merged 2026-11-14 as PR #162, which closes the issue. The user picked
-  "Studio grey" from five drafts that day, with a Dark / Light / Match system choice in
-  Settings → UI Behavior, dark the default. A second token block under
-  `:root[data-theme="light"]`, set before first paint, plus `--accent-text` and
-  `--on-accent`; about 60 files swept onto tokens (`docs/dev/styling.md` § Two themes).
-
-Tier 3, captioning helpers, one batch: three PRs in this order, by the user's choice of
-2026-11-14. Each helper sits in the detail page's caption panel and changes only the
-unsaved draft.
-
-- [x] #45 Other images' captions: merged 2026-11-14 as PR #163, which closes the issue. An
-  *Other captions* section in the detail page's caption panel, ranked by shared tags,
-  detected objects, the stored CLIP vector or recency, inside the current dataset only (the
-  user's ruling of 2026-11-14) (`docs/dev/captioning/editor.md` § Other captions panel).
-- [x] #50 Check for a better tag: merged 2026-11-14 as PR #164, which closes the issue.
-  A **Check tags on Danbooru** button in the caption panel, press-only, through a new
-  `POST /booru/check`. It flags aliases, rare tags (under 100 posts with a close tag holding
-  at least 100 times more, the user's rule of 2026-11-14) and unknown ones, and an outage
-  is a 502 rather than every tag "not found". Danbooru only, by the user's choice. The same
-  PR moves the Booru page's Safebooru search to danbooru.donmai.us with a User-Agent, after
-  safebooru.donmai.us answered every API request with a 403 (`docs/dev/captioning/editor.md`
-  § Check tags).
-- [x] #52 Synonyms: merged 2026-11-15 as PR #165, which closes the issue. An offline
-  WordNet lookup (`docs/dev/captioning/dictionary.md`), a Settings toggle, and a card under the
-  caption box (`docs/dev/captioning/editor.md` § Synonym card), the user's choice over a
-  popover at the word, 2026-11-14. The install runs outside the job queue and irregular
-  forms come from WordNet's own lists (decision 18). Licence checked
-  2026-11-14: Open English WordNet 2025, core edition, which is CC BY 4.0 on top of the
-  Princeton WordNet licence. Both allow any use. Credit both projects, keep Princeton's
-  notice and disclaimer with every copy, note our conversion, and never use Princeton's
-  name in advertising. The app downloads the official JSON zip (about 10 MB) with a pinned
-  hash and converts it locally, so the repo carries none of the data. Skip the "2025+"
-  edition, whose proper nouns come from Wikidata.
-
-Tier 4, design first:
-
-- [x] #130 Better comparisons: the Compare page, merged 2026-11-15 under
-  [decision 20](decisions/20-compare-view.md), one PR per phase, each after an Opus review
-  whose findings were fixed in the same PR. User doc `docs/compare.md`, dev doc
-  `docs/dev/gallery/compare.md`; the design plan was deleted when the last phase landed.
-  The five phase boxes (PRs #168 to #172) are in
-  [roadmap-archive/handoff-2026-11-15.md § #130's phase boxes](roadmap-archive/handoff-2026-11-15.md#130s-phase-boxes).
-- [ ] #129 Chat with an LLM: a plan folder. Read-only tools first, writes behind a
-  confirmation, and the paid-call cap applies; weak tool calling in local models is the main
-  risk. Large enough to become its own milestone when it is expanded.
-
-## Waiting
-
 ### M7 — Style embedding
 
-Waits on M11, by the user's ordering of 2026-11-13; nothing else blocks it.
+It waited on M12, which grew out of M11's #129, by the user's ordering of 2026-11-13 (M11
+ahead of M7's Stage 3). M12 went to `main` in PR #271, so nothing blocks it. Stage 3 is not
+designed: it is expanded into boxes here, with the user, before any code.
 Gate: the layer and blend change merged with its docs, then the remaining stages expanded here
 in their plan's order. Plan: [style-embedding-plan/README.md](style-embedding-plan/README.md).
 Stage 2 there (DINOv3) is not built, by
@@ -157,6 +88,8 @@ Stage 2 there (DINOv3) is not built, by
   the Quality page's coverage line and the Stats page's Aesthetic tile, with no page errors.
 - [ ] Stage 3: dense features for prompt-free subject masks. Untested; separate from style
   scoring.
+
+## Waiting
 
 ### M4 — Rating feature (held)
 
@@ -217,6 +150,16 @@ M8's open items, each needing M4's rewrite of the files it touches. Detail:
   ([decision 19](decisions/19-release-versioning.md)). Record:
   [roadmap-archive/m5-app-stored-prompts.md](roadmap-archive/m5-app-stored-prompts.md).
 
+### M11's last box
+
+Waits on the issue's reporter. M11 itself is archived:
+[roadmap-archive/m11-open-enhancements.md](roadmap-archive/m11-open-enhancements.md).
+
+- [ ] #48 Toggle thumbnails: ask the reporter what the problem is first. The likely fix is a
+  thumbnail size setting (today `thumbnail_size = 256` in `backend/config.py`, set only by
+  environment variable) plus the existing Rebuild thumbnails job. Full resolution in the
+  gallery as an opt-in at most; thumbnails stay on, since other views depend on them.
+
 ### Upstream
 
 - [ ] Remove the `minimatch` override in `frontend/package.json` (PR #111, for
@@ -246,64 +189,32 @@ Each line links the record that holds the full text.
   ([throughput-plan/README.md § T6](throughput-plan/README.md#t6--fetch-model-weights-off-the-gpu-thread-parked)),
   and the plan's untimed
   [open questions](throughput-plan/README.md#open-questions-for-later).
-- One docs seam is queued in [pending-splits.md](pending-splits.md), `README.md`'s
-  § Features deletion.
+- Two docs seams are queued in [pending-splits.md](pending-splits.md):
+  `docs/dev/gallery/drag-drop.md` and `docs/dev/analyst/sending.md`.
 - `model_manager._load_aesthetic_sync`'s first-run check looks for CLIP in
   `openai/clip-vit-large-patch14`, but open_clip loads it from
   `timm/vit_large_patch14_clip_224.openai`. Only the "Downloading…" progress message is
   affected. Found while planning the CLIP fix (2026-11-13).
-- The detail page's crop box takes its frame from the browser's `naturalWidth`. An EXIF
-  orientation tag in a PNG or WebP, which Pillow honours, is not confirmed to be applied
-  by every browser; one that ignores it would crop the wrong region
-  (`docs/dev/image-detail.md` § The crop box, PR #156).
-- Four routes still widen `image_ids: []` to the whole dataset: `/captioning/run` and
-  `/captioning/pipeline` (`if body.image_ids:`), the quality scoring start
-  (`backend/routers/quality.py`) and `caption_service.find_replace_captions`. Their
-  docstrings warn of it and `backend/tests/test_caption_start_scope.py` pins it, so each
-  caller's own frontend is the only guard; `services/image_scope.py`, detection, inpaint,
-  upscale and LUT read `[]` as nothing. The user chose on 2026-11-14 to fix only the
-  Captioning page's empty *Selected* scope (PR #161) and leave the routes as they are.
-- An **Add to compare** tray filled while browsing, for "Compare with…" on the ComfyUI page
-  and a third entry in the detail page's Compare menu (`docs/dev/gallery/compare.md`
-  § Not built). The menu's other two entries, **With selection** and **With neighbours**,
-  landed on 2026-11-15 (PR #173); the user asked for detail-page entry points that day,
-  after #130.
-- A technical-only scoring run (`POST /quality/score` with only `run_technical`) still
-  needs torch: the job imports `backend/ml/aesthetic_scorer.py` before checking which
-  scorers were asked for, so it fails without torch even though the technical scorer is
-  CPU-only OpenCV. Found when #130's Keep e2e failed on CI (PR #172), which now stages its
-  duplicate group instead.
-- No check stops a new fixed Tailwind palette class (`text-gray-500`, `border-gray-700`…) or
-  a hard-coded UI colour from coming back, and each one is wrong in light mode. A grep-based
-  guard in CI would hold the line (`docs/dev/styling.md` § Two themes). Found in the
-  light-mode change, 2026-11-14.
-- `bg-accent/10`, the tint on a selected model row in `ImageDetailPage` and
-  `SelectionToolbar` (ten uses), generates no CSS: Tailwind 3 cannot apply an opacity
-  modifier to a colour defined as a bare `var()`. It was already the case on `main`; the fix
-  is `color-mix` or an `<alpha-value>` colour definition. Found 2026-11-14.
-- Duplicates across datasets (issue #9), taken out of M11 and parked by the user on
-  2026-11-14. The shape found when it was reviewed: a read-only report job. The `phash` scan
-  (`find_duplicates_sync` in `backend/ml/technical_scorer.py`) already scales; the duplicate
-  flag stays per dataset and the report writes none (CLAUDE.md § Key invariants, PM-022).
-- Keyboard navigation (issue #16), taken out of M11 and parked by the user on 2026-11-14
-  after a scope estimate for the whole app. Today there is almost no focus ring (one
-  `:focus-visible` rule), about 46 clickable `div`s in 13 files that Tab cannot reach
-  (gallery cards hold buttons, so they need `tabIndex` and a role, not `<button>`), and about
-  15 window `keydown` listeners whose text-field guards are spelled four ways (one helper
-  exists, `frontend/src/utils/keyboard.ts`). The phases proposed: a focus ring and one shared
-  guard; the file browser (arrows, Enter, Backspace); the clickable `div`s; gallery grid
-  arrows, the risky one (clashes with the detail page's arrows, the crop nudge,
-  `VideoStrip`, `ComfyPage`'s capture listener, and every key needing the active-pane check);
-  page shortcuts and a `?` help screen. Each phase adds Playwright key tests, since none
-  exist.
-- Face similarity (issue #90), researched 2026-11-13 and parked by the user. The pick is
-  YuNet to find faces and SFace to compare them. Both are built into OpenCV, so there is no
-  new dependency, and their weights are MIT and Apache-2.0. InsightFace was rejected because
-  its weights are for non-commercial use only. In a trial on LFW, a standard set of face
-  photos, SFace separated each of six people perfectly from 1,500 others. On this
-  dataset's anime frames it could not tell the characters apart, though YuNet still found
-  the faces. The plan follows style similarity's two steps: store the face vectors in a
-  scoring job, then run a fast pass against reference faces.
+- The detail page's crop box trusts the browser to apply EXIF orientation in PNG and WebP
+  ([details](roadmap-later.md#crop-box-and-exif-orientation-in-png-and-webp)).
+- Four routes still widen `image_ids: []` to the whole dataset, left as they are by the
+  user's choice of 2026-11-14
+  ([details](roadmap-later.md#four-routes-widen-an-empty-id-list)).
+- An **Add to compare** tray, for "Compare with…" on the ComfyUI page and a third entry in
+  the detail page's Compare menu
+  ([details](roadmap-later.md#an-add-to-compare-tray)).
+- A technical-only scoring run still needs torch
+  ([details](roadmap-later.md#technical-only-scoring-still-needs-torch)).
+- No check stops a fixed Tailwind palette class or hard-coded colour from coming back
+  ([details](roadmap-later.md#no-guard-against-fixed-palette-colours)).
+- `bg-accent/10`, the selected model row's tint, generates no CSS
+  ([details](roadmap-later.md#the-accent-tint-generates-no-css)).
+- Duplicates across datasets (issue #9), parked by the user on 2026-11-14
+  ([details](roadmap-later.md#duplicates-across-datasets)).
+- Keyboard navigation (issue #16), parked by the user on 2026-11-14
+  ([details](roadmap-later.md#keyboard-navigation)).
+- Face similarity (issue #90), researched 2026-11-13 and parked by the user
+  ([details](roadmap-later.md#face-similarity)).
 
 ## Landed
 
@@ -364,3 +275,51 @@ Each line links the record that holds the full text.
   `Version-1.3.0`.
 - **v1.5.0** (2026-11-15): the Compare page, #130 (PRs #169 to #172), opening it from an
   image's own page (#173), and the selection toolbar's wrap fix (#174).
+- **M11 — Open enhancement issues** (2026-11-13 to 2026-11-15, PRs #157 to #172): caption
+  clearing, re-captioning with the existing caption, light mode, the three caption helpers and
+  the Compare page. #129 became M12; #48 waits on its reporter, under Waiting. Record:
+  [roadmap-archive/m11-open-enhancements.md](roadmap-archive/m11-open-enhancements.md).
+- **M12 — Dataset analyst** (2026-11-18 to 2026-12-16, PRs #178 to #270, to `main` as
+  PR #271): the health report with goals, notes and dismissals; the analyst chat with its
+  privacy filter, budgets, read-only tools and images; suggestions and thirteen actions
+  behind Confirm; the caption check, look for and content groups; and the gallery's filter
+  row and docked selection bar, the Captioning page's two modes and the saved pane layout.
+  Record: [roadmap-archive/m12-dataset-analyst.md](roadmap-archive/m12-dataset-analyst.md),
+  its follow-up batches in
+  [roadmap-archive/m12-dataset-analyst-followups.md](roadmap-archive/m12-dataset-analyst-followups.md).
+- **Handoff notes, 18 November 2026**: the Next session block of 2026-11-15, closed when
+  #129 was designed. Record:
+  [roadmap-archive/handoff-2026-11-18.md](roadmap-archive/handoff-2026-11-18.md).
+- **Handoff notes, 19 November 2026**: the Next session block of 2026-11-18 (phase 1 done),
+  closed when phase 2 started with PR #183. Record:
+  [roadmap-archive/handoff-2026-11-19.md](roadmap-archive/handoff-2026-11-19.md).
+- **Handoff notes, 5 December 2026**: the Next session blocks of 2026-12-05, closed when
+  phase 4 was planned and when 4a went to review. Record:
+  [roadmap-archive/handoff-2026-12-05.md](roadmap-archive/handoff-2026-12-05.md).
+- **Handoff notes, 6 December 2026**: the Next session block of 2026-12-05 (4a in review),
+  closed when #198 merged and 4b went to review. Record:
+  [roadmap-archive/handoff-2026-12-06.md](roadmap-archive/handoff-2026-12-06.md).
+- **Handoff notes, 7 December 2026**: the Next session block of 2026-12-06 (5a in review),
+  closed when 5b was planned. Record:
+  [roadmap-archive/handoff-2026-12-07.md](roadmap-archive/handoff-2026-12-07.md).
+- **Handoff notes, 8 December 2026**: the Next session block of 2026-12-07 (5b-2 in
+  review), closed when #207 merged and 5b-3 went to review. Record:
+  [roadmap-archive/handoff-2026-12-08.md](roadmap-archive/handoff-2026-12-08.md).
+- **Handoff notes, 9 December 2026**: the Next session block of 2026-12-08 (context meter
+  built), closed when #212 merged and the five doc splits went to review. Record:
+  [roadmap-archive/handoff-2026-12-09.md](roadmap-archive/handoff-2026-12-09.md).
+- **Handoff notes, 10 December 2026**: the Next session block of 2026-12-10 (six fixes in
+  review), closed when #221 merged, and its successor, closed when #222 merged and the doc
+  corrections went to review. Record:
+  [roadmap-archive/handoff-2026-12-10.md](roadmap-archive/handoff-2026-12-10.md).
+- **Handoff notes, 11 December 2026**: the Next session blocks of 2026-12-10 to 2026-12-15
+  (the follow-up batches A to H in review, one after another). Record:
+  [roadmap-archive/handoff-2026-12-11.md](roadmap-archive/handoff-2026-12-11.md).
+- **Handoff notes, 16 December 2026**: the Next session block of 2026-12-16 (the final
+  review done), closed when M12's final PR, #271, was opened. Record:
+  [roadmap-archive/handoff-2026-12-16.md](roadmap-archive/handoff-2026-12-16.md).
+- **Executed doc splits** (2026-12-09): the history of every split carried out from
+  `pending-splits.md`'s queue, moved out of that file when it went over budget. Record:
+  [roadmap-archive/splits-executed.md](roadmap-archive/splits-executed.md), its splits
+  before 2026-11-14 in
+  [roadmap-archive/splits-executed-2026-11.md](roadmap-archive/splits-executed-2026-11.md).

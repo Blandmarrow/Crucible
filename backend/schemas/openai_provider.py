@@ -1,6 +1,9 @@
+from typing import Literal
+
 from pydantic import BaseModel, Field, field_validator
 
 from backend.schemas import UtcDatetime, mask_secret
+from backend.schemas.chat import PRIVACY_CATEGORIES, check_privacy, lay_override
 
 _LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "[::1]"}
 
@@ -10,6 +13,17 @@ _LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "[::1]"}
 # before it, and it bounds what a crash can leave out of the paid-call count
 # (decision 16).
 MAX_CONCURRENT_REQUESTS = 16
+
+# The smallest typed context size accepted. Below it the system prompt alone would not
+# fit, so a smaller number is a typo, not a model. 0 means "detect" (stored as NULL).
+MIN_CONTEXT_TOKENS = 512
+
+
+def _check_context_tokens(v: int | None) -> int | None:
+    if v is not None and 0 < v < MIN_CONTEXT_TOKENS:
+        raise ValueError(
+            f"A context size must be at least {MIN_CONTEXT_TOKENS} tokens, or 0 to detect it")
+    return v
 
 
 def _is_remote(base_url: str) -> bool:
@@ -26,6 +40,148 @@ def provider_is_billed(row: object) -> bool:
     else (NULL) whether its URL is remote. Automated runs cap paid calls only."""
     billed = getattr(row, "billed", None)
     return billed if billed is not None else _is_remote(row.base_url)
+
+
+def default_privacy(billed: bool) -> dict[str, bool]:
+    """The analyst's defaults when nothing is stored: a billed provider gets numbers
+    only, a free one every category, Images included (batch F). Whether an image can
+    actually go is `analyst_images.image_gate`'s question, not this one's."""
+    return {c: not billed or c == "numbers" for c in PRIVACY_CATEGORIES}
+
+
+def provider_privacy(row: object) -> dict[str, bool]:
+    """What the analyst may send this provider: its stored override over the defaults
+    `provider_is_billed` picks. Flipping `billed` changes the defaults with no migration.
+    `analyst_context.effective_privacy` lays a chat's own override on top of this."""
+    out = default_privacy(provider_is_billed(row))
+    lay_override(out, getattr(row, "analyst_privacy", None))
+    return out
+
+
+def tools_ok(row: object, model: str | None) -> bool:
+    """Whether the analyst may offer `model` on this provider tools: only when that model
+    passed the tool-call probe. Never probed, or failed, means the chat runs without
+    tools, as in phase 2. See services/tool_probe.py."""
+    if not model:
+        return False
+    entry = _probe_dict(row).get(model)
+    return bool(isinstance(entry, dict) and entry.get("ok") is True)
+
+
+def _probe_dict(row: object) -> dict:
+    """The stored verdicts, or {} when the column holds anything but a dict."""
+    stored = getattr(row, "tools_probe", None)
+    return stored if isinstance(stored, dict) else {}
+
+
+def _probe_entries(row: object) -> dict[str, "ToolProbeEntry"]:
+    """The stored verdicts that validate. A malformed one (a hand edit, or an older
+    shape) is skipped, never a 500 on every provider listing."""
+    out = {}
+    for model, entry in _probe_dict(row).items():
+        try:
+            out[model] = ToolProbeEntry.model_validate(entry)
+        except Exception:  # noqa: BLE001 — skip what does not validate
+            continue
+    return out
+
+
+def provider_sends_images(row: object) -> bool:
+    """Whether the analyst's caption check may send this provider images: the explicit
+    `send_images`, else (NULL) on for a local server and off for a remote one."""
+    sends = getattr(row, "send_images", None)
+    return sends if sends is not None else not _is_remote(row.base_url)
+
+
+def _vision_dict(row: object) -> dict:
+    stored = getattr(row, "vision_probe", None)
+    return stored if isinstance(stored, dict) else {}
+
+
+def vision_entries(row: object) -> dict[str, "ToolProbeEntry"]:
+    """The stored vision verdicts that validate; a malformed one is skipped."""
+    out = {}
+    for model, entry in _vision_dict(row).items():
+        try:
+            out[model] = ToolProbeEntry.model_validate(entry)
+        except Exception:  # noqa: BLE001 — skip what does not validate
+            continue
+    return out
+
+
+def vision_verdict(row: object, model: str | None) -> bool | None:
+    """Whether `model` on this provider passed the vision check: True, False, or None
+    when it was never checked (or its stored entry is not a verdict). See
+    services/vision_probe.py."""
+    if not model:
+        return None
+    entry = _vision_dict(row).get(model)
+    if not isinstance(entry, dict) or not isinstance(entry.get("ok"), bool):
+        return None
+    return entry["ok"]
+
+
+class ToolProbeEntry(BaseModel):
+    ok: bool
+    checked_at: str
+    detail: str
+
+
+class LogprobsProbeEntry(ToolProbeEntry):
+    # Whether the verdict needed the model to think first; None when it gave no verdict
+    # on that (a failure before an answer).
+    thinking: Literal["off", "on"] | None = None
+
+
+def _logprobs_dict(row: object) -> dict:
+    stored = getattr(row, "logprobs_probe", None)
+    return stored if isinstance(stored, dict) else {}
+
+
+def logprobs_entries(row: object) -> dict[str, LogprobsProbeEntry]:
+    """The stored logprobs verdicts that validate; a malformed one is skipped."""
+    out = {}
+    for model, entry in _logprobs_dict(row).items():
+        try:
+            out[model] = LogprobsProbeEntry.model_validate(entry)
+        except Exception:  # noqa: BLE001 — skip what does not validate
+            continue
+    return out
+
+
+def logprobs_ok(row: object, model: str | None) -> bool:
+    """Whether `model` on this provider passed the logprobs probe. See
+    services/logprobs_probe.py."""
+    if not model:
+        return False
+    entry = _logprobs_dict(row).get(model)
+    return bool(isinstance(entry, dict) and entry.get("ok") is True)
+
+
+class ToolProbeRequest(BaseModel):
+    # None probes the provider's default model.
+    model: str | None = Field(default=None, max_length=255)
+
+
+class ToolProbeOut(ToolProbeEntry):
+    model: str
+
+
+class LogprobsProbeOut(LogprobsProbeEntry):
+    model: str
+
+
+class VisionProbeOut(ToolProbeEntry):
+    model: str
+
+
+class ContextWindowOut(BaseModel):
+    """`services/context_window.detect`'s answer for one model. `tokens` is None unless
+    the source is `typed` or `server`."""
+    model: str
+    tokens: int | None
+    source: Literal["typed", "server", "not_loaded", "unknown"]
+    detail: str
 
 
 class OpenAIProviderCreate(BaseModel):
@@ -45,11 +201,28 @@ class OpenAIProviderCreate(BaseModel):
     max_concurrent: int = Field(default=1, ge=1, le=MAX_CONCURRENT_REQUESTS)
     # None = unset, follow the URL (NULL in the column).
     billed: bool | None = None
+    # None = follow the URL (NULL in the column); see OpenAIProvider.send_images.
+    send_images: bool | None = None
+    # None = follow `billed` (NULL in the column); see OpenAIProvider.analyst_privacy.
+    analyst_privacy: dict[str, bool] | None = None
+    # None or 0 = detect it from the server (NULL in the column); see
+    # OpenAIProvider.context_tokens.
+    context_tokens: int | None = Field(default=None, ge=0, le=2**31 - 1)
 
     @field_validator("base_url")
     @classmethod
     def _strip_trailing_slash(cls, v: str) -> str:
         return v.rstrip("/")
+
+    @field_validator("context_tokens")
+    @classmethod
+    def _context_tokens(cls, v: int | None) -> int | None:
+        return _check_context_tokens(v) or None
+
+    @field_validator("analyst_privacy")
+    @classmethod
+    def _check_privacy(cls, v: dict[str, bool] | None) -> dict[str, bool] | None:
+        return check_privacy(v)
 
 
 class OpenAIProviderUpdate(BaseModel):
@@ -66,11 +239,31 @@ class OpenAIProviderUpdate(BaseModel):
     # None = unchanged (PATCH uses exclude_none), so it can be set true/false but
     # not cleared back to NULL.
     billed: bool | None = None
+    # None = unchanged, like `billed`. A base_url change resets it to NULL (follow the
+    # URL) unless the same request sets it.
+    send_images: bool | None = None
+    # None = unchanged, like `billed`; `analyst_privacy_reset` is how it goes back to
+    # NULL (follow `billed`). The router pops the flag before its setattr loop.
+    analyst_privacy: dict[str, bool] | None = None
+    analyst_privacy_reset: bool = False
+    # None = unchanged (exclude_none); 0 = back to detecting it (NULL), which the router
+    # maps, since exclude_none could not carry a None through.
+    context_tokens: int | None = Field(default=None, ge=0, le=2**31 - 1)
 
     @field_validator("base_url")
     @classmethod
     def _strip_trailing_slash(cls, v: str | None) -> str | None:
         return v.rstrip("/") if v else v
+
+    @field_validator("context_tokens")
+    @classmethod
+    def _context_tokens(cls, v: int | None) -> int | None:
+        return _check_context_tokens(v)
+
+    @field_validator("analyst_privacy")
+    @classmethod
+    def _check_privacy(cls, v: dict[str, bool] | None) -> dict[str, bool] | None:
+        return check_privacy(v)
 
 
 class OpenAIProviderOut(BaseModel):
@@ -86,6 +279,20 @@ class OpenAIProviderOut(BaseModel):
     is_remote: bool
     billed: bool | None
     is_billed: bool
+    # The stored override (None = follow `is_billed`) and what is in force either way.
+    analyst_privacy: dict[str, bool] | None = None
+    analyst_privacy_effective: dict[str, bool]
+    # The tool-call probe's verdict per model; see OpenAIProvider.tools_probe.
+    tools_probe: dict[str, ToolProbeEntry] = Field(default_factory=dict)
+    # The stored switch (None = follow the URL) and what is in force either way.
+    send_images: bool | None = None
+    sends_images: bool
+    # The logprobs probe's verdict per model; see OpenAIProvider.logprobs_probe.
+    logprobs_probe: dict[str, LogprobsProbeEntry] = Field(default_factory=dict)
+    # The vision check's verdict per model; see OpenAIProvider.vision_probe.
+    vision_probe: dict[str, ToolProbeEntry] = Field(default_factory=dict)
+    # The typed context size; None = detect it (GET /providers/{id}/context-window).
+    context_tokens: int | None = None
     created_at: UtcDatetime
 
     model_config = {"from_attributes": True}
@@ -109,5 +316,13 @@ class OpenAIProviderOut(BaseModel):
             is_remote=_is_remote(row.base_url),
             billed=getattr(row, "billed", None),
             is_billed=provider_is_billed(row),
+            analyst_privacy=getattr(row, "analyst_privacy", None),
+            analyst_privacy_effective=provider_privacy(row),
+            tools_probe=_probe_entries(row),
+            send_images=getattr(row, "send_images", None),
+            sends_images=provider_sends_images(row),
+            logprobs_probe=logprobs_entries(row),
+            vision_probe=vision_entries(row),
+            context_tokens=getattr(row, "context_tokens", None),
             created_at=row.created_at,
         )

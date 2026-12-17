@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import toast from "react-hot-toast";
 import { apiErrorDetail } from "../utils/apiError";
@@ -24,10 +24,14 @@ import { SORT_OPTIONS } from "../constants/galleryOptions";
 import RadioGroup from "../components/common/RadioGroup";
 import { getThemePref, setThemePref, type ThemePref } from "../utils/theme";
 import NumberField from "../components/common/NumberField";
+import { useDebouncedValue } from "../hooks/useDebouncedValue";
 import ConfirmDialog from "../components/common/ConfirmDialog";
 import DirPickerModal from "../components/common/DirPickerModal";
 import ModelPicker from "../components/providers/ModelPicker";
+import LogprobsCheck from "../components/providers/LogprobsCheck";
+import VisionCheck from "../components/providers/VisionCheck";
 import LabelsPanel from "../components/settings/LabelsPanel";
+import AnalystPanel from "../components/settings/AnalystPanel";
 import SecretField from "../components/settings/SecretField";
 import SynonymsSetting from "../components/settings/SynonymsSetting";
 import { releaseNotesUrl, useAppVersion } from "../hooks/useAppVersion";
@@ -48,6 +52,12 @@ const DEFAULTS: Thresholds = {
   comfy_workflow_dir: "",
   llm_gpu_handoff: false,
   ollama_max_concurrent: 1,
+  analyst_chat_budget_tokens: 200_000,
+  analyst_daily_budget_tokens: 1_000_000,
+  analyst_dataset_notes_chars: 4000,
+  analyst_app_notes_chars: 2000,
+  analyst_billed_history_chars: 24_000,
+  analyst_snapshot_before_action: true,
 };
 
 interface ThresholdField {
@@ -122,6 +132,16 @@ const FIELDS: ThresholdField[] = [
   },
 ];
 
+/** The form after the server's row changed from `before` to `now`: each field the user
+ *  has edited (it differs from what the form was filled from) is kept, the rest follow. */
+function followServer(form: Thresholds, before: Thresholds, now: Thresholds): Thresholds {
+  const next: Record<string, unknown> = { ...now };
+  for (const key of Object.keys(form) as (keyof Thresholds)[]) {
+    if (form[key] !== before[key]) next[key] = form[key];
+  }
+  return next as unknown as Thresholds;
+}
+
 export default function SettingsPage() {
   const qc = useQueryClient();
   const [form, setForm] = useState<Thresholds>(DEFAULTS);
@@ -183,13 +203,23 @@ export default function SettingsPage() {
     staleTime: 60_000,
   });
 
+  // The first load fills the form. After that a field follows the server only while the
+  // user has not edited it. Taking the whole row each time it changed threw unsaved edits
+  // away: Settings → Analyst saves into this same query from its own sections, so a budget
+  // saved there emptied an unsaved threshold on another tab, with no warning.
+  const filledFrom = useRef<Thresholds | null>(null);
   useEffect(() => {
-    if (thresholds) setForm(thresholds);
+    if (!thresholds) return;
+    const before = filledFrom.current;
+    filledFrom.current = thresholds;
+    setForm((form) => (before ? followServer(form, before, thresholds) : thresholds));
   }, [thresholds]);
 
   const mutation = useMutation({
     mutationFn: settingsApi.updateThresholds,
-    onSuccess: () => {
+    onSuccess: (saved, sent) => {
+      // What was sent shows as the server stored it (a trimmed URL), not as typed.
+      setForm((form) => ({ ...form, ...Object.fromEntries(Object.keys(sent).map((k) => [k, saved[k as keyof Thresholds]])) }));
       qc.invalidateQueries({ queryKey: ["settings", "thresholds"] });
       toast.success("Thresholds saved");
     },
@@ -231,7 +261,7 @@ export default function SettingsPage() {
       form.auto_rescan_on_open !== thresholds.auto_rescan_on_open ||
       form.auto_unload_after_scoring !== thresholds.auto_unload_after_scoring);
 
-  const [activeTab, setActiveTab] = useState<"gallery" | "captioning" | "labels" | "ui" | "quality" | "versioning" | "providers" | "comfyui" | "secrets">("gallery");
+  const [activeTab, setActiveTab] = useState<"gallery" | "captioning" | "labels" | "ui" | "quality" | "versioning" | "providers" | "analyst" | "comfyui" | "secrets">("gallery");
 
   // Gallery checkbox size lives in uiPrefsStore (not local state) so dragging the
   // slider re-renders gallery cards live, including a GalleryPage in another pane.
@@ -330,18 +360,24 @@ export default function SettingsPage() {
 
   const createProviderMutation = useMutation({
     mutationFn: (body: ProviderCreate) => providersApi.create(body),
-    onSuccess: () => { toast.success("Provider added"); refetchProviders(); qc.invalidateQueries({ queryKey: ["captioning-models"] }); setShowProviderForm(false); setEditingProviderId(null); },
+    onSuccess: () => { toast.success("Provider added"); refetchProviders(); qc.invalidateQueries({ queryKey: ["captioning-models"] }); qc.invalidateQueries({ queryKey: ["caption-check-options"] }); setShowProviderForm(false); setEditingProviderId(null); },
     onError: (e: unknown) => toast.error(apiErrorDetail(e, "Failed to save provider")),
   });
   const updateProviderMutation = useMutation({
     mutationFn: ({ id, body }: { id: string; body: Parameters<typeof providersApi.update>[1] }) =>
       providersApi.update(id, body),
-    onSuccess: () => { toast.success("Provider updated"); refetchProviders(); qc.invalidateQueries({ queryKey: ["captioning-models"] }); setShowProviderForm(false); setEditingProviderId(null); },
+    onSuccess: () => {
+      toast.success("Provider updated"); refetchProviders();
+      qc.invalidateQueries({ queryKey: ["captioning-models"] }); qc.invalidateQueries({ queryKey: ["caption-check-options"] });
+      // A new address or typed size changes the chat's context meter.
+      qc.invalidateQueries({ queryKey: ["provider-context-window"] }); qc.invalidateQueries({ queryKey: ["chat-preview"] });
+      setShowProviderForm(false); setEditingProviderId(null);
+    },
     onError: () => toast.error("Failed to update provider"),
   });
   const deleteProviderMutation = useMutation({
     mutationFn: (id: string) => providersApi.delete(id),
-    onSuccess: () => { toast.success("Provider deleted"); refetchProviders(); qc.invalidateQueries({ queryKey: ["captioning-models"] }); setDeletingProvider(null); },
+    onSuccess: () => { toast.success("Provider deleted"); refetchProviders(); qc.invalidateQueries({ queryKey: ["captioning-models"] }); qc.invalidateQueries({ queryKey: ["caption-check-options"] }); setDeletingProvider(null); },
     onError: () => toast.error("Failed to delete provider"),
   });
 
@@ -352,6 +388,42 @@ export default function SettingsPage() {
       return true;
     }
   }
+
+  /** What Send images will be after saving, when the form has not touched it: the
+   *  server's rule (kept as is, unless the URL changes, which resets it to follow the URL). */
+  function sendImagesShown(): boolean {
+    if (providerForm.send_images !== undefined) return providerForm.send_images;
+    const original = providers.find((p) => p.id === editingProviderId);
+    // Trailing slashes stripped, as the server does before it compares.
+    const bare = (u: string) => u.replace(/\/+$/, "");
+    if (original && bare(original.base_url) === bare(providerForm.base_url)) return original.sends_images;
+    return !providerUrlIsRemote(providerForm.base_url);
+  }
+
+  /** The address the provider was saved with, when the form has not changed it. */
+  function savedAddressKept(): ProviderOut | undefined {
+    const original = providers.find((p) => p.id === editingProviderId);
+    const bare = (u: string) => u.replace(/\/+$/, "");
+    return original && bare(original.base_url) === bare(providerForm.base_url) ? original : undefined;
+  }
+
+  /** What Context size will be after saving, when the form has not touched it: kept,
+   *  unless the URL changes, which clears it (0 = detect), as the server does. */
+  function contextTokensShown(): number {
+    if (providerForm.context_tokens !== undefined) return providerForm.context_tokens;
+    return savedAddressKept()?.context_tokens ?? 0;
+  }
+
+  // What the saved provider's server reports, beside Context size. Metadata only, so
+  // debounced: typing a model name would otherwise ask the server for every prefix.
+  const contextModel = useDebouncedValue(providerForm.default_model ?? "", 600);
+  const contextWindowQuery = useQuery({
+    queryKey: ["provider-context-window", editingProviderId, contextModel],
+    queryFn: () => providersApi.contextWindow(editingProviderId!, contextModel || undefined),
+    enabled: showProviderForm && !!editingProviderId,
+    staleTime: 30_000,
+    retry: false,
+  });
 
   function openAddProvider() {
     setProviderForm({ name: "", base_url: "http://localhost:1234/v1", api_key: "", default_model: "", max_image_px: 1024, max_tokens: 2048, timeout_s: 300, max_concurrent: 1 });
@@ -378,6 +450,12 @@ export default function SettingsPage() {
         timeout_s: providerForm.timeout_s,
         max_concurrent: providerForm.max_concurrent,
         ...(providerForm.billed !== undefined ? { billed: providerForm.billed } : {}),
+        // Only when ticked or unticked in this form: sent back untouched, it would keep the
+        // switch through a URL change, which the server resets it on.
+        ...(providerForm.send_images !== undefined ? { send_images: providerForm.send_images } : {}),
+        // The same rule: a typed size is about the old server's model, and a URL change
+        // clears it unless this form set one.
+        ...(providerForm.context_tokens !== undefined ? { context_tokens: providerForm.context_tokens } : {}),
       }});
     } else {
       createProviderMutation.mutate(providerForm);
@@ -412,9 +490,16 @@ export default function SettingsPage() {
         <button className={`tab${activeTab === "quality" ? " active" : ""}`} onClick={() => setActiveTab("quality")}>Quality Thresholds</button>
         <button className={`tab${activeTab === "versioning" ? " active" : ""}`} onClick={() => setActiveTab("versioning")}>Versioning</button>
         <button className={`tab${activeTab === "providers" ? " active" : ""}`} onClick={() => setActiveTab("providers")}>LLM Providers</button>
+        <button className={`tab${activeTab === "analyst" ? " active" : ""}`} onClick={() => setActiveTab("analyst")}>Analyst</button>
         <button className={`tab${activeTab === "comfyui" ? " active" : ""}`} onClick={() => setActiveTab("comfyui")}>ComfyUI</button>
         <button className={`tab${activeTab === "secrets" ? " active" : ""}`} onClick={() => setActiveTab("secrets")}>API Keys</button>
       </div>
+
+      {activeTab === "analyst" && (
+        <div className="panel">
+          <AnalystPanel />
+        </div>
+      )}
 
       {activeTab === "labels" && (
         <div className="panel">
@@ -1166,6 +1251,11 @@ export default function SettingsPage() {
                     <span className={`badge dot ${p.is_remote ? "warn" : "good"}`} style={{ fontSize: 10 }}>
                       {p.is_remote ? "Remote" : "Local"}
                     </span>
+                    {p.sends_images && (
+                      <span className="badge" style={{ fontSize: 10 }} title="The caption check may send this provider images">
+                        Sends images
+                      </span>
+                    )}
                   </div>
                   <div style={{ fontSize: 11.5, color: "var(--fg-mute)", marginTop: 2 }}>
                     {p.base_url}
@@ -1174,6 +1264,16 @@ export default function SettingsPage() {
                   {p.api_key_masked && p.api_key_masked !== "" && (
                     <div style={{ fontSize: 11, color: "var(--fg-dim)", fontFamily: "Geist Mono, monospace", marginTop: 2 }}>
                       key: {p.api_key_masked}
+                    </div>
+                  )}
+                  {p.sends_images && p.default_model && (
+                    <div style={{ marginTop: 6 }} data-testid={`provider-logprobs-${p.id}`}>
+                      <LogprobsCheck providerId={p.id} model={p.default_model} verdict={p.logprobs_probe[p.default_model]} />
+                    </div>
+                  )}
+                  {p.sends_images && p.default_model && (
+                    <div style={{ marginTop: 6 }} data-testid={`provider-vision-${p.id}`}>
+                      <VisionCheck providerId={p.id} model={p.default_model} verdict={p.vision_probe?.[p.default_model]} />
                     </div>
                   )}
                 </div>
@@ -1265,6 +1365,32 @@ export default function SettingsPage() {
                   </div>
                   <div className="form-row" style={{ gap: 8 }}>
                     <div style={{ minWidth: 120 }}>
+                      <label htmlFor="provider-context-tokens" style={{ fontSize: 12.5 }}>Context size</label>
+                      <p style={{ fontSize: 11, color: "var(--fg-mute)", margin: "2px 0 0" }}>How many tokens one request may hold, for the analyst chat's context meter. 0 asks the server, which works for llama.cpp, Strata and a loaded LM Studio model. Most remote APIs and Ollama say nothing, so type the model's size here. At least 512.</p>
+                    </div>
+                    <div style={{ display: "grid", gap: 4 }}>
+                      <NumberField
+                        id="provider-context-tokens"
+                        className="input"
+                        min={0}
+                        value={contextTokensShown()}
+                        clamp={(n) => (n < 1 ? 0 : Math.min(2 ** 31 - 1, Math.max(512, Math.round(n))))}
+                        onCommit={(n) => setProviderForm((f) => ({ ...f, context_tokens: n }))}
+                        style={{ width: 140 }}
+                      />
+                      {editingProviderId && savedAddressKept() && contextWindowQuery.data && (
+                        <span style={{ fontSize: 11, color: "var(--fg-mute)" }} data-testid="provider-context-detected">
+                          {contextWindowQuery.data.source === "typed"
+                            ? "Using the typed size."
+                            : contextWindowQuery.data.tokens != null
+                              ? `The server reports ${contextWindowQuery.data.tokens.toLocaleString()} tokens.`
+                              : contextWindowQuery.data.detail}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="form-row" style={{ gap: 8 }}>
+                    <div style={{ minWidth: 120 }}>
                       <label style={{ fontSize: 12.5 }}>Timeout</label>
                       <p style={{ fontSize: 11, color: "var(--fg-mute)", margin: "2px 0 0" }}>Seconds to wait for one response — one attempt, not a retried one. A slow local reasoning model on a large image can exceed the 300 s default. Also bounds <strong>Stop</strong>: stopping a captioning run sends no new request but waits out the requests in flight. 10–3600.</p>
                     </div>
@@ -1306,6 +1432,22 @@ export default function SettingsPage() {
                       />
                       Billed — counts toward an automated run's paid-call cap
                     </label>
+                  </div>
+                  {/* Untouched (send_images undefined) is not sent: see handleSaveProvider. */}
+                  <div className="form-row" style={{ gap: 8, flexDirection: "column", alignItems: "flex-start" }}>
+                    <label style={{ fontSize: 12.5, display: "flex", alignItems: "center", gap: 6 }}>
+                      <input
+                        type="checkbox"
+                        data-testid="provider-send-images"
+                        checked={sendImagesShown()}
+                        onChange={(e) => setProviderForm((f) => ({ ...f, send_images: e.target.checked }))}
+                      />
+                      Send images — lets the caption check and the analyst chat send this provider your images
+                    </label>
+                    <span style={{ fontSize: 11.5, color: "var(--fg-dim)" }}>
+                      On by default for a server on this machine, off for a remote one. Captioning is not
+                      covered by it: it sends images to whichever provider you pick there.
+                    </span>
                   </div>
                   <div style={{ display: "flex", gap: 8, marginTop: 4 }}>
                     <button className="btn primary sm" onClick={handleSaveProvider} disabled={createProviderMutation.isPending || updateProviderMutation.isPending}>

@@ -52,6 +52,7 @@ def upscale_image_sync(
     replace: bool,
     target_width: int | None,
     target_height: int | None,
+    target_short_side: int | None = None,
 ) -> dict:
     """
     Load (or reuse) an upscale model and upscale src.
@@ -94,6 +95,8 @@ def upscale_image_sync(
             img = ImageOps.exif_transpose(img)
             if img.mode != "RGB":
                 img = img.convert("RGB")
+            # The floor for `target_short_side`: an upscale never ends smaller than it began.
+            src_short_side = min(img.size)
 
             arr = np.array(img, dtype=np.float32) / 255.0  # HWC [0,1]
             tensor = torch.from_numpy(arr).permute(2, 0, 1).unsqueeze(0).to(device)  # NCHW
@@ -117,6 +120,11 @@ def upscale_image_sync(
     # Optional post-resize
     if target_width or target_height:
         result_img = _resize_to_target(result_img, target_width, target_height)
+    if target_short_side:
+        # Never below the source's own short side: an image already past the target (a
+        # filter scope can hold one, and a 1x restoration model never enlarges) would
+        # otherwise be overwritten smaller than it was (the Opus review of PR #240).
+        result_img = _shrink_to_short_side(result_img, max(target_short_side, src_short_side))
 
     out_path = src if replace else dest
     fmt, out_path = normalize_image_format(Path(src).suffix, out_path)
@@ -254,6 +262,19 @@ def _tile_upscale(model, tensor, scale: int, tile_size: int, overlap: int, devic
 
     weight = weight.clamp(min=1e-6)
     return output / weight
+
+
+def _shrink_to_short_side(img, short_side: int):
+    """Scale down so the short side is `short_side`, keeping the aspect ratio; never up.
+    The analyst's upscale action asks for the dataset's target resolution rather than the
+    model's full scale (decision 21's batch D amendment, ruling 6): a 512 px image through
+    a 4x model is 2048 px, sixteen times the pixels the target asks for."""
+    from PIL import Image
+    w, h = img.size
+    if min(w, h) <= short_side:
+        return img
+    scale = short_side / min(w, h)
+    return img.resize((max(1, round(w * scale)), max(1, round(h * scale))), Image.LANCZOS)
 
 
 def _resize_to_target(img, target_width: int | None, target_height: int | None):

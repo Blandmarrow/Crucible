@@ -41,6 +41,10 @@ class DatasetVersion(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     source: Mapped[str] = mapped_column(String(32), nullable=False, default="manual")
     is_pinned: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # The health report's findings when the snapshot was taken, as
+    # [{"id", "count", "severity"}] (M12). NULL for a snapshot taken before the column
+    # existed, or when the report failed: the Health page then shows "no baseline".
+    findings_summary: Mapped[list | None] = mapped_column(JSON, nullable=True)
 
     branch: Mapped["DatasetBranch | None"] = relationship(
         "DatasetBranch",
@@ -167,6 +171,16 @@ class VersionImageState(Base):
     # and record geometry in a pixel frame the snapshot may never have had.
     # Every snapshot written since records a list (`[]` for none).
     detections: Mapped[list | None] = mapped_column(JSON, nullable=True)
+
+    # Caption-check mirror (M12 5b): the five `Image.caption_match_*` columns as one
+    # dict, `version_service.caption_match_mirror`'s shape — `{}` for an unchecked
+    # image, else `{verdict, logodds, model, hash, at}`. A verdict describes a caption
+    # and pixels together, so it travels with them through a restore.
+    #
+    # **Nullable with no server default, as `detections` is and for its reason**: NULL
+    # means "not recorded" (a snapshot from before this column), and a restore leaves
+    # that image's verdict alone. Every snapshot written since records a dict.
+    caption_match: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
     is_present: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
 

@@ -20,7 +20,7 @@ from backend.ml import device as _device
 from backend.ml import tag_embedder
 from backend.ml.model_manager import model_manager
 from backend.models import Image
-from backend.services.caption_service import _write_txt_sidecar
+from backend.services.caption_service import _write_txt_sidecar, remap_tags
 from backend.utils import chunked, normalize_subfolder, subsume_tags
 from backend.workers.progress import broadcaster
 
@@ -144,15 +144,8 @@ async def apply(
             cancelled = True
             break
         old_text = img.caption_text or ""
-        tags = _parse_tags(old_text)
-        seen: set[str] = set()
-        new_tags: list[str] = []
-        for t in tags:
-            mapped = mapping.get(t, t)
-            if mapped not in seen:
-                seen.add(mapped)
-                new_tags.append(mapped)
-        new_text = ", ".join(new_tags)
+        # The whole-tag rewrite the analyst's `merge_tags` shares (`remap_tags`).
+        new_text = remap_tags(old_text, mapping)
         if new_text == old_text:
             skipped += 1
             continue

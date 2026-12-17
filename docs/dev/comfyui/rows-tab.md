@@ -161,6 +161,6 @@ another tab means going back to Rows.
 
 ## Persistence
 
-- **Persistence** (`docs/dev/persistence.md`). The tree's and the table's collapsed folders
+- **Persistence** (`docs/dev/frontend/storage-keys.md`). The tree's and the table's collapsed folders
   are `COMFY_ROWS_VIEW_KEY` per plan, through `usePlanRowsView` (`components/comfy/rowsView.ts`),
   stored as *closed* paths so a new folder is open; deleting a plan clears it. The last plan and tab are `docs/dev/comfyui/page.md` § Frontend.

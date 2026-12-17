@@ -115,6 +115,12 @@ export interface ImageListParams {
   mp_max?: number;
   ar_min?: number;
   ar_max?: number;
+  /** Exclusive: `min(width, height) < short_side_max`. */
+  short_side_max?: number;
+  /** true = only images whose scores predate an in-place pixel rewrite. */
+  scores_stale?: boolean;
+  /** true = only images filed under a `rejects` folder at any depth; false = leave them out. */
+  in_rejects?: boolean;
   format_filter?: string;
   score_filters?: string;
   subfolder?: string;
@@ -148,7 +154,21 @@ export interface ImageListParams {
   /** true = only images carrying no label at all. Cannot be combined with a
    *  non-empty `label_filter` — the backend 400s on the unsatisfiable pair. */
   label_missing?: boolean;
+  /** The caption check (M12 5b): "no" = a current "no" verdict, "unchecked", "stale"
+   *  (caption or pixels changed since the check), "needs_check" = unchecked or stale.
+   *  Captioned images only. Another value is a 400. */
+  caption_match?: CaptionMatch;
+  /** A look-for run's answers (M12 batch G): the images run `look_for_run` answered
+   *  `look_for_answer` ("yes" by default). `look_for_answer` alone is a 400. */
+  look_for_run?: string;
+  look_for_answer?: "yes" | "no";
+  /** A content group (M12 batch H), or with `content_typical` its quarter nearest the
+   *  centre ("most") or farthest ("least"). `content_typical` alone is a 400. */
+  content_group?: string;
+  content_typical?: "most" | "least";
 }
+
+export type CaptionMatch = "no" | "unchecked" | "stale" | "needs_check";
 
 /** What "the current view" means, minus which slice of it is on screen and minus
  *  how it is ordered — the mirror of the backend's `ImageFilterParams`, which

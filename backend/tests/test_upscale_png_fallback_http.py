@@ -80,13 +80,11 @@ def _fake_upscale(src, dest, model_path, replace, target_width=None, target_heig
 
 
 def _install_fake(monkeypatch):
-    """Both bindings: `routers/upscaling.py` imports the name at module import,
-    while the two crop workers import it inside the coroutine."""
-    import backend.routers.upscaling as upscale_router
+    """On the upscaler module: the batch job (`services/upscale_job.py`) and the two
+    crop workers all look the name up there when they run."""
     from backend.ml import upscaler
 
     monkeypatch.setattr(upscaler, "upscale_image_sync", _fake_upscale)
-    monkeypatch.setattr(upscale_router, "upscale_image_sync", _fake_upscale)
 
 
 def _is_upscaled(path) -> bool:

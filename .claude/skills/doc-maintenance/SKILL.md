@@ -130,7 +130,9 @@ file — not the last action of this one. That ordering also puts it in front of
 who most benefits from it, since they are about to add a fact to the file.
 
 An over-budget file with no entry in `docs/dev/pending-splits.md` is its own WARN, so the
-handoff cannot be silently skipped. Delete the entry in the commit that performs the split.
+handoff cannot be silently skipped. Delete the entry in the commit that performs the split,
+and add a paragraph on how it went (what moved, the measured counts, whether the seam held)
+to the top of `docs/dev/roadmap-archive/splits-executed.md`.
 
 ### Executing a split
 

@@ -73,6 +73,8 @@ UNINDEXED = frozenset({
     "noise_score", "uniformity_score", "watermark_score", "color_score",
     "saturation_score", "luminance_score",
     "source_timestamp_ms", "source_shot_index",
+    # The caption check's log-odds: a triage sort, run on demand (M12 5b).
+    "caption_match_logodds",
 })
 
 SORT_STEP = "TEMP B-TREE"

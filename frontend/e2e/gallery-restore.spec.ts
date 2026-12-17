@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { createDatasetViaApi, uploadVideoViaApi, uploadViaApi } from './helpers'
+import { createDatasetViaApi, openFilters, uploadVideoViaApi, uploadViaApi } from './helpers'
 // The app's own debounce window, not a copy of it: this spec waits out the
 // gallery's persist timer, so a change to that timer must move the wait with it.
 // `npm run typecheck:e2e` is what keeps this cross-tree import compiling.
@@ -215,7 +215,10 @@ test('subfolder deep link clears a restored lineage filter', async ({ page, requ
 
   await expect(page.getByTestId('gallery-tile')).toHaveCount(1)
   await expect(page.getByText('No images found. Upload or adjust filters.')).toHaveCount(0)
-  await expect(page.getByLabel('Filter by source video')).toHaveValue('')
+  // The control lives in the Filters panel; a cleared filter shows no chip either.
+  await expect(page.getByText(/^Frames from /)).toHaveCount(0)
+  const filters = await openFilters(page)
+  await expect(filters.getByLabel('Filter by source video')).toHaveValue('')
 })
 
 // The other three gallery filters — the score chips, the search box and the detection
@@ -236,9 +239,10 @@ test('a score-range chip survives a remount', async ({ page, request }) => {
   await page.goto(`/datasets/${ds.id}/gallery`)
   await expect(page.getByTestId('gallery-tile')).toHaveCount(1)
 
-  await page.getByRole('button', { name: 'Score filter' }).click()
-  await page.getByPlaceholder('min', { exact: true }).fill('5')
-  await page.getByRole('button', { name: 'Apply' }).click()
+  const filters = await openFilters(page)
+  await filters.getByRole('button', { name: 'Score filter' }).click()
+  await filters.getByPlaceholder('min', { exact: true }).fill('5')
+  await filters.getByRole('button', { name: 'Apply' }).click()
   await expect(page.getByTitle('Remove filter')).toHaveCount(1)
 
   // Adding a chip moves no *other* persisted field — `applyScoreFilter` calls
@@ -342,31 +346,34 @@ test('a malformed stored score filter is dropped', async ({ page, request }) => 
   await expect(page.getByTitle('Remove filter')).toHaveCount(1)
   // Same seeding rule as `search`, so the detection label rides along here rather than
   // getting a journey of its own.
-  await expect(page.getByPlaceholder('Objects: cat, dog…')).toHaveValue('cat')
+  await expect(page.getByRole('button', { name: 'Remove filter: Objects: cat' })).toBeVisible()
+  const filters = await openFilters(page)
+  await expect(filters.getByPlaceholder('Objects: cat, dog…')).toHaveValue('cat')
 })
 
 // Persisting the three turned a cosmetic omission in `handleResetFilters` into a visible
-// one: it removes the blob, so a filter it forgets is re-written into a fresh blob by the
-// debounced persist 350 ms later and Reset undoes itself on screen. The delayed half of
+// one: a filter it forgets stays in state, the debounced persist writes it back over the
+// cleared blob 350 ms later, and Reset undoes itself on screen. The delayed half of
 // this test is the one that fails in that case — and clearing only the *committed* half of
 // a debounced pair fails it the same way, since the input's own timer re-commits.
-test('Reset filters clears all three and they stay cleared', async ({ page, request }) => {
+test('Reset sort and filters clears all three and they stay cleared', async ({ page, request }) => {
   test.setTimeout(30_000 + PERSIST_DEBOUNCE_MS * 8)
   const ds = await createDatasetViaApi(request, `reset-filters-${Date.now()}`)
   for (const n of ['keep-a.png', 'other-b.png']) await uploadViaApi(request, ds.id, n)
 
   await page.goto(`/datasets/${ds.id}/gallery`)
   await page.getByPlaceholder('Search filename or caption…').fill('keep')
-  await page.getByPlaceholder('Objects: cat, dog…').fill('cat')
-  await page.getByRole('button', { name: 'Score filter' }).click()
-  await page.getByPlaceholder('min', { exact: true }).fill('5')
-  await page.getByRole('button', { name: 'Apply' }).click()
+  const filters = await openFilters(page)
+  await filters.getByPlaceholder('Objects: cat, dog…').fill('cat')
+  await filters.getByRole('button', { name: 'Score filter' }).click()
+  await filters.getByPlaceholder('min', { exact: true }).fill('5')
+  await filters.getByRole('button', { name: 'Apply' }).click()
   await expect(page.getByTitle('Remove filter')).toHaveCount(1)
   await page.waitForTimeout(PERSIST_DEBOUNCE_MS * 3)
 
-  await page.getByRole('button', { name: 'Reset filters' }).click()
+  await filters.getByRole('button', { name: 'Reset sort and filters' }).click()
   await expect(page.getByPlaceholder('Search filename or caption…')).toHaveValue('')
-  await expect(page.getByPlaceholder('Objects: cat, dog…')).toHaveValue('')
+  await expect(filters.getByPlaceholder('Objects: cat, dog…')).toHaveValue('')
   await expect(page.getByTitle('Remove filter')).toHaveCount(0)
   await expect(page.getByTestId('gallery-tile')).toHaveCount(2)
 
@@ -409,9 +416,10 @@ test('switching a pane to another dataset re-seeds its filters instead of leakin
   await expect(page.getByTestId('gallery-tile')).toHaveCount(1)
   // A second filter of a different shape — B's blob names no `scoreFilters`, so this is
   // the half that checks a filter the new dataset does *not* carry actually clears.
-  await page.getByRole('button', { name: 'Score filter' }).click()
-  await page.getByPlaceholder('min', { exact: true }).fill('5')
-  await page.getByRole('button', { name: 'Apply' }).click()
+  const filters = await openFilters(page)
+  await filters.getByRole('button', { name: 'Score filter' }).click()
+  await filters.getByPlaceholder('min', { exact: true }).fill('5')
+  await filters.getByRole('button', { name: 'Apply' }).click()
   await expect(page.getByTitle('Remove filter')).toHaveCount(1)
   await page.waitForTimeout(PERSIST_DEBOUNCE_MS * 3)
 

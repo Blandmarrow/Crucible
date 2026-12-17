@@ -18,6 +18,27 @@ test('a quality threshold persists across reload', async ({ page }) => {
   await expect(page.getByLabel('Blur threshold')).toHaveValue('137.5')
 })
 
+// Settings → Analyst saves into the same thresholds query from its own sections, and the
+// page used to refill its whole form whenever that query changed.
+test('saving on the Analyst tab keeps an unsaved edit on another tab', async ({ page }) => {
+  await page.goto('/settings')
+  await page.getByRole('button', { name: 'Quality Thresholds' }).click()
+  await page.getByLabel('Blur threshold').fill('141.5')
+
+  await page.getByRole('button', { name: 'Analyst', exact: true }).click()
+  const snapshots = page.getByLabel('Take a snapshot before each action')
+  const was = await snapshots.isChecked()
+  await snapshots.click()
+  await expect(snapshots).toBeChecked({ checked: !was })
+
+  await page.getByRole('button', { name: 'Quality Thresholds' }).click()
+  await expect(page.getByLabel('Blur threshold')).toHaveValue('141.5')
+  // Put the setting back: the suite shares one database.
+  await page.getByRole('button', { name: 'Analyst', exact: true }).click()
+  await snapshots.click()
+  await expect(snapshots).toBeChecked({ checked: was })
+})
+
 // Light mode (issue #19). The page background is asserted as well as the
 // attribute, so a token block that stops matching `data-theme` fails here too.
 const LIGHT_BG = 'rgb(213, 216, 215)' // --bg under [data-theme="light"]

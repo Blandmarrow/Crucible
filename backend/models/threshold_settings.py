@@ -28,6 +28,22 @@ class ThresholdSettings(Base):
     # provider row, so this is its one app-wide equivalent of a provider's
     # `max_concurrent`.
     ollama_max_concurrent: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1")
+    # The analyst chat's token budgets (M12 phase 2), met only by billed providers: per
+    # chat over its whole life, and per local calendar day across every chat.
+    analyst_chat_budget_tokens: Mapped[int] = mapped_column(Integer, nullable=False, server_default="200000")
+    analyst_daily_budget_tokens: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1000000")
+    # Characters of live notes per scope (the M12 review pass): one dataset's notes, and the
+    # app-wide "About me". Read by notes_service.cap_for, bounded by its NOTES_CAP_MIN/MAX.
+    analyst_dataset_notes_chars: Mapped[int] = mapped_column(Integer, nullable=False, server_default="4000")
+    analyst_app_notes_chars: Mapped[int] = mapped_column(Integer, nullable=False, server_default="2000")
+    # The most chat history, and tool results in one turn, sent to a billed provider, in
+    # characters (follow-up batch A). A free provider is sized by its context window alone,
+    # up to analyst_context.LOCAL_CEILING_CHARS. Read by analyst_context.size_budgets.
+    analyst_billed_history_chars: Mapped[int] = mapped_column(Integer, nullable=False, server_default="24000")
+    # Whether an analyst action takes a snapshot before it runs (follow-up batch D, ruling 5
+    # of 2026-12-10). Read and pinned at confirm by analyst_actions._snapshot_plan;
+    # `delete_duplicate_copies` snapshots whatever it says.
+    analyst_snapshot_before_action: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="1")
 
     # Secrets, editable from Settings -> API Keys. The column names MUST equal the
     # backend.config.Settings field names of the same secrets: secrets_service uses one
@@ -44,3 +60,6 @@ class ThresholdSettings(Base):
     # The Runs page's start form as last left (M6 §6), its shape owned by the frontend.
     # NULL means never saved: the form starts from its defaults.
     run_form: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
+    # The gallery selection bar's chosen actions and their order, one choice for every
+    # dataset (review pass ruling 6). NULL means never saved: the bar shows its defaults.
+    selection_bar: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)

@@ -187,7 +187,7 @@ M6 §8a (`docs/dev/roadmap-archive/m6-comfy-automation.md`). The CSS is the `.bp
   - The section element reaches the jump bar as a React 19 `ref` prop through each editor.
     A ref inside the `SectionControl` object fails the compiler's `react-hooks/refs` lint.
   - The open state is `COMFY_BLUEPRINT_SECTIONS_KEY` + `-${planId}`
-    (`docs/dev/persistence.md`), all open by default, which the e2e relies on.
+    (`docs/dev/frontend/storage-keys.md`), all open by default, which the e2e relies on.
 - **The jump bar** (`.bp-jump`, `blueprint-jump`) is sticky under the header in the left
   column: one button per section (it opens a folded one, then scrolls to it), *Collapse
   all*, *Expand all*, *Draft from a description…* (`outline-open`) and *Copy from plan…*

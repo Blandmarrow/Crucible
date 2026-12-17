@@ -52,6 +52,10 @@ async def _seed(env, dataset_id: str) -> list[str]:
             # (which is unset here, so they read as "missing").
             license="CC-BY-4.0" if i % 3 == 1 else None,
             source_timestamp_ms=i * 100 if i % 5 else None,
+            # Short side 50..200: the first ten are under 150.
+            width=50 + i * 10,
+            height=200,
+            scores_stale=i % 4 == 2,
         ))
     # Names are dataset-scoped strings only so a scenario can seed two datasets:
     # the vocabulary itself is global, and `labels.name` is unique app-wide.
@@ -97,6 +101,7 @@ def filter_shapes(label_ids: list[str]) -> dict[str, dict]:
     return {
         "unfiltered": {},
         "captioned": {"captioned": "true"},
+        "caption check": {"caption_match": "needs_check"},
         "uncaptioned": {"captioned": "false"},
         "subfolder": {"subfolder": "sub"},
         "subfolder_leaf": {"subfolder": "sub/deep"},
@@ -109,6 +114,9 @@ def filter_shapes(label_ids: list[str]) -> dict[str, dict]:
         "label_any": {"label_filter": json.dumps(label_ids)},
         "label_all": {"label_filter": json.dumps(label_ids), "label_match": "all"},
         "label_missing": {"label_missing": "true"},
+        "short_side_max": {"short_side_max": "150"},
+        "scores_stale": {"scores_stale": "true"},
+        "scores_fresh": {"scores_stale": "false"},
         "combined": {"captioned": "true", "subfolder": "sub/deep", "search": "cat"},
         "matches_nothing": {"search": "no-such-image"},
     }
@@ -259,6 +267,9 @@ def test_bad_input_is_rejected_identically_by_all_three(tmp_path):
                 # shared filter builder, so all three endpoints answer 400.
                 {"label_filter": json.dumps(["some-id", ""])},
                 {"label_match": "either"},
+                {"caption_match": "maybe"},
+                {"look_for_run": "some-run", "look_for_answer": "maybe"},
+                {"look_for_answer": "yes"},
                 {"label_filter": "not-json"},
                 {"label_missing": "true", "label_filter": json.dumps(["some-id"])},
             ]

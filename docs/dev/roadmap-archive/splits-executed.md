@@ -1,0 +1,178 @@
+# Executed documentation splits
+
+**Status: living.** *Record for the split-history line in the
+[roadmap](../roadmap.md#landed); each executed split adds a paragraph to its top.*
+
+How each queued split in [pending-splits.md](../pending-splits.md) was carried out: what
+moved, the measured word counts, whether the recorded seam held or was re-cut, and what the
+entry's Watch-for missed. Newest first. These paragraphs were written in that file, so
+"recorded above" in them means its intro and its queue entries. The lessons a future split
+needs are in the `doc-maintenance` skill, § Splitting an oversized doc.
+Splits executed before 2026-11-14 are in
+[splits-executed-2026-11.md](splits-executed-2026-11.md).
+
+## December 2026
+
+`docs/dev/roadmap.md` was split on 2026-12-16 on `feat/analyst`, in the commit that archived
+M12 for its final PR to `main` (#271), as the entry recorded: § Now's M12 section moved word
+for word to `docs/dev/roadmap-archive/m12-dataset-analyst.md`, leaving one Landed line, and
+M7 moved from Waiting into Now in its place. The entry's size was long out of date: it
+recorded "about 965 words" on 2026-12-09, and the section was 3,407 by the time it moved,
+after the review pass, the follow-up batches and the final review. So the seam held and the
+record did not fit: at 3,531 words it was over the budget it was written to relieve. It was
+cut in two as it was made, at the one box that is half of it: the follow-up batches A to H
+went to `docs/dev/roadmap-archive/m12-dataset-analyst-followups.md` (1,788 words) and the
+rest stayed (1,895), each near half the budget. The roadmap is at about 2,700 words, 77% of
+budget and past the 60% target, with the entry's next seam, § Waiting's M4 entries, still
+there if it grows again. Lesson: re-measure a queued seam's destination as well as its
+source, since an archive record counts against the same budget.
+
+`docs/dev/analyst/trial-results.md` was split on 2026-12-15 on `feat/analyst-g2d`, as the
+first step of G2d, which was about to add the `look_for` trials to it. As the entry recorded,
+§ Results with its per-batch sections moved word for word to
+`docs/dev/analyst/trial-runs.md`, and § Observations stayed. The seam held: 1,274 words stayed
+(36% of the 3,500-word budget) and 2,424 moved (69% of it), past the 60% target on the moving side, as the entry foresaw:
+the dated runs grow by a section per batch, so `trial-runs.md` is the file the next split
+will be, by batch age. The links that named a batch section were repointed (`caption-edits.md`,
+`images.md` twice, `trials.md` twice, decision 21's batch D amendment and three M12 roadmap
+boxes); the ones citing § Observations kept their target. The hub got a row for the new file.
+
+This record was itself split on 2026-12-12 on `feat/analyst-f0-design`, as the first step of
+follow-up batch F, which was about to add this paragraph to it. As the entry asked, it first got
+`##` headings per month, then the paragraphs for splits executed before 2026-11-14 moved word for
+word to `docs/dev/roadmap-archive/splits-executed-2026-11.md`, with a `# Title`, a status line and
+an intro, linked from this record's intro. The seam held: 1,724 words stayed (49%, this paragraph
+excluded) and 2,115 moved (60.4%, about 80 more than the entry measured, which is the new file's
+header). No link pointed into the moved paragraphs, so nothing was repointed; the roadmap,
+`docs/dev/pending-splits.md` and the `doc-maintenance` skill name this record, which kept its path.
+
+Three splits ran on 2026-12-11 on `feat/analyst-e0-splits`, as the first step of follow-up batch
+E, which was about to append to all three. `docs/dev/analyst/trials.md`: § Results (with § Batch D,
+four runs each) and § Observations moved word for word to `docs/dev/analyst/trial-results.md`, with a
+`# Title`, a status line and an intro, and a row in `docs/dev/analyst.md`'s routing table; 1,488 words
+stayed and about 2,450 moved (70%, over the 60% target, as the entry foresaw; the wide per-date table
+is the next seam). The seam held, and four `§ Observations` and `§ Batch D` pointers became
+cross-file. `docs/dev/decisions/21-dataset-analyst.md`: **the seam was re-cut.** The entry measured the
+follow-up amendments at about 1,500 words, but they had grown to 2,267 by then (65%), so they went to
+two files along subsystem lines: the review of 2026-12-10 with batches A, B and C (what the chat sees)
+to `21-dataset-analyst-followups.md` (1,810 words), and batch D, then E (what the chat does) to
+`21-dataset-analyst-followup-actions.md` (658 before E's amendment). The record kept 1,401 words and
+one pointer line, and `docs/dev/decisions.md`'s § 21 links both. No doc cited the moved amendments by
+path. `docs/analyst-chat.md`: § What gets sent, § Tools, § How full the context is and § Budgets moved
+to `docs/analyst-context.md` ("What the Analyst Sees", 1,550 words, 62%), leaving 1,218 and a short
+pointer section; the four inbound anchors the entry named were repointed, plus a `§ What gets sent`
+pointer in the trial results it did not name, and a README Docs row added.
+
+`docs/dev/analyst/actions.md` was split on 2026-12-11 on `feat/analyst-d2-scopes-labels`, as the
+first step of follow-up batch D2, which was about to add scopes, inline actions and Undo to it. § The
+job with § Stopping the job and § Two actions on one finding moved word for word to
+`docs/dev/analyst/action-job.md` (its subsections became `##` headings), with the Tests paragraph on
+the stop and in-flight tests; § The card moved to `docs/dev/analyst/action-card.md`. Both got a
+`# Title`, a status line and an intro, and a row each in `docs/dev/analyst.md`'s routing table rather
+than CLAUDE.md, which sits at its budget. The measured counts were 2,010 words left in `actions.md`
+(under the 2,100 target, as the entry foresaw), 1,313 for the job and 658 for the card. The seam held.
+Three intra-file `§` pointers became cross-file ones, and the Watch-for's list of citing files was
+right; it missed the roadmap's live records (PRs #199, #221, #222, #226), the e2e spec's and
+`ActionList.tsx`'s header comments, and `docs/dev/frontend/invalidation.md`, all found by grepping
+`actions.md` with each moved heading. The roadmap archive's older handoffs were left as written.
+
+`docs/dev/decisions/21-dataset-analyst.md` was split on 2026-12-10 on `feat/analyst-proposals`, as
+the first step of follow-up batch C, which was about to amend it again. The Amendments field's three
+built-phase entries (phase 3 of 2026-11-19, phase 4 of 2026-12-05 and 06, phase 5 of 2026-12-06 to 08)
+moved word for word, with their "ruling N" numbers, to `docs/dev/decisions/21-dataset-analyst-phases.md`
+(a `# Title`, a status line, an intro and a link back), leaving one pointer line in the record and a
+link in `docs/dev/decisions.md`'s § 21. The measured counts were 2,087 words for the record, as the
+entry foresaw (about 50 under the 2,100 target, so it holds only one more short amendment before the
+context meter's entry is the next thing to move) and 1,554 for the new file. The seam held and was
+not re-cut. The entry's Watch-for named the four docs and the script that cite "phase 4 amendment" or
+"phase 5 amendment"; it missed that the citations are mostly "decision 21's amendment of 2026-12-05"
+and "of 2026-11-19" in the docs, tests and `docs/dev/analyst/tools.md`, so a grep on the phase phrases
+alone would not have found them. The inbound links and path citations were repointed; prose that only
+names an amendment stayed.
+
+Four splits were executed on 2026-12-10 on `docs/m12-corrections`, off `feat/analyst`, with
+the M12 review's doc corrections, by the user's choice to clear the queue before the final PR
+to `main`; the last two had not yet been tripped by an append. `docs/captioning.md` →
+`docs/caption-models.md` was **re-cut on execution** as its Watch-for foresaw: § Building on
+the current caption went too (1,511 + 1,376, the page half at 60.4%). Its Watch-for named
+README, `docs/features.md`, `docs/llm-providers.md` and `docs/settings.md` as linking moved
+anchors; none did, and it missed the two that do, `docs/run-setup.md` and
+`docs/dev/captioning/failures.md`. `README.md`'s § Features was deleted rather than moved
+(3,680 → 2,119): nothing in it was missing from a topic doc, and it was about 1,620 words, not
+the 1,150 recorded. `docs/dev/analyst/caption-check.md` held as recorded (1,047 + 1,341 job +
+1,388 panel); its Watch-for missed `docs/dev/backend-infrastructure.md`'s link labelled with the
+old file, and about ten code comments. `docs/dev/analyst/chat-ui.md` was **re-cut**: the recorded
+seam left about 60%, so § The context meter went to `chat-stream.md` with the stream (1,803 +
+1,296 stream + 775 settings); its § Tests paragraphs had to be cut by sentence, and
+`sending.md` and `actions.md` turned out to cite only sections that stayed.
+
+Five splits were executed on 2026-12-09 on `docs/split-five` (PR #213), off `feat/analyst`, by the
+user's choice not to wait for `main`: every overflow came from M12 work, and `main` held
+all three dev files under budget with no commits touching them. `docs/settings.md` →
+`docs/llm-providers.md` was **re-cut on execution**: § LLM Providers alone would have left
+75%, so § Analyst went too, both being per-provider settings (1,581 + 1,104). The two
+headings stay behind as pointers, so their anchors still resolve. `docs/analyst-chat.md` →
+`docs/analyst-suggestions.md` held as recorded (1,738 + 1,107), the chat half at 70% by the
+user's choice rather than moving § Tools away from the chat it belongs to; the Watch-for
+missed `docs/captioning.md` and `docs/versioning.md`, which link `#suggested-actions` too.
+
+`docs/dev/persistence.md` → `docs/dev/frontend/storage-keys.md` held as recorded (1,494 +
+2,136): nineteen citations meant one key and moved, seven meant the helpers or the shapes
+and stayed. `docs/dev/roadmap.md` → `docs/dev/roadmap-later.md` was **re-cut on
+execution**, and renamed from the recorded parked-designs.md, since half its entries are
+open findings rather than designs. The five recorded entries would have left 99%, so all
+nine long entries moved (3,279 + 777). The roadmap stays near budget (96% once this
+branch's own Landed lines were in) until M12's ~800 words
+under Now become a Landed line at the final PR, and the new file joined
+`NON_TOPIC_DEV_DOCS` rather than taking a Map row. Last, this file's history moved out of
+`docs/dev/pending-splits.md` into this record.
+
+CLAUDE.md → the frontend and models hubs was executed on 2026-12-05 on
+`docs/hub-frontend-models`, the user's choice over a budget raise, to make room for M12
+phase 4. Both families were the candidates recorded above, and both **held as recorded**.
+Seven Map rows became two and CLAUDE.md went from 6,304 to 6,199 words on `main`. The
+bodies moved word for word into `docs/dev/frontend/` (`core.md`, `constants.md`, `jobs.md`,
+`invalidation.md`) and `docs/dev/models/` (`lifecycle.md`, `residency.md`, `registry.md`),
+under new hubs at `docs/dev/frontend.md` and `docs/dev/models.md`, and both folders went
+into `SPLIT_INDEXES`. No hub took an old path, so every stale reference was a check FAIL
+rather than a silent pointer to the hub. A script did the repoint, recomputing relative
+links from each file's new folder; history lines keep the old name unquoted with a pointer.
+The Opus review caught what the script could not: two postmortem lines quoting what the
+old file *said* (history, so the old name stays), a hub row claiming every
+`frontend/src/constants/` module when six have owners elsewhere, two code paths in the
+models hub that named the wrong file, and three Map keywords whose loss sent a task to
+another row first. Those keywords were fixed with pointers from the rows that now win
+(captioning, `backend-infrastructure.md`, `workspace.md`) rather than words in CLAUDE.md.
+## November 2026
+
+CLAUDE.md → the detection and file-browser hubs was executed on 2026-11-18 on
+`docs/hub-detection-file-browser` (PR #182), the user's choice over a budget raise, to make room for
+M12 phase 2's `build_context` invariant. The seam **held as recorded** (detection's four rows,
+the file browser's three). Seven Map rows became two and CLAUDE.md went from 6,396 to 6,301 words. The bodies
+moved word for word into `docs/dev/detection/` (`endpoints.md`, `inference.md`, `crop.md`,
+`inpaint.md`) and `docs/dev/file-browser/` (`listing.md`, `move.md`, `rename-delete.md`),
+and both folders went into `SPLIT_INDEXES`; only the two bodies that gave up their path to a
+hub got new H1s. Every inbound path pointed at whole files, so each old path mapped to
+exactly one new one, and no `§` pointer had to change file. The history lines that named a
+full path, here and in `docs/dev/roadmap-archive/m3-split-queue.md`, keep it unquoted with a
+pointer to the new one. What the mechanical repoint could not decide, the Opus review
+caught: two pointers meaning the whole family (`ml-models.md`, `environment-setup.md`)
+belong on the hub rather than `endpoints.md`, `mask_utils.py` and `detection_service.py`
+have owners outside the family (`bulk-image-jobs.md`, `export.md`,
+`docs/dev/versioning/mirrors.md`), and the Map row needed `crop_to_detection` and `batch_inpaint`
+back, or a task named by its job type routes to the bulk-jobs or LaMa row first.
+
+CLAUDE.md → the captioning and labels hubs was executed on 2026-11-15 on
+`docs/hub-captioning-labels`, the user's choice over a budget raise, and the seam **held as
+recorded**, with one addition: `docs/dev/captioning/dictionary.md` joined the captioning
+family, since the synonym card it serves sits in the caption panel. Eight Map rows became two
+and CLAUDE.md went from 6,506 to 6,396 words. The bodies moved word for word into
+`docs/dev/captioning/` (`jobs.md`, `failures.md`, `model-picker.md`, `editor.md`,
+`dictionary.md`) and `docs/dev/labels/` (`backend.md`, `consumers.md`, `ui.md`), and both
+folders went into `SPLIT_INDEXES`. The entry's Watch-for was right that only `§` pointers
+into the two hub paths would go stale; it missed that four of them wrap across a line break
+(`decisions/16`, `docs/dev/throughput-plan/README.md`, `routers/captioning.py`,
+`test_pipeline_scope.py`), which a one-line grep cannot see, and that
+`docs/dev/workspace.md` already cited a § Captioning job execution that the 2026-11-12 split
+had removed. That pointer now aims at `docs/dev/captioning/failures.md` § What a failed job
+counts.

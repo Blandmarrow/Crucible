@@ -133,7 +133,7 @@ hand check: the fake has no pause.
 - **The prompt library** is a side panel since M6 §8c, toggled by the Rows toolbar's
   *Library* (`ComfyLibraryPanel`; the toolbar is `docs/dev/comfyui/rows-tab.md`), with *Other plans* as its second tab: see
   `docs/dev/comfyui/library-dnd.md`. `PromptLibraryModal` is gone. Query key `["comfy","library"]`.
-- **Persistence** (`docs/dev/persistence.md`). The last plan and tab are
+- **Persistence** (`docs/dev/frontend/storage-keys.md`). The last plan and tab are
   `COMFY_PAGE_STATE_PREFIX` per dataset. The saved plan id is trusted only until the plan list
   first loads (`isPending`); after that a list without it falls back to the first. Trusting
   it on every refetch flipped a pane back to a plan deleted in another pane each time the

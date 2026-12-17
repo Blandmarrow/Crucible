@@ -11,6 +11,7 @@ from backend.database import get_db
 from backend.licenses import PROVENANCE_FIELDS
 from backend.models import BackgroundJob, Dataset, Image
 from backend.schemas.dataset import CaptionImportRequest, DatasetCreate, DatasetDuplicateRequest, DatasetImportWithOptions, DatasetOut, DatasetRescanRequest, DatasetStats, DatasetUpdate, LicenseUsage, SubfolderCreate, SubfolderInfo, SubfolderRepath, SubfolderRepathResult, TagCooccurrence
+from backend.services import chat_runner
 from backend.services.dataset_busy import ensure_not_busy
 from backend.services.dataset_service import (
     create_dataset,
@@ -33,6 +34,21 @@ from backend.services.dataset_service import (
 from backend.workers.job_queue import job_queue
 
 router = APIRouter(prefix="/datasets", tags=["datasets"])
+
+
+def _apply_goal_fields(ds: Dataset, body: DatasetUpdate) -> None:
+    """Apply the analyst's goal fields from a PATCH body.
+
+    `goal`: None leaves it alone, "" clears it. `target_resolution` is read through
+    `model_fields_set`, since None has to mean "clear" when it was sent and "leave it"
+    when it was not.
+    """
+    if body.goal is not None:
+        # Stripped, so a goal of spaces is stored as none rather than as a goal the
+        # health report then calls missing.
+        ds.goal = body.goal.strip()
+    if "target_resolution" in body.model_fields_set:
+        ds.target_resolution = body.target_resolution
 
 
 def _apply_provenance_defaults(ds: Dataset, body: DatasetUpdate) -> None:
@@ -106,6 +122,9 @@ async def list_datasets(
             source_url=ds.source_url,
             license=ds.license,
             attribution=ds.attribution,
+            goal=ds.goal,
+            target_resolution=ds.target_resolution,
+            health_summary=ds.health_summary,
         )
         for ds in datasets
     ]
@@ -125,6 +144,8 @@ async def create(body: DatasetCreate, db: AsyncSession = Depends(get_db)):
             "license": body.license,  # already normalized by the schema validator
             "attribution": body.attribution,
         },
+        goal=body.goal.strip(),
+        target_resolution=body.target_resolution,
     )
 
 
@@ -151,9 +172,10 @@ async def update_dataset(dataset_id: str, body: DatasetUpdate, db: AsyncSession 
         if conflict.scalar():
             raise HTTPException(400, f"Dataset '{body.name}' already exists")
         ds = await rename_dataset(db, ds, body.name, body.description)
-        # Apply category + provenance updates after rename (rename already committed)
+        # Apply category, goal + provenance updates after rename (rename already committed)
         if body.category is not None:
             ds.category = body.category
+        _apply_goal_fields(ds, body)
         _apply_provenance_defaults(ds, body)
         await db.commit()
         await db.refresh(ds)
@@ -163,6 +185,7 @@ async def update_dataset(dataset_id: str, body: DatasetUpdate, db: AsyncSession 
         ds.description = body.description
     if body.category is not None:
         ds.category = body.category
+    _apply_goal_fields(ds, body)
     _apply_provenance_defaults(ds, body)
     await db.commit()
     await db.refresh(ds)
@@ -177,9 +200,14 @@ async def delete_dataset(dataset_id: str, db: AsyncSession = Depends(get_db)):
     # Deleting a dataset under a running versioning job would pull its rows and
     # folder out from under the job (GPT-015).
     ensure_not_busy(dataset_id)
-    folder = Path(ds.folder_path)
-    await db.delete(ds)
-    await db.commit()
+    # An analyst reply still streaming would write to chat rows the cascade removes.
+    async with chat_runner.deleting(dataset_id=dataset_id):
+        # Again: stopping a reply can wait on a send that is still starting, and a
+        # versioning job may have taken the dataset meanwhile.
+        ensure_not_busy(dataset_id)
+        folder = Path(ds.folder_path)
+        await db.delete(ds)
+        await db.commit()
     remove_dataset_dir(folder)
 
 

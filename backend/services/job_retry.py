@@ -23,6 +23,18 @@ RETRYABLE_STATUSES = ("failed", "cancelled")
 _DROPPED_KEYS = ("run_id", "run_stage", "retry_of")
 
 
+def _carried(job: BackgroundJob) -> dict:
+    """The new job's extra config: its back-link, and the analyst action that queued the
+    first job, if one did. Without it the retried work would no longer read as that
+    action's, and a second card for the same finding could run beside it
+    (`analyst_actions._in_flight`)."""
+    extra: dict = {"retry_of": job.id}
+    action_id = (job.config or {}).get("analyst_action_id")
+    if action_id is not None:
+        extra["analyst_action_id"] = action_id
+    return extra
+
+
 class RetryRefused(Exception):
     """A retry that cannot go ahead. The router maps it to an HTTP status."""
 
@@ -49,12 +61,60 @@ async def _retry_quality_score(db: AsyncSession, job: BackgroundJob) -> dict:
         # match the model, so a re-run skips them anyway.
         body = body.model_copy(update={"only_unscored": True})
     return await start_score_job(
-        db, body, label_prefix="Retry: ", extra_config={"retry_of": job.id}
+        db, body, label_prefix="Retry: ", extra_config=_carried(job)
     )
+
+
+async def _retry_caption_check(db: AsyncSession, job: BackgroundJob) -> dict:
+    from backend.schemas.caption_check import CaptionCheckRequest
+    from backend.services.caption_check import start_caption_check
+
+    config = {k: v for k, v in (job.config or {}).items() if k not in _DROPPED_KEYS}
+    try:
+        body = CaptionCheckRequest.model_validate(config)
+    except ValidationError as exc:
+        raise RetryRefused(409, "This job's settings can no longer be replayed.") from exc
+    if await db.get(Dataset, body.dataset_id) is None:
+        raise RetryRefused(404, "This job's dataset no longer exists.")
+    # Resume rather than redo. A plain check needs nothing: verdicts the first run wrote are
+    # current, so only what it did not reach is asked. A re-check keeps `recheck_all` and
+    # skips what was answered since the stopped job began (as does `answered_no`; the user's ruling of
+    # 2026-12-07); a retry of a retry keeps the first start. The start function checks the
+    # provider's switch and its logprobs probe again, so a retry cannot reach a provider
+    # switched off since.
+    if body.recheck_all or body.answered_no:
+        began = job.started_at or job.created_at
+        if body.checked_before is not None and began is not None:
+            began = min(began, body.checked_before)
+        body = body.model_copy(update={"checked_before": began})
+    return await start_caption_check(
+        db, body, label_prefix="Retry: ", extra_config=_carried(job)
+    )
+
+
+async def _retry_look_for(db: AsyncSession, job: BackgroundJob) -> dict:
+    from backend.models import LookForRun
+    from backend.services.look_for_service import queue_answers
+
+    config = job.config or {}
+    run = await db.get(LookForRun, config.get("look_for_run_id") or "")
+    if run is None:
+        raise RetryRefused(404, "This job's look-for run no longer exists.")
+    if await db.get(Dataset, run.dataset_id) is None:
+        raise RetryRefused(404, "This job's dataset no longer exists.")
+    limit = config.get("limit")
+    if limit is not None and not isinstance(limit, int):
+        raise RetryRefused(409, "This job's settings can no longer be replayed.")
+    # Resume rather than redo: the rows record what is answered, so the retry asks the
+    # unanswered and failed rows within the stopped job's own limit (a stopped trial stays
+    # a trial). `queue_answers` checks the provider again.
+    return await queue_answers(db, run, limit=limit, label_prefix="Retry: ", extra_config=_carried(job))
 
 
 _HANDLERS: dict[str, Callable[[AsyncSession, BackgroundJob], Awaitable[dict]]] = {
     "quality_score": _retry_quality_score,
+    "caption_check": _retry_caption_check,
+    "look_for": _retry_look_for,
 }
 
 

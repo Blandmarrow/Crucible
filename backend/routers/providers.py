@@ -1,10 +1,22 @@
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.database import get_db
+from backend.models.chat import Chat
 from backend.models.openai_provider import OpenAIProvider
-from backend.schemas.openai_provider import OpenAIProviderCreate, OpenAIProviderOut, OpenAIProviderUpdate
+from backend.services import context_window, llm_limiter, logprobs_probe, tool_probe, vision_probe
+from backend.schemas.openai_provider import (
+    ContextWindowOut,
+    LogprobsProbeOut,
+    OpenAIProviderCreate,
+    OpenAIProviderOut,
+    OpenAIProviderUpdate,
+    ToolProbeOut,
+    ToolProbeRequest,
+    VisionProbeOut,
+    provider_is_billed,
+)
 
 router = APIRouter(prefix="/providers", tags=["providers"])
 
@@ -25,6 +37,7 @@ async def create_provider(body: OpenAIProviderCreate, db: AsyncSession = Depends
     # POST carrying one silently stored the default and needed a follow-up PATCH.
     # OpenAIProviderCreate's fields map 1:1 onto the model's non-generated columns.
     row = OpenAIProvider(**body.model_dump())
+    row.analyst_privacy = row.analyst_privacy or None  # {} is no override
     db.add(row)
     await db.commit()
     await db.refresh(row)
@@ -36,11 +49,77 @@ async def update_provider(provider_id: str, body: OpenAIProviderUpdate, db: Asyn
     row = await db.get(OpenAIProvider, provider_id)
     if row is None:
         raise HTTPException(status_code=404, detail="Provider not found")
-    for field, value in body.model_dump(exclude_none=True).items():
+    data = body.model_dump(exclude_none=True)
+    if data.pop("analyst_privacy_reset", False) or data.get("analyst_privacy") == {}:
+        row.analyst_privacy = None
+        data.pop("analyst_privacy", None)
+    if data.get("context_tokens") == 0:
+        # 0 is "detect it again": exclude_none could not carry a None this far.
+        data["context_tokens"] = None
+    was = (row.base_url, provider_is_billed(row))
+    for field, value in data.items():
         setattr(row, field, value)
+    if (row.base_url, provider_is_billed(row)) != was:
+        # A chat's own privacy toggles were chosen for this provider as it was. A new
+        # server, or a change in whether it bills, must not inherit "send everything".
+        await db.execute(update(Chat).where(Chat.provider_id == row.id).values(privacy=None))
+        # The probes' verdicts were for that server too (services/tool_probe.py).
+        row.tools_probe = None
+        row.logprobs_probe = None
+        row.vision_probe = None
+        if "analyst_privacy" not in data:
+            # The provider's own override was the user's word about the old server too.
+            # One sent with this same change is about the new one, and stays.
+            row.analyst_privacy = None
+    if row.base_url != was[0] and body.send_images is None:
+        # The switch was the user's word about the old server; a new address follows
+        # the URL again, so a remote server never inherits "send images".
+        row.send_images = None
+    if row.base_url != was[0] and body.context_tokens is None:
+        # A typed context size described the old server's model, like `send_images`.
+        row.context_tokens = None
     await db.commit()
+    # The shared limit in use, if any, takes the new size now (services/llm_limiter.py).
+    llm_limiter.resize(row.id, row.max_concurrent)
+    # A cached context size may describe the old address or the old typed value.
+    context_window.forget(row.id)
     await db.refresh(row)
     return OpenAIProviderOut.from_orm_row(row)
+
+
+@router.post("/{provider_id}/probe-tools", response_model=ToolProbeOut)
+async def probe_tools(provider_id: str, body: ToolProbeRequest, db: AsyncSession = Depends(get_db)):
+    """Check whether a model handles tool calls, and store the verdict (M12 phase 3b).
+    A real call, so it can take a while and, on a billed provider, costs tokens."""
+    return await tool_probe.probe(db, provider_id, body.model)
+
+
+@router.post("/{provider_id}/probe-logprobs", response_model=LogprobsProbeOut)
+async def probe_logprobs(provider_id: str, body: ToolProbeRequest, db: AsyncSession = Depends(get_db)):
+    """Check whether a model returns usable yes/no logprobs for an image, and store the
+    verdict (M12 phase 5b). Sends a small image, so it needs the provider's send-images
+    switch on (409 otherwise)."""
+    return await logprobs_probe.probe(db, provider_id, body.model)
+
+
+@router.post("/{provider_id}/probe-vision", response_model=VisionProbeOut)
+async def probe_vision(provider_id: str, body: ToolProbeRequest, db: AsyncSession = Depends(get_db)):
+    """Check whether a model sees images, and store the verdict (M12 batch F1). Sends a
+    small image, so it needs the provider's send-images switch on (409 otherwise)."""
+    return await vision_probe.probe(db, provider_id, body.model)
+
+
+@router.get("/{provider_id}/context-window", response_model=ContextWindowOut)
+async def get_context_window(provider_id: str, model: str | None = None, db: AsyncSession = Depends(get_db)):
+    """How many tokens one request to `model` (default: the provider's default model) may
+    hold: the typed size, else what the server reports. Metadata only; never loads a
+    model. See services/context_window.py."""
+    row = await db.get(OpenAIProvider, provider_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Provider not found")
+    name = model or row.default_model
+    found = await context_window.detect(row, name or None)
+    return ContextWindowOut(model=name, tokens=found.tokens, source=found.source, detail=found.detail)
 
 
 @router.get("/{provider_id}/models")

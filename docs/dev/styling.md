@@ -13,6 +13,10 @@ Tailwind CSS v3 with two themes, dark (the default) and light (§ Two themes bel
 | `.input`, `.select`, `.checkbox` | Form controls |
 | `.panel`, `.panel-h`, `.panel-b` | Card container with header/body sections |
 | `.form-row` | 2-col grid (200px label + 1fr control) used in CaptioningPage and ExportPage |
+| `.chip`, `.chip.on` | A pressable pill: a prompt preset, a skip flag. `.on` is the pressed state, with `aria-pressed` on the button |
+| `.seg` | A segmented switch between two or three modes, `role="tablist"` with `aria-selected` tabs (the Captioning page's Write / Check) |
+| `.fold-h`, `.fold-b` | `FoldSection`'s header button and body |
+| `.cap-cols`, `.cap-settings`, `.cap-rail` | The Captioning page's settings column and run rail. The rail is sticky; below 875px of `.cap-cols` (a container query) it moves first, full width, rather than wrapping under every section |
 | `.model-row` | Radio-style model selector row with name, description, and VRAM label |
 | `.stat-card` | Metric card with large value, label, and optional delta |
 | `.hist` / `.hist-axis` | CSS grid bar chart; set `--cols` and `gridTemplateRows: "1fr"` inline; bars use percentage `height` |
@@ -31,7 +35,7 @@ Tailwind CSS v3 with two themes, dark (the default) and light (§ Two themes bel
 Light mode ("Studio grey", issue #19) is a second set of colour tokens under
 `:root[data-theme="light"]` in `index.css`; bare `:root` keeps the dark values, so a page with
 no `data-theme` is dark. Only colour tokens change. The user picks Dark, Light or Match system
-in Settings → UI Behavior, stored under `THEME_KEY` (`docs/dev/persistence.md`).
+in Settings → UI Behavior, stored under `THEME_KEY` (`docs/dev/frontend/storage-keys.md`).
 
 - **The theme is set before first paint** by a blocking inline `<script>` in
   `frontend/index.html`, which reads the key, resolves "system" through `matchMedia` and writes
@@ -88,7 +92,7 @@ The launcher's startup splash is the one copy that is **not** a transcription: `
 
 ### ConfirmDialog
 
-**`ConfirmDialog`** (`frontend/src/components/common/ConfirmDialog.tsx`) — shared modal for destructive confirmations. It takes its dialog role, focus restore and Escape-closes behavior from `useModalBehavior` (§ Modal behavior below), passing `autoFocus: false` so the focus rules below stay authoritative, and never enabling backdrop-click close — a destructive confirm must be answered, not dismissed by a stray click. Escape maps to Cancel. Keyboard-aware: auto-focuses Cancel on mount by default (safe default for destructive actions), ArrowLeft/ArrowRight switch focus between Cancel and the confirm button, Enter fires the focused button natively. When adding any global `keydown` listener that handles ArrowLeft/ArrowRight, suppress it while a `ConfirmDialog` is open to avoid background navigation competing with dialog focus — see `showDeleteConfirm` guard in `ImageDetailPage`'s arrow-key effect. Accepts an optional `defaultFocus?: "cancel" | "confirm"` prop to override the focused button per-callsite. When `danger=true` and no `defaultFocus` is provided, the component reads `localStorage.getItem(CONFIRM_DEFAULT_KEY)` (from `constants/storage.ts` — see `docs/dev/persistence.md`) to respect the user's preference set in Settings → UI Behavior.
+**`ConfirmDialog`** (`frontend/src/components/common/ConfirmDialog.tsx`) — shared modal for destructive confirmations. It takes its dialog role, focus restore and Escape-closes behavior from `useModalBehavior` (§ Modal behavior below), passing `autoFocus: false` so the focus rules below stay authoritative, and never enabling backdrop-click close — a destructive confirm must be answered, not dismissed by a stray click. Escape maps to Cancel. Keyboard-aware: auto-focuses Cancel on mount by default (safe default for destructive actions), ArrowLeft/ArrowRight switch focus between Cancel and the confirm button, Enter fires the focused button natively. When adding any global `keydown` listener that handles ArrowLeft/ArrowRight, suppress it while a `ConfirmDialog` is open to avoid background navigation competing with dialog focus — see `showDeleteConfirm` guard in `ImageDetailPage`'s arrow-key effect. Accepts an optional `defaultFocus?: "cancel" | "confirm"` prop to override the focused button per-callsite. When `danger=true` and no `defaultFocus` is provided, the component reads `localStorage.getItem(CONFIRM_DEFAULT_KEY)` (from `constants/storage.ts` — see `docs/dev/frontend/storage-keys.md`) to respect the user's preference set in Settings → UI Behavior.
 
 One sanctioned exception to the focus-Cancel rule: `DeleteBranchPrompt` (in `frontend/src/components/versioning/BranchSelector.tsx`) is destructive but keeps `useModalBehavior`'s default `autoFocus: true`, landing focus on its branch `<select>`. Choosing the branch *is* the dialog's task, and a `<select>` cannot be Enter'd into a deletion — the confirm button is a separate stop away. Do not "fix" this to match `ConfirmDialog`.
 
@@ -107,7 +111,8 @@ Adopted by every extracted modal in `common/`, `gallery/`, `versioning/`, `comfy
 - `ImageDetailPage`: the Run Detection, Crop to Detection and Remove Watermark modals (inline).
 - `GalleryPage`: the generation-metadata modal (inline; closes on backdrop).
 - `FileBrowserPage`: `ImportModal`, `MkdirModal`, `DeleteConfirm` (already components).
-- `StatsPage`: `SettingsDrawer`, `ImageLightbox`, `BucketPanel` (components, each with a hand-rolled `window` Escape).
+- `StatsPage`: `SettingsDrawer` (a component with a hand-rolled `window` Escape).
+- `components/common/FilteredImagesModal.tsx`: `FilteredImagesModal` and its `ImageLightbox`, each with a hand-rolled `window` Escape; moved out of `StatsPage` as they were, since the Health page opens them too.
 - `ComfyDefaultsStrip`'s run-default editor and `ComfyRowsTable`'s bulk column edit (inline; close on backdrop). `ComfyPage`'s paste-prompts modal moved onto `ModalShell` in M6 §8d.
 
 Not dialogs, and correctly without the hook: `TopBar`'s full-screen restart overlay, and `ImportFolderModal`'s transparent click-catcher behind its subfolder dropdown.

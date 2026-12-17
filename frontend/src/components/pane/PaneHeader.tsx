@@ -10,6 +10,8 @@ const PAGE_OPTIONS: { value: PageType; label: string }[] = [
   { value: "captioning",   label: "Captioning" },
   { value: "quality",      label: "Score Images" },
   { value: "stats",        label: "Stats" },
+  { value: "health",       label: "Health" },
+  { value: "chat",         label: "Analyst" },
   { value: "export",       label: "Export" },
   { value: "bulk-edit",    label: "Bulk Edit" },
   { value: "consolidate",  label: "Consolidate Tags" },
@@ -29,7 +31,7 @@ const UNPICKABLE_LABELS: Partial<Record<PageType, string>> = {
   compare: "Compare",
 };
 
-const NEEDS_DATASET = new Set<PageType>(["gallery", "captioning", "quality", "stats", "export", "bulk-edit", "consolidate", "versions", "comfy", "runs"]);
+const NEEDS_DATASET = new Set<PageType>(["gallery", "captioning", "quality", "stats", "health", "chat", "export", "bulk-edit", "consolidate", "versions", "comfy", "runs"]);
 
 interface Props {
   paneId: string;
@@ -55,7 +57,8 @@ export default function PaneHeader({ paneId, view, isOnly }: Props) {
   };
 
   const handleDatasetChange = (datasetId: string) => {
-    setView(paneId, { ...view, datasetId });
+    // A chat belongs to one dataset: the new one opens on its own newest chat.
+    setView(paneId, { ...view, datasetId, chatId: undefined });
   };
 
   return (
@@ -92,6 +95,11 @@ export default function PaneHeader({ paneId, view, isOnly }: Props) {
           onChange={(e) => handleDatasetChange(e.target.value)}
         >
           {!view.datasetId && <option value="">— select dataset —</option>}
+          {/* A restored pane can name a dataset deleted since, or one from another
+              install sharing this browser: say so rather than show the first name. */}
+          {view.datasetId && !datasets.some((ds) => ds.id === view.datasetId) && (
+            <option value={view.datasetId} disabled>— missing dataset —</option>
+          )}
           {datasets.map((ds) => (
             <option key={ds.id} value={ds.id}>{ds.name}</option>
           ))}

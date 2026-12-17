@@ -197,7 +197,7 @@ Three details are load-bearing, all inherited from `GeneratePromptsModal`
   the extract response as the fallback for the window before the job's first emit (the
   queue's own pending/running events carry no `video_id`).
 - The persisted id per video, `` `video-extract-job-${videoId}` `` (a sanctioned
-  component-local key — see `docs/dev/persistence.md`), is read by the **recovery** effect,
+  component-local key — see `docs/dev/frontend/storage-keys.md`), is read by the **recovery** effect,
   which is declared *before* the persist effect. Effects run in declaration order, so
   recovery sees the stored id before the persist write can clear it.
 - The persist effect writes **on transition only**, tracking the last value per id, and never

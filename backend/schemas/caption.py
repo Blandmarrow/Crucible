@@ -20,6 +20,9 @@ class BulkEditRequest(BaseModel):
     text: str = ""  # unused by "clear"
     replacement: str = ""
     use_regex: bool = False
+    # Literal whole words, case-sensitive, for `remove` and `find_replace`; ignored with
+    # `use_regex` (decision 21's batch E amendment, ruling 3).
+    whole_word: bool = False
     image_ids: list[str] | None = None
     quality_flags: list[str] | None = None
     subfolder: str | None = None

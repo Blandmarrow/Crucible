@@ -6,7 +6,7 @@ import { currentPaneView, usePaneStore } from "../store/paneStore";
 import { matchPath } from "react-router";
 import { useUiPrefsStore } from "../store/uiPrefsStore";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, ChevronLeft, ChevronRight, Save, Crop, AlertTriangle, Copy, Sparkles, ChevronDown, ChevronUp, Type, Eye, EyeOff, ScanSearch, Pencil, Maximize2, Palette, CheckSquare, Square, Crosshair, Combine, Focus, BoxSelect, Eraser, RotateCcw, SquareSplitHorizontal } from "lucide-react";
+import { ArrowLeft, ChevronLeft, ChevronRight, Save, Crop, AlertTriangle, Copy, Sparkles, ChevronDown, ChevronUp, Type, Eye, EyeOff, ScanSearch, Pencil, Maximize2, Palette, CheckSquare, Square, Crosshair, Combine, Focus, BoxSelect, Eraser, RotateCcw, SquareSplitHorizontal, MessageSquarePlus } from "lucide-react";
 import ReactCrop, { type PercentCrop } from "react-image-crop";
 import "react-image-crop/dist/ReactCrop.css";
 import toast from "react-hot-toast";
@@ -25,6 +25,8 @@ import { jobsApi } from "../api/jobs";
 import { useJobStore } from "../store/jobStore";
 import { useSelectionStore } from "../store/selectionStore";
 import { useOpenBeside } from "../hooks/useOpenBeside";
+import { useOpenChatBeside } from "../hooks/useOpenChatBeside";
+import { MAX_ATTACHED, useChatStore } from "../store/chatStore";
 import { compareUrl, compareView, COMPARE_MAX } from "../utils/compare";
 import MenuButton from "../components/common/MenuButton";
 import type { ContextMenuAction } from "../components/common/ContextMenu";
@@ -34,6 +36,8 @@ import GenerationMetadata from "../components/image/GenerationMetadata";
 import LabelsPanel from "../components/image/LabelsPanel";
 import ProvenancePanel from "../components/image/ProvenancePanel";
 import OtherCaptionsPanel from "../components/caption/OtherCaptionsPanel";
+import CaptionCheckLine from "../components/caption/CaptionCheckLine";
+import CaptionCheckButton from "../components/caption/CaptionCheckButton";
 import CheckTagsPanel from "../components/caption/CheckTagsPanel";
 import SynonymCard from "../components/caption/SynonymCard";
 import { looksLikeTags } from "../utils/captionTags";
@@ -272,6 +276,8 @@ export default function ImageDetailPage() {
   const imageId = usePaneImageId();
   const { go: paneGo, back: paneBack } = usePaneNavigate();
   const openBeside = useOpenBeside();
+  const openChatBeside = useOpenChatBeside();
+  const attachToChat = useChatStore((s) => s.attach);
   const qc = useQueryClient();
   const paneCtx = usePaneContext();
   const activePaneId = usePaneStore((s) => s.activePaneId);
@@ -1322,6 +1328,8 @@ export default function ImageDetailPage() {
     qc.setQueryData(["caption", id], result);
     setDraft((d) => (d?.imageId === id && d.text === text ? null : d));
     qc.invalidateQueries({ queryKey: ["caption", id] });
+    // The image row too: its caption-check verdict reads stale once the caption changes.
+    qc.invalidateQueries({ queryKey: ["image", id] });
   };
 
   // A later write to the image supersedes the fix "Undo fix" would revert, so every
@@ -1334,6 +1342,7 @@ export default function ImageDetailPage() {
     qc.invalidateQueries({ queryKey: ["dataset", datasetId] });
     qc.invalidateQueries({ queryKey: ["dataset-stats", datasetId] });
     qc.invalidateQueries({ queryKey: ["tag-stats", datasetId] });
+    qc.invalidateQueries({ queryKey: ["dataset-health", datasetId] });
     qc.invalidateQueries({ queryKey: ["score-values", datasetId] });
     qc.invalidateQueries({ queryKey: ["tag-cooccurrence", datasetId] });
     qc.invalidateQueries({ queryKey: similarCaptionsScope(datasetId) });
@@ -1402,9 +1411,11 @@ export default function ImageDetailPage() {
       setDraft((d) => (d?.imageId === v.id && d.text === v.text ? null : d));
       dropFixUndo(v.id);
       qc.invalidateQueries({ queryKey: ["caption", v.id] });
+      qc.invalidateQueries({ queryKey: ["image", v.id] });  // the caption check's staleness
       qc.invalidateQueries({ queryKey: ["images", v.datasetId] });
       qc.invalidateQueries({ queryKey: ["dataset-stats", v.datasetId] });
       qc.invalidateQueries({ queryKey: ["tag-stats", v.datasetId] });
+      qc.invalidateQueries({ queryKey: ["dataset-health", v.datasetId] });
       qc.invalidateQueries({ queryKey: ["tag-cooccurrence", v.datasetId] });
       qc.invalidateQueries({ queryKey: similarCaptionsScope(v.datasetId) });
       if (data.affected === 0) toast("No redundant tags found");
@@ -1854,6 +1865,20 @@ export default function ImageDetailPage() {
             testId="detail-compare-menu"
             actions={compareActions}
           />
+          {datasetId && imageId && (
+            <button
+              className="btn-ghost btn-sm flex items-center gap-1.5"
+              data-testid="ask-analyst-button"
+              onClick={() => {
+                const left = attachToChat(datasetId, [imageId]);
+                if (left > 0) toast(`${MAX_ATTACHED} images fit in one message; this one was not attached.`);
+                openChatBeside(datasetId);
+              }}
+              title="Attach this image to a message to the analyst"
+            >
+              <MessageSquarePlus size={14} /> Ask the analyst
+            </button>
+          )}
           {(image?.detections?.length ?? 0) > 0 && !cropMode && (
             <button
               className={`btn-sm flex items-center gap-1.5 ${overlayVisible ? "btn-primary" : "btn-ghost"}`}
@@ -2731,6 +2756,17 @@ export default function ImageDetailPage() {
           >
             <Save size={14} /> Save
           </button>
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0 flex-1"><CaptionCheckLine image={image} /></div>
+            <CaptionCheckButton
+              datasetId={datasetId!}
+              imageId={imageId!}
+              hasCaption={!!captionData?.caption_text?.trim()}
+              dirty={captionDirty}
+              hasCurrentVerdict={!!image.caption_match_verdict && !image.caption_match_stale}
+            />
+          </div>
 
           {/* After a Fix lands: put the replaced caption back into the editor, unsaved,
               so keeping the fix or the original stays the user's Save. */}

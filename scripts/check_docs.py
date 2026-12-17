@@ -175,13 +175,15 @@ SPLIT_INDEXES = {
     "docs/dev/labels": "docs/dev/labels.md",
     "docs/dev/detection": "docs/dev/detection.md",
     "docs/dev/file-browser": "docs/dev/file-browser.md",
+    "docs/dev/analyst": "docs/dev/analyst.md",
     "docs/dev/frontend": "docs/dev/frontend.md",
     "docs/dev/models": "docs/dev/models.md",
 }
 
 # docs/dev/*.md files that are not topic files and need no Documentation Map row
-# (e.g. a work queue such as pending-splits.md, Module B).
-NON_TOPIC_DEV_DOCS: set[str] = {"pending-splits.md"}
+# (e.g. a work queue such as pending-splits.md, Module B). roadmap-later.md holds the
+# full text of the roadmap's longer Later entries; the roadmap's own Map row routes to it.
+NON_TOPIC_DEV_DOCS: set[str] = {"pending-splits.md", "roadmap-later.md"}
 
 # Generated docs (Module E), exempt from budgets.
 GENERATED_DOCS: set[str] = set()

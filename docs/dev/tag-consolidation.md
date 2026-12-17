@@ -35,6 +35,8 @@ path (SentenceTransformer is an `nn.Module`).
   embeddings via `np.triu_indices`) — the UI's "Needs review" sort orders by it ascending
   so the shakiest clusters surface first.
 - `apply(db, dataset_id, mapping, subfolder, job_id)` — `mapping` is `{variant → canonical}`.
+  Its per-caption rewrite is `caption_service.remap_tags`, which the analyst's `merge_tags`
+  shares (`docs/dev/analyst/caption-edits.md`).
   For each image it splits tags, applies **whole-tag replacement (never substring**, so
   `car` never rewrites `carpet`), drops resulting duplicates preserving order, rejoins,
   writes the `.txt` sidecar (`caption_service._write_txt_sidecar`), and commits once.

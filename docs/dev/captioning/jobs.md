@@ -1,6 +1,6 @@
 # Caption jobs
 
-This file covers what a caption job does with a model's output: the post-processing and merge fields on `CaptionJobRequest` and `PipelineStep`, the `has_ai_artifacts` flag, tag-producing styles, job queuing, requests in flight (several remote requests at once), which job the CaptioningPage panel binds to, and keeping sidecar writes off the event loop. How a failed caption is counted and kept durable (timeouts, empty captions, `result_data`) is `docs/dev/captioning/failures.md`. Which models a request may name is `docs/dev/captioning/model-picker.md`; the `openai_compat:` provider rows and their client are `docs/dev/llm-providers.md`.
+This file covers what a caption job does with a model's output: the post-processing and merge fields on `CaptionJobRequest` and `PipelineStep`, the `has_ai_artifacts` flag, tag-producing styles, job queuing, requests in flight (several remote requests at once), which job the CaptioningPage panel binds to, the page's Write and Check modes and the preview count behind its run rail, and keeping sidecar writes off the event loop. How a failed caption is counted and kept durable (timeouts, empty captions, `result_data`) is `docs/dev/captioning/failures.md`. Which models a request may name is `docs/dev/captioning/model-picker.md`; the `openai_compat:` provider rows and their client are `docs/dev/llm-providers.md`.
 
 ### Captioning post-processing
 
@@ -43,6 +43,7 @@ M10 T2. Both loops send a remote captioner up to N requests at once, and still f
 
 - **The split.** Each image's work is a *call*, the captioner request in an inner `_call(item)` that holds the dispatch chain, and a *finish*: the `done_items` write (`docs/dev/captioning/failures.md` § What a failed job counts), the empty, refusal, thinking and hedge handling, the tag merge, `_backup_sidecar`, `set_caption`, rename-on-caption and the progress event. `utils.InOrderCalls` runs the calls as asyncio tasks, at most N at once, and hands the results back oldest first. The finish runs in the `async for` body on the loop's one session. Because finishing stays in input order, `done_items = i + 1` stays monotonic and equal to the event's `done`, and rename-on-caption picks the same names as a serial loop: its shared name sets are touched only in the finish.
 - **N.** For `openai_compat:` it is the provider's `max_concurrent` (`docs/dev/llm-providers.md` § Model). For `ollama:` it is `ThresholdSettings.ollama_max_concurrent`, read once per job or pipeline step. Every local backend gets 1: Florence-2, PaliGemma and JoyCaption share the one GPU thread anyway, and WD14 stays as it was. `_clamp_bound` keeps it within 1 to `MAX_CONCURRENT_REQUESTS = 16` (`schemas/openai_provider.py`). N=1 is the old loop exactly, because `InOrderCalls` starts a call only when the loop asks for the next result: call k+1 starts after image k's finish.
+- **Shared with analyst chats.** Each `openai_compat:` request also holds a slot of `llm_limiter.slot(provider.id, ...)` while in flight, so a job and the analyst chats on one provider never exceed its limit together. N above stays this job's own window. A request still waiting for a slot when Stop comes raises `llm_limiter.SlotSkipped`, is never sent, and both finish loops skip it without counting a failure. Ollama is not covered. See `docs/dev/analyst/sending.md` § One limit per provider, shared with captioning.
 - **One client per job.** `_open_remote_client` builds the job's client, one per step in `/pipeline`, on an `AsyncExitStack` that closes it after the calls have drained or been cancelled. It is an `AsyncOpenAI` from `openai_compat_captioner.make_client`, or Ollama's `httpx.AsyncClient` from `ollama_captioner.make_client`. The OpenAI request is async now, so a hard cancel aborts it instead of leaving an executor thread on the socket (checked by hand on SDK 3.41: the cancel propagates, unwrapped). The image encode stays on the default pool.
 - **Stop.** The loop no longer calls `raise_if_cancelled` at the top of each image. `InOrderCalls` checks the flag before each new request and sends nothing more once it is set. The requests already in flight still come back through the finish, so they are saved and counted; only then does `if calls.stopped: job_queue.raise_if_cancelled(job_id)` end the job `cancelled`. A Stop that lands after the last image's request was sent leaves the job `completed`, as before; at N above 1 that window covers up to the last N requests.
 - **Measured** on 2026-11-12 against Gemini 2.5 Flash's free tier through its OpenAI-compatible endpoint, 6 small images, style `short`: 20.5 s at N=1 and 8.7 s at N=3 (2.4×), each caption on its own image. A Stop sent just after the start at N=3 ended `cancelled` with the 3 requests in flight saved and `done_items = 3`. On LM Studio with `google/gemma-4-e4b` loaded on first use, 16 images of 512 px took 29.8 s at N=1, 20.7 s at N=2, 16.2 s at N=4 (1.8×) and 16.6 s at N=8: the gain stops at the server's parallel slots, and requests above them only queue. A one-slot Strata server took 11.2 s for 8 images at N=1, 8.8 s at N=2 and 9.8 s at N=4: its log shows it still served one request at a time, so N=2 only fills the gap between requests. Requests reach the server in the order their encodes finish, so the first image can be served last; the captions are still saved in input order. The free tier then refused Gemini bursts: 9 of 16 images at N=8, and later every request once the quota was spent. Each refusal was a `RateLimitError` counted under `rate_limited` (`docs/dev/captioning/failures.md` § HTTP 429), the job ended `completed` with the 429 headline, and nothing else failed.
@@ -57,6 +58,54 @@ The backend `asyncio.Queue` in `workers/job_queue.py` runs caption and pipeline 
 
 The frontend tracks all submitted job IDs in `submittedJobIds: string[]`; `submittedActiveJobId` is the oldest non-terminal entry (gated only by `seenTerminalJobIds` ref, not live store status, to avoid the effectiveJobId race where the gallery invalidation never fires) — and **falls back to the most recently submitted id when every entry is terminal**, which is what keeps the panel bound long enough to render its own Done state. Without that fallback `effectiveJobId` went null on the first re-render after completion (the terminal effect mutates a ref, so the drop landed on whatever render its `invalidateQueries` triggered), the panel unmounted back to "Run captioning to see progress here", and both the "✓ Captioning complete" line and the amber failed-images badge were unreachable — confirmed with a `MutationObserver` over the whole run, not just by polling. Starting another job puts a non-terminal id back at the front of the `find`, and `submittedJobIds` resets on remount, so nothing stale is resurrected. `otherPendingJobs` (the queue list displayed in the CaptioningPage live-progress panel) is derived from `allActiveJobs` (the persistent Zustand store), not from `submittedJobIds`, so the list survives navigation/remount. `globalCaptionJob` (the fallback when `submittedActiveJobId` is null) also includes `"pending"` status for the same reason. Cancelling a pending job in either `CaptioningPage` or `TopBar` calls `useJobStore.getState().updateJob(id, { status: "cancelled" })` optimistically before the API call so the job disappears from the queue list immediately without waiting for an SSE event.
 
+
+### The page's two modes
+
+`CaptioningPage` has a **Write** and a **Check** mode (review pass rulings 4, 8 and 9 in
+`docs/dev/decisions/21-dataset-analyst.md`'s amendment of 2026-12-09). The split gave the
+caption check a page of its own: its panel had been stacked under Live progress on an
+already crowded page. Both stay mounted and the hidden one gets the
+`hidden` attribute, so a job either follows is still followed while the other shows; the
+mode is `CAPTIONING_MODE_KEY`, per browser. Check mode is `CheckCaptionsMode`
+(`docs/dev/analyst/caption-check-panel.md` § The panel). The rest of this section is Write mode.
+
+- **Fold sections.** The settings are `FoldSection`s whose open state is
+  `CAPTIONING_SECTIONS_KEY`, through `hooks/useFoldState.ts`, both modes in one blob. A
+  closed section shows a summary the page derives (`utils/captionScope.ts` builds the
+  "Which images" one). The model picker and the pipeline's step card live in
+  `components/captioning/` (`StepModelPicker`, `PipelineStepCard`); prompt presets are
+  `components/caption/PresetChips.tsx`, directly above the prompt, in step 1 and in each
+  step card, and never behind a fold of their own (the user's ruling). **More** holds target resolution (outside a pipeline), the
+  tag threshold and object detection; **Pipeline** holds the extra steps. The run rail (`cap-rail`, right of
+  the settings, above them on a narrow pane) holds the count, the run button, live
+  progress and Last run.
+- **"Which images"** is `components/captioning/WhichImages.tsx`, shared with Check mode.
+  The option is the mode's own (Write's `scope` stays in the server-saved workflow); the
+  subfolder, score floor and skip flags are one set per dataset, the existing
+  `CAPTIONING_FILTERS_PREFIX` blob, read by both (the user's ruling of 2026-12-09).
+- **The tag threshold and object detection are always drawn**, dimmed and disabled unless
+  the model is `wd14:` or `florence2*`. Target resolution keeps its old rule: hidden in a
+  pipeline, where each extra step has its own.
+- **The run rail's count is `POST /captioning/preview`.** `_caption_scope_stmt` and
+  `_caption_id_chunks` in `routers/captioning.py` build the scope for `/run`, `/pipeline`
+  and `/preview` alike, so the count is what Run queues: `queued` is `uncaptioned` when
+  `not overwrite and delimiter_mode == "overwrite"`, else `images`. The page sends its own
+  `overwrite` and step 1's mode, so the same call serves a pipeline. It calls once over the
+  dataset (whose `images` and `uncaptioned` also count the options) and once over the
+  selection, debounced. Each option shows what Run would queue with it (Uncaptioned only
+  counts every image under Append or Prepend). They are keyed under
+  `["caption-counts", datasetId]`, not `["images", datasetId]`: a running job invalidates
+  that on every image, and each count is a full scan. A followed job's end (completed,
+  failed or stopped) and a check's end invalidate the key instead. `backend/tests/test_caption_preview.py` pins `queued`
+  against the `total_items` of the job a start creates.
+- **The rail is sticky, so the page is its own scroller** (`height: 100%`, as ComfyPage
+  is): outside pane mode `main` scrolls, and with the page div's `overflowY: auto` the
+  sticky `top` counted from a div that never scrolled. Below 875px a container query puts
+  the rail first instead of under every section.
+- **"Last run"** (`LastRun.tsx`) is the newest finished job of the rail's types for the
+  dataset, `GET /jobs/?dataset_id=…&job_type=caption,caption_pipeline&status=…&limit=1`.
+  The query key carries the followed job's status, so a run that just ended appears. Old
+  jobs are swept (`sweep_old_jobs`), so a dataset can honestly show none.
 
 ### Sidecar writes never run on the event loop
 

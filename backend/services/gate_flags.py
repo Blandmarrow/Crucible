@@ -11,12 +11,20 @@ This is its own module because `run_gate` imports `image_move`, which needs the 
 """
 from __future__ import annotations
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.models import Image
 
 REJECTS_FOLDER = "rejects"
+
+
+def under_rejects():
+    """SQL for "the image's subfolder has a `rejects` segment", the rule the Python
+    check below applies. `instr` rather than `LIKE`, which SQLite matches without case:
+    `Rejects/` is not the gate's folder here, so it must not be in SQL either."""
+    padded = "/" + func.coalesce(Image.subfolder, "") + "/"
+    return func.instr(padded, f"/{REJECTS_FOLDER}/") > 0
 
 
 async def clear_gate_flags_outside_rejects(db: AsyncSession, dataset_id: str) -> int:

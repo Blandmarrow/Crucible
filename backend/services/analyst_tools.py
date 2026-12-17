@@ -1,0 +1,1185 @@
+"""The analyst's read-only tools (M12 phase 3c).
+
+A model that passed the tool-call probe (`services/tool_probe.py`) can look things up
+during a reply: a finding in detail, captions behind a finding or a filter, how many
+images a filter selects, one image in full, tag counts, image counts by source and
+license, the snapshots, and what changed since one. Each tool is a `Tool` in `TOOLS`:
+
+- **A hand-written JSON schema** for its arguments, plain types only (no `anyOf`, no
+  `null`), since servers differ in how much JSON Schema they accept; and a pydantic model
+  (`extra="forbid"`, bounded numbers) that validates what the model sent.
+  `test_analyst_tools.py` checks the two name the same fields.
+- **The categories it needs.** A tool is offered only while every one is on
+  (`tool_specs`), and its result goes through `analyst_context.render_tool_result`, the
+  tools' privacy filter, all the same. Two layers: not offered, and filtered anyway. A
+  `vision` tool (`view_images`, batch F3) also needs every image gate open.
+- **A handler** returning `ContextItem`s or an error, never a string and never an
+  exception for a bad argument. It reads the dataset and writes nothing but numbers.
+
+`run_tool` is the one entry point: it finds the tool, checks it is offered, parses and
+validates the arguments, runs the handler and renders the result. Whatever goes wrong,
+the model gets a short error it can act on. **The one thing a tool writes is the chat's
+numbering** (`analyst_refs`): an image or a filter a result shows gets a number the model
+cites, `[[image:N]]` or `[[filter:N]]`. The loop that calls it is phase 3d. See
+docs/dev/analyst/tools.md and docs/dev/analyst/refs.md.
+"""
+import difflib
+import json
+import logging
+import random
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from types import SimpleNamespace
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from backend import licenses
+from backend.models import Dataset, Image
+from backend.models.versioning import DatasetVersion
+from backend.schemas.health import FilterSpec
+from backend.services import analyst_refs, health_service, version_service
+from backend.services.analyst_breakdown import VIEWS as _VIEWS
+from backend.services.analyst_images import VIEW_PER_CALL, VIEW_PER_REPLY
+from backend.services.analyst_context import (
+    ContextItem,
+    ImageItem,
+    ToolRender,
+    base_name,
+    finding_line,
+    render_tool_result,
+    summary_changes,
+    summary_of,
+)
+from backend.services.dataset_service import _stats_scan, get_dataset_stats
+from backend.utils import ALLOWED_FLAG_KEYS, CAPTION_MATCH_VALUES, _subfolder_parts
+
+logger = logging.getLogger(__name__)
+
+SAMPLE_MAX = 20
+SNAPSHOTS_MAX = 20
+TAGS_MAX = 100
+SOURCES_MAX = 50
+DIFF_EXAMPLES = 5
+
+
+@dataclass(frozen=True)
+class Outcome:
+    items: list[ContextItem]
+    error: str | None = None
+
+
+def _fail(message: str) -> Outcome:
+    return Outcome(items=[], error=message)
+
+
+@dataclass(frozen=True)
+class ToolCtx:
+    """What a handler knows besides its arguments: the chat's privacy, which is for what a
+    tool may *query* by (its output goes through the filter whatever the handler does),
+    and the chat, whose numbers a tool gives images and filters (`analyst_refs`).
+    `images_left` is how many more images this reply may be shown (`VIEW_PER_REPLY`, batch
+    F3); only `view_images` reads it."""
+    privacy: dict
+    chat_id: str
+    images_left: int = 0
+
+
+# (db, dataset, validated args, the call's context).
+Handler = Callable[[AsyncSession, Dataset, BaseModel, ToolCtx], Awaitable[Outcome]]
+
+
+@dataclass(frozen=True)
+class Tool:
+    name: str
+    description: str
+    parameters: dict
+    args: type[BaseModel]
+    needs: frozenset[str]
+    handler: Handler
+    # Shows images (batch F3): offered only while every image gate is open as well.
+    vision: bool = False
+
+    def spec(self) -> dict:
+        return {"type": "function", "function": {
+            "name": self.name, "description": self.description, "parameters": self.parameters}}
+
+
+def _object(properties: dict, required: tuple[str, ...] = ()) -> dict:
+    return {"type": "object", "properties": properties, "required": list(required), "additionalProperties": False}
+
+
+class _Args(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+# --- list_snapshots ----------------------------------------------------------------
+
+
+class ListSnapshotsArgs(_Args):
+    limit: int = Field(default=10, ge=1, le=SNAPSHOTS_MAX)
+
+
+async def _list_snapshots(db: AsyncSession, ds: Dataset, args: ListSnapshotsArgs, ctx: ToolCtx) -> Outcome:
+    total = int(await db.scalar(
+        select(func.count(DatasetVersion.id)).where(DatasetVersion.dataset_id == ds.id)) or 0)
+    if not total:
+        return Outcome([ContextItem("numbers", "No snapshots yet.", own=True)])
+    rows = (await db.execute(
+        select(DatasetVersion).where(DatasetVersion.dataset_id == ds.id)
+        .order_by(DatasetVersion.created_at.desc(), DatasetVersion.id).limit(args.limit)
+    )).scalars().all()
+    _head, head_id = await health_service._baseline(db, ds)
+    items = [ContextItem("numbers", f"{total} snapshots in all; the newest {len(rows)}, newest first.", own=True)]
+    for v in rows:
+        facts = [f"id {v.id}", f"{v.created_at:%Y-%m-%d %H:%M}", f"{v.image_count} images", v.source]
+        if v.is_pinned:
+            facts.append("pinned")
+        if v.id == head_id:
+            facts.append("the latest on the current branch")
+        facts.append("findings recorded" if v.findings_summary is not None else "no findings recorded")
+        items.append(ContextItem("numbers", " · ".join(facts), own=True, label=v.name or "",
+                                 label_category="identity"))
+        if (v.description or "").strip():
+            items.append(ContextItem("identity", v.description, prefix=f"description of {v.id}: "))
+    return Outcome(items)
+
+
+# --- get_finding -------------------------------------------------------------------
+
+
+def finding_key(raw: str) -> str:
+    """A finding id as a model may write it: the bare id, or as the reply cites it,
+    `finding:low_resolution` or `[[finding:low_resolution]]`. Qwen 4 wrote the prefix in
+    batch F's trials, and the call failed on it."""
+    key = raw.strip()
+    if key.startswith("[[") and key.endswith("]]"):
+        key = key[2:-2].strip()
+    return key.removeprefix("finding:").strip()
+
+
+class GetFindingArgs(_Args):
+    finding_id: str = Field(min_length=1, max_length=64)
+
+
+async def _get_finding(db: AsyncSession, ds: Dataset, args: GetFindingArgs, ctx: ToolCtx) -> Outcome:
+    f = await health_service.find(db, ds.id, finding_key(args.finding_id))
+    if f is None:
+        return _fail(f"No finding has the id {args.finding_id!r}. The ids are the ones in [[finding:…]].")
+    items = [ContextItem("numbers", finding_line(f).removeprefix("- "), own=True)]
+    if f.was is not None:
+        items.append(ContextItem("numbers", f"At the latest snapshot: {f.was}.", own=True))
+    if f.dismissal is not None:
+        d = f.dismissal
+        when = f"{d.dismissed_at:%Y-%m-%d}"
+        then = f", when it counted {d.count_then}" if d.count_then is not None else ""
+        items.append(ContextItem(
+            "numbers", f"Dismissed on {when}{then}{' for good' if d.permanent else ''}.", own=True))
+        if d.reason.strip():
+            items.append(ContextItem("notes", d.reason, prefix="The user's reason for dismissing it: "))
+    for entry in f.numbers.get("tags") or []:
+        if isinstance(entry, dict) and entry.get("tag"):
+            items.append(ContextItem("tags", str(entry["tag"]), suffix=f" ({int(entry.get('count') or 0)})"))
+    for tag in f.numbers.get("examples") or []:
+        if isinstance(tag, str) and tag:
+            items.append(ContextItem("tags", tag, suffix=" (used once)"))
+    if f.filter_spec is not None:
+        items.append(ContextItem(
+            "numbers", f"Its images can be sampled with sample_captions(finding_id={f.id!r}).", own=True))
+    return Outcome(items)
+
+
+# --- sample_captions ---------------------------------------------------------------
+
+
+# The score columns a filter may name: `routers/images.py::_ALLOWED_SCORE_FIELDS`, kept
+# here so the schema can list them without importing the router at load.
+# `test_analyst_tools.py` checks the two sets match.
+SCORE_FIELDS = (
+    "aesthetic_score", "blur_score", "noise_score", "uniformity_score", "watermark_score",
+    "color_score", "saturation_score", "luminance_score", "style_similarity_score",
+)
+_BIG = 100_000
+
+
+LABELS_MAX = 20
+
+
+class ToolFilter(FilterSpec):
+    """A `FilterSpec` as a model may send it: every number bounded and every string
+    capped, so a wild value is an error for the model, never an overflow in SQLite.
+
+    Labels go by name (`labels`) and a detection class as `detection_class`, the words a
+    model has; `resolve_filter` turns them into `label_filter`'s ids and
+    `detection_label_exact`, which the model may not send itself."""
+    search: str | None = Field(default=None, min_length=1, max_length=200)
+    # 500, the gallery link's own cap (`filterLink.ts`), so every stored filter opens.
+    subfolder: str | None = Field(default=None, max_length=500)
+    labels: list[Annotated[str, Field(min_length=1, max_length=64)]] | None = Field(
+        default=None, min_length=1, max_length=LABELS_MAX)
+    detection_class: str | None = Field(default=None, min_length=1, max_length=256)
+    caption_tokens_min: int | None = Field(default=None, ge=0, le=_BIG)
+    caption_tokens_max: int | None = Field(default=None, ge=1, le=_BIG)
+    short_side_max: int | None = Field(default=None, ge=1, le=_BIG)
+    quality_flag: str | None = Field(default=None, max_length=64)
+    score_field: str | None = Field(default=None, max_length=64)
+    max_score_lt: float | None = Field(default=None, ge=-_BIG, le=_BIG, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def _score_rules(self):
+        # The filter builder acts on `score_is_null` only when true, and then ignores
+        # `max_score_lt`; refused here so the count, the gallery and `describe_filter`'s
+        # words all mean the same images.
+        if self.score_is_null is False:
+            raise ValueError("score_is_null takes only true; leave it out for scored and unscored images alike")
+        if self.score_is_null and self.max_score_lt is not None:
+            raise ValueError("give score_is_null or max_score_lt, not both")
+        if self.label_filter is not None or self.detection_label_exact is not None:
+            raise ValueError("name labels with labels and a detection class with detection_class")
+        # A run's answers are named by the filter number the chat gives them, never by
+        # the run's id (batch G).
+        if self.look_for_run is not None or self.look_for_answer is not None:
+            raise ValueError("a look-for run's images are named by their filter number")
+        # Content groups never reach the chat (batch H's ruling 16): a loose group would
+        # read as a fact there.
+        if self.content_group is not None or self.content_typical is not None:
+            raise ValueError("content groups are not offered to the chat")
+        return self
+
+
+PAGES_MAX = 1_000
+
+
+class SampleCaptionsArgs(_Args):
+    finding_id: str | None = Field(default=None, min_length=1, max_length=64)
+    filter: ToolFilter | None = None
+    limit: int = Field(default=SAMPLE_MAX, ge=1, le=SAMPLE_MAX)
+    page: int = Field(default=1, ge=1, le=PAGES_MAX)
+
+    @model_validator(mode="after")
+    def _one_scope(self):
+        if self.finding_id is not None and self.filter is not None:
+            raise ValueError("give finding_id or filter, not both")
+        return self
+
+
+def _filter_refusal(spec: ToolFilter | None, privacy: dict) -> str | None:
+    """Why a filter the model sent may not run under this privacy, or None. A filter can
+    find text one guess at a time from its match count, so it may only match on what the
+    chat shares."""
+    if spec is None:
+        return None
+    # `search` matches captions and file names both, so it needs both shared: a count of
+    # matches would otherwise spell out either one. `sample_captions` needs captions
+    # anyway; `count_images` needs only numbers.
+    if spec.search is not None and not (privacy.get("file_names") and privacy.get("captions")):
+        return ("search matches captions and file names, and this chat does not share both. "
+                "Use the other filters.")
+    # A subfolder is part of a file's path; label and class names are tags.
+    if spec.subfolder is not None and not privacy.get("file_names"):
+        return "subfolder needs file names, which this chat does not share. Use the other filters."
+    if (spec.labels is not None or spec.detection_class is not None) and not privacy.get("tags"):
+        return "labels and detection_class need tags, which this chat does not share. Use the other filters."
+    return None
+
+
+def _stored_refusal(stored: dict, privacy: dict) -> str | None:
+    """Why a filter the chat numbered earlier may not run under this privacy, or None:
+    `_filter_refusal`'s rules on the stored spec, whose labels are ids by now. The chat's
+    privacy may have narrowed since `count_images` numbered it, and re-running it would
+    send a match count and images chosen by text the chat no longer shares (the F3
+    review)."""
+    if stored.get("search") is not None and not (privacy.get("file_names") and privacy.get("captions")):
+        return ("That filter searches captions and file names, and this chat no longer shares both. "
+                "Count a filter without search, and use its number.")
+    if stored.get("subfolder") is not None and not privacy.get("file_names"):
+        return ("That filter picks a subfolder, which needs file names, and this chat no longer shares them. "
+                "Count a filter without one, and use its number.")
+    if (stored.get("label_filter") is not None or stored.get("detection_label_exact") is not None) \
+            and not privacy.get("tags"):
+        return ("That filter picks labels or a detection class, which need tags, and this chat no longer "
+                "shares them. Count a filter without them, and use its number.")
+    return None
+
+
+async def resolve_filter(
+    db: AsyncSession, spec: ToolFilter | None,
+) -> tuple[FilterSpec | None, Outcome | None]:
+    """The model's filter as a `FilterSpec` the filter builder takes: label names to ids,
+    the detection class to `detection_label_exact`, the subfolder normalized as stored
+    folders are (`utils._subfolder_parts`). Returns (spec, None), or (None, the outcome to
+    answer with instead). Call after `_filter_refusal`, so the categories an answer
+    carries are ones the chat shares. An unknown label is answered with items rather
+    than an error, so that a name it suggests counts as a tag the reply has seen."""
+    from backend.models import Label
+
+    if spec is None:
+        return None, None
+    values = spec.model_dump(exclude_none=True, exclude={"labels", "detection_class"})
+    if spec.subfolder is not None:
+        parts = _subfolder_parts(spec.subfolder)
+        if ".." in parts:
+            return None, _fail("The filter was refused: subfolder must not contain '..'.")
+        values["subfolder"] = "/".join(parts)
+    if spec.labels is not None:
+        # Matched in Python: SQLite's lower() folds ASCII only, so "Ödland" would never
+        # match itself, and its unique index lets "Éclair" and "éclair" both exist; a
+        # name that matches several labels keeps them all.
+        vocabulary = (await db.execute(select(Label.id, Label.name).order_by(Label.name))).all()
+        by_fold: dict[str, list[str]] = {}
+        for label_id, name in vocabulary:
+            by_fold.setdefault(name.casefold(), []).append(label_id)
+        ids: set[str] = set()
+        missing = []
+        for wanted in spec.labels:
+            hit = by_fold.get(wanted.strip().casefold())
+            if hit:
+                ids.update(hit)
+            else:
+                missing.append(wanted)
+        if missing:
+            names = [name for _id, name in vocabulary]
+            near = sorted({m for miss in missing for m in difflib.get_close_matches(miss, names, n=3, cutoff=0.6)})
+            items = [ContextItem("numbers", "No label is named " + ", ".join(repr(m) for m in missing) + (
+                f". {len(names)} labels exist; breakdown(by=\"label\") lists those this dataset uses."
+                if names else ". There are no labels yet."))]
+            if near:
+                items.append(ContextItem("numbers", "Close names, which a filter may use:", own=True))
+                items += [ContextItem("tags", name) for name in near]
+            return None, Outcome(items)
+        values["label_filter"] = json.dumps(sorted(ids))
+    if spec.detection_class is not None:
+        values["detection_label_exact"] = spec.detection_class
+    return FilterSpec(**values), None
+
+
+async def _filter_params(ds: Dataset, spec: FilterSpec | None):
+    """(`ImageFilterParams`, the spec's set keys) or (None, an error). The filter builder
+    lives in the images router and is imported here, late, on purpose:
+    `feat/m4-rating-port` edits its body, so moving it now would clash. M8 stage 8 (split
+    `images.py`) gives it a service home."""
+    from backend.schemas.image import ImageFilterParams
+
+    values = spec.model_dump(exclude_none=True) if spec is not None else {}
+    try:
+        return ImageFilterParams(dataset_id=ds.id, **values), values
+    except ValidationError as exc:
+        return None, "The filter was refused: " + _validation_message(exc)
+
+
+def stratified_page(n: int, k: int, page: int, seed: str) -> tuple[list[int], int]:
+    """(row numbers, 1-based, for `page`; how many pages there are) out of `n` rows in
+    `k` equal strata by caption length. Each stratum is shuffled once by a generator
+    seeded on `seed` and its stratum, and page p takes the p-th of each: pages never
+    repeat a row, every page still spans short and long captions, and the same call
+    gives the same rows. The last pages can be short, since strata differ by one."""
+    out: list[int] = []
+    pages = 0
+    for i in range(k):
+        lo, hi = (i * n) // k, ((i + 1) * n) // k
+        pages = max(pages, hi - lo)
+        if page <= hi - lo:
+            order = list(range(lo + 1, hi + 1))
+            random.Random(f"{seed}:{i}").shuffle(order)
+            out.append(order[page - 1])
+    return out, pages
+
+
+async def _finding_spec(db: AsyncSession, ds: Dataset, finding_id: str) -> tuple[FilterSpec | None, str, Outcome | None]:
+    """(a finding's image filter, its scope in words, None), or (None, "", the error to
+    answer with)."""
+    f = await health_service.find(db, ds.id, finding_key(finding_id))
+    if f is None:
+        return None, "", _fail(f"No finding has the id {finding_id!r}.")
+    if f.filter_spec is None:
+        return None, "", _fail(f"[[finding:{f.id}]] has no image filter: it is about the dataset as a whole, "
+                               "not a set of images. Call get_finding for its detail.")
+    return f.filter_spec, f"[[finding:{f.id}]]", None
+
+
+@dataclass(frozen=True)
+class _Page:
+    total: int  # how many images match
+    pages: int
+    ids: list[str]  # the page's image ids, shortest caption first
+
+
+async def _sample_page(
+    db: AsyncSession, ds: Dataset, spec: FilterSpec | None, scope: str, limit: int, page: int,
+) -> "_Page | Outcome":
+    """One page of a fixed sample of the images `spec` selects (`stratified_page`),
+    or the outcome to answer with instead: no match, a page past the end, a filter the
+    builder refuses. The same call gives the same images. `sample_captions` and
+    `view_images` share it."""
+    from fastapi import HTTPException
+
+    from backend.routers.images import _apply_image_filters
+
+    params, spec_values = await _filter_params(ds, spec)
+    if params is None:
+        return _fail(spec_values)
+    try:
+        n = int(await db.scalar(_apply_image_filters(select(func.count(Image.id)), params)) or 0)
+        if not n:
+            return Outcome([ContextItem("numbers", f"No images match {scope}.", own=True)])
+        k = min(limit, n)
+        # `k` is in the seed, as the strata depend on it: a page is the same page only
+        # for the same limit, which the tool's description asks the model to keep.
+        picks, pages = stratified_page(n, k, page, f"{ds.id}:{k}:{json.dumps(spec_values, sort_keys=True)}")
+        if not picks:
+            return _fail(f"{n} images match {scope}, {pages} page{'s' if pages != 1 else ''} of {k}; "
+                         f"page {page} is past the end.")
+        tokens = func.coalesce(Image.caption_token_count, 0)
+        ranked = _apply_image_filters(
+            select(Image.id, func.row_number().over(order_by=(tokens, Image.id)).label("rn")), params
+        ).subquery()
+    except HTTPException as exc:
+        return _fail(f"The filter was refused: {exc.detail}")
+    order = {
+        row_id: rn for row_id, rn in (await db.execute(
+            select(ranked.c.id, ranked.c.rn).where(ranked.c.rn.in_(picks)))).all()
+    }
+    return _Page(total=n, pages=pages, ids=sorted(order, key=lambda i: order[i]))
+
+
+def _paged(page: int, pages: int) -> str:
+    return (f" Page {page} of {min(pages, PAGES_MAX)}; a later page with the same limit shows others."
+            if pages > 1 else "")
+
+
+async def _sample_captions(db: AsyncSession, ds: Dataset, args: SampleCaptionsArgs, ctx: ToolCtx) -> Outcome:
+    scope = "the whole dataset"
+    spec = args.filter
+    if args.finding_id is not None:
+        spec, scope, instead = await _finding_spec(db, ds, args.finding_id)
+        if instead is not None:
+            return instead
+    elif spec is not None:
+        scope = "the filter given"
+        refusal = _filter_refusal(spec, ctx.privacy)
+        if refusal:
+            return _fail(refusal)
+        spec, instead = await resolve_filter(db, spec)
+        if instead is not None:
+            return instead
+    got = await _sample_page(db, ds, spec, scope, args.limit, args.page)
+    if isinstance(got, Outcome):
+        return got
+    order = {image_id: i for i, image_id in enumerate(got.ids)}
+    found = sorted((await db.execute(
+        select(Image.id, Image.filename, Image.caption_text).where(Image.id.in_(got.ids)))).all(),
+        key=lambda r: order[r[0]])
+    numbers = await analyst_refs.number_images(db, ctx.chat_id, [r[0] for r in found])
+    items = [ContextItem(
+        "numbers", f"{got.total} images match {scope}; {len(found)} sampled, spread across caption lengths."
+                   f"{_paged(args.page, got.pages)}",
+        own=True)]
+    for image_id, filename, caption in found:
+        items.append(ContextItem("captions", (caption or "").strip() or "(no caption)",
+                                 label=base_name(filename or ""), label_category="file_names",
+                                 prefix=f"[[image:{numbers[image_id]}]] "))
+    return Outcome(items)
+
+
+# --- count_images --------------------------------------------------------------------
+
+
+class CountImagesArgs(_Args):
+    filter: ToolFilter
+
+
+async def _count_images(db: AsyncSession, ds: Dataset, args: CountImagesArgs, ctx: ToolCtx) -> Outcome:
+    from fastapi import HTTPException
+
+    from backend.routers.images import _apply_image_filters
+
+    refusal = _filter_refusal(args.filter, ctx.privacy)
+    if refusal:
+        return _fail(refusal)
+    spec, instead = await resolve_filter(db, args.filter)
+    if instead is not None:
+        return instead
+    params, spec_values = await _filter_params(ds, spec)
+    if params is None:
+        return _fail(spec_values)
+    try:
+        n = int(await db.scalar(_apply_image_filters(select(func.count(Image.id)), params)) or 0)
+    except HTTPException as exc:
+        return _fail(f"The filter was refused: {exc.detail}")
+    k = await analyst_refs.number_filter(db, ctx.chat_id, spec_values)
+    return Outcome([
+        ContextItem("numbers", f"{n} images match [[filter:{k}]].", own=True),
+        # Not `own`: a `search` in it is the model's text, so it is cleaned. Names stay out
+        # (the model knows what it asked for), so the line carries no tags or file names.
+        ContextItem("numbers", analyst_refs.describe_filter(spec_values), prefix="The filter: "),
+        ContextItem("numbers", f"Write [[filter:{k}]] in your reply: Crucible shows it as a link that "
+                               "opens these images in the gallery.", own=True),
+    ])
+
+
+# --- get_image -----------------------------------------------------------------------
+
+IMAGE_NUMBER_MAX = 1_000_000
+# Every score column, `nsfw_score` included (a filter cannot name it; a reader can).
+_SCORE_COLUMNS = (
+    "aesthetic_score", "nsfw_score", "blur_score", "noise_score", "uniformity_score", "watermark_score",
+    "color_score", "saturation_score", "luminance_score", "style_similarity_score",
+)
+_PROMPT_KEYS = (("prompt", "Prompt"), ("negative_prompt", "Negative prompt"))
+
+
+class GetImageArgs(_Args):
+    image: int | None = Field(default=None, ge=1, le=IMAGE_NUMBER_MAX)
+    file_name: str | None = Field(default=None, min_length=1, max_length=255)
+
+    @model_validator(mode="after")
+    def _one_image(self):
+        if (self.image is None) == (self.file_name is None):
+            raise ValueError("give image or file_name, one of them")
+        return self
+
+
+def _size(n: int | None) -> str:
+    if not n:
+        return "size unknown"
+    return f"{n / 1_048_576:.1f} MB" if n >= 1_048_576 else f"{max(1, round(n / 1024))} KB"
+
+
+def _edits(history: list | None) -> str | None:
+    ops = [str(e.get("op")) for e in history or [] if isinstance(e, dict) and e.get("op")]
+    if not ops:
+        return None
+    counts: dict[str, int] = {}
+    for op in ops:
+        counts[op] = counts.get(op, 0) + 1
+    return ", ".join(f"{op} ×{c}" if c > 1 else op for op, c in counts.items())
+
+
+async def _get_image(db: AsyncSession, ds: Dataset, args: GetImageArgs, ctx: ToolCtx) -> Outcome:
+    from backend.models import Detection, ImageLabel, Label, Video
+
+    if args.file_name is not None:
+        # An exact name only, and only while names are shared: a model must not find
+        # names one guess at a time.
+        if not ctx.privacy.get("file_names"):
+            return _fail("This chat does not share file names, so an image cannot be looked up by one. "
+                         "Use an image number a tool gave.")
+        name = base_name(args.file_name)
+        img = await db.scalar(select(Image).where(Image.dataset_id == ds.id, Image.filename == name))
+        if img is None:
+            # Names are unique as spelt, so a case-blind match counts only when it is one.
+            found = (await db.execute(select(Image).where(
+                Image.dataset_id == ds.id, func.lower(Image.filename) == name.lower()).limit(2))).scalars().all()
+            if len(found) != 1:
+                return _fail(f"No image in this dataset is named {args.file_name!r}." if not found else
+                             f"More than one image matches {args.file_name!r} ignoring case; give its exact name.")
+            img = found[0]
+        n = (await analyst_refs.number_images(db, ctx.chat_id, [img.id]))[img.id]
+    else:
+        img, why = await analyst_refs.resolve_image(db, ctx.chat_id, ds.id, args.image)
+        if img is None:
+            return _fail(why)
+        n = args.image
+
+    items: list[ContextItem] = []
+    shape = f"{img.width}×{img.height} px" if img.width and img.height else "size in pixels unknown"
+    items.append(ContextItem("numbers", f"[[image:{n}]]: {shape}, {(img.format or 'unknown format').upper()}, "
+                                        f"{_size(img.file_size_bytes)}.", own=True,
+                             label=base_name(img.filename or ""), label_category="file_names"))
+    if img.subfolder:
+        items.append(ContextItem("file_names", img.subfolder, prefix="In the subfolder: "))
+
+    tokens = int(img.caption_token_count or 0)
+    if (img.caption_text or "").strip():
+        items.append(ContextItem("captions", img.caption_text.strip(), prefix="Caption: "))
+        items.append(ContextItem("numbers", f"The caption: {tokens} tokens.", own=True))
+        if img.caption_style:
+            # Free text a caption edit can set: cleaned, never Crucible's own words.
+            items.append(ContextItem("numbers", img.caption_style, prefix="Caption style: "))
+        if img.captioned_by:
+            # A model name from the user's own settings: cleaned, not Crucible's words.
+            items.append(ContextItem("numbers", img.captioned_by, prefix="Written by: "))
+        if img.caption_match_verdict:
+            stale = img.caption_match_hash != img.caption_hash
+            items.append(ContextItem("numbers", (
+                f"The caption check said {img.caption_match_verdict}"
+                + (", but the caption or image has changed since." if stale else ".")), own=True))
+        else:
+            items.append(ContextItem("numbers", "The caption has not been checked against the image.", own=True))
+    else:
+        items.append(ContextItem("numbers", "No caption.", own=True))
+
+    scores = [f"{c.removesuffix('_score').replace('_', ' ')} {getattr(img, c):.3g}"
+              for c in _SCORE_COLUMNS if getattr(img, c) is not None]
+    if scores:
+        model = f" (aesthetic model {img.aesthetic_model})" if img.aesthetic_model else ""
+        stale = " They predate an edit to the pixels, so they may be out of date." if img.scores_stale else ""
+        items.append(ContextItem("numbers", "Scores: " + ", ".join(scores) + f"{model}.{stale}", own=True))
+    else:
+        items.append(ContextItem("numbers", "Not scored yet.", own=True))
+    flags = dict(img.quality_flags or {})
+    on = sorted(k for k in ALLOWED_FLAG_KEYS if flags.get(k))
+    items.append(ContextItem("numbers", ("Quality flags: " + ", ".join(on) + ".") if on else "No quality flags.",
+                             own=True))
+    root = flags.get("duplicate_of")
+    if isinstance(root, str) and root:
+        rn = await analyst_refs.number_of(db, ctx.chat_id, root)
+        items.append(ContextItem("numbers", (
+            f"A duplicate of [[image:{rn}]]." if rn else "A duplicate of another image in this dataset."), own=True))
+
+    edits = _edits(img.processing_history)
+    if edits:
+        items.append(ContextItem("numbers", f"Edited in place: {edits}.", own=True))
+
+    if img.source_video_id:
+        video = await db.get(Video, img.source_video_id)
+        when = (f" at {img.source_timestamp_ms / 1000:.1f} s" if img.source_timestamp_ms is not None else "")
+        shot = f", shot {img.source_shot_index}" if img.source_shot_index is not None else ""
+        items.append(ContextItem("numbers", f"A frame taken from a video{when}{shot}.", own=True))
+        if video is not None:
+            items.append(ContextItem("file_names", base_name(video.filename or ""), prefix="The video: "))
+
+    labels = (await db.execute(
+        select(Label.name).join(ImageLabel, ImageLabel.label_id == Label.id)
+        .where(ImageLabel.image_id == img.id).order_by(Label.name))).scalars().all()
+    items += [ContextItem("tags", name, prefix="Label: ") for name in labels]
+    detections = (await db.execute(
+        select(Detection.label, func.count(Detection.id)).where(Detection.image_id == img.id)
+        .group_by(Detection.label).order_by(func.count(Detection.id).desc(), Detection.label))).all()
+    items += [ContextItem("tags", label or "(unnamed)", prefix="Detected: ", suffix=f" ({c})")
+              for label, c in detections]
+
+    # The four columns only: `resolve_provenance` also reads `source_meta`, which is
+    # deferred, and a lazy load on an async session raises MissingGreenlet.
+    prov = licenses.resolve_provenance(
+        SimpleNamespace(**{f: getattr(img, f) for f in licenses.PROVENANCE_FIELDS}), ds)
+    if prov.get("source_name"):
+        items.append(ContextItem("sources", prov["source_name"], prefix="Source: "))
+    lic = licenses.normalize_license(prov.get("license") or "")
+    if not lic:
+        items.append(ContextItem("numbers", "No licence recorded.", own=True))
+    elif lic in licenses.LICENSE_IDS:
+        items.append(ContextItem("numbers", f"Licence: {licenses.license_label(lic)} ({lic}).", own=True))
+    else:
+        items.append(ContextItem("sources", lic.removeprefix(licenses.OTHER_PREFIX), prefix="Custom licence: "))
+
+    meta = img.generation_metadata if isinstance(img.generation_metadata, dict) else {}
+    if meta:
+        # A PNG comment or an EXIF UserComment is stored as `source: unknown`; cameras and
+        # editors write those, so only a generator's own block is called one.
+        made = {"a1111": "an A1111-style tool", "comfyui": "ComfyUI"}.get(str(meta.get("source")))
+        items.append(ContextItem("numbers", (
+            f"The file carries generation metadata from {made}." if made else
+            "The file carries a text comment, which a generator, a camera or an editor may have written."),
+            own=True))
+        for key, words in _PROMPT_KEYS:
+            text = meta.get(key)
+            if isinstance(text, str) and text.strip():
+                items.append(ContextItem("prompts", text.strip(), prefix=f"{words}: "))
+    return Outcome(items)
+
+
+# --- view_images ----------------------------------------------------------------------
+
+
+class ViewImagesArgs(_Args):
+    images: list[Annotated[int, Field(ge=1, le=IMAGE_NUMBER_MAX)]] | None = Field(
+        default=None, min_length=1, max_length=VIEW_PER_CALL)
+    filter_number: int | None = Field(default=None, ge=1, le=IMAGE_NUMBER_MAX)
+    finding_id: str | None = Field(default=None, min_length=1, max_length=64)
+    limit: int = Field(default=VIEW_PER_CALL, ge=1, le=VIEW_PER_CALL)
+    page: int = Field(default=1, ge=1, le=PAGES_MAX)
+
+    @model_validator(mode="after")
+    def _one_scope(self):
+        given = [k for k in ("images", "filter_number", "finding_id") if getattr(self, k) is not None]
+        if len(given) > 1:
+            raise ValueError("give one of images, filter_number and finding_id, or none for the whole dataset")
+        return self
+
+
+async def _view_images(db: AsyncSession, ds: Dataset, args: ViewImagesArgs, ctx: ToolCtx) -> Outcome:
+    """Images for the model to look at (batch F3, ruling 6): the ones it names by number,
+    or a page of a fixed sample of a filter's, a finding's or the whole dataset's. The
+    result names each image; the pixels are `ImageItem`s, which `render_tool_result` lets
+    through only while every image gate is open, and the loop sends after the results."""
+    left = min(VIEW_PER_CALL, ctx.images_left)
+    if left <= 0:
+        return _fail(f"This reply has already been shown {VIEW_PER_REPLY} images, the most one reply may see. "
+                     "Answer from what you saw; the user can ask you to look at more in their next message.")
+    items: list = []
+    if args.images is not None:
+        wanted = list(dict.fromkeys(args.images))
+        found: list[tuple[int, Image]] = []
+        for n in wanted:
+            img, why = await analyst_refs.resolve_image(db, ctx.chat_id, ds.id, n)
+            if img is None:
+                items.append(ContextItem("numbers", why, own=True))
+            else:
+                found.append((n, img))
+        if not found:
+            return _fail(" ".join(i.text for i in items))
+        show, held = found[:left], found[left:]
+        lead = f"Showing {len(show)} image{'s' if len(show) != 1 else ''}."
+        shown = [(n, img.id, img.filename) for n, img in show]
+        held_ns = [n for n, _img in held]
+    else:
+        scope = "the whole dataset"
+        spec: FilterSpec | None = None
+        if args.finding_id is not None:
+            spec, scope, instead = await _finding_spec(db, ds, args.finding_id)
+            if instead is not None:
+                return instead
+        elif args.filter_number is not None:
+            stored = await analyst_refs.resolve_filter(db, ctx.chat_id, args.filter_number)
+            if stored is None:
+                return _fail(f"This chat has no filter {args.filter_number}. Filter numbers come from "
+                             "count_images, as in [[filter:N]].")
+            # Checked again: the privacy may have narrowed since it was numbered.
+            refusal = _stored_refusal(stored, ctx.privacy)
+            if refusal:
+                return _fail(refusal)
+            spec = FilterSpec(**stored)
+            scope = f"[[filter:{args.filter_number}]]"
+        got = await _sample_page(db, ds, spec, scope, args.limit, args.page)
+        if isinstance(got, Outcome):
+            return got
+        # The page is the page at `limit`, so a later call can ask for the next one; past
+        # the reply's allowance, only its first images go.
+        names = {row_id: name for row_id, name in (await db.execute(
+            select(Image.id, Image.filename).where(Image.id.in_(got.ids)))).all()}
+        numbers = await analyst_refs.number_images(db, ctx.chat_id, got.ids[:left])
+        shown = [(numbers[i], i, names.get(i)) for i in got.ids[:left]]
+        held_ns = []
+        lead = (f"{got.total} images match {scope}; showing {len(shown)}, spread across caption lengths."
+                f"{_paged(args.page, got.pages)}")
+        if len(got.ids) > left:
+            lead += (f" This page has {len(got.ids)}, but this reply may be shown only {left} more "
+                     f"(at most {VIEW_PER_REPLY} in one reply).")
+    items.insert(0, ContextItem(
+        "numbers", f"{lead} They follow in the next message, each after its number.", own=True))
+    for n, image_id, filename in shown:
+        items.append(ContextItem("numbers", f"[[image:{n}]]", own=True,
+                                 label=base_name(filename or ""), label_category="file_names"))
+    if held_ns:
+        items.append(ContextItem("numbers", "Not shown: " + ", ".join(f"[[image:{n}]]" for n in held_ns)
+                                 + f", past the most one reply may see ({VIEW_PER_REPLY}).", own=True))
+    items += [ImageItem(number=n, image_id=image_id) for n, image_id, _name in shown]
+    return Outcome(items)
+
+
+# --- tag_stats ---------------------------------------------------------------------
+
+
+class TagStatsArgs(_Args):
+    contains: str | None = Field(default=None, min_length=1, max_length=80)
+    limit: int = Field(default=30, ge=1, le=TAGS_MAX)
+
+
+async def _tag_stats(db: AsyncSession, ds: Dataset, args: TagStatsArgs, ctx: ToolCtx) -> Outcome:
+    summary = await health_service.caption_summary(db, ds.id)
+    ranked = summary.get("ranked") or []
+    items = [ContextItem("numbers", (
+        f"{summary['tag_like']} tag-style captions, {summary['distinct_tags']} distinct tags, "
+        f"{summary['singleton_tags']} used only once. {summary['prose']} prose captions are not counted."),
+        own=True)]
+    if args.contains is not None:
+        needle = args.contains.casefold()
+        ranked = [t for t in ranked if needle in t["tag"].casefold()]
+        searched = (f"; only the {health_service.TAG_STATS_MAX} most used are searched"
+                    if summary["distinct_tags"] > health_service.TAG_STATS_MAX else "")
+        items.append(ContextItem("numbers", f"{len(ranked)} tags contain the text asked for{searched}.", own=True))
+    if not ranked:
+        return Outcome(items)
+    items.append(ContextItem("numbers", f"Counts are images whose caption has the tag; the top {min(args.limit, len(ranked))}:",
+                             own=True))
+    items += [ContextItem("tags", t["tag"], suffix=f" ({t['count']})") for t in ranked[:args.limit]]
+    return Outcome(items)
+
+
+# --- compare_snapshot --------------------------------------------------------------
+
+
+class CompareSnapshotArgs(_Args):
+    version_id: str = Field(min_length=1, max_length=36)
+
+
+async def _compare_snapshot(db: AsyncSession, ds: Dataset, args: CompareSnapshotArgs, ctx: ToolCtx) -> Outcome:
+    v = await db.get(DatasetVersion, args.version_id)
+    if v is None or v.dataset_id != ds.id:
+        return _fail(f"No snapshot of this dataset has the id {args.version_id!r}. Call list_snapshots for the ids.")
+    stats = await get_dataset_stats(db, ds.id)
+    now_images = int(stats.get("image_count") or 0)
+    items = [ContextItem(
+        "numbers", f"Snapshot {v.id} from {v.created_at:%Y-%m-%d %H:%M} had {v.image_count} images; now {now_images}.",
+        own=True, label=v.name or "", label_category="identity")]
+    if v.findings_summary is None:
+        items.append(ContextItem("numbers", "Its findings were not recorded, so they cannot be compared.", own=True))
+    else:
+        report = await health_service.get_health(db, ds.id, write_back=False)
+        changes = summary_changes(v.findings_summary, summary_of(report)) if report is not None else []
+        items.append(ContextItem(
+            "numbers", ("Findings since then: " + "; ".join(changes) + ".") if changes else "No finding changed since then.",
+            own=True))
+
+    head, head_id = await health_service._baseline(db, ds)
+    if head is None or head_id == v.id:
+        items.append(ContextItem("numbers", (
+            "It is the latest snapshot on the current branch: changes made since are not recorded image by image."
+            if head_id == v.id else "The current branch has no snapshot to compare it with image by image."),
+            own=True))
+        return Outcome(items)
+    diff = await version_service.diff_versions(db, ds.id, v.id, head_id)
+    s = diff["summary"]
+    items.append(ContextItem("numbers", (
+        f"Between it and the latest snapshot on the current branch ({head.created_at:%Y-%m-%d %H:%M}): "
+        f"{s['added']} images added, {s['removed']} removed, {s['modified']} changed, {s['unchanged']} unchanged."),
+        own=True, label=head.name or "", label_category="identity"))
+    fields: dict[str, int] = {}
+    for m in diff["modified"]:
+        for col in m.get("changes") or {}:
+            fields[col] = fields.get(col, 0) + 1
+    if fields:
+        items.append(ContextItem("numbers", "Changed, by column: " + ", ".join(
+            f"{col} {n}" for col, n in sorted(fields.items(), key=lambda kv: (-kv[1], kv[0]))) + ".", own=True))
+    # Sorted: the diff builds these from sets, whose order changes between runs.
+    added = sorted(diff["added"], key=lambda r: r.get("filename") or "")[:DIFF_EXAMPLES]
+    removed = sorted(diff["removed"], key=lambda r: r.get("filename") or "")[:DIFF_EXAMPLES]
+    # An added image still in the dataset gets a number; a removed one has no row to name.
+    # Only while file names are shared: otherwise every line is withheld, and a number
+    # nobody was shown would only make the next one guessable.
+    ids = [r["image_id"] for r in added if r.get("image_id")] if ctx.privacy.get("file_names") else []
+    live = set((await db.execute(
+        select(Image.id).where(Image.id.in_(ids), Image.dataset_id == ds.id))).scalars()) if ids else set()
+    numbers = await analyst_refs.number_images(db, ctx.chat_id, [i for i in ids if i in live])
+    for row in added:
+        n = numbers.get(row.get("image_id"))
+        items.append(ContextItem("file_names", base_name(row.get("filename") or ""),
+                                 prefix=f"added: [[image:{n}]] " if n else "added: "))
+    for row in removed:
+        items.append(ContextItem("file_names", base_name(row.get("filename") or ""), prefix="removed: "))
+    return Outcome(items)
+
+
+# --- source_stats ------------------------------------------------------------------
+
+
+class SourceStatsArgs(_Args):
+    limit: int = Field(default=20, ge=1, le=SOURCES_MAX)
+
+
+def _source_license_stmt(dataset_id: str, subfolder: str | None, source_default: str | None,
+                         license_default: str | None):
+    """Images per (resolved source, resolved license) pair, in one scan: the image's own
+    value, or the dataset's default where it has none. The same coalesce as the Stats
+    page's license breakdown (`dataset_service._stats_license_stmt`), which agrees with
+    `licenses.resolve_provenance`: NULL and "" both inherit. Built through `_stats_scan`
+    for its index pin; `test_stats_plan.py` reads its plan."""
+    src = func.coalesce(func.nullif(Image.source_name, ""), source_default or "", "")
+    lic = func.coalesce(func.nullif(Image.license, ""), license_default or "", "")
+    return _stats_scan(
+        select(src.label("src"), lic.label("lic"), func.count(Image.id).label("n")), dataset_id, subfolder,
+    ).group_by(src, lic)
+
+
+def _ranked(counts: dict[str, int]) -> list[tuple[str, int]]:
+    return sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+
+
+def _tail(rows: list[tuple[str, int]], limit: int, noun: str) -> list[ContextItem]:
+    rest = rows[limit:]
+    if not rest:
+        return []
+    return [ContextItem("numbers", f"{len(rest)} more {noun} covering {sum(n for _, n in rest)} images.", own=True)]
+
+
+async def _source_stats(db: AsyncSession, ds: Dataset, args: SourceStatsArgs, ctx: ToolCtx) -> Outcome:
+    by_source: dict[str, int] = {}
+    by_license: dict[str, int] = {}
+    for row in await db.execute(_source_license_stmt(ds.id, None, ds.source_name, ds.license)):
+        n = int(row.n)
+        # Normalized as the license editor stores them (`normalize_license`), so a legacy
+        # "cc-by-4.0", "Other:x" or a blank value joins its canonical bucket.
+        by_source[(row.src or "").strip()] = by_source.get((row.src or "").strip(), 0) + n
+        lic = licenses.normalize_license(row.lic)
+        by_license[lic] = by_license.get(lic, 0) + n
+    sources, lics = _ranked(by_source), _ranked(by_license)
+    total = sum(by_source.values())
+    items = [ContextItem("numbers", (
+        f"{total} images, {sum(1 for v, _ in sources if v)} distinct sources, "
+        f"{sum(1 for v, _ in lics if v)} distinct licenses. An image with no source or license of its "
+        "own takes its dataset's. Images filed under rejects/ are counted."), own=True)]
+    if not total:
+        return Outcome(items)
+
+    # Crucible's own license vocabulary is sent as numbers; a custom license is text
+    # someone typed or a sidecar carried, so it is a source, behind its own toggle.
+    items.append(ContextItem("numbers", f"Licenses, most used first (top {min(args.limit, len(lics))}):", own=True))
+    for v, n in lics[:args.limit]:
+        if not v:
+            items.append(ContextItem("numbers", f"No license recorded: {n} images", own=True))
+        elif v in licenses.LICENSE_IDS:
+            items.append(ContextItem("numbers", f"{licenses.license_label(v)} ({v}): {n} images", own=True))
+        else:
+            text = v.removeprefix(licenses.OTHER_PREFIX)
+            items.append(ContextItem("sources", text, prefix="Custom license: ", suffix=f" ({n} images)"))
+    items += _tail(lics, args.limit, "licenses")
+
+    items.append(ContextItem("numbers", f"Sources, most used first (top {min(args.limit, len(sources))}):", own=True))
+    for v, n in sources[:args.limit]:
+        if not v:
+            items.append(ContextItem("numbers", f"No source recorded: {n} images", own=True))
+        else:
+            items.append(ContextItem("sources", v, prefix="Source: ", suffix=f" ({n} images)"))
+    items += _tail(sources, args.limit, "sources")
+    return Outcome(items)
+
+
+# --- breakdown ---------------------------------------------------------------------
+
+BREAKDOWN_MAX = 50
+
+
+class BreakdownArgs(_Args):
+    # `Literal` over a tuple is the same as listing its values: one list, three uses.
+    by: Literal[_VIEWS]  # type: ignore[valid-type]
+    limit: int = Field(default=20, ge=1, le=BREAKDOWN_MAX)
+
+
+async def _breakdown(db: AsyncSession, ds: Dataset, args: BreakdownArgs, ctx: ToolCtx) -> Outcome:
+    from backend.services import analyst_breakdown
+
+    return Outcome(await analyst_breakdown.breakdown(db, ds, args.by, args.limit))
+
+
+# --- The registry ------------------------------------------------------------------
+
+_LIMIT = {"type": "integer", "minimum": 1}
+_FILTER_SCHEMA = _object({
+    "captioned": {"type": "boolean", "description": "true: captioned images only; false: uncaptioned only."},
+    "search": {"type": "string", "maxLength": 200,
+               "description": "Text the caption or file name contains, ignoring case; % and _ match any text."},
+    "caption_tokens_min": {"type": "integer", "minimum": 0, "maximum": _BIG,
+                           "description": "Captions at least this many tokens long."},
+    "caption_tokens_max": {"type": "integer", "minimum": 1, "maximum": _BIG,
+                           "description": "Captions fewer than this many tokens long."},
+    "short_side_max": {"type": "integer", "minimum": 1, "maximum": _BIG,
+                       "description": "Images whose short side is below this many pixels."},
+    "quality_flag": {"type": "string", "enum": sorted(ALLOWED_FLAG_KEYS),
+                     "description": "Images with this quality flag set."},
+    "score_field": {"type": "string", "enum": list(SCORE_FIELDS),
+                    "description": "The score that max_score_lt or score_is_null applies to (default aesthetic_score)."},
+    "score_is_null": {"type": "boolean", "description": "true: images not yet scored on score_field."},
+    "max_score_lt": {"type": "number", "minimum": -_BIG, "maximum": _BIG,
+                     "description": "Images whose score_field is below this."},
+    "scores_stale": {"type": "boolean", "description": "true: images whose scores predate an edit."},
+    "license_missing": {"type": "boolean", "description": "true: images with no licence."},
+    "in_rejects": {"type": "boolean",
+                   "description": "true: only images filed under rejects/; false: leave them out."},
+    "subfolder": {"type": "string", "maxLength": 500,
+                  "description": "Images in this subfolder and every folder below it, exact case; \"\" is the "
+                                 "top-level folder only."},
+    "labels": {"type": "array", "items": {"type": "string", "maxLength": 64}, "minItems": 1,
+               "maxItems": LABELS_MAX, "description": "Images carrying any of these labels, by name."},
+    "detection_class": {"type": "string", "maxLength": 256,
+                        "description": "Images with a detection of exactly this class."},
+    "caption_match": {"type": "string", "enum": list(CAPTION_MATCH_VALUES),
+                      "description": "The caption check: no = a vision model said the caption does "
+                                     "not match the image; unchecked = never checked; stale = the "
+                                     "caption or image changed since its check; needs_check = "
+                                     "unchecked or stale. Captioned images only."},
+})
+
+TOOLS: dict[str, Tool] = {t.name: t for t in (
+    # First and argument-free, so the e2e suite's `[[fake:tool]]` (which calls the first
+    # tool offered with `{}`) exercises a real tool.
+    Tool(
+        name="list_snapshots",
+        description="List this dataset's snapshots, newest first: id, date, image count, and whether its "
+                    "findings were recorded. Use an id with compare_snapshot.",
+        parameters=_object({"limit": {**_LIMIT, "maximum": SNAPSHOTS_MAX, "description": "How many (default 10)."}}),
+        args=ListSnapshotsArgs, needs=frozenset({"numbers"}), handler=_list_snapshots,
+    ),
+    Tool(
+        name="get_finding",
+        description="One finding in detail, dismissed ones included: its numbers, its fix, whether and why it "
+                    "was dismissed, and the tags it is about.",
+        parameters=_object({"finding_id": {"type": "string", "description": "The id, as in [[finding:id]]."}},
+                           ("finding_id",)),
+        args=GetFindingArgs, needs=frozenset({"numbers"}), handler=_get_finding,
+    ),
+    Tool(
+        name="sample_captions",
+        description="Read the captions of up to 20 images, spread across caption lengths: the images a finding "
+                    "is about (finding_id), the images a filter selects, or, with neither, the whole dataset.",
+        parameters=_object({
+            "finding_id": {"type": "string", "description": "A finding's id, as in [[finding:id]]."},
+            "filter": _FILTER_SCHEMA,
+            "limit": {**_LIMIT, "maximum": SAMPLE_MAX, "description": "How many (default 20)."},
+            "page": {**_LIMIT, "maximum": PAGES_MAX,
+                     "description": "Which page (default 1). The same call always gives the same images; a "
+                                    "later page with the same limit gives others."},
+        }),
+        args=SampleCaptionsArgs, needs=frozenset({"captions"}), handler=_sample_captions,
+    ),
+    Tool(
+        name="count_images",
+        description="Count the images a filter selects. The result gives the filter a number, [[filter:N]]; "
+                    "write it in your reply and Crucible shows a link that opens those images in the gallery.",
+        parameters=_object({"filter": _FILTER_SCHEMA}, ("filter",)),
+        args=CountImagesArgs, needs=frozenset({"numbers"}), handler=_count_images,
+    ),
+    # Needs numbers only: each detail goes out under its own category, and the filter
+    # leaves out and counts what the chat does not share.
+    Tool(
+        name="get_image",
+        description="Everything about one image: size, caption, scores, quality flags, edits, labels, "
+                    "detections, source and licence, and generation prompts. Name it by its number from "
+                    "another tool's result, as in [[image:N]], or by its exact file name.",
+        parameters=_object({
+            "image": {"type": "integer", "minimum": 1, "maximum": IMAGE_NUMBER_MAX,
+                      "description": "The image's number, as in [[image:N]]."},
+            "file_name": {"type": "string", "maxLength": 255,
+                          "description": "Or the image's exact file name."},
+        }),
+        args=GetImageArgs, needs=frozenset({"numbers"}), handler=_get_image,
+    ),
+    # Offered only while every image gate is open too (`vision`, batch F3): the Images
+    # category, the provider's Send images, and the model's vision check.
+    Tool(
+        name="view_images",
+        description=f"Look at images: up to {VIEW_PER_CALL} at a time, {VIEW_PER_REPLY} in one reply. Name them by "
+                    "number (images), or give a filter's number (filter_number) or a finding's id (finding_id) "
+                    "for a sample of its images; with none, a sample of the whole dataset. The images follow "
+                    "the result in the next message. A sample is the same on every call; a later page with "
+                    "the same limit shows others.",
+        parameters=_object({
+            "images": {"type": "array", "items": {"type": "integer", "minimum": 1, "maximum": IMAGE_NUMBER_MAX},
+                       "minItems": 1, "maxItems": VIEW_PER_CALL,
+                       "description": "Image numbers, as in [[image:N]]."},
+            "filter_number": {"type": "integer", "minimum": 1, "maximum": IMAGE_NUMBER_MAX,
+                              "description": "A filter's number, as in [[filter:N]] from count_images."},
+            "finding_id": {"type": "string", "maxLength": 64, "description": "A finding's id, as in [[finding:id]]."},
+            "limit": {**_LIMIT, "maximum": VIEW_PER_CALL,
+                      "description": f"How many in a sample (default {VIEW_PER_CALL})."},
+            "page": {**_LIMIT, "maximum": PAGES_MAX, "description": "Which page of a sample (default 1)."},
+        }),
+        args=ViewImagesArgs, needs=frozenset({"numbers", "images"}), handler=_view_images, vision=True,
+    ),
+    Tool(
+        name="tag_stats",
+        description="Tag counts over the tag-style captions: the most used tags, or those containing some text.",
+        parameters=_object({
+            "contains": {"type": "string", "description": "Only tags containing this text, ignoring case."},
+            "limit": {**_LIMIT, "maximum": TAGS_MAX, "description": "How many tags (default 30)."},
+        }),
+        args=TagStatsArgs, needs=frozenset({"tags"}), handler=_tag_stats,
+    ),
+    Tool(
+        name="compare_snapshot",
+        description="What changed since a snapshot: each finding's count then and now, and the images added, "
+                    "removed or changed between it and the latest snapshot.",
+        parameters=_object({"version_id": {"type": "string", "description": "A snapshot id from list_snapshots."}},
+                           ("version_id",)),
+        args=CompareSnapshotArgs, needs=frozenset({"numbers"}), handler=_compare_snapshot,
+    ),
+    # Needs numbers only, as get_image: each name goes out under its own category.
+    Tool(
+        name="breakdown",
+        description="Image counts by one thing: subfolder, label, detection_class (detected objects), edits "
+                    "(cropped, resized, upscaled...), captioned_by (the captioning model), video_frames (frames "
+                    "per source video), or generated (images that show signs of being AI-generated). Names "
+                    "found here can be used in a filter.",
+        parameters=_object({
+            "by": {"type": "string", "enum": list(_VIEWS), "description": "What to count by."},
+            "limit": {**_LIMIT, "maximum": BREAKDOWN_MAX, "description": "How many groups to list (default 20)."},
+        }, ("by",)),
+        args=BreakdownArgs, needs=frozenset({"numbers"}), handler=_breakdown,
+    ),
+    # Needs numbers only: licenses from Crucible's vocabulary are its own words. Source
+    # names and custom license text are `sources` items, left out and counted when that
+    # toggle is off. Source URLs and attributions are never read.
+    Tool(
+        name="source_stats",
+        description="Image counts by source and by license, most used first, with dataset defaults applied "
+                    "where an image has none. Images under rejects/ are counted. Source URLs and "
+                    "attributions are not shown.",
+        parameters=_object({"limit": {**_LIMIT, "maximum": SOURCES_MAX,
+                                      "description": "How many sources and licenses to list (default 20)."}}),
+        args=SourceStatsArgs, needs=frozenset({"numbers"}), handler=_source_stats,
+    ),
+)}
+
+
+def offered(privacy: dict[str, bool], vision: bool = False) -> list[Tool]:
+    """The tools this chat's privacy allows, in registry order. `vision` is whether every
+    image gate is open (`analyst_images.image_gate`); a `vision` tool needs it."""
+    return [t for t in TOOLS.values() if all(privacy.get(c) for c in t.needs) and (vision or not t.vision)]
+
+
+def tool_specs(privacy: dict[str, bool], vision: bool = False) -> list[dict]:
+    """The `tools` a request offers under this privacy. A tool's description and schema
+    are Crucible's own text; nothing about the dataset is in them."""
+    return [t.spec() for t in offered(privacy, vision)]
+
+
+def _validation_message(exc: ValidationError) -> str:
+    # Field and message only: never the input, which is the model's own text anyway.
+    parts = []
+    for err in exc.errors(include_input=False, include_url=False)[:5]:
+        where = ".".join(str(p) for p in err.get("loc") or ()) or "arguments"
+        parts.append(f"{where}: {err.get('msg', 'invalid')}")
+    return "; ".join(parts)
+
+
+async def run_tool(
+    db: AsyncSession, ds: Dataset, name: str, arguments: str, privacy: dict[str, bool],
+    max_chars: int | None = None, *, chat_id: str, vision: bool = False, images_left: int = 0,
+) -> ToolRender:
+    """Run one tool call and render its result through the privacy filter, at most
+    `max_chars` (the send's `Sizing.tool_result_chars`). Never raises for anything the
+    model sent; an unexpected failure is logged and reported as one. A tool may number
+    images and filters in `chat_id`'s numbering (`analyst_refs`): flushed here, committed
+    by the caller with the call's row. `vision` is whether every image gate was open at
+    the send, and `images_left` how many more images the reply may be shown (batch F3):
+    the images a result may carry come back in `ToolRender.images`."""
+    title = f"Result of {name}" if name in TOOLS else "Result of the tool call"
+    tool = TOOLS.get(name)
+    if tool is None:
+        # An action called as a tool (G2d's trials: Gemma 4 12B called `look_for` so in
+        # five of eight runs, read "There is no tool" as "it cannot be done", and wrote no
+        # block): say what it is and how to write it, as the prompt does.
+        from backend.services import analyst_actions
+
+        if privacy.get("numbers") and name in analyst_actions.offered(privacy):
+            return render_tool_result(title, [], privacy, error=(
+                f"{name} is an action, not a tool. Write it as a line in a crucible-actions block at the "
+                "end of your reply, as your instructions show; it runs only once the user confirms it."))
+        return render_tool_result(title, [], privacy, error=(
+            f"There is no tool called {name[:60]!r}. The tools are: "
+            + ", ".join(t.name for t in offered(privacy, vision)) + "."))
+    if tool not in offered(privacy, vision):
+        if tool in offered(privacy, True):
+            return render_tool_result(title, [], privacy, error=(
+                "This tool is not available in this chat: images cannot be sent to this model now."))
+        return render_tool_result(title, [], privacy, error=(
+            "This tool is not available in this chat: the user does not share what it reads."))
+    try:
+        raw = json.loads(arguments) if (arguments or "").strip() else {}
+    except (ValueError, RecursionError):  # deeply nested JSON exhausts the parser's stack
+        return render_tool_result(title, [], privacy, error="The arguments were not valid JSON.")
+    if not isinstance(raw, dict):
+        return render_tool_result(title, [], privacy, error="The arguments must be a JSON object.")
+    try:
+        args = tool.args.model_validate(raw)
+    except ValidationError as exc:
+        return render_tool_result(title, [], privacy, error="Invalid arguments: " + _validation_message(exc))
+    try:
+        outcome = await tool.handler(db, ds, args, ToolCtx(privacy=privacy, chat_id=chat_id, images_left=images_left))
+    except Exception:  # noqa: BLE001 — the model gets an error, the log gets the detail
+        logger.error("Analyst tool %s failed for dataset %s", name, ds.id, exc_info=True)
+        return render_tool_result(title, [], privacy, error="The tool failed inside Crucible; see the log.")
+    return render_tool_result(title, outcome.items, privacy, error=outcome.error, max_chars=max_chars,
+                              images_ok=vision)

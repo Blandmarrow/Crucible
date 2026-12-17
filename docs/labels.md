@@ -72,18 +72,20 @@ Gallery cards show a small coloured dot per label, beside the filename. Hover fo
 the names. The dots disappear entirely when you have no labels defined, so the
 card gains nothing until you have set one up.
 
-The gallery toolbar has a **Label** dropdown listing every label with the number
-of images carrying it *in this dataset*, and a search box above the list for
-when the vocabulary has grown. Tick one to narrow the grid; the closed button
-then reads the label you picked, so an active filter is visible without opening
-it. Tick two or more and an **Any / All** toggle appears at the foot of the
+The gallery's **Filters** panel has a **Labels** list showing every label with
+the number of images carrying it *in this dataset*, and a search box above the
+list for when the vocabulary has grown. Tick one to narrow the grid; the filter
+row then shows a chip naming the labels you picked, so an active filter is
+visible with the panel closed. Pin **Labels** to the row and it becomes a
+**Label** dropdown there instead, whose closed button reads the label you
+picked. Tick two or more and an **Any / All** toggle appears at the foot of the
 list — *Any* is the union (images carrying at least one of them), *All* the
 intersection (images carrying every one). **Unlabelled**, beside it, finds
 images with no label at all; it and the ticked labels are mutually exclusive,
 since asking for both would match nothing. Escape closes the list.
 
 Your selection is remembered per dataset, along with the rest of the gallery
-filters, and **Reset filters** clears it. If a label is deleted while a filter
+filters, and the chip's **×**, **Clear all** or **Reset sort and filters** clears it. If a label is deleted while a filter
 that named it is saved, the filter quietly drops it rather than showing an empty
 grid with no explanation.
 

@@ -1,6 +1,8 @@
 import asyncio
 import logging
+import re
 import time
+from collections.abc import Callable, Iterable
 from datetime import datetime
 
 from backend.utils import compile_user_regex, regex_sub_deadline
@@ -31,6 +33,158 @@ def _maybe_clear_ai_artifact(img: Image, caption_text: str | None) -> None:
         flags = dict(img.quality_flags)
         flags["has_ai_artifacts"] = False
         img.quality_flags = flags
+
+
+# --- Literal caption edits ---------------------------------------------------------------
+# Shared by the Bulk Edit page's "Whole words only" and the analyst's caption-edit actions
+# (decision 21's batch E amendment). Every pattern here is hardcoded or an `re.escape`d
+# literal, so stdlib `re` is safe: none can backtrack (CLAUDE.md § Key invariants).
+
+# A run of commas with nothing but spaces between them, as a deletion leaves ("a, , b").
+_EMPTY_SEGMENTS = re.compile(r",(?:\s*,)+")
+_SPACE_BEFORE_COMMA = re.compile(r"\s+,")
+# A comma left just before closing punctuation ("a cat, ." once "dog" goes).
+_COMMA_BEFORE_STOP = re.compile(r",\s*(?=[.!?;:])")
+_EDGE_COMMAS = re.compile(r"^[\s,]+|[\s,]+$")
+
+
+def tidy_caption(text: str) -> str:
+    """Collapse runs of whitespace, empty comma segments and commas at either end, as a
+    deletion leaves them, in one line of text. A comma inside a number ("1,000") is
+    untouched: only commas with nothing between them go. Each run of spaces is cut to
+    one first, so the edge pattern only ever meets short runs and stays linear."""
+    text = " ".join(text.split())
+    text = _SPACE_BEFORE_COMMA.sub(",", text)
+    text = _EMPTY_SEGMENTS.sub(",", text)
+    text = _COMMA_BEFORE_STOP.sub("", text)
+    return _EDGE_COMMAS.sub("", text)
+
+
+def _word_pattern(old: str) -> re.Pattern:
+    """`old` as a whole word, literally: an edge that is a word character must not touch
+    another one, so "cat" never matches inside "category". An edge that is not ("(red)")
+    needs no boundary."""
+    left = r"(?<!\w)" if re.match(r"\w", old[0]) else ""
+    right = r"(?!\w)" if re.match(r"\w", old[-1]) else ""
+    return re.compile(left + re.escape(old) + right)
+
+
+def replace_words(text: str, old: str, new: str) -> str:
+    """`text` with every whole-word, case-sensitive `old` replaced by `new` taken
+    literally (a callable, so nothing in `new` is read as a template). Only a line that
+    held a match is tidied, so a multi-line caption keeps its other lines and its line
+    breaks as they were; a caption with no match comes back unchanged, byte for byte."""
+    if not old or not text or old not in text:
+        return text
+    pattern = _word_pattern(old)
+    lines = text.split("\n")
+    changed = False
+    for i, line in enumerate(lines):
+        out, n = pattern.subn(lambda _m: new, line)
+        if n:
+            lines[i], changed = tidy_caption(out), True
+    return "\n".join(lines) if changed else text
+
+
+def _is_tag_like(text: str) -> bool:
+    # Imported here: `similar_captions_service` imports `dataset_service`, which imports
+    # this module. The health report's own test of a tag-style caption (ruling 4).
+    from backend.services.similar_captions_service import is_tag_like
+
+    return is_tag_like(text)
+
+
+def _tag_style(text: str) -> bool:
+    """Tag-style and on one line. A multi-line caption takes the prose path, which keeps
+    its lines: splitting on commas alone glued tags across a line break (the Opus review
+    of E2)."""
+    return "\n" not in text.strip() and _is_tag_like(text)
+
+
+def _tags(text: str) -> list[str]:
+    return [t.strip() for t in text.split(",") if t.strip()]
+
+
+def remap_tags(text: str, mapping: dict[str, str]) -> str:
+    """Each comma-separated tag swapped through `mapping` (whole tags, case-sensitive),
+    a tag that maps onto one already kept dropped, joined with ", ". The Consolidate Tags
+    apply and `merge_tag` share it."""
+    seen: set[str] = set()
+    out: list[str] = []
+    for t in _tags(text):
+        m = mapping.get(t, t)
+        if m not in seen:
+            seen.add(m)
+            out.append(m)
+    return ", ".join(out)
+
+
+def merge_tag(text: str, old: str, new: str) -> str:
+    """A tag-style caption with the whole tag `old` swapped for `new`, never twice; a prose
+    caption, or one without the tag, comes back unchanged (ruling 4)."""
+    if not text or old not in text or not _tag_style(text) or old not in _tags(text):
+        return text
+    return remap_tags(text, {old: new})
+
+
+def add_trigger(text: str, word: str) -> str:
+    """`word` first (ruling 5). An uncaptioned image is skipped: a caption of the word
+    alone would take it out of the uncaptioned count. A caption that has the word as a
+    comma-separated part further back, tag-style or prose ("a woman in a park, zxc"), has
+    it moved to the front, not doubled; one where it is first already comes back
+    unchanged. Case matters."""
+    if not text.strip():
+        return text
+    if _tag_style(text):
+        tags = _tags(text)
+        if tags[0] == word:
+            return text
+        return ", ".join([word] + [t for t in tags if t != word])
+    if text.split(",", 1)[0].strip() == word or _word_pattern(word).match(text.lstrip()):
+        return text
+    # Moved from further back, line by line: the part goes with its comma, and only a line
+    # that held it is tidied, so the other lines stay as they were.
+    lines, moved = text.split("\n"), False
+    for i, line in enumerate(lines):
+        parts = line.split(",")
+        kept = [p for p in parts if p.strip() != word]
+        if len(kept) != len(parts):
+            lines[i], moved = tidy_caption(",".join(kept)), True
+    return f"{word}, " + ("\n".join(lines).lstrip() if moved else text)
+
+
+def remove_trigger(text: str, word: str) -> str:
+    """`word` gone wherever it stands (ruling 5): as a whole tag from a tag-style caption,
+    as a whole word from prose, and the commas tidied."""
+    if not text or word not in text:
+        return text
+    if _tag_style(text):
+        tags = _tags(text)
+        kept = [t for t in tags if t != word]
+        return ", ".join(kept) if len(kept) != len(tags) else text
+    return replace_words(text, word, "")
+
+
+def apply_caption_edits(
+    images: Iterable[Image], transform: Callable[[Image], str | None],
+) -> list[tuple[Image, str, str]]:
+    """Run `transform` over each image and write the captions it changes, as every
+    bulk caption writer must: the text, `captioned_at`, and the AI-artifact flag cleared
+    on an emptied caption. Returns `(image, before, after)` for each change. Writes no
+    sidecar and never commits: the caller writes the sidecars (`_write_sidecars_async`)
+    before its own commit. A `None` or unchanged result leaves the image alone."""
+    changes: list[tuple[Image, str, str]] = []
+    now = datetime.utcnow()
+    for img in images:
+        before = img.caption_text or ""
+        after = transform(img)
+        if after is None or after == before:
+            continue
+        img.caption_text = after
+        img.captioned_at = now
+        _maybe_clear_ai_artifact(img, after)
+        changes.append((img, before, after))
+    return changes
 
 
 async def get_caption(db: AsyncSession, image_id: str) -> dict:
@@ -87,6 +241,7 @@ async def bulk_edit_captions(
     image_ids: list[str] | None = None,
     quality_flags: list[str] | None = None,
     subfolder: str | None = None,
+    whole_word: bool = False,
 ) -> dict:
     query = select(Image).where(Image.dataset_id == dataset_id)
     if image_ids is None and subfolder is not None:
@@ -138,26 +293,15 @@ async def bulk_edit_captions(
         loop = asyncio.get_running_loop()
         new_texts = await loop.run_in_executor(None, _apply_regex, items)
 
-        img_map = {img.id: img for img in images}
-        sidecars: list[tuple[str, str]] = []
-        for img_id, new_text in new_texts.items():
-            img = img_map[img_id]
-            img.caption_text = new_text
-            img.captioned_at = datetime.utcnow()
-            _maybe_clear_ai_artifact(img, new_text)
-            sidecars.append((img.file_path, new_text))
-            affected += 1
-        skipped = len(images) - affected
-        await _write_sidecars_async(sidecars)
+        changes = apply_caption_edits(images, lambda img: new_texts.get(img.id))
+        await _write_sidecars_async([(img.file_path, after) for img, _b, after in changes])
         await db.commit()
-        return {"affected": affected, "skipped": skipped}
+        return {"affected": len(changes), "skipped": len(images) - len(changes)}
 
-    sidecars = []
-    for img in images:
-        old_text = img.caption_text or ""
-
-        if operation == "clear":
-            if not old_text:
+    if operation == "clear":
+        sidecars = []
+        for img in images:
+            if not img.caption_text:
                 skipped += 1
                 continue
             # Back to the never-captioned defaults (models/image.py). "" and never
@@ -169,42 +313,28 @@ async def bulk_edit_captions(
             _maybe_clear_ai_artifact(img, "")
             sidecars.append((img.file_path, ""))  # deletes the .txt
             affected += 1
-            continue
-        elif operation == "prepend":
-            new_text = (text + " " + old_text).strip() if old_text else text
-        elif operation == "append":
-            new_text = (old_text + " " + text).strip() if old_text else text
-        elif operation == "remove":
-            if not old_text:
-                skipped += 1
-                continue
-            new_text = old_text.replace(text, "")
-            new_text = " ".join(new_text.split())
-            if new_text == old_text:
-                skipped += 1
-                continue
-        elif operation == "find_replace":
-            if not old_text:
-                skipped += 1
-                continue
-            new_text = old_text.replace(text, replacement)
-            new_text = " ".join(new_text.split())
-            if new_text == old_text:
-                skipped += 1
-                continue
-        else:
-            skipped += 1
-            continue
+        await _write_sidecars_async(sidecars)
+        await db.commit()
+        return {"affected": affected, "skipped": skipped}
 
-        img.caption_text = new_text
-        img.captioned_at = datetime.utcnow()
-        _maybe_clear_ai_artifact(img, new_text)
-        sidecars.append((img.file_path, new_text))
-        affected += 1
+    def transform(img: Image) -> str | None:
+        old_text = img.caption_text or ""
+        if operation == "prepend":
+            return (text + " " + old_text).strip() if old_text else text
+        if operation == "append":
+            return (old_text + " " + text).strip() if old_text else text
+        if operation not in ("remove", "find_replace") or not old_text:
+            return None
+        repl = "" if operation == "remove" else replacement
+        if whole_word:
+            # Literal whole words, then tidied (`replace_words`): the analyst's own edit.
+            return replace_words(old_text, text, repl)
+        return " ".join(old_text.replace(text, repl).split())
 
-    await _write_sidecars_async(sidecars)
+    changes = apply_caption_edits(images, transform)
+    await _write_sidecars_async([(img.file_path, after) for img, _b, after in changes])
     await db.commit()
-    return {"affected": affected, "skipped": skipped}
+    return {"affected": len(changes), "skipped": len(images) - len(changes)}
 
 
 async def find_replace_captions(

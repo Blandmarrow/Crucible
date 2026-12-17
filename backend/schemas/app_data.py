@@ -1,4 +1,4 @@
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, StringConstraints
 
@@ -33,6 +33,23 @@ class CategoryRename(BaseModel):
 class CaptioningWorkflowPut(BaseModel):
     # A dict and never None: clearing the value is DELETE, because NULL means "never saved".
     value: dict[str, Any]
+
+
+BarActionId = Annotated[str, StringConstraints(min_length=1, max_length=40)]
+
+
+class SelectionBarPrefs(BaseModel):
+    """The gallery selection bar's choice. The ids are the frontend's: an id this
+    server does not know is kept, and the client drops what it no longer offers."""
+
+    v: Literal[1]
+    order: list[BarActionId] = Field(max_length=64)
+    shown: list[BarActionId] = Field(max_length=64)
+
+
+class SelectionBarPut(BaseModel):
+    # Never None: going back to the defaults is DELETE, because NULL means "never saved".
+    value: SelectionBarPrefs
 
 
 class ComfyGenSettings(BaseModel):

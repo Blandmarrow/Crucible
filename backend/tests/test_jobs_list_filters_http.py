@@ -83,3 +83,42 @@ def test_unknown_status_and_too_many_ids_are_422(tmp_path):
             assert r.status_code == 200, r.text
 
     run(scenario())
+
+
+async def _seed_typed(env):
+    ds = {name: (await env.create_dataset(name))["id"] for name in ("one", "two")}
+    base = datetime(2026, 1, 1)
+    rows = [
+        ("a", "caption", ds["one"], "completed"),
+        ("b", "caption_pipeline", ds["one"], "failed"),
+        ("c", "quality", ds["one"], "completed"),
+        ("d", "caption", ds["two"], "completed"),
+    ]
+    async with env.Session() as db:
+        for i, (job_id, job_type, ds_id, status) in enumerate(rows):
+            db.add(BackgroundJob(
+                id=job_id, job_type=job_type, dataset_id=ds_id, status=status,
+                created_at=base + timedelta(minutes=i),
+            ))
+        await db.commit()
+    return ds["one"]
+
+
+def test_filter_by_dataset_and_job_type(tmp_path):
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            one = await _seed_typed(env)
+            assert await _ids(env, dataset_id=one) == ["c", "b", "a"]
+            assert await _ids(env, dataset_id="nope") == []
+            assert await _ids(env, job_type="caption") == ["d", "a"]
+            assert await _ids(env, job_type="caption, caption_pipeline") == ["d", "b", "a"]
+            # An unknown type matches nothing; it is not a 422.
+            assert await _ids(env, job_type="nonsense") == []
+            assert await _ids(env, job_type=" , ") == []
+            # ANDed with each other, with status and with limit.
+            both = {"dataset_id": one, "job_type": "caption,caption_pipeline"}
+            assert await _ids(env, **both) == ["b", "a"]
+            assert await _ids(env, **both, status="completed,failed,cancelled", limit=1) == ["b"]
+            assert await _ids(env, **both, status="completed") == ["a"]
+
+    run(scenario())

@@ -312,6 +312,69 @@
   .model-row .mr-desc { color: var(--fg-mute); font-size: 11.5px; margin-top: 2px; }
   .model-row .mr-vram { margin-left: auto; font: 500 11px "Geist Mono", monospace; color: var(--fg-mute); flex-shrink: 0; }
 
+  /* ── Chips: a pressable pill (a prompt preset, a skip flag). `.on` is pressed. ── */
+  .chip {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 4px 10px; border-radius: 14px; font: inherit; font-size: 12px;
+    border: 1px solid var(--line-2); background: transparent; color: var(--fg-mute);
+    cursor: pointer; white-space: nowrap; transition: border-color .12s, color .12s, background .12s;
+  }
+  .chip:hover { color: var(--fg); border-color: var(--fg-dim); }
+  .chip.on { border-color: var(--accent); color: var(--accent-text); background: var(--accent-glow); }
+  .chip .chip-sub { opacity: .7; font-size: 11px; }
+  .chip-load { padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; display: inline-flex; gap: 6px; align-items: baseline; }
+  .chip:focus-visible, .chip-load:focus-visible, .chip-x:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .chip-x { padding: 0 2px; border: 0; background: none; color: inherit; opacity: .55; cursor: pointer; font: inherit; line-height: 1; }
+  .chip-x:hover { opacity: 1; color: var(--bad); }
+
+  /* ── Fold sections: a panel whose header opens and closes it (FoldSection.tsx) ── */
+  .fold-h {
+    width: 100%; display: flex; align-items: center; gap: 10px;
+    padding: 12px 18px; background: none; border: 0; color: var(--fg);
+    font: inherit; text-align: left; cursor: pointer;
+  }
+  .fold-title { margin: 0; font: inherit; }
+  .fold-h .fold-name { font-size: 13px; font-weight: 600; flex-shrink: 0; }
+  .fold-h:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: var(--r-lg); }
+  .fold-h .fold-chev { width: 10px; color: var(--fg-dim); flex-shrink: 0; transition: transform .15s; }
+  .fold-h[aria-expanded="true"] .fold-chev { transform: rotate(90deg); }
+  .fold-h .fold-sum {
+    margin-left: auto; min-width: 0; font-size: 12px; color: var(--fg-mute);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .fold-b { padding: 0 22px 8px; border-top: 1px solid var(--line); }
+
+  /* ── Segmented switch: two or three exclusive modes (the Captioning page's Write / Check) ── */
+  .seg { display: inline-flex; gap: 3px; padding: 3px; background: var(--surface-1); border: 1px solid var(--line); border-radius: var(--r-lg); }
+  .seg > button {
+    font: inherit; font-size: 13px; font-weight: 500; padding: 6px 16px; border: 0; border-radius: var(--r);
+    background: transparent; color: var(--fg-mute); cursor: pointer;
+  }
+  .seg > button[aria-selected="true"], .seg > button[aria-pressed="true"] { background: var(--surface-3); color: var(--fg); }
+
+  /* ── Scope options: a radio row drawn as buttons, each with a count ── */
+  .scope-opt {
+    display: inline-flex; align-items: center; gap: 8px; padding: 7px 12px;
+    border: 1px solid var(--line-2); border-radius: var(--r); cursor: pointer; font-size: 12.5px;
+  }
+  .scope-opt:has(input:checked) { border-color: var(--accent); background: var(--accent-glow); }
+  .scope-opt input { margin: 0; accent-color: var(--accent); }
+  .scope-opt .mono { font-size: 12px; color: var(--fg-dim); }
+  .scope-opt:has(input:checked) .mono { color: var(--accent-text); }
+
+  /* ── The Captioning page: settings, and a run rail that wraps under them when narrow ── */
+  .cap-cols { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; container-type: inline-size; }
+  .cap-settings { flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+  /* Sticky, so Run stays in view down a long settings column (the page div scrolls). */
+  .cap-rail { flex: 1 1 300px; max-width: 420px; min-width: 0; display: flex; flex-direction: column; gap: 10px; position: sticky; top: 0; }
+  /* Narrower than both columns (560 + 16 + 300): the rail wraps, so put it first, full width,
+     rather than below every section. */
+  @container (max-width: 875px) {
+    .cap-rail { order: -1; max-width: none; position: static; }
+  }
+  .cap-rail .rail-count { font: 500 26px "Geist Mono", monospace; letter-spacing: -.02em; }
+  .dimmed { opacity: .5; }
+
   /* ── Stat cards ── */
   .stat-card {
     background: var(--surface-1); border: 1px solid var(--line); border-radius: var(--r-lg);
@@ -871,4 +934,57 @@
   .cmp-fieldset { border: 0; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 5px; min-width: 0; }
   .cmp-fieldset legend { padding: 0; margin-bottom: 4px; color: var(--fg-mute); font-size: 12px; }
   .cmp-dialog-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+
+  /* ── The analyst chat (ChatPage) ── */
+  .chat-layout { display: flex; flex: 1; height: 100%; min-height: 0; overflow: hidden; }
+  .chat-list {
+    width: 220px; flex-shrink: 0; border-right: 1px solid var(--line); display: flex; flex-direction: column;
+    min-height: 0; background: var(--surface-1);
+  }
+  .chat-list-items { list-style: none; margin: 0; padding: 6px; overflow-y: auto; flex: 1; display: flex; flex-direction: column; gap: 2px; }
+  .chat-list-item {
+    width: 100%; text-align: left; padding: 7px 9px; border-radius: var(--r); border: 0; background: transparent;
+    color: var(--fg-mute); font: inherit; font-size: 12.5px; cursor: pointer; display: flex; flex-direction: column; gap: 2px;
+  }
+  .chat-list-item:hover { background: var(--surface-2); color: var(--fg); }
+  .chat-list-item[aria-current="true"] { background: var(--surface-3); color: var(--fg); }
+  .chat-list-item .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .chat-list-item .m { font-size: 11px; color: var(--fg-dim); }
+  .chat-main { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 0; }
+  .chat-messages { flex: 1; overflow-y: auto; padding: 18px 24px; display: flex; flex-direction: column; gap: 14px; }
+  .chat-msg { max-width: 78ch; font-size: 13.5px; line-height: 1.55; }
+  .chat-msg.user {
+    align-self: flex-end; background: var(--surface-3); border: 1px solid var(--line-2); border-radius: var(--r-lg);
+    padding: 8px 12px; white-space: pre-wrap; overflow-wrap: anywhere;
+  }
+  .chat-msg.assistant { align-self: flex-start; width: 100%; }
+  .chat-msg-meta { font-size: 11px; color: var(--fg-dim); margin-top: 4px; display: flex; gap: 10px; flex-wrap: wrap; }
+  .chat-composer { border-top: 1px solid var(--line); padding: 12px 24px 14px; display: flex; flex-direction: column; gap: 8px; }
+  .chat-composer textarea { resize: vertical; min-height: 64px; max-height: 40vh; }
+  .chat-md { overflow-wrap: anywhere; }
+  .chat-md > :first-child { margin-top: 0; }
+  .chat-md > :last-child { margin-bottom: 0; }
+  .chat-md p, .chat-md ul, .chat-md ol, .chat-md pre, .chat-md table, .chat-md blockquote { margin: 0 0 10px; }
+  .chat-md ul, .chat-md ol { padding-left: 22px; }
+  /* `[[image:N]]` and `[[filter:N]]` chips (docs/dev/analyst/chat-ui.md). */
+  .chat-ref { cursor: pointer; vertical-align: baseline; color: var(--fg); }
+  .chat-ref:hover { border-color: var(--line-3, var(--fg-dim)); }
+  .chat-ref-thumb { width: 16px; height: 16px; border-radius: 3px; object-fit: cover; margin-left: -3px; }
+  .chat-md ul { list-style: disc; }
+  .chat-md ol { list-style: decimal; }
+  .chat-md li + li { margin-top: 3px; }
+  .chat-md h1, .chat-md h2, .chat-md h3, .chat-md h4 { font-size: 14px; font-weight: 600; margin: 14px 0 6px; }
+  .chat-md code { font-family: "Geist Mono", ui-monospace, monospace; font-size: 12px; background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--r-sm); padding: 0 4px; }
+  .chat-md pre { background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--r); padding: 10px 12px; overflow-x: auto; }
+  .chat-md pre code { background: none; border: 0; padding: 0; }
+  .chat-md blockquote { border-left: 3px solid var(--line-2); padding-left: 10px; color: var(--fg-mute); }
+  .chat-md a { color: var(--accent-text); text-decoration: underline; }
+  .chat-md table { border-collapse: collapse; font-size: 12.5px; display: block; overflow-x: auto; }
+  .chat-md th, .chat-md td { border: 1px solid var(--line-2); padding: 4px 8px; text-align: left; }
+  .chat-md th { background: var(--surface-2); font-weight: 600; }
+  .chat-md hr { border: 0; border-top: 1px solid var(--line); margin: 12px 0; }
+  .chat-cursor { display: inline-block; width: 7px; height: 14px; background: var(--fg-mute); vertical-align: text-bottom; animation: chat-blink 1s steps(1) infinite; }
+  @keyframes chat-blink { 50% { opacity: 0; } }
+  @media (prefers-reduced-motion: reduce) { .chat-cursor { animation: none; } }
+  @media (max-width: 720px) { .chat-list { width: 160px; } .chat-messages, .chat-composer { padding-left: 14px; padding-right: 14px; } }
 }

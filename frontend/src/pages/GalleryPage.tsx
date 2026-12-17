@@ -1,6 +1,8 @@
-import { useState, useCallback, useEffect, useRef, useMemo, type CSSProperties } from "react";
-import { ArrowRightFromLine, Copy, Edit2, Folder, FolderInput, Plus, Trash2 } from "lucide-react";
-import { usePaneDatasetId, usePaneGallerySourceVideo, usePaneGallerySubfolder } from "../hooks/usePaneDatasetId";
+import { useState, useCallback, useEffect, useRef, useMemo, type CSSProperties, type ReactNode } from "react";
+import { ArrowRightFromLine, Copy, Edit2, Folder, FolderInput, MessageSquarePlus, Plus, Trash2 } from "lucide-react";
+import { usePaneDatasetId, usePaneGalleryFilter, usePaneGallerySourceVideo, usePaneGallerySubfolder } from "../hooks/usePaneDatasetId";
+import { decodeFilterLink, parseLabelIds, sanitizeFilterLink, type FilterLink } from "../utils/filterLink";
+import { filterSpecParams, type FilterSpec } from "../api/health";
 import { useQuery, useMutation, useQueryClient, keepPreviousData } from "@tanstack/react-query";
 import toast from "react-hot-toast";
 import { apiErrorDetail, isNotFound } from "../utils/apiError";
@@ -26,6 +28,8 @@ import { ancestorPaths, buildSubfolderTree, type SubfolderNode } from "../utils/
 import { showUploadSummaryToast, tallyUpload } from "../utils/uploadToast";
 import ImageCard, { SortableImageCard } from "../components/gallery/ImageCard";
 import DropZone from "../components/gallery/DropZone";
+import LookForDialog from "../components/gallery/LookForDialog";
+import ContentTypicalControl from "../components/gallery/ContentTypicalControl";
 import SubfolderRowDnd from "../components/gallery/SubfolderRowDnd";
 import MoveSubfolderModal from "../components/gallery/MoveSubfolderModal";
 import ContextMenu, { type ContextMenuAction } from "../components/common/ContextMenu";
@@ -33,6 +37,8 @@ import SelectionToolbar from "../components/gallery/SelectionToolbar";
 import VideoStrip from "../components/gallery/VideoStrip";
 import { videosApi } from "../api/videos";
 import { useSelectionStore } from "../store/selectionStore";
+import { MAX_ATTACHED, useChatStore } from "../store/chatStore";
+import { chatDropZones, chatZoneAt, type ChatZone } from "../components/chat/chatDrop";
 import { useUploadStore } from "../store/uploadStore";
 import { useJobStore } from "../store/jobStore";
 import { settingsApi } from "../api/settings";
@@ -41,26 +47,18 @@ import { LICENSE_OPTIONS, OTHER_PREFIX, isKnownLicenseValue } from "../constants
 import { useCustomLicenses } from "../hooks/useCustomLicenses";
 import { useLabels } from "../hooks/useLabels";
 import { usePopover } from "../hooks/usePopover";
-import LabelPicker from "../components/common/LabelPicker";
-import { MISSING_LICENSE, SORT_OPTIONS, canDropFolderOn, isSubfolderDragId, isSubfolderDropId, subfolderDragId, subfolderDropId, subfolderFromDragId, subfolderFromDropId, SIDEBAR_DROP_ID } from "../constants/galleryOptions";
+import {
+  MISSING_LICENSE, SORT_OPTIONS, canDropFolderOn, isSubfolderDragId, isSubfolderDropId, subfolderDragId, subfolderDropId, subfolderFromDragId, subfolderFromDropId, SIDEBAR_DROP_ID,
+  FILTER_KEYS, FILTER_TITLES, QUALITY_OPTIONS, SCORE_FIELDS, scoreChipLabel, sanitizePins,
+  type FilterKey, type QualityFilter, type ScoreFilter,
+} from "../constants/galleryOptions";
 import { MEDIA_ACCEPT, isMediaDragItem, isMediaFile } from "../constants/mediaTypes";
 import { imagesCountKey, invalidateDatasetContentScope } from "../constants/queryKeys";
-
-type QualityFilter = "" | "is_blurry" | "is_noisy" | "is_uniform" | "has_watermark" | "is_duplicate" | "is_nsfw" | "has_ai_artifacts" | "gate_rejected";
-
-interface ScoreFilter { field: string; min: string; max: string; }
-
-const SCORE_FIELDS = [
-  { value: "aesthetic_score",        label: "Aesthetic (1–10)",  short: "Aesthetic"  },
-  { value: "watermark_score",        label: "Watermark (0–1)",   short: "Watermark"  },
-  { value: "style_similarity_score", label: "Style sim. (0–1)",  short: "Style sim." },
-  { value: "blur_score",             label: "Blur",              short: "Blur"       },
-  { value: "noise_score",            label: "Noise",             short: "Noise"      },
-  { value: "uniformity_score",       label: "Uniformity",        short: "Uniformity" },
-  { value: "color_score",            label: "Color",             short: "Color"      },
-  { value: "saturation_score",       label: "Saturation",        short: "Saturation" },
-  { value: "luminance_score",        label: "Brightness (0–1)",  short: "Bright"     },
-];
+import {
+  FilterChip, FramesControl, LabelsControl, LicenseControl, ObjectsControl, QualityControl, ScoreAddForm, ScoreChips,
+} from "../components/gallery/FilterControls";
+import FiltersPanel, { type FilterSection } from "../components/gallery/FiltersPanel";
+import AddImagesMenu from "../components/gallery/AddImagesMenu";
 
 /** Is `path` `root` itself or filed anywhere beneath it? The subtree predicate every
  *  path-keyed piece of sidebar state is re-pointed or pruned by. `isInSubtree("", root)`
@@ -90,14 +88,6 @@ function toggleCellStyle(depth: number): CSSProperties {
     paddingLeft: 8 + depth * 12,
     display: "flex", alignItems: "center", justifyContent: "flex-end", paddingRight: 2,
   };
-}
-
-function scoreChipLabel(f: ScoreFilter): string {
-  const short = SCORE_FIELDS.find(s => s.value === f.field)?.short ?? f.field;
-  if (f.min && f.max) return `${short}: ${f.min}–${f.max}`;
-  if (f.min) return `${short} ≥ ${f.min}`;
-  if (f.max) return `${short} ≤ ${f.max}`;
-  return short;
 }
 
 /** Validate the score chips restored from `gallery-state-${datasetId}`, which can have
@@ -159,9 +149,30 @@ function loadSavedState(datasetId: string) {
     // every guard in `sanitizeScoreFilters` read as dead code. The two flat strings
     // follow the `labelFilter` precedent — declared concrete, `typeof`-guarded at the
     // read site.
-    if (raw) return JSON.parse(raw) as { page: number; sortIdx: number; captionedFilter: boolean | null; qualityFilter?: string; licenseFilter?: string; labelFilter?: string[]; labelMatch?: string; labelMissing?: boolean; search?: string; detectionLabel?: string; scoreFilters?: unknown; scrollTop: number; activeSubfolder?: string | null; frameVideoId?: string; expandedPaths?: string[] };
+    if (raw) return JSON.parse(raw) as { page: number; sortIdx: number; captionedFilter: boolean | "all" | null; qualityFilter?: string; licenseFilter?: string; labelFilter?: string[]; labelMatch?: string; labelMissing?: boolean; search?: string; detectionLabel?: string; scoreFilters?: unknown; scrollTop: number; activeSubfolder?: string | null; frameVideoId?: string; expandedPaths?: string[]; linkFilter?: unknown; pins?: unknown };
   } catch {}
   return null;
+}
+
+/** What `gallery-state-${datasetId}` is written from, in the component's own shapes. */
+interface GalleryViewState {
+  page: number; sortIdx: number; captionedFilter: boolean | undefined; qualityFilter: QualityFilter;
+  licenseFilter: string; labelFilter: string[]; labelMatch: "any" | "all"; labelMissing: boolean;
+  search: string; detectionLabel: string; scoreFilters: ScoreFilter[]; activeSubfolder: string | undefined;
+  frameVideoId: string | undefined; expandedPaths: Set<string>; linkFilter: FilterLink | null; pins: FilterKey[];
+}
+
+/** The blob's one writer, shared by the debounced save, the unmount flush and Reset. It
+ *  writes the **whole** key and never merges with what is stored, so a field missing here
+ *  is deleted on every write — which is why there is one of it rather than a literal per
+ *  call site that had to be kept identical by hand. */
+function writeSavedState(datasetId: string, s: GalleryViewState, scrollTop: number) {
+  try {
+    localStorage.setItem(
+      `gallery-state-${datasetId}`,
+      JSON.stringify({ page: s.page, sortIdx: s.sortIdx, captionedFilter: s.captionedFilter ?? (getGalleryDefaultCaptionFilter() === undefined ? null : "all"), qualityFilter: s.qualityFilter, licenseFilter: s.licenseFilter, labelFilter: s.labelFilter, labelMatch: s.labelMatch, labelMissing: s.labelMissing, search: s.search, detectionLabel: s.detectionLabel, scoreFilters: s.scoreFilters, scrollTop, activeSubfolder: s.activeSubfolder ?? null, frameVideoId: s.frameVideoId ?? "", expandedPaths: [...s.expandedPaths], linkFilter: s.linkFilter, pins: s.pins }),
+    );
+  } catch {}
 }
 
 export default function GalleryPage() {
@@ -189,8 +200,19 @@ export default function GalleryPage() {
   };
   const [page, setPage] = useState(saved?.page ?? 1);
   const [sortIdx, setSortIdx] = useState(saved?.sortIdx ?? getGalleryDefaultSort());
+  // `"all"` in the blob is a remembered "any caption" and wins over the Settings default,
+  // as every other remembered filter does; `null` means the default applies. Writing
+  // `null` for "all" let the default replace a deliberate choice on the next mount, which
+  // emptied a deep link's grid on the way back from the detail view when the default was
+  // "Uncaptioned only". So `writeSavedState` writes `"all"` whenever the default is not
+  // "any", and `null` only when it is, where the two read the same: `main`'s reader passes
+  // `"all"` through as the filter, and can meet a blob written here (a rollback, or two
+  // installs on one browser origin). The cost: "any" remembered under an "any" default is
+  // replaced if the default is changed later.
   const [captionedFilter, setCaptionedFilter] = useState<boolean | undefined>(
-    saved?.captionedFilter == null ? getGalleryDefaultCaptionFilter() : saved.captionedFilter
+    saved?.captionedFilter == null
+      ? getGalleryDefaultCaptionFilter()
+      : saved.captionedFilter === "all" ? undefined : saved.captionedFilter
   );
   // "" = no license filter; "__missing__" = only images with no license at
   // either level; anything else = that effective license id.
@@ -246,7 +268,12 @@ export default function GalleryPage() {
   // switching datasets is not one of them — `PageRenderer` keys this page on the
   // pane's dataset, so a new dataset arrives as a fresh mount with fresh refs.
   if (labelsLoaded && labelFilter.some((id) => !labelsById.has(id))) {
-    setLabelFilter(labelFilter.filter((id) => labelsById.has(id)));
+    const kept = labelFilter.filter((id) => labelsById.has(id));
+    setLabelFilter(kept);
+    // Emptied, the filter would show every image (a link from the analyst whose labels
+    // were deleted since, say): say so rather than pass that off as the labelled set.
+    // An id keeps the toast to one under StrictMode's second render.
+    if (!kept.length) toast.error("The labels this filter named have been deleted, so it no longer filters by label.", { id: "labels-deleted" });
     // `resetPage` itself is declared several hundred lines below, and a ref
     // bridging the two would still hold the *previous* render's closure here —
     // no-op on the first render, which is exactly when a restored blob is
@@ -303,6 +330,8 @@ export default function GalleryPage() {
   // Only treat as "uploading" when the active upload is for this dataset
   const uploadProgress = globalUploadProgress?.datasetId === datasetId ? globalUploadProgress : null;
   const uploading = uploadProgress !== null;
+  // The toolbar's file input, which "Add images → Upload files…" clicks.
+  const uploadInputRef = useRef<HTMLInputElement>(null);
   const [isDragOver, setIsDragOver] = useState(false);
   const dragDepth = useRef(0);
   const [genMetaImage, setGenMetaImage] = useState<ImageListItem | null>(null);
@@ -364,6 +393,73 @@ export default function GalleryPage() {
     setPage(1);
     dropScrollRestore();
   }
+  // The `?filter=` deep link (M12; `utils/filterLink.ts`): "the images this filter
+  // selects", from a Health finding today and the analyst's buttons later. Keys the
+  // toolbar has a control for go into that control; the rest stay here as one
+  // removable chip, spread into `filterParams`, so the grid, the count, select-all
+  // and the detail view's arrows all describe the same set. Restored from the blob
+  // like any filter, through the same validator the URL goes through.
+  const [linkFilter, setLinkFilter] = useState<FilterLink | null>(() => sanitizeFilterLink(saved?.linkFilter, { asChip: true }));
+  const { encoded: linkedFilter, consume: consumeLinkedFilter } = usePaneGalleryFilter();
+  const [appliedFilter, setAppliedFilter] = useState<string | undefined>(undefined);
+  // Same apply-once-per-value discipline as the two links above, and during render
+  // for the same reason. Unlike them it *replaces* the view: every other filter is
+  // cleared, since a finding promised exactly its images, not its images within
+  // whatever this gallery was last filtered to. A link that fails validation is
+  // ignored whole rather than half-applied.
+  // A link whose labels have all been deleted since would open every image, so with the
+  // labels known it is refused whole, like any link that cannot mean what it says.
+  // Unknown yet, the bounds check above catches it when they load.
+  const usableLink = (encoded: string): FilterLink | null => {
+    const link = decodeFilterLink(encoded);
+    if (!link || link.spec.label_filter === undefined || !labelsLoaded) return link;
+    return (parseLabelIds(link.spec.label_filter) ?? []).some((id) => labelsById.has(id)) ? link : null;
+  };
+  if (linkedFilter !== undefined && appliedFilter !== linkedFilter) {
+    setAppliedFilter(linkedFilter);
+    const link = usableLink(linkedFilter);
+    if (link) {
+      const { captioned, search: q, quality_flag, license_missing, subfolder, label_filter, ...rest } = link.spec;
+      const extra: FilterSpec = { ...rest };
+      // The licence select can say "missing" but not "has one".
+      if (license_missing === false) extra.license_missing = false;
+      setCaptionedFilter(captioned ?? undefined);
+      setSearchInput(q ?? "");
+      setSearch(q ?? "");
+      // `sanitizeFilterLink` admits only the select's own flags, so this always fits.
+      setQualityFilter((quality_flag ?? "") as QualityFilter);
+      setLicenseFilter(license_missing === true ? MISSING_LICENSE : "");
+      setLabelFilter(parseLabelIds(label_filter) ?? []);
+      setLabelMatch("any");
+      setLabelMissing(false);
+      setDetectionLabelInput("");
+      setDetectionLabel("");
+      setScoreFilters([]);
+      // Owned by the sidebar afterwards, like a `linkedSubfolder`; `appliedSubfolder` is left
+      // alone so this never re-triggers that link.
+      setActiveSubfolder(subfolder);
+      setFrameVideoId(undefined);
+      setLinkFilter(Object.keys(extra).length ? { label: link.label, spec: extra } : null);
+      setPage(1);
+      dropScrollRestore();
+    }
+  }
+  // A consumed link reads `undefined` again, so the same link sent later (the same
+  // finding opened twice) is a change and applies.
+  if (linkedFilter === undefined && appliedFilter !== undefined) setAppliedFilter(undefined);
+  // Then consume it (an effect: it navigates, which a render may not). Left in the URL
+  // or the pane's view, it would be applied again on the next mount — back from the
+  // detail view — over whatever the user has chosen since.
+  useEffect(() => {
+    if (linkedFilter === undefined || appliedFilter !== linkedFilter) return;
+    // A refused link changed nothing; say so, or an unfiltered grid passes for the
+    // finding's images (a link from a newer build with a key this one lacks, say).
+    if (!usableLink(linkedFilter)) toast.error("That link's filter could not be applied; showing the gallery as it was.");
+    consumeLinkedFilter();
+    // `usableLink` reads the label vocabulary, which only matters on the render that
+    // applied the link; it is not a reason to run this again.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [linkedFilter, appliedFilter, consumeLinkedFilter]);
   const [showCreateSubfolder, setShowCreateSubfolder] = useState(false);
   const [newSubfolderName, setNewSubfolderName] = useState("");
   const [pendingDeleteSubfolder, setPendingDeleteSubfolder] = useState<SubfolderInfo | null>(null);
@@ -376,6 +472,10 @@ export default function GalleryPage() {
   const [expandedPaths, setExpandedPaths] = useState<Set<string>>(
     () => new Set(Array.isArray(saved?.expandedPaths) ? saved.expandedPaths : [])
   );
+  // Which filters the user has pinned to the filter row, per dataset (the M12 review pass,
+  // ruling 7). Layout, like `expandedPaths`, not a filter: it feeds no debounce, no
+  // `filterParams` and no query key, and neither the `?filter=` link nor Reset touches it.
+  const [pins, setPins] = useState<FilterKey[]>(() => sanitizePins(saved?.pins));
   const [createChildOf, setCreateChildOf] = useState<string | null>(null);
   const [newChildName, setNewChildName] = useState("");
   // Right-click menu on a named subfolder row. Rendered with the other overlays, not
@@ -388,9 +488,11 @@ export default function GalleryPage() {
 
   const sortOpt = SORT_OPTIONS[sortIdx];
   const isCustomOrder = sortOpt.sort === "sort_order";
-  const liveStateRef = useRef({ page, sortIdx, captionedFilter, qualityFilter, licenseFilter, labelFilter, labelMatch, labelMissing, search, detectionLabel, scoreFilters, activeSubfolder, frameVideoId, expandedPaths });
-  liveStateRef.current = { page, sortIdx, captionedFilter, qualityFilter, licenseFilter, labelFilter, labelMatch, labelMissing, search, detectionLabel, scoreFilters, activeSubfolder, frameVideoId, expandedPaths };
+  const liveStateRef = useRef<GalleryViewState>({ page, sortIdx, captionedFilter, qualityFilter, licenseFilter, labelFilter, labelMatch, labelMissing, search, detectionLabel, scoreFilters, activeSubfolder, frameVideoId, expandedPaths, linkFilter, pins });
+  liveStateRef.current = { page, sortIdx, captionedFilter, qualityFilter, licenseFilter, labelFilter, labelMatch, labelMissing, search, detectionLabel, scoreFilters, activeSubfolder, frameVideoId, expandedPaths, linkFilter, pins };
   const [showRenumberConfirm, setShowRenumberConfirm] = useState(false);
+  // "Look for…" (M12 batch G): on the selection here, else on the current filters.
+  const [showLookFor, setShowLookFor] = useState(false);
   const prevSortIdxRef = useRef(sortIdx);
   const imagesRef = useRef<ImageListItem[]>([]);
   const lastSelectedId = useRef<string | null>(null);
@@ -399,6 +501,22 @@ export default function GalleryPage() {
   const [activeDragId, setActiveDragId] = useState<string | null>(null);
   // `null` = not over a folder row; `""` = the (root) row, which is a real target.
   const [dropTargetPath, setDropTargetPath] = useState<string | null>(null);
+  // The analyst chat panes on screen, measured when an image drag starts, and the one
+  // the pointer is over: a drop there attaches the images (batch F4, `chatDrop.ts`).
+  const chatZonesRef = useRef<ChatZone[]>([]);
+  // The zone under the real pointer, written by collision detection from dnd-kit's
+  // `pointerCoordinates` and read by every handler, so the chip, the ring and the drop
+  // can never disagree. Not `activatorEvent + delta`: dnd-kit's `delta` adds how far the
+  // grid has scrolled, so it drifts off the pointer once the grid autoscrolls (the F4
+  // review).
+  const chatHitRef = useRef<ChatZone | null>(null);
+  const [chatTarget, setChatTarget] = useState<ChatZone | null>(null);
+  // Never autoscroll the grid under a drag that is over a chat pane.
+  const autoScroll = useMemo(() => ({ canScroll: () => !chatHitRef.current }), []);
+  // A gallery unmounted mid-drag (a pane switched, the back button) leaves no chat lit.
+  useEffect(() => () => {
+    if (chatZonesRef.current.length) useChatStore.getState().setDropHover(null);
+  }, []);
 
   // closestCenter alone is wrong once the 180px sidebar rows are droppables (a card
   // dragged near the grid's left edge can be "closest" to a row), but pointerWithin
@@ -418,6 +536,11 @@ export default function GalleryPage() {
       );
       return hit ? [hit] : [];
     }
+    // Over an analyst chat pane: no gallery target, so a drop there attaches the images
+    // and can never fall through to closestCenter and reorder a card (batch F4).
+    const p = args.pointerCoordinates;
+    chatHitRef.current = p ? chatZoneAt(chatZonesRef.current, p.x, p.y) : null;
+    if (chatHitRef.current) return [];
     // A sidebar row under the pointer always wins — rows never overlap cards.
     const folderHit = pointer.find(c => isSubfolderDropId(c.id));
     if (folderHit) return [folderHit];
@@ -522,10 +645,10 @@ export default function GalleryPage() {
   // Hand-rolled rather than useDebouncedPersist because `scrollTop` must be sampled
   // at flush time; the window is the same shared constant either way.
   //
-  // This and the unmount flush below each `JSON.stringify` a *full literal* and never
-  // merge with what is stored, so a field present in one and missing from the other is
-  // silently deleted on whichever path runs. Keep the two literals identical, field for
-  // field. The dep array is not optional either: `applyScoreFilter` calls `resetPage()`,
+  // This and the unmount flush below both go through `writeSavedState`, which writes the
+  // whole key and never merges, so a field `GalleryViewState` lacks is deleted on every
+  // write; the type is what makes a forgotten field a compile error rather than a silent
+  // loss. The dep array is not optional either: `applyScoreFilter` calls `resetPage()`,
   // a no-op on `page` when it is already 1, so adding the first chip moves no *other*
   // dep — without `scoreFilters` here the write would only ever be scheduled by some
   // unrelated later change or by the unmount flush, and a reload (this page has no
@@ -533,28 +656,17 @@ export default function GalleryPage() {
   useEffect(() => {
     if (!datasetId) return;
     const t = setTimeout(() => {
-      const scrollTop = scrollRef.current?.scrollTop ?? 0;
-      localStorage.setItem(
-        `gallery-state-${datasetId}`,
-        JSON.stringify({ page, sortIdx, captionedFilter: captionedFilter ?? null, qualityFilter, licenseFilter, labelFilter, labelMatch, labelMissing, search, detectionLabel, scoreFilters, scrollTop, activeSubfolder: activeSubfolder ?? null, frameVideoId: frameVideoId ?? "", expandedPaths: [...expandedPaths] })
-      );
+      writeSavedState(datasetId, { page, sortIdx, captionedFilter, qualityFilter, licenseFilter, labelFilter, labelMatch, labelMissing, search, detectionLabel, scoreFilters, activeSubfolder, frameVideoId, expandedPaths, linkFilter, pins }, scrollRef.current?.scrollTop ?? 0);
     }, PERSIST_DEBOUNCE_MS);
     return () => clearTimeout(t);
-  }, [datasetId, page, sortIdx, captionedFilter, qualityFilter, licenseFilter, labelFilter, labelMatch, labelMissing, search, detectionLabel, scoreFilters, activeSubfolder, frameVideoId, expandedPaths]);
+  }, [datasetId, page, sortIdx, captionedFilter, qualityFilter, licenseFilter, labelFilter, labelMatch, labelMissing, search, detectionLabel, scoreFilters, activeSubfolder, frameVideoId, expandedPaths, linkFilter, pins]);
 
   // Save precise scroll position + current state on unmount via ref — avoids stale localStorage reads
   // and the debounce gap where a <350ms navigation would otherwise lose state changes.
   useEffect(() => {
     return () => {
       if (!datasetId) return;
-      const scrollTop = scrollRef.current?.scrollTop ?? 0;
-      const { page, sortIdx, captionedFilter, qualityFilter, licenseFilter, labelFilter, labelMatch, labelMissing, search, detectionLabel, scoreFilters, activeSubfolder, frameVideoId, expandedPaths } = liveStateRef.current;
-      try {
-        localStorage.setItem(
-          `gallery-state-${datasetId}`,
-          JSON.stringify({ page, sortIdx, captionedFilter: captionedFilter ?? null, qualityFilter, licenseFilter, labelFilter, labelMatch, labelMissing, search, detectionLabel, scoreFilters, scrollTop, activeSubfolder: activeSubfolder ?? null, frameVideoId: frameVideoId ?? "", expandedPaths: [...expandedPaths] })
-        );
-      } catch {}
+      writeSavedState(datasetId, liveStateRef.current, scrollRef.current?.scrollTop ?? 0);
     };
   }, [datasetId]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -724,11 +836,17 @@ export default function GalleryPage() {
     label_missing: labelMissing ? true : undefined,
     label_filter: labelFilter.length ? JSON.stringify(labelFilter) : undefined,
     label_match: labelFilter.length > 1 ? labelMatch : undefined,
-  }), [datasetId, captionedFilter, search, qualityFilter, scoreFiltersParam, activeSubfolder, detectionLabel, licenseFilter, labelFilter, labelMatch, labelMissing, frameVideoId]);
+    // Last, though its keys never overlap the controls' above (the apply block puts
+    // those into their controls): a control's `undefined` must not erase a link key.
+    ...(linkFilter ? filterSpecParams(linkFilter.spec) : {}),
+    // The one key both can hold (a link may carry `license_missing: false`): the
+    // License control, when it says "missing", must win over the chip's `false`.
+    ...(licenseFilter === MISSING_LICENSE ? { license_missing: true } : {}),
+  }), [datasetId, captionedFilter, search, qualityFilter, scoreFiltersParam, activeSubfolder, detectionLabel, licenseFilter, labelFilter, labelMatch, labelMissing, frameVideoId, linkFilter]);
 
   const imagesQueryKey = useMemo(
-    () => ["images", datasetId, page, pageSize, sortOpt, captionedFilter, qualityFilter, search, scoreFiltersParam, activeSubfolder, detectionLabel, licenseFilter, labelFilter, labelMatch, labelMissing, frameVideoId],
-    [datasetId, page, pageSize, sortOpt, captionedFilter, qualityFilter, search, scoreFiltersParam, activeSubfolder, detectionLabel, licenseFilter, labelFilter, labelMatch, labelMissing, frameVideoId]
+    () => ["images", datasetId, page, pageSize, sortOpt, captionedFilter, qualityFilter, search, scoreFiltersParam, activeSubfolder, detectionLabel, licenseFilter, labelFilter, labelMatch, labelMissing, frameVideoId, linkFilter],
+    [datasetId, page, pageSize, sortOpt, captionedFilter, qualityFilter, search, scoreFiltersParam, activeSubfolder, detectionLabel, licenseFilter, labelFilter, labelMatch, labelMissing, frameVideoId, linkFilter]
   );
 
   const { data: images = [], isLoading, isPlaceholderData, refetch } = useQuery({
@@ -1059,14 +1177,33 @@ export default function GalleryPage() {
     }
   }, [sortIdx, datasetId]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Leaving a drag, however it ends: no chat pane stays lit or measured.
+  const endChatDrag = useCallback(() => {
+    chatZonesRef.current = [];
+    chatHitRef.current = null;
+    setChatTarget(null);
+    useChatStore.getState().setDropHover(null);
+  }, []);
   const handleDragStart = useCallback((e: DragStartEvent) => {
     setActiveDragId(String(e.active.id));
     setDropTargetPath(null);
+    // Image drags only: a folder has nothing to attach. Panes do not move mid-drag.
+    chatZonesRef.current = isSubfolderDragId(e.active.id) ? [] : chatDropZones();
+    chatHitRef.current = null;
+    setChatTarget(null);
   }, []);
   const handleDragCancel = useCallback(() => {
     setActiveDragId(null);
     setDropTargetPath(null);
-  }, []);
+    endChatDrag();
+  }, [endChatDrag]);
+  // After collision detection has placed the pointer (`chatHitRef`).
+  const handleDragMove = useCallback(() => {
+    const zone = chatHitRef.current;
+    setChatTarget(prev => (prev?.pane === zone?.pane ? prev : zone));
+    // Only a chat on this dataset lights up: another dataset's would refuse the drop.
+    useChatStore.getState().setDropHover(zone && zone.datasetId === datasetId ? zone.pane : null);
+  }, [datasetId]);
   // Which folder row the pointer is currently over, for the overlay's drop-target chip.
   // `over` is already narrowed by `collisionDetection`, so this reads the decision rather
   // than re-deriving it — a row that lights up and a chip that names it can never disagree.
@@ -1077,8 +1214,36 @@ export default function GalleryPage() {
 
   const handleDragEnd = useCallback((event: DragEndEvent) => {
     const { active, over } = event;
+    const zone = chatHitRef.current;
     setActiveDragId(null);
     setDropTargetPath(null);
+    endChatDrag();
+
+    // Dropped on an analyst chat pane: attach the images to its next message (batch F4).
+    // Before the `!over` guard, since collision detection leaves `over` null there.
+    if (zone && datasetId && !isSubfolderDragId(active.id)) {
+      if (zone.datasetId !== datasetId) {
+        toast.error("That chat is about another dataset. Drop images on this dataset's chat.");
+        return;
+      }
+      const draggedId = String(active.id);
+      const ids = dragIdsFor(draggedId);
+      // The selection store is module-global: images selected in another dataset's pane
+      // are refused, as the selection bar refuses them (ruling 5), and the toast says so.
+      const foreign = selectedIds.has(draggedId) ? selectedIds.size - ids.length : 0;
+      const store = useChatStore.getState();
+      const before = (store.attached[datasetId] ?? []).length;
+      const left = store.attach(datasetId, ids);
+      const added = (useChatStore.getState().attached[datasetId] ?? []).length - before;
+      const notes = [
+        left > 0 ? `${MAX_ATTACHED} images fit in one message; ${left} were not attached.` : "",
+        foreign > 0 ? `${foreign} selected image${foreign === 1 ? " is" : "s are"} from another dataset and ${foreign === 1 ? "was" : "were"} not attached.` : "",
+      ].filter(Boolean).join(" ");
+      if (notes) toast(added > 0 ? `Attached ${added} image${added === 1 ? "" : "s"}. ${notes}` : notes);
+      else if (added > 0) toast.success(`Attached ${added} image${added === 1 ? "" : "s"} to the chat.`);
+      else toast("Already attached to the chat.");
+      return;
+    }
     if (!over || !datasetId) return;
 
     // A dragged *folder* — must come before the branch below, which assumes active.id
@@ -1116,7 +1281,7 @@ export default function GalleryPage() {
     qc.setQueryData(imagesQueryKey, newOrder);
     const pageOffset = (page - 1) * pageSize;
     reorderMutation.mutate(newOrder.map((img, idx) => ({ id: img.id, sort_order: pageOffset + idx })));
-  }, [qc, imagesQueryKey, datasetId, page, pageSize, reorderMutation, isCustomOrder, moveImagesTo, repathSubfolderMutation]);
+  }, [qc, imagesQueryKey, datasetId, page, pageSize, reorderMutation, isCustomOrder, moveImagesTo, repathSubfolderMutation, endChatDrag, dragIdsFor, selectedIds]);
 
   const handleUpload = useCallback(async (files: FileList | File[], sf?: string) => {
     if (!datasetId) return;
@@ -1295,34 +1460,56 @@ export default function GalleryPage() {
 
   const resetPage = () => { setPage(1); dropScrollRestore(); };
 
+  // The blob is written at once with the cleared state, never removed. It used to be
+  // `removeItem`d, leaving the debounced save to write it back 350 ms later: a reload in
+  // that window (this page has no `pagehide` listener) found no blob at all and lost the
+  // pins and the tree's open branches with the filters.
   const handleResetFilters = () => {
-    if (datasetId) localStorage.removeItem(`gallery-state-${datasetId}`);
-    setPage(1);
-    setSortIdx(getGalleryDefaultSort());
-    setCaptionedFilter(getGalleryDefaultCaptionFilter());
-    setQualityFilter(getGalleryDefaultQualityFilter() as QualityFilter);
-    setLicenseFilter("");
-    setLabelFilter([]);
-    setLabelMatch("any");
-    setLabelMissing(false);
+    const cleared: GalleryViewState = {
+      page: 1,
+      sortIdx: getGalleryDefaultSort(),
+      captionedFilter: getGalleryDefaultCaptionFilter(),
+      qualityFilter: getGalleryDefaultQualityFilter() as QualityFilter,
+      licenseFilter: "",
+      labelFilter: [],
+      labelMatch: "any",
+      labelMissing: false,
+      search: "",
+      detectionLabel: "",
+      scoreFilters: [],
+      activeSubfolder: undefined,
+      frameVideoId: undefined,
+      linkFilter: null,
+      // `expandedPaths` and `pins` are deliberately kept. They ride in the same blob, but
+      // they are the tree's shape and the row's layout, not filters — collapsing the tree
+      // or unpinning is not what "reset sort and filters" promises. The score form's draft
+      // state (`showAddScore`, `draftField`, `draftMin`, `draftMax`) is left alone for the
+      // mirror-image reason: it is form state, not a filter, and is not persisted either.
+      expandedPaths,
+      pins,
+    };
+    if (datasetId) writeSavedState(datasetId, cleared, 0);
+    setPage(cleared.page);
+    setSortIdx(cleared.sortIdx);
+    setCaptionedFilter(cleared.captionedFilter);
+    setQualityFilter(cleared.qualityFilter);
+    setLicenseFilter(cleared.licenseFilter);
+    setLabelFilter(cleared.labelFilter);
+    setLabelMatch(cleared.labelMatch);
+    setLabelMissing(cleared.labelMissing);
     // Both halves of each debounced pair, together. Clearing only the committed value
     // leaves the input non-empty, so 350 ms later the debounce re-commits the old query
     // and fires `setPage(1)` — Reset undoing itself, in PM-012's silhouette. And these
-    // three are now persisted, so leaving any of them set would have the debounced write
-    // re-create the blob `removeItem` above just deleted.
+    // three are persisted, so leaving any of them set would have the debounced write put
+    // the filter straight back into the blob.
     setSearchInput("");
     setSearch("");
     setDetectionLabelInput("");
     setDetectionLabel("");
-    setScoreFilters([]);
-    setActiveSubfolder(undefined);
-    setFrameVideoId(undefined);
-    // `expandedPaths` is deliberately not reset. It rides in the same blob the line above
-    // removes, but it is the tree's shape, not a filter — collapsing everything is not
-    // what "reset filters" promises. The next persist writes the live set back. The
-    // score form's draft state (`showAddScore`, `draftField`, `draftMin`, `draftMax`) is
-    // left alone for the mirror-image reason: it is form state, not a filter, and is not
-    // persisted either.
+    setScoreFilters(cleared.scoreFilters);
+    setActiveSubfolder(cleared.activeSubfolder);
+    setFrameVideoId(cleared.frameVideoId);
+    setLinkFilter(cleared.linkFilter);
     dropScrollRestore();
     // Immediate, unlike the deep-link paths: this is a direct gesture and wants
     // feedback now, not once the new page renders.
@@ -1338,6 +1525,170 @@ export default function GalleryPage() {
     setShowAddScore(false);
     resetPage();
   };
+  const cancelScoreDraft = () => { setShowAddScore(false); setDraftMin(""); setDraftMax(""); };
+
+  // ── The filter row (M12 review pass, ruling 7) ─────────────────────────────
+  // Search, sort and captions always sit on the row. Every other filter is described
+  // once here — whether it can show, whether it is filtering, what its chips say and how
+  // each clears — and the row, the "Filters · N" count, the panel and "Clear all" are
+  // all read off this one table, so they cannot disagree about what is engaged.
+  //
+  // "Active" means a committed value is narrowing the grid, *not* "differs from the
+  // Settings default": a default quality flag still hides images, so it still gets a chip
+  // and still counts. Objects reads the committed half of its debounced pair, so its chip
+  // and the count follow typing by the debounce window.
+  const licenseChip = (): string => {
+    if (licenseFilter === MISSING_LICENSE) return "Missing license";
+    if (licenseFilter.toLowerCase().startsWith(OTHER_PREFIX)) return `License: ${licenseFilter.slice(OTHER_PREFIX.length)}`;
+    return `License: ${LICENSE_OPTIONS.find((l) => l.id === licenseFilter)?.label ?? licenseFilter}`;
+  };
+  const labelsChip = (): string => {
+    if (labelMissing) return "Unlabelled";
+    const names = labelFilter.map((id) => labelsById.get(id)?.name ?? "?");
+    return `Label: ${names.join(", ")}${labelFilter.length > 1 && labelMatch === "all" ? " (all)" : ""}`;
+  };
+  const frameVideo = videos?.find((v) => v.id === frameVideoId);
+  // Data only. How a chip clears lives in `clearChip` below, called from a click: a table
+  // holding those closures reads to the React compiler's lint as touching refs during render
+  // (they reach `dropScrollRestore`).
+  const filterDefs: Record<FilterKey, { available: boolean; active: boolean; chips: { label: string; title?: string }[] }> = {
+    quality: {
+      available: true,
+      active: qualityFilter !== "",
+      chips: [{ label: QUALITY_OPTIONS.find((o) => o.value === qualityFilter)?.label ?? qualityFilter }],
+    },
+    license: {
+      available: true,
+      active: licenseFilter !== "",
+      chips: [{ label: licenseChip() }],
+    },
+    frames: {
+      // The "look untouched for image-only datasets" rule `VideoStrip` follows.
+      available: !!videos && videos.length > 0,
+      active: !!frameVideoId,
+      chips: [{ label: `Frames from ${frameVideo?.filename ?? "a video"}` }],
+    },
+    objects: {
+      available: true,
+      active: detectionLabel !== "",
+      chips: [{ label: `Objects: ${detectionLabel}` }],
+    },
+    labels: {
+      // Hidden until someone has defined a label in Settings. A restored "Unlabelled" in
+      // a vocabulary since emptied still filters, so it still gets its chip below.
+      available: allLabels.length > 0,
+      active: labelFilter.length > 0 || labelMissing,
+      chips: [{ label: labelsChip() }],
+    },
+    scores: {
+      available: true,
+      active: scoreFilters.length > 0,
+      // One chip per score filter, each removable on its own. The `title` is what the e2e
+      // suite has always counted them by.
+      chips: scoreFilters.map((f) => ({ label: scoreChipLabel(f), title: "Remove filter" })),
+    },
+  };
+  /** Clear what chip `index` of filter `k` names — every chip but a score's clears its
+   *  whole filter. Objects clears both halves of its debounced pair (PM-012). */
+  const clearChip = (k: FilterKey, index: number) => {
+    switch (k) {
+      case "quality": setQualityFilter(""); break;
+      case "license": setLicenseFilter(""); break;
+      case "frames": setFrameVideoId(undefined); break;
+      case "objects": setDetectionLabelInput(""); setDetectionLabel(""); break;
+      case "labels": setLabelFilter([]); setLabelMatch("any"); setLabelMissing(false); break;
+      case "scores": setScoreFilters((prev) => prev.filter((_, j) => j !== index)); break;
+    }
+    resetPage();
+  };
+  const isOnRow = (k: FilterKey) => pins.includes(k) && filterDefs[k].available;
+  const activeFilterCount = FILTER_KEYS.filter((k) => filterDefs[k].active).length;
+  const canClearFilters = activeFilterCount > 0 || linkFilter !== null;
+  // "Clear all" empties the six filters behind the panel and the link's chip, and leaves
+  // search, sort and captions alone: those are on the row in plain sight. "Reset sort and
+  // filters" is the everything button.
+  const clearAllFilters = () => {
+    setQualityFilter("");
+    setLicenseFilter("");
+    setFrameVideoId(undefined);
+    setDetectionLabelInput("");
+    setDetectionLabel("");
+    setLabelFilter([]);
+    setLabelMatch("any");
+    setLabelMissing(false);
+    setScoreFilters([]);
+    setLinkFilter(null);
+    resetPage();
+  };
+  const togglePin = (k: FilterKey) =>
+    setPins((prev) => (prev.includes(k) ? prev.filter((x) => x !== k) : FILTER_KEYS.filter((x) => x === k || prev.includes(x))));
+
+  const onToggleLabel = (id: string) => {
+    // Selecting a label and "unlabelled" at once is unsatisfiable — the backend 400s on
+    // it — so one clears the other.
+    setLabelMissing(false);
+    setLabelFilter((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+    resetPage();
+  };
+  const onToggleLabelMissing = () => {
+    if (!labelMissing) setLabelFilter([]);
+    setLabelMissing(!labelMissing);
+    resetPage();
+  };
+
+  /** The real control for `k`, drawn on the row when pinned and in the panel when not. */
+  const renderFilterControl = (k: FilterKey, where: "row" | "panel"): ReactNode => {
+    const fill = where === "panel";
+    switch (k) {
+      case "quality":
+        return <QualityControl fill={fill} value={qualityFilter} onChange={(v) => { setQualityFilter(v); resetPage(); }} />;
+      case "license":
+        return <LicenseControl fill={fill} value={licenseFilter} customOptions={licenseFilterOptions}
+          onChange={(v) => { setLicenseFilter(v); resetPage(); }} />;
+      case "frames":
+        return <FramesControl fill={fill} videos={videos ?? []} value={frameVideoId}
+          onChange={(v) => { setFrameVideoId(v); resetPage(); }} />;
+      case "objects":
+        return <ObjectsControl fill={fill} value={detectionLabelInput} onChange={setDetectionLabelInput}
+          onClear={() => clearChip("objects", 0)} />;
+      case "labels":
+        return (
+          <LabelsControl
+            variant={where}
+            labels={allLabels}
+            counts={labelCounts}
+            selected={labelFilter}
+            match={labelMatch}
+            missing={labelMissing}
+            summary={labelFilterSummary}
+            onToggle={onToggleLabel}
+            onSetMatch={(m) => { setLabelMatch(m); resetPage(); }}
+            onToggleMissing={onToggleLabelMissing}
+          />
+        );
+      case "scores": {
+        const form = (
+          <ScoreAddForm
+            open={showAddScore} field={draftField} min={draftMin} max={draftMax}
+            onOpen={() => setShowAddScore(true)} onCancel={cancelScoreDraft}
+            onField={setDraftField} onMin={setDraftMin} onMax={setDraftMax} onApply={applyScoreFilter}
+          />
+        );
+        // Pinned, the score chips and the form sit together as they always have. In the
+        // panel only the form does: the chips stay on the row either way.
+        if (where === "panel") return form;
+        return (
+          <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+            <ScoreChips filters={scoreFilters} onRemove={(i) => clearChip("scores", i)} />
+            {form}
+          </div>
+        );
+      }
+    }
+  };
+  const filterSections: FilterSection[] = FILTER_KEYS
+    .filter((k) => filterDefs[k].available)
+    .map((k) => ({ key: k, title: FILTER_TITLES[k], pinned: pins.includes(k), control: renderFilterControl(k, "panel") }));
 
   // Always offer a (root) drop target. list_subfolders only returns a "" row while at
   // least one image still lives there, so dragging the last one out would otherwise
@@ -1632,25 +1983,24 @@ export default function GalleryPage() {
       {/* Toolbar. Two independent groups rather than one long wrapping row: the
           filter side grows every time a facet is added, and in a single row that
           growth pushed the Upload/Import/Rescan cluster onto a second line while
-          the space to its right sat empty. Now the left group absorbs the wrap
-          and the right group keeps row 1 until it genuinely cannot. */}
+          the space to its right sat empty. Both groups sit at their natural width,
+          centred as one cluster; when they no longer fit side by side the actions
+          drop to their own centred row and the filters wrap within theirs. */}
       <div style={{
         padding: "14px 28px", borderBottom: "1px solid var(--line)",
-        display: "flex", alignItems: "flex-start", gap: 10, flexWrap: "wrap",
+        display: "flex", alignItems: "flex-start", justifyContent: "center", gap: 10, flexWrap: "wrap",
         background: "var(--surface-1)", flexShrink: 0,
       }}>
-        {/* Filters. Two numbers matter here. `minWidth: 0` is load-bearing —
-            without it the group refuses to shrink below its content and shoves
-            the action group off the row. The 700 px basis is what decides the
-            *line break*: flex breaks lines on the basis, not on the grown width,
-            so a small one (420) let the actions keep row 1 at every width and
-            squeezed the filters into a 400 px column four rows deep with a blank
-            band beside it. At 700 the two groups share row 1 only when the row is
-            genuinely wide enough for both; below that the filters take the whole
-            row and the actions drop to their own, still right-aligned. */}
+        {/* Filters. `minWidth: 0` is load-bearing — without it the group refuses to
+            shrink below its content and shoves the action group off the row. The
+            `auto` basis is what decides the *line break*: flex breaks lines on the
+            basis, so the groups share row 1 only when both fit at full width (a small
+            fixed basis once squeezed the filters into a narrow column four rows deep).
+            `position: relative` makes this group the Filters panel's positioning box,
+            so the panel opens under the filters and no wider than them. */}
         <div style={{
-          flex: "1 1 700px", minWidth: 0,
-          display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap",
+          flex: "0 1 auto", minWidth: 0, position: "relative",
+          display: "flex", alignItems: "center", justifyContent: "center", gap: 10, flexWrap: "wrap",
         }}>
           {/* The wrapper carries the sizing, not the input: `.search-wrap` is
               `inline-flex`, so a percentage width on the input would resolve
@@ -1681,12 +2031,12 @@ export default function GalleryPage() {
             )}
           </div>
 
-          <select className="select" style={{ width: "auto" }} value={sortIdx}
+          <select className="select" style={{ width: "auto" }} value={sortIdx} aria-label="Sort"
             onChange={(e) => { setSortIdx(Number(e.target.value)); resetPage(); }}>
             {SORT_OPTIONS.map((o, i) => <option key={i} value={i}>{o.label}</option>)}
           </select>
 
-          <select className="select" style={{ width: "auto" }}
+          <select className="select" style={{ width: "auto" }} aria-label="Captions"
             value={captionedFilter === undefined ? "" : String(captionedFilter)}
             onChange={(e) => { const v = e.target.value; setCaptionedFilter(v === "" ? undefined : v === "true"); resetPage(); }}>
             <option value="">All images</option>
@@ -1694,242 +2044,63 @@ export default function GalleryPage() {
             <option value="false">Uncaptioned</option>
           </select>
 
-          <select className="select" style={{ width: "auto" }} value={qualityFilter}
-            onChange={(e) => { setQualityFilter(e.target.value as QualityFilter); resetPage(); }}>
-            <option value="">All quality</option>
-            <option value="is_blurry">Flagged: blurry</option>
-            <option value="is_noisy">Flagged: noisy</option>
-            <option value="is_uniform">Flagged: near-uniform</option>
-            <option value="has_watermark">Flagged: watermark</option>
-            <option value="is_duplicate">Flagged: duplicate</option>
-            <option value="is_nsfw">Flagged: NSFW</option>
-            <option value="has_ai_artifacts">Flagged: AI artifacts</option>
-            <option value="gate_rejected">Flagged: rejected by a run's gate</option>
-          </select>
+          {/* Pinned filters show their real control on the row, in the panel's order. */}
+          {FILTER_KEYS.filter(isOnRow).map((k) => (
+            <div key={k} style={{ display: "flex", alignItems: "center" }}>{renderFilterControl(k, "row")}</div>
+          ))}
 
-          <select className="select" style={{ width: "auto" }} value={licenseFilter}
-            aria-label="Filter by license"
-            onChange={(e) => { setLicenseFilter(e.target.value); resetPage(); }}>
-            <option value="">All licenses</option>
-            <option value={MISSING_LICENSE}>Missing license only</option>
-            {LICENSE_OPTIONS.map((l) => (
-              <option key={l.id} value={l.id}>{l.label}</option>
-            ))}
-            {licenseFilterOptions.length > 0 && (
-              <optgroup label="Used in this dataset">
-                {licenseFilterOptions.map((lic) => (
-                  <option key={lic} value={lic}>{lic.slice(OTHER_PREFIX.length)}</option>
-                ))}
-              </optgroup>
-            )}
-          </select>
+          <FiltersPanel
+            sections={filterSections}
+            activeCount={activeFilterCount}
+            canClear={canClearFilters}
+            onTogglePin={togglePin}
+            onClearAll={clearAllFilters}
+            onReset={handleResetFilters}
+          />
 
-          {/* Frame lineage. Rendered only when the dataset actually has videos —
-              the same "look untouched for image-only datasets" rule VideoStrip
-              follows. Unlike the subfolder sidebar this survives curation: the
-              lineage column does not move when a frame is renamed or re-filed. */}
-          {videos && videos.length > 0 && (
-            <select className="select" style={{ width: "auto", maxWidth: 220 }} value={frameVideoId ?? ""}
-              aria-label="Filter by source video"
-              title={videos.find((v) => v.id === frameVideoId)?.filename ?? "All images"}
-              onChange={(e) => { setFrameVideoId(e.target.value || undefined); resetPage(); }}>
-              <option value="">All images</option>
-              {videos.map((v) => (
-                <option key={v.id} value={v.id}>Frames from {v.filename}</option>
-              ))}
-            </select>
+          {/* Every engaged filter that is not on the row, one removable chip each. */}
+          {FILTER_KEYS.filter((k) => filterDefs[k].active && !isOnRow(k)).flatMap((k) =>
+            filterDefs[k].chips.map((c, i) => (
+              <FilterChip key={`${k}-${i}`} label={c.label} title={c.title} onRemove={() => clearChip(k, i)} />
+            )),
           )}
 
-          <div style={{ position: "relative", display: "flex", alignItems: "center" }}>
-            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4"
-              style={{ position: "absolute", left: 8, width: 13, height: 13, color: "var(--fg-mute)", pointerEvents: "none" }}>
-              <rect x="2" y="3" width="12" height="10" rx="1.5"/>
-              <circle cx="8" cy="8" r="2.5"/>
-            </svg>
-            <input
-              className="input"
-              placeholder="Objects: cat, dog…"
-              style={{ paddingLeft: 26, paddingRight: 24, width: 160 }}
-              value={detectionLabelInput}
-              onChange={(e) => setDetectionLabelInput(e.target.value)}
-              title="Filter by detected object label"
-            />
-            {detectionLabelInput && (
+          {/* A deep link's filter that no toolbar control can show (utils/filterLink.ts). */}
+          {linkFilter && (
+            <span className="badge info" data-testid="link-filter" title="Opened from a link; remove it to see the rest">
+              {linkFilter.label}
               <button
-                onClick={() => { setDetectionLabelInput(""); setDetectionLabel(""); resetPage(); }}
-                style={{ position: "absolute", right: 6, background: "none", border: "none", cursor: "pointer", color: "var(--fg-mute)", fontSize: 14, lineHeight: 1, padding: 0 }}
-                title="Clear"
+                type="button"
+                className="icon-btn"
+                aria-label={`Remove filter: ${linkFilter.label}`}
+                onClick={() => { setLinkFilter(null); resetPage(); }}
+                style={{ marginLeft: 4, width: 16, height: 16, fontSize: 13 }}
               >×</button>
-            )}
-          </div>
-
-          {/* Labels — the second organisational facet, behind a dropdown rather
-              than a chip per vocabulary entry: a chip row cost the toolbar
-              permanent width for every label anyone ever defined. Hidden entirely
-              when the vocabulary is empty, so the filter bar gains nothing until
-              someone has actually defined a label in Settings.
-
-              The picker is a pure view over `labelFilter`/`labelMatch`/
-              `labelMissing` — every semantic (the mutual exclusion, the page
-              reset, persistence) stays here. */}
-          {allLabels.length > 0 && (
-            <LabelPicker
-              labels={allLabels}
-              selected={labelFilter}
-              counts={labelCounts}
-              ariaLabel="Label filters"
-              triggerAriaLabel="Filter by label"
-              active={labelFilter.length > 0 || labelMissing}
-              triggerContent={labelFilterSummary}
-              onToggle={(id) => {
-                // Selecting a label and "unlabelled" at once is unsatisfiable —
-                // the backend 400s on it — so one clears the other.
-                setLabelMissing(false);
-                setLabelFilter((prev) =>
-                  prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
-                );
-                resetPage();
-              }}
-              footer={
-                <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                  {/* Any/All only appears once it can mean something. */}
-                  {labelFilter.length > 1 && (
-                    <span style={{ display: "inline-flex", gap: 2 }} role="group" aria-label="Label match mode">
-                      {(["any", "all"] as const).map((m) => (
-                        <button
-                          key={m}
-                          aria-pressed={labelMatch === m}
-                          onClick={() => { setLabelMatch(m); resetPage(); }}
-                          style={{
-                            padding: "2px 7px", fontSize: 11.5, borderRadius: "var(--r)", cursor: "pointer",
-                            background: labelMatch === m ? "var(--accent)" : "var(--surface-2)",
-                            color: labelMatch === m ? "var(--on-accent)" : "var(--fg-mute)",
-                            border: "1px solid var(--line)",
-                          }}
-                        >
-                          {m === "any" ? "Any" : "All"}
-                        </button>
-                      ))}
-                    </span>
-                  )}
-
-                  <button
-                    aria-pressed={labelMissing}
-                    title="Only images carrying no label at all"
-                    onClick={() => {
-                      setLabelMissing((prev) => {
-                        if (!prev) setLabelFilter([]);
-                        return !prev;
-                      });
-                      resetPage();
-                    }}
-                    style={{
-                      padding: "2px 8px", borderRadius: "var(--r)", fontSize: 12, cursor: "pointer",
-                      background: labelMissing ? "var(--accent)" : "var(--surface-2)",
-                      color: labelMissing ? "var(--on-accent)" : "var(--fg-mute)",
-                      border: "1px solid var(--line)", whiteSpace: "nowrap",
-                    }}
-                  >
-                    Unlabelled
-                  </button>
-                </div>
-              }
-            />
+            </span>
+          )}
+          {linkFilter?.spec.content_group && (
+            <ContentTypicalControl link={linkFilter} onChange={(link) => { setLinkFilter(link); resetPage(); }} />
           )}
 
-          {/* Multi-score filters */}
-          <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-            {scoreFilters.map((f, i) => (
-              <span
-                key={i}
-                style={{
-                  display: "inline-flex", alignItems: "center", gap: 4,
-                  padding: "2px 6px 2px 8px", borderRadius: "var(--r)",
-                  background: "var(--surface-3)", border: "1px solid var(--accent)",
-                  fontSize: 12, color: "var(--fg)", whiteSpace: "nowrap",
-                }}
-              >
-                {scoreChipLabel(f)}
-                <button
-                  onClick={() => { setScoreFilters(prev => prev.filter((_, j) => j !== i)); resetPage(); }}
-                  style={{ background: "none", border: "none", cursor: "pointer", color: "var(--fg-mute)", padding: "0 1px", fontSize: 14, lineHeight: 1, display: "flex", alignItems: "center" }}
-                  title="Remove filter"
-                >×</button>
-              </span>
-            ))}
-
-            {showAddScore ? (
-              <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
-                <select
-                  className="select"
-                  style={{ width: "auto" }}
-                  value={draftField}
-                  onChange={e => setDraftField(e.target.value)}
-                >
-                  {SCORE_FIELDS.map(f => <option key={f.value} value={f.value}>{f.label}</option>)}
-                </select>
-                <span style={{ fontSize: 12, color: "var(--fg-mute)" }}>≥</span>
-                <input
-                  className="input"
-                  type="number"
-                  placeholder="min"
-                  value={draftMin}
-                  onChange={e => setDraftMin(e.target.value)}
-                  style={{ width: 62 }}
-                  onKeyDown={e => {
-                    if (e.key === "Enter") applyScoreFilter();
-                    if (e.key === "Escape") { setShowAddScore(false); setDraftMin(""); setDraftMax(""); }
-                  }}
-                />
-                <span style={{ fontSize: 12, color: "var(--fg-mute)" }}>≤</span>
-                <input
-                  className="input"
-                  type="number"
-                  placeholder="max"
-                  value={draftMax}
-                  onChange={e => setDraftMax(e.target.value)}
-                  style={{ width: 62 }}
-                  onKeyDown={e => {
-                    if (e.key === "Enter") applyScoreFilter();
-                    if (e.key === "Escape") { setShowAddScore(false); setDraftMin(""); setDraftMax(""); }
-                  }}
-                />
-                <button className="btn sm" onClick={applyScoreFilter} disabled={!draftMin && !draftMax}>Apply</button>
-                <button className="icon-btn" style={{ fontSize: 14 }} onClick={() => { setShowAddScore(false); setDraftMin(""); setDraftMax(""); }}>×</button>
-              </div>
-            ) : (
-              <button
-                className="btn ghost sm"
-                onClick={() => setShowAddScore(true)}
-                style={{ whiteSpace: "nowrap" }}
-              >
-                <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2">
-                  <path d="M8 2v12M2 8h12"/>
-                </svg>
-                Score filter
-              </button>
-            )}
-          </div>
-
-          {/* A sibling of the score block, not a child of it: inside, a row of
-              wrapping score chips would drag it around the toolbar. */}
-          <button
-            className="btn ghost sm"
-            onClick={handleResetFilters}
-            title="Clear remembered sort/filter settings for this dataset and revert to defaults"
-            style={{ whiteSpace: "nowrap" }}
-          >
-            Reset filters
-          </button>
+          {canClearFilters && (
+            <button
+              className="btn ghost sm"
+              aria-label="Clear all filters"
+              title="Clear every filter except search, sort and captions"
+              onClick={clearAllFilters}
+              style={{ whiteSpace: "nowrap" }}
+            >
+              Clear all
+            </button>
+          )}
         </div>
 
-        {/* Actions. `marginLeft: auto` right-aligns the group and `flex: 0 0 auto`
-            keeps it at its natural width, so the filter group is the one that
-            gives ground; it wraps within itself before the outer row breaks. */}
+        {/* Actions. `flex: 0 0 auto` keeps the group at its natural width, so the
+            filter group is the one that gives ground. */}
         <div style={{
-          marginLeft: "auto", flex: "0 0 auto",
+          flex: "0 0 auto",
           display: "flex", alignItems: "center", gap: 10,
-          flexWrap: "wrap", justifyContent: "flex-end",
+          flexWrap: "wrap", justifyContent: "center",
         }}>
           {subfolders.length === 0 && !showCreateSubfolder && (
             <button
@@ -2019,6 +2190,16 @@ export default function GalleryPage() {
             )}
           </div>
 
+          <button
+            className="btn ghost sm"
+            onClick={() => setShowLookFor(true)}
+            title="Ask a vision model which images show something you describe"
+            style={{ whiteSpace: "nowrap" }}
+            data-testid="look-for-btn"
+          >
+            Look for…
+          </button>
+
           {isCustomOrder && (
             <button
               className="btn ghost sm"
@@ -2033,57 +2214,21 @@ export default function GalleryPage() {
             </button>
           )}
 
-          <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
-            {/* The prefix is not decoration: this select is the Upload button's
-                destination and changes nothing until a file is uploaded, so beside
-                the selection controls a bare "(root)" reads as if it scopes them. */}
-            {subfolders.length > 0 && (
-              <span style={{ fontSize: 12, color: "var(--fg-mute)", whiteSpace: "nowrap" }}>Upload to:</span>
-            )}
-            {subfolders.length > 0 && (
-              <select
-                className="select"
-                style={{ width: "auto", maxWidth: 120 }}
-                value={uploadSubfolder}
-                onChange={(e) => setUploadSubfolder(e.target.value)}
-                title="Upload to subfolder"
-              >
-                <option value="">(root)</option>
-                {subfolders.filter(sf => sf.path !== "").map(sf => (
-                  <option key={sf.path} value={sf.path}>{sf.path}</option>
-                ))}
-              </select>
-            )}
-            <button
-              className="btn ghost"
-              title="Import a folder of images into this dataset"
-              onClick={() => setShowImport(true)}
-            >
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
-                <path d="M2.5 3.5h4l1.5 2h5.5v7h-11v-9z"/>
-              </svg>
-              Import folder
-            </button>
-            <button
-              className="btn ghost"
-              title="Rescan folder from disk — pick up images and .txt captions added outside the app"
-              disabled={rescan !== null}
-              onClick={() => runRescan(true)}
-            >
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
-                <path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2v3h-3"/>
-              </svg>
-              {rescan !== null ? "Rescanning…" : "Rescan"}
-            </button>
-            <label className="btn" style={{ cursor: uploading ? "default" : "pointer", opacity: uploading ? 0.65 : 1, pointerEvents: uploading ? "none" : "auto" }}>
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
-                <path d="M8 10V2M5 5l3-3 3 3M2.5 13.5h11"/>
-              </svg>
-              {uploading ? "Uploading…" : "Upload"}
-              <input type="file" multiple accept={MEDIA_ACCEPT} style={{ display: "none" }}
-                onChange={(e) => e.target.files && handleUpload(e.target.files)} />
-            </label>
-          </div>
+          {/* The file input lives here, not in the panel: the panel unmounts when it
+              closes, and a chooser must report back to a mounted input. Being here also
+              keeps it ahead of the empty state's own input in the DOM. */}
+          <input ref={uploadInputRef} type="file" multiple accept={MEDIA_ACCEPT} style={{ display: "none" }}
+            onChange={(e) => e.target.files && handleUpload(e.target.files)} />
+          <AddImagesMenu
+            subfolders={subfolders.filter(sf => sf.path !== "").map(sf => sf.path)}
+            uploadSubfolder={uploadSubfolder}
+            onUploadSubfolder={setUploadSubfolder}
+            uploading={uploading}
+            rescanning={rescan !== null}
+            onUpload={() => uploadInputRef.current?.click()}
+            onImport={() => setShowImport(true)}
+            onRescan={() => runRescan(true)}
+          />
         </div>
       </div>
 
@@ -2134,8 +2279,10 @@ export default function GalleryPage() {
       <DndContext
         sensors={sensors}
         collisionDetection={collisionDetection}
+        autoScroll={autoScroll}
         onDragStart={handleDragStart}
         onDragOver={handleDragOver}
+        onDragMove={handleDragMove}
         onDragEnd={handleDragEnd}
         onDragCancel={handleDragCancel}
       >
@@ -2263,7 +2410,7 @@ export default function GalleryPage() {
         )}
 
         {/* Main grid column */}
-        <div style={{ flex: 1, position: "relative", minHeight: 0 }}>
+        <div style={{ flex: 1, minHeight: 0, minWidth: 0, position: "relative" }}>
         {isDragOver && (
           <div style={{
             position: "absolute", inset: 0, zIndex: 10, pointerEvents: "none",
@@ -2379,11 +2526,16 @@ export default function GalleryPage() {
           );
         })()}
 
-        {/* Selection bar (sticky bottom within scroll area) */}
-        <SelectionToolbar datasetId={datasetId!} subfolders={subfolders} />
         </div>
         </div>
       </div>
+
+      {/* The selection bar, docked below the grid and the subfolder sidebar alike (review
+          pass ruling 6). Outside the scroller, so it takes its own strip and never
+          covers an image; across the pane's full width rather than the grid column's,
+          because a split pane's grid column alone (the pane less the 180 px sidebar)
+          could not hold the count, More, Delete and × at all. */}
+      <SelectionToolbar datasetId={datasetId!} subfolders={subfolders} />
 
       {/* Drag preview. Portaled out so it isn't clipped by the grid's overflow-y
           container when dragged over the sidebar. */}
@@ -2397,7 +2549,7 @@ export default function GalleryPage() {
                   complaint. Fade the picture out of the way and let the row show
                   through; the chip below then says where it lands. */}
               <div style={{
-                opacity: dropTargetPath !== null ? 0.25 : 0.92,
+                opacity: dropTargetPath !== null || chatTarget !== null ? 0.25 : 0.92,
                 transition: "opacity .12s",
                 boxShadow: "0 12px 32px -8px rgba(0,0,0,.6)", borderRadius: "var(--r-lg)",
               }}>
@@ -2429,6 +2581,22 @@ export default function GalleryPage() {
                   <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                     {dropTargetPath === "" ? "(root)" : dropTargetPath}
                   </span>
+                </span>
+              )}
+              {/* Over a chat pane: what a drop would do, in the folder chip's place. */}
+              {chatTarget !== null && (
+                <span data-testid="drag-chat-chip" style={{
+                  position: "absolute", left: "50%", top: "50%", zIndex: 2,
+                  transform: "translate(-50%, -50%)", maxWidth: "94%",
+                  display: "flex", alignItems: "center", gap: 6,
+                  padding: "6px 11px", borderRadius: 999,
+                  background: chatTarget.datasetId === datasetId ? "var(--accent)" : "var(--surface-3)",
+                  color: chatTarget.datasetId === datasetId ? "var(--on-accent)" : "var(--fg)",
+                  fontSize: 12, fontWeight: 600, whiteSpace: "nowrap",
+                  boxShadow: "0 6px 18px -6px rgba(0,0,0,.7)",
+                }}>
+                  <MessageSquarePlus size={12} style={{ flexShrink: 0 }} />
+                  {chatTarget.datasetId === datasetId ? "Ask the analyst" : "Another dataset's chat"}
                 </span>
               )}
             </div>
@@ -2498,6 +2666,14 @@ export default function GalleryPage() {
         </div>
       )}
 
+      {showLookFor && datasetId && (
+        <LookForDialog
+          datasetId={datasetId}
+          selectedIds={[...selectedIds].filter((id) => datasetByImageId.get(id) === datasetId)}
+          filterParams={filterParams}
+          onClose={() => setShowLookFor(false)}
+        />
+      )}
       {showRenumberConfirm && (
         <ConfirmDialog
           title="Renumber Files"

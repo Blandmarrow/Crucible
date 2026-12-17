@@ -22,7 +22,7 @@ it was filling, and moving prompts between plans was buried in it.
 - **Toggle and memory.** The toolbar's *Library* button (`aria-pressed`) opens and closes it;
   so does the panel's ✕. Open state and tab ride in `COMFY_PAGE_STATE_PREFIX` per dataset
   (`libOpen`, `libTab`). Collapsed categories are `COMFY_LIBRARY_VIEW_KEY`, global like the
-  library, stored as closed paths. Both are in `docs/dev/persistence.md`.
+  library, stored as closed paths. Both are in `docs/dev/frontend/storage-keys.md`.
 - **Real tabs.** *Library* and *Other plans* are `role="tab"` in a `tablist`, not pressed
   buttons. As buttons, the panel's *Library* tab and the toolbar's *Library* toggle had the
   same accessible name, which a screen reader cannot tell apart and Playwright refuses.

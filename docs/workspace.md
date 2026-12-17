@@ -37,6 +37,12 @@ Split the main content area into two independently operating panes:
 - Each pane has its own page selector and dataset selector — run Gallery in one pane and Stats in another, for example
 - Drag the resize handle between panes to adjust the split ratio
 - Close all panes to return to single-view
+- The layout, and what each pane shows, comes back when you reload the page. The first pane
+  always shows what the address bar says; the sidebar's links change that pane only. It
+  works the other way too: open a dataset or page inside the first pane, and the address
+  bar and the sidebar follow it
+- Settings and Logs open full width over split view; the panes come back on the next
+  dataset page
 
 ## Logs
 
@@ -46,8 +52,8 @@ A global **Logs** page (sidebar nav item) with two tabs:
 - Lists up to 200 recent background jobs, newest first
 - Each row shows status badge (`pending` / `running` / `done` / `failed` / `cancelled`), label, dataset ID chip, relative timestamp (absolute on hover), duration, and item count. A finished job shows `done/total` (`3000/3000`). A stopped captioning job shows how far it got (`1200/3000`). Any other stopped job shows only how many items it was given (`3000 items`), because how far it got is not recorded. For a stopped scoring job, the scores it saved are what tell you, and its Retry button picks up the rest
 - Failed jobs display their error message below the row in red
-- A job that finished but lost some of its items shows an amber line below the row saying how many, and why when the cause is known — a captioning run cut short by a provider timeout names the provider and its timeout, so you can act on it from [Settings → LLM Providers](settings.md). This is read from the stored job record, so it is still there after a reload or on a job you were not watching
-- A failed or cancelled scoring job has a **Retry** button. It queues the same job again, named `Retry: …`, but scores only images with no score or a stale one, like [Score what's missing](scoring.md#stopping-and-finishing-a-run). If nothing is left, it says so and queues nothing. An image that already had a score before the stopped job keeps it, so if that job was re-scoring everything (with another aesthetic model, say), start it again from the Quality page instead. A job whose dataset was deleted has no Retry, and neither does one started by an automated ComfyUI run: resume the run instead. Other job types will gain the button one at a time.
+- A job that finished but lost some of its items shows an amber line below the row saying how many, and why when the cause is known — a captioning run cut short by a provider timeout names the provider and its timeout, so you can act on it from [Settings → LLM Providers](llm-providers.md). This is read from the stored job record, so it is still there after a reload or on a job you were not watching
+- A failed or cancelled scoring job has a **Retry** button. It queues the same job again, named `Retry: …`, but scores only images with no score or a stale one, like [Score what's missing](scoring.md#stopping-and-finishing-a-run). If nothing is left, it says so and queues nothing. An image that already had a score before the stopped job keeps it, so if that job was re-scoring everything (with another aesthetic model, say), start it again from the Quality page instead. A job whose dataset was deleted has no Retry, and neither does one started by an automated ComfyUI run: resume the run instead. A failed or cancelled **caption check** or **Look for** run has **Retry** too, and it picks up where the stopped job left off: only the images it did not reach, or that failed, are asked again. Other job types will gain the button one at a time.
 - Plain-text filter input to search by label, type, or dataset ID
 - **Refresh** button to re-fetch the list on demand
 - Finished jobs are kept for **30 days**, and the 500 most recent runs are always kept regardless of age. Older rows are cleaned up when the server starts, so job history does not grow without bound. Jobs still queued or running are never removed.

@@ -2,7 +2,7 @@ import { test, expect, type Page } from '@playwright/test'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
-import { createDatasetViaApi, pngBuffer } from './helpers'
+import { addImagesButton, createDatasetViaApi, openAddImages, pngBuffer } from './helpers'
 
 // Job outcomes that cannot be missed (GPT-014, GPT-030).
 //
@@ -59,7 +59,8 @@ function stageFolder(name: string, count: number): string {
 }
 
 async function importViaGalleryModal(page: Page, folder: string) {
-  await page.getByTitle('Import a folder of images into this dataset').click()
+  const menu = await openAddImages(page)
+  await menu.getByTitle('Import a folder of images into this dataset').click()
   const dialog = page.getByRole('dialog', { name: 'Import from folder' })
   await expect(dialog).toBeVisible()
   await dialog.getByPlaceholder('/home/user/images', { exact: false }).fill(folder)
@@ -230,15 +231,22 @@ test('a rescan that fails or is cancelled says so and frees the button', async (
   })
 
   await page.goto(`/datasets/${ds.id}/gallery`)
-  const button = page.getByTitle(/Rescan folder from disk/)
+  const rescanItem = async () => (await openAddImages(page)).getByTitle(/Rescan folder from disk/)
+  const trigger = addImagesButton(page)
 
-  await button.click()
+  await (await rescanItem()).click()
   await expect(page.getByText('Rescan failed: Disk on fire')).toBeVisible()
-  await expect(button).toBeEnabled()
-  await expect(button).toHaveText(/Rescan$/)
+  // Settled: the trigger no longer says "· Rescanning…", and the item is usable again.
+  await expect(trigger).toHaveAccessibleName('Add images')
+  let item = await rescanItem()
+  await expect(item).not.toHaveAttribute('aria-disabled', 'true')
+  await expect(item).toHaveText('Rescan from disk')
 
-  await button.click()
+  await item.click()
   await expect(page.getByText('Rescan cancelled')).toBeVisible()
-  await expect(button).toBeEnabled()
+  await expect(trigger).toHaveAccessibleName('Add images')
+  item = await rescanItem()
+  await expect(item).not.toHaveAttribute('aria-disabled', 'true')
+  await expect(item).toHaveText('Rescan from disk')
   expect(calls).toBe(2)
 })

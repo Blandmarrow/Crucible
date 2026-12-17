@@ -18,6 +18,18 @@ export interface Thresholds {
   llm_gpu_handoff: boolean;
   /** Caption requests a job sends Ollama at once (1-16). */
   ollama_max_concurrent: number;
+  /** The analyst's token budgets for billed providers (min 1,000): per chat and per day. */
+  analyst_chat_budget_tokens: number;
+  analyst_daily_budget_tokens: number;
+  /** The notes limits in characters (500-100,000): one dataset's notes, and "About me". */
+  analyst_dataset_notes_chars: number;
+  analyst_app_notes_chars: number;
+  /** The most history, and tool results in one turn, sent to a billed provider, in
+   *  characters (6,000-400,000). A free provider is sized by its context window. */
+  analyst_billed_history_chars: number;
+  /** Whether an analyst action takes a snapshot before it runs. Deleting duplicates
+   *  always takes one. */
+  analyst_snapshot_before_action: boolean;
 }
 
 /** One secret as the server reports it: never the plaintext, only a mask and its origin. */

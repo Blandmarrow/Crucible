@@ -9,8 +9,12 @@
 // These helpers cover SETUP that is not itself under test (creating a dataset,
 // seeding an image) via the API, so a UI journey starts from a known state
 // without re-driving unrelated screens.
-import type { APIRequestContext } from '@playwright/test'
+import type { APIRequestContext, Locator, Page } from '@playwright/test'
 import { expect } from '@playwright/test'
+import * as fs from 'node:fs'
+import * as os from 'node:os'
+import * as path from 'node:path'
+import { deflateSync } from 'node:zlib'
 
 // A real 32×32 PNG, inlined as base64 so no binary fixture lives in git.
 const PNG_BASE64 =
@@ -116,6 +120,83 @@ export async function resetCaptioningWorkflowViaApi(request: APIRequestContext):
   expect(r.status(), await r.text()).toBe(200)
 }
 
+/** Back to the default selection bar, for the same reason as `resetPresetsViaApi`:
+ *  a customized bar moves actions into More for every later spec. */
+export async function resetSelectionBarViaApi(request: APIRequestContext): Promise<void> {
+  const r = await request.delete('/api/v1/app-data/selection-bar')
+  expect(r.status(), await r.text()).toBe(200)
+}
+
+/**
+ * The gallery selection bar's action `name`, wherever the bar put it: its button when
+ * the action is on the bar, else its entry in More, opened for you. Which one depends
+ * on the pane's width and the saved choice, so a spec that only wants to *use* an
+ * action asks for it here rather than assuming it is on the bar.
+ */
+export async function barAction(scope: Page | Locator, name: string): Promise<Locator> {
+  const bar = selectionBar(scope)
+  await expect(bar).toBeVisible()
+  const button = bar.getByRole('button', { name, exact: true })
+  if (await button.count() > 0) return button
+  const more = barMoreButton(scope)
+  if (await more.getAttribute('aria-expanded') !== 'true') await more.click()
+  const item = bar.getByRole('menuitem', { name, exact: true })
+  await expect(item).toBeVisible()
+  return item
+}
+
+/**
+ * Clicks the selection bar's action `name` (see `barAction`) and returns what focus
+ * goes back to when the dialog it opens closes: its own button, or the More trigger
+ * when it was reached through More.
+ */
+export async function clickBarAction(scope: Page | Locator, name: string): Promise<Locator> {
+  const target = await barAction(scope, name)
+  const inMenu = (await target.getAttribute('role')) === 'menuitem'
+  await target.click()
+  return inMenu ? barMoreButton(scope) : target
+}
+
+/** The docked selection bar, and its More trigger ("More" or "More · N"). */
+export function selectionBar(scope: Page | Locator): Locator {
+  return scope.getByRole('region', { name: 'Selection actions' })
+}
+
+export function barMoreButton(scope: Page | Locator): Locator {
+  return selectionBar(scope).getByRole('button', { name: /^More( · \d+)?$/ })
+}
+
+/** The gallery's "Filters" / "Filters · N" button, which opens the filter panel. */
+export function filtersButton(scope: Page | Locator): Locator {
+  return scope.getByRole('button', { name: /^Filters( · \d+)?$/ })
+}
+
+/**
+ * The gallery's Filters panel, opened for you if it is closed. Every filter but search,
+ * sort and captions lives here unless the user pinned it to the row — so a spec that
+ * only wants to *set* a filter reaches it through this, scoped to the returned dialog.
+ */
+export async function openFilters(scope: Page | Locator): Promise<Locator> {
+  const panel = scope.getByRole('dialog', { name: 'Filters' })
+  if (await panel.count() === 0) await filtersButton(scope).click()
+  await expect(panel).toBeVisible()
+  return panel
+}
+
+/** The gallery's "Add images" button (its name grows "· Uploading…" or "· Rescanning…"). */
+export function addImagesButton(scope: Page | Locator): Locator {
+  return scope.getByRole('button', { name: /^Add images/ })
+}
+
+/** The "Add images" panel — Upload files…, Import folder…, Rescan from disk and the
+ *  upload's destination — opened for you if it is closed. */
+export async function openAddImages(scope: Page | Locator): Promise<Locator> {
+  const panel = scope.getByRole('dialog', { name: 'Add images' })
+  if (await panel.count() === 0) await addImagesButton(scope).click()
+  await expect(panel).toBeVisible()
+  return panel
+}
+
 /** Delete every declared category. This one matters most of all: any left behind
  *  switches DatasetsPage from its flat grid to category sections for every later spec. */
 export async function resetCategoriesViaApi(request: APIRequestContext): Promise<void> {
@@ -186,4 +267,68 @@ export async function uploadVideoViaApi(
 export async function addMenu(page: import('@playwright/test').Page, item: string): Promise<void> {
   await page.getByTestId('comfy-add-menu').click()
   await page.getByRole('menuitem', { name: item }).click()
+}
+
+/**
+ * Opens a Health page finding card (`finding-<id>`), whose evidence and "Open in
+ * gallery" show only when expanded. A card already open is left open.
+ */
+export async function expandFinding(row: import('@playwright/test').Locator): Promise<void> {
+  const caret = row.locator('button[aria-expanded]').first()
+  if ((await caret.getAttribute('aria-expanded')) !== 'true') await caret.click()
+  await expect(caret).toHaveAttribute('aria-expanded', 'true')
+}
+
+// A solid-colour PNG drawn in place, for a spec that needs images the fake LLM tells apart by
+// colour (look-for, batch G2b).
+const CRC_TABLE = Array.from({ length: 256 }, (_, n) => {
+  let c = n
+  for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
+  return c >>> 0
+})
+function crc32(buf: Buffer): number {
+  let c = 0xffffffff
+  for (const b of buf) c = CRC_TABLE[(c ^ b) & 0xff] ^ (c >>> 8)
+  return (c ^ 0xffffffff) >>> 0
+}
+function chunk(type: string, data: Buffer): Buffer {
+  const len = Buffer.alloc(4)
+  len.writeUInt32BE(data.length)
+  const body = Buffer.concat([Buffer.from(type, 'ascii'), data])
+  const crc = Buffer.alloc(4)
+  crc.writeUInt32BE(crc32(body))
+  return Buffer.concat([len, body, crc])
+}
+/** A 16x16 PNG of one colour. */
+export function solidPng(r: number, g: number, b: number): Buffer {
+  const size = 16
+  const ihdr = Buffer.alloc(13)
+  ihdr.writeUInt32BE(size, 0)
+  ihdr.writeUInt32BE(size, 4)
+  ihdr[8] = 8 // bit depth
+  ihdr[9] = 2 // truecolour
+  const row = Buffer.concat([Buffer.from([0]), Buffer.from(Array.from({ length: size }, () => [r, g, b]).flat())])
+  const raw = Buffer.concat(Array.from({ length: size }, () => row))
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk('IHDR', ihdr), chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0)),
+  ])
+}
+
+// The throwaway DB `serve.mjs` created for this run, for the specs that stage what no
+// route writes: a score exactly on a bucket edge (stats.spec), a CLIP vector
+// (content-groups.spec), both written by models CI does not have.
+// `serve.mjs` puts the DB at `${TMP}/e2e.db` and every dataset under
+// `${TMP}/data/datasets/`, so a dataset's own `folder_path` locates it — and the
+// tmpdir check refuses anything that is not that throwaway DB.
+export function e2eDbPath(datasetFolder: string): string {
+  const db = path.resolve(datasetFolder, '..', '..', '..', 'e2e.db')
+  if (!fs.existsSync(db)) throw new Error(`no e2e DB where serve.mjs puts it: ${db}`)
+  // `.native` on both sides: it expands a Windows 8.3 temp path (`RUNNER~1`),
+  // which the backend's own `resolve()` has already expanded in folder_path.
+  const tmp = fs.realpathSync.native(os.tmpdir())
+  if (!fs.realpathSync.native(db).startsWith(tmp + path.sep)) {
+    throw new Error(`refusing to write a DB outside the temp dir: ${db}`)
+  }
+  return db
 }

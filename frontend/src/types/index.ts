@@ -16,7 +16,7 @@ export interface Version {
   description: string;
   image_count: number;
   created_at: string;
-  source: "manual" | "pre_restore" | "branch_init";
+  source: "manual" | "pre_restore" | "branch_init" | "analyst_action";
   is_pinned: boolean;
 }
 
@@ -68,6 +68,20 @@ export interface Dataset {
   source_url: string;
   license: string;
   attribution: string;
+  /** What the dataset is for (M12); "" means no goal set. */
+  goal: string;
+  /** The short side the dataset trains at; null means the health report's default. */
+  target_resolution: number | null;
+  /** The last health report's severity counts, for the card badge; null until one
+   *  has been built. Can lag until the Health page is next opened. */
+  health_summary: HealthSummaryStored | null;
+}
+
+export interface HealthSummaryStored {
+  error: number;
+  warn: number;
+  info: number;
+  computed_at: string;
 }
 
 export interface DatasetStats {
@@ -234,6 +248,13 @@ export interface ImageDetail extends Omit<ImageListItem, "has_generation_metadat
    *  has gone null. */
   source_timestamp_ms: number | null;
   source_shot_index: number | null;
+  /** The caption check's verdict (M12 5b), null until one runs. Stale: the caption was
+   *  edited, or the pixels rewritten, since it was made. */
+  caption_match_verdict: "yes" | "no" | null;
+  caption_match_logodds: number | null;
+  caption_match_model: string | null;
+  caption_match_at: string | null;
+  caption_match_stale: boolean;
 }
 
 export interface ResolvedProvenance {

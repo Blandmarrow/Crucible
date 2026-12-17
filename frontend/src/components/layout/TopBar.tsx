@@ -26,7 +26,7 @@ const RESTART_SLOW_MS = 25_000;
 
 const LIVE_IMAGE_JOB_TYPES = new Set(["caption", "caption_pipeline", "comfy_generate", "video_extract", "video_reextract"]);
 // `run_gate`: an automated run's gate flags images and moves them to `rejects/`.
-const IMAGE_MODIFYING_JOB_TYPES = new Set(["batch_upscale", "batch_lut", "crop_upscale", "crop_to_detection", "batch_inpaint", "quality_score", "caption", "caption_pipeline", "comfy_generate", "video_extract", "video_reextract", "run_gate"]);
+const IMAGE_MODIFYING_JOB_TYPES = new Set(["batch_upscale", "batch_lut", "crop_upscale", "crop_to_detection", "batch_inpaint", "quality_score", "caption", "caption_pipeline", "comfy_generate", "video_extract", "video_reextract", "run_gate", "analyst_action"]);
 const DATASET_MODIFYING_JOB_TYPES = new Set(["duplicate", "import"]);
 // Deliberately in neither set above: comfy_prompts writes queue rows, not images,
 // so the image/dataset invalidations would all be pointless. It gets its own
@@ -52,9 +52,11 @@ const PAGE_LABELS: Record<string, string> = {
   captioning: "Captioning",
   quality: "Score images",
   stats: "Stats",
+  health: "Health",
   export: "Export",
   image: "Image detail",
   comfy: "ComfyUI",
+  chat: "Analyst",
 };
 
 function Breadcrumbs() {
@@ -329,6 +331,20 @@ export default function TopBar() {
           }
           qc.invalidateQueries({ queryKey: ["image"] });
         }
+        // Not in IMAGE_MODIFYING_JOB_TYPES either: a caption check writes only the
+        // verdict columns (and `updated_at`), so the gallery's rows and the health
+        // report refetch, and no count, tag or score query changes.
+        if (progress.job_type === "caption_check" && progress.dataset_id) {
+          qc.invalidateQueries({ queryKey: ["images", progress.dataset_id] });
+          qc.invalidateQueries({ queryKey: ["image"] });
+          qc.invalidateQueries({ queryKey: ["dataset-health", progress.dataset_id] });
+        }
+        // A look-for run writes only its own answers, no image column: the gallery
+        // refetches in case it shows the run's filter, and so do the run's own views.
+        if (progress.job_type === "look_for" && progress.dataset_id) {
+          qc.invalidateQueries({ queryKey: ["images", progress.dataset_id] });
+          qc.invalidateQueries({ queryKey: ["look-for", progress.dataset_id] });
+        }
         if (progress.dataset_id && IMAGE_MODIFYING_JOB_TYPES.has(progress.job_type)) {
           // A live job's throttled refetch may still be waiting. The two keys
           // below cover its `images` and `dataset`; anything else it held (a
@@ -346,7 +362,35 @@ export default function TopBar() {
           qc.invalidateQueries({ queryKey: ["tag-stats", progress.dataset_id] });
           qc.invalidateQueries({ queryKey: ["score-values", progress.dataset_id] });
           qc.invalidateQueries({ queryKey: ["tag-cooccurrence", progress.dataset_id] });
+          // The health report counts these rows. The card badge follows when the
+          // report is next built (HealthPage refreshes the list itself then).
+          qc.invalidateQueries({ queryKey: ["dataset-health", progress.dataset_id] });
           if (progress.job_type === "quality_score") {
+            qc.invalidateQueries({ queryKey: ["duplicates", progress.dataset_id] });
+          }
+        }
+        // An analyst action's card reads its outcome from the chat's own row, and its
+        // snapshot is new on the Versions page. Every chat, since the event does not say
+        // which one: a chat's detail is one cheap query, and few are open. Branches too:
+        // the snapshot moves the branch head, and a never-branched dataset's first
+        // snapshot creates main, which the sidebar's cached list would otherwise hide.
+        // A pending action card's preview lists what would refuse a confirm now ("busy")
+        // and the checks a score runs, and any job ending can change either: a snapshot,
+        // restore or prune releases `busy`, a score job adds the scores that pick the
+        // checks. Only mounted pending cards hold one, so this costs a request per card.
+        qc.invalidateQueries({ queryKey: ["chat-action-preview"] });
+        if (progress.job_type === "analyst_action") {
+          qc.invalidateQueries({ queryKey: ["chat"] });
+          if (progress.dataset_id) {
+            qc.invalidateQueries({ queryKey: ["versions", progress.dataset_id] });
+            qc.invalidateQueries({ queryKey: ["branches", progress.dataset_id] });
+            // The event does not say which action ran, so every one gets what the two
+            // that change rows themselves need: `move_to_rejects` files images under a
+            // `rejects/` folder that may be new, as the gate does (`run_gate` below),
+            // and `delete_duplicate_copies` removes rows and regroups the rest, as the
+            // Quality page's own resolve does. Actions are rare, so the extra keys cost
+            // little for the five that only queue a job.
+            invalidateDatasetContentScope(qc, progress.dataset_id);
             qc.invalidateQueries({ queryKey: ["duplicates", progress.dataset_id] });
           }
         }

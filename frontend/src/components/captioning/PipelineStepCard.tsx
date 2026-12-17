@@ -1,0 +1,203 @@
+import { useState } from "react";
+import type { ModelInfo, OllamaModel, Wd14ModelInfo } from "../../types";
+import type { ProviderOut } from "../../api/providers";
+import type { StepConfig } from "../../constants/captioningWorkflow";
+import { STYLE_LABELS, modelType } from "../../constants/captionStyles";
+import { captionModelIds, resolveModelId, takesPrompt } from "../../constants/captionModels";
+import DelimiterControls from "../caption/DelimiterControls";
+import ResolutionPicker from "../caption/ResolutionPicker";
+import PresetChips from "../caption/PresetChips";
+import StepModelPicker, { ModelNote } from "./StepModelPicker";
+
+/** One pipeline step after step 1, in the Captioning page's Pipeline section. */
+export default function PipelineStepCard({
+  stepNumber, step, localModels, wd14Models, providers, ollamaModels, onChange, onRemove,
+}: {
+  stepNumber: number;
+  step: StepConfig;
+  localModels: ModelInfo[];
+  wd14Models: Wd14ModelInfo[];
+  providers: ProviderOut[];
+  ollamaModels: OllamaModel[];
+  onChange: (updated: Partial<StepConfig>) => void;
+  onRemove: () => void;
+}) {
+  const [expanded, setExpanded] = useState(true);
+
+  const isStepWd14 = step.model.startsWith("wd14:");
+  const isStepOAI = step.model.startsWith("openai_compat:");
+  const stepModelType = modelType(step.model);
+  const stepStyles = isStepWd14 ? [] : (stepModelType ? (STYLE_LABELS[stepModelType] ?? []) : []);
+  const stepProvider = isStepOAI ? providers.find((p) => step.model === `openai_compat:${p.id}`) : undefined;
+  const stepResolvedModel = isStepOAI ? resolveModelId(step.model, step.providerModelInput) : step.model;
+
+  // `captionModelIds` takes the endpoint payload; the card is handed its four lists
+  // already unpacked, so rebuild the shape here rather than take a new prop. An empty
+  // `localModels` means that payload has not resolved yet — the static caption registry
+  // is never empty — which is this card's stand-in for the page effect's
+  // `if (!modelsData) return`, keeping the informational note off the first paint.
+  const offeredIds = captionModelIds(
+    { local_models: localModels, ollama_models: ollamaModels, wd14_models: wd14Models, openai_compat_models: [] },
+    providers,
+  );
+
+  return (
+    <div className="panel" style={{ background: "var(--surface-2)" }}>
+      <div
+        className="panel-h"
+        style={{ cursor: "pointer", padding: "10px 14px" }}
+        onClick={() => setExpanded((v) => !v)}
+      >
+        <h3>Step {stepNumber}</h3>
+        <div style={{ flex: 1 }} />
+        {step.model && <span className="badge solid mono" style={{ fontSize: 10.5 }}>{step.model.split(":")[0]}</span>}
+        <svg
+          width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.6"
+          style={{ flexShrink: 0, opacity: 0.5, transform: expanded ? "rotate(180deg)" : "none", transition: "transform .15s" }}
+        >
+          <path d="M2 3.5l3 3 3-3"/>
+        </svg>
+        <button className="icon-btn" style={{ color: "var(--bad)" }} onClick={(e) => { e.stopPropagation(); onRemove(); }} title="Remove step">×</button>
+      </div>
+      {expanded && (
+        <div style={{ padding: "4px 18px" }}>
+          <div className="form-row">
+            <div className="lbl-col">
+              <h4>Model</h4>
+            </div>
+            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              <StepModelPicker
+                selectedModel={step.model}
+                setSelectedModel={(v) => onChange({ model: v, style: "detailed", customPrompt: "" })}
+                providerModelInput={step.providerModelInput}
+                setProviderModelInput={(v) => onChange({ providerModelInput: v })}
+                localModels={localModels}
+                wd14Models={wd14Models}
+                providers={providers}
+                ollamaModels={ollamaModels}
+              />
+              <ModelNote
+                model={stepResolvedModel}
+                listedId={step.model}
+                offeredIds={offeredIds}
+                modelsLoaded={localModels.length > 0}
+              />
+            </div>
+          </div>
+
+          {isStepWd14 && (
+            <div className="form-row">
+              <div className="lbl-col"><h4>Threshold</h4></div>
+              <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                <input type="range" min={0} max={1} step={0.05} value={step.wd14Threshold} onChange={(e) => onChange({ wd14Threshold: parseFloat(e.target.value) })} style={{ flex: 1 }} />
+                <span className="mono" style={{ fontSize: 13, minWidth: 36 }}>{step.wd14Threshold.toFixed(2)}</span>
+              </div>
+            </div>
+          )}
+
+          {stepStyles.length > 0 && (
+            <div className="form-row">
+              <div className="lbl-col"><h4>Style</h4></div>
+              <div className="row-flex">
+                {stepStyles.map((s) => (
+                  <button key={s} className={`btn sm${step.style === s ? " primary" : ""}`} onClick={() => onChange({ style: s })}>{s}</button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {!isStepWd14 && (
+            <div className="form-row">
+              <div className="lbl-col">
+                <h4>Prompt</h4>
+                <p>Use <span className="mono" style={{ fontSize: 11 }}>{"{previous_caption}"}</span> to reference the previous step's output.</p>
+              </div>
+              <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                <PresetChips
+                  current={{ model: step.model, style: step.style, prompt: step.customPrompt }}
+                  onLoad={(p) => onChange({ customPrompt: p.prompt, style: p.style })}
+                  // Mirrors `PromptPresetManager`: a preset with no model, loaded into a surface
+                  // whose preset loader sets the model, hands that surface an id the backend refuses.
+                  saveBlockedReason={step.model ? undefined : "Pick a model for this step first"}
+                />
+                {takesPrompt(step.model) && (
+                  <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12.5, cursor: "pointer" }}>
+                    <input
+                      type="checkbox"
+                      checked={step.usePreviousCaption}
+                      onChange={(e) => onChange({ usePreviousCaption: e.target.checked })}
+                    />
+                    Include previous caption
+                  </label>
+                )}
+                <textarea
+                  className="input"
+                  style={{ height: 80 }}
+                  value={step.customPrompt}
+                  onChange={(e) => onChange({ customPrompt: e.target.value })}
+                  placeholder="Optional additional instructions…"
+                />
+              </div>
+            </div>
+          )}
+
+          {!isStepWd14 && (
+            <div className="form-row">
+              <div className="lbl-col">
+                <h4>Target resolution</h4>
+                <p>Center-crop &amp; resize before inference.</p>
+              </div>
+              <ResolutionPicker
+                targetWidth={step.targetWidth}
+                targetHeight={step.targetHeight}
+                onChange={(w, h) => onChange({ targetWidth: w, targetHeight: h })}
+              />
+            </div>
+          )}
+
+          <div className="form-row">
+            <div className="lbl-col">
+              <h4>Existing captions</h4>
+              <p>How to handle images that already have a caption.</p>
+            </div>
+            <DelimiterControls
+              mode={step.delimiterMode}
+              delimiterParts={step.delimiterParts}
+              onChange={(m, parts) => onChange({ delimiterMode: m, delimiterParts: parts })}
+            />
+          </div>
+
+          <div className="form-row">
+            <div className="lbl-col">
+              <h4>Post-processing</h4>
+            </div>
+            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              {([
+                { label: "Strip refusal phrases", key: "stripRefusals" as const },
+                { label: "Strip thinking blocks", key: "stripThinking" as const },
+                { label: "Normalise underscores (word_word → word word)", key: "stripUnderscores" as const },
+                { label: "Strip hedging phrases", key: "stripHedges" as const },
+                { label: "Merge redundant tags (tag styles only)", key: "dedupeTags" as const },
+              ] as { label: string; key: keyof StepConfig }[]).map((opt) => (
+                <label key={opt.key} style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12.5, cursor: "pointer" }}>
+                  <input
+                    type="checkbox"
+                    checked={!!step[opt.key]}
+                    onChange={(e) => onChange({ [opt.key]: e.target.checked })}
+                  />
+                  {opt.label}
+                </label>
+              ))}
+            </div>
+          </div>
+
+          {stepProvider?.is_remote && (
+            <p style={{ fontSize: 11.5, color: "var(--warn)", margin: "0 0 8px" }}>
+              Remote API — images will be sent to {stepProvider.base_url}
+            </p>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

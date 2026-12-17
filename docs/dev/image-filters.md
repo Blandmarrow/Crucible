@@ -7,7 +7,7 @@ shared contract with seven consumers, which is why they live in their own file: 
 filter bar (`docs/dev/gallery/filters.md` § Gallery filters) and the detail view's boundary prefetch,
 which replays that same memo out of the stored nav context
 (`docs/dev/gallery/nav.md`), the Statistics page's bar click-through
-into `BucketPanel` (`docs/dev/statistics-panels.md`), the video frame-lineage deep link
+into `FilteredImagesModal` (`docs/dev/statistics-panels.md`), the video frame-lineage deep link
 (`docs/dev/video/ui.md`), the license filters shared with export
 (`docs/dev/provenance-api.md`, `docs/dev/export-licensing.md`), and the two endpoints in
 § The same filters over the whole result set below.
@@ -38,6 +38,9 @@ assuming.
 | `file_size_min` / `file_size_max` | `int` | `file_size_bytes` range (bytes), **both bounds inclusive**. A byte count is a whole number, so the Statistics click-through gets a half-open bar without an exclusive param: it sends `ceil(edge × 1 MiB) - 1` as the max (`mkFs` in `StatsPage.tsx`) |
 | `mp_min` / `mp_max` | `float` | `width × height` megapixel range, min **inclusive** / max **exclusive** |
 | `ar_min` / `ar_max` | `float` | Aspect ratio `width / height` range, min **inclusive** / max **exclusive** |
+| `short_side_max` | `int` | `min(width, height) < n`, **exclusive**. The health report's "below the target resolution" link (`docs/dev/analyst/health.md`) |
+| `scores_stale` | `bool` | `true` = only images whose scores predate an in-place pixel rewrite; `false` = only fresh ones (`docs/dev/quality/scores-stale.md`) |
+| `in_rejects` | `bool` | `true` = only images whose subfolder has a `rejects` segment at any depth; `false` = leave them out. `gate_flags.under_rejects()`, the SQL twin of the gate's Python segment test: `instr`, not `LIKE`, since SQLite's `LIKE` ignores case and `Rejects/` is not the gate's folder. The health report's flag findings link through it (`docs/dev/analyst/health.md`) |
 | `format_filter` | `str` | Exact `Image.format` match (e.g. `PNG`) |
 | `detection_label` | `str` | `EXISTS` subquery: only images that have at least one detection with `label ILIKE '%...%'` (substring — gallery search) |
 | `detection_label_exact` | `str` | Exact `Detection.label == value`; combined with the score params below into **one** `EXISTS` subquery so all conditions apply to the same detection row (Detections & Masks label bar click-through) |
@@ -50,6 +53,9 @@ assuming.
 | `license_missing` | `bool` | `true` = only images whose effective license is `""`; `false` = only images that have one. This is the Licenses panel's unlicensed click-through |
 | `label_filter` | `str` (JSON) | JSON-encoded **array** of label ids, the same encoding as `license_filter` and parsed by `utils.parse_id_list_param` (which deliberately is *not* `parse_license_filter_param` — that one also runs license normalization). Applied as a correlated `EXISTS` over `image_labels`, **never a join**: `/count` runs this same builder over `select(func.count(Image.id))`, so a join would count a two-label image twice. A blank entry is a **400**, for the `license_filter` reasoning, and so is a list of more than `MAX_LABEL_FILTER_IDS` (100) ids — under `label_match="all"` the id count is an expression-tree depth, and ~1,000 of them overflow SQLite's `SQLITE_MAX_EXPR_DEPTH` into an uncaught 500. See `docs/dev/labels/consumers.md` § Filters |
 | `label_match` | `str` | `"any"` (the default, one `EXISTS` with `label_id.in_(ids)`) or `"all"` (one `EXISTS` per id). A plain `str` rather than a `Literal`, so a bad value is a **400 from the shared validator** rather than a per-route 422 |
+| `caption_match` | `str` | The caption check: `no` (a current "no" verdict), `unchecked`, `stale` or `needs_check`, each requiring a caption. Built by `utils.caption_match_clause`, which the health counts share and which 400s an unknown value (the `label_match` pattern). See `docs/dev/analyst/caption-check.md` § The filter and the sort |
+| `look_for_run`, `look_for_answer` | `str` | A look-for run's answers: the images run `look_for_run` answered `look_for_answer` (`yes` by default, or `no`), as a correlated EXISTS. A bad answer, or one without a run, is a 400. See `docs/dev/analyst/look-for.md` § The gallery filter |
+| `content_group`, `content_typical` | `str` | A content group's images, or with `content_typical` its quarter nearest the centre (`most`) or farthest from it (`least`), as a correlated EXISTS tied to the image's dataset. A bad `content_typical`, or one without a group, is a 400; a group a regroup replaced matches nothing. See `docs/dev/analyst/content-groups.md` § The gallery filter |
 | `label_missing` | `bool` | `true` = only images carrying no label at all (`~exists`); `false` = only images that carry one — **`false` is a filter, not "no filter"**, which is why every client encoder omits it when unset. Combining `true` with a non-empty `label_filter` is a **400** — unsatisfiable, and a query that always returns zero rows is indistinguishable from a broken filter |
 | `caption_tokens_min` / `caption_tokens_max` | `int` | GPT-2 BPE token count range — **pure SQL** over the persisted `func.coalesce(Image.caption_token_count, 0)` column (`min` inclusive, `max` exclusive), so ordinary `ORDER BY`/`OFFSET`/`LIMIT` paging applies; no `tiktoken` in the request path. See `docs/dev/gallery/filters.md` § Gallery filters |
 

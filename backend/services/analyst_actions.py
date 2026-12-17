@@ -1,0 +1,2638 @@
+"""Analyst actions (M12 phase 4): the `crucible-actions` block at the end of a reply,
+parsed into actions the user confirms one by one. A confirmed action takes a snapshot
+first, so a bad one is a restore away, unless the user turned that off in Settings ->
+Analyst; the one that deletes files always does. See docs/dev/analyst/actions.md.
+
+The model names an action and a finding, nothing else: never a path, a filter or SQL
+(decision 21). The action's scope is the finding's own `filter_spec`, and the action
+calls the service the UI's own route calls, never a parallel path.
+
+The block is written by a model that may be small, so parsing is forgiving about form
+(case, list markers, a colon, `[[finding:id]]` around the id) and strict about meaning:
+an unknown action or finding, or a finding the action does not take, is dropped.
+"""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import contextvars
+import hashlib
+import json
+import logging
+import re
+from collections.abc import Awaitable, Callable, Iterator
+from dataclasses import dataclass, field
+from datetime import datetime
+
+from fastapi import HTTPException
+from sqlalchemy import and_, func, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from backend.models import BackgroundJob, Chat, ChatAction, ChatActionChange, ChatMessage, Image
+from backend.schemas.chat import ActionConfirm, ChoiceOptionOut, ChoiceOut
+from backend.schemas.health import Finding
+from backend.services import analyst_caption_edits as caption_edits
+from backend.services import health_service
+from backend.services.dataset_busy import busy, ensure_not_busy
+from backend.services.gate_flags import REJECTS_FOLDER
+from backend.utils import chunked, join_subfolder
+
+logger = logging.getLogger(__name__)
+
+JOB_TYPE = "analyst_action"
+
+# The block: the fence's info string, then everything to a closing fence at the start of
+# a line, or the end (a reply that never closed it). Shaped as `note_proposals.BLOCK_RE`.
+BLOCK_RE = re.compile(
+    r"```[ \t]*crucible-actions[ \t]*\r?\n(.*?)(?:^[ \t]*```|\Z)",
+    re.DOTALL | re.IGNORECASE | re.MULTILINE,
+)
+_LIST_MARKER = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+")
+# The most image numbers one line may name; more is a filter's job (batch D, ruling 2).
+MAX_SCOPE_IMAGES = 100
+# `[[finding:id]]`, `finding:id` or a bare id; the id as `health_service` writes them.
+_FINDING = r"(?:\[\[\s*finding\s*:\s*(?P<a>[a-z0-9_]+)\s*\]\]|finding\s*:\s*(?P<b>[a-z0-9_]+)|(?P<c>[a-z0-9_]+))"
+# `[[filter:3]]` or `filter:3`, a number the chat gave out (batch D, ruling 2).
+_FILTER = r"(?:\[\[\s*filter\s*:\s*(?P<f1>\d{1,6})\s*\]\]|filter\s*:\s*(?P<f2>\d{1,6}))"
+# `images:4,7,12` (or `image:4`, spaces allowed), or `[[image:4]] [[image:7]]`.
+# Between two numbers the separator is a comma or a space, **never nothing**: with an
+# optional separator `\d{1,6}` twice in a row can split one run of digits any number of
+# ways, and 101 numbers took minutes to refuse (found by this file's test, 2026-12-11).
+# Between chips it may be nothing, since the brackets mark where each ends. Neither puts
+# two runs of spaces side by side (see `_line_re`).
+_IMG_CHIP = r"\[\[\s*image\s*:\s*\d{1,6}\s*\]\]"
+_IMAGES = (rf"(?P<imgs>images?\s*:\s*\d{{1,6}}(?:(?:\s*,\s*|\s+)\d{{1,6}}){{0,{MAX_SCOPE_IMAGES - 1}}}"
+           rf"|{_IMG_CHIP}(?:\s*(?:,\s*)?{_IMG_CHIP}){{0,{MAX_SCOPE_IMAGES - 1}}})")
+# A quoted argument, straight or curly quotes, no quote or line break inside: a label
+# action's name, or a caption edit's texts (batch E). The second may be empty, `""`, for a
+# replacement that deletes. The 64 is the `chat_actions.arg`/`arg2` columns' width.
+
+
+def _arg(name: str, least: int) -> str:
+    return rf"[\"\u201c](?P<{name}>[^\"\u201c\u201d\r\n]{{{least},64}})[\"\u201d]"
+
+
+_ARG = _arg("arg", 1)
+_ARG2 = _arg("arg2", 0)
+# `all`: every image in the dataset (batch E, ruling 6), for an action that takes it.
+_ALL = r"(?P<all>all)"
+
+# One reply proposes a few actions, not a plan of work.
+MAX_ACTIONS = 5
+# A pending card's thumbnails; an image scope shows all of its (at most 100).
+SAMPLE_IDS = 12
+
+VERSIONING_OFF_MSG = ("Versioning is off, and this action takes a snapshot first. Turn versioning on in Settings, "
+                      "or turn off \"Take a snapshot before each action\" in Settings \u2192 Analyst.")
+VERSIONING_OFF_ALWAYS_MSG = ("Versioning is off, and this action always takes a snapshot first, since it deletes "
+                             "files. Turn versioning on in Settings.")
+SNAPSHOT_CHANGED_MSG = ("The snapshot setting has changed since the card was shown. "
+                        "Check whether a snapshot will be taken, and confirm again.")
+CHANGED_MSG = "This suggestion has changed since; reload the chat."
+STOPPED_MSG = "The action was stopped before it finished. Check its snapshot on the Versions page."
+STOPPED_NO_SNAPSHOT_MSG = ("The action was stopped before it finished, and it took no snapshot. "
+                           "Check what it changed.")
+STOPPED_EARLY_MSG = "The action was stopped before it changed anything. Nothing was done."
+INTERRUPTED_EARLY_MSG = "Crucible stopped before this action changed anything. Nothing was done."
+INTERRUPTED_NO_SNAPSHOT_MSG = ("Crucible stopped while this action was waiting or running, and it took no "
+                               "snapshot. Some of it may have been done; check what it changed.")
+IN_FLIGHT_MSG = ("An earlier action like this one still has a job waiting or running on this dataset. "
+                 "Confirm this one once that job has finished.")
+
+
+# --- The registry ----------------------------------------------------------------------
+
+
+@dataclass
+class Outcome:
+    """What an action's `execute` did. `status` follows the counts, not only exceptions
+    (PM-023): `partial` when some images failed or were in use."""
+    status: str  # done | partial | failed, or stale when nothing was left to act on
+    result: dict = field(default_factory=dict)
+    error: str | None = None
+    # How many images a `partial` left undone: its job's `failed_count` (`_note_partial`).
+    not_done: int = 0
+    # Caption sidecars an inline action's work rewrote, `(image path, text)`, written by
+    # `_run_inline` after every row is staged and just before its commit (batch E).
+    sidecars: list[tuple[str, str]] = field(default_factory=list)
+    # What those files held before, rewritten as a best effort when the write or the
+    # commit fails partway, so a file left ahead of its rolled-back row goes back.
+    sidecars_before: list[tuple[str, str]] = field(default_factory=list)
+
+
+@dataclass
+class Scope:
+    """What an action acts on (decision 21's batch D amendment, ruling 2): a finding, a
+    filter the chat numbered, images it numbered, or every image (`all`, batch E), plus
+    the action's quoted arguments (a label action's name; a caption edit's two texts). Resolved against the chat each time, so the numbers mean what
+    the chat gave out and an image gone since drops out.
+
+    Built from a row without resolving (`from_row`) it names itself for a title; only a
+    resolved one carries the finding, the spec or the image ids."""
+    kind: str  # finding | filter | images | all
+    finding_id: str | None = None
+    refs: dict | None = None
+    arg: str | None = None
+    arg2: str | None = None
+    finding: Finding | None = None
+    spec: dict | None = None
+    image_ids: list[str] | None = None
+    # Work an action did on this resolved scope in this request, reused by the count, the
+    # detail, the ids and the thumbnails (a caption edit's changes, batch E). Never stored.
+    cache: dict = field(default_factory=dict, repr=False, compare=False)
+
+    @classmethod
+    def from_row(cls, a: ChatAction) -> "Scope":
+        return cls(kind=a.scope_kind or "finding", finding_id=a.finding_id, refs=a.scope_refs, arg=a.arg,
+                   arg2=a.arg2)
+
+    def words(self) -> str:
+        """Crucible's words for the scope, never the model's: "filter 3", "images 4, 7 and 12"."""
+        if self.kind == "filter":
+            return f"filter {(self.refs or {}).get('filter')}"
+        if self.kind == "images":
+            ns = [str(n) for n in (self.refs or {}).get("images") or []]
+            return "image " + ns[0] if len(ns) == 1 else "images " + ", ".join(ns[:-1]) + " and " + ns[-1]
+        if self.kind == "all":
+            return "every image in the dataset"
+        return f"the finding {self.finding_id}"
+
+    def same_as(self, a: ChatAction) -> bool:
+        return (a.scope_kind or "finding") == self.kind and a.finding_id == self.finding_id \
+            and (a.scope_refs or None) == (self.refs or None) and a.arg == self.arg and a.arg2 == self.arg2
+
+
+@dataclass(frozen=True)
+class Action:
+    """One action the analyst can propose. A closed registry, like
+    `analyst_tools.TOOLS`: an action not in it is dropped by the parser and refused by
+    confirm.
+
+    - `findings`: the finding ids it takes; its scope is the finding's `filter_spec`.
+    - `prompt`: Crucible's words for the model, what the action does.
+    - `title(finding_id, n)`: the card's heading.
+    - `scope_count` / `scope_ids`: the images it would act on now, counted by the
+      action itself and never by `finding.count` (a duplicates finding counts groups).
+    - `choices`: what the card asks the user to pick, from options the server gives.
+    - `detail`: action-specific facts for the card (which checks a score runs), and
+      `notes`, sentences the card shows as they are. Pinned at confirm: the job runs
+      only what the card showed.
+    - `refusals`: why the action cannot run now, beside the ones every action shares
+      (versioning off, a busy dataset, the cap). Each leaves the card pending.
+    - `execute`: runs it on ids already resolved after the snapshot, with the choice
+      and the `detail` the user confirmed. When what it would do now differs from that
+      detail (a check the card did not list), it refuses rather than run it.
+    - `queues_job`: `execute` hands the work to a job of its own and returns. Its images
+      then still match the finding until that job reaches them, so a second action on
+      the finding is refused while the first is in flight (`_in_flight`).
+    - `snapshot`: "setting" takes one when the user's setting says so (on by default);
+      "always" takes one whatever it says, for the action that deletes files (ruling 5
+      of 2026-12-10); "never" for an action with its own `undo`, or for one that changes
+      no image (`changes_images` False: `look_for`). Decided by `_snapshot_plan` and
+      pinned at confirm.
+    - `scopes`: what a line may name (batch D, ruling 2). An action that takes only
+      `finding` gets the `Finding` in each callable, as before; one that takes more gets
+      the `Scope`, and its `title` is `title(scope, n)`.
+    - `clean_arg`: an action that takes a quoted argument cleans it at `store`; None
+      drops the line. `needs`: privacy categories that must be on for the prompt to
+      offer it (a label name is a tag, ruling 3).
+    - `inline`: runs inside confirm's request, with no job and no snapshot, for work of
+      milliseconds that the one-worker queue would hold behind a long job (ruling 3).
+    - `undo`: reverses exactly what the action recorded in `chat_action_changes`
+      (ruling 4); the card offers it once the action is `done`. It may return
+      `_sidecars`, which `undo()` writes just before its commit, as `Outcome.sidecars`.
+    - `clean_args`: an action that takes two quoted arguments (batch E) cleans both at
+      `store` instead of `clean_arg`; None drops the line. A line with a second argument
+      for an action without it is dropped.
+    - `arg_hint`: the prompt's sentence on how to write its arguments, with `{scope}` for
+      an example scope; `fold_args`: whether two lines whose arguments differ only in
+      case are one card (label names match whatever their case; caption text does not).
+    - `invalidates`: what the card refreshes after Confirm and Undo with no job ("labels"
+      or "captions"); "captions" also refreshes the dataset's stats after the commit.
+    """
+    name: str
+    findings: frozenset[str]
+    prompt: str
+    title: Callable[[str, int], str]
+    execute: Callable[..., Awaitable[Outcome]]
+    choices: Callable[[AsyncSession, str, Finding], Awaitable[list[ChoiceOut]]] | None = None
+    detail: Callable[[AsyncSession, str, Finding], Awaitable[dict]] | None = None
+    scope_count: Callable[[AsyncSession, str, Finding], Awaitable[int]] | None = None
+    scope_ids: Callable[[AsyncSession, str, Finding], Awaitable[list[str]]] | None = None
+    refusals: Callable[[AsyncSession, str, Finding], Awaitable[list[str]]] | None = None
+    queues_job: bool = False
+    snapshot: str = "setting"
+    scopes: frozenset[str] = frozenset({"finding"})
+    clean_arg: Callable[[AsyncSession, str], Awaitable[str | None]] | None = None
+    needs: frozenset[str] = frozenset()
+    inline: bool = False
+    undo: Callable[..., Awaitable[dict]] | None = None
+    # (choice key, value) that overwrites the originals, for which the card asks about the
+    # snapshot when the setting is off (`_snapshot_options`); with `snapshot="setting"`.
+    asks: tuple[str, str] | None = None
+    clean_args: Callable[[AsyncSession, str, str | None], Awaitable[tuple[str, str] | None]] | None = None
+    arg_hint: str = ""
+    fold_args: bool = True
+    invalidates: str | None = None
+    # False for an action that changes no image (`look_for`, batch G2c): with no snapshot
+    # and no Undo, the card says why, rather than blaming the user's setting.
+    changes_images: bool = True
+
+    @property
+    def scoped(self) -> bool:
+        """Takes more than a finding, so its callables get the `Scope`."""
+        return self.scopes != frozenset({"finding"})
+
+    def _x(self, s: Scope):
+        return s if self.scoped else s.finding
+
+    def title_for(self, s: Scope, n: int) -> str:
+        return self.title(s, n) if self.scoped else self.title(s.finding_id, n)
+
+    async def count(self, db: AsyncSession, dataset_id: str, s: Scope) -> int:
+        return await (self.scope_count or _filter_count)(db, dataset_id, self._x(s))
+
+    async def ids(self, db: AsyncSession, dataset_id: str, s: Scope) -> list[str]:
+        return await (self.scope_ids or _filter_ids)(db, dataset_id, self._x(s))
+
+    async def choices_for(self, db: AsyncSession, dataset_id: str, s: Scope) -> list[ChoiceOut]:
+        return await self.choices(db, dataset_id, self._x(s)) if self.choices else []
+
+    async def detail_for(self, db: AsyncSession, dataset_id: str, s: Scope) -> dict:
+        detail = await self.detail(db, dataset_id, self._x(s)) if self.detail else {}
+        if self.scoped:
+            # Exactly which images, as the file actions pin theirs: a filter's count can
+            # stay the same while its images change, and the work must be on the images
+            # the card showed.
+            detail = {**detail, "scope_key": _ids_key(await self.ids(db, dataset_id, s))}
+        return detail
+
+    async def refusals_for(self, db: AsyncSession, dataset_id: str, s: Scope) -> list[str]:
+        return await self.refusals(db, dataset_id, self._x(s)) if self.refusals else []
+
+
+# --- Scope -------------------------------------------------------------------------------
+# The filter builder lives in the images router and is imported late, as
+# `analyst_tools._sample_captions` does: nothing moves out of `images.py` (decision 21's
+# amendment of 2026-11-19).
+
+
+def _spec(x: Finding | Scope) -> dict:
+    if isinstance(x, Scope):
+        return dict(x.spec or {}) if x.finding is None else x.finding.filter_spec.model_dump(exclude_none=True)
+    return x.filter_spec.model_dump(exclude_none=True)
+
+
+def _params(dataset_id: str, x: Finding | Scope):
+    from backend.schemas.image import ImageIdsParams
+
+    return ImageIdsParams(dataset_id=dataset_id, **_spec(x))
+
+
+def _filtered(query, dataset_id: str, f: Finding | Scope):
+    from backend.routers.images import _apply_image_filters
+
+    return _apply_image_filters(query, _params(dataset_id, f))
+
+
+async def _filter_count(db: AsyncSession, dataset_id: str, f: Finding | Scope) -> int:
+    if isinstance(f, Scope) and f.kind == "images":
+        return len(f.image_ids or [])
+    return int(await db.scalar(_filtered(select(func.count(Image.id)), dataset_id, f)) or 0)
+
+
+async def _filter_ids(db: AsyncSession, dataset_id: str, f: Finding | Scope) -> list[str]:
+    from backend.routers.images import _ordered_ids_query
+
+    if isinstance(f, Scope) and f.kind == "images":
+        return list(f.image_ids or [])
+    return list((await db.execute(_ordered_ids_query(_params(dataset_id, f)))).scalars().all())
+
+
+def _cap() -> int:
+    from backend.routers.images import SELECT_ALL_ID_CAP
+
+    return SELECT_ALL_ID_CAP
+
+
+def _plural(n: int, word: str = "image") -> str:
+    return f"{n} {word}{'' if n == 1 else 's'}"
+
+
+# --- score -------------------------------------------------------------------------------
+
+# The Score images picker's names (`frontend/src/constants/aestheticModels.ts`), in its
+# order. The server gives the options, so the card cannot offer a model the job refuses.
+AESTHETIC_OPTIONS = (
+    ("laion", "LAION (CLIP ViT-L/14)"),
+    ("v2_5", "Aesthetic Predictor V2.5 (SigLIP)"),
+)
+# The check names the score job's own label uses, in the job's order.
+_CHECK_ORDER = ("technical", "aesthetic", "watermark", "nsfw")
+
+
+async def _score_checks(db: AsyncSession, dataset_id: str, f: Finding) -> list[str]:
+    """The checks a score action runs for `f` (the user's ruling of 2026-12-05).
+
+    An unscored finding runs the check that fills it. Stale scores run every check that
+    wrote a score the scope holds, since an image loses its stale mark only when every
+    score it holds is measured again in one job (`docs/dev/quality/scores-stale.md`
+    § The clear predicate); with none held, the technical check alone, since any
+    measurement clears an image with no scores."""
+    if f.id == "unscored_aesthetic":
+        return ["aesthetic"]
+    if f.id == "unscored_technical":
+        return ["technical"]
+    from backend.routers.quality import _TECHNICAL_SCORE_COLUMNS
+
+    technical = func.coalesce(*(getattr(Image, c) for c in sorted(_TECHNICAL_SCORE_COLUMNS)))
+    row = (await db.execute(_filtered(select(
+        func.count(technical), func.count(Image.aesthetic_score),
+        func.count(Image.watermark_score), func.count(Image.nsfw_score),
+    ), dataset_id, f))).one()
+    held = {"technical": row[0], "aesthetic": row[1], "watermark": row[2], "nsfw": row[3]}
+    checks = [c for c in _CHECK_ORDER if held[c]]
+    return checks or ["technical"]
+
+
+async def _aesthetic_split(db: AsyncSession, dataset_id: str, f: Finding) -> dict[str, int]:
+    """How many images in the scope each aesthetic model scored, largest first."""
+    rows = (await db.execute(_filtered(
+        select(Image.aesthetic_model, func.count(Image.id)).where(Image.aesthetic_score.isnot(None)),
+        dataset_id, f,
+    ).group_by(Image.aesthetic_model))).all()
+    return dict(sorted(((m or "unknown", int(n)) for m, n in rows), key=lambda kv: (-kv[1], kv[0])))
+
+
+async def _score_choices(db: AsyncSession, dataset_id: str, f: Finding) -> list[ChoiceOut]:
+    if "aesthetic" not in await _score_checks(db, dataset_id, f):
+        return []
+    valid = [v for v, _ in AESTHETIC_OPTIONS]
+    default = note = None
+    if f.id == "stale_scores":
+        # Pre-select the model most of the scope already used (the user's ruling of
+        # 2026-12-05). A marker no picker offers (`laion_gelu`) is shown, never chosen.
+        split = await _aesthetic_split(db, dataset_id, f)
+        default = next((m for m in split if m in valid), None)
+        if split:
+            note = "Scored now with " + ", ".join(f"{n} {m}" for m, n in split.items()) + "."
+    return [ChoiceOut(
+        key="aesthetic_model", label="Aesthetic model",
+        options=[ChoiceOptionOut(value=v, label=label) for v, label in AESTHETIC_OPTIONS],
+        default=default, note=note,
+    )]
+
+
+async def _score_detail(db: AsyncSession, dataset_id: str, f: Finding) -> dict:
+    return {"checks": await _score_checks(db, dataset_id, f)}
+
+
+async def _score_execute(
+    db: AsyncSession, dataset_id: str, f: Finding, ids: list[str], choice: dict, *,
+    action_id: int, confirmed: dict,
+) -> Outcome:
+    """Queue the score job the Quality page's Score images button queues, on exactly
+    `ids`, running the checks the card listed. The queue has one worker, so this never
+    waits for it: the action is done when the job is queued, and the card follows the job.
+
+    The checks are worked out again here, on the scope the snapshot saw. If they differ
+    from the ones confirmed (the images gained a watermark score, or an aesthetic score
+    when the card asked for no model), nothing runs: each check loads a model, and the
+    user agreed to a list (the user's rulings 2 and 4)."""
+    from backend.routers.quality import ScoreRequest, start_score_job
+
+    checks = await _score_checks(db, dataset_id, f)
+    model = choice.get("aesthetic_model")
+    if checks != confirmed.get("checks") or ("aesthetic" in checks and model is None):
+        return Outcome("failed", error="The images changed after you confirmed, so scoring them now needs "
+                                       f"other checks ({', '.join(checks)}). Nothing was scored; ask again.")
+    body = ScoreRequest(
+        dataset_id=dataset_id, image_ids=ids,
+        run_technical="technical" in checks, run_aesthetic="aesthetic" in checks,
+        aesthetic_model=model or "laion",
+        run_watermark="watermark" in checks, run_nsfw="nsfw" in checks,
+    )
+    res = await start_score_job(db, body, label_prefix="Analyst: ", extra_config={"analyst_action_id": action_id})
+    if res.get("job_id") is None:
+        # None of the ids was left: deleted since the snapshot.
+        return Outcome("stale", error="None of the images was left to score by the time the action ran.")
+    return Outcome("done", result={"images": len(ids), "checks": checks, "score_job_id": res.get("job_id"),
+                                   "aesthetic_model": model if "aesthetic" in checks else None})
+
+
+def _score_title(finding_id: str, n: int) -> str:
+    if finding_id == "stale_scores":
+        return f"Re-score {_plural(n, 'image')} with stale scores"
+    kind = "aesthetic" if finding_id == "unscored_aesthetic" else "technical"
+    return f"Score {_plural(n, 'image')} with no {kind} score"
+
+
+def _ids_key(*id_lists) -> str:
+    """A short fingerprint of exactly which images, for a `detail`: counts can stay the
+    same while the images change (a re-scan between confirm and the job regroups the
+    duplicates), and the job must act on the images the card's numbers were about."""
+    h = hashlib.sha256()
+    for ids in id_lists:
+        h.update(",".join(sorted(ids)).encode())
+        h.update(b"|")
+    return h.hexdigest()[:16]
+
+
+def _changed(verb: str) -> Outcome:
+    return Outcome("failed", error=f"The images changed after you confirmed, so this is no longer what the card "
+                                   f"showed. Nothing was {verb}; ask again.")
+
+
+# --- move_to_rejects -------------------------------------------------------------------
+# The user's rulings 7 and 8 of 2026-12-06: an image is filed under `rejects/<its own
+# folder>`, the shape the run gate files under, and flagged `gate_rejected` as the gate
+# flags its rejects, so an export and a folder's kept count leave it out. Subfolders are
+# database labels, so no file moves and nothing is deleted.
+
+# The card's words for each flag finding: (one, many).
+_REJECT_WORDS: dict[str, tuple[str, str]] = {
+    "blurry": ("blurry image", "blurry images"),
+    "noisy": ("noisy image", "noisy images"),
+    "uniform": ("near-uniform image", "near-uniform images"),
+    "watermarked": ("watermarked image", "watermarked images"),
+    "nsfw": ("image flagged NSFW", "images flagged NSFW"),
+    "ai_artifacts": ("image with AI artifacts", "images with AI artifacts"),
+}
+
+
+def _rejects_title(finding_id: str, n: int) -> str:
+    one, many = _REJECT_WORDS.get(finding_id, ("flagged image", "flagged images"))
+    return f"Move {n} {one if n == 1 else many} to rejects/"
+
+
+async def _rejects_folders(db: AsyncSession, dataset_id: str, f: Finding) -> dict[str, int]:
+    """Where the scope's images would be filed, with how many go to each."""
+    rows = (await db.execute(
+        _filtered(select(Image.subfolder, func.count(Image.id)), dataset_id, f).group_by(Image.subfolder)
+    )).all()
+    out: dict[str, int] = {}
+    for sub, n in rows:
+        target = join_subfolder(REJECTS_FOLDER, sub or "")
+        out[target] = out.get(target, 0) + int(n)
+    return dict(sorted(out.items()))
+
+
+async def _rejects_detail(db: AsyncSession, dataset_id: str, f: Finding) -> dict:
+    folders = await _rejects_folders(db, dataset_id, f)
+    shown = ", ".join(f"{t}/" for t in list(folders)[:3]) + (", …" if len(folders) > 3 else "")
+    where = (f"Files them in {shown}" if len(folders) <= 1
+             else f"Files them in {len(folders)} folders ({shown})")
+    return {
+        "folders": folders,
+        "ids_key": _ids_key(await _filter_ids(db, dataset_id, f)),
+        "notes": [f"{where}, so each image keeps its own folder inside {REJECTS_FOLDER}/, and flags them so an "
+                  "export and a folder's kept count leave them out. No file is moved or deleted."],
+    }
+
+
+async def _rejects_execute(
+    db: AsyncSession, dataset_id: str, f: Finding, ids: list[str], choice: dict, *,
+    action_id: int, confirmed: dict,
+) -> Outcome:
+    """Flag and file `ids` as the gate files its rejects (`run_gate.apply_gate`): every
+    move staged with `commit=False`, then one commit, so the action moves all of them or
+    none. `clear_gate_flags=False`, as the gate passes it: the flags just set are on
+    images still outside `rejects/` until the last move is staged."""
+    from backend.services.dataset_service import refresh_stats
+    from backend.services.image_move import move_to_subfolder
+
+    if await _rejects_detail(db, dataset_id, f) != confirmed:
+        return _changed("moved")
+    reason = health_service.FLAG_FINDING_KEYS[f.id]
+    by_target: dict[str, list[str]] = {}
+    for chunk in chunked(ids):
+        images = (await db.execute(
+            select(Image).where(Image.id.in_(chunk), Image.dataset_id == dataset_id)
+        )).scalars().all()
+        for img in images:
+            flags = dict(img.quality_flags or {})
+            reasons = [r for r in (flags.get("gate_reasons") or []) if r != reason] + [reason]
+            # Copied and reassigned: an in-place edit of a loaded JSON value is not seen
+            # as a change, and the UPDATE would be skipped (CLAUDE.md).
+            img.quality_flags = {**flags, "gate_rejected": True, "gate_reasons": reasons}
+            by_target.setdefault(join_subfolder(REJECTS_FOLDER, img.subfolder or ""), []).append(img.id)
+    moved = 0
+    for target, target_ids in sorted(by_target.items()):
+        res = await move_to_subfolder(db, target_ids, target, rename_on_move=False, commit=False,
+                                      clear_gate_flags=False)
+        moved += res["moved"]
+    await db.commit()
+    try:
+        # `move_to_subfolder` leaves the stats to its caller.
+        await refresh_stats(db, dataset_id)
+    except Exception:
+        logger.warning("analyst action %s: refreshing stats after the move failed", action_id, exc_info=True)
+    if not moved:
+        return Outcome("stale", error="None of the images was left to move by the time the action ran.")
+    return Outcome("done", result={
+        "moved": moved, "folders": sorted(by_target),
+        "summary": f"Moved {_plural(moved, 'image')} to {REJECTS_FOLDER}/ and flagged them.",
+    })
+
+
+# --- delete_duplicate_copies -----------------------------------------------------------
+# The user's ruling 6 of 2026-12-06: the survivor of each group is a card choice, Keep
+# best or Keep first, the Quality page's two bulk buttons, with their rules (QualityPage's
+# `bulkPlans` and `rankForKeepBest`): Keep best ranks by aesthetic score, unscored last,
+# and skips a group with nothing scored or scored by two models. The groups come from the
+# route the Quality page reads, and the delete goes through the route its buttons call.
+
+
+@dataclass
+class _DupPlan:
+    groups: int = 0
+    rootless: int = 0
+    first: tuple[list[str], list[str]] = ((), ())  # keep ids, delete ids
+    best: tuple[list[str], list[str]] = ((), ())
+    best_groups: int = 0
+    # Roots Keep best deletes, where a copy scored higher: the finding's filter (and so
+    # Show images) lists only the flagged copies, so the card says so.
+    best_roots_deleted: int = 0
+    skipped_unscored: int = 0
+    skipped_mixed: int = 0
+    same_source: int = 0
+    edited: int = 0
+
+
+def _rank_best(group: list[dict]) -> list[dict]:
+    """`QualityPage.rankForKeepBest`: score descending, unscored last in their order.
+    Stable, as the page's sort is."""
+    return sorted(group, key=lambda m: (m["aesthetic_score"] is None, -(m["aesthetic_score"] or 0.0)))
+
+
+# The plans one `_one_scan` block has worked out, by dataset; None outside a block.
+_dup_plans: contextvars.ContextVar[dict[str, _DupPlan] | None] = contextvars.ContextVar("_dup_plans", default=None)
+
+
+@contextlib.contextmanager
+def _one_scan() -> Iterator[None]:
+    """Inside the block, `_dup_plan` scans a dataset's duplicate groups once and hands the
+    same plan to every caller. A card's choices, detail and refusals each ask for it, and
+    without this one preview ran the whole group scan three times, and a confirm three
+    more.
+
+    Only for code that changes no duplicate in between: a preview, a confirm up to its
+    queued job, and the job's reads before its delete. The plan is dropped with the
+    block, never kept on the session, so the next request scans again."""
+    if _dup_plans.get() is not None:
+        yield  # an outer block already holds the plans
+        return
+    token = _dup_plans.set({})
+    try:
+        yield
+    finally:
+        _dup_plans.reset(token)
+
+
+async def _dup_plan(db: AsyncSession, dataset_id: str) -> _DupPlan:
+    held = _dup_plans.get()
+    if held is not None and dataset_id in held:
+        return held[dataset_id]
+    plan = await _scan_dup_plan(db, dataset_id)
+    if held is not None:
+        held[dataset_id] = plan
+    return plan
+
+
+async def _scan_dup_plan(db: AsyncSession, dataset_id: str) -> _DupPlan:
+    from backend.routers.quality import get_duplicates
+
+    groups = (await get_duplicates(dataset_id, db))["groups"]
+    plan = _DupPlan(groups=len(groups))
+    first_keep, first_del, best_keep, best_del = [], [], [], []
+    for g in groups:
+        if not any(m["kept"] for m in g):
+            plan.rootless += 1
+        first_keep.append(g[0]["id"])
+        first_del += [m["id"] for m in g[1:]]
+        video = g[0]["source_video_id"]
+        if video and all(m["source_video_id"] == video for m in g):
+            plan.same_source += 1
+        if not any(m["aesthetic_score"] is not None for m in g):
+            plan.skipped_unscored += 1
+        elif len({m["aesthetic_model"] for m in g if m["aesthetic_model"]}) > 1:
+            plan.skipped_mixed += 1
+        else:
+            ranked = _rank_best(g)
+            best_keep.append(ranked[0]["id"])
+            best_del += [m["id"] for m in ranked[1:]]
+            plan.best_roots_deleted += sum(1 for m in ranked[1:] if m["kept"])
+            plan.best_groups += 1
+    plan.first = (first_keep, first_del)
+    plan.best = (best_keep, best_del)
+    members = first_keep + first_del
+    for chunk in chunked(members):
+        plan.edited += int(await db.scalar(
+            select(func.count(Image.id)).where(Image.id.in_(chunk), Image.scores_stale == True)  # noqa: E712
+        ) or 0)
+    return plan
+
+
+def _groups(n: int) -> str:
+    return _plural(n, "group")
+
+
+async def _dup_choices(db: AsyncSession, dataset_id: str, f: Finding) -> list[ChoiceOut]:
+    plan = await _dup_plan(db, dataset_id)
+    first = ChoiceOptionOut(value="first", label=f"Keep first: delete {_plural(len(plan.first[1]), 'image')} "
+                                                 f"in {_groups(plan.groups)}")
+    skipped = plan.skipped_unscored + plan.skipped_mixed
+    if not plan.best_groups:
+        return [ChoiceOut(
+            key="keep", label="Which image each group keeps", options=[first], default="first",
+            note="Keep best needs an aesthetic score from one model, and no group has one. "
+                 "Keep first keeps the image the scan saw first.",
+        )]
+    best = ChoiceOptionOut(value="best", label=f"Keep best: delete {_plural(len(plan.best[1]), 'image')} "
+                                               f"in {_groups(plan.best_groups)}"
+                                               + (f", skip {skipped}" if skipped else ""))
+    why = []
+    if plan.skipped_unscored:
+        why.append(f"{_groups(plan.skipped_unscored)} with nothing scored")
+    if plan.skipped_mixed:
+        why.append(f"{_groups(plan.skipped_mixed)} scored by two aesthetic models")
+    note = "Keep best keeps each group's highest aesthetic score"
+    note += f", and skips {' and '.join(why)}." if why else "."
+    note += " Keep first keeps the image the scan saw first."
+    return [ChoiceOut(key="keep", label="Which image each group keeps", options=[best, first],
+                      default="best", note=note)]
+
+
+async def _dup_detail(db: AsyncSession, dataset_id: str, f: Finding) -> dict:
+    plan = await _dup_plan(db, dataset_id)
+    notes = ["Deletes the image files. The snapshot keeps them, so a restore brings them back."]
+    if plan.same_source:
+        notes.append(f"{_groups(plan.same_source)} {'is' if plan.same_source == 1 else 'are'} frames of one "
+                     "video. Frames of a held shot can look alike without being duplicates; check with Show images.")
+    if plan.best_roots_deleted:
+        n = plan.best_roots_deleted
+        notes.append(f"Keep best also deletes {_plural(n, 'image')} the scan kept, where a copy scored higher; "
+                     "Show images lists the copies only.")
+    if plan.edited:
+        notes.append(f"{_plural(plan.edited, 'image')} in these groups {'was' if plan.edited == 1 else 'were'} "
+                     "edited after being scored, so the grouping may be out of date. The technical check on "
+                     "Score images scans for duplicates again.")
+    return {
+        "groups": plan.groups,
+        "keep_first": {"delete": len(plan.first[1]), "ids_key": _ids_key(*plan.first)},
+        "keep_best": {"delete": len(plan.best[1]), "groups": plan.best_groups,
+                      "skipped_unscored": plan.skipped_unscored, "skipped_mixed": plan.skipped_mixed,
+                      "ids_key": _ids_key(*plan.best)},
+        "notes": notes,
+    }
+
+
+def _rootless_msg(n: int) -> str:
+    return (f"{_groups(n)} lost the image the scan kept, so which copy to keep is unknown. Scan for duplicates "
+            "again first: run the technical check on Score images.")
+
+
+async def _dup_refusals(db: AsyncSession, dataset_id: str, f: Finding) -> list[str]:
+    plan = await _dup_plan(db, dataset_id)
+    return [_rootless_msg(plan.rootless)] if plan.rootless else []
+
+
+async def _dup_execute(
+    db: AsyncSession, dataset_id: str, f: Finding, ids: list[str], choice: dict, *,
+    action_id: int, confirmed: dict,
+) -> Outcome:
+    """Resolve every group through `quality.resolve_duplicates`, the route the Quality
+    page's Keep best and Keep first call, keeping one image per group. A file in use or
+    one that would not delete is kept, and so is its group (`resolve_duplicates`)."""
+    from backend.routers.quality import DuplicateResolve, resolve_duplicates
+
+    with _one_scan():
+        if await _dup_detail(db, dataset_id, f) != confirmed:
+            return _changed("deleted")
+        plan = await _dup_plan(db, dataset_id)
+    if plan.rootless:
+        return Outcome("failed", error=_rootless_msg(plan.rootless) + " Nothing was deleted.")
+    mode = choice.get("keep", "first")
+    keep, delete = plan.best if mode == "best" else plan.first
+    if not delete:
+        return Outcome("stale", error="No group was left to resolve by the time the action ran.")
+    res = await resolve_duplicates(DuplicateResolve(keep_ids=list(keep), delete_ids=list(delete)), db)
+    deleted, in_use, failed = int(res["deleted"]), int(res["in_use"]), int(res["failed"])
+    groups = plan.best_groups if mode == "best" else plan.groups
+    result = {"deleted": deleted, "in_use": in_use, "failed": failed, "keep": mode, "groups": groups,
+              "summary": f"Deleted {_plural(deleted, 'image')} in {_groups(groups)}, keeping the "
+                         f"{'best' if mode == 'best' else 'first'} of each."}
+    if deleted == len(delete):
+        return Outcome("done", result=result)
+    error = _dup_shortfall(len(delete), deleted, in_use, failed)
+    return Outcome("partial" if deleted else "failed", result=result, error=error, not_done=len(delete) - deleted)
+
+
+def _dup_shortfall(planned: int, deleted: int, in_use: int, failed: int) -> str:
+    """Why fewer were deleted than planned. `resolve_duplicates` keeps a file in use or
+    one that would not delete, and skips a row already gone without counting it."""
+    gone = max(planned - deleted - in_use - failed, 0)
+    bits = [b for n, b in ((in_use, f"{in_use} in use"), (failed, f"{failed} would not delete"),
+                           (gone, f"{gone} already gone")) if n]
+    head = f"Deleted {deleted} of {planned}." if deleted else "Nothing was deleted."
+    tail = " Those files are kept." if in_use or failed else ""
+    return f"{head} Not deleted: {', '.join(bits)}.{tail}"
+
+
+def _dup_title(finding_id: str, n: int) -> str:
+    return f"Delete duplicates, keeping one image per group ({n} {'copy' if n == 1 else 'copies'} found)"
+
+
+# --- caption_uncaptioned ---------------------------------------------------------------
+# The user's rulings 10 to 13 of 2026-12-06: the job runs the Captioning page's saved
+# setup (`caption_setup`), with ruling 10's overrides; the model is a card choice from the
+# server's list, started on the saved model; and a remote or billed provider gets a
+# warning on the card and nothing more.
+
+_PROMPT_SHOWN = 80
+_CLEANUPS = (
+    ("strip_refusals", "strip refusals"), ("strip_thinking", "strip thinking"),
+    ("strip_underscores", "replace underscores"), ("strip_hedges", "strip hedges"),
+    ("dedupe_tags", "remove duplicate tags"),
+)
+
+
+def _caption_title(finding_id: str, n: int) -> str:
+    return f"Caption {_plural(n, 'image')} with no caption"
+
+
+def _option_note(model: str, setup) -> str:
+    from backend.services.caption_setup import prompt_styles, style_for, takes_prompt
+
+    if model.startswith("wd14:"):
+        note = f"Writes tags at threshold {setup.wd14_threshold:g}."
+    else:
+        style, changed = style_for(model, setup)
+        note = f"Style: {style}" + (f", since it has no {setup.style} style." if changed else ".")
+        if (model.startswith(("ollama:", "openai_compat:")) and not setup.custom_prompt
+                and style not in prompt_styles(model)):
+            note += f" It has no {style} prompt, so it is asked with the detailed one."
+    if setup.custom_prompt and not takes_prompt(model):
+        note += " It takes no prompt, so your saved prompt is not used."
+    return note
+
+
+def _option_warning(o) -> str | None:
+    from backend.services.caption_setup import provider_warning
+
+    return provider_warning(o.is_remote, o.is_billed, o.host)
+
+
+async def _caption_choices(db: AsyncSession, dataset_id: str, f: Finding) -> list[ChoiceOut]:
+    from backend.services.caption_setup import model_options, read_setup, saved_value
+
+    setup = await read_setup(db)
+    options = await model_options(db, setup)
+    default = saved_value(setup, options)
+    note = None
+    if setup.model and default is None:
+        note = f"Your saved model ({setup.model}) is not available now, so pick one."
+    return [ChoiceOut(
+        key="model", label="Captioning model",
+        options=[ChoiceOptionOut(value=o.value, label=o.label, note=_option_note(o.value, setup),
+                                 warning=_option_warning(o)) for o in options],
+        default=default, note=note,
+    )]
+
+
+async def _caption_detail(db: AsyncSession, dataset_id: str, f: Finding) -> dict:
+    from backend.services.caption_setup import model_options, providers_key, read_setup
+
+    setup = await read_setup(db)
+    # The providers' warnings are pinned with the setup (ruling 13): see `providers_key`.
+    pkey = providers_key(await model_options(db, setup))
+    if setup.saved:
+        parts = []
+        if setup.custom_prompt:
+            prompt = " ".join(setup.custom_prompt.split())
+            shown = prompt if len(prompt) <= _PROMPT_SHOWN else prompt[:_PROMPT_SHOWN - 1] + "…"
+            parts.append(f"your prompt “{shown}”")
+        cleanups = [label for key, label in _CLEANUPS if getattr(setup, key)]
+        if cleanups:
+            parts.append("clean-up: " + ", ".join(cleanups))
+        if setup.target_width and setup.target_height:
+            parts.append(f"images sized to {setup.target_width}×{setup.target_height} first")
+        notes = ["Captions them with your saved setup from the Captioning page"
+                 + (f": {'; '.join(parts)}." if parts else ".")]
+        if setup.extra_steps:
+            notes.append(f"Your saved setup has {_plural(setup.extra_steps, 'more step')}; only step 1 runs here.")
+    else:
+        notes = ["Nothing is saved on the Captioning page, so the caption job's defaults apply."]
+    if setup.ignored:
+        notes.append(f"Part of your saved setup could not be read ({', '.join(setup.ignored)}), "
+                     "so the defaults stand in for it.")
+    return {"setup": setup.pinned(), "providers_key": pkey, "notes": notes}
+
+
+async def _caption_execute(
+    db: AsyncSession, dataset_id: str, f: Finding, ids: list[str], choice: dict, *,
+    action_id: int, confirmed: dict,
+) -> Outcome:
+    """Queue the caption job the Captioning page queues, on exactly `ids`, with the saved
+    setup the card showed and the model it picked. As with `score`, the action is done
+    once the job is queued, and the card follows the job.
+
+    Never an empty id list: `start_caption_job` widens one to the whole dataset."""
+    from backend.routers.captioning import CaptionJobRequest, start_caption_job
+    from backend.services.caption_setup import model_options, read_setup, request_fields
+
+    if not ids:
+        return Outcome("stale", error="No images were left to caption by the time the action ran.")
+    if await _caption_detail(db, dataset_id, f) != confirmed:
+        return Outcome("failed", error="Your Captioning page setup or a provider's settings changed after you "
+                                       "confirmed, so this is no longer what the card showed. Nothing was "
+                                       "captioned; ask again.")
+    setup = await read_setup(db)
+    options = {o.value: o for o in await model_options(db, setup)}
+    model = choice.get("model")
+    if model not in options:
+        return Outcome("failed", error="The model you picked is no longer offered (Ollama stopped, or the provider "
+                                       "changed). Nothing was captioned; ask again.")
+    body = CaptionJobRequest(dataset_id=dataset_id, image_ids=ids, **request_fields(setup, model))
+    res = await start_caption_job(db, body, label_prefix="Analyst: ",
+                                  extra_config={"analyst_action_id": action_id})
+    if res.get("job_id") is None:
+        return Outcome("stale", error="None of the images was still without a caption by the time the action ran.")
+    return Outcome("done", result={"images": len(ids), "model": options[model].label,
+                                   "caption_job_id": res["job_id"]})
+
+
+# --- check_captions --------------------------------------------------------------------
+# Phase 5b-4 (docs/dev/analyst/caption-check-job.md, caption-check-panel.md): the caption check the Captioning page's
+# panel runs, on the finding's images. The model is a card choice from the providers that
+# may receive images and the models that passed their logprobs probe; the user's ruling 15
+# of 2026-12-08 starts the card on the configuration most of the dataset's current
+# verdicts came from, so the new verdicts compare with them, else on the measured one.
+
+
+@dataclass(frozen=True)
+class _CheckOption:
+    value: str
+    label: str
+    provider_id: str
+    model: str
+    config: str  # the `caption_match_model` its verdicts will carry
+    measured: bool
+    warning: str | None
+    local: bool  # neither remote nor billed: preferred when two options are otherwise alike
+    pin: tuple
+
+    @property
+    def same(self) -> str:
+        return _model_and_side(self.config)
+
+
+# `config_label`'s thinking part. A model probed with thinking off can still think on some
+# images, and the job then labels that verdict thinking on (caption-check-job.md § The job):
+# one option makes both labels, so ruling 15's match reads a verdict by model and side.
+_THINKING_PART = re.compile(r" · thinking (?:on|off)(?= · |$)")
+
+
+def _model_and_side(config: str) -> str:
+    return _THINKING_PART.sub("", config)
+
+
+def _check_title(finding_id: str, n: int) -> str:
+    return f"Check {_plural(n, 'caption')} against {'its image' if n == 1 else 'their images'}"
+
+
+async def _check_options(db: AsyncSession) -> tuple[list[_CheckOption], int]:
+    """The card's options, one per provider and passed model, in the panel's order; and
+    how many providers were left out for not sending images. `check_options` lists failed
+    and unprobed models too, for the panel to show; only a passed one can run."""
+    from backend.services.caption_check import check_options, config_label
+
+    out = await check_options(db)
+    options = [
+        _CheckOption(
+            value=f"{p.id}:{m.model}", label=f"{p.name} · {m.model}", provider_id=p.id, model=m.model,
+            config=config_label(m.model, m.thinking == "on", p.side), measured=m.measured,
+            warning=p.warning, local=not (p.is_remote or p.is_billed), pin=(p.id, p.host, p.is_remote, p.is_billed, p.side, m.model, m.thinking),
+        )
+        for p in out.providers for m in p.models if m.ok
+    ]
+    return options, out.images_off
+
+
+async def _verdict_split(db: AsyncSession, dataset_id: str) -> dict[str, int]:
+    """How many of the dataset's current verdicts each model and image side made, largest
+    first, thinking on or off counted together (`_model_and_side`). Current as the filter
+    reads it: a caption, and a hash that still matches."""
+    rows = (await db.execute(
+        select(Image.caption_match_model, func.count(Image.id))
+        .where(Image.dataset_id == dataset_id, Image.caption_text != "",
+               Image.caption_match_verdict.is_not(None),
+               Image.caption_match_hash.is_not_distinct_from(Image.caption_hash))
+        .group_by(Image.caption_match_model)
+    )).all()
+    split: dict[str, int] = {}
+    for m, n in rows:
+        key = _model_and_side(m) if m else "unknown"
+        split[key] = split.get(key, 0) + int(n)
+    return dict(sorted(split.items(), key=lambda kv: (-kv[1], kv[0])))
+
+
+async def _check_choices(db: AsyncSession, dataset_id: str, f: Finding) -> list[ChoiceOut]:
+    options, _ = await _check_options(db)
+    if not options:
+        return []  # nothing to pick: `_check_refusals` says why, and confirm answers with it
+    split = await _verdict_split(db, dataset_id)
+    # Where two providers offer one model, the card starts on one that keeps the images on
+    # this machine and costs nothing, never on a paid one because its name sorts first.
+    preferred = sorted(options, key=lambda o: not o.local)
+    top = next(iter(split), None)
+    default = next((o.value for o in preferred if o.same == top), None) if top else None
+    if default is None:
+        default = next((o.value for o in preferred if o.measured), None)
+    note = None
+    if top and not any(o.same == top for o in options):
+        note = f"Most current verdicts came from {top}, which is not offered now."
+    elif len(split) > 1:
+        note = "Current verdicts: " + ", ".join(f"{n} from {m}" for m, n in split.items()) + "."
+
+    def option_note(o: _CheckOption) -> str:
+        text = f"Writes verdicts as {o.config}."
+        if o.measured:
+            text += " Measured: recommended."
+        if split.get(o.same):
+            text += f" Made {_plural(split[o.same], 'current verdict')}."
+        return text
+
+    return [ChoiceOut(
+        key="model", label="Checking model",
+        options=[ChoiceOptionOut(value=o.value, label=o.label, note=option_note(o), warning=o.warning)
+                 for o in options],
+        default=default, note=note,
+    )]
+
+
+async def _check_detail(db: AsyncSession, dataset_id: str, f: Finding) -> dict:
+    """Pins every option's provider and probe state, as `_caption_detail` pins
+    `providers_key`: a switch turned off, a probe cleared or re-run, a new URL, billing or
+    image side changes it, so confirm refuses and the job checks nothing."""
+    options, _ = await _check_options(db)
+    key = hashlib.sha256(repr(sorted(o.pin for o in options)).encode()).hexdigest()[:16]
+    return {"options_key": key, "notes": [
+        "Checks each captioned image with no verdict, or whose caption or pixels changed since its "
+        "verdict; current verdicts are kept.",
+        "Each image is sent to the provider with its caption.",
+    ]}
+
+
+async def _check_refusals(db: AsyncSession, dataset_id: str, f: Finding) -> list[str]:
+    options, images_off = await _check_options(db)
+    if options:
+        return []
+    why = (f" ({_plural(images_off, 'provider')} {'has' if images_off == 1 else 'have'} Send images off.)"
+           if images_off else "")
+    return ["No provider can check captions yet: turn on Send images for one in Settings → LLM Providers, "
+            "and pass Check logprobs for a model in the Captioning page's Check captions panel." + why]
+
+
+async def _check_execute(
+    db: AsyncSession, dataset_id: str, f: Finding, ids: list[str], choice: dict, *,
+    action_id: int, confirmed: dict,
+) -> Outcome:
+    """Queue the check the Captioning page's panel queues, on exactly `ids`, with the
+    model the card picked. Done once the job is queued; the card follows the job."""
+    from backend.schemas.caption_check import CaptionCheckRequest
+    from backend.services.caption_check import start_caption_check
+
+    if not ids:
+        return Outcome("stale", error="No captions were left to check by the time the action ran.")
+    if await _check_detail(db, dataset_id, f) != confirmed:
+        return Outcome("failed", error="A provider's settings or a model's logprobs check changed after you "
+                                       "confirmed, so this is no longer what the card showed. Nothing was "
+                                       "checked; ask again.")
+    options = {o.value: o for o in (await _check_options(db))[0]}
+    picked = options.get(choice.get("model") or "")
+    if picked is None:
+        return Outcome("failed", error="The model you picked is no longer offered. Nothing was checked; ask again.")
+    body = CaptionCheckRequest(dataset_id=dataset_id, provider_id=picked.provider_id, model=picked.model,
+                               image_ids=ids)
+    res = await start_caption_check(db, body, label_prefix="Analyst: ",
+                                    extra_config={"analyst_action_id": action_id})
+    if res.get("job_id") is None:
+        return Outcome("stale", error="None of the captions still needed checking by the time the action ran.")
+    return Outcome("done", result={"images": len(ids), "model": picked.label, "check_job_id": res["job_id"]})
+
+
+# --- add_label and remove_label (batch D2) ----------------------------------------------
+# Rulings 2 and 3 of 2026-12-10 and the batch D amendment: on a finding, a filter or
+# images the chat numbered; run at confirm with no job and no snapshot; their own Undo,
+# from `chat_action_changes`. Through `label_service`, the code `POST /labels/assign` runs.
+
+
+_LABEL_HINT = 'Write the label name in quotes before what it acts on, as add_label "needs review" {scope}.'
+
+
+def _add_label_title(s: Scope, n: int) -> str:
+    return f'Add the label "{s.arg}" to {_plural(n)}'
+
+
+def _remove_label_title(s: Scope, n: int) -> str:
+    return f'Remove the label "{s.arg}" from {_plural(n)}'
+
+
+async def _clean_new_label(db: AsyncSession, name: str) -> str | None:
+    """A name the label rules accept, existing or not: blank or too long drops the line.
+    An existing label is named in its own spelling, as labels match case-insensitively."""
+    from backend.services import label_service
+
+    try:
+        clean = label_service.clean_label_name(name)
+    except HTTPException:
+        return None
+    label = await label_service.label_by_name(db, clean)
+    return label.name if label is not None else clean
+
+
+async def _clean_existing_label(db: AsyncSession, name: str) -> str | None:
+    """An existing label's own spelling; a name no label has drops the line."""
+    from backend.services import label_service
+
+    label = await label_service.label_by_name(db, name)
+    return label.name if label is not None else None
+
+
+async def _with_label(db: AsyncSession, ids: list[str], label_id: str) -> set[str]:
+    """Which of `ids` carry the label."""
+    from backend.models.label import ImageLabel
+
+    out: set[str] = set()
+    for chunk in chunked(ids, 900):
+        out.update((await db.execute(select(ImageLabel.image_id).where(
+            ImageLabel.image_id.in_(chunk), ImageLabel.label_id == label_id))).scalars().all())
+    return out
+
+
+async def _remove_label_ids(db: AsyncSession, dataset_id: str, s: Scope) -> list[str]:
+    """The scope's images that carry the label: only those can lose it."""
+    from backend.services import label_service
+
+    ids = await _filter_ids(db, dataset_id, s)
+    label = await label_service.label_by_name(db, s.arg or "")
+    if label is None or not ids:
+        return []
+    have = await _with_label(db, ids, label.id)
+    return [i for i in ids if i in have]
+
+
+async def _remove_label_count(db: AsyncSession, dataset_id: str, s: Scope) -> int:
+    return len(await _remove_label_ids(db, dataset_id, s))
+
+
+async def _label_scope_note(db: AsyncSession, s: Scope) -> list[str]:
+    if s.kind == "filter":
+        from backend.services import analyst_refs
+
+        return [f"The images: {s.words()}, {analyst_refs.describe_filter(s.spec or {})}."]
+    if s.kind == "images":
+        return [f"The images: {s.words()}."]
+    if s.kind == "all":
+        return ["The images: every image in the dataset."]
+    return []
+
+
+async def _add_label_detail(db: AsyncSession, dataset_id: str, s: Scope) -> dict:
+    from backend.services import label_service
+
+    label = await label_service.label_by_name(db, s.arg or "")
+    notes = await _label_scope_note(db, s)
+    if label is None:
+        notes.append(f'Creates the new label "{s.arg}". Labels are shared by all datasets.')
+    else:
+        already = len(await _with_label(db, await _filter_ids(db, dataset_id, s), label.id))
+        if already:
+            notes.append(f"{_plural(already)} already {'has' if already == 1 else 'have'} it, and "
+                         f"{'is' if already == 1 else 'are'} left as {'it is' if already == 1 else 'they are'}.")
+    return {"label_id": label.id if label is not None else "new", "notes": notes}
+
+
+async def _remove_label_detail(db: AsyncSession, dataset_id: str, s: Scope) -> dict:
+    from backend.services import label_service
+
+    label = await label_service.label_by_name(db, s.arg or "")
+    return {"label_id": label.id if label is not None else None, "notes": await _label_scope_note(db, s)}
+
+
+def _label_changed(confirmed: dict, label_id: str) -> bool:
+    return confirmed.get("label_id") not in (None, label_id)
+
+
+async def _add_label_execute(db: AsyncSession, dataset_id: str, s: Scope, ids: list[str], choice: dict, *,
+                             action_id: int, confirmed: dict) -> Outcome:
+    from backend.services import label_service
+
+    label = await label_service.label_by_name(db, s.arg or "")
+    created = label is None
+    if created:
+        if confirmed.get("label_id") != "new":
+            return Outcome("failed", error="The label was deleted since the card was shown. Nothing was done.")
+        label = await label_service.create_label_row(db, label_service.clean_label_name(s.arg or ""))
+        db.add(ChatActionChange(action_id=action_id, kind="label_created", label_id=label.id))
+    elif _label_changed(confirmed, label.id):
+        return Outcome("failed", error="The label changed since the card was shown. Nothing was done.")
+    res = await label_service.assign(db, ids, [label.id], [], record=True)
+    db.add_all(ChatActionChange(action_id=action_id, kind="label_added", image_id=i, label_id=lid)
+               for i, lid in res.added_pairs)
+    summary = f'Added the label "{label.name}" to {_plural(res.added)}'
+    if len(res.images) > res.added:
+        summary += f"; {len(res.images) - res.added} already had it"
+    summary += "." + (f' The label "{label.name}" is new.' if created else "")
+    return Outcome("done", result={"label_id": label.id, "label": label.name, "added": res.added,
+                                   "created": created, "summary": summary})
+
+
+async def _remove_label_execute(db: AsyncSession, dataset_id: str, s: Scope, ids: list[str], choice: dict, *,
+                                action_id: int, confirmed: dict) -> Outcome:
+    from backend.services import label_service
+
+    label = await label_service.label_by_name(db, s.arg or "")
+    if label is None or _label_changed(confirmed, label.id):
+        return Outcome("failed", error="The label changed since the card was shown. Nothing was done.")
+    res = await label_service.assign(db, ids, [], [label.id], record=True)
+    db.add_all(ChatActionChange(action_id=action_id, kind="label_removed", image_id=i, label_id=lid)
+               for i, lid in res.removed_pairs)
+    return Outcome("done", result={"label_id": label.id, "label": label.name, "removed": res.removed,
+                                   "summary": f'Removed the label "{label.name}" from {_plural(res.removed)}.'})
+
+
+async def _label_undo(db: AsyncSession, chat: Chat, a: ChatAction) -> dict:
+    """Ruling 3 of 2026-12-10, exactly: take the label off only the images the action
+    put it on, put it back only on the images the action took it from (and still in this
+    chat's dataset), and delete a label the action created only if nothing uses it by
+    then. A label edited by hand since is left as it is: an image the user took it off
+    is not touched, and nothing outside the record is."""
+    from backend.models.label import Label
+    from backend.services import label_service
+
+    rows = (await db.execute(select(ChatActionChange).where(ChatActionChange.action_id == a.id))).scalars().all()
+    # An add that found the label on every image recorded nothing, but its result still
+    # names the label: "deleted since" would be false.
+    label_id = next((r.label_id for r in rows if r.label_id), None) or (a.result or {}).get("label_id")
+    label = await db.get(Label, label_id) if label_id else None
+    if label is None:
+        return {"undo_summary": "The label was deleted since, so there was nothing to take back."}
+    added = [r.image_id for r in rows if r.kind == "label_added" and r.image_id]
+    removed = [r.image_id for r in rows if r.kind == "label_removed" and r.image_id]
+    taken = put = 0
+    if added:
+        taken = (await label_service.assign(db, added, [], [label.id])).removed
+    if removed:
+        here = list((await db.execute(select(Image.id).where(
+            Image.id.in_(removed), Image.dataset_id == chat.dataset_id))).scalars().all())
+        if here:
+            put = (await label_service.assign(db, here, [label.id], [])).added
+    deleted = False
+    if any(r.kind == "label_created" for r in rows) and await label_service.usage_count(db, label.id) == 0:
+        await db.delete(label)
+        deleted = True
+    parts = []
+    if added:
+        parts.append(f'Took the label "{label.name}" off {_plural(taken)}')
+        if taken < len(added):
+            parts[-1] += f" ({len(added) - taken} no longer had it)"
+    if removed:
+        parts.append(f'put it back on {_plural(put)}' if added else f'Put the label "{label.name}" back on {_plural(put)}')
+        if put < len(removed):
+            parts[-1] += f" ({len(removed) - put} had it again or are gone)"
+    summary = "; ".join(parts) + "." if parts else "There was nothing to take back."
+    if deleted:
+        summary += " The label it created is deleted, since nothing else uses it."
+    return {"undo_summary": summary, "undo_label_deleted": deleted}
+
+
+# --- upscale (batch D3) ------------------------------------------------------------------
+# Ruling 7 of 2026-12-10 and the batch D amendment, rulings 6 and 7: the Upscale page's
+# own job (`upscale_job.start_upscale_job`), on `low_resolution`, a filter or images; the
+# model a card choice from the models folder; Replace pre-selected, Copy offered; each
+# result shrunk to the dataset's target short side; and, with the setting off, the card
+# asks whether to snapshot before it overwrites the originals.
+
+
+def _upscale_models() -> list[dict]:
+    from backend.config import settings
+    from backend.ml.upscaler import scan_upscale_models
+
+    return scan_upscale_models(settings.upscale_models_dir)
+
+
+async def _upscale_target(db: AsyncSession, dataset_id: str) -> tuple[int, bool]:
+    """The dataset's target short side, and whether it is the dataset's own (not the
+    health report's default)."""
+    from backend.models import Dataset
+
+    ds = await db.get(Dataset, dataset_id)
+    own = ds.target_resolution if ds is not None else None
+    return (own or health_service.DEFAULT_TARGET_SHORT_SIDE), own is not None
+
+
+def _upscale_title(s: Scope, n: int) -> str:
+    return f"Upscale {_plural(n)}" + (" below the target resolution" if s.kind == "finding" else "")
+
+
+async def _short_sides(db: AsyncSession, ids: list[str]) -> list[int]:
+    out: list[int] = []
+    for chunk in chunked(ids, 900):
+        rows = (await db.execute(select(Image.width, Image.height).where(Image.id.in_(chunk)))).all()
+        out.extend(min(w, h) for w, h in rows if w and h)
+    return out
+
+
+async def _upscale_ids(db: AsyncSession, dataset_id: str, s: Scope) -> list[str]:
+    """The scope's images whose short side is below the target, in the scope's order. A
+    finding's are all below it already; a filter or image scope can hold images past it,
+    and upscaling one only to shrink it back would be a lossy round trip (the Opus review
+    of PR #240)."""
+    ids = await _filter_ids(db, dataset_id, s)
+    target, _own = await _upscale_target(db, dataset_id)
+    below: set[str] = set()
+    for chunk in chunked(ids, 900):
+        below.update((await db.execute(select(Image.id).where(
+            Image.id.in_(chunk), func.min(Image.width, Image.height) < target))).scalars().all())
+    return [i for i in ids if i in below]
+
+
+async def _upscale_count(db: AsyncSession, dataset_id: str, s: Scope) -> int:
+    return len(await _upscale_ids(db, dataset_id, s))
+
+
+async def _upscale_choices(db: AsyncSession, dataset_id: str, s: Scope) -> list[ChoiceOut]:
+    models = _upscale_models()
+    if not models:
+        return []
+    target, _own = await _upscale_target(db, dataset_id)
+    sides = await _short_sides(db, await _upscale_ids(db, dataset_id, s))
+    options = []
+    for m in models:
+        scale = m.get("scale")
+        if scale:
+            below = sum(1 for side in sides if side * scale < target)
+            note = (f"{scale}x: {_plural(below)} would still be below {target} px." if below
+                    else f"{scale}x: every image reaches {target} px.")
+        else:
+            note = "Its name does not say its scale, so how far it reaches is not known."
+        options.append(ChoiceOptionOut(value=m["path"], label=m["name"], note=note))
+    model = ChoiceOut(key="model", label="Upscale model", options=options,
+                      default=options[0].value if len(options) == 1 else None)
+    mode = ChoiceOut(key="mode", label="Write", default="replace", options=[
+        ChoiceOptionOut(value="replace", label="Replace the images",
+                        note="Each image is overwritten with its upscaled version."),
+        ChoiceOptionOut(value="copy", label="Add upscaled copies",
+                        note="A copy goes beside each image; the originals stay, and so does the finding."),
+    ])
+    return [model, mode]
+
+
+async def _upscale_refusals(db: AsyncSession, dataset_id: str, s: Scope) -> list[str]:
+    from backend.config import settings
+
+    if not _upscale_models():
+        return [f"No upscale model is installed. Put a .pth or .safetensors model in {settings.upscale_models_dir}, "
+                "then ask again."]
+    return []
+
+
+async def _upscale_detail(db: AsyncSession, dataset_id: str, s: Scope) -> dict:
+    target, own = await _upscale_target(db, dataset_id)
+    whose = "the dataset's target" if own else "the default target, since the dataset sets none"
+    notes = [f"Each result is shrunk so its short side is {target} px, {whose}, never enlarged past "
+             "what the model made."]
+    if s.kind != "finding":
+        notes.insert(0, f"The images: {s.words()}, those with a short side under {target} px; any "
+                        "already at the target are left out.")
+    return {"target_short_side": target, "verb": "upscale", "notes": notes}
+
+
+async def _upscale_execute(db: AsyncSession, dataset_id: str, s: Scope, ids: list[str], choice: dict, *,
+                           action_id: int, confirmed: dict) -> Outcome:
+    from backend.schemas.upscale import UpscaleRunRequest
+    from backend.services import upscale_job
+
+    picked = next((m for m in _upscale_models() if m["path"] == choice.get("model")), None)
+    if picked is None:
+        return Outcome("failed", error="The model you picked is no longer in the models folder. Nothing was "
+                                       "upscaled; ask again.")
+    target = int(confirmed.get("target_short_side") or (await _upscale_target(db, dataset_id))[0])
+    replace = choice.get("mode") == "replace"
+    # The request the Upscale page would send, tagged as this action's work (`_in_flight`).
+    # `batch_upscale` has no retry handler, so the Logs page offers no Retry for it.
+    body = UpscaleRunRequest(dataset_id=dataset_id, image_ids=ids, model_path=picked["path"], replace=replace,
+                             target_short_side=target)
+    job = await upscale_job.start_upscale_job(
+        db, dataset_id=dataset_id, image_ids=ids, model_path=picked["path"], replace=replace,
+        config={**body.model_dump(), "analyst_action_id": action_id}, target_short_side=target,
+        label=f"Analyst: Upscale {_plural(len(ids))}",
+    )
+    return Outcome("done", result={"images": len(ids), "model": picked["name"],
+                                   "mode": "replace" if replace else "copy", "upscale_job_id": job.id})
+
+
+# --- look_for ----------------------------------------------------------------------------
+# Batch G, rulings 13 to 19 (decision 21's batch G amendment): a vision model asked "does
+# this image show <phrase>?" about each image, a trial first. The run is
+# `services/look_for_service.py`'s, as the gallery's dialog starts it; this action only
+# starts it on the images the card showed. It changes no image, so it takes no snapshot,
+# and it takes a filter, images or `all` (ruling 17): it has no finding to stand on.
+
+# The second argument names a look-alike to leave out: Qwen 4 wrote "no watermark" there
+# after an example ("red flags") that read as anything negative (G2d's trials, 2026-12-15).
+_LOOK_FOR_HINT = ('Write what to look for in quotes, a short phrase of a few words, and, when the user names '
+                  'something that looks alike but should not count, that in quotes after it, before what it '
+                  'acts on, as look_for "a red cape" "a red scarf" {scope}.')
+
+
+async def _clean_look_for(db: AsyncSession, phrase: str, exclude: str | None) -> tuple[str, str | None] | None:
+    """The phrase and "not this", cleaned as the dialog's request cleans them; None drops
+    the line (a blank phrase, or a double quote, which the parser cannot let through anyway)."""
+    from backend.schemas.look_for import clean_phrase
+
+    try:
+        cleaned = clean_phrase(phrase, field="phrase")
+        not_this = clean_phrase(exclude, field='"not this"') if exclude is not None else None
+    except ValueError:
+        return None
+    if not cleaned:
+        return None
+    return cleaned, (not_this or None)
+
+
+def _look_for_title(s: Scope, n: int) -> str:
+    return f'Look for "{s.arg or "…"}" in {_plural(n)}'
+
+
+async def _look_for_choices(db: AsyncSession, dataset_id: str, s: Scope) -> list[ChoiceOut]:
+    from backend.schemas.look_for import TRIAL_SIZE
+
+    options, _ = await _check_options(db)
+    if not options:
+        return []  # `_look_for_refusals` says why
+    preferred = sorted(options, key=lambda o: not o.local)
+    default = next((o.value for o in preferred if o.measured), None)
+    if default is None and len(options) == 1:
+        default = options[0].value
+    out = [ChoiceOut(
+        key="model", label="Vision model", default=default,
+        options=[ChoiceOptionOut(value=o.value, label=o.label,
+                                 note=f"Answers as {o.config}." + (" Measured: recommended." if o.measured else ""),
+                                 warning=o.warning) for o in options],
+    )]
+    n = await _filter_count(db, dataset_id, s)
+    if n > TRIAL_SIZE:
+        out.append(ChoiceOut(key="trial", label="First", default="trial", options=[
+            ChoiceOptionOut(value="trial", label=f"Try on {TRIAL_SIZE}",
+                            note=f"Asks {TRIAL_SIZE} images first, the likeliest where CLIP can order them; "
+                                 "Run the rest on this card asks the others."),
+            ChoiceOptionOut(value="all", label=f"All {n} at once", note=f"Asks every one of the {n} images now."),
+        ]))
+    return out
+
+
+async def _look_for_detail(db: AsyncSession, dataset_id: str, s: Scope) -> dict:
+    """Pins every option's provider and probe state, as `_check_detail` does, and says what
+    is asked in Crucible's words."""
+    from backend.ml.yes_no_logprobs import look_for_question
+
+    options, _ = await _check_options(db)
+    key = hashlib.sha256(repr(sorted(o.pin for o in options)).encode()).hexdigest()[:16]
+    return {"options_key": key, "notes": [
+        f"Asks each image: {look_for_question(s.arg or '', s.arg2)}",
+        "Each image is sent to the provider. No image is changed: the answers are kept with the run, and a "
+        "label is added only if you ask for one.",
+    ]}
+
+
+async def _look_for_refusals(db: AsyncSession, dataset_id: str, s: Scope) -> list[str]:
+    options, images_off = await _check_options(db)
+    if options:
+        return []
+    why = (f" ({_plural(images_off, 'provider')} {'has' if images_off == 1 else 'have'} Send images off.)"
+           if images_off else "")
+    return ["No provider can look at images yet: turn on Send images for one in Settings → LLM Providers, "
+            "and pass Check logprobs for a model in the Captioning page's Check captions panel." + why]
+
+
+async def _look_for_execute(db: AsyncSession, dataset_id: str, s: Scope, ids: list[str], choice: dict, *,
+                            action_id: int, confirmed: dict) -> Outcome:
+    """Start the run the gallery's dialog starts, on exactly `ids`, with the model and the
+    trial the card picked. Done once its job is queued; the card follows the run."""
+    from backend.schemas.look_for import TRIAL_SIZE, LookForRequest
+    from backend.services.look_for_service import start_run
+
+    if not ids:
+        return Outcome("stale", error="No images were left to look at by the time the action ran.")
+    # The providers' pin only: a scoped action's confirmed detail also carries its
+    # `scope_key`, which confirm has already checked.
+    if (await _look_for_detail(db, dataset_id, s))["options_key"] != confirmed.get("options_key"):
+        return Outcome("failed", error="A provider's settings or a model's logprobs check changed after you "
+                                       "confirmed, so this is no longer what the card showed. Nothing was asked; "
+                                       "ask again.")
+    picked = {o.value: o for o in (await _check_options(db))[0]}.get(choice.get("model") or "")
+    if picked is None:
+        return Outcome("failed", error="The model you picked is no longer offered. Nothing was asked; ask again.")
+    words = "every image in the dataset" if s.kind == "all" else f"{_plural(len(ids))} the analyst chose"
+    body = LookForRequest(
+        dataset_id=dataset_id, image_ids=ids, description=words, phrase=s.arg or "", exclude=s.arg2,
+        provider_id=picked.provider_id, model=picked.model,
+        trial_size=0 if choice.get("trial") == "all" else TRIAL_SIZE,
+    )
+    res = await start_run(db, body, chat_action_id=action_id, extra_config={"analyst_action_id": action_id})
+    if res.get("run_id") is None:
+        return Outcome("stale", error="There were no images to look at by the time the action ran.")
+    return Outcome("done", result={"images": len(ids), "model": picked.label, "phrase": s.arg,
+                                   "look_for_run_id": res["run_id"], "look_for_job_id": res["job_id"]})
+
+
+ACTIONS: dict[str, Action] = {a.name: a for a in (
+    Action(
+        name="score",
+        findings=frozenset({"unscored_aesthetic", "unscored_technical", "stale_scores"}),
+        prompt="measure the scores the images lack, or measure stale scores again",
+        title=_score_title,
+        execute=_score_execute,
+        choices=_score_choices,
+        detail=_score_detail,
+        queues_job=True,
+    ),
+    Action(
+        name="move_to_rejects",
+        findings=frozenset(health_service.FLAG_FINDING_KEYS),
+        prompt="file the flagged images under rejects/, each keeping its folder there, and flag them so an "
+               "export leaves them out; nothing is deleted",
+        title=_rejects_title,
+        execute=_rejects_execute,
+        detail=_rejects_detail,
+    ),
+    Action(
+        name="delete_duplicate_copies",
+        findings=frozenset({"duplicates"}),
+        prompt="delete duplicates, keeping one image per group (the user picks the best-scored or the first); "
+               "the files are deleted, and the snapshot is the undo",
+        title=_dup_title,
+        execute=_dup_execute,
+        choices=_dup_choices,
+        detail=_dup_detail,
+        refusals=_dup_refusals,
+        snapshot="always",
+    ),
+    Action(
+        name="caption_uncaptioned",
+        findings=frozenset({"uncaptioned"}),
+        prompt="caption the images that have no caption, with the user's saved captioning setup and a model "
+               "the user picks; captions already written are left alone",
+        title=_caption_title,
+        execute=_caption_execute,
+        choices=_caption_choices,
+        detail=_caption_detail,
+        queues_job=True,
+    ),
+    Action(
+        name="check_captions",
+        findings=frozenset({"captions_unchecked"}),
+        prompt="check captions against their images with a vision model the user picks: the captioned images "
+               "with no verdict, or whose caption or pixels changed since; current verdicts are left alone",
+        title=_check_title,
+        execute=_check_execute,
+        choices=_check_choices,
+        detail=_check_detail,
+        refusals=_check_refusals,
+        queues_job=True,
+    ),
+    Action(
+        name="upscale",
+        findings=frozenset({"low_resolution"}),
+        prompt="upscale images with a model from the user's upscale models folder, each result shrunk to the "
+               "dataset's target resolution; the user picks the model and whether to replace the images or "
+               "add copies",
+        title=_upscale_title,
+        execute=_upscale_execute,
+        choices=_upscale_choices,
+        detail=_upscale_detail,
+        refusals=_upscale_refusals,
+        scope_count=_upscale_count,
+        scope_ids=_upscale_ids,
+        scopes=frozenset({"finding", "filter", "images"}),
+        queues_job=True,
+        asks=("mode", "replace"),
+    ),
+    Action(
+        name="look_for",
+        findings=frozenset(),
+        # "The card asks": Gemma 4 12B asked the user which model to use instead of writing
+        # the line, in G2d's trials (2026-12-15).
+        prompt="ask a vision model whether each image shows a visual detail you describe in a short phrase, "
+               "one the captions may not mention, such as \"a red cape\"; the card asks the user which "
+               "vision model, so never ask it yourself. It answers yes or no "
+               "for each image, a trial on 25 images first unless the user picks all. Its matches come "
+               "back to you as a filter number. It changes no image",
+        title=_look_for_title,
+        execute=_look_for_execute,
+        choices=_look_for_choices,
+        detail=_look_for_detail,
+        refusals=_look_for_refusals,
+        scopes=frozenset({"filter", "images", "all"}),
+        clean_args=_clean_look_for,
+        queues_job=True,
+        snapshot="never",
+        arg_hint=_LOOK_FOR_HINT,
+        changes_images=False,
+    ),
+    Action(
+        name="add_label",
+        findings=frozenset(),
+        prompt="add a label to images, creating it if no label has that name; labels are shared by all "
+               "datasets. The user can undo it from the card",
+        title=_add_label_title,
+        execute=_add_label_execute,
+        detail=_add_label_detail,
+        # `all` since E3's trials: asked to remove a label "from every image", Gemma 4 12B
+        # wrote `remove_label "draft" all` in four of eight runs, which a label action
+        # without it dropped (2026-12-12).
+        scopes=frozenset({"finding", "filter", "images", "all"}),
+        clean_arg=_clean_new_label,
+        needs=frozenset({"tags"}),
+        inline=True,
+        snapshot="never",
+        undo=_label_undo,
+        arg_hint=_LABEL_HINT,
+        invalidates="labels",
+    ),
+    Action(
+        name="remove_label",
+        findings=frozenset(),
+        prompt="remove an existing label from images that have it. The user can undo it from the card",
+        title=_remove_label_title,
+        execute=_remove_label_execute,
+        detail=_remove_label_detail,
+        scope_count=_remove_label_count,
+        scope_ids=_remove_label_ids,
+        scopes=frozenset({"finding", "filter", "images", "all"}),
+        clean_arg=_clean_existing_label,
+        needs=frozenset({"tags"}),
+        inline=True,
+        snapshot="never",
+        undo=_label_undo,
+        arg_hint=_LABEL_HINT,
+        invalidates="labels",
+    ),
+    # Caption edits (batch E, decision 21's batch E amendment): run at Confirm with no job
+    # and no snapshot, undone by caption hash (`analyst_caption_edits`).
+    Action(
+        name="replace_text",
+        findings=frozenset(),
+        prompt="replace a word or phrase in captions with another, whole words only and case-sensitive, "
+               "or delete it. The user can undo it from the card",
+        title=caption_edits.replace_title,
+        execute=caption_edits.replace_execute,
+        detail=caption_edits.replace_detail,
+        scope_count=caption_edits.replace_count,
+        scope_ids=caption_edits.replace_ids,
+        scopes=frozenset({"finding", "filter", "images", "all"}),
+        clean_args=caption_edits.clean_replace,
+        needs=frozenset({"captions"}),
+        inline=True,
+        snapshot="never",
+        undo=caption_edits.caption_undo,
+        arg_hint='Write the text to find and then its replacement, each in quotes, before what it acts on, '
+                 'as replace_text "old words" "new words" {scope}; "" as the replacement deletes the text.',
+        fold_args=False,
+        invalidates="captions",
+    ),
+    Action(
+        name="add_trigger_word",
+        findings=frozenset(),
+        prompt="put a trigger word first in captions, moving it to the front where a tag-style caption has it "
+               "further back; uncaptioned images are skipped. The user can undo it from the card",
+        title=caption_edits.add_title,
+        execute=caption_edits.add_execute,
+        detail=caption_edits.add_detail,
+        scope_count=caption_edits.add_count,
+        scope_ids=caption_edits.add_ids,
+        scopes=frozenset({"finding", "filter", "images", "all"}),
+        clean_arg=caption_edits.clean_word,
+        needs=frozenset({"captions"}),
+        inline=True,
+        snapshot="never",
+        undo=caption_edits.caption_undo,
+        arg_hint='Write the word in quotes before what it acts on, as add_trigger_word "zxc" all.',
+        fold_args=False,
+        invalidates="captions",
+    ),
+    Action(
+        name="remove_trigger_word",
+        findings=frozenset(),
+        prompt="remove a trigger word from captions wherever it stands. The user can undo it from the card",
+        title=caption_edits.remove_title,
+        execute=caption_edits.remove_execute,
+        detail=caption_edits.remove_detail,
+        scope_count=caption_edits.remove_count,
+        scope_ids=caption_edits.remove_ids,
+        scopes=frozenset({"finding", "filter", "images", "all"}),
+        clean_arg=caption_edits.clean_word,
+        needs=frozenset({"captions"}),
+        inline=True,
+        snapshot="never",
+        undo=caption_edits.caption_undo,
+        arg_hint='Write the word in quotes before what it acts on, as remove_trigger_word "zxc" all.',
+        fold_args=False,
+        invalidates="captions",
+    ),
+    Action(
+        name="merge_tags",
+        findings=frozenset(),
+        # "May be new": Gemma 4 12B refused twice in E3's eight `edit-merge` runs because
+        # the tag to keep was not in any caption yet (2026-12-12).
+        prompt="merge one tag into another in tag-style captions: each caption with the first tag gets the "
+               "second instead, never twice, and the second may be a tag no caption has yet; prose "
+               "captions are left alone. The user can undo it from the card",
+        title=caption_edits.merge_title,
+        execute=caption_edits.merge_execute,
+        detail=caption_edits.merge_detail,
+        scope_count=caption_edits.merge_count,
+        scope_ids=caption_edits.merge_ids,
+        scopes=frozenset({"finding", "filter", "images", "all"}),
+        clean_args=caption_edits.clean_merge,
+        needs=frozenset({"tags"}),
+        inline=True,
+        snapshot="never",
+        undo=caption_edits.caption_undo,
+        arg_hint='Write the tag to merge and then the tag to keep, each in quotes, before what it acts on, '
+                 'as merge_tags "blond hair" "blonde hair" {scope}.',
+        fold_args=False,
+        invalidates="captions",
+    ),
+)}
+
+
+def action_title(name: str, finding_id: str | None, n: int, scope: Scope | None = None) -> str:
+    """An action's card heading; an action no longer in the registry reads as its name."""
+    action = ACTIONS.get(name)
+    if action is None:
+        return name
+    return action.title_for(scope or Scope("finding", finding_id=finding_id), n)
+
+
+def offered(privacy: dict[str, bool] | None = None) -> list[str]:
+    """The actions a system prompt offers, by name: those whose `needs` the chat's
+    privacy allows (a label name is a tag, so the label actions need Tags)."""
+    return [n for n, a in ACTIONS.items() if privacy is None or all(privacy.get(c) for c in a.needs)]
+
+
+def prompt_section(names: list[str] | None = None, tools: bool = True) -> str:
+    """The system prompt's action section, from the registry and only for the actions
+    offered: added only when the `numbers` category is on, since without it the model
+    saw no findings to act on.
+
+    `tools` is whether the reply is offered tools. Without them nothing gives out a filter
+    or image number, so the section offers findings alone: Qwen 4, told of numbers it had
+    no way to get, sent the user to the gallery for one (D4's live check, 2026-12-11)."""
+    actions = [ACTIONS[n] for n in (names if names is not None else list(ACTIONS)) if n in ACTIONS]
+    first = actions[0]
+    if first.findings:
+        example = f"{first.name} {sorted(first.findings)[0]}"
+    else:
+        # An action of any finding (today only the label ones, never first in practice):
+        # its quoted name, and a scope the prompt offers.
+        name = ' "needs review"' if first.clean_arg is not None else ""
+        example = f"{first.name}{name} {'filter:1' if tools else 'uncaptioned'}"
+    lines = [
+        "You can also suggest an action that Crucible runs on a finding's images"
+        + (", or on a filter or images a tool gave a number" if tools else "")
+        + ". End your reply with one block like this, one action and what it acts on per "
+        "line, a finding id written even when the action takes only one finding:",
+        "",
+        "```crucible-actions",
+        example,
+        "```",
+        "",
+        "The actions, and what each one takes:",
+    ]
+    for a in actions:
+        takes = []
+        if a.findings:
+            takes.append("findings " + ", ".join(sorted(a.findings)))
+        elif "finding" in a.scopes:
+            takes.append("any finding id")
+        if tools and "filter" in a.scopes:
+            takes.append("a filter number a tool gave, as filter:3")
+        if tools and "images" in a.scopes:
+            takes.append(f"image numbers a tool gave, as images:4,7,12 (at most {MAX_SCOPE_IMAGES})")
+        if "all" in a.scopes:
+            takes.append("all, for every image in the dataset")
+        scope = "filter:3" if tools else "uncaptioned"
+        arg = " " + a.arg_hint.format(scope=scope) if a.arg_hint else ""
+        lines.append(f"- {a.name}: {a.prompt}. Takes {'; or '.join(takes)}.{arg}")
+    lines += [""]
+    if tools and any("finding" in a.scopes and a.scoped for a in actions):
+        # Qwen 4 Q8, after batch E added four more actions whose hints name `filter:3`,
+        # counted a finding's images with a tool and acted on the filter instead, in all
+        # four `label-finding` runs (E3's trials, 2026-12-12); in D4's it named the finding.
+        lines.append("When the user names a finding, write its id as what the action acts on, even when a "
+                     "tool gave a number for the same images.")
+    if tools and any(a.invalidates == "labels" for a in actions):
+        # `breakdown` by label counts a label's images but numbers no filter, and Qwen 4
+        # stopped there in half its `label-remove` trials (D4, 2026-12-11).
+        lines.append("To act on the images that carry a label, count_images with a labels filter gives "
+                     "you a filter number for them.")
+    lines += [
+        # Qwen 4 wrote an action as a tool call in its own syntax, in a reply's text, in a
+        # third of its `label-finding` trials (D4, 2026-12-11); nothing reads that.
+        "An action is not a tool: never call one. Write it only in the crucible-actions block, "
+        f"at most {MAX_ACTIONS} per reply. Nothing runs until the user confirms it. Suggest an "
+        "action only when the user wants that done.",
+    ]
+    return "\n".join(lines)
+
+
+# --- The parser --------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ParsedAction:
+    action: str
+    finding_id: str | None
+    scope_kind: str = "finding"
+    # A filter's number, or the image numbers in the order written.
+    numbers: tuple[int, ...] = ()
+    arg: str | None = None
+    arg2: str | None = None
+
+
+def _names() -> str:
+    # An action's `_` also matches a space or a hyphen ("move to rejects").
+    return "|".join(n.replace("_", "[ _-]+") for n in sorted(ACTIONS, key=len, reverse=True))
+
+
+def _line_re() -> re.Pattern:
+    # The name ends at a word boundary, and a colon or spaces separate it from the finding.
+    # ASCII only: under IGNORECASE alone `ſ` matches `s` and `ı` matches `i`, and such a
+    # name, lowercased, is in no registry.
+    # One run of spaces is matched by one `\s*` or `\s+`, never by two side by side: with
+    # `\s*(?::\s*|\s+)` a long run before something that is no finding was tried at every
+    # split, quadratic in its length on a matcher that holds the GIL (3.6 s at 20,000
+    # spaces, measured 2026-12-09). The text is a model's reply, so it is not trusted.
+    # After the name, up to two quoted arguments and then the target: a filter, image
+    # numbers or `all`, tried before the bare finding id, which would otherwise read
+    # `filter` or `all` as one. The second argument starts with a quote, so after the
+    # first one's `\s*(?::\s*)?` no second run of spaces can follow it side by side.
+    return re.compile(
+        rf"^(?P<action>{_names()})\b(?:\s*:\s*|\s+)(?:{_ARG}\s*(?::\s*)?(?:{_ARG2}\s*(?::\s*)?)?)?"
+        rf"(?:{_FILTER}|{_IMAGES}|{_ALL}|{_FINDING})\s*\.?$",
+        re.IGNORECASE | re.ASCII)
+
+
+def _bare_re() -> re.Pattern:
+    # An action named alone, as a model writes one that takes a single finding (Gemini 2.5
+    # Flash in the 4e trials wrote `caption_uncaptioned`).
+    # `(?::\s*)?`, not `:?\s*`: see `_line_re` on two runs of spaces side by side.
+    return re.compile(rf"^(?P<action>{_names()})\s*(?::\s*)?\.?$", re.IGNORECASE | re.ASCII)
+
+
+def parse(text: str) -> list[ParsedAction]:
+    """Every well-formed line of every `crucible-actions` block, in order, once each,
+    at most `MAX_ACTIONS`. Whether the action takes the finding is `store`'s check.
+
+    An action named with no finding is read as its one finding when it takes exactly one
+    (`caption_uncaptioned` as `uncaptioned`); one that takes several is dropped, since
+    which finding is meant would be a guess."""
+    line_re, bare_re = _line_re(), _bare_re()
+    out: list[ParsedAction] = []
+    for block in BLOCK_RE.findall(text):
+        for raw in block.splitlines():
+            line = _LIST_MARKER.sub("", raw).strip()
+            if not line:
+                continue
+            if m := line_re.match(line):
+                action = re.sub(r"[ _-]+", "_", m.group("action").lower())
+                arg, arg2 = m.group("arg"), m.group("arg2")
+                if m.group("f1") or m.group("f2"):
+                    p = ParsedAction(action, None, "filter", (int(m.group("f1") or m.group("f2")),), arg, arg2)
+                elif m.group("imgs"):
+                    # The digits after the word or inside each chip; `\d+` cannot backtrack.
+                    nums = tuple(dict.fromkeys(int(n) for n in re.findall(r"\d+", m.group("imgs"))))
+                    p = ParsedAction(action, None, "images", nums, arg, arg2)
+                elif m.group("all"):
+                    p = ParsedAction(action, None, "all", (), arg, arg2)
+                else:
+                    fid = (m.group("a") or m.group("b") or m.group("c")).lower()
+                    p = ParsedAction(action, fid, arg=arg, arg2=arg2)
+                if p not in out:
+                    out.append(p)
+                if len(out) >= MAX_ACTIONS:
+                    return out
+                continue
+            elif m := bare_re.match(line):
+                action = re.sub(r"[ _-]+", "_", m.group("action").lower())
+                known = ACTIONS.get(action)
+                # A miss must skip the line, never raise: the caller drops the whole
+                # reply's actions on an exception.
+                if known is None or len(known.findings) != 1:
+                    continue
+                (fid,) = known.findings
+            else:
+                continue
+            p = ParsedAction(action, fid)
+            if p not in out:
+                out.append(p)
+            if len(out) >= MAX_ACTIONS:
+                return out
+    return out
+
+
+async def _active(db: AsyncSession, dataset_id: str) -> dict[str, Finding]:
+    """The dataset's active findings that select images, by id. A dismissed finding is
+    left out: the user has said it is fine as it is."""
+    report = await health_service.get_health(db, dataset_id, write_back=False)
+    return {f.id: f for f in (report.findings if report else []) if f.filter_spec is not None}
+
+
+async def _scope_from(db: AsyncSession, chat_id: str, dataset_id: str, kind: str, finding_id: str | None,
+                      numbers: list[int], arg: str | None, active: dict[str, Finding],
+                      arg2: str | None = None) -> Scope | None:
+    """Resolve what a line or a row names, against the chat and the dataset as they are now.
+    None when it names nothing any more: a finding gone or dismissed, a filter number the
+    chat never gave out, or image numbers none of which still resolve. `all` always
+    resolves, to the empty filter: a dataset with no images counts 0, as an empty filter
+    does."""
+    if kind == "finding":
+        f = active.get(finding_id or "")
+        return Scope("finding", finding_id=finding_id, arg=arg, arg2=arg2, finding=f) if f is not None else None
+    if kind == "all":
+        return Scope("all", arg=arg, arg2=arg2, spec={})
+    from backend.services import analyst_refs
+
+    if kind == "filter":
+        spec = await analyst_refs.resolve_filter(db, chat_id, numbers[0]) if numbers else None
+        return Scope("filter", refs={"filter": numbers[0]}, arg=arg, arg2=arg2, spec=spec) if spec is not None else None
+    if kind == "images":
+        found = await analyst_refs.resolve_images(db, chat_id, dataset_id, numbers)
+        if not found:
+            return None
+        # The numbers stored are the ones that resolved here, sorted: a number never given
+        # out is not kept to be named on the card, and the order the model wrote is no
+        # part of what the images are. One gone later drops out of the ids then.
+        return Scope("images", refs={"images": sorted(n for n, _i in found)}, arg=arg, arg2=arg2,
+                     image_ids=[i for _n, i in found])
+    return None
+
+
+async def _resolve(db: AsyncSession, chat: Chat, a: ChatAction) -> Scope | None:
+    """The row's scope as it is now, or None (the card is out of date)."""
+    kind = a.scope_kind or "finding"
+    active = await _active(db, chat.dataset_id) if kind == "finding" else {}
+    refs = a.scope_refs or {}
+    numbers = [refs["filter"]] if kind == "filter" else list(refs.get("images") or [])
+    return await _scope_from(db, chat.id, chat.dataset_id, kind, a.finding_id, numbers, a.arg, active, a.arg2)
+
+
+async def store(db: AsyncSession, msg: ChatMessage, dataset_id: str) -> None:
+    """Parse a finished reply's block into its pending actions. Kept only when the
+    prompt offered the action and the action takes that kind of scope, and then:
+
+    - a finding must be one the action takes (any, for one with no `findings` of its
+      own, as the label actions), in the reply's own `findings_summary`
+      (what its context showed), and still active;
+    - a filter or image number must be one this chat gave out, with at least one image
+      still in the dataset (an image number gone since drops out of the list);
+    - an action that takes an argument needs one its `clean_arg` accepts, and one that
+      takes none must have none.
+
+    Does not commit: the caller stores them with the reply."""
+    offered_now = set(((msg.context_manifest or {}).get("actions_offered")) or [])
+    if not offered_now or msg.findings_summary is None:
+        return
+    parsed = parse(msg.content or "")
+    if not parsed:
+        return
+    seen = {s.get("id") for s in msg.findings_summary if isinstance(s, dict)}
+    # A repeat after cleaning ("Keep" and "keep", images 4,7 and 7,4) is one card, as a
+    # repeated line is in `parse`.
+    stored: set[tuple] = set()
+    active = await _active(db, dataset_id) if any(p.scope_kind == "finding" for p in parsed) else {}
+    seq = 0
+    for p in parsed:
+        action = ACTIONS.get(p.action)
+        if action is None or p.action not in offered_now or p.scope_kind not in action.scopes:
+            continue
+        # An action with no `findings` of its own (a label action) takes any finding.
+        if p.scope_kind == "finding" and (
+                (action.findings and p.finding_id not in action.findings) or p.finding_id not in seen):
+            continue
+        arg = arg2 = None
+        if action.clean_args is not None:
+            cleaned = await action.clean_args(db, p.arg, p.arg2) if p.arg else None
+            if cleaned is None:
+                continue
+            arg, arg2 = cleaned
+        elif p.arg2 is not None:
+            continue
+        elif action.clean_arg is not None:
+            arg = await action.clean_arg(db, p.arg) if p.arg else None
+            if arg is None:
+                continue
+        elif p.arg:
+            continue
+        scope = await _scope_from(db, msg.chat_id, dataset_id, p.scope_kind, p.finding_id, list(p.numbers), arg,
+                                  active, arg2)
+        if scope is None:
+            continue
+        # Label names match whatever their case, so the name does too; caption text does
+        # not (`fold_args`).
+        fold = (lambda t: t.casefold()) if action.fold_args else (lambda t: t)
+        key = (p.action, scope.kind, scope.finding_id, json.dumps(scope.refs, sort_keys=True),
+               fold(arg) if arg else None, fold(arg2) if arg2 is not None else None)
+        if key in stored:
+            continue
+        stored.add(key)
+        n = await action.count(db, dataset_id, scope)
+        msg.actions.append(ChatAction(
+            seq=seq, action=p.action, scope_kind=p.scope_kind, finding_id=p.finding_id, scope_refs=scope.refs,
+            arg=arg, arg2=arg2, count_at_proposal=n,
+        ))
+        seq += 1
+
+
+# --- Preview, confirm, reject, undo ------------------------------------------------------
+
+
+async def _claim(db: AsyncSession, a: ChatAction, from_status: str, to_status: str) -> None:
+    """Move the action's status with a conditional UPDATE, as `note_proposals._claim`
+    does: two requests at once (a double click, two panes) are serialised by SQLite's
+    write lock, and the second finds the status already moved and gets a 409."""
+    res = await db.execute(
+        update(ChatAction)
+        .where(ChatAction.id == a.id, ChatAction.status == from_status)
+        .values(status=to_status, updated_at=datetime.utcnow())
+        .execution_options(synchronize_session=False)
+    )
+    if res.rowcount != 1:
+        await db.rollback()
+        raise HTTPException(409, CHANGED_MSG)
+    a.status = to_status
+
+
+async def _versioning_mode(db: AsyncSession) -> str:
+    from backend.services.threshold_service import get_thresholds
+
+    return (await get_thresholds(db)).versioning_mode
+
+
+async def _snapshot_options(db: AsyncSession, action: Action, choice: dict | None) -> list[bool]:
+    """The snapshot plans Confirm may send for `action` with `choice`: one, or two when the
+    card must ask (batch D's ruling 7). Always for the action that deletes files, never for
+    one with its own Undo, else the user's setting (Settings -> Analyst, on by default).
+    An `asks` action whose choice overwrites the originals (an in-place upscale) asks
+    instead when the setting is off: both buttons, neither a default, so a snapshot the
+    user does not want never fills the Versions page, and none is skipped by a quick click.
+    With versioning off only "without" is left, and the card warns."""
+    from backend.services.threshold_service import get_thresholds
+
+    if action.snapshot == "always":
+        return [True]
+    if action.snapshot == "never":
+        return [False]
+    setting = bool((await get_thresholds(db)).analyst_snapshot_before_action)
+    if action.asks is not None and not setting and (choice or {}).get(action.asks[0]) == action.asks[1]:
+        return [True, False] if await _versioning_mode(db) != "off" else [False]
+    return [setting]
+
+
+async def _snapshot_plan(db: AsyncSession, action: Action) -> bool:
+    """The plan when there is no choice to ask about: the one option."""
+    return (await _snapshot_options(db, action, None))[0]
+
+
+def _versioning_off_msg(action: Action) -> str:
+    return VERSIONING_OFF_ALWAYS_MSG if action.snapshot == "always" else VERSIONING_OFF_MSG
+
+
+async def _in_flight(db: AsyncSession, dataset_id: str, a: ChatAction, *, handed_on_only: bool = False) -> bool:
+    """Whether another action of `a`'s kind on `a`'s scope still has work waiting or
+    running on the dataset: its own `analyst_action` job, or the job that one handed the
+    work to (`extra_config={"analyst_action_id": ...}`, which a retry of that job carries
+    on: `job_retry._carried`).
+
+    A `queues_job` action is done once its job is queued, and the images go on matching
+    the finding until that job reaches them. A second action run in between takes the
+    same ids: every caption written twice, every call paid twice. The queue has one
+    worker and runs in order, so the gap is real only while the first action's own job
+    has not run; the handed-on job is counted too, so the rule is one sentence.
+
+    `handed_on_only` is the job's own check: another action's `analyst_action` job
+    waiting behind this one is no reason to stop, only work already handed on is."""
+    # The two keys only, never the whole config: a score job's holds its image ids, up to
+    # the id cap, and every pending card's preview asks this each time a job ends.
+    rows = (await db.execute(
+        select(BackgroundJob.job_type,
+               func.json_extract(BackgroundJob.config, "$.action_id"),
+               func.json_extract(BackgroundJob.config, "$.analyst_action_id"))
+        .where(BackgroundJob.dataset_id == dataset_id, BackgroundJob.status.in_(("pending", "running")))
+    )).all()
+    others: set[int] = set()
+    for job_type, own, handed_on in rows:
+        other = (None if handed_on_only else own) if job_type == JOB_TYPE else handed_on
+        if isinstance(other, int) and other != a.id:
+            others.add(other)
+    if not others:
+        return False
+    # The same action on the same scope: compared here, since a scope's numbers are JSON.
+    mine = Scope.from_row(a)
+    rows = (await db.execute(
+        select(ChatAction).where(ChatAction.id.in_(others), ChatAction.action == a.action)
+    )).scalars().all()
+    return any(mine.same_as(r) for r in rows)
+
+
+async def preview(db: AsyncSession, chat: Chat, a: ChatAction) -> dict:
+    """What confirming would do now, for the card. Changes nothing."""
+    with _one_scan():
+        return await _preview(db, chat, a)
+
+
+async def _sample_ids(db: AsyncSession, dataset_id: str, action: Action, s: Scope, n: int) -> list[str]:
+    """A pending card's thumbnails, without the full id list a preview would otherwise
+    read every time any job ends (up to the id cap, for 12 pictures): every image of an
+    image scope (at most `MAX_SCOPE_IMAGES`), else the first `SAMPLE_IDS` of the filter,
+    shown even past the cap. An action with its own `scope_ids` (`upscale`, `remove_label`,
+    the caption edits) reads its own list."""
+    if n <= 0:
+        return []
+    if s.kind == "images":
+        return await action.ids(db, dataset_id, s)
+    if action.scope_ids is None:
+        from backend.routers.images import _ordered_ids_query
+
+        q = _ordered_ids_query(_params(dataset_id, action._x(s))).limit(SAMPLE_IDS)
+        return list((await db.execute(q)).scalars().all())
+    return (await action.ids(db, dataset_id, s))[:SAMPLE_IDS] if n <= _cap() else []
+
+
+def _gone_msg(a: ChatAction) -> str:
+    """Why a card is out of date, by what it named."""
+    kind = a.scope_kind or "finding"
+    if kind == "filter":
+        return "The filter this names is gone from the chat, so there is nothing to do."
+    if kind == "images":
+        return "None of the images this names is in the dataset any more, so there is nothing to do."
+    if kind == "all":
+        return "The dataset has no images, so there is nothing to do."
+    return "The finding is gone since this reply, so there is nothing to do."
+
+
+async def _preview(db: AsyncSession, chat: Chat, a: ChatAction) -> dict:
+    from backend.schemas.chat import ActionOut
+
+    action = ACTIONS.get(a.action)
+    mode = await _versioning_mode(db)
+    s = await _resolve(db, chat, a) if action else None
+    base = {"action": ActionOut.model_validate(a), "versioning_mode": mode,
+            "undo": bool(action and action.undo),
+            "changes_images": bool(action is None or action.changes_images)}
+    if action is None or s is None:
+        return {**base, "title": action_title(a.action, a.finding_id, a.count_at_proposal, Scope.from_row(a)),
+                "count": 0, "stale": True,
+                "snapshot": await _snapshot_plan(db, action) if action else True,
+                "refusals": [_gone_msg(a)]}
+    n = await action.count(db, chat.dataset_id, s)
+    snapshot = await _snapshot_plan(db, action)
+    choices = await action.choices_for(db, chat.dataset_id, s)
+    # An action that asks has a plan per value of its choice: the card shows the one for
+    # the value picked, two buttons where there are two plans, and the versioning refusal
+    # only for a value whose one plan is a snapshot.
+    plans = None
+    if action.asks is not None:
+        key = action.asks[0]
+        c = next((c for c in choices if c.key == key), None)
+        plans = {o.value: await _snapshot_options(db, action, {key: o.value}) for o in c.options} if c else {}
+    refusals = []
+    if snapshot and mode == "off" and plans is None:
+        refusals.append(_versioning_off_msg(action))
+    try:
+        ensure_not_busy(chat.dataset_id)
+    except HTTPException as e:
+        refusals.append(e.detail)
+    if action.queues_job and await _in_flight(db, chat.dataset_id, a):
+        refusals.append(IN_FLIGHT_MSG)
+    if n > _cap():
+        refusals.append(f"{n} images is more than one action can take ({_cap()}).")
+    if n == 0:
+        refusals.append("No images match any more, so there is nothing to do.")
+    else:
+        refusals += await action.refusals_for(db, chat.dataset_id, s)
+    return {
+        **base,
+        "title": action.title_for(s, n),
+        "count": n,
+        # "Show images": a finding's or a filter's own spec; an image scope is shown by
+        # its thumbnails, all of them (at most MAX_SCOPE_IMAGES).
+        "filter_spec": _spec(s) if s.kind != "images" else None,
+        "sample_ids": await _sample_ids(db, chat.dataset_id, action, s, n),
+        "scope_words": None if s.kind == "finding" else s.words(),
+        "choices": choices,
+        "detail": await action.detail_for(db, chat.dataset_id, s),
+        "snapshot": snapshot,
+        "snapshot_key": action.asks[0] if action.asks else None,
+        "snapshot_asks": action.asks[1] if action.asks else None,
+        "snapshot_plans": plans,
+        "snapshot_refusal": _versioning_off_msg(action) if plans is not None and mode == "off" else None,
+        "refusals": refusals,
+    }
+
+
+def _check_choice(choices: list[ChoiceOut], given: dict[str, str]) -> dict[str, str]:
+    """The choice to store: every key the card asked for, each value one the server
+    offered, a missing one filled from its default. Anything else is a 422."""
+    keys = {c.key for c in choices}
+    extra = set(given) - keys
+    if extra:
+        raise HTTPException(422, f"This action takes no choice named {', '.join(sorted(extra))}.")
+    out: dict[str, str] = {}
+    for c in choices:
+        value = given.get(c.key, c.default)
+        if value is None:
+            raise HTTPException(422, f"Pick a value for {c.label}.")
+        if value not in {o.value for o in c.options}:
+            raise HTTPException(422, f"{value!r} is not one of the choices for {c.label}.")
+        out[c.key] = value
+    return out
+
+
+async def _mark_stale(db: AsyncSession, action_id: int) -> None:
+    await db.execute(
+        update(ChatAction).where(ChatAction.id == action_id, ChatAction.status == "pending")
+        .values(status="stale", updated_at=datetime.utcnow())
+        .execution_options(synchronize_session=False)
+    )
+    await db.commit()
+
+
+async def confirm(db: AsyncSession, chat: Chat, a: ChatAction, body: ActionConfirm) -> ChatAction:
+    """Run a pending action, in this order: check the choice and the snapshot plan,
+    refuse when the plan takes a snapshot and versioning is off, the dataset is busy or
+    an earlier action like it is in flight, recount, claim the row, queue the job.
+    Every refusal leaves the row `pending`, but a finding gone since makes it `stale`."""
+    with _one_scan():
+        return await _confirm(db, chat, a, body)
+
+
+async def _confirm(db: AsyncSession, chat: Chat, a: ChatAction, body: ActionConfirm) -> ChatAction:
+    from backend.workers.job_queue import job_queue
+
+    if a.status != "pending":
+        raise HTTPException(409, CHANGED_MSG)
+    action = ACTIONS.get(a.action)
+    f = await _resolve(db, chat, a) if action else None
+    if action is None or f is None:
+        await _mark_stale(db, a.id)
+        raise HTTPException(409, _gone_msg(a).replace(", so there is nothing to do.", "; this suggestion is out of date."))
+    choice = _check_choice(await action.choices_for(db, chat.dataset_id, f), body.choice)
+    # The plan the card showed, or none: an action never runs with or without a snapshot
+    # the card did not say. Where the card asks, the user's button is the plan.
+    options = await _snapshot_options(db, action, choice)
+    if body.snapshot is None:
+        if len(options) > 1:
+            raise HTTPException(409, "Pick whether to take a snapshot first.")
+        snapshot = options[0]
+    elif body.snapshot not in options:
+        raise HTTPException(409, SNAPSHOT_CHANGED_MSG)
+    else:
+        snapshot = body.snapshot
+    if snapshot and await _versioning_mode(db) == "off":
+        raise HTTPException(409, _versioning_off_msg(action))
+    ensure_not_busy(chat.dataset_id)
+    # Before the recount: the earlier action's job changes the count as it works, and
+    # "the images changed" would send the user to confirm again into the same race.
+    if action.queues_job and await _in_flight(db, chat.dataset_id, a):
+        raise HTTPException(409, IN_FLIGHT_MSG)
+    n = await action.count(db, chat.dataset_id, f)
+    if n == 0:
+        await _mark_stale(db, a.id)
+        raise HTTPException(409, "No images match any more, so there is nothing to do.")
+    if n > _cap():
+        raise HTTPException(409, f"{n} images is more than one action can take ({_cap()}).")
+    if n != body.expected_count:
+        raise HTTPException(409, f"The images changed since the card was shown: {n} now, not "
+                                 f"{body.expected_count}. Check them and confirm again.")
+    own = await action.refusals_for(db, chat.dataset_id, f)
+    if own:
+        raise HTTPException(409, own[0])
+    # What the card showed, pinned in the job: the job refuses to run anything else.
+    detail = await action.detail_for(db, chat.dataset_id, f)
+    if body.detail is not None and body.detail != detail:
+        raise HTTPException(409, "What this action would run has changed since the card was shown. "
+                                 "Check it and confirm again.")
+    await _claim(db, a, "pending", "running")
+    a.choice = choice or None
+    a.snapshot = snapshot
+    title = action.title_for(f, n)
+    if action.inline:
+        return await _run_inline(db, chat, a, action, f, choice, detail)
+    job = BackgroundJob(
+        job_type=JOB_TYPE, label=(body.label or f"Analyst: {title}")[:200], dataset_id=chat.dataset_id,
+        total_items=n,
+        config={"action_id": a.id, "chat_id": chat.id, "action": a.action, "finding_id": a.finding_id,
+                "scope_kind": a.scope_kind, "choice": choice, "detail": detail, "snapshot": snapshot},
+    )
+    db.add(job)
+    await db.flush()
+    a.job_id = job.id
+    await db.commit()
+    await job_queue.enqueue(job, _job(a.id, title, snapshot=snapshot))
+    return a
+
+
+async def reject(db: AsyncSession, a: ChatAction) -> ChatAction:
+    await _claim(db, a, "pending", "rejected")
+    await db.commit()
+    return a
+
+
+async def _run_inline(db: AsyncSession, chat: Chat, a: ChatAction, action: Action, s: Scope,
+                      choice: dict, detail: dict) -> ChatAction:
+    """An `inline` action, inside confirm's request (batch D, ruling 3): the claim, the
+    work and its `chat_action_changes` rows, and the outcome commit together, so a
+    failure leaves the card pending with nothing done. No job and no snapshot: its
+    `undo` is the way back.
+
+    Caption sidecars (batch E) are written last, after every row is staged, so only the
+    commit stands between the files and the rows that describe them, the order the Bulk
+    Edit route keeps; a failed write rolls the rows back with the card pending, and the
+    files already written go back to what they held (`_put_back`)."""
+    outcome = None
+    writing = False
+    try:
+        ids = await action.ids(db, chat.dataset_id, s)
+        if not ids:
+            raise HTTPException(409, "No images match any more, so there is nothing to do.")
+        outcome = await action.execute(db, chat.dataset_id, action._x(s), ids, choice, action_id=a.id,
+                                       confirmed=detail)
+        if outcome.status == "failed":
+            raise HTTPException(409, outcome.error or "The action could not run.")
+        await db.execute(
+            update(ChatAction).where(ChatAction.id == a.id)
+            .values(status=outcome.status, result=outcome.result or None, error=outcome.error,
+                    updated_at=datetime.utcnow())
+            .execution_options(synchronize_session=False)
+        )
+        await db.flush()
+        if outcome.sidecars:
+            from backend.services.caption_service import _write_sidecars_async
+
+            writing = True
+            await _write_sidecars_async(outcome.sidecars)
+        await db.commit()
+    except BaseException:
+        await db.rollback()
+        if writing and outcome is not None:
+            await _put_back(outcome.sidecars_before)
+        raise
+    a.status, a.result, a.error = outcome.status, outcome.result or None, outcome.error
+    await _after_inline(db, chat, action)
+    return a
+
+
+async def _after_inline(db: AsyncSession, chat: Chat, action: Action) -> None:
+    """After an inline action's or its Undo's commit: a caption edit moves the dataset's
+    caption stats, so they are refreshed, as the Bulk Edit route does. `refresh_stats`
+    commits on its own, and the edit is already committed, so a failure here is logged
+    and never changes the outcome (CLAUDE.md, nothing fallible before the commit)."""
+    if action.invalidates != "captions":
+        return
+    from backend.services.dataset_service import refresh_stats
+
+    try:
+        await refresh_stats(db, chat.dataset_id)
+    except Exception:
+        await db.rollback()
+        logger.exception("Refreshing the stats after analyst action %s failed", action.name)
+
+
+async def _put_back(pairs: list[tuple[str, str]]) -> None:
+    """Best effort, after a failed write or commit: rewrite each sidecar with what it held
+    before, so none is left ahead of the row that rolled back. A failure here is logged;
+    the row is the record, and a rescan would otherwise read the edit back in."""
+    if not pairs:
+        return
+    from backend.services.caption_service import _write_sidecars_async
+
+    try:
+        await _write_sidecars_async(pairs)
+    except Exception:
+        logger.exception("Putting back %d caption sidecars after a failed action failed", len(pairs))
+
+
+async def undo(db: AsyncSession, chat: Chat, a: ChatAction) -> ChatAction:
+    """Back to pending, from rejected. Or, for an action with its own `undo` (the label
+    actions), from done to undone: it reverses exactly what `chat_action_changes`
+    recorded, claimed with a conditional UPDATE so it runs once, and commits with it.
+    Any other action that ran has no undo here: its snapshot on the Versions page is the
+    undo, where it took one."""
+    action = ACTIONS.get(a.action)
+    if a.status == "done" and action is not None and action.undo is not None:
+        ensure_not_busy(chat.dataset_id)
+        await _claim(db, a, "done", "undone")
+        writing, before = False, None
+        try:
+            undone = dict(await action.undo(db, chat, a))
+            sidecars = undone.pop("_sidecars", None)
+            before = undone.pop("_sidecars_before", None)
+            result = {**dict(a.result or {}), **undone}
+            await db.execute(
+                update(ChatAction).where(ChatAction.id == a.id)
+                .values(result=result, updated_at=datetime.utcnow()).execution_options(synchronize_session=False)
+            )
+            await db.flush()
+            if sidecars:
+                from backend.services.caption_service import _write_sidecars_async
+
+                writing = True
+                await _write_sidecars_async(sidecars)
+            await db.commit()
+        except BaseException:
+            await db.rollback()
+            if writing:
+                await _put_back(before or [])
+            raise
+        a.status, a.result = "undone", result
+        await _after_inline(db, chat, action)
+        return a
+    if a.status != "rejected":
+        raise HTTPException(409, "Only a rejected action can go back to pending. "
+                                 "Restore the action's snapshot on the Versions page to undo one that ran, "
+                                 "if it took one.")
+    await _claim(db, a, "rejected", "pending")
+    await db.commit()
+    return a
+
+
+# --- The job -----------------------------------------------------------------------------
+
+
+async def _end(action_id: int, job_id: str, status: str, *, result: dict | None = None,
+               error: str | None = None) -> None:
+    """Record the action's outcome from a fresh session, whatever the job's session
+    went through. Only on the row this job was confirmed for (`_is_this_jobs`): an id
+    alone may by now name another chat's card."""
+    from backend.database import AsyncSessionLocal
+
+    async with AsyncSessionLocal() as s:
+        values: dict = {"status": status, "updated_at": datetime.utcnow()}
+        if result is not None:
+            values["result"] = result
+        if error is not None:
+            values["error"] = error[:500]
+        await s.execute(update(ChatAction).where(*_is_this_jobs(action_id, job_id)).values(**values))
+        await s.commit()
+
+
+def _is_this_jobs(action_id: int, job_id: str) -> tuple:
+    """The row `job_id` was confirmed for, and no other. `chat_actions.id` is a plain
+    integer key, and SQLite gives the highest freed id to the next row: a chat deleted
+    while its action's job waited frees its ids, and the next reply's actions take them. The
+    id alone then names a card nobody confirmed, in whatever chat got it (the final review
+    of 2026-12-16). Confirm writes `job_id` in the commit that queues the job, so the pair
+    names one confirm."""
+    return (ChatAction.id == action_id, ChatAction.job_id == job_id)
+
+
+def _job(action_id: int, title: str, *, snapshot: bool = True):
+    """The `analyst_action` job: inside `busy`, the snapshot (when confirm planned one)
+    and then the ids, so the scope is what the snapshot saw; then, with `busy` released (it is not reentrant),
+    the action, through a service that checks `busy` for itself.
+
+    A failure before the action ran (a snapshot with a hole, a locked file) fails it
+    with nothing done. A refusal from the service the action calls (an `HTTPException`)
+    fails it with the snapshot kept. The job fails with it, so the job list agrees.
+    A stop asked for before the action ran (`_Stopped`) fails it with nothing done, and
+    the job ends `cancelled`, as any job stopped by its own check does.
+    The outcome is written by `_end` once the job's own session has closed; a job that
+    ends without one (cancelled while queued) is settled by `settle_after_job`."""
+
+    async def _run(job_id: str) -> None:
+        try:
+            outcome = await _attempt(action_id, title, job_id, snapshot)
+        except (HTTPException, _Refused) as e:
+            message = str(e.detail) if isinstance(e, HTTPException) else str(e)
+            await _end(action_id, job_id, "failed", error=message)
+            raise RuntimeError(message) from e
+        except _Stopped as e:
+            await _end(action_id, job_id, "failed", error=str(e))
+            # The queue's own word for a job that stopped when asked: it records
+            # `cancelled`, or `failed` with its interrupted message at shutdown.
+            raise asyncio.CancelledError() from e
+        except BaseException as e:
+            # Shielded: a forced stop must still leave the row saying so, rather than
+            # `running` until the next startup's sweep.
+            stopped = STOPPED_MSG if snapshot else STOPPED_NO_SNAPSHOT_MSG
+            message = stopped if isinstance(e, asyncio.CancelledError) else (str(e) or type(e).__name__)
+            await asyncio.shield(_end(action_id, job_id, "failed", error=message))
+            raise
+        if outcome is None:
+            return  # the chat was deleted while the job waited, or its card is not this job's
+        await _end(action_id, job_id, outcome.status, result=outcome.result, error=outcome.error)
+        if outcome.status == "partial":
+            await _note_partial(job_id, outcome)
+        if outcome.status == "failed":
+            raise RuntimeError(outcome.error or "The action failed.")
+
+    return _run
+
+
+async def _note_partial(job_id: str, outcome: Outcome) -> None:
+    """A `partial` action returns normally, so its job ends `completed`; without
+    `result_data` the Logs page showed a clean success for a delete that left files behind
+    (PM-023). The two keys its amber line reads go on the job's row.
+
+    After `_end`, and unable to change the outcome: the action's row already says
+    `partial`, and a job failed here would say the action did nothing."""
+    from backend.database import AsyncSessionLocal
+
+    try:
+        async with AsyncSessionLocal() as s:
+            job = await s.get(BackgroundJob, job_id)
+            if job is not None:
+                job.result_data = {
+                    **outcome.result,
+                    "failed_count": max(outcome.not_done, 1),
+                    "failure_summary": (outcome.error or "The action left some images undone.")[:300],
+                }
+                await s.commit()
+    except Exception:
+        logger.warning("analyst action job %s: could not record its partial outcome", job_id, exc_info=True)
+
+
+async def _attempt(action_id: int, title: str, job_id: str, snapshot: bool) -> Outcome | None:
+    """The job's work in one session. Returns the outcome to record, None when the chat
+    is gone, or raises a refusal (`_Refused`, `HTTPException`)."""
+    from backend.database import AsyncSessionLocal
+    from backend.services import version_service
+
+    async with AsyncSessionLocal() as s:
+        a = await s.get(ChatAction, action_id)
+        # Not `a is None` alone: a deleted chat's ids are given out again, so the row
+        # under this id may be another chat's card, pending and never confirmed
+        # (`_is_this_jobs`). Only the row confirm claimed for this job runs.
+        if a is None or a.status != "running" or a.job_id != job_id:
+            return None
+        msg = await s.get(ChatMessage, a.message_id)
+        chat = await s.get(Chat, msg.chat_id) if msg is not None else None
+        if chat is None:
+            return None
+        dataset_id, choice = chat.dataset_id, dict(a.choice or {})
+        job = await s.get(BackgroundJob, job_id)
+        config = (job.config or {}) if job is not None else {}
+        confirmed = dict(config.get("detail") or {})
+        # `snapshot` is the plan confirm pinned (also in the job's config, for the record): a
+        # setting changed while the job waited changes nothing.
+        action = ACTIONS[a.action]
+        if snapshot and await _versioning_mode(s) == "off":
+            way_out = ("" if action.snapshot == "always" else
+                       " Turn it back on and ask again." if action.asks is not None else
+                       " Turn it back on, or turn off \"Take a snapshot before each action\" in "
+                       "Settings \u2192 Analyst, and ask again.")
+            raise _Refused("Versioning was turned off before the action ran. Nothing was done." + way_out)
+        f = await _resolve(s, chat, a)
+        if f is None:
+            return Outcome("stale", error=_gone_msg(a).replace(", so there is nothing to do.", " by the time the "
+                                                                "action ran. Nothing was done."))
+        if action.queues_job and await _in_flight(s, dataset_id, a, handed_on_only=True):
+            # Confirm refuses this, but two confirms at once can both pass its check.
+            raise _Refused("An earlier action like this one had handed the same images to a job that has not "
+                           "finished, so this one would have repeated its work. Nothing was done.")
+        _raise_if_stopped(job_id, snapshot=False)
+        async with busy(dataset_id, "analyst action"):
+            if not snapshot:
+                # The snapshot path learns from its conditional UPDATE that the chat was
+                # deleted while the job got going; with no snapshot, the same probe, so a
+                # card that no longer exists runs nothing (no paid caption run, no move).
+                alive = await s.execute(
+                    update(ChatAction).where(*_is_this_jobs(action_id, job_id)).values(updated_at=datetime.utcnow())
+                    .execution_options(synchronize_session=False)
+                )
+                await s.commit()
+                if alive.rowcount != 1:
+                    return None
+                ids = await action.ids(s, dataset_id, f)
+            else:
+                try:
+                    version = await version_service.create_snapshot(
+                        s, dataset_id, name=None,
+                        description=f"Taken by the analyst before: {title}.",
+                        job_id=job_id, source="analyst_action", require_complete=True,
+                    )
+                except version_service.SnapshotIncomplete as e:
+                    raise _Refused(f"The snapshot could not save every file ({e}). Nothing was done.") from e
+                # A conditional UPDATE, not `a.version_id = ...`: a chat deleted since the row
+                # was loaded took the row with it, and the ORM's flush would fail the job on
+                # "0 rows matched". It ends as a chat deleted while the job waited does,
+                # quietly and with nothing done; the snapshot it already took stays.
+                stored = await s.execute(
+                    update(ChatAction).where(*_is_this_jobs(action_id, job_id)).values(version_id=version.id)
+                    .execution_options(synchronize_session=False)
+                )
+                await s.commit()
+                if stored.rowcount != 1:
+                    return None
+                a.version_id = version.id
+                ids = await action.ids(s, dataset_id, f)
+        # The Stop button only raises a flag (`jobs.cancel_job`), and nothing below reads
+        # it: an action that deletes would still delete, and one that queues a job would
+        # still queue a paid run. The snapshot cannot be interrupted, so this is the
+        # first moment a stop pressed during it can be honoured.
+        _raise_if_stopped(job_id, snapshot=snapshot)
+        if not ids:
+            return Outcome("stale", error="No images matched by the time the action ran. Nothing was done.")
+        if action.scoped and confirmed.get("scope_key") not in (None, _ids_key(ids)):
+            # A filter's or a finding's images changed between confirm and the job: the
+            # work is on the images the card showed, or none.
+            raise _Refused("The images changed between confirming and the job running. Nothing was done; "
+                           "ask again.")
+        if len(ids) > _cap():
+            raise _Refused(f"{len(ids)} images is more than one action can take ({_cap()}). Nothing was done.")
+        # `busy` is released before the action: it is not reentrant, and the service the
+        # action calls may check it. Every other holder is a job on this same worker, so
+        # nothing can take it in between.
+        return await action.execute(s, dataset_id, action._x(f), ids, choice, action_id=action_id,
+                                    confirmed=confirmed)
+
+
+async def settle_after_job(job_id: str, job_status: str, job_error: str | None = None) -> int:
+    """Settle an action whose `analyst_action` job ended without recording an outcome:
+    cancelled while it waited in the queue (the worker then never calls the job), or a
+    job that failed before or while writing one. Called by the cancel route and by the
+    queue's post-terminal hook; a no-op for an action that recorded its own outcome."""
+    from backend.database import AsyncSessionLocal
+
+    if job_status == "cancelled":
+        cancelled = "The action was cancelled before it ran. Nothing was done."
+        errors = {True: cancelled, False: cancelled}
+    else:
+        ended = f"The action's job ended without recording what it did ({job_error or job_status}). "
+        errors = {True: ended + "Check its snapshot on the Versions page.",
+                  False: ended + "It took no snapshot; check what it changed."}
+    async with AsyncSessionLocal() as s:
+        total = 0
+        # A row confirmed before the setting existed has NULL here, and took a snapshot.
+        for took, error in errors.items():
+            planned = ChatAction.snapshot.is_not(False) if took else ChatAction.snapshot.is_(False)
+            res = await s.execute(
+                update(ChatAction).where(ChatAction.job_id == job_id, ChatAction.status == "running", planned)
+                .values(status="failed", error=error[:500], updated_at=datetime.utcnow())
+            )
+            total += res.rowcount or 0
+        await s.commit()
+        return total
+
+
+class _Refused(Exception):
+    """A refusal inside the job: the action fails with this message, nothing done."""
+
+
+class _Stopped(Exception):
+    """The user stopped the job before the action ran: the action fails with this
+    message, nothing done, and the job ends `cancelled`."""
+
+
+def _raise_if_stopped(job_id: str, *, snapshot: bool) -> None:
+    from backend.workers.job_queue import job_queue
+
+    if job_queue.cancel_requested(job_id):
+        raise _Stopped(STOPPED_EARLY_MSG + (" The snapshot it took is kept." if snapshot else ""))
+
+
+async def mark_interrupted() -> int:
+    """At startup: an action left `running` by a crash or a forced stop becomes
+    `failed`. Its job did not survive the restart, and the queue has no other way
+    to say so. A snapshot it took is kept and still linked."""
+    from backend.database import AsyncSessionLocal
+
+    async with AsyncSessionLocal() as s:
+        total = 0
+        # With no snapshot stored, an action that planned one had not started its work: the
+        # snapshot's id is committed before `execute` runs. So there is no snapshot to send
+        # the user to. One that planned none leaves no such mark, so it may have begun.
+        # Its job's `started_at` is the mark instead: one still queued at the restart did
+        # nothing. A job row pruned since (`job_id` NULL) may have started.
+        planned = ChatAction.snapshot.is_not(False)
+        unplanned = ChatAction.snapshot.is_(False)
+        queued = ChatAction.job_id.in_(select(BackgroundJob.id).where(BackgroundJob.started_at.is_(None)))
+        for taken, error in (
+            (and_(planned, ChatAction.version_id.is_not(None)),
+             "Crucible stopped before this action finished. Check its snapshot on the Versions page."),
+            (and_(planned, ChatAction.version_id.is_(None)), INTERRUPTED_EARLY_MSG),
+            (and_(unplanned, queued), INTERRUPTED_EARLY_MSG),
+            (unplanned, INTERRUPTED_NO_SNAPSHOT_MSG),
+        ):
+            res = await s.execute(
+                update(ChatAction).where(ChatAction.status == "running", taken)
+                .values(status="failed", updated_at=datetime.utcnow(), error=error)
+            )
+            total += res.rowcount or 0
+        await s.commit()
+        return total

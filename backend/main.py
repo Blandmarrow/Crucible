@@ -55,7 +55,7 @@ from backend.services.secrets_service import sync_env
 
 sync_env(None)
 from backend.services import dictionary_service
-from backend.routers import app_data, booru, captions, captioning, comfy, datasets, detection, dictionary, export, filesystem, images, inpaint, jobs, labels, lut, models, providers, quality, run_recipes, runs, settings as settings_router, system, tag_consolidation, upscaling, versioning, videos
+from backend.routers import app_data, booru, captions, captioning, chats, comfy, content_groups, datasets, detection, dictionary, export, filesystem, health, images, inpaint, jobs, labels, look_for, lut, models, notes, providers, quality, run_recipes, runs, settings as settings_router, system, tag_consolidation, upscaling, versioning, videos
 from backend.workers.job_queue import job_queue, mark_interrupted_jobs, sweep_old_jobs
 
 
@@ -75,6 +75,8 @@ async def lifespan(app: FastAPI):
     # having just been failed above, for an explicit resume
     # (docs/dev/comfyui/automation.md).
     await _reconcile_interrupted_runs()
+    # An analyst reply the last process was streaming left a `partial` row.
+    await _sweep_interrupted_chats()
     await _sweep_old_jobs()
     await _sweep_orphan_dataset_folders()
     # A dictionary install the last process did not finish left a .part or .tmp
@@ -87,6 +89,8 @@ async def lifespan(app: FastAPI):
     # mid-run (asyncio only holds a weak one).
     _background_tasks.add(asyncio.create_task(_startup_db_maintenance()))
     yield
+    # Replies still streaming end as `error: interrupted`, with their usage recorded.
+    await _stop_chats()
     await dictionary_service.shutdown()
     await job_queue.stop()
 
@@ -144,6 +148,36 @@ async def _reconcile_interrupted_runs() -> None:
         await reconcile_interrupted_runs()
     except Exception:
         logging.getLogger(__name__).exception("Run reconciliation failed")
+
+
+async def _sweep_interrupted_chats() -> None:
+    """Turn analyst replies a crash left `partial` into `error: interrupted`, and actions
+    it left `running` into `failed`. Never fatal to startup (services/chat_runner.py,
+    services/analyst_actions.py)."""
+    from backend.services import analyst_actions, chat_runner
+
+    try:
+        n = await chat_runner.mark_interrupted()
+        if n:
+            logging.getLogger(__name__).info("Marked %d interrupted analyst replies", n)
+    except Exception:
+        logging.getLogger(__name__).exception("Analyst chat sweep failed")
+    try:
+        n = await analyst_actions.mark_interrupted()
+        if n:
+            logging.getLogger(__name__).info("Marked %d interrupted analyst actions", n)
+    except Exception:
+        logging.getLogger(__name__).exception("Analyst action sweep failed")
+
+
+async def _stop_chats() -> None:
+    """Stop the analyst replies still streaming at shutdown. Never fatal."""
+    from backend.services import chat_runner
+
+    try:
+        await chat_runner.stop_all()
+    except Exception:
+        logging.getLogger(__name__).exception("Stopping analyst replies failed")
 
 
 async def _sweep_old_jobs() -> None:
@@ -264,6 +298,11 @@ app.include_router(comfy.router, prefix=PREFIX)
 app.include_router(runs.router, prefix=PREFIX)
 app.include_router(run_recipes.router, prefix=PREFIX)
 app.include_router(app_data.router, prefix=PREFIX)
+app.include_router(health.router, prefix=PREFIX)
+app.include_router(notes.router, prefix=PREFIX)
+app.include_router(chats.router, prefix=PREFIX)
+app.include_router(look_for.router, prefix=PREFIX)
+app.include_router(content_groups.router, prefix=PREFIX)
 
 _RESTART_SENTINEL = Path(__file__).parent.parent / ".restart"
 _SHUTDOWN_SENTINEL = Path(__file__).parent.parent / ".shutdown"

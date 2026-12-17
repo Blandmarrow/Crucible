@@ -1,0 +1,214 @@
+import { useId, useState } from "react";
+import ModalShell from "../common/ModalShell";
+import { imagesApi } from "../../api/images";
+import { imagesReasonWords } from "./imagesReason";
+import ToolCheck from "../providers/ToolCheck";
+import VisionCheck from "../providers/VisionCheck";
+import type { ProviderOut } from "../../api/providers";
+import {
+  PRIVACY_CATEGORIES,
+  PRIVACY_LABELS,
+  type Chat,
+  type ContentPart,
+  type ContextManifest,
+  type ContextPreview,
+  type Privacy,
+  type PrivacyCategory,
+} from "../../api/chats";
+
+/** What sized the history, after its message count: the model's window, a cap, or the
+ *  fixed size when the window is unknown (docs/dev/analyst/chat.md § Sizing to the window). */
+function historySize(m: ContextManifest): string {
+  const chars = m.history_budget_chars;
+  if (chars == null || !m.sizing) return "";
+  const n = chars.toLocaleString();
+  switch (m.sizing) {
+    case "window": return ` (up to ${n} characters, sized to the model's context)`;
+    case "billed cap": return ` (up to ${n} characters, the billed limit in Settings → Analyst)`;
+    case "local ceiling": return ` (up to ${n} characters, the most sent to a local model)`;
+    default: return ` (up to ${n} characters; the model's context size is unknown)`;
+  }
+}
+
+/** The line under the Images box: whether images could go to this model, and why not. */
+function imagesStatus(images: ContextPreview["images"]): string {
+  const why = imagesReasonWords(images);
+  return why === null ? "Can be sent to this model." : `Not sent: ${why}.`;
+}
+
+const contentChars = (c: string | ContentPart[]) =>
+  typeof c === "string" ? c.length : c.reduce((n, p) => n + (p.type === "text" ? p.text.length : 0), 0);
+
+/** A message's content: text in the pre as ever, an image part as a small thumbnail. */
+function MessageContent({ content }: { content: string | ContentPart[] }) {
+  const pre = { whiteSpace: "pre-wrap", overflowWrap: "anywhere", fontSize: 11.5, margin: "6px 0 0", color: "var(--fg)" } as const;
+  if (typeof content === "string") return <pre className="mono" style={pre}>{content}</pre>;
+  return (
+    <>
+      {content.map((p, i) =>
+        p.type === "text" ? (
+          <pre key={i} className="mono" style={pre}>{p.text}</pre>
+        ) : (
+          <span key={i} data-testid="context-image" style={{ display: "inline-flex", alignItems: "center", gap: 6, margin: "6px 8px 0 0", fontSize: 11.5, color: "var(--fg-mute)" }}>
+            <img src={imagesApi.thumbnailUrl(p.image_id)} alt="" style={{ width: 40, height: 40, objectFit: "cover", borderRadius: 4 }} />
+            image {p.number}
+          </span>
+        ),
+      )}
+    </>
+  );
+}
+
+/** What this chat may send, and exactly what the next send would send. The preview is
+ *  `POST /chats/{id}/preview-context`, which calls the same `build_context` as a real
+ *  send, so what is shown here cannot drift from what goes out. */
+export default function ContextDialog({ chat, preview, loading, busy, provider, onPrivacy, onClose }: {
+  chat: Chat;
+  preview: ContextPreview | undefined;
+  loading: boolean;
+  busy: boolean;
+  /** The chat's provider: its name, what it allows (for showing a pending return to its
+   *  defaults), and its tool-check verdicts. */
+  provider: ProviderOut | null | undefined;
+  /** A new override for the chat, or null to follow the provider again; `done` runs
+   *  once the save has settled, whatever its outcome. */
+  onPrivacy: (p: Privacy | null, done: () => void) => void;
+  onClose: () => void;
+}) {
+  const uid = useId();
+  const providerPrivacy = provider?.analyst_privacy_effective ?? null;
+  const providerName = provider?.name ?? null;
+  // The model this chat sends to: its own, or the provider's default.
+  const model = chat.model || provider?.default_model || "";
+  // The choice being saved (null: back to the provider's), shown from the click until
+  // the save and its refetches land. State, not the mutation's variables: React puts
+  // a controlled checkbox back at the end of the click, before those arrive.
+  const [pendingPrivacy, setPending] = useState<Privacy | null | undefined>(undefined);
+  const choose = (p: Privacy | null) => {
+    setPending(p);
+    onPrivacy(p, () => setPending(undefined));
+  };
+  const effective: Partial<Record<string, boolean>> | undefined =
+    pendingPrivacy === undefined ? preview?.privacy : pendingPrivacy ?? providerPrivacy ?? undefined;
+  const source = pendingPrivacy === undefined ? preview?.manifest.privacy_source : pendingPrivacy ? "chat" : "provider";
+
+  const toggle = (cat: PrivacyCategory, on: boolean) => {
+    if (!effective) return;
+    // The whole set, so the chat's choice stays as shown even if the provider's
+    // defaults change later.
+    const next: Privacy = {};
+    for (const c of PRIVACY_CATEGORIES) next[c] = c === cat ? on : !!effective[c];
+    choose(next);
+  };
+
+  return (
+    <ModalShell label="What gets sent" onClose={onClose} closeOnBackdrop style={{ width: "min(880px, 94vw)", maxHeight: "88vh", display: "flex", flexDirection: "column" }}>
+      <h3>What gets sent</h3>
+      <p style={{ margin: "0 0 12px" }}>
+        {providerName ? <>Sent to <strong>{providerName}</strong>. </> : null}
+        {source === "chat"
+          ? "This chat has its own choice."
+          : "This chat follows the provider's defaults (Settings → Analyst)."}{" "}
+        Tags, captions, file names, sources and prompts are marked as data, never as instructions.
+      </p>
+
+      <fieldset className="cmp-fieldset" disabled={busy || !effective} style={{ marginBottom: 12 }}>
+        <legend>This chat may send</legend>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(230px, 1fr))", gap: "6px 16px" }}>
+          {PRIVACY_CATEGORIES.map((c) => {
+            const m = preview?.manifest.categories[c];
+            return (
+              <label key={c} htmlFor={`${uid}-${c}`} style={{ display: "flex", gap: 8, alignItems: "flex-start", fontSize: 12.5, color: "var(--fg)" }}>
+                <input
+                  id={`${uid}-${c}`}
+                  type="checkbox"
+                  checked={!!effective?.[c]}
+                  onChange={(e) => toggle(c, e.target.checked)}
+                  style={{ marginTop: 2 }}
+                />
+                <span>
+                  {PRIVACY_LABELS[c].label}
+                  <span style={{ display: "block", fontSize: 11, color: "var(--fg-dim)" }}>
+                    {PRIVACY_LABELS[c].help}
+                    {m?.sent ? ` · ${m.items.toLocaleString()} item${m.items === 1 ? "" : "s"}, ${m.chars.toLocaleString()} chars` : ""}
+                  </span>
+                  {c === "images" && preview && (
+                    <span style={{ display: "block", fontSize: 11.5, color: "var(--fg-mute)", marginTop: 2 }} data-testid="context-images">
+                      {imagesStatus(preview.images)}
+                      {preview.images.sendable && preview.manifest.tools_offered?.includes("view_images")
+                        ? ` The analyst can ask to see up to ${preview.images.view_per_call} images at a time, ${preview.images.view_per_reply} per reply.`
+                        : ""}
+                    </span>
+                  )}
+                </span>
+              </label>
+            );
+          })}
+        </div>
+        {source === "chat" && (
+          <button className="btn sm ghost" style={{ marginTop: 8, alignSelf: "flex-start" }} onClick={() => choose(null)}>
+            Follow the provider's defaults again
+          </button>
+        )}
+      </fieldset>
+
+      {preview && (
+        <p style={{ fontSize: 12, color: "var(--fg-mute)", margin: "0 0 8px" }} data-testid="context-tools">
+          {preview.manifest.tools_offered?.length ? (
+            <>
+              Tools it may call: <span className="mono">{preview.manifest.tools_offered.join(", ")}</span>. A
+              tool's result is held to the boxes above too, and shown under the reply that asked for it.
+            </>
+          ) : (
+            <>
+              No tools: this chat's model has not passed the check below, or the boxes above allow none.
+            </>
+          )}
+        </p>
+      )}
+      {preview && provider && model && !preview.manifest.tools_offered?.length && (
+        <div style={{ margin: "0 0 10px" }}>
+          <ToolCheck providerId={provider.id} model={model} verdict={provider.tools_probe?.[model]} />
+        </div>
+      )}
+
+      {preview && provider && model && (preview.images.reason === "unchecked" || preview.images.reason === "failed") && (
+        <div style={{ margin: "0 0 10px" }}>
+          <VisionCheck providerId={provider.id} model={model} verdict={provider.vision_probe?.[model]} />
+        </div>
+      )}
+
+      {preview && (
+        <p style={{ fontSize: 12, color: "var(--fg-mute)", margin: "0 0 8px" }}>
+          About {preview.manifest.estimated_tokens.toLocaleString()} tokens ({preview.manifest.total_chars.toLocaleString()} characters).
+          History: {preview.manifest.history_messages} message{preview.manifest.history_messages === 1 ? "" : "s"}
+          {historySize(preview.manifest)}
+          {preview.manifest.history_dropped ? `, ${preview.manifest.history_dropped} older left out for length` : ""}
+          {preview.manifest.history_withheld
+            ? `, ${preview.manifest.history_withheld} earlier repl${preview.manifest.history_withheld === 1 ? "y" : "ies"} withheld because they saw something now off`
+            : ""}
+          .
+        </p>
+      )}
+
+      <div style={{ overflowY: "auto", flex: 1, minHeight: 120, display: "flex", flexDirection: "column", gap: 8 }} data-testid="context-preview">
+        {loading && !preview && <div style={{ fontSize: 12.5, color: "var(--fg-mute)" }}>Building the context…</div>}
+        {preview?.messages.map((m, i) => (
+          <details key={i} open={m.role === "system"} className="card" style={{ padding: "6px 10px" }}>
+            <summary style={{ cursor: "pointer", fontSize: 12, color: "var(--fg-mute)" }}>
+              {m.role === "system" ? "System message and context" : m.role === "user" ? "You" : "Analyst"} · {contentChars(m.content).toLocaleString()} chars
+            </summary>
+            <MessageContent content={m.content} />
+          </details>
+        ))}
+      </div>
+
+      <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 12 }}>
+        <span style={{ marginRight: "auto", fontSize: 11.5, color: "var(--fg-dim)", alignSelf: "center" }}>
+          Chat {chat.title ? `“${chat.title}”` : "untitled"}
+        </span>
+        <button className="btn" onClick={onClose}>Close</button>
+      </div>
+    </ModalShell>
+  );
+}

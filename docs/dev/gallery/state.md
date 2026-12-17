@@ -1,7 +1,8 @@
 # Gallery persisted state
 
 What `GalleryPage` remembers between visits: the `gallery-state-*` blob, the debounce rules that
-protect it, the save effect and its unmount flush, and **Reset filters**. The sibling key
+protect it, the save effect and its unmount flush, **Reset filters**, and the `?filter=` deep
+link that replaces it on arrival. The sibling key
 `gallery-nav-*` — the ordered id list the detail view's arrows walk — is in
 `docs/dev/gallery/nav.md`. The grid itself is in the rest of the Gallery family — the hub,
 `docs/dev/gallery.md`, routes from a code path to the file that owns it — and the detail view
@@ -13,7 +14,7 @@ in `docs/dev/image-detail.md`.
 
 | Key | Storage | Contents | Purpose |
 |---|---|---|---|
-| `gallery-state-${datasetId}` | `localStorage` | `{ page, sortIdx, captionedFilter, qualityFilter, licenseFilter, labelFilter, labelMatch, labelMissing, search, detectionLabel, scoreFilters, scrollTop, activeSubfolder, frameVideoId, expandedPaths }` | Restores page/sort/filter/scroll when returning from detail view — survives browser restart. `expandedPaths` is the subfolder tree's open branches, a `Set<string>` stored as `string[]` (see `docs/dev/gallery/subfolders.md` § Gallery subfolder sidebar). `scoreFilters` is the chip array **as the component holds it** — `{field, min, max}` with *string* bounds, where `""` means "no bound" and is not `0` — never the `score_filters` request param, which has already parsed those to numbers and collapsed that distinction; it is re-validated on read by `GalleryPage`'s module-local `sanitizeScoreFilters` (see `docs/dev/gallery/filters.md` § Gallery filters) |
+| `gallery-state-${datasetId}` | `localStorage` | `{ page, sortIdx, captionedFilter, qualityFilter, licenseFilter, labelFilter, labelMatch, labelMissing, search, detectionLabel, scoreFilters, scrollTop, activeSubfolder, frameVideoId, expandedPaths, linkFilter, pins }` | Restores page/sort/filter/scroll when returning from detail view — survives browser restart. `pins` is the filter keys pinned to the row (`docs/dev/gallery/filters.md` § The filter row), read through `sanitizePins`, which drops unknown keys and reads a blob without the field as no pins. `expandedPaths` is the subfolder tree's open branches, a `Set<string>` stored as `string[]` (see `docs/dev/gallery/subfolders.md` § Gallery subfolder sidebar). `scoreFilters` is the chip array **as the component holds it** — `{field, min, max}` with *string* bounds, where `""` means "no bound" and is not `0` — never the `score_filters` request param, which has already parsed those to numbers and collapsed that distinction; it is re-validated on read by `GalleryPage`'s module-local `sanitizeScoreFilters` (see `docs/dev/gallery/filters.md` § Gallery filters). `linkFilter` is a deep link's chip (§ The `?filter=` deep link), `null` when there is none, re-validated on read by `sanitizeFilterLink`. `captionedFilter` is `true`/`false`, `"all"` for a remembered "any caption", or `null`: only `null` falls back to the Settings default caption filter. Writing `null` for "all" let the default replace a deliberate choice, and emptied a deep link's grid on the way back from the detail view. **`"all"` is written only when the Settings default is not "any"**; with the default at "any" the two mean the same and `null` is written, because `main`'s reader (before M12) passes any non-null value through as the filter, and reads a blob this branch wrote after a rollback or from a second install on the same browser origin. What is left of that exposure is a non-"any" default together with such a read. The cost on this side: "any" remembered under an "any" default is replaced if the default is changed later |
 
 **The blob is read only in `useState` initializers, so only a remount re-seeds it** — which for the one gesture that changes `datasetId` under a live page (a pane's dataset `<select>`) is guaranteed by `PageRenderer`'s `key={view.datasetId}`; see `docs/dev/panes-routing.md` § A pane's dataset is part of a page's identity.
 
@@ -21,12 +22,87 @@ in `docs/dev/image-detail.md`.
 
 **A debounced input effect on this page must bail when its input already equals the committed value.** The search box and the detection-label box each debounce into a committed state (`searchInput` → `search`, `detectionLabelInput` → `detectionLabel`) and then call `setPage(1)` + `dropScrollRestore()` (the shared suppressor — every filter change lands at the top of the new list; see `docs/dev/video/ui.md` § Frame lineage and the gallery deep link). Written as a plain `useEffect` on `[searchInput]` alone, that timer also fires **once on mount** — 350ms after the user comes back from the detail view — and resets `page` to 1, discarding the page just restored from `gallery-state-*`; the save effect below then writes `page: 1` back, so the loss is permanent rather than a flicker. The guard is an equality check at the top of each effect (`if (searchInput === search) return;`, with the committed value in the dependency array), which also covers typing a query and deleting it again before the timer: nothing changed, so nothing should move. `frontend/e2e/gallery-restore.spec.ts` is the regression test — two cases, each asserting the restored page **one second after** Back, not just on arrival, because the broken version restores correctly and then throws it away. See PM-012 in `docs/dev/postmortems.md`.
 
-**The restore side of that same rule: a restored committed value must seed its `*Input` mirror.** Both halves of each pair take one restored value (`const restoredSearch = typeof saved?.search === "string" ? saved.search : ""`, passed to both `useState`s), because the guard above is an *equality* check — seeding `search` alone leaves the pair unequal, which is precisely the state that makes the mount timer fire. So persisting one of these filters without seeding its draft input does not merely fail to fix the round trip; it re-creates PM-012. The same pairing applies to every writer: **Reset filters** and the inputs' × buttons clear both halves synchronously, or 350 ms later the debounce re-commits the value that was just cleared. Only the **committed** values are persisted, never the drafts — a persisted draft would force the restore to choose between applying a filter the user never committed and seeding the pair unequally; the accepted consequence is that keystrokes typed inside the 350 ms before clicking a tile are still lost. The two hard-coded `350`s are deliberately not `PERSIST_DEBOUNCE_MS`: input-commit latency and the blob-write window happen to share a value, and coupling them would let a future persist-window change silently retune typing.
+**The restore side of that same rule: a restored committed value must seed its `*Input` mirror.** Both halves of each pair take one restored value (`const restoredSearch = typeof saved?.search === "string" ? saved.search : ""`, passed to both `useState`s), because the guard above is an *equality* check — seeding `search` alone leaves the pair unequal, which is precisely the state that makes the mount timer fire. So persisting one of these filters without seeding its draft input does not merely fail to fix the round trip; it re-creates PM-012. The same pairing applies to every writer: **Reset filters**, **Clear all**, the Objects chip's × and the inputs' × buttons clear both halves synchronously, or 350 ms later the debounce re-commits the value that was just cleared. Only the **committed** values are persisted, never the drafts — a persisted draft would force the restore to choose between applying a filter the user never committed and seeding the pair unequally; the accepted consequence is that keystrokes typed inside the 350 ms before clicking a tile are still lost. The two hard-coded `350`s are deliberately not `PERSIST_DEBOUNCE_MS`: input-commit latency and the blob-write window happen to share a value, and coupling them would let a future persist-window change silently retune typing.
 
 ## The save effect and the unmount flush
 
-The main save effect is a 350ms-debounced write on `[datasetId, page, sortIdx, captionedFilter, qualityFilter, licenseFilter, labelFilter, labelMatch, labelMissing, search, detectionLabel, scoreFilters, activeSubfolder, frameVideoId, expandedPaths]` changes (to `localStorage`). **That array is not optional bookkeeping**: `applyScoreFilter` calls `resetPage()`, a no-op on `page` when it is already 1, so adding the first score chip moves no *other* dep — without `scoreFilters` listed, the write is only ever scheduled by some unrelated later change or by the unmount flush, and a browser reload (this page has no `pagehide` listener) drops it. A separate unmount-only effect rewrites the **whole** key from a live-state ref plus a freshly sampled `scrollTop: scrollRef.current?.scrollTop` — it does not read or merge the existing entry, so a field missing from `liveStateRef` would be silently dropped on unmount, not preserved. Kept separate because scrollTop changes on every scroll event with no tracked state, and debouncing it into the main effect would thrash localStorage. This pair is deliberately **not** on `useDebouncedPersist`: that hook's `value` is computed during render, while `scrollTop` must be sampled at flush time from a DOM ref. See `docs/dev/persistence.md` (§ Three persistence shapes) — this effect is the prior art the hook generalized from.
+The main save effect is a 350ms-debounced write on `[datasetId, page, sortIdx, captionedFilter, qualityFilter, licenseFilter, labelFilter, labelMatch, labelMissing, search, detectionLabel, scoreFilters, activeSubfolder, frameVideoId, expandedPaths, linkFilter, pins]` changes (to `localStorage`), through `writeSavedState`, the blob's one writer (the unmount flush and Reset use it too). **That array is not optional bookkeeping**: `applyScoreFilter` calls `resetPage()`, a no-op on `page` when it is already 1, so adding the first score chip moves no *other* dep — without `scoreFilters` listed, the write is only ever scheduled by some unrelated later change or by the unmount flush, and a browser reload (this page has no `pagehide` listener) drops it. A separate unmount-only effect rewrites the **whole** key from a live-state ref plus a freshly sampled `scrollTop: scrollRef.current?.scrollTop`. `writeSavedState` does not read or merge the existing entry, so a field missing from its literal is silently dropped on every write, not preserved; `GalleryViewState` types the writer's input, so a field missing from `liveStateRef` or the debounced save's object is a compile error instead. Kept separate because scrollTop changes on every scroll event with no tracked state, and debouncing it into the main effect would thrash localStorage. This pair is deliberately **not** on `useDebouncedPersist`: that hook's `value` is computed during render, while `scrollTop` must be sampled at flush time from a DOM ref. See `docs/dev/persistence.md` (§ Three persistence shapes) — this effect is the prior art the hook generalized from.
 
 ## Reset filters
 
-**Reset filters button**: a small ghost/icon button in the gallery toolbar calls `localStorage.removeItem(\`gallery-state-${datasetId}\`)` and resets `page`, `sortIdx`, `captionedFilter`, `qualityFilter`, `licenseFilter`, `labelFilter`/`labelMatch`/`labelMissing`, `search`/`searchInput`, `detectionLabel`/`detectionLabelInput`, `scoreFilters`, `activeSubfolder` and `frameVideoId` to their Settings-configured defaults (`expandedPaths` rides in the same blob and is deliberately left alone — the subfolder tree's open branches are its shape, not a filter, and the next persist writes the live set back; the score form's drafts `showAddScore`/`draftField`/`draftMin`/`draftMax` are left alone for the mirror-image reason, being form state rather than a filter) (`licenseFilter` has no setting — it resets to "no filter"); it calls `dropScrollRestore()` to skip the restore, and additionally zeroes `scrollTop` on the spot, because a direct gesture wants feedback now rather than when the new page renders. **A filter this handler forgets is worse than unreset once it is persisted**: the debounced write re-creates the blob 350 ms after `removeItem` deleted it, so Reset visibly undoes itself. The last three were exactly that oversight while they were still unpersisted, when the omission was merely cosmetic. `frontend/e2e/gallery-restore.spec.ts` guards it by asserting the cleared state twice — immediately and a debounce window later — alongside a case for the search box's × (which clears both halves of its pair synchronously, bypassing the debounce rather than racing it). Follows the per-page "Reset to defaults" pattern — see Persistent page state in `docs/dev/persistence.md`.
+**Reset filters button**: since the M12 review pass, **Reset sort and filters** in the Filters panel's footer (`docs/dev/gallery/filters.md` § The filter row). Follows the per-page "Reset to defaults" pattern — see Persistent page state in `docs/dev/persistence.md`.
+
+- **What it resets.** `handleResetFilters` resets `page`, `sortIdx`, `captionedFilter`, `qualityFilter`, `licenseFilter`, `labelFilter`/`labelMatch`/`labelMissing`, `search`/`searchInput`, `detectionLabel`/`detectionLabelInput`, `scoreFilters`, `activeSubfolder`, `frameVideoId` and `linkFilter` to their Settings-configured defaults (`licenseFilter` has no setting — it resets to "no filter"); it calls `dropScrollRestore()` to skip the restore, and additionally zeroes `scrollTop` on the spot, because a direct gesture wants feedback now rather than when the new page renders.
+- **What it leaves alone.** `expandedPaths` and `pins` ride in the same blob and are deliberately left alone — the subfolder tree's open branches and the row's pins are layout, not filters. The score form's drafts `showAddScore`/`draftField`/`draftMin`/`draftMax` are left alone for the mirror-image reason, being form state rather than a filter.
+- **It writes the cleared blob at once, never removes it.** It builds the reset state as one `GalleryViewState` (`cleared`, carrying the live `expandedPaths` and `pins`), writes it with `writeSavedState` and a zero `scrollTop`, then sets each piece of state from it. It used to `removeItem` the key and leave the debounced save to write it back 350 ms later; a reload inside that window found no blob at all and lost the pins and the open branches with the filters. `frontend/e2e/gallery-filter-row.spec.ts` reloads straight after Reset to cover it.
+- **A filter this handler forgets is worse than unreset once it is persisted**: the debounced write puts it straight back 350 ms later, so Reset visibly undoes itself. The last three were exactly that oversight while they were still unpersisted, when the omission was merely cosmetic. `frontend/e2e/gallery-restore.spec.ts` guards it by asserting the cleared state twice — immediately and a debounce window later — alongside a case for the search box's × (which clears both halves of its pair synchronously, bypassing the debounce rather than racing it).
+
+## The `?filter=` deep link
+
+`?filter=<encoded>` opens the gallery on "the images this filter selects" (M12): today a
+Health finding's **Open in gallery**, later the analyst's buttons. `utils/filterLink.ts`
+encodes a `FilterLink`, `{label, spec}`, where `spec` is a `FilterSpec` (the closed subset of
+`GET /images/` params a finding carries, `docs/dev/analyst/health.md`), as base64url JSON.
+Inside a pane it rides on `PaneView.filter` instead, with the same pane-wins-outright rule as
+`subfolder` (`usePaneGalleryFilter` in `hooks/usePaneDatasetId.ts`).
+
+**Validated whole.** `sanitizeFilterLink` checks every key against `FILTER_SPEC_KINDS` (own
+keys only, so `__proto__` finds nothing) and its value: booleans, bounded integers, finite
+numbers, and for `quality_flag` and `score_field` the backend's own allowlists, since a value
+outside them is a 400 that would leave the grid empty with the chip still on. One bad key
+rejects the whole link, since an ignored key would show more images than the link promised. A
+rejected link changes nothing and says so in a toast: the first `FilterSpec` key a later build
+adds is exactly such a link. The same validator reads `linkFilter` back from the blob with
+`asChip`, which also refuses a key a toolbar control owns, since the chip is spread last and
+would override the control silently.
+
+**A content group's chip carries a control of its own.** While `linkFilter.spec` holds
+`content_group`, `ContentTypicalControl` sits beside the chip: its Typical select rewrites the
+chip's `content_typical` and resets the page, so the blob saves it with the chip, and once a
+regroup has replaced the group it says so instead (`docs/dev/analyst/content-groups.md`
+§ The gallery chip).
+
+**Applied once, during render, as a replacement.** Like `subfolder` and `source_video_id`, it is
+applied in a render-phase block guarded by the last applied value, so the previous view's images
+are never fetched first. Unlike them it clears every other filter (captions, flags, licence,
+labels, search, detection label, score chips, subfolder, source video), because a finding
+promised exactly its images. Keys a toolbar control can show go into that control: `captioned`,
+`search`, `quality_flag` (always one of the select's flags, by the validator) and
+`license_missing: true`. The
+rest (`in_rejects: false`, which a flag finding's link carries, among them) stay as `linkFilter`, one removable chip in the toolbar, **spread last into
+`filterParams`**, so the grid, the count, select-all and the `writeNavContext` arrows describe
+the same set. Last, because a control's `undefined` would otherwise erase a link key. The apply block
+keeps the two sets apart with one exception: a link may carry `license_missing: false`,
+which the block leaves in the chip. So the License control's `license_missing: true` is
+spread after the chip, and wins. Nothing writes that `false` today. **Reset filters** clears
+the chip too.
+
+**Subfolder, labels and the detection class.** Three more keys, added for the analyst chat's
+links. `subfolder` goes into `activeSubfolder` (sent to `GET /images/` as it is: `""` is the top-level folder only, since
+`sql_subtree` matches `subfolder == ""`, and a non-empty value is that folder and everything
+below it, exact and case-sensitive; a value with a `..` segment or a leading `/` or `\\` is refused,
+since it becomes a path filter). It does not touch `appliedSubfolder`, so the pane's
+`linkedSubfolder` machinery is left alone, and the sidebar owns the folder afterwards. A link
+with no `subfolder` still clears it. `label_filter` goes into `labelFilter` with `labelMatch`
+"any"; its kind, `labelIds`, is a string that parses (`parseLabelIds`) as a JSON array of 1 to
+50 non-empty strings of at most 64 characters, the wire form `GET /images/` takes, and anything
+else rejects the whole link. **A link whose labels have all been deleted is refused too**
+(`usableLink`), with the labels known when it arrives: the bounds check that drops a deleted
+id from `labelFilter` would otherwise leave no label filter at all and show every image, the
+opposite of what the link promised (the review of 2026-12-11). When the labels load only
+after the link applied, that bounds check toasts as it empties the filter. Both are in
+`CONTROL_KEYS`, so a chip restored from the blob never carries them. `detection_label_exact` is a plain `str` that rides the chip like the other
+leftovers, spread into `filterParams`.
+
+**Then consumed.** `subfolder` and `source_video_id` stay in the URL harmlessly, since applying
+them again is idempotent. This link resets every filter, so left in place it would be applied
+again on the next mount (back from the detail view) over what the user has since chosen. An
+effect therefore strips it, with `setSearchParams(..., {replace: true})` (no history entry), or
+clears `PaneView.filter`. A consumed link reads `undefined`, which resets the applied value, so
+the same finding opened again later applies again. `frontend/e2e/health.spec.ts` covers the
+chip, its removal, the strip surviving a reload, a malformed link, and the subfolder and label
+links (a bad `label_filter` is refused with the toast).
+
+The render-phase block calls `dropScrollRestore`, which reads a ref during render, like the two
+deep-link blocks above it; `react-hooks` lint reports all three (the lint backlog, which never
+blocks CI).

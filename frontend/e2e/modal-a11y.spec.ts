@@ -1,6 +1,6 @@
 import { test, expect, type Locator, type Page } from '@playwright/test'
 import * as os from 'node:os'
-import { createDatasetViaApi, uploadViaApi } from './helpers'
+import { clickBarAction, createDatasetViaApi, uploadViaApi } from './helpers'
 
 // Keyboard behavior added by hooks/useModalBehavior: Escape closes, focus lands
 // inside the panel, and a stacked picker closes only itself.
@@ -73,7 +73,7 @@ test('Escape closes the bulk labels modal', async ({ page, request }) => {
 
   await page.goto(`/datasets/${ds.id}/gallery`)
   await page.getByTestId('select-all-btn').click()
-  await page.getByRole('button', { name: 'Labels' }).click()
+  await clickBarAction(page, 'Labels')
 
   const dialog = page.getByRole('dialog', { name: 'Edit labels' })
   await expect(dialog).toBeVisible()
@@ -156,8 +156,7 @@ test('Edit Captions is a named dialog that traps focus, closes on Escape and res
   await page.getByTestId('select-all-btn').click()
   await expect(page.getByText('1 selected')).toBeVisible()
 
-  const opener = page.getByRole('button', { name: 'Edit', exact: true })
-  await opener.click()
+  const opener = await clickBarAction(page, 'Edit')
   const dialog = page.getByRole('dialog', { name: 'Edit Captions — 1 Image' })
   await expect(dialog).toBeVisible()
 
@@ -169,7 +168,7 @@ test('Edit Captions is a named dialog that traps focus, closes on Escape and res
   // Dismissing the dialog is not a reason to drop the selection it acted on.
   await expect(page.getByText('1 selected')).toBeVisible()
 
-  await opener.click()
+  await clickBarAction(page, 'Edit')
   await dialog.getByRole('button', { name: 'Cancel' }).click()
   await expect(dialog).toHaveCount(0)
   await expect(opener).toBeFocused()

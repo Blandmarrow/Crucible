@@ -51,6 +51,8 @@ const PROVENANCE_SCOPE = [
   // set of values in use, so a provenance write can add one — and the point of
   // typing a custom license is to filter/apply it immediately afterwards.
   ["licenses-in-use"],
+  // The health report's "no licence recorded" finding counts effective licenses.
+  ["dataset-health"],
 ] as const;
 
 export function invalidateProvenanceScope(qc: QueryClient) {
@@ -98,6 +100,12 @@ const DATASET_CONTENT_SCOPE = [
   // survives the very run that fixes it — the counts it reads are per-column
   // aggregates over exactly these rows.
   "embedding-coverage",
+  // The Health page's report (M12): every finding is a count over these rows.
+  "dataset-health",
+  // Its Content section's summary (M12 batch H): live sizes, both ends of each group and
+  // what changed since are reads over these rows too. `["content-groups", id]` only: the
+  // gallery chip's lookups sit under `["content-groups", "group", …]` and match nothing here.
+  "content-groups",
 ] as const;
 
 /**
@@ -125,8 +133,9 @@ export function invalidateDatasetContentScope(qc: QueryClient, datasetId: string
 /**
  * Every query whose data depends on which labels are attached to which images.
  *
- * There are four writers — the Settings vocabulary panel, the detail-page panel,
- * the detail-view hotkey and the gallery's bulk toolbar — which is exactly the
+ * There are five writers — the Settings vocabulary panel, the detail-page panel,
+ * the detail-view hotkey, the gallery's bulk toolbar and the analyst's label
+ * actions (their Confirm and Undo, `ActionList`) — which is exactly the
  * drift this file exists to prevent. A label write moves the vocabulary itself
  * (`["labels"]`, including every `usage_count`), the grid rows that carry the
  * dots (`["images", datasetId]`), the open detail pane (`["image"]`), the chip
@@ -148,8 +157,28 @@ export function invalidateLabelScope(qc: QueryClient) {
   qc.invalidateQueries({ queryKey: ["label-counts"] });
 }
 
+/**
+ * Every query whose data depends on a dataset's caption text, for a writer that rewrites
+ * captions across many images it does not track one by one: the Bulk Edit form and the
+ * analyst's caption edits (their Confirm and Undo, `ActionList`). The grid and the stats
+ * and health aggregates are per dataset; the open detail pane's caption and image
+ * (`["caption"]`, `["image"]`) and the Other captions panel (`similarCaptionsScope`) are
+ * per image, so they go at their prefix.
+ */
+export function invalidateCaptionScope(qc: QueryClient, datasetId: string | undefined) {
+  for (const k of ["images", "dataset-stats", "tag-stats", "dataset-health", "score-values", "tag-cooccurrence"]) {
+    qc.invalidateQueries({ queryKey: [k, datasetId] });
+  }
+  qc.invalidateQueries({ queryKey: ["caption"] });
+  qc.invalidateQueries({ queryKey: ["image"] });
+  qc.invalidateQueries({ queryKey: similarCaptionsScope(datasetId) });
+}
+
 /** The declared (possibly empty) dataset categories held on the server. */
 export const DECLARED_CATEGORIES_QUERY_KEY = ["app-data", "categories"];
+
+/** The gallery selection bar's chosen actions, one choice shared by every pane. */
+export const SELECTION_BAR_QUERY_KEY = ["app-data", "selection-bar"];
 
 /**
  * The detail page's *Other captions* list (`OtherCaptionsPanel`), and the prefix that

@@ -176,3 +176,54 @@ the neighbouring pane in split view. Linked panes match the same region by defau
 contact sheet is a download and is never written to disk. The view can keep, delete and
 label images. One PR per phase. Full record:
 [decisions/20-compare-view.md](decisions/20-compare-view.md).
+
+## 21. The LLM chat is a dataset analyst built on Crucible's own findings
+
+**Decided** (2026-11-18, by the user): issue #129's chat is an analyst for one dataset.
+Crucible computes a health report of findings, an optional goal and per-dataset notes, and
+the LLM explains them and suggests actions; performing actions comes last, behind
+confirmation. Crucible enforces what the LLM sees, budgets are in tokens, the chat is tried
+in the split-view panes first, and nothing reaches `main`, docs included, until the whole
+feature is done on `feat/analyst`. Amended since, by the user:
+
+- 2026-11-19 for phase 3: a tool call is a row of its own table, earlier tool results are
+  not resent, and the image filter builder stays put until M4 lands.
+- For phase 4 (2026-12-05 and 06): actions are a fenced block behind a card that snapshots
+  first.
+- For phase 5 (2026-12-06 to 08): the caption check, images sent only to providers with
+  Send images on, Gemma 4 31B with thinking off recommended.
+- 2026-12-08 for the chat's context meter: it warns and never blocks, with one typed
+  context size per provider.
+- 2026-12-09 for the review pass: the URL follows the first pane, the notes limits are
+  settings, the Health page's layout, the Captioning page's Write and Check modes, the
+  caption check's scope and entry points, the docked selection bar and the tidy filter row.
+- 2026-12-10: the caption check sends no temperature, so the model's own setting applies.
+- 2026-12-10 for follow-ups not yet built: the chat sees images, attached or asked for; a
+  label action with its own Undo and no snapshot; a "look for X" vision action; a setting to
+  skip the action snapshot, which duplicate deletion ignores; and more for the analyst to
+  see (subfolders, labels, generated images and more) and do (caption edits, goal and
+  dismissal proposals, upscaling).
+- 2026-12-11 for batch E: four caption edits (replace text, add or remove a trigger word,
+  merge tags), literal and whole-word, run at Confirm with no snapshot and undone by caption
+  hash, with a new `all` scope and a "Whole words only" box on the Bulk Edit page; on
+  2026-12-12, after the trials, `all` for the label actions too.
+- 2026-12-12 for batch F: images in the chat, attached or asked for through `view_images`,
+  sent only past four gates (the Images box, Send images, a per-model vision check, caps of
+  8, 4 and 8) at the provider's image size, once each; an image that cannot be sent attaches
+  as a number only.
+- 2026-12-16 for batch H: content balance, a measurement first, then the images grouped
+  by their stored CLIP vectors in a Content section on the Health page, with a gallery
+  filter for a group's most and least typical images, two info findings and a `breakdown`
+  view; no action removes images.
+- 2026-12-16 for batch H, after H1's verdict: CLIP's groups failed the odd-one-out test on
+  one show's frames, so a smaller H keeps the Content section and the Typical filter and
+  withdraws the two findings and the `breakdown` view (ruling 16); k is the count rule, with
+  no chat button and no size badges (rulings 17 to 20).
+
+Full record:
+[decisions/21-dataset-analyst.md](decisions/21-dataset-analyst.md). The amendments for phases 3 to 5 are in
+[decisions/21-dataset-analyst-phases.md](decisions/21-dataset-analyst-phases.md); the follow-up
+batches' about what the chat sees (A to C, then F) are in [decisions/21-dataset-analyst-followups.md](decisions/21-dataset-analyst-followups.md),
+the action batches' (D, E, then G) in
+[decisions/21-dataset-analyst-followup-actions.md](decisions/21-dataset-analyst-followup-actions.md), and batch H's in
+[decisions/21-dataset-analyst-content-balance.md](decisions/21-dataset-analyst-content-balance.md).

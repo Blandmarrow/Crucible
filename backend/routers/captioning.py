@@ -5,17 +5,25 @@ import re
 from pathlib import Path
 from typing import Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, field_validator
-from sqlalchemy import select, update as sa_update
+from sqlalchemy import func, select, update as sa_update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.database import get_db
 from backend.ml import ollama_captioner
 from backend.ml.model_manager import model_manager
-from backend.models import BackgroundJob, Image
+from backend.models import BackgroundJob, Dataset, Image
 from backend.models.openai_provider import OpenAIProvider
+from backend.services import llm_limiter
+from backend.services.caption_check import check_options, preview_caption_check, start_caption_check
 from backend.services.image_scope import flag_exclusions
+from backend.schemas.caption_check import (
+    CaptionCheckPreviewOut,
+    CaptionCheckRequest,
+    CaptionCheckScope,
+    CheckOptionsOut,
+)
 from backend.schemas.openai_provider import MAX_CONCURRENT_REQUESTS
 from backend.utils import ALLOWED_FLAG_KEYS, InOrderCalls, chunked, normalize_subfolder, subsume_tags
 from backend.workers.job_queue import job_queue, run_job_config, run_job_label
@@ -421,6 +429,109 @@ async def run_captioning(body: CaptionJobRequest, db: AsyncSession = Depends(get
     return await start_caption_job(db, body)
 
 
+@router.post("/check")
+async def run_caption_check(body: CaptionCheckRequest, db: AsyncSession = Depends(get_db)):
+    """Ask a vision model whether each caption describes its image (M12 phase 5b). The job
+    lives in services/caption_check.py."""
+    return await start_caption_check(db, body)
+
+
+@router.post("/check/preview", response_model=CaptionCheckPreviewOut)
+async def caption_check_preview(body: CaptionCheckScope, db: AsyncSession = Depends(get_db)):
+    """What a scope holds, and what each start mode would ask (`preview_caption_check`)."""
+    return await preview_caption_check(db, body)
+
+
+@router.get("/check/options", response_model=CheckOptionsOut)
+async def caption_check_options(db: AsyncSession = Depends(get_db)):
+    """The providers a caption check may send images to, with their models' logprobs
+    verdicts and warnings: the Captioning page's Check captions panel."""
+    return await check_options(db)
+
+
+def _caption_scope_stmt(
+    *columns,
+    dataset_id: str,
+    image_ids: list[str] | None,
+    subfolder: str | None,
+    min_aesthetic_score: float | None,
+    exclude_flags: list[str] | None,
+    only_empty: bool,
+):
+    """The one scope query `/run`, `/pipeline` and `/preview` share, so a preview's count is
+    what a start queues. The id filter itself is applied per chunk by the caller
+    (`_caption_id_chunks`). **Falsy `image_ids` (`None` or `[]`) means the whole dataset**;
+    `subfolder` applies only then; `only_empty` keeps images with no caption."""
+    query = select(*columns).where(Image.dataset_id == dataset_id)
+    if not image_ids and subfolder is not None:
+        query = query.where(Image.subfolder == normalize_subfolder(subfolder))
+    if only_empty:
+        query = query.where(Image.caption_text == "")
+    if min_aesthetic_score is not None:
+        query = query.where(Image.aesthetic_score >= min_aesthetic_score)
+    for clause in flag_exclusions(exclude_flags):
+        query = query.where(clause)
+    return query
+
+
+def _caption_id_chunks(image_ids: list[str] | None) -> list[list[str] | None]:
+    """`[None]` (no id filter) for falsy ids, else the ids in chunks: a run can pass up to
+    100k, past SQLite's bind-parameter limit."""
+    if not image_ids:
+        return [None]
+    return list(chunked(list(dict.fromkeys(image_ids))))
+
+
+class CaptionPreviewRequest(BaseModel):
+    """`POST /captioning/preview`: a caption job's scope, as `/run` (or `/pipeline`, with
+    step 1's `delimiter_mode`) reads it. `[]` for `image_ids` widens to the dataset, as there."""
+
+    dataset_id: str
+    image_ids: list[str] | None = None
+    subfolder: str | None = None
+    min_aesthetic_score: float | None = None
+    exclude_flags: list[str] | None = None
+    overwrite: bool = False
+    delimiter_mode: Literal["overwrite", "append", "prepend"] = "overwrite"
+
+    @field_validator("exclude_flags")
+    @classmethod
+    def _validate_flags(cls, v: list[str] | None) -> list[str] | None:
+        if v is not None:
+            invalid = [f for f in v if f not in ALLOWED_FLAG_KEYS]
+            if invalid:
+                raise ValueError(f"Unknown flag keys: {invalid}")
+        return v
+
+
+class CaptionPreviewOut(BaseModel):
+    images: int  # the scope, whatever its captions
+    uncaptioned: int  # of those, the ones with no caption
+    queued: int  # what a start with the same fields would queue
+
+
+@router.post("/preview", response_model=CaptionPreviewOut)
+async def caption_preview(body: CaptionPreviewRequest, db: AsyncSession = Depends(get_db)):
+    """Counts for a caption job's scope, through the builder a start uses (SQL `count`)."""
+    if await db.get(Dataset, body.dataset_id) is None:
+        raise HTTPException(status_code=404, detail="Dataset not found")
+    out = {"images": 0, "uncaptioned": 0}
+    for key, only_empty in (("images", False), ("uncaptioned", True)):
+        query = _caption_scope_stmt(
+            func.count(Image.id),
+            dataset_id=body.dataset_id,
+            image_ids=body.image_ids,
+            subfolder=body.subfolder,
+            min_aesthetic_score=body.min_aesthetic_score,
+            exclude_flags=body.exclude_flags,
+            only_empty=only_empty,
+        )
+        for chunk in _caption_id_chunks(body.image_ids):
+            out[key] += (await db.execute(query if chunk is None else query.where(Image.id.in_(chunk)))).scalar_one()
+    only_empty = not body.overwrite and body.delimiter_mode == "overwrite"
+    return CaptionPreviewOut(**out, queued=out["uncaptioned"] if only_empty else out["images"])
+
+
 async def start_caption_job(
     db: AsyncSession,
     body: CaptionJobRequest,
@@ -428,33 +539,27 @@ async def start_caption_job(
     run_id: str | None = None,
     run_stage: str | None = None,
     label_prefix: str = "",
+    extra_config: dict | None = None,
 ) -> dict:
-    """Queue a caption job; the `/run` route and an automated run both start here.
+    """Queue a caption job; the `/run` route, an automated run and the analyst's
+    `caption_uncaptioned` action (`extra_config={"analyst_action_id": ...}`) all start here.
 
     Answers `{"job_id": None, ...}` when nothing is in scope. **`image_ids: []` widens
     to the whole dataset** (`if body.image_ids:`), so a caller from code must not pass
     an empty list — the automated run skips the stage instead.
     """
-    query = (
-        select(Image.id, Image.file_path, Image.filename, Image.subfolder, Image.caption_text)
-        .where(Image.dataset_id == body.dataset_id)
+    query = _caption_scope_stmt(
+        Image.id, Image.file_path, Image.filename, Image.subfolder, Image.caption_text,
+        dataset_id=body.dataset_id,
+        image_ids=body.image_ids,
+        subfolder=body.subfolder,
+        min_aesthetic_score=body.min_aesthetic_score,
+        exclude_flags=body.exclude_flags,
+        only_empty=not body.overwrite and body.delimiter_mode == "overwrite",
     )
-    # With `image_ids`, the id filter is applied per chunk below.
-    if not body.image_ids and body.subfolder is not None:
-        query = query.where(Image.subfolder == normalize_subfolder(body.subfolder))
-    if not body.overwrite and body.delimiter_mode == "overwrite":
-        query = query.where(Image.caption_text == "")
-    if body.min_aesthetic_score is not None:
-        query = query.where(Image.aesthetic_score >= body.min_aesthetic_score)
-    for clause in flag_exclusions(body.exclude_flags):
-        query = query.where(clause)
-    if body.image_ids:
-        # A run can pass up to 100k ids, past SQLite's bind-parameter limit.
-        rows = []
-        for chunk in chunked(list(dict.fromkeys(body.image_ids))):
-            rows.extend((await db.execute(query.where(Image.id.in_(chunk)))).all())
-    else:
-        rows = (await db.execute(query)).all()
+    rows = []
+    for chunk in _caption_id_chunks(body.image_ids):
+        rows.extend((await db.execute(query if chunk is None else query.where(Image.id.in_(chunk)))).all())
 
     if not rows:
         return {"job_id": None, "message": "No images to caption"}
@@ -465,7 +570,7 @@ async def start_caption_job(
         label=run_job_label(label_prefix, body.label or auto_label),
         dataset_id=body.dataset_id,
         total_items=len(rows),
-        config=run_job_config(body.model_dump(), run_id, run_stage),
+        config=run_job_config({**body.model_dump(), **(extra_config or {})}, run_id, run_stage),
     )
     db.add(job)
     await db.commit()
@@ -645,20 +750,26 @@ async def start_caption_job(
                     )
                 elif is_openai_compat:
                     from backend.ml.openai_compat_captioner import caption_image as _oi
-                    return await _oi(
-                        file_path,
-                        base_url=openai_provider.base_url,
-                        api_key=openai_provider.api_key,
-                        model_name=openai_model_name,
-                        style=body.style,
-                        custom_prompt=resolved_prompt,
-                        max_px=openai_provider.max_image_px,
-                        max_tokens=openai_provider.max_tokens,
-                        timeout_s=openai_provider.timeout_s,
-                        target_w=body.target_width,
-                        target_h=body.target_height,
-                        client=remote,
-                    )
+                    # The provider's slots are shared with other jobs and chats
+                    # (services/llm_limiter.py); `bound` above stays this job's window.
+                    async with llm_limiter.slot(
+                        openai_provider.id, openai_provider.max_concurrent,
+                        stop=lambda: job_queue.cancel_requested(job_id),
+                    ):
+                        return await _oi(
+                            file_path,
+                            base_url=openai_provider.base_url,
+                            api_key=openai_provider.api_key,
+                            model_name=openai_model_name,
+                            style=body.style,
+                            custom_prompt=resolved_prompt,
+                            max_px=openai_provider.max_image_px,
+                            max_tokens=openai_provider.max_tokens,
+                            timeout_s=openai_provider.timeout_s,
+                            target_w=body.target_width,
+                            target_h=body.target_height,
+                            client=remote,
+                        )
                 elif is_wd14:
                     from backend.ml import wd14_tagger
                     return await asyncio.get_running_loop().run_in_executor(
@@ -692,9 +803,18 @@ async def start_caption_job(
             # Stop sends no new request; the ones in flight are still saved and
             # counted below, and the job ends cancelled after the loop.
             calls = InOrderCalls(items, _call, bound, stop=lambda: job_queue.cancel_requested(job_id))
+            # A request dropped at the provider's slot. Kept beside `calls.stopped`, which
+            # is False when every call had already started: with only this the job knows
+            # it did not finish its list, as `caption_check` notes with the same flag.
+            stop_skipped = False
             try:
                 async with AsyncSessionLocal() as session, calls:
                     async for i, item, call_result, call_exc in calls:
+                        # A request still waiting for the provider's slot when Stop came was never
+                        # sent (llm_limiter.SlotSkipped): nothing to save or count as a failure.
+                        if isinstance(call_exc, llm_limiter.SlotSkipped):
+                            stop_skipped = True
+                            continue
                         img_id, file_path, img_filename, img_subfolder, existing_caption = item
                         caption = ""
                         # Set by both except branches so an already-counted exception is
@@ -888,7 +1008,7 @@ async def start_caption_job(
                 # sent are counted, the ones in flight included (decision 16).
                 await _record_calls_started(job_id, calls.started)
                 raise
-        if calls.stopped:
+        if calls.stopped or stop_skipped:
             job_queue.raise_if_cancelled(job_id)
 
         # One model for the whole run, so the same provider (None for a local
@@ -1042,26 +1162,19 @@ class CaptionPipelineRequest(BaseModel):
 
 @router.post("/pipeline")
 async def run_pipeline(body: CaptionPipelineRequest, db: AsyncSession = Depends(get_db)):
-    query = (
-        select(Image.id, Image.file_path, Image.filename, Image.subfolder)
-        .where(Image.dataset_id == body.dataset_id)
+    # See `CaptionPipelineRequest.overwrite`; step 1's delimiter_mode is the one /run reads.
+    query = _caption_scope_stmt(
+        Image.id, Image.file_path, Image.filename, Image.subfolder,
+        dataset_id=body.dataset_id,
+        image_ids=body.image_ids,
+        subfolder=body.subfolder,
+        min_aesthetic_score=body.min_aesthetic_score,
+        exclude_flags=body.exclude_flags,
+        only_empty=not body.overwrite and body.steps[0].delimiter_mode == "overwrite",
     )
-    # With `image_ids`, the id filter is applied per chunk below.
-    if not body.image_ids and body.subfolder is not None:
-        query = query.where(Image.subfolder == normalize_subfolder(body.subfolder))
-    # See `CaptionPipelineRequest.overwrite`; the same test as /run's start query.
-    if not body.overwrite and body.steps[0].delimiter_mode == "overwrite":
-        query = query.where(Image.caption_text == "")
-    if body.min_aesthetic_score is not None:
-        query = query.where(Image.aesthetic_score >= body.min_aesthetic_score)
-    for clause in flag_exclusions(body.exclude_flags):
-        query = query.where(clause)
-    if body.image_ids:
-        rows = []
-        for chunk in chunked(list(dict.fromkeys(body.image_ids))):
-            rows.extend((await db.execute(query.where(Image.id.in_(chunk)))).all())
-    else:
-        rows = (await db.execute(query)).all()
+    rows = []
+    for chunk in _caption_id_chunks(body.image_ids):
+        rows.extend((await db.execute(query if chunk is None else query.where(Image.id.in_(chunk)))).all())
 
     if not rows:
         return {"job_id": None, "message": "No images to caption"}
@@ -1269,20 +1382,25 @@ async def run_pipeline(body: CaptionPipelineRequest, db: AsyncSession = Depends(
                         )
                     elif is_openai_compat:
                         from backend.ml.openai_compat_captioner import caption_image as _oi
-                        return await _oi(
-                            file_path,
-                            base_url=openai_provider.base_url,
-                            api_key=openai_provider.api_key,
-                            model_name=openai_model_name,
-                            style=step.style,
-                            custom_prompt=resolved_prompt,
-                            max_px=openai_provider.max_image_px,
-                            max_tokens=openai_provider.max_tokens,
-                            timeout_s=openai_provider.timeout_s,
-                            target_w=step.target_width,
-                            target_h=step.target_height,
-                            client=remote,
-                        )
+                        # The provider's slots are shared with other jobs and chats.
+                        async with llm_limiter.slot(
+                            openai_provider.id, openai_provider.max_concurrent,
+                            stop=lambda: job_queue.cancel_requested(job_id),
+                        ):
+                            return await _oi(
+                                file_path,
+                                base_url=openai_provider.base_url,
+                                api_key=openai_provider.api_key,
+                                model_name=openai_model_name,
+                                style=step.style,
+                                custom_prompt=resolved_prompt,
+                                max_px=openai_provider.max_image_px,
+                                max_tokens=openai_provider.max_tokens,
+                                timeout_s=openai_provider.timeout_s,
+                                target_w=step.target_width,
+                                target_h=step.target_height,
+                                client=remote,
+                            )
                     elif is_wd14:
                         from backend.ml import wd14_tagger
                         return await asyncio.get_running_loop().run_in_executor(
@@ -1294,9 +1412,15 @@ async def run_pipeline(body: CaptionPipelineRequest, db: AsyncSession = Depends(
 
                 # Stop sends no new request; the ones in flight are still saved.
                 calls = InOrderCalls(image_data, _call, bound, stop=lambda: job_queue.cancel_requested(job_id))
+                stop_skipped = False  # see the matching flag in /run's loop
                 async with AsyncSessionLocal() as session, calls:
                     cached_vram_mb = 0
                     async for i, item, call_result, call_exc in calls:
+                        # A request still waiting for the provider's slot when Stop came was never
+                        # sent (llm_limiter.SlotSkipped): nothing to save or count as a failure.
+                        if isinstance(call_exc, llm_limiter.SlotSkipped):
+                            stop_skipped = True
+                            continue
                         img_id, file_path, img_filename, img_subfolder = item
                         caption = ""
                         # See the matching flag in /run's loop.
@@ -1419,7 +1543,7 @@ async def run_pipeline(body: CaptionPipelineRequest, db: AsyncSession = Depends(
                             "throughput_ips": throughput,
                             "vram_used_mb": cached_vram_mb,
                         })
-            if calls.stopped:
+            if calls.stopped or stop_skipped:
                 job_queue.raise_if_cancelled(job_id)
 
             # Release the step's lease first, or evict_all would skip the very

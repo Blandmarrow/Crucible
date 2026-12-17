@@ -10,7 +10,8 @@ test('upload an image and see its tile', async ({ page, request }) => {
   await page.goto(`/datasets/${ds.id}/gallery`)
   await expect(page.getByText('No images found.', { exact: false })).toBeVisible()
 
-  // The file input is display:none behind an "Upload" label; setInputFiles works on it.
+  // The toolbar's file input is display:none (Add images → Upload files… clicks it) and
+  // sits ahead of the empty state's own input; setInputFiles works on it.
   await page.locator('input[type="file"]').first().setInputFiles({
     name: 'shot.png',
     mimeType: 'image/png',

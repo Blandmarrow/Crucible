@@ -6,7 +6,7 @@ from sqlalchemy import BigInteger, Boolean, DateTime, Float, ForeignKey, Index, 
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from backend.database import Base
-from backend.utils import count_caption_tokens
+from backend.utils import caption_hash, count_caption_tokens
 
 
 class Image(Base):
@@ -143,9 +143,29 @@ class Image(Base):
     # Removes caption tokenization from Stats/gallery hot paths. NULL only for legacy rows
     # not yet backfilled; consumers coalesce NULL to 0.
     caption_token_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # `utils.caption_hash` of caption_text, kept by the same listener. A caption-check
+    # verdict is stale when the hash it was given (`caption_match_hash`) is not this one.
+    # NULL only on a row built without a caption_text assignment, which has no caption.
+    caption_hash: Mapped[str | None] = mapped_column(String(16), nullable=True)
     caption_style: Mapped[str] = mapped_column(String(32), default="")
     captioned_by: Mapped[str] = mapped_column(String(128), default="")
     captioned_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+    # Caption check (M12 5b, `docs/dev/analyst/caption-check.md`): a vision model asked
+    # "does this image show: {caption}?". Deliberately NOT named `*_score`, so they stay out
+    # of `utils.score_columns` and the quality job's `scores_stale` clear predicate, which
+    # could never refresh them. Stale is a comparison, never a flag:
+    # `caption_match_hash IS NOT caption_hash` (`utils.caption_match_clause`). A pixel rewrite
+    # NULLs `caption_match_hash` in `utils.record_in_place`. Mirrored on snapshots as the one
+    # JSON column `VersionImageState.caption_match`.
+    caption_match_logodds: Mapped[float | None] = mapped_column(Float, nullable=True)
+    caption_match_verdict: Mapped[str | None] = mapped_column(String(8), nullable=True)  # "yes" | "no"
+    # The configuration asked: the provider's model, thinking off or on, the image side.
+    caption_match_model: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # `caption_hash` of the caption as sent, so an edit made while the question was in
+    # flight reads as stale.
+    caption_match_hash: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    caption_match_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
     @property
     def has_dino_layer_embeddings(self) -> bool:
@@ -184,12 +204,17 @@ class Image(Base):
 
 @event.listens_for(Image.caption_text, "set")
 def _sync_token_count(target, value, oldvalue, initiator):
-    """Keep caption_token_count in sync on every ORM assignment to caption_text.
+    """Keep caption_hash and caption_token_count in sync on every ORM assignment to caption_text.
 
     Covers all 12+ write sites (manual edits, captioning jobs, bulk edit, find/replace,
     import/rescan, tag consolidation, version restore) and the Image(caption_text=...)
     constructor. Raw SQL / update(Image) writes to caption_text bypass this and leave
-    caption_token_count stale, silently — so captions must always be written via ORM
-    attribute assignment. No such bulk-update write exists today; keep it that way.
+    both derived columns stale, silently — so captions must always be written via ORM
+    attribute assignment. No such bulk-update write exists today, and
+    `backend/tests/test_caption_match.py` fails CI on one.
+
+    The hash comes first: it cannot fail, and a caption-check verdict reads its staleness
+    from it.
     """
+    target.caption_hash = caption_hash(value)
     target.caption_token_count = count_caption_tokens(value)

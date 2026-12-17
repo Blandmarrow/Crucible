@@ -102,6 +102,53 @@ A subfolder row is *both* a droppable and a draggable, so the sidebar tree can b
 
 **Coverage gap, deliberate.** `frontend/e2e/gallery-subfolders.spec.ts` covers the *menu* routes to rename and move; **no committed spec drives the drag**. An 8 px `activationConstraint` needs a multi-step `mouse.move` dance and there was no existing drag spec to copy the idiom from, so the drop was verified against a throwaway spec instead — nesting, un-nesting onto `(root)`, the self-and-descendant refusal, and a press-and-slide on `×` not becoming a drag, each run three times clean. If a drag spec is ever wanted, that is the list it should cover. The idiom now exists: `dragTo` in `frontend/e2e/comfy-dnd.spec.ts` (M6 §8c), whose notes in `docs/dev/comfyui/library-dnd.md` § Testing cover the viewport trap.
 
+## Dropping cards onto the analyst chat
+
+M12 batch F4 (ruling 5 of decision 21's batch F amendment): an image card dragged onto an
+analyst chat pane beside the gallery attaches to the chat's next message
+(`docs/dev/analyst/images.md` § Attachments). The chat pane is another pane's React tree,
+so it cannot be a dnd-kit droppable, and lifting the `DndContext` to the shell was not
+needed: the `DragOverlay` is already portaled to the body, so the card travels over the
+chat. Only the target is new, found by hit-testing the pointer.
+
+- **Zones.** `ChatPage`'s root carries `data-chat-drop` (its dataset) and `data-chat-pane`
+  (its pane). `handleDragStart` measures them once with `chatDropZones()`
+  (`components/chat/chatDrop.ts`), for image drags only, since panes do not move mid-drag.
+- **The pointer is read in one place**: collision detection hit-tests dnd-kit's
+  `pointerCoordinates` and stores the zone in `chatHitRef`, which `handleDragMove` and
+  `handleDragEnd` read, so the chip, the ring and the drop always agree. Not the activator
+  event's point plus `delta`: dnd-kit's `delta` adds how far the grid has scrolled since
+  the drag began, so once the grid autoscrolled the point drifted off the chat and a drop
+  on it did nothing (the F4 review traced it in dnd-kit 6.3.1).
+- **No autoscroll over a chat**: `DndContext`'s `autoScroll` is `canScroll: () =>
+  !chatHitRef.current`. dnd-kit scrolls the grid whenever the pointer's y is in its
+  container's top or bottom band, whatever its x, and a side-by-side chat's composer sits in
+  that band, so without it the grid raced away under a card held over the chat.
+- **`handleDragEnd`'s chat branch comes first**, before the `!over` guard. A chat on this
+  dataset gets `chatStore.attach(datasetId, dragIdsFor(id))`, the same selection rule as a
+  subfolder drop, capped at 8 with the selection bar's message. Another dataset's chat is
+  refused with a toast, and so are images of a selection that spans datasets: `dragIdsFor`
+  keeps this dataset's, and the toast counts the rest (ruling 5; the selection bar refuses
+  such a selection outright). Because it returns before the reorder, a drop on the chat can
+  never reorder the grid, whatever `over` is.
+- **Collision detection's chat step** returns `[]` while the pointer is over a chat zone,
+  after the folder short-circuit. The outcome does not depend on it (the branch above
+  already returns), but in Custom order it stops the grid's cards shuffling toward the
+  nearest card while the pointer is over the chat.
+- **Reading the target**, as § Reading the drop target does for folders: the preview fades
+  to 0.25 and a centre chip (`drag-chat-chip`) reads "Ask the analyst", or "Another
+  dataset's chat". The pane lights up through `chatStore.dropHover`, only for this
+  dataset's chat, with the folder rows' fill and ring. `endChatDrag` clears both on every
+  ending, as `dropTargetPath` is cleared, and an unmount mid-drag clears the ring too,
+  since `dropHover` is global.
+
+Covered by `frontend/e2e/chat-drop.spec.ts` (one card, a selection, another dataset's chat,
+Custom order unchanged, a scrolling gallery, Escape), with `comfy-dnd.spec.ts`'s drag
+idiom. The scrolling journey hovers in the grid's autoscroll band on purpose: with the
+`autoScroll` guard disabled the grid scrolled 1,044 px and it failed, which is what makes it
+a test of the guard. In Custom order the drop's outcome does not depend on the collision
+step (the drag-end branch returns first); that journey guards the branch's order.
+
 ## Dropping files onto the grid to upload
 
 `GalleryPage` also accepts files dropped onto the grid: `onDragEnter`/`onDragLeave`/`onDrop` sit on the scroll container, and the drop runs `handleUpload`, which reports through `utils/uploadToast.ts` (`docs/dev/image-files.md` § Upload reporting). This is file-upload drag, distinct from the dnd-kit gestures above (file drags expose `"Files"` in `dataTransfer.types`). The dataset-card equivalent, `handleCardDrop` on `DatasetsPage`, is in `docs/dev/datasets-page.md`.

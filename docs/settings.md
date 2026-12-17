@@ -1,6 +1,6 @@
 # Settings
 
-Route: `/settings` — accessible from the sidebar. Settings are grouped into nine tabs. The Labels tab is covered in [labels.md](labels.md).
+Route: `/settings` — accessible from the sidebar. Settings are grouped into ten tabs. The Labels tab is covered in [labels.md](labels.md), and the LLM Providers and Analyst tabs in [llm-providers.md](llm-providers.md).
 
 The line under the page title shows which version of Crucible you are running, such as
 "Crucible 1.5.0", with a **Release notes** link to that version's page on GitHub. The same
@@ -14,9 +14,9 @@ Browser-local preferences, each taking effect immediately:
 - Images per page: 25 / 50 / 100 / 200 — controls gallery pagination and detail-view prefetch; lower values reduce memory usage with large high-resolution datasets
 - Selection checkbox size: 14–32 px (default 18) — the size of the selection checkbox on gallery thumbnails. A live preview sits next to the slider, and open galleries update as you drag
 - Subfolder rename on move: *Rename to subfolder name* (default) or *Keep original filenames* — when disabled, moving images to a subfolder updates their subfolder metadata only, without renaming the files
-- License badge on cards (off by default) — shows each image's effective license on its gallery card, including a muted **No license** badge for images with none at either the image or dataset level. Applies immediately to every open gallery, and is not affected by the gallery toolbar's reset button (which is why it sits outside **Gallery defaults**). Off by default because most datasets are single-source, where a badge on every card is noise → [details](provenance.md)
+- License badge on cards (off by default) — shows each image's effective license on its gallery card, including a muted **No license** badge for images with none at either the image or dataset level. Applies immediately to every open gallery, and is not affected by the gallery's **Reset sort and filters** (which is why it sits outside **Gallery defaults**). Off by default because most datasets are single-source, where a badge on every card is noise → [details](provenance.md)
 - Style match meter on cards (**on** by default) — a thin bar under each thumbnail showing where that image's style-similarity score falls within the dataset's own scores. A percentile rather than the raw number, because the raw score is a cosine whose scale depends on which embedding model produced it → [details](style-similarity.md#reading-the-score). Images with no style score show nothing, and switching this off stops the gallery asking the server for the distribution at all. Like the license badge, it applies immediately to every open gallery and is outside **Gallery defaults**
-- **Gallery defaults** — applied on first visit to a dataset, after which the filters you last used there take precedence (they are remembered per dataset and survive a browser restart; the gallery toolbar's **Reset filters** button clears them): default sort order, default caption filter (All / Captioned only / Uncaptioned only), default quality flag filter
+- **Gallery defaults** — applied on first visit to a dataset, after which the filters you last used there take precedence (they are remembered per dataset and survive a browser restart; **Reset sort and filters**, in the gallery's **Filters** panel, clears them): default sort order, default caption filter (All / Captioned only / Uncaptioned only), default quality flag filter
 
 ## Captioning
 
@@ -70,17 +70,13 @@ Version control mode (Off / Manual / Auto; see [Dataset Versioning](versioning.m
 
 ## LLM Providers
 
-Add, edit, and delete OpenAI-compatible API provider configurations for use as captioning backends:
+Add, edit and delete the OpenAI-compatible providers used for captioning, the analyst and
+ComfyUI prompt writing → [details](llm-providers.md#llm-providers).
 
-- Name and Base URL are required; API key is optional (leave blank for local servers)
-- Default model — selected from a hardcoded preset list for well-known cloud APIs (Gemini, Groq, OpenAI, Together.ai), or fetched live from local servers (LM Studio, llama.cpp) via a refresh button, or typed freely
-- Max image resolution — the long edge images are JPEG-encoded to before being sent (minimum 128 px, no upper limit, default 1024). Encoding only ever shrinks, so a value above an image's own long edge sends it untouched
-- Max tokens — the response budget for one caption (minimum 1, no upper limit). Reasoning models spend most of it thinking before they write anything, so raise it freely for those
-- Timeout — seconds to wait for one response before giving up (10–3600, default 300). A slow local reasoning model on a large image can need more than the default. It is one attempt, not a retried one, so it is also how long **Stop** can take: pressing Stop sends no new request, but waits out the requests already in flight and saves their captions. When the timeout is exceeded the images are recorded as failed, the Captioning page's amber badge names the provider and its timeout, and the job's row on the Logs page carries the same sentence as an amber line — which survives a page reload, so you can find out afterwards why a run came back short. The same value bounds the ComfyUI page's prompt generation, its blueprint drafts and its prompt rewrites.
-- Max concurrent requests — how many images a captioning run sends this provider at once (1–16, default 1). A hosted API answers several requests together, and so does a local server with parallel slots: LM Studio's parallel requests, llama.cpp's `--parallel`, or vLLM. Set it no higher than the server's slots. A request the server queues behind the others waits inside its own Timeout, so a too-high number turns into timeouts. A free-tier hosted API may refuse a burst with "too many requests" (HTTP 429); the Captioning page's amber badge says so, and the fix is a lower number. Captions are saved in the same order whatever the setting
-- Billed — tick it for a provider that charges per call. An automated run caps LLM calls only on billed providers. Until you tick or untick it, it follows the URL: any address that is not this machine (`localhost`, `127.0.0.1` or `::1`) counts as billed. That guess is wrong for a LAN server such as LM Studio on another machine, so untick it there. Once saved, the setting cannot be reset to "follow the URL"; it stays on whatever you chose
+## Analyst
 
-Below the providers, the **Ollama** panel has one setting with its own Save button: Max concurrent requests (1–16, default 1), the same setting for Ollama, which has no provider entry. Raise it only if Ollama runs with `OLLAMA_NUM_PARALLEL` above 1.
+Token budgets, what each provider may be sent, and tool support for the analyst chat →
+[details](llm-providers.md#analyst).
 
 ## ComfyUI
 

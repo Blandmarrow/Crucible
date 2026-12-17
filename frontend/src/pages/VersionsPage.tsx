@@ -20,6 +20,7 @@ const SOURCE_BADGE: Record<string, { label: string; cls: string }> = {
   manual:      { label: "Manual",      cls: "badge solid" },
   pre_restore: { label: "Pre-restore", cls: "badge warn" },
   branch_init: { label: "Branch init", cls: "badge info" },
+  analyst_action: { label: "Analyst action", cls: "badge info" },
 };
 
 function SourceBadge({ source }: { source: string }) {
@@ -381,6 +382,7 @@ export default function VersionsPage() {
             qc.invalidateQueries({ queryKey: ["caption"] });
             qc.invalidateQueries({ queryKey: ["dataset-stats", datasetId] });
             qc.invalidateQueries({ queryKey: ["tag-stats", datasetId] });
+            qc.invalidateQueries({ queryKey: ["dataset-health", datasetId] });
             qc.invalidateQueries({ queryKey: ["score-values", datasetId] });
             qc.invalidateQueries({ queryKey: ["tag-cooccurrence", datasetId] });
           }}

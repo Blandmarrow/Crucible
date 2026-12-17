@@ -329,6 +329,9 @@ Each line links the record that holds the full text.
   to resend (#272); the running version in the sidebar (#176); and the security updates
   (#195, and Vite 8.3.8 for GHSA-p4f5-76q4-ffq7). The first release whose version bump was
   one commit to `main`, not a PR (the `release` skill, step 7).
+- **v1.6.1** (2026-12-17): ComfyUI prompts read from the sampler's own inputs, and the
+  workflow in a window with a node graph (PR #274). The first patch to carry a small
+  addition that serves its fix (decision 19's 2026-12-17 amendment).
 - **Executed doc splits** (2026-12-09): the history of every split carried out from
   `pending-splits.md`'s queue, moved out of that file when it went over budget. Record:
   [roadmap-archive/splits-executed.md](roadmap-archive/splits-executed.md), its splits

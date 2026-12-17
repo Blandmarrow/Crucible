@@ -32,16 +32,18 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-16, M12's final PR open)
+## Next session (updated 2026-12-17, the Windows job green)
 
 1. **PR #271, `feat/analyst` to `main`, waits for the user to merge it**, planned for
    2026-12-17 (the user's calls of 2026-12-16: not merged on green checks, and not before
-   the Windows job is seen green). A manual `backend-tests` run on the branch found one
-   Windows-only failure, a test that grouped one array twice, fixed in `706d2bb3`. Its
-   re-run, 49906450982, was still going when the session ended: read the
-   `backend-tests-windows` job's own result, since the run shows green either way, and
-   allow about 1 h 40 min for a new one. The archive records say "landed 2026-12-16";
-   change the date if the user wants the merge day. Only fixes go onto `feat/analyst`.
+   the Windows job is seen green). It is green: the manual run 49906450982 on `706d2bb3`
+   ended `3050 passed, 13 skipped` in 2 h 39 min, and only this file and the Vite bump
+   came after it. Dependabot alert 44 (GHSA-p4f5-76q4-ffq7, critical: a Vite dev server
+   open to the network runs an attacker's code, so only `dev --lan` was exposed) is fixed
+   on the branch by Vite 8.3.8 and closes when the PR reaches `main`. A `semver` patch
+   bump beside it cleared `npm audit`'s one other finding (GHSA-rfgr-cjwv-66j6, moderate,
+   lint tools only). The archive records say "landed 2026-12-16"; change the date if the
+   user wants the merge day. Only fixes go onto `feat/analyst`.
 2. **M7's Stage 3 is next** (Now): dense features for prompt-free subject masks. It is
    untested and has no design, so it starts with the user, not with code.
 3. **Gemma 4 31B has no result** in batch F's trials: retry at a 32k context only with the

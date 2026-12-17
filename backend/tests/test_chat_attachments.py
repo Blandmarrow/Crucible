@@ -241,6 +241,41 @@ def test_the_preview_shows_peeked_numbers_and_writes_nothing(fake_llm, tmp_path)
     run(scenario())
 
 
+def test_an_attached_image_does_not_move_the_historys_step(fake_llm, tmp_path, monkeypatch):
+    """An attached image takes room from a window-sized history on the one send that
+    carries it. The step the history is cut in must not shrink with it: every block would
+    move on that send and back on the next, and a prompt cache would lose the history
+    twice with the system message unchanged (the review of 2026-12-17)."""
+    from backend.models import Chat
+    from backend.services import analyst_context
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            _ds, _p, chat_id, ids = await _setup(env)
+            steps = []
+            real = analyst_context._history
+
+            def spy(*args, **kwargs):
+                steps.append(kwargs["step"])
+                return real(*args, **kwargs)
+
+            monkeypatch.setattr(analyst_context, "_history", spy)
+            async with env.Session() as db:
+                chat = await db.get(Chat, chat_id)
+                plain = await analyst_context.build_context(
+                    db, chat, draft="Compare them", window=16_000, assign_numbers=False)
+                shown = await analyst_context.build_context(
+                    db, chat, draft="Compare them", window=16_000, draft_images=[ids[0]], assign_numbers=False)
+            assert plain.sizing.source == shown.sizing.source == "window"
+            assert shown.manifest.images_sent and not plain.manifest.images_sent
+            # The image does take its room from the history...
+            assert shown.sizing.history_chars < plain.sizing.history_chars
+            # ...and the step is the one the send without it has.
+            assert steps[0] == steps[1] == int(plain.sizing.history_chars * analyst_context.HISTORY_STEP_SHARE)
+
+    run(scenario())
+
+
 def test_a_file_that_cannot_be_read_does_not_fail_the_turn(fake_llm, tmp_path):
     async def scenario():
         async with api_env(tmp_path) as env:

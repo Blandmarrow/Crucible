@@ -267,6 +267,9 @@ class ChatMessageOut(BaseModel):
     tokens_in: int | None = None
     tokens_out: int | None = None
     tokens_estimated: bool = False
+    # The part of `tokens_in` the server read from its prompt cache; None when it did
+    # not say.
+    tokens_cached: int | None = None
     context_manifest: dict | None = None
     related_findings: list | None = None
     # A user message's attached images, by the chat's numbers (batch F2).

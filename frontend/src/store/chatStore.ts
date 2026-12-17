@@ -29,7 +29,7 @@ export interface ChatStream {
   text: string;
   phase: "connecting" | "streaming" | "ended";
   stopping: boolean;
-  usage: { tokens_in: number; tokens_out: number; estimated: boolean } | null;
+  usage: { tokens_in: number; tokens_out: number; estimated: boolean; tokens_cached?: number | null } | null;
   /** The reply's tool calls stored so far (phase 3), from `start` and `tool_result`. */
   toolCalls: ToolCall[];
   /** Calls the model made whose results have not arrived: the tools running now. */

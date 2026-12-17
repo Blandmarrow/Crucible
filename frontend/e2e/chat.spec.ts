@@ -48,6 +48,15 @@ test('analyst chat: a reply streams, a stalled one is stopped, privacy is the ch
     // The first message named the chat.
     await expect(page.getByLabel('Chat title')).toHaveValue(new RegExp(tag))
 
+    // The token line names the cached part of the input only when the server reports one.
+    await expect(reply.getByTestId('chat-msg-tokens')).toContainText(' in · ')
+    await expect(reply.getByTestId('chat-msg-tokens')).not.toContainText('cached')
+    await box.fill('[[fake:cached]] and what then?')
+    await box.press('Enter')
+    const cachedReply = page.getByTestId('chat-reply').last()
+    await expect(cachedReply).toHaveAttribute('data-status', 'complete')
+    await expect(cachedReply.getByTestId('chat-msg-tokens')).toContainText('(12 cached)')
+
     // It went out as a stream, with the message in it.
     const recorded: Recorded[] = await (await request.get(`${LLM}/_fake/requests`)).json()
     const ours = recorded.filter((q) => JSON.stringify(q.json ?? {}).includes(tag))
@@ -101,7 +110,7 @@ test('analyst chat: a reply streams, a stalled one is stopped, privacy is the ch
     // The stored chat agrees with the page.
     const chats = await (await request.get(`/api/v1/datasets/${ds.id}/chats`)).json()
     expect(chats).toHaveLength(1)
-    expect(chats[0].message_count).toBe(6)
+    expect(chats[0].message_count).toBe(8)
     expect(chats[0].privacy).toBeNull()
   } finally {
     await request.delete(`/api/v1/providers/${providerId}`)

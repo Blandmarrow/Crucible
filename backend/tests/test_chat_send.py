@@ -116,6 +116,61 @@ def test_usage_counts_hidden_reasoning_as_output():
     assert usage_tokens(U(prompt_tokens=-900, completion_tokens=10, total_tokens=None)) == (0, 10)
 
 
+def test_cached_tokens_reads_what_the_server_says_and_never_guesses():
+    from types import SimpleNamespace as U
+
+    from backend.ml.chat_stream import cached_tokens
+
+    # OpenAI's spelling, as an object and as the dict a loose server's extra field is.
+    assert cached_tokens(U(prompt_tokens=900, prompt_tokens_details=U(cached_tokens=640))) == 640
+    assert cached_tokens(U(prompt_tokens=900, prompt_tokens_details={"cached_tokens": 640})) == 640
+    # DeepSeek's.
+    assert cached_tokens(U(prompt_tokens=900, prompt_cache_hit_tokens=128)) == 128
+    # A measured miss is 0; a server that does not say is None, never 0.
+    assert cached_tokens(U(prompt_tokens=900, prompt_tokens_details=U(cached_tokens=0))) == 0
+    assert cached_tokens(U(prompt_tokens=900)) is None
+    assert cached_tokens(U(prompt_tokens=900, prompt_tokens_details=None)) is None
+    assert cached_tokens(U(prompt_tokens=900, prompt_tokens_details=U(cached_tokens=None))) is None
+    assert cached_tokens(U(prompt_tokens=900, prompt_tokens_details=U(audio_tokens=3))) is None
+    # Part of the prompt, so never more than it, never negative, and never a non-number.
+    assert cached_tokens(U(prompt_tokens=900, prompt_tokens_details=U(cached_tokens=5000))) == 900
+    assert cached_tokens(U(prompt_tokens=900, prompt_tokens_details=U(cached_tokens=-4))) == 0
+    assert cached_tokens(U(prompt_tokens=None, prompt_tokens_details=U(cached_tokens=12))) == 12
+    assert cached_tokens(U(prompt_tokens=900, prompt_tokens_details=U(cached_tokens="640"))) is None
+    assert cached_tokens(U(prompt_tokens=900, prompt_tokens_details=U(cached_tokens=True))) is None
+
+
+def test_cached_input_is_stored_with_the_usage_and_the_reply(fake_llm, tmp_path):
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            _ds, _prov, chat_id = await _setup(env)
+            # A server that does not report it: nothing is stored, and nothing is guessed.
+            _r, events = await _send(env, chat_id, "First?")
+            assert events[-1][1]["tokens_cached"] is None
+            assert [d["tokens_cached"] for e, d in events if e == "usage"] == [None]
+            (first,) = await _usage(env)
+            assert first.tokens_cached is None
+
+            fake_llm.replies.append(Reply(text="Again.", cached_tokens=9))
+            _r, events = await _send(env, chat_id, "And then?")
+            final = events[-1][1]
+            assert final["tokens_cached"] == 9 and final["tokens_in"] > 9
+            assert [d["tokens_cached"] for e, d in events if e == "usage"] == [9]
+            _first, second = await _usage(env)
+            # The cached part is inside tokens_in, which a budget still counts whole.
+            assert (second.tokens_cached, second.tokens_in) == (9, final["tokens_in"])
+            detail = (await env.client.get(f"{API}/chats/{chat_id}")).json()
+            assert [m["tokens_cached"] for m in detail["messages"]] == [None, None, None, 9]
+
+            # A measured miss is stored as 0, not left empty.
+            fake_llm.replies.append(Reply(text="Once more.", cached_tokens=0))
+            _r, events = await _send(env, chat_id, "And now?")
+            assert events[-1][1]["tokens_cached"] == 0
+            assert (await _usage(env))[-1].tokens_cached == 0
+
+    run(scenario())
+
+
 def test_finding_references_and_the_related_strip(fake_llm, tmp_path):
     async def scenario():
         async with api_env(tmp_path) as env:

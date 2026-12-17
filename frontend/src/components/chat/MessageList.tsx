@@ -233,8 +233,11 @@ function Reply({ chatId, datasetId, liveNotes, onAskForNotes, row, stream, findi
 
 /** How the reply ended, and what it cost. */
 function Ending({ message: m }: { message: ChatMessage }) {
+  // The cached part is shown only when the server reported it: a server that says
+  // nothing and one that cached nothing are not the same, and 0 is worth seeing.
+  const cached = m.tokens_cached != null ? ` (${m.tokens_cached.toLocaleString()} cached)` : "";
   const tokens = m.tokens_in !== null || m.tokens_out !== null
-    ? `${(m.tokens_in ?? 0).toLocaleString()} in · ${(m.tokens_out ?? 0).toLocaleString()} out${m.tokens_estimated ? " (estimated)" : ""}`
+    ? `${(m.tokens_in ?? 0).toLocaleString()} in${cached} · ${(m.tokens_out ?? 0).toLocaleString()} out${m.tokens_estimated ? " (estimated)" : ""}`
     : null;
   return (
     <>
@@ -256,7 +259,16 @@ function Ending({ message: m }: { message: ChatMessage }) {
       {(m.model || tokens) && (
         <div className="chat-msg-meta">
           {m.model && <span className="mono">{m.model}</span>}
-          {tokens && <span>{tokens} tokens</span>}
+          {tokens && (
+            <span
+              data-testid="chat-msg-tokens"
+              title={m.tokens_cached != null
+                ? "Cached: input the provider had already read for an earlier request. It is part of the input count, and a billed provider usually charges less for it."
+                : undefined}
+            >
+              {tokens} tokens
+            </span>
+          )}
         </div>
       )}
     </>

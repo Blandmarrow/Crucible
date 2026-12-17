@@ -41,7 +41,8 @@ What it models:
   (`replace_text "cat" "dog" all`), `[[fake:tool]]`, `[[fake:refs]]` (calls `sample_captions` and
   `count_images`, whose answer quotes their numbered images and filter), `[[fake:view]]`
   (calls `view_images` with `{}`),
-  `[[fake:no-usage]]`, `[[fake:no]]` (a caption
+  `[[fake:no-usage]]`, `[[fake:cached]]` (its usage says 12 of the prompt's tokens came
+  from a prompt cache), `[[fake:no]]` (a caption
   check's "no", with logprobs, for the one image whose caption carries it),
   `[[fake:slow]]`, `[[fake:stall]]`,
   `[[fake:429]]`, `[[fake:500]]`, `[[fake:401]]`, `[[fake:overflow]]` (llama.cpp's 400
@@ -254,6 +255,9 @@ class Reply:
     logprobs: list[dict] | None = None
     # The usage's `completion_tokens`, when not the text's own estimate.
     completion_tokens: int | None = None
+    # The usage's `prompt_tokens_details.cached_tokens`: input read from a prompt cache.
+    # None leaves the field out, as a server that does not report it does.
+    cached_tokens: int | None = None
 
 
 YES_LOGPROBS = [{
@@ -346,6 +350,7 @@ PRESETS: dict[str, Callable[[dict], Reply]] = {
     "refs": _ref_tools,
     "view": _view_tool,
     "no-usage": lambda _b: Reply(usage=False),
+    "cached": lambda _b: Reply(text=FAKE_REPLY, cached_tokens=12),
     "slow": lambda _b: Reply(text=FAKE_REPLY + " It arrives slowly, a few characters at a time.",
                              chunk_delay=0.15),
     "stall": lambda _b: Reply(text=FAKE_REPLY, stall_after=2),
@@ -572,6 +577,8 @@ class FakeLLM:
             else _tokens(reply.text + "".join(t.arguments for t in reply.tool_calls or [])),
         }
         usage["total_tokens"] = usage["prompt_tokens"] + usage["completion_tokens"]
+        if reply.cached_tokens is not None:
+            usage["prompt_tokens_details"] = {"cached_tokens": reply.cached_tokens}
         pieces = [reply.text[i:i + reply.chunk_size] for i in range(0, len(reply.text), reply.chunk_size)]
 
         if not body.get("stream"):

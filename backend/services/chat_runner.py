@@ -151,6 +151,13 @@ class _Run:
     tool_calls: list[dict] = field(default_factory=list)
     # This send's hold on the daily budget (`_hold`), None for a provider that is not billed.
     hold: int | None = None
+    # Input tokens read from the server's prompt cache, summed over the turn's recorded
+    # calls that said (`chat_stream.cached_tokens`); None while none has.
+    tokens_cached: int | None = None
+
+    def add_cached(self, cached: int | None) -> None:
+        if cached is not None:
+            self.tokens_cached = (self.tokens_cached or 0) + cached
 
     @property
     def text(self) -> str:
@@ -532,9 +539,12 @@ async def _budget_stop(run: _Run, cfg: _Provider, chars: int) -> str | None:
     )
 
 
-async def _record_round(run: _Run, cfg: _Provider, tokens: tuple[int, int, bool], totals: list) -> None:
+async def _record_round(
+    run: _Run, cfg: _Provider, tokens: tuple[int, int, bool], totals: list, cached: int | None = None,
+) -> None:
     """Commit one finished tool round's usage at once, before its tools run: a crash or
-    a Stop later in the turn must not lose a call that may have been billed."""
+    a Stop later in the turn must not lose a call that may have been billed. `cached` is
+    the part of the round's input the server read from its prompt cache, when it said."""
     from backend.database import AsyncSessionLocal
 
     tokens_in, tokens_out, estimated = tokens
@@ -542,14 +552,17 @@ async def _record_round(run: _Run, cfg: _Provider, tokens: tuple[int, int, bool]
         s.add(LlmUsage(
             day=local_day(), chat_id=run.chat_id, message_id=run.message_id,
             provider_id=await live_provider_id(s, cfg.id),
-            tokens_in=tokens_in, tokens_out=tokens_out, estimated=estimated, billed=cfg.billed,
+            tokens_in=tokens_in, tokens_out=tokens_out, tokens_cached=cached,
+            estimated=estimated, billed=cfg.billed,
         ))
         await s.commit()
     totals[0] += tokens_in
     totals[1] += tokens_out
     totals[2] = totals[2] or estimated
     totals[3] += 1
-    run.emit("usage", {"tokens_in": totals[0], "tokens_out": totals[1], "estimated": totals[2]})
+    run.add_cached(cached)
+    run.emit("usage", {"tokens_in": totals[0], "tokens_out": totals[1], "estimated": totals[2],
+                       "tokens_cached": run.tokens_cached})
 
 
 def result_cap(sizing: Sizing, tool_chars: int, calls: int) -> int:
@@ -740,7 +753,7 @@ async def _execute(
             )
             # Shielded, so a Stop cannot cut the commit short; and on a Stop, wait for it
             # and mark the round recorded when it landed, or `_finish` would record it again.
-            recording = asyncio.ensure_future(_record_round(run, cfg, tokens, totals))
+            recording = asyncio.ensure_future(_record_round(run, cfg, tokens, totals, result.tokens_cached))
             try:
                 await asyncio.shield(recording)
             except asyncio.CancelledError:
@@ -819,6 +832,7 @@ async def _execute(
     record = opened or bool(last_text) or (cfg.billed and sent and not refused)
     tokens_in = result.tokens_in if result is not None else None
     tokens_out = result.tokens_out if result is not None else None
+    cached = result.tokens_cached if result is not None else None
     estimated = tokens_in is None or tokens_out is None
     if record:
         tokens_in = tokens_in if tokens_in is not None else estimate_tokens(prompt_chars)
@@ -827,7 +841,8 @@ async def _execute(
         # Shielded: nothing that cancels this task can leave the row `partial` and the
         # listeners waiting. `_stop` no longer cancels once `ending` is set.
         await asyncio.shield(_finish(
-            run, cfg, status, error_kind, detail, tokens_in, tokens_out, estimated, record, totals))
+            run, cfg, status, error_kind, detail, tokens_in, tokens_out, estimated, record, totals,
+            cached=cached))
     except Exception:  # noqa: BLE001 — the store failed: still end the run for its listeners
         logger.error("Analyst chat %s: could not store the reply", run.chat_id, exc_info=True)
         await _finish_failed(run)
@@ -877,10 +892,12 @@ async def _related(db: AsyncSession, dataset_id: str, text: str) -> list[str]:
 async def _finish(
     run: _Run, cfg: _Provider, status: str, error_kind: str | None, detail: str | None,
     tokens_in: int | None, tokens_out: int | None, estimated: bool, record: bool,
-    totals: list | None = None,
+    totals: list | None = None, *, cached: int | None = None,
 ) -> None:
     """Store the last call's usage, then the reply. `totals` are the tool rounds' tokens,
-    already recorded; the message carries the sum of every call in the turn."""
+    already recorded; the message carries the sum of every call in the turn. `cached` is
+    the part of the last call's input read from the server's prompt cache, when it said;
+    the rounds' are on `run.tokens_cached` already."""
     from backend.database import AsyncSessionLocal
 
     text = run.text
@@ -893,16 +910,18 @@ async def _finish(
                 chat_id=run.chat_id if msg is not None else None,
                 message_id=run.message_id if msg is not None else None,
                 provider_id=await live_provider_id(s, cfg.id), tokens_in=tokens_in, tokens_out=tokens_out,
-                estimated=estimated, billed=cfg.billed,
+                tokens_cached=cached, estimated=estimated, billed=cfg.billed,
             ))
             # Usage before the reply: a failure writing the reply must not lose it.
             await s.commit()
+            run.add_cached(cached)
         if record or rounds_before:
             sum_in = prior_in + (tokens_in if record else 0)
             sum_out = prior_out + (tokens_out if record else 0)
             sum_est = bool(prior_est or (record and estimated))
         if record:
-            run.emit("usage", {"tokens_in": sum_in, "tokens_out": sum_out, "estimated": sum_est})
+            run.emit("usage", {"tokens_in": sum_in, "tokens_out": sum_out, "estimated": sum_est,
+                               "tokens_cached": run.tokens_cached})
         if msg is None:
             payload = {"message_id": run.message_id, "status": status}
         else:
@@ -912,6 +931,7 @@ async def _finish(
             msg.error_detail = detail
             if record or rounds_before:
                 msg.tokens_in, msg.tokens_out, msg.tokens_estimated = sum_in, sum_out, sum_est
+                msg.tokens_cached = run.tokens_cached
             if status != "error" or text:
                 try:
                     msg.related_findings = await _related(s, run.dataset_id, text)

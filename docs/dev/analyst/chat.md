@@ -24,6 +24,8 @@ In `backend/models/chat.py`, migration `d4b8e2a6c1f9`:
   counter that can drift. `day` is the local calendar date. Its `chat_id` is `SET NULL`, not
   `CASCADE`: **deleting a chat must not give its tokens back to the daily budget.** `billed`
   records whether the call counted, since a provider's `billed` can change later.
+  `tokens_cached`, here and on the reply's row, is the part of the input the server read
+  from its prompt cache, NULL when it did not say ([request-cost.md](request-cost.md)).
 
 Two budgets live on `ThresholdSettings`, `analyst_chat_budget_tokens` (default 200,000) and
 `analyst_daily_budget_tokens` (1,000,000), with a floor of 1,000 so a typo cannot block every
@@ -91,7 +93,9 @@ categories, `_clean` and data block to the items a tool returns
 
 The messages are one system message (the fixed prompt, then the context), then the history,
 then the draft. One system message rather than two, because some local chat templates refuse
-a second.
+a second. The context's sections go from the steadiest to the one that changes most, with
+"Since your last reply" last, so a server's prompt cache keeps as much of the request as it
+can ([request-cost.md](request-cost.md) § The order of the context).
 
 ### The system prompt
 
@@ -162,7 +166,9 @@ larger than the scope and every pick is in range.
 
 The history keeps the newest messages within the send's history budget (§ Sizing to the
 window), and always its newest `HISTORY_FLOOR_MESSAGES` (5: the new question and the two
-exchanges before it) whatever their size. It skips failed and empty replies, never opens on
+exchanges before it) whatever their size. What does not fit goes a block at a time, not a
+message per send, so the history starts on the same message for many sends in a row
+([request-cost.md](request-cost.md) § History in steps). It skips failed and empty replies, never opens on
 an assistant turn, and merges two same-role turns in a row (a user message whose reply
 failed sits next to the next one, which strict templates refuse). The preview's draft is the
 send's newest stored message, so it counts against the budget and the floor there too.

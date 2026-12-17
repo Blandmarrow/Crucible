@@ -113,7 +113,9 @@ Crucible fits the earlier messages into the room left after the instructions, th
 about the dataset and the reply, keeping a little spare, and splits that room with the
 results of any [lookups](#tools). The newest messages always go: your question and the two
 exchanges before it. Older ones are left out first, and **What gets sent** says how many,
-and what set the limit:
+and what set the limit. They go a batch at a time, about a third of the limit, and not one
+with each message, so a long chat sends between about two thirds of its limit and all of
+it. [What a message costs to resend](#what-a-message-costs-to-resend) says why.
 
 - **A free provider** gets as much as its context holds, up to about 96,000 characters,
   since a long conversation slows a local model on every message.
@@ -129,12 +131,36 @@ Crucible asks the server for the context size. llama.cpp, Strata and LM Studio (
 model is loaded) report it. Most remote providers, and Ollama, report none, so the line says
 the size is unknown: type it under **Context size** in Settings → [LLM Providers](llm-providers.md#llm-providers).
 
+### What a message costs to resend
+
+A model remembers nothing between two messages, so each one sends the instructions, the
+facts about the dataset and the conversation so far all over again, and a billed provider
+charges for all of it each time. Many providers soften that with a **cache**: when a message
+starts with the same text as the one before, they reuse the work of reading that part, and
+usually charge less for it. A local model answers sooner for the same reason.
+
+The cache only helps while the start of the message stays the same, so Crucible keeps it
+still:
+
+- The instructions come first, then the dataset's name, goal and notes, then the counts and
+  findings, which change whenever the dataset does.
+- Older messages are left out a batch at a time, as above. Leaving one out with every
+  message would shift the whole conversation each time, and nothing after the instructions
+  would match.
+
+Under a reply, the token line shows how much of the input came from the cache, as
+`4,120 in (3,900 cached) · 180 out`, when the provider reports it. Strata does. Gemini's
+OpenAI-compatible address does not, so its line shows no cached part, and that says nothing
+about whether it cached. A changed dataset, a changed setting in **What gets sent**, or a
+batch of older messages leaving all make the next message start fresh.
+
 ## Budgets
 
 For a billed provider, two token budgets apply: one per chat and one per day, set in
 Settings → [Analyst](llm-providers.md#analyst). The line under the message box shows the most the
 next message could use, and how much of each budget is spent. A message that could pass
 either budget is not sent, and the line turns red with both figures and where to raise them. A free provider has no
-budget. Deleting a chat does not give its tokens back to the day. A reply still being written counts against
+budget. Cached input counts in full, though a provider may charge less for it, so a budget
+can run out a little before the money it stands for. Deleting a chat does not give its tokens back to the day. A reply still being written counts against
 the day at the most it could use, so two chats sending at once cannot pass the daily budget between them; the
 figure settles to what it really used when the reply ends.

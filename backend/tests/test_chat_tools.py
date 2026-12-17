@@ -107,6 +107,35 @@ def test_a_tool_round_trip(fake_llm, tmp_path):
     run(scenario())
 
 
+def test_cached_input_is_summed_over_the_rounds_that_report_it(fake_llm, tmp_path):
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            _ds, _p, chat_id = await _setup(env, privacy=SHARE_ALL)
+            # Both calls report it: one row each, and the reply carries the sum.
+            tool_round = _call("list_snapshots")
+            tool_round.cached_tokens = 7
+            fake_llm.replies += [tool_round, Reply(text="Done.", cached_tokens=5)]
+            _r, events = await _send(env, chat_id, "What snapshots are there?")
+            final = events[-1][1]
+            assert final["tokens_cached"] == 12
+            usage = [u for u in await _rows(env, LlmUsage) if u.message_id == final["id"]]
+            assert [u.tokens_cached for u in usage] == [7, 5]
+            # The running total reaches a listener as each call is recorded.
+            assert [d["tokens_cached"] for e, d in events if e == "usage"] == [7, 12]
+
+            # Only the tool round reports it: the reply still shows what was reported.
+            tool_round = _call("list_snapshots")
+            tool_round.cached_tokens = 4
+            fake_llm.replies += [tool_round, Reply(text="Done.")]
+            _r, events = await _send(env, chat_id, "And again?")
+            final = events[-1][1]
+            assert final["tokens_cached"] == 4
+            usage = [u for u in await _rows(env, LlmUsage) if u.message_id == final["id"]]
+            assert [u.tokens_cached for u in usage] == [4, None]
+
+    run(scenario())
+
+
 def test_a_rounds_numbers_are_stored_for_the_page(fake_llm, tmp_path):
     """The numbers a call gives out are committed by the loop, so the chat's `refs` name
     them once the reply is done (docs/dev/analyst/refs.md)."""

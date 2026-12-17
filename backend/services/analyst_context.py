@@ -104,6 +104,14 @@ BILLED_HISTORY_MAX_CHARS = 400_000
 TOOL_TURN_MIN_CHARS = 6_000
 TOOL_RESULT_MIN_CHARS = 1_500
 HISTORY_FLOOR_MESSAGES = 5
+# History is cut in steps of this share of its budget, not one message per send
+# (`_history`, the user's call of 2026-12-17). A server reuses the work of reading a
+# prompt only as far as it matches the last one from its first character, and a billed
+# one charges less for that part. Dropping the oldest message on every send moved all of
+# the history each time, so none of it ever matched. In steps, the kept history starts
+# at the same message for many sends in a row, at the price of carrying between about
+# two thirds and all of the budget rather than always nearly all of it.
+HISTORY_STEP_SHARE = 1 / 3
 # The categories that are dataset text, placed inside the data block. Identity and notes
 # are the user's own words: cleaned, but outside it, as in the context.
 DATA_CATEGORIES = frozenset({"tags", "captions", "file_names", "sources", "prompts"})
@@ -310,6 +318,9 @@ class _Section:
 class _Parts:
     sections: list[_Section] = field(default_factory=list)
     data: list[_Section] = field(default_factory=list)
+    # After the data block, last in the context: what changes from one send to the next
+    # even when the dataset does not (the "Since your last reply" line).
+    tail: list[_Section] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -570,7 +581,7 @@ async def _look_for_lines(db: AsyncSession, chat: Chat, assign: bool = True) -> 
 
 
 def _numbers_section(
-    ds: Dataset, report: HealthReport, stats: dict, delta: str | None, extras: str | None = None,
+    ds: Dataset, report: HealthReport, stats: dict, extras: str | None = None,
     look_for: list[str] | None = None,
 ) -> _Section:
     lines: list[str] = []
@@ -607,9 +618,6 @@ def _numbers_section(
             f"Scored: aesthetic {int(cov.get('aesthetic') or 0)} of {total}, "
             f"technical {int(cov.get('technical') or 0)} of {total}."
         )
-
-    if delta:
-        lines += ["", delta]
 
     lines += ["", "## Findings"]
     if report.findings:
@@ -852,14 +860,40 @@ def _sent_then(m: ChatMessage) -> set[str]:
     return own | set(manifest.get("history_categories") or [])
 
 
+def _step_start(usable: list[ChatMessage], lo: int, step: int) -> int:
+    """The first message at or after `lo` that opens a block of `step` characters, or
+    `lo` when none does. Blocks are counted over the messages' stored text from the
+    chat's first message, so where one opens depends only on what came before it: a new
+    message never moves an earlier block, and neither does a privacy toggle or an
+    attachment line, which change what is sent but not what is stored."""
+    before = 0  # stored characters ahead of message i
+    for i, m in enumerate(usable):
+        if i >= lo and i > 0 and before // step != (before - len(usable[i - 1].content)) // step:
+            return i
+        before += len(m.content)
+    return lo
+
+
 def _history(
     messages: list[ChatMessage], budget: int, privacy: dict[str, bool], floor: int = HISTORY_FLOOR_MESSAGES,
-    lines: dict[int, str] | None = None, carried: set[str] | None = None,
+    lines: dict[int, str] | None = None, carried: set[str] | None = None, step: int = 0,
 ) -> tuple[list[ContextMessage], int, int, int]:
     """The conversation, newest first within `budget` characters, the newest `floor`
     usable messages whatever their size, then put back in order with same-role
     neighbours merged (a user turn whose reply failed would
     otherwise sit next to the following one, which strict chat templates refuse).
+
+    **With `step`, what does not fit is dropped a block at a time** (`HISTORY_STEP_SHARE`):
+    the kept history starts at the first block of `step` characters that opens at or
+    after the oldest message that fits (`_step_start`), so it starts at the same message
+    send after send until a whole block has to go. The start of the request then matches
+    the last one, which is what a server's prompt cache needs. The floor wins: a start
+    that would leave fewer than `floor` messages is not taken, and neither is one when
+    no block opens in time (messages larger than the budget), so both fall back to the
+    oldest message that fits. The floor is counted from the first user turn at or after
+    the block's opening, since a history never opens on a reply: counted before that, a
+    block opening on a reply left one message too few (the review of 2026-12-17; it takes
+    two user turns in a row, which a failed reply leaves).
 
     **An assistant reply written while a category now off was shared is withheld**,
     its text replaced by `WITHHELD_REPLY`: it may quote captions or names, and history
@@ -894,6 +928,13 @@ def _history(
         kept.append(m)
         used += size
     kept.reverse()
+    lo = len(usable) - len(kept)
+    if step > 0 and lo > 0:
+        start = _step_start(usable, lo, step)
+        while start < len(usable) and usable[start].role == "assistant":
+            start += 1
+        if len(usable) - start >= max(floor, 1):
+            kept = usable[start:]
     # Never open on an assistant turn.
     while kept and kept[0].role == "assistant":
         kept.pop(0)
@@ -1026,20 +1067,30 @@ async def build_context(
         None,
     )
 
+    # Ordered by how often a section changes, the steadiest first (the user's call of
+    # 2026-12-17): the name and goal, then the notes, then the counts and findings, which
+    # move with every edit to the dataset, then the data. A server's prompt cache matches
+    # a request only up to its first changed character, so what a caption job changes
+    # should not sit ahead of notes it left alone.
     parts = _Parts()
     note_numbers: dict[str, list[str]] = {}
     if privacy["identity"]:
         parts.sections.append(_identity_section(ds))
+    if privacy["notes"]:
+        section, note_numbers = await _notes_section(db, ds)
+        parts.sections.append(section)
     if privacy["numbers"]:
         # Late: `analyst_breakdown` builds its items from this module.
         from backend.services.analyst_breakdown import summary_line
 
         parts.sections.append(_numbers_section(
-            ds, report, stats, _delta_text(prev_reply, summary, image_count), await summary_line(db, ds),
+            ds, report, stats, await summary_line(db, ds),
             await _look_for_lines(db, chat, assign_numbers)))
-    if privacy["notes"]:
-        section, note_numbers = await _notes_section(db, ds)
-        parts.sections.append(section)
+        # Last of all: it is there on the send after a change and gone on the next, so
+        # anywhere earlier it would move everything behind it both times.
+        delta = _delta_text(prev_reply, summary, image_count)
+        if delta:
+            parts.tail.append(_Section("numbers", delta))
     if privacy["tags"]:
         section = await _tags_section(db, ds)
         if section is not None:
@@ -1066,6 +1117,7 @@ async def build_context(
     data_text = "\n\n".join(s.text for s in parts.data if s.text)
     if data_text:
         blocks.append(f"## Data from the dataset\n{DATA_OPEN}\n{data_text}\n{DATA_CLOSE}")
+    blocks += [s.text for s in parts.tail]
     if not blocks:
         blocks.append("Nothing about the dataset is shared with you in this chat; the user can change that.")
     # Actions (phase 4) act on findings, so they are offered only when the model is
@@ -1088,18 +1140,24 @@ async def build_context(
     lines, pixels, draft_line = await _attachments(db, chat, gate, history_rows, draft_images, can_view=can_view)
     if provider is None:
         sizing = default_sizing()
+        step_basis = sizing.history_chars
     else:
         from backend.services.analyst_images import IMAGE_CHARS, VIEW_PER_REPLY
 
         # Room for the images `view_images` may add during the reply, which stay for its
         # later rounds (the F3 review): history and tool text are sized around them.
         viewable = VIEW_PER_REPLY if can_view else 0
-        sizing = size_budgets(
-            window, fixed_chars=len(system) + (len(json.dumps(tools)) if tools else 0)
-            + (len(pixels) + viewable) * IMAGE_CHARS,
+        steady = len(system) + (len(json.dumps(tools)) if tools else 0) + viewable * IMAGE_CHARS
+        sized = dict(
             max_tokens=provider.max_tokens, tools_offered=bool(tools), billed=provider_is_billed(provider),
             billed_cap=(await get_thresholds(db)).analyst_billed_history_chars,
         )
+        sizing = size_budgets(window, fixed_chars=steady + len(pixels) * IMAGE_CHARS, **sized)
+        # The history's step is sized without this send's attached images. They take room
+        # from a window-sized budget on the one send that carries them, and a step that
+        # shrank with it would move every block on that send and back on the next, with
+        # the system message unchanged both times (the review of 2026-12-17).
+        step_basis = size_budgets(window, fixed_chars=steady, **sized).history_chars if pixels else sizing.history_chars
     # The preview's draft is the send's newest stored message, stored as typed: it counts
     # against the history and its floor here as it will there.
     # Images attached before any text is typed still show in the preview.
@@ -1107,9 +1165,12 @@ async def build_context(
         draft = draft + "\n\n" + draft_line if draft.strip() else draft_line
     pending = bool(draft.strip())
     carried: set[str] = set()
+    # The step comes from the whole budget, not from what the draft leaves of it, so the
+    # preview's blocks are the send's; and not from what attached images leave of it.
     history, kept, dropped, withheld = _history(
         history_rows, sizing.history_chars - (len(draft) if pending else 0), privacy,
         floor=HISTORY_FLOOR_MESSAGES - (1 if pending else 0), lines=lines, carried=carried,
+        step=int(step_basis * HISTORY_STEP_SHARE),
     )
     messages = [ContextMessage(role="system", content=system), *history]
     if draft.strip():
@@ -1128,7 +1189,7 @@ async def build_context(
         pixels = []
 
     categories = {c: CategoryManifest(sent=False) for c in PRIVACY_CATEGORIES}
-    for s in (*parts.sections, *parts.data):
+    for s in (*parts.sections, *parts.data, *parts.tail):
         entry = categories[s.category]
         entry.sent = True
         entry.chars += len(s.text)

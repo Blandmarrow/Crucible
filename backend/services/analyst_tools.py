@@ -678,6 +678,20 @@ async def _get_image(db: AsyncSession, ds: Dataset, args: GetImageArgs, ctx: Too
             text = meta.get(key)
             if isinstance(text, str) and text.strip():
                 items.append(ContextItem("prompts", text.strip(), prefix=f"{words}: "))
+        # Part of a ComfyUI prompt can be written at run time (an LLM node); its output is
+        # not in the file. Say so, and keep the node's instruction with the other prompts.
+        for key, words in (("prompt_runtime", "prompt"), ("negative_prompt_runtime", "negative prompt")):
+            entries = meta.get(key)
+            for entry in entries if isinstance(entries, list) else []:
+                if not isinstance(entry, dict) or not isinstance(entry.get("class_type"), str):
+                    continue
+                # The node's class name comes from the file, so it is dataset text, not Crucible's own.
+                items.append(ContextItem(
+                    "prompts", entry["class_type"],
+                    prefix=f"Part of the {words} was written at run time and is not in the file; the node was: "))
+                instr = entry.get("instruction")
+                if isinstance(instr, str) and instr.strip():
+                    items.append(ContextItem("prompts", instr.strip(), prefix=f"Instruction given to that node for the {words}: "))
     return Outcome(items)
 
 

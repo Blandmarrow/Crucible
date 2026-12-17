@@ -33,6 +33,7 @@ from backend.models.comfy import ComfyBlueprint, ComfyLeaf, ComfyLibraryPrompt, 
 from backend.schemas.app_data import ComfyGenSettings
 from backend.schemas.comfy_blueprint import BlueprintSpec
 from backend.services import blueprint_rewrite, blueprint_service
+from backend.services.comfy_metadata import _workflow_checkpoints
 from backend.services.comfy_rows import place_rows
 from backend.services.comfy_library import (
     CATEGORY_MAX_LEN,
@@ -481,36 +482,6 @@ def _row_out(row: ComfyRow) -> dict:
         "image_ids": row.image_ids or [],
         "prompt_id": row.prompt_id,
     }
-
-
-_MODEL_LOADER_INPUTS = ("ckpt_name", "unet_name", "model_name")
-
-
-def _workflow_checkpoints(workflow: dict | None) -> list[str]:
-    """Model names loaded by an API-format workflow, in node order.
-
-    Read from the workflow itself rather than from the PNG's embedded metadata:
-    ComfyUI's own output carries the whole prompt graph under `prompt`/`workflow`
-    and never a flat `checkpoint` key, so scanning `generation_metadata` for one
-    finds nothing for genuine ComfyUI images.
-
-    Not only `CheckpointLoader*`: Flux and SD3 workflows load their model through
-    `UNETLoader` (`unet_name`) or a `*ModelLoader` (`model_name`), so matching on
-    the class name alone recorded no model at all for them.
-    """
-    out: list[str] = []
-    for node in (workflow or {}).values():
-        if not isinstance(node, dict):
-            continue
-        cls = str(node.get("class_type", "")).lower()
-        if not any(k in cls for k in ("checkpoint", "unet", "model")):
-            continue
-        inputs = node.get("inputs") or {}
-        for key in _MODEL_LOADER_INPUTS:
-            name = inputs.get(key)
-            if isinstance(name, str) and name and name not in out:
-                out.append(name)
-    return out
 
 
 def _comfy_source_meta(plan: ComfyPlan, row: ComfyRow, workflow: dict | None) -> dict:

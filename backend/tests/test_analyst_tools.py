@@ -86,7 +86,9 @@ async def _seed(env) -> tuple[str, str, str]:
             img.attribution = "ATTRSENT_img"
             if img.filename == names[3]:
                 img.generation_metadata = {"source": "a1111", "prompt": "PROMPTSENT_pos",
-                                           "negative_prompt": "PROMPTSENT_neg", "raw": "URLSENT_raw"}
+                                           "negative_prompt": "PROMPTSENT_neg", "raw": "URLSENT_raw",
+                                           "prompt_runtime": [{"node_id": "9", "class_type": "PROMPTSENT_Node",
+                                                               "instruction": "PROMPTSENT_ask"}]}
                 db.add(ImageLabel(image_id=img.id, label_id=label.id))
                 db.add(Detection(image_id=img.id, label="DETSENT_class", bbox=[0, 0, 1, 1], model="m", task="t"))
                 img.source_video_id, img.source_timestamp_ms = video.id, 1500
@@ -473,6 +475,7 @@ def test_get_image_sends_each_detail_under_its_own_category(tmp_path):
             assert "[[image:4]]" in full and "filesent_3.png" in full and "In the subfolder: SUBSENT" in full
             assert "Label: LABSENT_label" in full and "Detected: DETSENT_class (1)" in full
             assert "Prompt: PROMPTSENT_pos" in full and "Negative prompt: PROMPTSENT_neg" in full
+            assert "written at run time" in full and "PROMPTSENT_Node" in full and "PROMPTSENT_ask" in full
             assert "generation metadata from an A1111-style tool" in full
             assert "Source: PROVSENT_img" in full and "Custom licence: LICSENT" in full
             assert "Not scored yet." in full and "has not been checked" in full
@@ -492,7 +495,7 @@ def test_get_image_sends_each_detail_under_its_own_category(tmp_path):
             assert not bare.error and bare.categories == ["numbers"] and "[[image:4]]" in bare.text
             for gone in ("filesent", "SUBSENT", "LABSENT", "DETSENT", "PROMPTSENT", "PROVSENT", "CAPSENT"):
                 assert gone.lower() not in bare.text.lower(), gone
-            assert "Not shared in this chat:" in bare.text and "2 prompts" in bare.text
+            assert "Not shared in this chat:" in bare.text and "4 prompts" in bare.text
 
     run(scenario())
 

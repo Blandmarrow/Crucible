@@ -44,6 +44,10 @@ class ThresholdSettings(Base):
     # of 2026-12-10). Read and pinned at confirm by analyst_actions._snapshot_plan;
     # `delete_duplicate_copies` snapshots whatever it says.
     analyst_snapshot_before_action: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="1")
+    # Not a setting: the ComfyUI parser version the startup metadata sweep last finished
+    # at (services/generation_metadata_sweep.py). The sweep reads every ComfyUI row's JSON,
+    # ~55 KB each, so it runs once per parser version rather than on every launch.
+    comfy_metadata_swept: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
 
     # Secrets, editable from Settings -> API Keys. The column names MUST equal the
     # backend.config.Settings field names of the same secrets: secrets_service uses one

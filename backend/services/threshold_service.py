@@ -26,6 +26,7 @@ DEFAULTS = dict(
     analyst_app_notes_chars=2000,
     analyst_billed_history_chars=24_000,
     analyst_snapshot_before_action=True,
+    comfy_metadata_swept=0,
     # Secrets: "" means "no DB override, inherit the .env/OS-env value". These belong in
     # DEFAULTS even though "" is also the server_default, because get_thresholds builds a
     # *transient* ThresholdSettings(**DEFAULTS) when no row exists, and an unset attribute

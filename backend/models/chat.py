@@ -80,6 +80,9 @@ class ChatMessage(Base):
     tokens_out: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # True when the server reported no usage and the counts are a character estimate.
     tokens_estimated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
+    # How many of `tokens_in` the server read from its prompt cache, summed over the
+    # turn's calls that said; NULL when none did (`chat_stream.cached_tokens`).
+    tokens_cached: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # On an assistant row: which categories the context sent and how big each was, and
     # the note numbers the model was shown (what a proposal's "remove open_item 3" means).
     context_manifest: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
@@ -306,6 +309,9 @@ class LlmUsage(Base):
     )
     tokens_in: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     tokens_out: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    # The part of `tokens_in` read from the server's prompt cache; NULL when the server
+    # did not say. Shown, never subtracted: a budget counts `tokens_in` in full.
+    tokens_cached: Mapped[int | None] = mapped_column(Integer, nullable=True)
     estimated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
     # Whether the provider counted as billed at call time; only billed calls meet a budget.
     billed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")

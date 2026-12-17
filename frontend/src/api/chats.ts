@@ -244,6 +244,9 @@ export interface ChatMessage {
   tokens_in: number | null;
   tokens_out: number | null;
   tokens_estimated: boolean;
+  /** The part of `tokens_in` the server read from its prompt cache; null when it did
+   *  not say, which is not 0 (docs/dev/analyst/request-cost.md). */
+  tokens_cached?: number | null;
   context_manifest: ContextManifest | null;
   /** Finding ids for the strip under a reply, chosen by Crucible. */
   related_findings: string[] | null;
@@ -378,7 +381,7 @@ export type ReplyEvent =
   | { event: "tool_call"; data: { round: number; call_id: string; name: string; arguments: string } }
   /** The call stored, with what its result sent. */
   | { event: "tool_result"; data: ToolCall }
-  | { event: "usage"; data: { tokens_in: number; tokens_out: number; estimated: boolean } }
+  | { event: "usage"; data: { tokens_in: number; tokens_out: number; estimated: boolean; tokens_cached?: number | null } }
   | { event: "done" | "error"; data: ChatMessage };
 
 /** A refusal before the stream opened (no provider, a reply already running, a

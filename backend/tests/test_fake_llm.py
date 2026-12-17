@@ -82,6 +82,21 @@ def test_a_stream_reports_usage_when_asked_and_no_usage_suppresses_it():
     assert resp.usage is None
 
 
+def test_cached_input_is_reported_only_when_scripted():
+    """Through the real client, so `chat_stream.cached_tokens` is read off the object the
+    SDK builds, not off a stand-in."""
+    from backend.ml.chat_stream import cached_tokens
+
+    fake = FakeLLM()
+    chunks, _ = asyncio.run(_stream(fake.openai_client(), stream_options={"include_usage": True}))
+    assert cached_tokens(chunks[-1].usage) is None
+    chunks, _ = asyncio.run(_stream(fake.openai_client(), _say("[[fake:cached]] " + "word " * 40),
+                                    stream_options={"include_usage": True}))
+    assert cached_tokens(chunks[-1].usage) == 12
+    resp = asyncio.run(_complete(fake.openai_client(), _say("[[fake:cached]] " + "word " * 40)))
+    assert cached_tokens(resp.usage) == 12
+
+
 def test_usage_counts_message_text_not_image_bytes():
     fake = FakeLLM()
     image = {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + "A" * 40_000}}

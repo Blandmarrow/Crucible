@@ -102,6 +102,9 @@ class StreamResult:
     tokens_in: int | None
     tokens_out: int | None
     tool_calls: list[ToolCallOut] = field(default_factory=list)
+    # Input tokens the server read from its prompt cache (`cached_tokens`), or None when
+    # it did not say.
+    tokens_cached: int | None = None
 
 
 class ToolCallBuffer:
@@ -217,6 +220,34 @@ def usage_tokens(usage) -> tuple[int | None, int | None]:
     return prompt, completion
 
 
+def _field(obj, name: str):
+    return obj.get(name) if isinstance(obj, dict) else getattr(obj, name, None)
+
+
+def cached_tokens(usage) -> int | None:
+    """How many of the prompt's tokens the server read from its prompt cache, or None
+    when it does not say. They are part of `prompt_tokens`, never extra.
+
+    A server reuses the work of reading a prompt when a request starts with the same text
+    as a recent one, and a billed one charges less for that part. Two spellings are read:
+    OpenAI's `prompt_tokens_details.cached_tokens`, which most gateways and local servers
+    copy, and DeepSeek's `prompt_cache_hit_tokens`. **None is "not reported", never 0**:
+    a server with no cache and one that does not say look the same otherwise, and a 0
+    would read as a measured miss.
+
+    Held to 0..`prompt_tokens`, as `usage_tokens` holds its counts: the number is only
+    shown and stored, never billed against, but a wild one should not reach a column."""
+    value = _field(_field(usage, "prompt_tokens_details"), "cached_tokens")
+    if value is None:
+        value = _field(usage, "prompt_cache_hit_tokens")
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    prompt = _field(usage, "prompt_tokens")
+    if isinstance(prompt, int) and not isinstance(prompt, bool):
+        value = min(value, max(prompt, 0))
+    return max(value, 0)
+
+
 async def stream_chat(
     client,
     *,
@@ -266,7 +297,7 @@ async def stream_chat(
     if on_open is not None:
         on_open()
     finish_reason = None
-    tokens_in = tokens_out = None
+    tokens_in = tokens_out = tokens_cached = None
     # Text or a tool-call piece: either ends the first-token limit, so a reply that is
     # only tool calls runs on the idle limit like any other once it has started.
     got_output = False
@@ -285,6 +316,7 @@ async def stream_chat(
             usage = getattr(chunk, "usage", None)
             if usage is not None:
                 tokens_in, tokens_out = usage_tokens(usage)
+                tokens_cached = cached_tokens(usage)
             for choice in chunk.choices or []:
                 delta = choice.delta
                 piece = getattr(delta, "content", None) if delta is not None else None
@@ -308,4 +340,5 @@ async def stream_chat(
             pass
     return StreamResult(
         finish_reason=finish_reason, tokens_in=tokens_in, tokens_out=tokens_out, tool_calls=buffer.calls(),
+        tokens_cached=tokens_cached,
     )

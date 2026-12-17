@@ -2654,7 +2654,7 @@ export default function ImageDetailPage() {
 
           {/* AI generation metadata */}
           {image.generation_metadata && (
-            <GenerationMetadata metadata={image.generation_metadata} />
+            <GenerationMetadata metadata={image.generation_metadata} filename={image.filename} />
           )}
 
           {/* Source & license provenance */}

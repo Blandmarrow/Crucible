@@ -2,10 +2,13 @@ import { useEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, Cpu, Copy, Check } from "lucide-react";
 import toast from "react-hot-toast";
 import { copyText } from "../../utils/clipboard";
-import type { GenerationMetadata as GenMeta } from "../../types";
+import WorkflowDialog from "./WorkflowDialog";
+import type { GenerationMetadata as GenMeta, PromptRuntimePart } from "../../types";
 
 interface Props {
   metadata: GenMeta;
+  /** The image's filename, used to name the downloaded workflow file. */
+  filename?: string;
 }
 
 function CopyButton({ text }: { text: string }) {
@@ -33,7 +36,31 @@ function CopyButton({ text }: { text: string }) {
   );
 }
 
-export default function GenerationMetadata({ metadata }: Props) {
+function hasRuntime(parts?: PromptRuntimePart[]): parts is PromptRuntimePart[] {
+  return Array.isArray(parts) && parts.length > 0;
+}
+
+/** One muted line per part of a prompt that was made at run time, so the saved
+ *  text above is not mistaken for the whole prompt. */
+function RuntimeNotes({ parts }: { parts?: PromptRuntimePart[] }) {
+  if (!hasRuntime(parts)) return null;
+  return (
+    <div className="mt-1 space-y-1">
+      {parts.map((p, i) => (
+        <div key={`${p.node_id}-${i}`} data-testid="prompt-runtime-note" className="text-fg-dim italic leading-snug">
+          Part of this prompt was written at run time by {p.class_type} and isn't saved in the file.
+          {p.instruction && (
+            <span className="block not-italic text-fg-mute whitespace-pre-wrap break-words">
+              Instruction: {p.instruction}
+            </span>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export default function GenerationMetadata({ metadata, filename }: Props) {
   const [open, setOpen] = useState(true);
   const [workflowOpen, setWorkflowOpen] = useState(false);
 
@@ -59,28 +86,34 @@ export default function GenerationMetadata({ metadata }: Props) {
           )}
 
           {/* Prompt */}
-          {metadata.prompt && (
+          {(metadata.prompt || hasRuntime(metadata.prompt_runtime)) && (
             <div>
               <div className="flex items-center gap-1 text-fg-dim mb-1">
                 Prompt
-                <CopyButton text={metadata.prompt} />
+                {metadata.prompt && <CopyButton text={metadata.prompt} />}
               </div>
-              <p className="text-fg leading-relaxed bg-surface-2 rounded p-2 whitespace-pre-wrap break-words">
-                {metadata.prompt}
-              </p>
+              {metadata.prompt && (
+                <p className="text-fg leading-relaxed bg-surface-2 rounded p-2 whitespace-pre-wrap break-words">
+                  {metadata.prompt}
+                </p>
+              )}
+              <RuntimeNotes parts={metadata.prompt_runtime} />
             </div>
           )}
 
           {/* Negative prompt */}
-          {metadata.negative_prompt && (
+          {(metadata.negative_prompt || hasRuntime(metadata.negative_prompt_runtime)) && (
             <div>
               <div className="flex items-center gap-1 text-fg-dim mb-1">
                 Negative Prompt
-                <CopyButton text={metadata.negative_prompt} />
+                {metadata.negative_prompt && <CopyButton text={metadata.negative_prompt} />}
               </div>
-              <p className="text-fg-mute leading-relaxed bg-surface-2 rounded p-2 whitespace-pre-wrap break-words">
-                {metadata.negative_prompt}
-              </p>
+              {metadata.negative_prompt && (
+                <p className="text-fg-mute leading-relaxed bg-surface-2 rounded p-2 whitespace-pre-wrap break-words">
+                  {metadata.negative_prompt}
+                </p>
+              )}
+              <RuntimeNotes parts={metadata.negative_prompt_runtime} />
             </div>
           )}
 
@@ -97,6 +130,12 @@ export default function GenerationMetadata({ metadata }: Props) {
                 <>
                   <span className="text-fg-dim">Sampler</span>
                   <span>{metadata.sampler}</span>
+                </>
+              )}
+              {metadata.scheduler && (
+                <>
+                  <span className="text-fg-dim">Scheduler</span>
+                  <span>{metadata.scheduler}</span>
                 </>
               )}
               {metadata.steps !== undefined && (
@@ -129,6 +168,16 @@ export default function GenerationMetadata({ metadata }: Props) {
                   <span className="truncate" title={metadata.vae}>{metadata.vae}</span>
                 </>
               )}
+              {metadata.loras && metadata.loras.length > 0 && (
+                <>
+                  <span className="text-fg-dim">LoRAs</span>
+                  <span className="break-words">
+                    {metadata.loras
+                      .map((l) => (l.strength !== undefined && l.strength !== null ? `${l.name} (${l.strength})` : l.name))
+                      .join(", ")}
+                  </span>
+                </>
+              )}
             </div>
           )}
 
@@ -136,16 +185,19 @@ export default function GenerationMetadata({ metadata }: Props) {
           {metadata.comfyui_workflow && (
             <div>
               <button
-                onClick={() => setWorkflowOpen(!workflowOpen)}
-                className="flex items-center gap-1 text-fg-dim hover:text-fg transition-colors"
+                type="button"
+                onClick={() => setWorkflowOpen(true)}
+                className="btn btn-ghost"
               >
-                {workflowOpen ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
-                Raw Workflow JSON
+                View workflow
               </button>
               {workflowOpen && (
-                <pre className="mt-1 text-fg-mute bg-surface-2 rounded p-2 overflow-auto max-h-48 text-xs leading-relaxed">
-                  {JSON.stringify(metadata.comfyui_workflow, null, 2)}
-                </pre>
+                <WorkflowDialog
+                  workflow={metadata.comfyui_workflow}
+                  trace={metadata.trace}
+                  filename={filename}
+                  onClose={() => setWorkflowOpen(false)}
+                />
               )}
             </div>
           )}

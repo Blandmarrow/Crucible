@@ -32,7 +32,7 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-17, the Windows job green)
+## Next session (updated 2026-12-17, the request's cost built)
 
 1. **PR #271, `feat/analyst` to `main`, waits for the user to merge it**, planned for
    2026-12-17 (the user's calls of 2026-12-16: not merged on green checks, and not before
@@ -50,6 +50,10 @@ restates its stages.
    GPU free and the user's go, timing one request first.
 4. **Split `docs/dev/gallery/drag-drop.md` or `docs/dev/analyst/sending.md` first** when
    next appending to either (`pending-splits.md`).
+5. **`feat/analyst-cache-cost` waits for #271**: cached input recorded, history cut in
+   steps, the context reordered (decision 21's rulings 21 to 23,
+   `docs/dev/analyst/request-cost.md`). It is local, branched from `feat/analyst` and
+   carries a migration: once #271 is merged, open its PR against `main`.
 
 Earlier blocks: [roadmap-archive/handoff-2026-12-16.md](roadmap-archive/handoff-2026-12-16.md).
 

@@ -86,6 +86,9 @@ deletes its entry below and adds a paragraph to the top of that record.
 - **New file:** docs/dev/analyst/context-window.md and docs/dev/analyst/budgets.md, each with
   a row in `docs/dev/analyst.md`'s routing table (the analyst family is hubbed, so no CLAUDE.md
   row)
+- **While there:** § Events' `usage` line lists three keys; the event has carried
+  `tokens_cached` too since 2026-12-17 (`docs/dev/analyst/request-cost.md`). It was left out
+  of this file so that nothing was added to it before the split.
 - **Why here:** 3,711 words on 2026-12-16, after the final review's fixes added the budget
   hold and the usage row that outlives its provider to § Budgets. The window is
   `context_window.py`, a module of its own that the preview and the notes rail also read;

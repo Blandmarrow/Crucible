@@ -219,6 +219,9 @@ feature is done on `feat/analyst`. Amended since, by the user:
   one show's frames, so a smaller H keeps the Content section and the Typical filter and
   withdraws the two findings and the `breakdown` view (ruling 16); k is the count rule, with
   no chat button and no size badges (rulings 17 to 20).
+- 2026-12-17, what a request costs to resend: record the cached input a server reports,
+  cut the history in steps and order the context from steadiest to most changing
+  (rulings 21 to 23, in the follow-ups record).
 
 Full record:
 [decisions/21-dataset-analyst.md](decisions/21-dataset-analyst.md). The amendments for phases 3 to 5 are in

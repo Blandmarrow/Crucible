@@ -211,3 +211,23 @@ These are decision 21's amendments for the follow-up batches of M12: the review 
   cost of re-sending them each round, which the budget check between rounds counts.
   Rejected: refusing a call with no scope, and replacing earlier rounds' pixels with a
   line.
+
+- **2026-12-17, by the user: what a request costs to resend.** Asked in a session whether
+  resending the history on every message makes a billed model dear, and what to change, the
+  user took the three things proposed, in this order. They are rulings 21 to 23; the build
+  is `docs/dev/analyst/request-cost.md`.
+  21. **Record the cached input a server reports**, so that whether a provider's prompt
+      cache is hit can be seen before anything is tuned for it. Not reported is stored as
+      NULL, never 0. A budget still counts the input in full: the discount differs by
+      provider, and a guessed one could let a chat past its limit.
+  22. **Cut the history in steps**, a third of its budget at a time, so the kept history
+      starts on the same message for many sends in a row. The price, accepted: history
+      between about two thirds and all of the budget, where it was always nearly all. It
+      was proposed "only if the numbers show misses"; the user chose to build it with the
+      rest, and the live check on Strata then showed a slid history cached nothing at all.
+  23. **Order the context from the steadiest section to the one that changes most**: the
+      notes ahead of the counts and findings, and "Since your last reply" last.
+
+  Rejected, as proposed: moving the context after the history (the trials tuned the prompt
+  with it in the system message, and a strict template takes one system message, first), a
+  summary of old history written by an extra call, and conversations stored by the provider.

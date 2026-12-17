@@ -86,30 +86,27 @@ edits. Do not continue without it.
 
 ## 7. Bump the version
 
-Skip this step if a PR already merged since the last tag set `backend/version.py` to the
-new number.
+Skip this step if a commit since the last tag already set `backend/version.py` to the new
+number.
+
+The bump is one commit straight to `main`, with no branch and no PR (the user's call of
+2026-12-17, at v1.6.0): it changes one line and the roadmap, on a `main` that steps 1 and 2
+have just found green, and the release it belongs to is already approved.
 
 ```bash
-git checkout -b release/vX.Y.Z
+git status -sb | head -1                 # still "## main...origin/main", nothing ahead or behind
 # edit backend/version.py: __version__ = "X.Y.Z"
 # add the release to docs/dev/roadmap.md § Landed
-python -m pytest backend/tests/test_version.py -q
+python -m pytest backend/tests/test_version.py -q    # 2 passed
+python scripts/check_docs.py                         # the roadmap changed
 ```
 
-Commit (in PowerShell, pass the message through a file, `git commit -F <file>`), push, and
-open a PR. Wait for its checks by polling, since `gh pr checks --watch` can exit before the
-checks finish:
+Commit only those two files (in PowerShell, pass the message through a file,
+`git commit -F <file>`), then `git push origin main`. The push starts CI on `main`. It does
+not hold the release back: step 9 reads its result.
 
-```bash
-for i in $(seq 1 40); do out=$(gh pr checks <n> 2>&1)
-  echo "$out" | awk -F'\t' '$2=="pending"{f=1} END{exit !f}' || break; sleep 30; done
-gh pr checks <n>
-```
-
-Match the tab-separated status column with `awk`: Git Bash's `grep -P` fails here, and the
-loop would then end at once.
-
-Merge once every blocking check passes, then `git checkout main && git pull -q`.
+Use a branch and a PR after all when the bump cannot be this small: `main` is protected by
+then, or the release needs another change with it.
 
 ## 8. Publish
 
@@ -120,6 +117,16 @@ gh release create vX.Y.Z --target "$sha" --title "Crucible X.Y.Z" --notes-file <
 ```
 
 ## 9. Verify and report
+
+The bump's CI on `main` first, since nothing waited for it in step 7:
+
+```bash
+gh run list --branch main --commit "$sha" --json workflowName,status,conclusion
+```
+
+A blocking check that failed there is reported at the top, with the release already out;
+the Windows backend job takes hours and is advisory, so say that it is still running rather
+than wait for it.
 
 ```bash
 gh release list --limit 2                                # vX.Y.Z on top, marked Latest

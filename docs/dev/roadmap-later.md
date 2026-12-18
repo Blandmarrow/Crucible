@@ -105,6 +105,32 @@ attaches it to the next message, as images are attached. The chip shows
 A small extra raised at the same time: pasting an image link into the composer could turn
 it into an attachment chip, for copying from another pane.
 
+## "Not this" in the look-for ranking
+
+Raised by the user on 2026-12-18. A look-for run's "not this" reaches only the question
+(`LOOK_FOR_EXCLUDE`); `order_rows` ranks by the phrase's CLIP cosine alone
+([look-for.md § The order](analyst/look-for.md#the-order)). So lookalikes of the excluded
+thing still rank high and take trial places, and the model then answers no for them.
+Letting "not this" lower an image's place could fill a trial with more real matches. It is
+unmeasured, and it can go wrong three ways:
+
+- **An image holding both** scores high on both phrases. A plain subtraction buries it,
+  though the question may still answer yes for the phrase.
+- **Related words have close CLIP text vectors**, so subtracting one also takes away much
+  of the other's signal, and the ranking may get worse overall.
+- **The weight is touchy.** Cosines sit in a narrow band (about 0.15 to 0.35), so a small
+  change in the weight reorders a lot, and the right weight likely differs per phrase pair.
+
+The gentler form to try first: demote an image only where "not this" clearly outscores the
+phrase (CLIP's two-label zero-shot choice), which leaves an image holding both in place.
+**Measure before building**: G1's harness (`backend/scripts/look_for.py`) already scores
+how many true matches land in the top 20%; run it with and without the negative on a few
+phrase pairs with known truth. G2d's "glowing magic effects" against "glowing eyes or
+glasses" on `test2` and Warcraft is one ready pair
+([look-for-measurement.md § The "not this" check (G2d)](analyst/look-for-measurement.md#the-not-this-check-g2d)),
+though a ranking test needs truth for every image, not only G1's yeses. A ranking change
+only matters to trials and to how soon matches turn up: a full run still asks every image.
+
 ## Face similarity
 
 Face similarity (issue #90), researched 2026-11-13 and parked by the user. The pick is

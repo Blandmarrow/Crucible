@@ -213,6 +213,9 @@ Each line links the record that holds the full text.
   ([content-measurement.md § What it leaves open](analyst/content-measurement.md#what-it-leaves-open)).
 - Send a gallery filter to the analyst chat, as images are attached, proposed by the user on
   2026-12-18 ([details](roadmap-later.md#send-a-gallery-filter-to-the-analyst-chat)).
+- Let look-for's "not this" lower an image's CLIP rank, not only shape the question; to
+  measure before building, raised by the user on 2026-12-18
+  ([details](roadmap-later.md#not-this-in-the-look-for-ranking)).
 
 ## Landed
 

@@ -75,6 +75,36 @@ arrows, the risky one (clashes with the detail page's arrows, the crop nudge,
 page shortcuts and a `?` help screen. Each phase adds Playwright key tests, since none
 exist.
 
+## Send a gallery filter to the analyst chat
+
+Proposed by the user on 2026-12-18, while chatting with the analyst. Images already reach
+the chat as attachments (**Ask the analyst**, or dragging cards onto a chat pane;
+`docs/dev/analyst/images.md` § Attachments), but a filter only travels the other way: the
+model hands out `[[filter:N]]` chips and the user has no way to send one
+(`docs/dev/analyst/refs.md`). A pasted gallery link was considered and set aside, since the
+model must see numbers, never ids or paths (refs.md's opening paragraph).
+
+The shape discussed: an **Ask the analyst** button on the gallery's filter row turns the
+current filter into a `FilterSpec`, numbers it with `analyst_refs.number_filter` and
+attaches it to the next message, as images are attached. The chip shows
+`describe_filter`'s words, so the user sees what was sent. Two things to settle first:
+
+- **The vocabularies differ.** `ImageFilterParams` takes 44 filters and `FilterSpec` 20.
+  File size, megapixels, aspect ratio, format, the score range and `score_filters`,
+  source video, the detection score, count and mask-coverage ranges, caption words, the
+  license list and the label match and missing options have no `FilterSpec` field. The
+  cheap start sends only the filters that fit and names the rest (or disables the button
+  until they are cleared); widening `FilterSpec` also needs `describe_filter`'s words,
+  `ToolFilter`'s bounds and tests for each field, and gives the model those filters too.
+  Content groups never reach the chat (decision 21, batch H's ruling 16), so a filter holding one
+  is refused.
+- **Privacy.** A subfolder name or search text goes to the model even in a chat with file
+  names withheld. The user chose to send it, as with typed text, but the chip or the
+  "What gets sent" preview should say so.
+
+A small extra raised at the same time: pasting an image link into the composer could turn
+it into an attachment chip, for copying from another pane.
+
 ## Face similarity
 
 Face similarity (issue #90), researched 2026-11-13 and parked by the user. The pick is

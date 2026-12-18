@@ -39,7 +39,9 @@ Query keys, from `api/chats.ts`:
   exactly what the next send would send.
 - `actionPreviewKey(chatId, actionId)`, `["chat-action-preview", chatId, id]`: a pending action
   card's preview. TopBar invalidates the `["chat-action-preview"]` prefix whenever any job ends:
-  [action-card.md](action-card.md) § The card.
+  [action-card.md](action-card.md) § The card. So do a Check logprobs verdict
+  (`LogprobsCheck`) and a provider saved in Settings, since either can lift or add a check
+  or look-for card's refusal, and neither is a job.
 
 The findings come from the Health page's own query (`useHealthReport`, [ui.md](ui.md)), so a
 chat beside a Health pane shares one report.

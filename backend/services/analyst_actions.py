@@ -984,14 +984,30 @@ async def _check_detail(db: AsyncSession, dataset_id: str, f: Finding) -> dict:
     ]}
 
 
-async def _check_refusals(db: AsyncSession, dataset_id: str, f: Finding) -> list[str]:
-    options, images_off = await _check_options(db)
-    if options:
+async def _no_check_option_refusal(db: AsyncSession, lead: str) -> list[str]:
+    """Why a caption check or a look-for has no model to run on, naming the step that is
+    actually missing: Send images only when no provider sends them, else the logprobs check
+    on the providers that do. A provider that sends images by default (a local one) is not
+    told to turn it on."""
+    from backend.services.caption_check import check_options
+
+    out = await check_options(db)
+    if any(m.ok for p in out.providers for m in p.models):
         return []
-    why = (f" ({_plural(images_off, 'provider')} {'has' if images_off == 1 else 'have'} Send images off.)"
-           if images_off else "")
-    return ["No provider can check captions yet: turn on Send images for one in Settings → LLM Providers, "
-            "and pass Check logprobs for a model in the Captioning page's Check captions panel." + why]
+    if not out.providers:
+        why = (f" ({_plural(out.images_off, 'provider')} {'has' if out.images_off == 1 else 'have'} "
+               "Send images off.)" if out.images_off else "")
+        return [f"{lead}: turn on Send images for one in Settings → LLM Providers, then pass Check logprobs "
+                "for a model in the Captioning page's Check captions panel." + why]
+    names = ", ".join(p.name for p in out.providers)
+    failed = sum(len(p.models) for p in out.providers)
+    tried = (f" ({_plural(failed, 'model')} tried it and failed.)" if failed else "")
+    return [f"{lead}: no model has passed Check logprobs. Run it for a model on {names} in the Captioning "
+            "page's Check captions panel." + tried]
+
+
+async def _check_refusals(db: AsyncSession, dataset_id: str, f: Finding) -> list[str]:
+    return await _no_check_option_refusal(db, "No provider can check captions yet")
 
 
 async def _check_execute(
@@ -1409,13 +1425,7 @@ async def _look_for_detail(db: AsyncSession, dataset_id: str, s: Scope) -> dict:
 
 
 async def _look_for_refusals(db: AsyncSession, dataset_id: str, s: Scope) -> list[str]:
-    options, images_off = await _check_options(db)
-    if options:
-        return []
-    why = (f" ({_plural(images_off, 'provider')} {'has' if images_off == 1 else 'have'} Send images off.)"
-           if images_off else "")
-    return ["No provider can look at images yet: turn on Send images for one in Settings → LLM Providers, "
-            "and pass Check logprobs for a model in the Captioning page's Check captions panel." + why]
+    return await _no_check_option_refusal(db, "No provider can look at images yet")
 
 
 async def _look_for_execute(db: AsyncSession, dataset_id: str, s: Scope, ids: list[str], choice: dict, *,

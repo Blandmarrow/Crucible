@@ -175,9 +175,13 @@ verdict, so the action continues a check rather than starting the first one.
   URL or billing makes confirm a 409, and after confirm fails the action with nothing
   checked. `start_caption_check` checks the switch and the probe again on its own, so an
   edit the fingerprint misses still cannot send an image.
-- **Nothing eligible is a refusal**, naming where to turn Send images on and pass the
-  probe, with the count of providers whose switch is off. The choice is then left out, so
-  confirm answers with the refusal rather than a 422 for a missing pick.
+- **Nothing eligible is a refusal** that names the step actually missing
+  (`_no_check_option_refusal`, shared with look-for's card): with no provider sending
+  images, where to turn Send images on and the count of providers whose switch is off;
+  with one or more sending, that no model has passed the logprobs probe, the providers to
+  run it on and how many models failed it. A local provider sends images by default, so
+  naming the switch there sent the user to a box already ticked. The choice is then left
+  out, so confirm answers with the refusal rather than a 422 for a missing pick.
 - **The finished card gives the "no" count** (ruling 16), read from the check job's row:
   "Check finished. 3 of 40 captions may not match." (`ActionList.tsx`'s `CHECKING` words),
   in warning colour, and the images edited while their question was out, which were left

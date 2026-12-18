@@ -110,7 +110,17 @@ def test_no_provider_that_can_look_is_a_refusal(fake_llm, tmp_path):
             (a,) = await _propose(env, fake_llm, chat_id, 'look_for "a sword" all')
             p = await _preview(env, chat_id, a["id"])
             assert p["choices"] == []
-            assert any("No provider can look at images yet" in r for r in p["refusals"])
+            (refusal,) = p["refusals"]
+            assert refusal.startswith("No provider can look at images yet")
+            # The local provider already sends images: the card names the logprobs check
+            # it is missing, never a Send images switch that is already on.
+            assert "no model has passed Check logprobs" in refusal and prov["name"] in refusal
+            assert "Send images" not in refusal
+
+            # A model that failed the check is counted, so the user knows one was tried.
+            await _probe(env, prov["id"], {MODEL: (False, "off")})
+            (refusal,) = (await _preview(env, chat_id, a["id"]))["refusals"]
+            assert refusal.endswith("(1 model tried it and failed.)")
 
     run(scenario())
 

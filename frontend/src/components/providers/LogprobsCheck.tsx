@@ -25,8 +25,9 @@ export default function LogprobsCheck({ providerId, model, verdict, compact }: {
       testId="logprobs-check"
       mutationKey={["probe-logprobs", providerId, model]}
       mutationFn={() => providersApi.probeLogprobs(providerId, model)}
-      // A new verdict changes which models the caption check may run.
-      invalidates={[["providers"], ["caption-check-options"]]}
+      // A new verdict changes which models the caption check and look-for may run, in the
+      // Captioning panel and the gallery dialogs and on a chat's pending action cards.
+      invalidates={[["providers"], ["caption-check-options"], ["chat-action-preview"]]}
     />
   );
 }

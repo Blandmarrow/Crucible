@@ -374,6 +374,8 @@ export default function SettingsPage() {
       qc.invalidateQueries({ queryKey: ["captioning-models"] }); qc.invalidateQueries({ queryKey: ["caption-check-options"] });
       // A new address or typed size changes the chat's context meter.
       qc.invalidateQueries({ queryKey: ["provider-context-window"] }); qc.invalidateQueries({ queryKey: ["chat-preview"] });
+      // Send images changes which models a chat's check and look-for cards may offer.
+      qc.invalidateQueries({ queryKey: ["chat-action-preview"] });
       setShowProviderForm(false); setEditingProviderId(null);
     },
     onError: () => toast.error("Failed to update provider"),

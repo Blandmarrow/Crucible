@@ -332,6 +332,10 @@ Each line links the record that holds the full text.
 - **v1.6.1** (2026-12-17): ComfyUI prompts read from the sampler's own inputs, and the
   workflow in a window with a node graph (PR #274). The first patch to carry a small
   addition that serves its fix (decision 19's 2026-12-17 amendment).
+- **The local history limit as a setting** (2026-12-18, PR #275): the 96,000-character cap
+  on a free provider's chat history became `analyst_local_history_chars`, and Settings →
+  Analyst and "What gets sent" give both history limits in tokens, stored in characters.
+  Topic file: `docs/dev/analyst/chat.md` § Sizing to the window.
 - **Executed doc splits** (2026-12-09): the history of every split carried out from
   `pending-splits.md`'s queue, moved out of that file when it went over budget. Record:
   [roadmap-archive/splits-executed.md](roadmap-archive/splits-executed.md), its splits

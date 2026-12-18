@@ -117,12 +117,16 @@ and what set the limit. They go a batch at a time, about a third of the limit, a
 with each message, so a long chat sends between about two thirds of its limit and all of
 it. [What a message costs to resend](#what-a-message-costs-to-resend) says why.
 
-- **A free provider** gets as much as its context holds, up to about 96,000 characters,
-  since a long conversation slows a local model on every message.
-- **A billed provider** gets up to 24,000 characters by default, since you pay for them on
+- **A free provider** gets as much as its context holds, up to about 24,000 tokens by
+  default, since a long conversation slows a local model on every message. Change it under
+  **History for local providers** in Settings → [Analyst](llm-providers.md#analyst).
+- **A billed provider** gets up to about 6,000 tokens by default, since you pay for them on
   every message, whether or not its context size is known. Change it under **History for
-  billed providers** in Settings → [Analyst](llm-providers.md#analyst).
-- **A free provider whose context size is unknown** gets 24,000 characters, as before.
+  billed providers** in the same place.
+- **A free provider whose context size is unknown** gets about 6,000 tokens, as before.
+
+These are estimates: Crucible counts about four characters per token, and **What gets
+sent** shows each limit the same way.
 
 The newest messages go even when they are longer than the limit, so a few very long
 messages can make one send bigger than it.

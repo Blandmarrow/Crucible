@@ -228,12 +228,21 @@ stored manifest says what the send used.
   prompt and context, the tool schemas and the reply's Max tokens are taken. With tools
   offered, history and the tool turn split it evenly, as the two fixed sizes were equal; one
   tool result is a quarter of the turn, as before. Without tools, history takes it all.
-- **Caps**: a billed provider (`provider_is_billed`) at the setting
-  `ThresholdSettings.analyst_billed_history_chars` (Settings → Analyst, 24,000 by default,
-  6,000 to 400,000), since every character is paid for on every turn; a free one at
-  `LOCAL_CEILING_CHARS` (96,000), since a long prompt costs a local model time on every
-  turn. The trials script's `--history-chars` mode confirmed it on 2026-12-11 on two local
-  models ([trials.md](trials.md) § History recall).
+- **Caps**: two settings in Settings → Analyst, both 6,000 to 4,000,000 characters
+  (`HISTORY_SETTING_MIN_CHARS`/`HISTORY_SETTING_MAX_CHARS`). The maximum, a million tokens,
+  is the largest window offered rather than a guard: a known window holds history lower
+  anyway, and a billed send with no window meets the token budgets (2026-12-18, raised
+  from 400,000 at the owner's request). A billed provider
+  (`provider_is_billed`) is held at `ThresholdSettings.analyst_billed_history_chars` (24,000
+  by default), since every character is paid for on every turn; a free one at
+  `analyst_local_history_chars` (`LOCAL_HISTORY_DEFAULT_CHARS`, 96,000), since a long prompt
+  costs a local model time on every turn. That default was a fixed constant until the
+  owner asked for a setting (2026-12-18); the trials script's `--history-chars` mode chose
+  it on 2026-12-11 on two local models ([trials.md](trials.md) § History recall). Both are
+  stored in characters, the unit sizing works in, and shown in tokens, characters ÷ 4: the
+  panel's field and "What gets sent" (`ContextDialog`'s `historySize`) both divide, and
+  the bounds are multiples of 4 so a typed figure round-trips exactly. The `local ceiling`
+  value of `sizing` keeps its old name, since stored manifests hold it.
 - **Floors**: the tool turn keeps `TOOL_TURN_MIN_CHARS` (6,000) and a result
   `TOOL_RESULT_MIN_CHARS` (1,500) however small the room, and history its floor of five
   messages, whatever their size: three long questions can carry a billed send past its

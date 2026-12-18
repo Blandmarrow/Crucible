@@ -12,6 +12,8 @@ import "react-image-crop/dist/ReactCrop.css";
 import toast from "react-hot-toast";
 import { apiErrorDetail, isNotFound } from "../utils/apiError";
 import { imagesApi } from "../api/images";
+import { datasetsApi } from "../api/datasets";
+import { DEFAULT_CAPTION_TOKEN_LIMIT } from "../components/datasets/goalDraft";
 import { videosApi } from "../api/videos";
 import { captionsApi } from "../api/captions";
 import { formatDuration } from "../utils/duration";
@@ -949,16 +951,25 @@ export default function ImageDetailPage() {
 
   // GPT-2 token count from the lazily-loaded tokenizer (null until it loads).
   const tokens = useTokenCount(captionText);
+  // The dataset's caption token limit (CLIP's 77 when it sets none). The same
+  // ["dataset", id] query TopBar runs, so this is a cache hit.
+  const { data: dataset } = useQuery({
+    queryKey: ["dataset", datasetId],
+    queryFn: () => datasetsApi.get(datasetId!),
+    enabled: !!datasetId,
+  });
+  const tokenLimit = dataset?.caption_token_limit ?? DEFAULT_CAPTION_TOKEN_LIMIT;
   const captionStats = useMemo(() => {
     const trimmed = captionText.trim();
     const words = trimmed ? trimmed.split(/\s+/).length : 0;
     const tokenColor =
       tokens === null ? "text-fg-dim"
-      : tokens >= 77 ? "text-bad"
-      : tokens >= 70 ? "text-warn"
+      : tokens >= tokenLimit ? "text-bad"
+      // Amber from about 90% of the limit: 70 at CLIP's 77, as before the limit was set.
+      : tokens >= Math.floor(tokenLimit * 0.91) ? "text-warn"
       : "text-fg-dim";
     return { words, tokens, tokenColor };
-  }, [captionText, tokens]);
+  }, [captionText, tokens, tokenLimit]);
 
   // The video this frame was extracted from, for the lineage line below. Same
   // `["video", id]` key VideoDetailPage uses, so navigating there is a cache hit.
@@ -2671,7 +2682,13 @@ export default function ImageDetailPage() {
           <div>
             <div className="flex items-center justify-between mb-1">
               <label className="label !mb-0">Caption Text</label>
-              <span className={`text-xs tabular-nums ${captionStats.tokenColor}`}>
+              <span
+                className={`text-xs tabular-nums ${captionStats.tokenColor}`}
+                data-testid="caption-token-count"
+                title={dataset?.caption_token_limit
+                  ? `Limit: ${tokenLimit} tokens (set on the dataset)`
+                  : `Limit: ${tokenLimit} tokens (CLIP; the dataset sets none)`}
+              >
                 {captionStats.words} words · {captionStats.tokens ?? "…"} tokens
               </span>
             </div>

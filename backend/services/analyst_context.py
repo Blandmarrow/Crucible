@@ -67,6 +67,7 @@ from backend.services.dataset_service import (
     _stats_cache_get,
     _stats_cache_put,
     _stats_scan,
+    caption_token_limit,
     get_dataset_stats,
 )
 
@@ -143,7 +144,7 @@ _SAMPLE_SLOT = "analyst_sample"
 # Values from a finding's `numbers` that are Crucible's own words or fixed vocabulary,
 # safe under the Numbers toggle. Anything else that is not a plain number is dropped:
 # the tag lists of `tag_everywhere` and `tags_once` go out under Tags instead.
-_SAFE_TEXT_NUMBERS = frozenset({"hint", "target_from"})
+_SAFE_TEXT_NUMBERS = frozenset({"hint", "target_from", "limit_from"})
 _SAFE_DICT_NUMBERS = frozenset({"sparse_buckets"})
 
 # Added to the system prompt when tools are offered (phase 3).
@@ -599,6 +600,11 @@ def _numbers_section(
     lines.append(
         f"Target resolution: {target}px short side"
         + ("" if ds.target_resolution else " (the default; the dataset sets none)") + "."
+    )
+    token_limit = caption_token_limit(ds)
+    lines.append(
+        f"Caption token limit: {token_limit}"
+        + ("" if ds.caption_token_limit else " (the default, CLIP's; the dataset sets none)") + "."
     )
     lines.append(f"Default licence: {_default_license(ds.license)}.")
     if stats.get("avg_width") and stats.get("avg_height"):

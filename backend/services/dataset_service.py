@@ -590,6 +590,38 @@ def _name_to_slug(name: str) -> str:
     return slug[:80] or "dataset"
 
 
+# The caption token limit when a dataset sets none: CLIP's text encoder reads 77 tokens
+# and drops the rest. Counts are the persisted GPT-2 BPE `Image.caption_token_count`
+# (`utils.count_caption_tokens`): close to CLIP's tokenizer, a guide for T5's.
+DEFAULT_CAPTION_TOKEN_LIMIT = 77
+# The Stats token histogram's edges at the default, kept as they were before the limit
+# could be set. StatsPage.tsx's `TC_EDGES` mirrors them.
+_DEFAULT_TC_EDGES = [1, 20, 40, 60, 77]
+
+
+def caption_token_limit(ds: Dataset) -> int:
+    """The dataset's caption token limit: its own, or CLIP's 77 when it sets none."""
+    return ds.caption_token_limit or DEFAULT_CAPTION_TOKEN_LIMIT
+
+
+def caption_token_edges(limit: int) -> list[int]:
+    """The token histogram's lower edges for a limit, the last edge being the limit, so
+    the top bucket is exactly the captions past it. Quarters of the limit, except at the
+    default, which keeps its old round edges. StatsPage.tsx builds the same labels."""
+    if limit == DEFAULT_CAPTION_TOKEN_LIMIT:
+        return list(_DEFAULT_TC_EDGES)
+    edges = [1, round(limit / 4), round(limit / 2), round(limit * 3 / 4), limit]
+    return sorted(set(edges))
+
+
+def caption_token_labels(edges: list[int]) -> list[str]:
+    """Labels for `caption_token_edges`: "No caption", then "a–b" per bucket, then "L+"."""
+    labels = ["No caption"]
+    labels += [f"{lo}–{hi - 1}" for lo, hi in zip(edges, edges[1:])]
+    labels.append(f"{edges[-1]}+")
+    return labels
+
+
 def _bucket(val: float, edges: list[float], labels: list[str]) -> str:
     for i, edge in enumerate(edges):
         if val < edge:
@@ -734,6 +766,7 @@ async def create_dataset(
     *,
     goal: str = "",
     target_resolution: int | None = None,
+    caption_token_limit: int | None = None,
 ) -> Dataset:
     """Create a dataset row + its on-disk folders in one commit.
 
@@ -755,7 +788,7 @@ async def create_dataset(
     ds = Dataset(
         id=ds_id, name=name, description=description, category=category,
         folder_path=str(folder),
-        goal=goal, target_resolution=target_resolution,
+        goal=goal, target_resolution=target_resolution, caption_token_limit=caption_token_limit,
         **{f: v for f, v in (provenance or {}).items() if f in PROVENANCE_FIELDS},
     )
     db.add(ds)
@@ -1904,8 +1937,10 @@ def _aggregate_dataset_stats(rows, ds, subfolder, score_cov, flag_counts) -> dic
     fs_labels =        ["<0.1 MB", "0.1–0.5 MB", "0.5–1 MB", "1–2 MB", "2–5 MB", "5+ MB"]
     wc_edges =         [1, 6, 11, 21, 51]
     wc_labels =        ["No caption", "1–5 words", "6–10 words", "11–20 words", "21–50 words", "50+ words"]
-    tc_edges =         [1, 20, 40, 60, 77]
-    tc_labels =        ["No caption", "1–19", "20–39", "40–59", "60–76", "77+"]
+    # The token edges follow the dataset's caption token limit (the top bucket is the
+    # captions past it); the stats cache keys on `ds.updated_at`, so an edit rebuilds.
+    tc_edges =         caption_token_edges(caption_token_limit(ds))
+    tc_labels =        caption_token_labels(tc_edges)
 
     widths: list[int] = []
     heights: list[int] = []
@@ -2074,6 +2109,7 @@ def _aggregate_dataset_stats(rows, ds, subfolder, score_cov, flag_counts) -> dic
         "aspect_ratio_fine": _ordered(ar_fine, ar_fine_order),
         "caption_length_distribution": _ordered(wc_dist, wc_labels),
         "caption_token_distribution": _ordered(tc_dist, tc_labels),
+        "caption_token_edges": tc_edges,
         "style_similarity_distribution": dict(sorted(ssim_dist.items())),
         "quality_flag_counts": flag_counts,
         "score_coverage": score_cov,
@@ -2285,6 +2321,7 @@ async def duplicate_dataset(
         # The goal says what the images are for, so it travels with them. Notes do
         # not: they are the user's working record for one dataset, not its content.
         goal=source_dataset.goal, target_resolution=source_dataset.target_resolution,
+        caption_token_limit=source_dataset.caption_token_limit,
     )
     new_ds.declared_subfolders = list(source_dataset.declared_subfolders or [])
     # Carry the provenance defaults across so images copied with raw (still

@@ -8,7 +8,7 @@ Available from: the **Datasets** sidebar item. Upload, the import dialog and Res
 
 - Create multiple named datasets, each pointing to a folder of images
 - Edit datasets — rename (folder is moved on disk and all image paths are updated automatically), update the description, assign a **category**, or set the dataset's **source and license defaults** (source name, source URL, license, attribution) that every image inherits → [details](provenance.md)
-- Give a dataset an optional **goal** (what it is for) and **target resolution** (the short side it trains at) in the New Dataset and Edit dialogs; the Health page checks against them → [details](analyst.md)
+- Give a dataset an optional **goal** (what it is for), **target resolution** (the short side it trains at) and **caption token limit** (how many caption tokens its model reads; blank means CLIP's 77, while T5 models such as Flux read 512) in the New Dataset and Edit dialogs; the Health page, the caption editor and the Stats page check against them → [details](analyst.md)
 - Each dataset card and compact row shows a **health badge** with its worst finding level, once its [Health](analyst.md) report has been built, and its default **source name** and its default license as a colour-coded badge, so you can see at a glance which datasets are commercially usable — and which still say *No license*
 - **Sort** the dataset list by: Newest / Oldest / Recently updated / Name A→Z / Name Z→A / Most images / Fewest images / Largest / Smallest / Most captioned %
 - **Density toggle** — switch between the card grid and compact rows (about a tenth of the height per dataset), next to the sort control. Your choice is remembered.

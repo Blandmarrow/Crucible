@@ -40,10 +40,12 @@ from backend.schemas.health import (
 from backend.services import notes_service
 from backend.services.gate_flags import under_rejects
 from backend.services.dataset_service import (
+    DEFAULT_CAPTION_TOKEN_LIMIT,
     _image_validator,
     _stats_cache_get,
     _stats_cache_put,
     _stats_scan,
+    caption_token_limit,
     get_dataset_stats,
     get_style_distribution,
 )
@@ -54,9 +56,8 @@ from backend.utils import caption_match_clause
 logger = logging.getLogger(__name__)
 
 # --- Thresholds with no setting of their own -----------------------------------
-# CLIP's text encoder reads 77 tokens and drops the rest. The count is the persisted
-# GPT-2 BPE count (`utils.count_caption_tokens`), the same one the Stats page buckets.
-CLIP_TOKEN_LIMIT = 77
+# The long-captions limit is the dataset's `caption_token_limit`, or CLIP's 77 when it
+# sets none: `dataset_service.caption_token_limit` and `DEFAULT_CAPTION_TOKEN_LIMIT`.
 # A caption under this many tokens says too little to train on.
 SHORT_CAPTION_TOKENS = 5
 # The short side checked when the dataset sets no `target_resolution`.
@@ -135,6 +136,7 @@ def _health_counts_stmt(
     target_short_side: int,
     style_fence: float | None,
     dataset_license: str | None = None,
+    token_limit: int = DEFAULT_CAPTION_TOKEN_LIMIT,
 ):
     """The counts the Stats payload lacks, in one pinned pass.
 
@@ -162,6 +164,7 @@ def _health_counts_stmt(
         func.coalesce(
             func.sum(case(((tokens >= 1) & (tokens < SHORT_CAPTION_TOKENS), 1), else_=0)), 0
         ).label("short_captions"),
+        func.coalesce(func.sum(case((tokens >= token_limit, 1), else_=0)), 0).label("long_captions"),
         func.coalesce(func.sum(case((Image.aesthetic_score.is_(None), 1), else_=0)), 0).label("no_aesthetic"),
         func.coalesce(func.sum(case((Image.blur_score.is_(None), 1), else_=0)), 0).label("no_technical"),
     ]
@@ -310,11 +313,17 @@ def _build_findings(
             numbers={"under_tokens": SHORT_CAPTION_TOKENS},
             filter_spec=FilterSpec(caption_tokens_min=1, caption_tokens_max=SHORT_CAPTION_TOKENS),
             fix=_fix("captioning", "Re-caption them"))
-    over = int((stats.get("caption_token_distribution") or {}).get(f"{CLIP_TOKEN_LIMIT}+", 0))
-    if over:
-        add(id="long_captions", severity="warn", title=f"Captions over {CLIP_TOKEN_LIMIT} tokens (CLIP truncates)",
-            count=over, numbers={"token_limit": CLIP_TOKEN_LIMIT},
-            filter_spec=FilterSpec(caption_tokens_min=CLIP_TOKEN_LIMIT),
+    # Counted in `_health_counts_stmt` against the dataset's own limit, so the count is
+    # what `caption_tokens_min` selects.
+    if counts.long_captions:
+        limit = caption_token_limit(ds)
+        own = bool(ds.caption_token_limit)
+        add(id="long_captions", severity="warn",
+            title=(f"Captions over {limit} tokens (this dataset's limit)" if own
+                   else f"Captions over {limit} tokens (CLIP truncates)"),
+            count=int(counts.long_captions),
+            numbers={"token_limit": limit, "limit_from": "dataset" if own else "default"},
+            filter_spec=FilterSpec(caption_tokens_min=limit),
             fix=_fix("captioning", "Re-caption them shorter"))
 
     # The caption check: absent until the dataset has had a check, since there is no run
@@ -462,7 +471,9 @@ async def compute_findings(db: AsyncSession, ds: Dataset) -> list[Finding]:
     style_fence = None
     if await db.scalar(select(StyleSimilarityRun.id).where(StyleSimilarityRun.dataset_id == ds.id)):
         style_fence = _style_fence(await get_style_distribution(db, ds.id))
-    counts = (await db.execute(_health_counts_stmt(ds.id, None, target, style_fence, ds.license))).one()
+    counts = (await db.execute(
+        _health_counts_stmt(ds.id, None, target, style_fence, ds.license, caption_token_limit(ds))
+    )).one()
     image_validator = await _image_validator(db, ds.id, None)
     captions = await _caption_stats(db, ds.id, image_validator)
     return _build_findings(ds, stats, counts, captions, thresholds, target, style_fence)

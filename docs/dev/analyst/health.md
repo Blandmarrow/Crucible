@@ -53,7 +53,7 @@ Images only: videos are sources and get no findings. An empty dataset reports on
 | `small_dataset` | info | fewer images than the minimum | `SMALL_DATASET` (20) |
 | `uncaptioned` | warn | `caption_text` is `""`, as the `captioned=false` filter reads it | — |
 | `short_captions` | info | 1 to 4 tokens | `SHORT_CAPTION_TOKENS` (5) |
-| `long_captions` | warn | 77 tokens or more | `CLIP_TOKEN_LIMIT` (77) |
+| `long_captions` | warn | the limit or more tokens, counted in `_health_counts_stmt` so the count is what `caption_tokens_min` selects; `numbers.limit_from` says which limit | `Dataset.caption_token_limit`, else `dataset_service.DEFAULT_CAPTION_TOKEN_LIMIT` (77) |
 | `caption_mismatch` | warn | a caption check has run and an image has a current "no" verdict, as `caption_match=no` reads it | — |
 | `captions_unchecked` | info | a caption check has run and a captioned image has no verdict or a stale one, as `caption_match=needs_check` reads it | — |
 | `low_resolution` | warn | short side under the target | `target_resolution`, else `DEFAULT_TARGET_SHORT_SIDE` (1024) |

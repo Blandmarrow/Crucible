@@ -39,9 +39,9 @@ router = APIRouter(prefix="/datasets", tags=["datasets"])
 def _apply_goal_fields(ds: Dataset, body: DatasetUpdate) -> None:
     """Apply the analyst's goal fields from a PATCH body.
 
-    `goal`: None leaves it alone, "" clears it. `target_resolution` is read through
-    `model_fields_set`, since None has to mean "clear" when it was sent and "leave it"
-    when it was not.
+    `goal`: None leaves it alone, "" clears it. `target_resolution` and
+    `caption_token_limit` are read through `model_fields_set`, since None has to mean
+    "clear" when it was sent and "leave it" when it was not.
     """
     if body.goal is not None:
         # Stripped, so a goal of spaces is stored as none rather than as a goal the
@@ -49,6 +49,8 @@ def _apply_goal_fields(ds: Dataset, body: DatasetUpdate) -> None:
         ds.goal = body.goal.strip()
     if "target_resolution" in body.model_fields_set:
         ds.target_resolution = body.target_resolution
+    if "caption_token_limit" in body.model_fields_set:
+        ds.caption_token_limit = body.caption_token_limit
 
 
 def _apply_provenance_defaults(ds: Dataset, body: DatasetUpdate) -> None:
@@ -124,6 +126,7 @@ async def list_datasets(
             attribution=ds.attribution,
             goal=ds.goal,
             target_resolution=ds.target_resolution,
+            caption_token_limit=ds.caption_token_limit,
             health_summary=ds.health_summary,
         )
         for ds in datasets
@@ -146,6 +149,7 @@ async def create(body: DatasetCreate, db: AsyncSession = Depends(get_db)):
         },
         goal=body.goal.strip(),
         target_resolution=body.target_resolution,
+        caption_token_limit=body.caption_token_limit,
     )
 
 

@@ -72,6 +72,8 @@ export interface Dataset {
   goal: string;
   /** The short side the dataset trains at; null means the health report's default. */
   target_resolution: number | null;
+  /** The most caption tokens the model reads; null means CLIP's 77. */
+  caption_token_limit: number | null;
   /** The last health report's severity counts, for the card badge; null until one
    *  has been built. Can lag until the Health page is next opened. */
   health_summary: HealthSummaryStored | null;
@@ -110,6 +112,8 @@ export interface DatasetStats {
   aspect_ratio_fine: Record<string, number>;
   caption_length_distribution: Record<string, number>;
   caption_token_distribution: Record<string, number>;
+  /** The token histogram's lower edges; the last is the dataset's caption token limit. */
+  caption_token_edges: number[];
   style_similarity_distribution: Record<string, number>;
   quality_flag_counts: Record<string, number>;
   score_coverage: Record<string, number>;

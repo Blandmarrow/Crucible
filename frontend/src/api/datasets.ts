@@ -31,11 +31,12 @@ export interface DatasetProvenance {
   attribution: string;
 }
 
-/** The analyst's goal fields (M12). `target_resolution: null` clears it on update;
- *  leaving the key out leaves it unchanged. */
+/** The analyst's goal fields (M12). `target_resolution: null` or
+ *  `caption_token_limit: null` clears it on update; leaving the key out leaves it unchanged. */
 export interface DatasetGoal {
   goal: string;
   target_resolution: number | null;
+  caption_token_limit?: number | null;
 }
 
 export const datasetsApi = {

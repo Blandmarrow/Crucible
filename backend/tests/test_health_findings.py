@@ -15,8 +15,8 @@ from backend.models import Dataset, Image
 from backend.schemas.health import FilterSpec
 from backend.schemas.image import ImageFilterParams
 from backend.services import health_service
+from backend.services.dataset_service import DEFAULT_CAPTION_TOKEN_LIMIT
 from backend.services.health_service import (
-    CLIP_TOKEN_LIMIT,
     DEFAULT_TARGET_SHORT_SIDE,
     FLAG_FINDING_KEYS,
     SMALL_DATASET,
@@ -152,7 +152,39 @@ def test_caption_length_findings(tmp_path):
             f = await _findings(env, ds_id)
             assert f["short_captions"]["count"] == 1
             assert f["long_captions"]["count"] == 1
-            assert f["long_captions"]["numbers"]["token_limit"] == CLIP_TOKEN_LIMIT
+            assert f["long_captions"]["numbers"]["token_limit"] == DEFAULT_CAPTION_TOKEN_LIMIT
+            assert f["long_captions"]["numbers"]["limit_from"] == "default"
+            assert f["long_captions"]["title"] == "Captions over 77 tokens (CLIP truncates)"
+
+    run(scenario())
+
+
+def test_long_captions_follow_the_dataset_token_limit(tmp_path):
+    """A dataset for a long-prompt model sets its own limit, and the finding counts
+    against that: LONG_CAPTION (some 300 GPT-2 tokens) is past 77 and 100, not 512."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds_id, ids = await _dataset(env, 2, caption_token_limit=512)
+            await _patch(env, ids, caption_text=LONG_CAPTION)
+            assert "long_captions" not in await _findings(env, ds_id)
+
+            r = await env.client.patch(f"{API}/datasets/{ds_id}", json={"caption_token_limit": 100})
+            assert r.json()["caption_token_limit"] == 100
+            f = (await _findings(env, ds_id))["long_captions"]
+            assert f["count"] == 2
+            assert f["numbers"] == {"token_limit": 100, "limit_from": "dataset"}
+            assert f["title"] == "Captions over 100 tokens (this dataset's limit)"
+            # The finding's filter selects exactly what it counts.
+            params = {"dataset_id": ds_id, **{k: v for k, v in f["filter_spec"].items() if v is not None}}
+            r = await env.client.get(f"{API}/images/count", params=params)
+            assert r.json()["count"] == 2
+
+            # An explicit null goes back to CLIP's 77.
+            r = await env.client.patch(f"{API}/datasets/{ds_id}", json={"caption_token_limit": None})
+            assert r.json()["caption_token_limit"] is None
+            f = (await _findings(env, ds_id))["long_captions"]
+            assert f["numbers"]["limit_from"] == "default"
+            assert f["filter_spec"]["caption_tokens_min"] == DEFAULT_CAPTION_TOKEN_LIMIT
 
     run(scenario())
 
@@ -266,7 +298,7 @@ def test_videos_get_no_findings(tmp_path):
 
 def _counts(**kw):
     base = dict(below_target=0, min_short_side=None, stale=0, dup_groups=0,
-                short_captions=0, no_aesthetic=0, no_technical=0, uncaptioned=0, unlicensed=0,
+                short_captions=0, long_captions=0, no_aesthetic=0, no_technical=0, uncaptioned=0, unlicensed=0,
                 caption_checked=0, caption_mismatch=0, captions_unchecked=0)
     # The flag findings' own counts, outside `rejects/` (`_health_counts_stmt`).
     base.update({f"flag_{fid}": 0 for fid in FLAG_FINDING_KEYS})
@@ -275,7 +307,7 @@ def _counts(**kw):
 
 
 def _build(stats: dict, captions: dict | None = None, **counts):
-    ds = SimpleNamespace(goal="x", target_resolution=None)
+    ds = SimpleNamespace(goal="x", target_resolution=None, caption_token_limit=None)
     thresholds = SimpleNamespace(**DEFAULTS)
     caps = captions or _aggregate_captions([])
     findings = _build_findings(ds, {"image_count": 100, "captioned_count": 100, **stats},
@@ -361,7 +393,7 @@ def test_findings_sort_by_severity():
 
 def test_constants_are_named_in_module():
     # The user doc lists these by name; renaming one must be a deliberate doc change.
-    for name in ("CLIP_TOKEN_LIMIT", "SHORT_CAPTION_TOKENS", "DEFAULT_TARGET_SHORT_SIDE",
+    for name in ("SHORT_CAPTION_TOKENS", "DEFAULT_TARGET_SHORT_SIDE",
                  "SMALL_DATASET", "TAG_EVERYWHERE_FRACTION", "TAGS_ONCE_MIN_DISTINCT",
                  "MIXED_CAPTIONS_FRACTION", "AR_SPARSE_BUCKET_FRACTION", "AR_SPARSE_MIN_IMAGES",
                  "STYLE_OUTLIER_IQR_K"):

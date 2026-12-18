@@ -336,6 +336,10 @@ Each line links the record that holds the full text.
   on a free provider's chat history became `analyst_local_history_chars`, and Settings →
   Analyst and "What gets sent" give both history limits in tokens, stored in characters.
   Topic file: `docs/dev/analyst/chat.md` § Sizing to the window.
+- **The window-sized history named in "What gets sent"** (2026-12-18, PR #276): the line
+  names the model's window and, with tools offered, that history gets half the room, so a
+  figure far below the Settings limit no longer reads as a fixed cap. Topic file:
+  `docs/dev/analyst/chat.md` § Sizing to the window.
 - **Executed doc splits** (2026-12-09): the history of every split carried out from
   `pending-splits.md`'s queue, moved out of that file when it went over budget. Record:
   [roadmap-archive/splits-executed.md](roadmap-archive/splits-executed.md), its splits

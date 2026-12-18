@@ -8,9 +8,9 @@ import { createDatasetViaApi, uploadViaApi } from './helpers'
 
 const LLM = `http://127.0.0.1:${process.env.E2E_LLM_PORT ?? '8197'}`
 
-async function chatOn(request: APIRequestContext, name: string, billed: boolean) {
+async function chatOn(request: APIRequestContext, name: string, billed: boolean, contextTokens = 1_000_000) {
   const r = await request.post('/api/v1/providers/', {
-    data: { name, base_url: `${LLM}/v1`, default_model: 'fake-chat', billed, context_tokens: 1_000_000 },
+    data: { name, base_url: `${LLM}/v1`, default_model: 'fake-chat', billed, context_tokens: contextTokens },
   })
   expect(r.status(), await r.text()).toBeLessThan(300)
   const providerId: string = (await r.json()).id
@@ -50,6 +50,24 @@ test('history size: set for billed providers in Settings, in tokens, named in Wh
     await expect(dialog).toContainText('up to about 7,500 tokens, the billed limit in Settings → Analyst')
   } finally {
     await request.patch('/api/v1/settings/thresholds', { data: { analyst_billed_history_chars: 24000 } })
+    await request.delete(`/api/v1/providers/${providerId}`)
+  }
+})
+
+test('history size: a window-sized history names the window, and the half kept for tools', async ({ page, request }) => {
+  // A 20,000-token window leaves less than the local default (24,000 tokens), so the
+  // window holds the history.
+  const { providerId, datasetId } = await chatOn(request, `e2e-history-window-${Date.now()}`, false, 20_000)
+  try {
+    let dialog = await whatGetsSent(page, datasetId)
+    await expect(dialog).toContainText(
+      /up to about [\d,]+ tokens: the room left in the model's 20,000-token context after the rest of the message and the reply/)
+    const probe = await request.post(`/api/v1/providers/${providerId}/probe-tools`, { data: {} })
+    expect(probe.status(), await probe.text()).toBe(200)
+    dialog = await whatGetsSent(page, datasetId)
+    await expect(dialog).toContainText(
+      /up to about [\d,]+ tokens: half the room left in the model's 20,000-token context, the other half kept for tool results/)
+  } finally {
     await request.delete(`/api/v1/providers/${providerId}`)
   }
 })

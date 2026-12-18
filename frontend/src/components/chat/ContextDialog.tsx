@@ -18,13 +18,20 @@ import {
 
 /** What sized the history, after its message count: the model's window, a cap, or the
  *  fixed size when the window is unknown (docs/dev/analyst/chat.md § Sizing to the window).
- *  In tokens, as Settings → Analyst shows the caps: the budget's characters ÷ 4. */
-function historySize(m: ContextManifest): string {
+ *  In tokens, as Settings → Analyst shows the caps: the budget's characters ÷ 4. A
+ *  window-sized history says it is what the window leaves, and, with tools offered, half
+ *  of it: a figure far below the Settings limit otherwise reads as a cap of its own. */
+function historySize(m: ContextManifest, window: number | null | undefined): string {
   const chars = m.history_budget_chars;
   if (chars == null || !m.sizing) return "";
   const n = Math.round(chars / 4).toLocaleString();
   switch (m.sizing) {
-    case "window": return ` (up to about ${n} tokens, sized to the model's context)`;
+    case "window": {
+      const ctx = window ? `the model's ${window.toLocaleString()}-token context` : "the model's context";
+      return m.tools_offered?.length
+        ? ` (up to about ${n} tokens: half the room left in ${ctx}, the other half kept for tool results)`
+        : ` (up to about ${n} tokens: the room left in ${ctx} after the rest of the message and the reply)`;
+    }
     case "billed cap": return ` (up to about ${n} tokens, the billed limit in Settings → Analyst)`;
     case "local ceiling": return ` (up to about ${n} tokens, the local limit in Settings → Analyst)`;
     default: return ` (up to about ${n} tokens; the model's context size is unknown)`;
@@ -183,7 +190,7 @@ export default function ContextDialog({ chat, preview, loading, busy, provider, 
         <p style={{ fontSize: 12, color: "var(--fg-mute)", margin: "0 0 8px" }}>
           About {preview.manifest.estimated_tokens.toLocaleString()} tokens ({preview.manifest.total_chars.toLocaleString()} characters).
           History: {preview.manifest.history_messages} message{preview.manifest.history_messages === 1 ? "" : "s"}
-          {historySize(preview.manifest)}
+          {historySize(preview.manifest, preview.context?.window)}
           {preview.manifest.history_dropped ? `, ${preview.manifest.history_dropped} older left out for length` : ""}
           {preview.manifest.history_withheld
             ? `, ${preview.manifest.history_withheld} earlier repl${preview.manifest.history_withheld === 1 ? "y" : "ies"} withheld because they saw something now off`

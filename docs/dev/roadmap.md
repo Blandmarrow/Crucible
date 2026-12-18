@@ -208,9 +208,9 @@ Each line links the record that holds the full text.
   ([details](roadmap-later.md#keyboard-navigation)).
 - Face similarity (issue #90), researched 2026-11-13 and parked by the user
   ([details](roadmap-later.md#face-similarity)).
-- Content groups along an axis the user picks (tags, a typed phrase, WD14 on anime sets),
+- Content groups the user chooses (typed names, example images, the count, or tags),
   unmeasured; other vectors were measured on 2026-12-17 and CLIP stays
-  ([content-measurement.md § What it leaves open](analyst/content-measurement.md#what-it-leaves-open)).
+  ([details](roadmap-later.md#content-groups-the-user-chooses)).
 - Send a gallery filter to the analyst chat, as images are attached, proposed by the user on
   2026-12-18 ([details](roadmap-later.md#send-a-gallery-filter-to-the-analyst-chat)).
 - Let look-for's "not this" lower an image's CLIP rank, not only shape the question; to

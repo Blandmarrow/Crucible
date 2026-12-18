@@ -256,7 +256,9 @@ stored manifest says what the send used.
 
 The manifest records `history_budget_chars`, `tool_turn_chars`, `tool_result_chars` (null
 without tools) and `sizing`: `default`, `window`, `billed cap` or `local ceiling`. "What gets
-sent" names which one held the history. `_execute` takes the turn's cap from the send's
+sent" names which one held the history. A `window` history also names the window (the
+preview's `context.window`) and, with tools offered, says it is half the room: a figure far
+below the Settings limit read as a fixed cap until it did (2026-12-18). `_execute` takes the turn's cap from the send's
 `Sizing`, and `render_tool_result` a result's, through `analyst_tools.run_tool(max_chars=)`.
 
 ## Routes

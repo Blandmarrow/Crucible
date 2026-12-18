@@ -37,6 +37,15 @@ test('analyst tools: a checked model looks things up, and the reply shows what i
     const all: { id: string; tools_probe: Record<string, { ok: boolean }> }[] =
       await (await request.get('/api/v1/providers/')).json()
     expect(all.find((p) => p.id === providerId)?.tools_probe['fake-chat']?.ok).toBe(true)
+    // A check on another model (as "What gets sent" runs for a chat on its own model) lists
+    // under the default model's check.
+    await expect(page.getByTestId(`analyst-tools-others-${providerId}`)).toHaveCount(0)
+    const other = await request.post(`/api/v1/providers/${providerId}/probe-tools`, { data: { model: 'fake-vision' } })
+    expect(other.status(), await other.text()).toBeLessThan(300)
+    await page.reload()
+    await page.getByRole('button', { name: 'Analyst', exact: true }).click()
+    await expect(page.getByTestId(`analyst-tools-others-${providerId}`))
+      .toHaveText('Other models checked: fake-vision (supported).')
 
     // A chat on it is offered the tools; the fake calls the first, list_snapshots.
     await page.goto(`/datasets/${ds.id}/chat`)

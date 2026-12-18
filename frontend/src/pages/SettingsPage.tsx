@@ -30,6 +30,8 @@ import DirPickerModal from "../components/common/DirPickerModal";
 import ModelPicker from "../components/providers/ModelPicker";
 import LogprobsCheck from "../components/providers/LogprobsCheck";
 import VisionCheck from "../components/providers/VisionCheck";
+import OtherModelsChecked from "../components/providers/OtherModelsChecked";
+import { LOGPROBS_VERDICT, VISION_VERDICT } from "../components/providers/probeVerdicts";
 import LabelsPanel from "../components/settings/LabelsPanel";
 import AnalystPanel from "../components/settings/AnalystPanel";
 import SecretField from "../components/settings/SecretField";
@@ -1267,15 +1269,23 @@ export default function SettingsPage() {
                       key: {p.api_key_masked}
                     </div>
                   )}
+                  {/* Each check is for the default model; a chat or the Captioning page may
+                      have checked others, which the line under it lists. */}
                   {p.sends_images && p.default_model && (
                     <div style={{ marginTop: 6 }} data-testid={`provider-logprobs-${p.id}`}>
                       <LogprobsCheck providerId={p.id} model={p.default_model} verdict={p.logprobs_probe[p.default_model]} />
                     </div>
                   )}
+                  {p.sends_images && (
+                    <OtherModelsChecked probes={p.logprobs_probe} exclude={p.default_model} {...LOGPROBS_VERDICT} testId={`provider-logprobs-others-${p.id}`} />
+                  )}
                   {p.sends_images && p.default_model && (
                     <div style={{ marginTop: 6 }} data-testid={`provider-vision-${p.id}`}>
                       <VisionCheck providerId={p.id} model={p.default_model} verdict={p.vision_probe?.[p.default_model]} />
                     </div>
+                  )}
+                  {p.sends_images && (
+                    <OtherModelsChecked probes={p.vision_probe} exclude={p.default_model} {...VISION_VERDICT} testId={`provider-vision-others-${p.id}`} />
                   )}
                 </div>
                 <button className="btn ghost sm" onClick={() => openEditProvider(p)}>Edit</button>

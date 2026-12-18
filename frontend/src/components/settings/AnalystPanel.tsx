@@ -9,6 +9,8 @@ import { apiErrorDetail } from "../../utils/apiError";
 import NumberField from "../common/NumberField";
 import { NOTES_WARN_SHARE, notesTokens } from "../health/notesShare";
 import ToolCheck from "../providers/ToolCheck";
+import OtherModelsChecked from "../providers/OtherModelsChecked";
+import { TOOL_VERDICT } from "../providers/probeVerdicts";
 
 const MIN_BUDGET = 1_000;
 const MAX_BUDGET = 2 ** 31 - 1;
@@ -467,7 +469,6 @@ function ProviderRow({ provider: p }: { provider: ProviderOut }) {
  *  models checked on it. A chat on another model checks its own from "What gets sent". */
 function ToolSupport({ provider: p }: { provider: ProviderOut }) {
   const model = p.default_model;
-  const others = Object.entries(p.tools_probe ?? {}).filter(([m]) => m !== model);
   return (
     <div style={{ marginTop: 10 }} data-testid={`analyst-tools-${p.id}`}>
       {model ? (
@@ -477,11 +478,7 @@ function ToolSupport({ provider: p }: { provider: ProviderOut }) {
           Set a default model on the LLM Providers tab to check it for tools.
         </div>
       )}
-      {others.length > 0 && (
-        <div style={{ fontSize: 11.5, color: "var(--fg-dim)", marginTop: 4, overflowWrap: "anywhere" }}>
-          Other models checked: {others.map(([m, v]) => `${m} (${v.ok ? "supported" : "not supported"})`).join(", ")}.
-        </div>
-      )}
+      <OtherModelsChecked probes={p.tools_probe} exclude={model} {...TOOL_VERDICT} testId={`analyst-tools-others-${p.id}`} />
     </div>
   );
 }

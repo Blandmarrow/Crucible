@@ -1,5 +1,6 @@
 import { providersApi, type LogprobsProbe } from "../../api/providers";
 import ProbeCheck from "./ProbeCheck";
+import { LOGPROBS_VERDICT } from "./probeVerdicts";
 
 /** Whether one model on one provider returns the token logprobs the caption check reads,
  *  and the button that checks it (`POST /providers/{id}/probe-logprobs`,
@@ -20,8 +21,7 @@ export default function LogprobsCheck({ providerId, model, verdict, compact }: {
       compact={compact}
       lead="Logprobs for"
       buttonLabel="Check logprobs"
-      okText="returns logprobs"
-      failText="no logprobs"
+      {...LOGPROBS_VERDICT}
       testId="logprobs-check"
       mutationKey={["probe-logprobs", providerId, model]}
       mutationFn={() => providersApi.probeLogprobs(providerId, model)}

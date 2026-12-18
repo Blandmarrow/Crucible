@@ -1,5 +1,6 @@
 import { providersApi, type VisionProbe } from "../../api/providers";
 import ProbeCheck from "./ProbeCheck";
+import { VISION_VERDICT } from "./probeVerdicts";
 
 /** Whether one model on one provider can see images, and the button that checks it
  *  (`POST /providers/{id}/probe-vision`). Used on Settings → LLM Providers for a
@@ -17,8 +18,7 @@ export default function VisionCheck({ providerId, model, verdict, compact }: {
       compact={compact}
       lead="Vision for"
       buttonLabel="Check vision"
-      okText="sees images"
-      failText="does not see images"
+      {...VISION_VERDICT}
       testId="vision-check"
       mutationKey={["probe-vision", providerId, model]}
       mutationFn={() => providersApi.probeVision(providerId, model)}

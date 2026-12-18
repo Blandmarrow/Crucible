@@ -75,7 +75,9 @@ estimate is a count before the start and a time left while running.
   `CAPTIONING_MODE_KEY` to `check` first, so the page opens in Check mode; a pane has no
   URL to carry the mode in.
 - **Settings → LLM Providers** has the Send images box and, on each row that sends images, a
-  `LogprobsCheck` for the default model. The form sends `send_images` only once ticked or
+  `LogprobsCheck` for the default model, with `OtherModelsChecked` under it listing the
+  models checked from this panel's picker ([images.md](images.md) § The vision check, its
+  last bullet). The form sends `send_images` only once ticked or
   unticked, since sending the stored value back would keep it through the URL change that
   resets it; untouched, the box shows what the server will do.
 - **`ImageOut`** carries the four verdict columns and a computed `caption_match_stale` (the

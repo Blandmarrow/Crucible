@@ -1,5 +1,6 @@
 import { providersApi, type ToolProbe } from "../../api/providers";
 import ProbeCheck from "./ProbeCheck";
+import { TOOL_VERDICT } from "./probeVerdicts";
 
 /** Whether one model on one provider may call tools, and the button that checks it
  *  (`POST /providers/{id}/probe-tools`, docs/dev/analyst/tools.md § The probe). Used on
@@ -16,8 +17,7 @@ export default function ToolCheck({ providerId, model, verdict }: {
       verdict={verdict}
       lead="Tools for"
       buttonLabel="Check tool support"
-      okText="supported"
-      failText="not supported"
+      {...TOOL_VERDICT}
       testId="tool-check"
       mutationKey={["probe-tools", providerId, model]}
       mutationFn={() => providersApi.probeTools(providerId, model)}

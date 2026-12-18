@@ -61,7 +61,8 @@ its heading, since the two share the field's label and the button's name. **Snap
 ([actions.md](actions.md) § The snapshot setting).
 
 Each row also has `ToolSupport`: `ToolCheck` for the provider's default model, and the
-other models checked on it. `ToolCheck` (`frontend/src/components/providers/`, shared with
+other models checked on it (`OtherModelsChecked`, shared with the vision and logprobs rows
+on LLM Providers). `ToolCheck` (`frontend/src/components/providers/`, shared with
 "What gets sent") shows the verdict from `tools_probe` ("supported", "not supported" or "not
 checked", with the detail and when) and **Check tool support**, which posts to
 `POST /providers/{id}/probe-tools` with the model (`tools.md` § The probe). A pass or a fail

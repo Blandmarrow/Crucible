@@ -3,7 +3,8 @@ import { createDatasetViaApi, uploadViaApi } from './helpers'
 
 // The analyst chat's images (M12 batch F1) against the fake LLM (backend/tests/fake_llm.py,
 // served by e2e/serve-llm.mjs): Settings -> LLM Providers checks that the provider's model
-// sees images (the fake reads the drawn shape's pixels), and "What gets sent" then shows the Images
+// sees images (the fake reads the drawn shape's pixels), a check on another model lists under
+// it as "Other models checked", and "What gets sent" then shows the Images
 // box as a real toggle with a line saying whether images could go to this model.
 
 const LLM = `http://127.0.0.1:${process.env.E2E_LLM_PORT ?? '8197'}`
@@ -31,6 +32,25 @@ test('analyst images: the vision check makes images sendable, and the Images box
     await vision.getByRole('button', { name: 'Check vision' }).click()
     await expect(vision.getByTestId('vision-check-verdict')).toHaveText('sees images')
     await expect(vision).toContainText('Passed: the model named')
+    // Only the default model is checked, so there is no "Other models checked" line yet.
+    await expect(page.getByTestId(`provider-vision-others-${providerId}`)).toHaveCount(0)
+
+    // A check on another model (as a chat on its own model, or the Captioning page, runs
+    // one) is saved under that model, and Settings lists it under the default model's check.
+    for (const kind of ['vision', 'logprobs']) {
+      const probe = await request.post(`/api/v1/providers/${providerId}/probe-${kind}`, { data: { model: 'fake-vision' } })
+      expect(probe.status(), await probe.text()).toBeLessThan(300)
+    }
+    await page.reload()
+    await page.getByRole('button', { name: 'LLM Providers', exact: true }).click()
+    await expect(page.getByTestId(`provider-vision-others-${providerId}`))
+      .toHaveText('Other models checked: fake-vision (sees images).')
+    await expect(page.getByTestId(`provider-logprobs-others-${providerId}`))
+      .toHaveText('Other models checked: fake-vision (returns logprobs).')
+    // The default model keeps its own badge: still checked for vision, not for logprobs.
+    await expect(vision.getByTestId('vision-check-verdict')).toHaveText('sees images')
+    await expect(page.getByTestId(`provider-logprobs-${providerId}`).getByTestId('logprobs-check-verdict'))
+      .toHaveText('not checked')
 
     // A chat on it: What gets sent offers the Images box, ticked and sendable.
     await page.goto(`/datasets/${ds.id}/chat`)

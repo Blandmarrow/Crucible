@@ -31,7 +31,8 @@ F3's `view_images` lets the model ask to see images itself. The Images category'
   chat branch of `GalleryPage`'s drag ([../gallery/drag-drop.md](../gallery/drag-drop.md)
   § Dropping cards onto the analyst chat).
 - `frontend/src/components/providers/VisionCheck.tsx`, on `ProbeCheck.tsx` with
-  `ToolCheck` and `LogprobsCheck`; the Images line in `frontend/src/components/chat/ContextDialog.tsx`.
+  `ToolCheck` and `LogprobsCheck`, and `OtherModelsChecked.tsx` with `probeVerdicts.ts`
+  (§ The vision check); the Images line in `frontend/src/components/chat/ContextDialog.tsx`.
 
 ## The gates
 
@@ -103,6 +104,11 @@ sees colours fine wherever an image has contrast ([trial-runs.md](trial-runs.md)
 - **Stored only against the server checked**: the base URL, whether it bills and the
   switch are compared before the write, and PATCH clears `vision_probe` with the other
   verdicts on a new address or a change in billing.
+- **Shown per model**: Settings → LLM Providers runs `VisionCheck` for the default model
+  only, and `OtherModelsChecked` (`frontend/src/components/providers/`) lists every other
+  model in `vision_probe` under it. Without that line, a chat's check on its own model was
+  saved but looked lost from Settings. The badge words live in `probeVerdicts.ts`, shared
+  by the check and the line; the logprobs and tools checks use the same pair.
 
 `probe_round.py` is the tool probe's former `_round` and `_record_usage`, moved so the
 two probes share one path: a slot of the provider's limit, `make_client`, the chat's two

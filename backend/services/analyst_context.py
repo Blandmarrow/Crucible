@@ -96,11 +96,13 @@ USABLE_WINDOW_SHARE = 0.85
 # `ThresholdSettings.analyst_local_history_chars` for a free provider (a long prompt costs
 # a local model time on every turn; the default was picked with the trials script) and
 # `analyst_billed_history_chars` for a billed one. Both share the bounds, multiples of
-# `CHARS_PER_TOKEN` so Settings' token figures round-trip.
+# `CHARS_PER_TOKEN` so Settings' token figures round-trip. The maximum, 1,000,000 tokens,
+# is the largest context window offered, not a guard: a known window holds history
+# lower anyway, and a billed send with no window is held by the token budgets.
 LOCAL_HISTORY_DEFAULT_CHARS = 96_000
 BILLED_HISTORY_DEFAULT_CHARS = 24_000
 HISTORY_SETTING_MIN_CHARS = 6_000
-HISTORY_SETTING_MAX_CHARS = 400_000
+HISTORY_SETTING_MAX_CHARS = 4_000_000
 # However small the room, a tool turn and a tool result keep this much, and history its
 # newest messages: the new question and the two exchanges before it.
 TOOL_TURN_MIN_CHARS = 6_000

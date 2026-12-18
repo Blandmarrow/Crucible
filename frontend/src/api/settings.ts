@@ -26,7 +26,7 @@ export interface Thresholds {
   analyst_app_notes_chars: number;
   /** The most history, and tool results in one turn, sent to a billed provider and to a
    *  free one whose context window is known (the window can hold it lower), in characters
-   *  (6,000-400,000). Settings shows them in tokens, characters ÷ 4. */
+   *  (6,000-4,000,000). Settings shows them in tokens, characters ÷ 4. */
   analyst_billed_history_chars: number;
   analyst_local_history_chars: number;
   /** Whether an analyst action takes a snapshot before it runs. Deleting duplicates

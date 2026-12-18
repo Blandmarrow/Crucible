@@ -206,11 +206,11 @@ function NotesLimits() {
   );
 }
 
-// Stored in characters, shown and typed in tokens: the server's 6,000-400,000 characters
+// Stored in characters, shown and typed in tokens: the server's 6,000-4,000,000 characters
 // are multiples of 4, so tokens × 4 round-trips exactly.
 const CHARS_PER_TOKEN = 4;
 const MIN_HISTORY_TOKENS = 6_000 / CHARS_PER_TOKEN;
-const MAX_HISTORY_TOKENS = 400_000 / CHARS_PER_TOKEN;
+const MAX_HISTORY_TOKENS = 4_000_000 / CHARS_PER_TOKEN;
 const clampHistory = (n: number) => Math.min(MAX_HISTORY_TOKENS, Math.max(MIN_HISTORY_TOKENS, Math.round(n)));
 
 /** The most history a local or a billed provider is sent (docs/dev/analyst/chat.md

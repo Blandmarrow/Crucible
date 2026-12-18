@@ -228,8 +228,11 @@ stored manifest says what the send used.
   prompt and context, the tool schemas and the reply's Max tokens are taken. With tools
   offered, history and the tool turn split it evenly, as the two fixed sizes were equal; one
   tool result is a quarter of the turn, as before. Without tools, history takes it all.
-- **Caps**: two settings in Settings → Analyst, both 6,000 to 400,000 characters
-  (`HISTORY_SETTING_MIN_CHARS`/`HISTORY_SETTING_MAX_CHARS`). A billed provider
+- **Caps**: two settings in Settings → Analyst, both 6,000 to 4,000,000 characters
+  (`HISTORY_SETTING_MIN_CHARS`/`HISTORY_SETTING_MAX_CHARS`). The maximum, a million tokens,
+  is the largest window offered rather than a guard: a known window holds history lower
+  anyway, and a billed send with no window meets the token budgets (2026-12-18, raised
+  from 400,000 at the owner's request). A billed provider
   (`provider_is_billed`) is held at `ThresholdSettings.analyst_billed_history_chars` (24,000
   by default), since every character is paid for on every turn; a free one at
   `analyst_local_history_chars` (`LOCAL_HISTORY_DEFAULT_CHARS`, 96,000), since a long prompt

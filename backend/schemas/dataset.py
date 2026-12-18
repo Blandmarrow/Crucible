@@ -23,6 +23,10 @@ GOAL_MAX_LEN = 2000
 # The short side a dataset trains at. Bounds are sanity limits, not training advice.
 TARGET_RESOLUTION_MIN = 64
 TARGET_RESOLUTION_MAX = 16384
+# The most caption tokens the model a dataset trains reads (NULL = CLIP's 77). Sanity
+# limits again: CLIP reads 77, T5-based models 256 or 512.
+CAPTION_TOKEN_LIMIT_MIN = 16
+CAPTION_TOKEN_LIMIT_MAX = 4096
 
 
 class DatasetCreate(ProvenanceDefaults):
@@ -31,6 +35,7 @@ class DatasetCreate(ProvenanceDefaults):
     category: str = ""
     goal: str = Field("", max_length=GOAL_MAX_LEN)
     target_resolution: int | None = Field(None, ge=TARGET_RESOLUTION_MIN, le=TARGET_RESOLUTION_MAX)
+    caption_token_limit: int | None = Field(None, ge=CAPTION_TOKEN_LIMIT_MIN, le=CAPTION_TOKEN_LIMIT_MAX)
 
 
 class DatasetUpdate(BaseModel):
@@ -39,9 +44,10 @@ class DatasetUpdate(BaseModel):
     category: str | None = None
     # None = leave unchanged; "" = clear the goal.
     goal: str | None = Field(None, max_length=GOAL_MAX_LEN)
-    # Absent = leave unchanged; an explicit null clears it (read via model_fields_set,
-    # since None cannot mean both).
+    # These two: absent = leave unchanged; an explicit null clears it (read via
+    # model_fields_set, since None cannot mean both).
     target_resolution: int | None = Field(None, ge=TARGET_RESOLUTION_MIN, le=TARGET_RESOLUTION_MAX)
+    caption_token_limit: int | None = Field(None, ge=CAPTION_TOKEN_LIMIT_MIN, le=CAPTION_TOKEN_LIMIT_MAX)
     # None = leave unchanged; "" = clear the default.
     source_name: str | None = Field(None, max_length=FIELD_MAX_LEN["source_name"])
     source_url: str | None = Field(None, max_length=FIELD_MAX_LEN["source_url"])
@@ -142,6 +148,7 @@ class DatasetOut(BaseModel):
     attribution: str = ""
     goal: str = ""
     target_resolution: int | None = None
+    caption_token_limit: int | None = None
     # The last health report's severity counts, for the card badge; None = never
     # computed. See backend/services/health_service.py.
     health_summary: dict | None = None
@@ -176,6 +183,9 @@ class DatasetStats(BaseModel):
     aspect_ratio_fine: dict[str, int] = {}
     caption_length_distribution: dict[str, int] = {}
     caption_token_distribution: dict[str, int] = {}
+    # The token histogram's lower edges, the last being the dataset's caption token
+    # limit (`dataset_service.caption_token_edges`): the buckets follow the limit.
+    caption_token_edges: list[int] = []
     style_similarity_distribution: dict[str, int] = {}
     quality_flag_counts: dict[str, int] = {}
     score_coverage: dict[str, int] = {}

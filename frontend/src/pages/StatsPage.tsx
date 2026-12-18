@@ -51,8 +51,9 @@ const AR_EDGES     = [0.5, 0.67, 0.85, 1.15, 1.4, 1.6, 1.95];
 const AR_LABELS    = ["9:16+", "2:3", "3:4", "1:1", "4:3", "3:2", "16:9", "21:9+"];
 const WC_EDGES     = [1, 6, 11, 21, 51];
 const WC_LABELS    = ["No caption", "1–5 words", "6–10 words", "11–20 words", "21–50 words", "50+ words"];
+// The token edges at CLIP's default limit of 77. A dataset that sets its own caption
+// token limit gets its own, sent as `stats.caption_token_edges`; these are the fallback.
 const TC_EDGES     = [1, 20, 40, 60, 77];
-const TC_LABELS    = ["No caption", "1–19", "20–39", "40–59", "60–76", "77+"];
 
 const SCORE_GUIDE = [
   { metric: "Aesthetic",  range: "1–10", threshold: "≥ 5.0 keep · ≥ 6.5 curated · < 4.0 reject", note: "CLIP aesthetic predictor", cls: "warn" },
@@ -283,12 +284,23 @@ function capLenEntries(dist: Record<string, number>): ChartEntry[] {
   });
 }
 
-function capTokenEntries(dist: Record<string, number>): ChartEntry[] {
-  return TC_LABELS.filter(lbl => lbl in dist).map(name => {
-    const i = TC_LABELS.indexOf(name);
+/** Labels for the token histogram's edges: "No caption", "a–b" per bucket, "L+".
+ *  The rule of `dataset_service.caption_token_labels`, which labels the payload. */
+function tcLabels(edges: number[]): string[] {
+  return [
+    "No caption",
+    ...edges.slice(0, -1).map((lo, i) => `${lo}–${edges[i + 1] - 1}`),
+    `${edges[edges.length - 1]}+`,
+  ];
+}
+
+function capTokenEntries(dist: Record<string, number>, edges: number[]): ChartEntry[] {
+  const labels = tcLabels(edges);
+  return labels.filter(lbl => lbl in dist).map(name => {
+    const i = labels.indexOf(name);
     if (i === 0) return { name, count: dist[name], filter: { captioned: false } };
     return { name, count: dist[name],
-      filter: mkCapTC(TC_EDGES[i - 1], i < TC_EDGES.length ? TC_EDGES[i] : undefined) };
+      filter: mkCapTC(edges[i - 1], i < edges.length ? edges[i] : undefined) };
   });
 }
 
@@ -305,7 +317,7 @@ const DEFAULT_EDGES: Record<string, string> = {
   megapixels: "0.25, 0.5, 1, 2, 4, 8",
   file_size:  "0.1, 0.5, 1, 2, 5",
   caption_wc: "1, 6, 11, 21, 51",
-  caption_tc: "1, 20, 40, 60, 77",
+  // caption_tc has none here: its default is the payload's `caption_token_edges`.
 };
 
 function fmtEdge(n: number): string {
@@ -1094,7 +1106,9 @@ export default function StatsPage() {
     name, count, filter: { format_filter: name },
   }));
   const capLenData   = capLenEntries(stats.caption_length_distribution);
-  const capTokenData = capTokenEntries(stats.caption_token_distribution);
+  const tcEdges = stats.caption_token_edges?.length ? stats.caption_token_edges : TC_EDGES;
+  const tokenLimit = tcEdges[tcEdges.length - 1];
+  const capTokenData = capTokenEntries(stats.caption_token_distribution, tcEdges);
   const topTags = tagStats.slice(0, 20);
   const maxTagCount = Math.max(...topTags.map((t) => t.count), 1);
 
@@ -1508,7 +1522,7 @@ export default function StatsPage() {
               <HistPanel title="Caption word count" entries={capLenData} onBarClick={open("Caption word count")} {...raw} rawValues={sv?.caption_words} defaultEdgeStr={DEFAULT_EDGES.caption_wc} fb={mkCapWC} storageKey={datasetId ? `stats-hist-edges-caption_wc-${datasetId}` : undefined} />
             )}
             {show("captions", "caption_tc") && capTokenData.length > 0 && (
-              <HistPanel title="Caption token count" subtitle="77+ tokens will be truncated by CLIP" entries={capTokenData} onBarClick={open("Caption token count")} {...raw} rawValues={sv?.caption_tokens} defaultEdgeStr={DEFAULT_EDGES.caption_tc} fb={mkCapTC} storageKey={datasetId ? `stats-hist-edges-caption_tc-${datasetId}` : undefined} />
+              <HistPanel title="Caption token count" subtitle={tokenLimit === TC_EDGES[TC_EDGES.length - 1] ? "77+ tokens will be truncated by CLIP" : `${tokenLimit}+ tokens are past this dataset's limit`} entries={capTokenData} onBarClick={open("Caption token count")} {...raw} rawValues={sv?.caption_tokens} defaultEdgeStr={tcEdges.join(", ")} fb={mkCapTC} storageKey={datasetId ? `stats-hist-edges-caption_tc-${datasetId}` : undefined} />
             )}
           </div>
         )}

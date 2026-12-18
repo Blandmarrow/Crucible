@@ -5,11 +5,15 @@ import { datasetsApi } from "../../api/datasets";
 import type { Dataset } from "../../types";
 import type { HealthReport } from "../../api/health";
 import { apiErrorDetail } from "../../utils/apiError";
-import { GOAL_MAX_LEN, TARGET_RESOLUTION_MAX, TARGET_RESOLUTION_MIN, goalDraftOf, parseTarget, type GoalDraft } from "../datasets/goalDraft";
+import {
+  CAPTION_TOKEN_LIMIT_MAX, CAPTION_TOKEN_LIMIT_MIN, DEFAULT_CAPTION_TOKEN_LIMIT, GOAL_MAX_LEN,
+  TARGET_RESOLUTION_MAX, TARGET_RESOLUTION_MIN, goalDraftOf, parseTarget, parseTokenLimit, type GoalDraft,
+} from "../datasets/goalDraft";
 
 /**
- * The Health page's goal card: the dataset's goal and target resolution, edited in
- * place (the same two fields as the dataset dialogs' `GoalFields`), and how the report
+ * The Health page's goal card: the dataset's goal, target resolution and caption token
+ * limit, edited in place (the same three fields as the dataset dialogs' `GoalFields`),
+ * and how the report
  * compares with the last snapshot.
  */
 export default function GoalCard({ dataset, report }: { dataset: Dataset | undefined; report: HealthReport | undefined }) {
@@ -25,11 +29,15 @@ export default function GoalCard({ dataset, report }: { dataset: Dataset | undef
     if (!draft && refocus.current) { refocus.current = false; editRef.current?.focus(); }
   }, [draft]);
   const target = draft ? parseTarget(draft.target) : undefined;
+  const tokenLimit = draft ? parseTokenLimit(draft.tokenLimit) : undefined;
   const changed = !!draft && !!dataset
-    && (draft.goal !== (dataset.goal ?? "") || target !== (dataset.target_resolution ?? null));
+    && (draft.goal !== (dataset.goal ?? "") || target !== (dataset.target_resolution ?? null)
+      || tokenLimit !== (dataset.caption_token_limit ?? null));
 
   const save = useMutation({
-    mutationFn: () => datasetsApi.update(dataset!.id, { goal: draft!.goal, target_resolution: target ?? null }),
+    mutationFn: () => datasetsApi.update(dataset!.id, {
+      goal: draft!.goal, target_resolution: target ?? null, caption_token_limit: tokenLimit ?? null,
+    }),
     onSuccess: (ds) => {
       // The saved row at once, so the card never shows the old goal while it refetches.
       qc.setQueryData(["dataset", ds.id], ds);
@@ -38,6 +46,8 @@ export default function GoalCard({ dataset, report }: { dataset: Dataset | undef
       // The goal and target change which findings apply, and a chat sends the goal.
       qc.invalidateQueries({ queryKey: ["dataset-health", dataset!.id] });
       qc.invalidateQueries({ queryKey: ["chat-preview"] });
+      // The token limit sets the Stats token histogram's buckets.
+      qc.invalidateQueries({ queryKey: ["dataset-stats", dataset!.id] });
       toast.success("Goal saved");
     },
     // The draft stays open, so nothing typed is lost.
@@ -85,12 +95,31 @@ export default function GoalCard({ dataset, report }: { dataset: Dataset | undef
                 A whole number from {TARGET_RESOLUTION_MIN} to {TARGET_RESOLUTION_MAX}, or blank.
               </div>
             )}
+            <span style={{ display: "flex", gap: 6, alignItems: "center", fontSize: 12.5, color: "var(--fg-mute)" }}>
+              <label htmlFor={`${uid}-token-limit`}>Caption limit</label>
+              <input
+                id={`${uid}-token-limit`}
+                className="input mono"
+                inputMode="numeric"
+                placeholder={String(DEFAULT_CAPTION_TOKEN_LIMIT)}
+                value={draft.tokenLimit}
+                aria-invalid={tokenLimit === undefined || undefined}
+                onChange={(e) => setDraft({ ...draft, tokenLimit: e.target.value })}
+                style={{ width: 80 }}
+              />
+              tokens
+            </span>
+            {tokenLimit === undefined && (
+              <div role="status" aria-live="polite" data-testid="token-limit-invalid" style={{ fontSize: 11.5, color: "var(--bad)", maxWidth: 220 }}>
+                A whole number from {CAPTION_TOKEN_LIMIT_MIN} to {CAPTION_TOKEN_LIMIT_MAX}, or blank.
+              </div>
+            )}
           </div>
           <span style={{ display: "flex", gap: 6 }}>
             <button className="btn ghost sm" onClick={close}>Cancel</button>
             <button
               className="btn primary sm"
-              disabled={!changed || target === undefined || save.isPending}
+              disabled={!changed || target === undefined || tokenLimit === undefined || save.isPending}
               onClick={() => save.mutate()}
             >
               Save
@@ -109,12 +138,15 @@ export default function GoalCard({ dataset, report }: { dataset: Dataset | undef
             {dataset?.target_resolution ? (
               <span style={{ color: "var(--fg-mute)" }}> · target {dataset.target_resolution} px</span>
             ) : null}
+            {dataset?.caption_token_limit ? (
+              <span style={{ color: "var(--fg-mute)" }} data-testid="goal-token-limit"> · caption limit {dataset.caption_token_limit} tokens</span>
+            ) : null}
           </span>
           <button
             ref={editRef}
             className="btn ghost sm"
             disabled={!dataset}
-            onClick={() => dataset && setDraft(goalDraftOf(dataset.goal, dataset.target_resolution))}
+            onClick={() => dataset && setDraft(goalDraftOf(dataset.goal, dataset.target_resolution, dataset.caption_token_limit))}
             aria-label="Edit goal"
           >
             Edit

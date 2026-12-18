@@ -231,7 +231,8 @@ def test_list_datasets_fills_every_dataset_out_field(tmp_path):
         async with api_env(tmp_path) as env:
             ds = await env.create_dataset("full")
             await env.client.patch(f"{API}/datasets/{ds['id']}", json={
-                "goal": "a goal", "target_resolution": 768, "category": "cat", "description": "d",
+                "goal": "a goal", "target_resolution": 768, "caption_token_limit": 512,
+                "category": "cat", "description": "d",
                 "source_name": "s", "source_url": "https://example.com", "license": "cc0-1.0", "attribution": "a",
             })
             await upload_image(env, ds["id"], "a.png", png_bytes())
@@ -257,7 +258,9 @@ def test_duplicate_carries_the_goal_but_not_the_notes(tmp_path):
     async def scenario():
         async with api_env(tmp_path) as env:
             ds = await env.create_dataset("src")
-            await env.client.patch(f"{API}/datasets/{ds['id']}", json={"goal": "watercolour LoRA", "target_resolution": 1024})
+            await env.client.patch(f"{API}/datasets/{ds['id']}", json={
+                "goal": "watercolour LoRA", "target_resolution": 1024, "caption_token_limit": 256,
+            })
             await env.client.post(f"{API}/datasets/{ds['id']}/notes", json={"section": "preference", "text": "keep"})
             r = await env.client.post(f"{API}/datasets/{ds['id']}/duplicate", json={"new_name": "copy"})
             assert r.status_code in (200, 202), r.text
@@ -265,6 +268,7 @@ def test_duplicate_carries_the_goal_but_not_the_notes(tmp_path):
                 assert (await wait_for_job(env, r.json()["job_id"], timeout=60))["status"] == "completed"
             copy = next(d for d in (await env.client.get(f"{API}/datasets/")).json() if d["name"] == "copy")
             assert copy["goal"] == "watercolour LoRA" and copy["target_resolution"] == 1024
+            assert copy["caption_token_limit"] == 256
             assert (await env.client.get(f"{API}/datasets/{copy['id']}/notes")).json()["items"] == []
 
     run(scenario())
@@ -273,9 +277,17 @@ def test_duplicate_carries_the_goal_but_not_the_notes(tmp_path):
 def test_create_takes_the_goal(tmp_path):
     async def scenario():
         async with api_env(tmp_path) as env:
-            r = await env.client.post(f"{API}/datasets/", json={"name": "g", "goal": "concept", "target_resolution": 512})
+            r = await env.client.post(f"{API}/datasets/", json={
+                "name": "g", "goal": "concept", "target_resolution": 512, "caption_token_limit": 512,
+            })
             assert r.status_code == 201, r.text
             assert r.json()["goal"] == "concept" and r.json()["target_resolution"] == 512
+            assert r.json()["caption_token_limit"] == 512
+            # Outside 16..4096 is refused, on create and on update alike.
+            r = await env.client.post(f"{API}/datasets/", json={"name": "t", "caption_token_limit": 8})
+            assert r.status_code == 422
+            r = await env.client.post(f"{API}/datasets/", json={"name": "u", "caption_token_limit": 4097})
+            assert r.status_code == 422
             r = await env.client.post(f"{API}/datasets/", json={"name": "h", "goal": "x" * 2001})
             assert r.status_code == 422
 

@@ -14,7 +14,7 @@ lets you choose what this chat may share:
 
 | Category | What it shares |
 |---|---|
-| Numbers | Counts, distributions, the findings, the target resolution and the default licence (a custom licence only as "a custom licence"), and how many subfolders, labels, detections, video frames and generated images there are, without their names |
+| Numbers | Counts, distributions, the findings, the target resolution, the caption token limit and the default licence (a custom licence only as "a custom licence"), and how many subfolders, labels, detections, video frames and generated images there are, without their names |
 | Name and goal | The dataset's name and what it is for |
 | Notes | This dataset's notes and About me |
 | Tags | The most common tags in tag-style captions, and the labels and detected objects of an image the analyst looks at |

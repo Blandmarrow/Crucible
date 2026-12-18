@@ -10,7 +10,7 @@ import ModalShell from "../common/ModalShell";
 import ProvenanceFields from "../common/ProvenanceFields";
 import CategoryPicker from "./CategoryPicker";
 import GoalFields from "./GoalFields";
-import { goalDraftOf, parseTarget, type GoalDraft } from "./goalDraft";
+import { goalDraftOf, parseTarget, parseTokenLimit, type GoalDraft } from "./goalDraft";
 
 // Shared by every mount, so a request still in flight after this dialog
 // closed keeps the reopened one's submit disabled, as when the page owned
@@ -38,8 +38,9 @@ export default function EditDatasetDialog({ dataset, existingCategories, onClose
     license: dataset.license ?? "",
     attribution: dataset.attribution ?? "",
   });
-  const [renameGoal, setRenameGoal] = useState<GoalDraft>(goalDraftOf(dataset.goal, dataset.target_resolution));
+  const [renameGoal, setRenameGoal] = useState<GoalDraft>(goalDraftOf(dataset.goal, dataset.target_resolution, dataset.caption_token_limit));
   const target = parseTarget(renameGoal.target);
+  const tokenLimit = parseTokenLimit(renameGoal.tokenLimit);
 
   // Free-text licenses already recorded in the dataset being edited — offered as
   // options for its default.
@@ -55,8 +56,9 @@ export default function EditDatasetDialog({ dataset, existingCategories, onClose
     renameProvenance.license !== (dataset.license ?? "") ||
     renameProvenance.attribution !== (dataset.attribution ?? "") ||
     renameGoal.goal !== (dataset.goal ?? "") ||
-    target !== (dataset.target_resolution ?? null);
-  const canSave = !!renameName && renameChanged && target !== undefined;
+    target !== (dataset.target_resolution ?? null) ||
+    tokenLimit !== (dataset.caption_token_limit ?? null);
+  const canSave = !!renameName && renameChanged && target !== undefined && tokenLimit !== undefined;
 
   const renameMutation = useMutation({
     mutationKey: MUTATION_KEY,
@@ -70,13 +72,15 @@ export default function EditDatasetDialog({ dataset, existingCategories, onClose
         ...renameProvenance,
         goal: renameGoal.goal,
         target_resolution: target ?? null,
+        caption_token_limit: tokenLimit ?? null,
       }),
     onSuccess: (ds) => {
       // Not just ["datasets"]: the provenance defaults edited here are the
       // effective source/license of every image that has not overridden them, so
       // gallery badges, Stats and any open Export preview are all stale now.
       invalidateProvenanceScope(qc);
-      // The goal and target change which findings apply.
+      // The goal, target and token limit change which findings apply (the token
+      // limit's Stats buckets are in the provenance scope above).
       qc.invalidateQueries({ queryKey: ["dataset-health", dataset.id] });
       onClose();
       toast.success(`Updated "${ds.name}"`);

@@ -82,7 +82,7 @@ export interface ToolCall {
 }
 
 export type NoteSection = "preference" | "decision" | "open_item" | "about_me";
-export type SettingField = "goal" | "target_resolution" | "license";
+export type SettingField = "goal" | "target_resolution" | "caption_token_limit" | "license";
 
 /** One change a reply proposed: to the notes, to a dataset field (`set`), or a
  *  finding's dismissal (docs/dev/analyst/proposals.md). */
@@ -116,6 +116,7 @@ export const NOTE_SECTION_LABELS: Record<NoteSection, string> = {
 export const SETTING_FIELD_LABELS: Record<SettingField, string> = {
   goal: "the goal",
   target_resolution: "the target resolution",
+  caption_token_limit: "the caption token limit",
   license: "the default licence",
 };
 

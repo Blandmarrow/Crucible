@@ -1,7 +1,7 @@
 # Analyst Suggestions: Notes, Settings and Actions
 
 Besides answering, the [analyst chat](analyst-chat.md) can propose changes: edits to the
-dataset's notes, a new goal, target resolution or default licence, a finding to dismiss,
+dataset's notes, a new goal, target resolution, caption token limit or default licence, a finding to dismiss,
 and actions on a health finding, such as scoring or captioning the images it names. Each proposal shows under the reply as a card, and nothing changes until you
 accept or confirm it. How the chat itself works, what it is sent and which model to use is
 in [Analyst Chat](analyst-chat.md). The notes and findings themselves are on the Health page,
@@ -30,6 +30,9 @@ When you agree on them, the analyst can also suggest:
 
 - **a goal** for the dataset, or a new one;
 - **a target resolution**, the short side the health report checks images against;
+- **a caption token limit**, how many caption tokens your model reads, such as 512 for a
+  Flux dataset. Long captions are then judged against it instead of CLIP's 77, in the health
+  report, the caption editor and the Stats page;
 - **a default licence**, from Crucible's licence list. The card says how many images use the
   default, counted when it was suggested. Changing the default changes their licence too, in
   the gallery, the Stats page and the next export's credits;

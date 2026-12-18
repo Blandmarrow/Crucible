@@ -16,8 +16,8 @@ Numbers are resolved against the reply's own `context_manifest.note_numbers`, th
 numbering the model was shown, never against the notes as they are now. An item gone
 by the time the user accepts makes the proposal `stale`.
 
-The same block also carries `set` (the dataset's goal, target resolution or default
-licence) and `dismiss` (a health finding, with a reason). A model may propose a change
+The same block also carries `set` (the dataset's goal, target resolution, caption token
+limit or default licence) and `dismiss` (a health finding, with a reason). A model may propose a change
 only to what its context showed it: `store` drops the line otherwise.
 """
 from __future__ import annotations
@@ -34,7 +34,13 @@ from backend.licenses import LICENSE_IDS, normalize_license
 from backend.models import Dataset, Image
 from backend.models.chat import Chat, ChatMessage, ChatProposal
 from backend.models.notes import AppNoteItem, DatasetNoteItem
-from backend.schemas.dataset import GOAL_MAX_LEN, TARGET_RESOLUTION_MAX, TARGET_RESOLUTION_MIN
+from backend.schemas.dataset import (
+    CAPTION_TOKEN_LIMIT_MAX,
+    CAPTION_TOKEN_LIMIT_MIN,
+    GOAL_MAX_LEN,
+    TARGET_RESOLUTION_MAX,
+    TARGET_RESOLUTION_MIN,
+)
 from backend.services import health_service, notes_service
 
 # The block: the fence's info string, then everything to a closing fence at the start of
@@ -64,7 +70,18 @@ _LINE_RES = {
 }
 # `set FIELD value` and `dismiss FINDING reason`. ASCII, as the actions' lines: under
 # IGNORECASE alone `ſ` matches `s`, and such a name is in no list.
-_FIELD = r"(?P<field>target[ _-]+resolution|(?:default[ _-]+)?licen[cs]e|goal)\b"
+_FIELD = (
+    r"(?P<field>target[ _-]+resolution|(?:caption[ _-]+)?token[ _-]+limit"
+    r"|(?:default[ _-]+)?licen[cs]e|goal)\b"
+)
+# The spoken field name (lower-cased, runs of spaces, `_` and `-` as one space) → the
+# field; any other name `_FIELD` takes is the licence.
+_FIELD_NAMES = {
+    "target resolution": "target_resolution",
+    "caption token limit": "caption_token_limit",
+    "token limit": "caption_token_limit",
+    "goal": "goal",
+}
 _SET_RE = re.compile(rf"^set\s+{_FIELD}{_TEXT}$", re.IGNORECASE | re.ASCII)
 # A finding written as `[[finding:id]]` or `finding:id` may be followed by a space or a
 # colon; a bare id needs the colon, or "dismiss duplicates found: ok" would read as the
@@ -76,6 +93,7 @@ _DISMISS_RE = re.compile(
     re.IGNORECASE | re.ASCII,
 )
 _RESOLUTION_RE = re.compile(r"(?P<n>\d{1,6})\s*(?:px)?\.?", re.IGNORECASE)
+_TOKENS_RE = re.compile(r"(?P<n>\d{1,5})\s*(?:tokens?)?\.?", re.IGNORECASE)
 _LIST_MARKER = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+")
 # The longest reason the dismiss route takes (`schemas.health.DismissRequest`).
 DISMISS_REASON_MAX = 500
@@ -99,12 +117,17 @@ class ParsedOp:
 
 def _set_value(field: str, raw: str) -> str | None:
     """A `set` line's value as the field stores it, or None when it is not one the field
-    takes: a resolution out of range, a goal past its cap (dropped, never cut, since a cut
+    takes: a resolution or token limit out of range, a goal past its cap (dropped, never cut, since a cut
     goal says something else), a licence outside the vocabulary. Free text is never a
     licence here: a model would invent one."""
     if field == "target_resolution":
         m = _RESOLUTION_RE.fullmatch(raw)
         if not m or not TARGET_RESOLUTION_MIN <= int(m.group("n")) <= TARGET_RESOLUTION_MAX:
+            return None
+        return str(int(m.group("n")))
+    if field == "caption_token_limit":
+        m = _TOKENS_RE.fullmatch(raw)
+        if not m or not CAPTION_TOKEN_LIMIT_MIN <= int(m.group("n")) <= CAPTION_TOKEN_LIMIT_MAX:
             return None
         return str(int(m.group("n")))
     if field == "goal":
@@ -130,7 +153,7 @@ def _parse_line(line: str) -> ParsedOp | None:
         return ParsedOp(op=op, section=section, number=number, text=body)
     if m := _SET_RE.match(line):
         name = re.sub(r"[ _-]+", " ", m.group("field").lower())
-        field = "target_resolution" if name == "target resolution" else "goal" if name == "goal" else "license"
+        field = _FIELD_NAMES.get(name, "license")
         value = _set_value(field, m.group("text").strip())
         return None if value is None else ParsedOp(op="set", section=field, text=value)
     if m := _DISMISS_RE.match(line):
@@ -162,12 +185,16 @@ def _field_value(ds: Dataset, field: str) -> str:
     """A `set` field's value as the proposals compare it: a string, "" when unset."""
     if field == "target_resolution":
         return str(ds.target_resolution) if ds.target_resolution else ""
+    if field == "caption_token_limit":
+        return str(ds.caption_token_limit) if ds.caption_token_limit else ""
     return (ds.goal if field == "goal" else ds.license) or ""
 
 
 def _write_field(ds: Dataset, field: str, value: str) -> None:
     if field == "target_resolution":
         ds.target_resolution = int(value) if value else None
+    elif field == "caption_token_limit":
+        ds.caption_token_limit = int(value) if value else None
     elif field == "goal":
         ds.goal = value
     else:

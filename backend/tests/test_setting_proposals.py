@@ -1,4 +1,5 @@
-"""Proposals that set the dataset's goal, target resolution or default licence, or
+"""Proposals that set the dataset's goal, target resolution, caption token limit or
+default licence, or
 dismiss a finding (M12 follow-up batch C): the `set` and `dismiss` lines of the
 `crucible-notes` block, against the fake LLM server. See docs/dev/analyst/proposals.md.
 """
@@ -27,6 +28,8 @@ def test_set_and_dismiss_lines_parse_forgivingly():
     ops = [(p.op, p.section, p.text, p.finding_id) for p in parse(_block(
         "- SET Goal: A LoRA of Pip.",
         "set target resolution 1024px",
+        "set caption token limit 512 tokens",
+        "Set Token-Limit: 256.",
         "set default licence: cc-by-4.0.",
         "set license `CC0-1.0`",
         "dismiss [[finding:tag_everywhere]]: The tag is the trigger word.",
@@ -35,6 +38,8 @@ def test_set_and_dismiss_lines_parse_forgivingly():
     assert ops == [
         ("set", "goal", "A LoRA of Pip.", None),
         ("set", "target_resolution", "1024", None),
+        ("set", "caption_token_limit", "512", None),
+        ("set", "caption_token_limit", "256", None),
         ("set", "license", "CC-BY-4.0", None),
         ("set", "license", "CC0-1.0", None),
         ("dismiss", "dismissal", "The tag is the trigger word.", "tag_everywhere"),
@@ -52,6 +57,9 @@ def test_set_and_dismiss_lines_are_strict_about_meaning():
         "set target_resolution: 99999",          # out of range
         "set target_resolution: twelve",
         "set target_resolution: 1024x768",
+        "set caption_token_limit: 4097",         # out of range
+        "set caption_token_limit: lots",
+        "set caption_token_limit: 512x2",
         "set license: other:mine",               # free text is never a licence here
         "set goalkeeper: x",                     # the field ends at a word boundary
         "dismiss tag_everywhere: " + "y" * 501,  # past the dismiss route's 500
@@ -84,8 +92,9 @@ def test_a_settings_reply_proposes_each_change_to_accept_and_undo(fake_llm, tmp_
                 ("set", "target_resolution", "", "1024"),
                 ("set", "license", "", "CC-BY-4.0"),
                 ("dismiss", "dismissal", None, "It is a test set; its size does not matter."),
+                ("set", "caption_token_limit", "", "512"),
             ]
-            goal, res, lic, dismiss = props
+            goal, res, lic, dismiss, tokens = props
             assert lic["count_at_proposal"] == 1  # the one image takes the default
             assert dismiss["finding_id"] == "small_dataset"
 
@@ -94,6 +103,10 @@ def test_a_settings_reply_proposes_each_change_to_accept_and_undo(fake_llm, tmp_
                 assert r.status_code == 200, r.text
             d = await _dataset(env, ds["id"])
             assert (d["goal"], d["target_resolution"], d["license"]) == ("A LoRA of the character Pip.", 1024, "CC-BY-4.0")
+            assert d["caption_token_limit"] == 512
+            # The limit reaches the Stats buckets at once.
+            stats = (await env.client.get(f"{API}/datasets/{ds['id']}/stats")).json()
+            assert stats["caption_token_edges"][-1] == 512
             health = await _health(env, ds["id"])
             assert "small_dataset" in {f["id"] for f in health["dismissed"]}
             async with env.Session() as db:
@@ -109,11 +122,14 @@ def test_a_settings_reply_proposes_each_change_to_accept_and_undo(fake_llm, tmp_
                 assert r.json()["status"] == "pending"
             d = await _dataset(env, ds["id"])
             assert (d["goal"], d["target_resolution"], d["license"]) == ("", None, "")
+            assert d["caption_token_limit"] is None
             assert "small_dataset" in {f["id"] for f in (await _health(env, ds["id"]))["findings"]}
 
             # Reject changes nothing.
             assert (await _act(env, chat_id, res["id"], "reject")).json()["status"] == "rejected"
             assert (await _dataset(env, ds["id"]))["target_resolution"] is None
+            assert (await _act(env, chat_id, tokens["id"], "reject")).json()["status"] == "rejected"
+            assert (await _dataset(env, ds["id"]))["caption_token_limit"] is None
     run(scenario())
 
 
@@ -125,9 +141,12 @@ def test_a_line_the_context_did_not_show_is_dropped(fake_llm, tmp_path):
             r = await env.client.patch(f"{API}/chats/{chat_id}", json={"privacy": {**ALL_ON, "identity": False}})
             assert r.status_code == 200, r.text
             _r, events = await _send(env, chat_id, "[[fake:settings]] Set it up")
-            assert [p["section"] for p in events[-1][1]["proposals"]] == ["target_resolution", "license", "dismissal"]
+            assert [p["section"] for p in events[-1][1]["proposals"]] == [
+                "target_resolution", "license", "dismissal", "caption_token_limit",
+            ]
 
-            # Numbers off: no resolution, licence or findings were shown; only the goal is left.
+            # Numbers off: no resolution, token limit, licence or findings were shown; only
+            # the goal is left.
             r = await env.client.patch(f"{API}/chats/{chat_id}", json={"privacy": {**ALL_ON, "numbers": False}})
             assert r.status_code == 200, r.text
             _r, events = await _send(env, chat_id, "[[fake:settings]] Again")
@@ -193,6 +212,8 @@ def test_the_prompt_offers_only_what_the_context_shows(fake_llm, tmp_path):
             assert "set goal:" in goal_only and "set license:" not in goal_only and "dismiss " not in goal_only
             numbers_only = prompt(await _build(env, chat_id, {**ALL_ON, "identity": False}))
             assert "set goal:" not in numbers_only and "set target_resolution:" in numbers_only
+            assert "set caption_token_limit:" in numbers_only
+            assert "set caption_token_limit:" not in goal_only
             neither = prompt(await _build(env, chat_id, {**ALL_ON, "identity": False, "numbers": False}))
             assert "set goal" not in neither and "set target_resolution" not in neither
             assert "dismiss tag_everywhere" not in neither
@@ -205,7 +226,7 @@ def test_a_setting_changed_by_hand_is_never_overwritten(fake_llm, tmp_path):
         async with api_env(tmp_path) as env:
             ds, _prov, chat_id = await _setup(env)
             _r, events = await _send(env, chat_id, "[[fake:settings]] Set it up")
-            goal, res, _lic, _dismiss = events[-1][1]["proposals"]
+            goal, res, *_rest = events[-1][1]["proposals"]
 
             # Changed since the reply: accepting would replace a value the card never showed.
             await env.client.patch(f"{API}/datasets/{ds['id']}", json={"target_resolution": 768})

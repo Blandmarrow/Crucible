@@ -93,7 +93,7 @@ test('analyst chat: a suggested setting is accepted, shown on the Health page, a
     await uploadViaApi(request, ds.id, 's1.png')
     const created = await request.post(`/api/v1/datasets/${ds.id}/chats`, { data: { provider_id: providerId } })
     expect(created.status(), await created.text()).toBe(201)
-    const dataset = async () => (await (await request.get(`/api/v1/datasets/${ds.id}`)).json()) as { goal: string; target_resolution: number | null }
+    const dataset = async () => (await (await request.get(`/api/v1/datasets/${ds.id}`)).json()) as { goal: string; target_resolution: number | null; caption_token_limit: number | null }
 
     await page.goto(`/datasets/${ds.id}/chat`)
     const box = page.getByLabel('Message')
@@ -105,6 +105,16 @@ test('analyst chat: a suggested setting is accepted, shown on the Health page, a
     const resolution = reply.getByTestId('proposal').filter({ hasText: 'target resolution' })
     await expect(resolution).toContainText('1024px short side')
     await expect(reply.getByTestId('proposal').filter({ hasText: 'default licence' })).toContainText('1 image uses')
+
+    // The caption token limit: accepted, then undone, like any other setting.
+    const tokens = reply.getByTestId('proposal').filter({ hasText: 'caption token limit' })
+    await expect(tokens).toContainText('512 tokens')
+    await tokens.getByRole('button', { name: 'Accept' }).click()
+    await expect(tokens).toHaveAttribute('data-status', 'accepted')
+    await expect.poll(async () => (await dataset()).caption_token_limit).toBe(512)
+    await tokens.getByRole('button', { name: 'Undo' }).click()
+    await expect(tokens).toHaveAttribute('data-status', 'pending')
+    await expect.poll(async () => (await dataset()).caption_token_limit).toBeNull()
 
     await resolution.getByRole('button', { name: 'Accept' }).click()
     await expect(resolution).toHaveAttribute('data-status', 'accepted')

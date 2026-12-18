@@ -2,8 +2,8 @@
 
 Phase 2d of the analyst (M12): a reply can end with a `crucible-notes` block, and each line
 becomes a suggested change to the notes that the user accepts or rejects. Follow-up batch C
-added two verbs to the same block: `set` for the dataset's goal, target resolution or
-default licence, and `dismiss` for a health finding. This file covers the block's format and
+added two verbs to the same block: `set` for the dataset's goal, target resolution, caption
+token limit or default licence, and `dismiss` for a health finding. This file covers the block's format and
 parser, the `chat_proposals` table, accept, reject and undo, the settings and dismissals,
 and the chat columns on the notes. The notes themselves are [notes.md](notes.md); the context that
 numbers them is [chat.md](chat.md); the page that shows the suggestions is
@@ -116,13 +116,16 @@ are decision 21's amendment of 2026-12-10, batch C.
 ```text
 set goal: A LoRA of the character Pip, full body and close-ups.
 set target_resolution: 1024
+set caption_token_limit: 512
 set license: CC-BY-4.0
 dismiss tag_everywhere: The tag is the trigger word.
 ```
 
-**The parser is strict about values.** A field is `goal`, `target resolution` or
-`licence`/`license` (with or without `default`), in any spacing. A resolution is digits,
-optionally `px`, inside `TARGET_RESOLUTION_MIN..MAX`. A goal past `GOAL_MAX_LEN` is
+**The parser is strict about values.** A field is `goal`, `target resolution`, `caption
+token limit` or `token limit`, or `licence`/`license` (with or without `default`), in any
+spacing (`_FIELD_NAMES` maps the name to the column). A resolution is digits, optionally
+`px`, inside `TARGET_RESOLUTION_MIN..MAX`; a token limit is digits, optionally `tokens`,
+inside `CAPTION_TOKEN_LIMIT_MIN..MAX`. A goal past `GOAL_MAX_LEN` is
 dropped rather than cut, since a cut goal says something else. A licence must normalise to
 a `LICENSE_IDS` entry: free text, which `normalize_license` would keep as `other:`, is
 dropped, since a model would invent one. `dismiss` names its finding as
@@ -141,12 +144,12 @@ stays a hand edit.
 | Line | Kept only when |
 |---|---|
 | `set goal` | the manifest's `field_values` has `goal`: `identity` was sent, since the goal is in `_identity_section` |
-| `set target_resolution`, `set license` | `field_values` has the field: `numbers` was sent |
+| `set target_resolution`, `set caption_token_limit`, `set license` | `field_values` has the field: `numbers` was sent |
 | `dismiss X` | X is in the reply's `findings_summary` (so `numbers` was sent) and is active now: in the report's `findings`, which holds a resurfaced finding too |
 
 **The baseline is what the reply saw.** `build_context` records the fields its privacy
 showed in `ContextManifest.field_values` (`_field_values`: `""` when unset, the resolution
-as a string, a custom licence's full value, which is stored and never sent), and
+and token limit as strings, a custom licence's full value, which is stored and never sent), and
 `target_text` is that value, not the field's value when the reply ends. A hand edit while
 the reply was written then makes the proposal stale at accept, where a baseline read at the
 end would have adopted the edit and let accept overwrite it. A value equal to the one shown

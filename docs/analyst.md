@@ -17,9 +17,9 @@ when you confirm it, after a snapshot unless you turned that off. See
 Open either from the sidebar, under a dataset (**Health**, **Analyst**), or pick it in a
 split pane.
 
-## The goal and target resolution
+## The goal, target resolution and caption token limit
 
-Two optional fields, set in the **New Dataset** and **Edit** dialogs on the Datasets page, or
+Three optional fields, set in the **New Dataset** and **Edit** dialogs on the Datasets page, or
 on the Health page itself with **Edit** in its Goal box:
 
 - **Goal**: what the dataset is for, in your own words, such as "SDXL style LoRA of
@@ -28,6 +28,12 @@ on the Health page itself with **Edit** in its Goal box:
   **What gets sent**, and the Health page reminds you when there is none.
 - **Target resolution**: the short side, in pixels, the dataset trains at, from 64 to 16384.
   Leave it blank to use 1024. The "below the target resolution" finding checks against it.
+- **Caption token limit**: how many caption tokens the model you are training reads, from 16
+  to 4096. Leave it blank to use 77, CLIP's limit (SD 1.5, SDXL). Models with a T5 text
+  encoder, such as Flux and SD3, read 256 or 512, so set it for those datasets. The "captions
+  over the limit" finding, the caption editor's counter, the Stats token chart and the
+  analyst chat all use it. The count is GPT-2's: close to CLIP's own, but only a guide for
+  T5, which splits words differently.
 
 ## Reading the findings
 
@@ -72,7 +78,7 @@ Videos are not checked; only images are.
 | Small dataset | Info | fewer than 20 images |
 | Images with no caption | Warning | any image has an empty caption |
 | Very short captions | Info | a caption of 1 to 4 tokens |
-| Captions over 77 tokens | Warning | CLIP reads only the first 77 tokens and drops the rest |
+| Captions over the token limit | Warning | a caption reaches the dataset's caption token limit (77 when none is set: CLIP reads only the first 77 tokens and drops the rest). With no limit set, the card says how to raise it, and the analyst can suggest one |
 | Captions that may not match their images | Warning | a caption check asked a vision model whether the caption describes the image, and it said no. Shows only after you have run a caption check |
 | Captions not checked against their images | Info | a caption check has been run, but some captioned images were never checked or were edited since. Shows only after a caption check has been run |
 | Below the target resolution | Warning | the short side is under your target (or 1024) |
@@ -192,7 +198,7 @@ Change both limits under Settings → [Analyst](llm-providers.md#analyst), which
 share of each provider's model's context full notes would take.
 
 Notes belong to the dataset: deleting the dataset deletes them, and they are not part of a
-snapshot or a duplicate. Duplicating a dataset does copy its goal and target resolution.
+snapshot or a duplicate. Duplicating a dataset does copy its goal, target resolution and caption token limit.
 
 ## The analyst chat
 

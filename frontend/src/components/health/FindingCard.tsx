@@ -164,6 +164,7 @@ const HUMAN_KEYS: Record<string, string> = {
   min_images: "minimum",
   under_tokens: "under (tokens)",
   token_limit: "token limit",
+  limit_from: "limit from",
   target_short_side: "target short side (px)",
   target_from: "target from",
   smallest_short_side: "smallest short side (px)",

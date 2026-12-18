@@ -39,6 +39,10 @@ class Dataset(Base):
     # The short side the dataset is meant to train at; NULL means use the health
     # report's default. A number beside the goal so no check has to parse prose.
     target_resolution: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # The most caption tokens the model the dataset trains reads; NULL means the
+    # default, CLIP's 77 (`health_service.caption_token_limit`). Long-prompt models
+    # (T5-based ones such as Flux) read 256 or 512.
+    caption_token_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # The last health report's severity counts, for the dataset card's badge:
     # {"error", "warn", "info", "computed_at"}. Written by `health_service` without
     # bumping `updated_at` (part of the stats cache validator). NULL = never computed.

@@ -9,7 +9,7 @@ import ModalShell from "../common/ModalShell";
 import ProvenanceFields from "../common/ProvenanceFields";
 import CategoryPicker from "./CategoryPicker";
 import GoalFields from "./GoalFields";
-import { goalDraftOf, parseTarget, type GoalDraft } from "./goalDraft";
+import { goalDraftOf, parseTarget, parseTokenLimit, type GoalDraft } from "./goalDraft";
 
 // Shared by every mount, so a request still in flight after this dialog
 // closed keeps the reopened one's submit disabled, as when the page owned
@@ -34,9 +34,10 @@ export default function NewDatasetDialog({ existingCategories, onCreated, onClos
   const [newDesc, setNewDesc] = useState("");
   const [newCategory, setNewCategory] = useState("");
   const [newProvenance, setNewProvenance] = useState<DatasetProvenance>(EMPTY_PROVENANCE);
-  const [newGoal, setNewGoal] = useState<GoalDraft>(goalDraftOf("", null));
+  const [newGoal, setNewGoal] = useState<GoalDraft>(goalDraftOf("", null, null));
   const target = parseTarget(newGoal.target);
-  const canCreate = !!newName && target !== undefined;
+  const tokenLimit = parseTokenLimit(newGoal.tokenLimit);
+  const canCreate = !!newName && target !== undefined && tokenLimit !== undefined;
 
   const createMutation = useMutation({
     mutationKey: MUTATION_KEY,
@@ -44,6 +45,7 @@ export default function NewDatasetDialog({ existingCategories, onCreated, onClos
       datasetsApi.create(newName, newDesc, newCategory, newProvenance, {
         goal: newGoal.goal,
         target_resolution: target ?? null,
+        caption_token_limit: tokenLimit ?? null,
       }),
     onSuccess: (ds) => {
       qc.invalidateQueries({ queryKey: ["datasets"] });

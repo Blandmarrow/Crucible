@@ -340,6 +340,12 @@ Each line links the record that holds the full text.
   names the model's window and, with tools offered, that history gets half the room, so a
   figure far below the Settings limit no longer reads as a fixed cap. Topic file:
   `docs/dev/analyst/chat.md` § Sizing to the window.
+- **A dataset's caption token limit** (2026-12-18, PR #277): `Dataset.caption_token_limit`
+  (blank = CLIP's 77) drives the caption editor's counter, the `long_captions` finding, the
+  Stats token buckets and the analyst's context, for datasets whose model reads 256 or 512
+  tokens. The analyst can propose it (`set caption_token_limit`), prompted by the finding's
+  hint at the default. Topic files: `docs/dev/analyst/health.md`,
+  `docs/dev/analyst/proposals.md`.
 - **Executed doc splits** (2026-12-09): the history of every split carried out from
   `pending-splits.md`'s queue, moved out of that file when it went over budget. Record:
   [roadmap-archive/splits-executed.md](roadmap-archive/splits-executed.md), its splits

@@ -352,6 +352,10 @@ Each line links the record that holds the full text.
   logprobs on LLM Providers list the models checked besides the default (a chat's own
   model, the Captioning picker's), as the Analyst tab's tools row already did, through one
   shared `OtherModelsChecked`. Topic file: `docs/dev/analyst/images.md` § The vision check.
+- **Check and look-for cards name the missing logprobs check** (2026-12-18, PR #279): the
+  chat cards blamed Send images even where local providers already sent them; the refusal
+  now names the logprobs probe when that is the gap, and a probe verdict or a saved
+  provider refreshes pending cards. Topic file: `docs/dev/analyst/action-kinds.md`.
 - **Executed doc splits** (2026-12-09): the history of every split carried out from
   `pending-splits.md`'s queue, moved out of that file when it went over budget. Record:
   [roadmap-archive/splits-executed.md](roadmap-archive/splits-executed.md), its splits

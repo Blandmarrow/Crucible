@@ -114,7 +114,7 @@ click one to open it.
 
 ## Suggested notes and actions
 
-A reply can suggest changes to the notes, a new goal, target resolution or default licence,
+A reply can suggest changes to the notes, a new goal, target resolution, caption token limit or default licence,
 a finding to dismiss, or an action for a finding, as cards under it. Nothing changes until
 you accept or confirm one → [details](analyst-suggestions.md).
 

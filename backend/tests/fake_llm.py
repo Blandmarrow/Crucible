@@ -134,18 +134,20 @@ SETTINGS_TEXT = (
     "set target_resolution: 1024\n"
     "set license: CC-BY-4.0\n"
     "dismiss small_dataset: It is a test set; its size does not matter.\n"
+    "set caption_token_limit: 512\n"
     "```\n"
-)
+)  # the token limit last, so the dismissal keeps its place at index 3
 SETTINGS_MALFORMED_TEXT = (
     "```crucible-notes\n"
     "set name: Pip\n"
     "set target_resolution: 20\n"
+    "set caption_token_limit: 8\n"
     "set license: my own licence\n"
     "dismiss small_dataset\n"
     "dismiss not_a_finding: no such finding\n"
     "```\n"
-)  # an unknown field, a resolution out of range, free text for a licence, a dismissal with
-# no reason, and a finding the context never showed
+)  # an unknown field, a resolution and a token limit out of range, free text for a licence,
+# a dismissal with no reason, and a finding the context never showed
 
 ACTIONS_TEXT = (
     "Nothing here has been scored yet, so scoring comes first.\n\n"

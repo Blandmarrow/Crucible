@@ -20,6 +20,7 @@ const DONE_LABEL: Record<Proposal["op"], string> = {
 /** A `set` field's value as the proposals compare it: a string, "" when unset. */
 function fieldValue(ds: Dataset, field: SettingField): string {
   if (field === "target_resolution") return ds.target_resolution ? String(ds.target_resolution) : "";
+  if (field === "caption_token_limit") return ds.caption_token_limit ? String(ds.caption_token_limit) : "";
   return (field === "goal" ? ds.goal : ds.license) ?? "";
 }
 
@@ -27,12 +28,14 @@ function fieldValue(ds: Dataset, field: SettingField): string {
 function shown(field: SettingField, value: string): string {
   if (!value) return "not set";
   if (field === "target_resolution") return `${value}px short side`;
+  if (field === "caption_token_limit") return `${value} tokens`;
   if (field === "license") return `${licenseInfo(value).label} (${value})`;
   return value;
 }
 
 /** A reply's suggested changes, each waiting for the user: to the notes, to the
- *  dataset's goal, target resolution or default licence, or a finding's dismissal.
+ *  dataset's goal, target resolution, caption token limit or default licence, or a
+ *  finding's dismissal.
  *  Nothing changes until Accept; Undo reverses an accepted change, or brings back a
  *  rejected suggestion. See docs/dev/analyst/proposals.md. */
 export default function ProposalList({ chatId, datasetId, proposals, liveNotes, findings }: {
@@ -83,10 +86,12 @@ function ProposalRow({ chatId, datasetId, proposal: p, liveNotes, findings }: {
         // The dataset first: a chat that refetched before it would show the undone row
         // as pending against the accepted value, out of date for a moment. A default
         // licence is the effective licence of every image without its own, so it reaches
-        // every provenance view; the goal and target reach the findings.
+        // every provenance view; the goal and target reach the findings, and the caption
+        // token limit the Stats token buckets too.
         await qc.invalidateQueries({ queryKey: ["dataset", datasetId] });
         if (p.section === "license") invalidateProvenanceScope(qc);
         else qc.invalidateQueries({ queryKey: ["datasets"] });
+        if (p.section === "caption_token_limit") qc.invalidateQueries({ queryKey: ["dataset-stats", datasetId] });
       } else if (p.op !== "dismiss") {
         // Awaited, like every refetch here: the mutation stays pending until they are
         // all back, and the row's checks wait for that (`settling` below).

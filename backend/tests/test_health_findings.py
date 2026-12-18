@@ -155,6 +155,8 @@ def test_caption_length_findings(tmp_path):
             assert f["long_captions"]["numbers"]["token_limit"] == DEFAULT_CAPTION_TOKEN_LIMIT
             assert f["long_captions"]["numbers"]["limit_from"] == "default"
             assert f["long_captions"]["title"] == "Captions over 77 tokens (CLIP truncates)"
+            # At the default, the finding says the limit can be raised (the analyst reads it).
+            assert f["long_captions"]["numbers"]["hint"] == health_service.LONG_CAPTIONS_HINT
 
     run(scenario())
 
@@ -172,6 +174,7 @@ def test_long_captions_follow_the_dataset_token_limit(tmp_path):
             assert r.json()["caption_token_limit"] == 100
             f = (await _findings(env, ds_id))["long_captions"]
             assert f["count"] == 2
+            # No hint: a limit the dataset sets is the user's own choice.
             assert f["numbers"] == {"token_limit": 100, "limit_from": "dataset"}
             assert f["title"] == "Captions over 100 tokens (this dataset's limit)"
             # The finding's filter selects exactly what it counts.

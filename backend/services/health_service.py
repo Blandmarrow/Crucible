@@ -58,6 +58,12 @@ logger = logging.getLogger(__name__)
 # --- Thresholds with no setting of their own -----------------------------------
 # The long-captions limit is the dataset's `caption_token_limit`, or CLIP's 77 when it
 # sets none: `dataset_service.caption_token_limit` and `DEFAULT_CAPTION_TOKEN_LIMIT`.
+# Shown on the long-captions finding while the dataset sets no limit: the analyst reads
+# it too (`hint` is safe under Numbers), so it can suggest the limit, not shorter captions.
+LONG_CAPTIONS_HINT = (
+    "If your model reads more than 77 tokens (T5-based ones such as Flux read 512), "
+    "set the dataset's caption token limit instead."
+)
 # A caption under this many tokens says too little to train on.
 SHORT_CAPTION_TOKENS = 5
 # The short side checked when the dataset sets no `target_resolution`.
@@ -322,7 +328,8 @@ def _build_findings(
             title=(f"Captions over {limit} tokens (this dataset's limit)" if own
                    else f"Captions over {limit} tokens (CLIP truncates)"),
             count=int(counts.long_captions),
-            numbers={"token_limit": limit, "limit_from": "dataset" if own else "default"},
+            numbers={"token_limit": limit, "limit_from": "dataset" if own else "default"} | (
+                {} if own else {"hint": LONG_CAPTIONS_HINT}),
             filter_spec=FilterSpec(caption_tokens_min=limit),
             fix=_fix("captioning", "Re-caption them shorter"))
 

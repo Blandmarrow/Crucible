@@ -221,6 +221,7 @@ until they do. Suggest notes only when there is something worth keeping.
 _SETTINGS_LINES = (
     ("identity", "goal", "set goal: A LoRA of the character Pip, full body and close-ups."),
     ("numbers", "target resolution", "set target_resolution: 1024"),
+    ("numbers", "caption token limit", "set caption_token_limit: 512"),
     ("numbers", "default licence", "set license: CC-BY-4.0"),
     ("numbers", None, "dismiss tag_everywhere: The tag is the trigger word."),
 )
@@ -508,13 +509,14 @@ def _delta_text(prev: ChatMessage | None, summary: list[dict], image_count: int)
 
 def _field_values(ds: Dataset, privacy: dict[str, bool]) -> dict[str, str]:
     """The fields a `set` proposal may change, as this context shows them: the goal with
-    `identity`, the target resolution and default licence with `numbers`. Recorded in the
+    `identity`, the target resolution, caption token limit and default licence with `numbers`. Recorded in the
     manifest, never sent: a custom licence's text is kept here for the comparison only."""
     out: dict[str, str] = {}
     if privacy["identity"]:
         out["goal"] = ds.goal or ""
     if privacy["numbers"]:
         out["target_resolution"] = str(ds.target_resolution) if ds.target_resolution else ""
+        out["caption_token_limit"] = str(ds.caption_token_limit) if ds.caption_token_limit else ""
         out["license"] = ds.license or ""
     return out
 

@@ -78,7 +78,7 @@ Videos are not checked; only images are.
 | Small dataset | Info | fewer than 20 images |
 | Images with no caption | Warning | any image has an empty caption |
 | Very short captions | Info | a caption of 1 to 4 tokens |
-| Captions over the token limit | Warning | a caption reaches the dataset's caption token limit (77 when none is set: CLIP reads only the first 77 tokens and drops the rest) |
+| Captions over the token limit | Warning | a caption reaches the dataset's caption token limit (77 when none is set: CLIP reads only the first 77 tokens and drops the rest). With no limit set, the card says how to raise it, and the analyst can suggest one |
 | Captions that may not match their images | Warning | a caption check asked a vision model whether the caption describes the image, and it said no. Shows only after you have run a caption check |
 | Captions not checked against their images | Info | a caption check has been run, but some captioned images were never checked or were edited since. Shows only after a caption check has been run |
 | Below the target resolution | Warning | the short side is under your target (or 1024) |

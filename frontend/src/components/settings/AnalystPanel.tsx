@@ -35,7 +35,7 @@ export default function AnalystPanel() {
           The most of the conversation so far a free provider is sent with each message, and the most a
           reply's tool lookups may add, however large its model's context. More history means the analyst
           remembers more of a long chat, and a local model takes longer over every message. A smaller
-          context holds it lower. With the context size unknown, 6,000 tokens are sent.
+          context holds it lower. With the context size unknown, up to 6,000 tokens are sent.
         </>}
       />
       <HistoryLimit

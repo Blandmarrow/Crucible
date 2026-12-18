@@ -346,6 +346,10 @@ Each line links the record that holds the full text.
   tokens. The analyst can propose it (`set caption_token_limit`), prompted by the finding's
   hint at the default. Topic files: `docs/dev/analyst/health.md`,
   `docs/dev/analyst/proposals.md`.
+- **Other checked models shown in Settings** (2026-12-18, PR #278): Check vision and Check
+  logprobs on LLM Providers list the models checked besides the default (a chat's own
+  model, the Captioning picker's), as the Analyst tab's tools row already did, through one
+  shared `OtherModelsChecked`. Topic file: `docs/dev/analyst/images.md` § The vision check.
 - **Executed doc splits** (2026-12-09): the history of every split carried out from
   `pending-splits.md`'s queue, moved out of that file when it went over budget. Record:
   [roadmap-archive/splits-executed.md](roadmap-archive/splits-executed.md), its splits

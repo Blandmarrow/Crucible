@@ -23,16 +23,16 @@ def _usable_room(window: int, fixed: int, max_tokens: int) -> int:
 
 
 def test_an_unknown_window_keeps_the_fixed_sizes():
-    s = size_budgets(None, fixed_chars=10_000, max_tokens=4096, tools_offered=True, billed=False, billed_cap=24_000)
+    s = size_budgets(None, fixed_chars=10_000, max_tokens=4096, tools_offered=True, billed=False, billed_cap=24_000, local_cap=96_000)
     assert (s.history_chars, s.tool_turn_chars, s.tool_result_chars, s.source) == (24_000, 24_000, 6_000, "default")
-    assert size_budgets(0, fixed_chars=0, max_tokens=1, tools_offered=False, billed=False, billed_cap=9).source == "default"
+    assert size_budgets(0, fixed_chars=0, max_tokens=1, tools_offered=False, billed=False, billed_cap=9, local_cap=96_000).source == "default"
 
 
 def test_a_billed_provider_with_no_window_takes_the_setting():
     """Most remote APIs report no window: the setting is still what sizes a billed send."""
-    s = size_budgets(None, fixed_chars=10_000, max_tokens=4096, tools_offered=True, billed=True, billed_cap=50_000)
+    s = size_budgets(None, fixed_chars=10_000, max_tokens=4096, tools_offered=True, billed=True, billed_cap=50_000, local_cap=96_000)
     assert (s.history_chars, s.tool_turn_chars, s.tool_result_chars, s.source) == (50_000, 50_000, 12_500, "billed cap")
-    s = size_budgets(None, fixed_chars=10_000, max_tokens=4096, tools_offered=False, billed=True, billed_cap=8_000)
+    s = size_budgets(None, fixed_chars=10_000, max_tokens=4096, tools_offered=False, billed=True, billed_cap=8_000, local_cap=96_000)
     assert (s.history_chars, s.tool_turn_chars, s.source) == (8_000, 24_000, "billed cap")
 
 
@@ -47,30 +47,34 @@ def test_a_round_of_calls_shares_what_the_turn_has_left():
 
 def test_history_and_the_tool_turn_split_the_room_the_window_leaves():
     room = _usable_room(32_768, 12_000, 4096)
-    s = size_budgets(32_768, fixed_chars=12_000, max_tokens=4096, tools_offered=True, billed=False, billed_cap=24_000)
+    s = size_budgets(32_768, fixed_chars=12_000, max_tokens=4096, tools_offered=True, billed=False, billed_cap=24_000, local_cap=96_000)
     assert (s.history_chars, s.tool_turn_chars, s.tool_result_chars, s.source) == (room // 2, room // 2, room // 8, "window")
     # Without tools, history takes it all, and the tool caps stay as they were.
-    s = size_budgets(32_768, fixed_chars=12_000, max_tokens=4096, tools_offered=False, billed=False, billed_cap=24_000)
+    s = size_budgets(32_768, fixed_chars=12_000, max_tokens=4096, tools_offered=False, billed=False, billed_cap=24_000, local_cap=96_000)
     assert (s.history_chars, s.tool_turn_chars, s.tool_result_chars) == (room, 24_000, 6_000)
 
 
 def test_a_small_window_leaves_history_little_and_the_tool_caps_their_floors():
     # LM Studio's 4,096 with Max tokens 1,000 and a 2,000-token prompt: about 480 tokens left.
-    s = size_budgets(4096, fixed_chars=8_000, max_tokens=1000, tools_offered=True, billed=False, billed_cap=24_000)
+    s = size_budgets(4096, fixed_chars=8_000, max_tokens=1000, tools_offered=True, billed=False, billed_cap=24_000, local_cap=96_000)
     assert s.history_chars == _usable_room(4096, 8_000, 1000) // 2 < 1_000
     assert (s.tool_turn_chars, s.tool_result_chars, s.source) == (ac.TOOL_TURN_MIN_CHARS, ac.TOOL_RESULT_MIN_CHARS, "window")
     # A prompt bigger than the window leaves no room at all, never a negative one.
-    s = size_budgets(4096, fixed_chars=40_000, max_tokens=1000, tools_offered=False, billed=False, billed_cap=24_000)
+    s = size_budgets(4096, fixed_chars=40_000, max_tokens=1000, tools_offered=False, billed=False, billed_cap=24_000, local_cap=96_000)
     assert s.history_chars == 0
 
 
 def test_a_large_window_is_capped_billed_or_local():
-    local = size_budgets(131_072, fixed_chars=12_000, max_tokens=4096, tools_offered=True, billed=False, billed_cap=24_000)
+    local = size_budgets(131_072, fixed_chars=12_000, max_tokens=4096, tools_offered=True, billed=False, billed_cap=24_000, local_cap=96_000)
     assert (local.history_chars, local.tool_turn_chars, local.tool_result_chars, local.source) == (
-        ac.LOCAL_CEILING_CHARS, ac.LOCAL_CEILING_CHARS, ac.LOCAL_CEILING_CHARS // 4, "local ceiling")
-    billed = size_budgets(1_048_576, fixed_chars=12_000, max_tokens=8192, tools_offered=True, billed=True, billed_cap=24_000)
+        96_000, 96_000, 24_000, "local ceiling")
+    billed = size_budgets(1_048_576, fixed_chars=12_000, max_tokens=8192, tools_offered=True, billed=True, billed_cap=24_000, local_cap=96_000)
     assert (billed.history_chars, billed.tool_turn_chars, billed.tool_result_chars, billed.source) == (
         24_000, 24_000, 6_000, "billed cap")
+    # A lower local setting holds a large window lower still.
+    held = size_budgets(131_072, fixed_chars=12_000, max_tokens=4096, tools_offered=False, billed=False,
+                        billed_cap=24_000, local_cap=10_000)
+    assert (held.history_chars, held.source) == (10_000, "local ceiling")
 
 
 def test_a_tool_result_stops_at_its_send_s_cap():
@@ -169,4 +173,27 @@ def test_a_billed_provider_is_capped_by_the_setting(fake_llm, tmp_path):
             # Out of bounds is refused, not clamped.
             r = await env.client.patch(f"{API}/settings/thresholds", json={"analyst_billed_history_chars": 100})
             assert r.status_code == 422
+    run(scenario())
+
+
+def test_a_free_provider_is_capped_by_the_local_setting(fake_llm, tmp_path):
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            _ds, prov, chat_id = await _setup(env, privacy=SHARE_ALL, max_tokens=1000)
+            r = await env.client.patch(f"{API}/providers/{prov['id']}", json={"context_tokens": 1_000_000})
+            assert r.status_code == 200, r.text
+            preview = f"{API}/chats/{chat_id}/preview-context"
+            m = (await env.client.post(preview, json={"draft": "hi"})).json()["manifest"]
+            assert (m["history_budget_chars"], m["sizing"]) == (ac.LOCAL_HISTORY_DEFAULT_CHARS, "local ceiling")
+
+            r = await env.client.patch(f"{API}/settings/thresholds", json={"analyst_local_history_chars": 50_000})
+            assert r.status_code == 200 and r.json()["analyst_local_history_chars"] == 50_000
+            # The billed setting is its own field and is left as it was.
+            assert r.json()["analyst_billed_history_chars"] == ac.BILLED_HISTORY_DEFAULT_CHARS
+            m = (await env.client.post(preview, json={"draft": "hi"})).json()["manifest"]
+            assert (m["history_budget_chars"], m["tool_turn_chars"], m["tool_result_chars"]) == (50_000, 50_000, 12_500)
+
+            for bad in (100, ac.HISTORY_SETTING_MAX_CHARS + 4):
+                r = await env.client.patch(f"{API}/settings/thresholds", json={"analyst_local_history_chars": bad})
+                assert r.status_code == 422
     run(scenario())

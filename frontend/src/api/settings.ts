@@ -24,9 +24,11 @@ export interface Thresholds {
   /** The notes limits in characters (500-100,000): one dataset's notes, and "About me". */
   analyst_dataset_notes_chars: number;
   analyst_app_notes_chars: number;
-  /** The most history, and tool results in one turn, sent to a billed provider, in
-   *  characters (6,000-400,000). A free provider is sized by its context window. */
+  /** The most history, and tool results in one turn, sent to a billed provider and to a
+   *  free one whose context window is known (the window can hold it lower), in characters
+   *  (6,000-400,000). Settings shows them in tokens, characters ÷ 4. */
   analyst_billed_history_chars: number;
+  analyst_local_history_chars: number;
   /** Whether an analyst action takes a snapshot before it runs. Deleting duplicates
    *  always takes one. */
   analyst_snapshot_before_action: boolean;

@@ -10,8 +10,9 @@ from backend.models.threshold_settings import ThresholdSettings
 from backend.schemas.openai_provider import MAX_CONCURRENT_REQUESTS
 from backend.services.analyst_context import (
     BILLED_HISTORY_DEFAULT_CHARS,
-    BILLED_HISTORY_MAX_CHARS,
-    BILLED_HISTORY_MIN_CHARS,
+    HISTORY_SETTING_MAX_CHARS,
+    HISTORY_SETTING_MIN_CHARS,
+    LOCAL_HISTORY_DEFAULT_CHARS,
 )
 from backend.schemas import mask_secret
 from backend.services.notes_service import (
@@ -54,6 +55,7 @@ class ThresholdsOut(BaseModel):
     analyst_dataset_notes_chars: int = DATASET_NOTES_CAP_CHARS
     analyst_app_notes_chars: int = APP_NOTES_CAP_CHARS
     analyst_billed_history_chars: int = BILLED_HISTORY_DEFAULT_CHARS
+    analyst_local_history_chars: int = LOCAL_HISTORY_DEFAULT_CHARS
     analyst_snapshot_before_action: bool = True
 
     model_config = {"from_attributes": True}
@@ -81,9 +83,12 @@ class ThresholdsUpdate(BaseModel):
     # The notes caps, in characters per scope (notes_service.cap_for).
     analyst_dataset_notes_chars: int | None = Field(default=None, ge=NOTES_CAP_MIN, le=NOTES_CAP_MAX)
     analyst_app_notes_chars: int | None = Field(default=None, ge=NOTES_CAP_MIN, le=NOTES_CAP_MAX)
-    # History and one turn's tool results for a billed provider (analyst_context.size_budgets).
+    # History and one turn's tool results for a billed and a free provider
+    # (analyst_context.size_budgets), in characters; Settings shows them in tokens.
     analyst_billed_history_chars: int | None = Field(
-        default=None, ge=BILLED_HISTORY_MIN_CHARS, le=BILLED_HISTORY_MAX_CHARS)
+        default=None, ge=HISTORY_SETTING_MIN_CHARS, le=HISTORY_SETTING_MAX_CHARS)
+    analyst_local_history_chars: int | None = Field(
+        default=None, ge=HISTORY_SETTING_MIN_CHARS, le=HISTORY_SETTING_MAX_CHARS)
     # Whether an analyst action takes a snapshot first (analyst_actions._snapshot_plan).
     analyst_snapshot_before_action: bool | None = Field(default=None)
 

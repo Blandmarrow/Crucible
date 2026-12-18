@@ -25,6 +25,7 @@ DEFAULTS = dict(
     analyst_dataset_notes_chars=4000,
     analyst_app_notes_chars=2000,
     analyst_billed_history_chars=24_000,
+    analyst_local_history_chars=96_000,
     analyst_snapshot_before_action=True,
     comfy_metadata_swept=0,
     # Secrets: "" means "no DB override, inherit the .env/OS-env value". These belong in

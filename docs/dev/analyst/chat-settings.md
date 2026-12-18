@@ -51,9 +51,12 @@ reads it too, `ui.md` § The notes rail) against `GET /providers/{id}/context-wi
 `["provider-context-window", id, model]` key the LLM Providers tab invalidates on save. Past a
 quarter it warns. An unknown or unloaded window, or no default model, says so instead.
 
-Two more sections each save one thresholds field. **History for billed providers**
-(`BilledHistory`) saves `analyst_billed_history_chars` on its own button
-([chat.md](chat.md) § Sizing to the window), and **Snapshots before actions**
+Three more sections each save one thresholds field. **History for local providers** and
+**History for billed providers** are one component, `HistoryLimit`, rendered for
+`analyst_local_history_chars` and `analyst_billed_history_chars`, each on its own **Save**
+([chat.md](chat.md) § Sizing to the window). Its field is in tokens: it shows the column ÷ 4,
+clamps to the schema's bounds ÷ 4, and saves tokens × 4. Each section is a region named by
+its heading, since the two share the field's label and the button's name. **Snapshots before actions**
 (`ActionSnapshots`) saves `analyst_snapshot_before_action` as the box is ticked
 ([actions.md](actions.md) § The snapshot setting).
 

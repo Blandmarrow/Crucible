@@ -37,9 +37,11 @@ class ThresholdSettings(Base):
     analyst_dataset_notes_chars: Mapped[int] = mapped_column(Integer, nullable=False, server_default="4000")
     analyst_app_notes_chars: Mapped[int] = mapped_column(Integer, nullable=False, server_default="2000")
     # The most chat history, and tool results in one turn, sent to a billed provider, in
-    # characters (follow-up batch A). A free provider is sized by its context window alone,
-    # up to analyst_context.LOCAL_CEILING_CHARS. Read by analyst_context.size_budgets.
+    # characters (follow-up batch A), and to a free one whose context window is known (the
+    # window can hold it lower). Settings shows both in tokens, characters ÷ 4. Read by
+    # analyst_context.size_budgets, bounded by its HISTORY_SETTING_MIN/MAX_CHARS.
     analyst_billed_history_chars: Mapped[int] = mapped_column(Integer, nullable=False, server_default="24000")
+    analyst_local_history_chars: Mapped[int] = mapped_column(Integer, nullable=False, server_default="96000")
     # Whether an analyst action takes a snapshot before it runs (follow-up batch D, ruling 5
     # of 2026-12-10). Read and pinned at confirm by analyst_actions._snapshot_plan;
     # `delete_duplicate_copies` snapshots whatever it says.

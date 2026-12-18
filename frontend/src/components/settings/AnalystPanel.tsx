@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useId, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import toast from "react-hot-toast";
 import { PRIVACY_CATEGORIES, PRIVACY_LABELS, type PrivacyCategory } from "../../api/chats";
@@ -27,7 +27,27 @@ export default function AnalystPanel() {
       </p>
       <Budgets />
       <NotesLimits />
-      <BilledHistory />
+      <HistoryLimit
+        field="analyst_local_history_chars"
+        fallback={96_000}
+        title="History for local providers"
+        text={<>
+          The most of the conversation so far a free provider is sent with each message, and the most a
+          reply's tool lookups may add, however large its model's context. More history means the analyst
+          remembers more of a long chat, and a local model takes longer over every message. A smaller
+          context holds it lower. With the context size unknown, 6,000 tokens are sent.
+        </>}
+      />
+      <HistoryLimit
+        field="analyst_billed_history_chars"
+        fallback={24_000}
+        title="History for billed providers"
+        text={<>
+          How much of the conversation so far a billed provider is sent with each message, and how much a
+          reply's tool lookups may add. More history means the analyst remembers more of a long chat, and
+          each message costs more.
+        </>}
+      />
       <ActionSnapshots />
       <ProviderPrivacy />
       <div style={{ fontSize: 12, color: "var(--fg-mute)" }}>
@@ -186,22 +206,31 @@ function NotesLimits() {
   );
 }
 
-const MIN_HISTORY = 6_000;
-const MAX_HISTORY = 400_000;
-const clampHistory = (n: number) => Math.min(MAX_HISTORY, Math.max(MIN_HISTORY, Math.round(n)));
+// Stored in characters, shown and typed in tokens: the server's 6,000-400,000 characters
+// are multiples of 4, so tokens × 4 round-trips exactly.
+const CHARS_PER_TOKEN = 4;
+const MIN_HISTORY_TOKENS = 6_000 / CHARS_PER_TOKEN;
+const MAX_HISTORY_TOKENS = 400_000 / CHARS_PER_TOKEN;
+const clampHistory = (n: number) => Math.min(MAX_HISTORY_TOKENS, Math.max(MIN_HISTORY_TOKENS, Math.round(n)));
 
-/** The most history a billed provider is sent (docs/dev/analyst/chat.md § Sizing to the
- *  window). A free provider needs no setting: its context window sizes it. */
-function BilledHistory() {
+/** The most history a local or a billed provider is sent (docs/dev/analyst/chat.md
+ *  § Sizing to the window). The field is in tokens, the column in characters. */
+function HistoryLimit({ field, fallback, title, text }: {
+  field: "analyst_local_history_chars" | "analyst_billed_history_chars";
+  fallback: number;
+  title: string;
+  text: ReactNode;
+}) {
   const qc = useQueryClient();
   const uid = useId();
   const { data: thresholds } = useQuery({ queryKey: ["settings", "thresholds"], queryFn: settingsApi.getThresholds, staleTime: 60_000 });
   const [draft, setDraft] = useState<number | null>(null);
-  const value = draft ?? thresholds?.analyst_billed_history_chars ?? 24_000;
-  const changed = !!thresholds && value !== thresholds.analyst_billed_history_chars;
+  const saved = Math.round((thresholds?.[field] ?? fallback) / CHARS_PER_TOKEN);
+  const value = draft ?? saved;
+  const changed = !!thresholds && value !== saved;
 
   const save = useMutation({
-    mutationFn: () => settingsApi.updateThresholds({ analyst_billed_history_chars: value }),
+    mutationFn: () => settingsApi.updateThresholds({ [field]: value * CHARS_PER_TOKEN }),
     onSuccess: (data) => {
       qc.setQueryData(["settings", "thresholds"], data);
       setDraft(null);
@@ -213,22 +242,18 @@ function BilledHistory() {
   });
 
   return (
-    <section>
-      <h3 style={{ fontSize: 13, fontWeight: 600, margin: "0 0 4px" }}>History for billed providers</h3>
-      <p style={{ fontSize: 12, color: "var(--fg-mute)", margin: "0 0 10px" }}>
-        How much of the conversation so far a billed provider is sent with each message, and how much a
-        reply's tool lookups may add. More history means the analyst remembers more of a long chat, and
-        each message costs more. A free provider is sized by its model's context window instead.
-      </p>
+    <section aria-labelledby={`${uid}-title`}>
+      <h3 id={`${uid}-title`} style={{ fontSize: 13, fontWeight: 600, margin: "0 0 4px" }}>{title}</h3>
+      <p style={{ fontSize: 12, color: "var(--fg-mute)", margin: "0 0 10px" }}>{text}</p>
       <div style={{ display: "flex", gap: 16, flexWrap: "wrap", alignItems: "flex-end" }}>
         <div>
-          <label className="label" htmlFor={`${uid}-history`}>Characters</label>
+          <label className="label" htmlFor={`${uid}-history`}>Tokens</label>
           <NumberField
             id={`${uid}-history`}
             className="input"
-            min={MIN_HISTORY}
-            max={MAX_HISTORY}
-            step={1000}
+            min={MIN_HISTORY_TOKENS}
+            max={MAX_HISTORY_TOKENS}
+            step={250}
             value={value}
             clamp={clampHistory}
             onCommit={setDraft}
@@ -236,7 +261,7 @@ function BilledHistory() {
           />
         </div>
         <span style={{ fontSize: 12, color: "var(--fg-mute)", paddingBottom: 8 }}>
-          about {Math.round(value / 4).toLocaleString()} tokens
+          An estimate: Crucible counts about 4 characters per token.
         </span>
         <button className="btn primary" disabled={!changed || save.isPending} onClick={() => save.mutate()}>Save</button>
       </div>

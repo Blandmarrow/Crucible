@@ -17,16 +17,17 @@ import {
 } from "../../api/chats";
 
 /** What sized the history, after its message count: the model's window, a cap, or the
- *  fixed size when the window is unknown (docs/dev/analyst/chat.md § Sizing to the window). */
+ *  fixed size when the window is unknown (docs/dev/analyst/chat.md § Sizing to the window).
+ *  In tokens, as Settings → Analyst shows the caps: the budget's characters ÷ 4. */
 function historySize(m: ContextManifest): string {
   const chars = m.history_budget_chars;
   if (chars == null || !m.sizing) return "";
-  const n = chars.toLocaleString();
+  const n = Math.round(chars / 4).toLocaleString();
   switch (m.sizing) {
-    case "window": return ` (up to ${n} characters, sized to the model's context)`;
-    case "billed cap": return ` (up to ${n} characters, the billed limit in Settings → Analyst)`;
-    case "local ceiling": return ` (up to ${n} characters, the most sent to a local model)`;
-    default: return ` (up to ${n} characters; the model's context size is unknown)`;
+    case "window": return ` (up to about ${n} tokens, sized to the model's context)`;
+    case "billed cap": return ` (up to about ${n} tokens, the billed limit in Settings → Analyst)`;
+    case "local ceiling": return ` (up to about ${n} tokens, the local limit in Settings → Analyst)`;
+    default: return ` (up to about ${n} tokens; the model's context size is unknown)`;
   }
 }
 

@@ -92,13 +92,15 @@ TOOL_TURN_MAX_CHARS = 24_000
 # window). The estimate is characters ÷ 4 and runs low on tag-style text, so only this
 # share of the window is planned for.
 USABLE_WINDOW_SHARE = 0.85
-# The most history, and tool results in one turn, for a free provider whatever its window:
-# a long prompt costs a local model time on every turn. Picked with the trials script.
-LOCAL_CEILING_CHARS = 96_000
-# A billed provider's, a setting (`ThresholdSettings.analyst_billed_history_chars`).
+# The most history, and tool results in one turn, whatever the window: two settings,
+# `ThresholdSettings.analyst_local_history_chars` for a free provider (a long prompt costs
+# a local model time on every turn; the default was picked with the trials script) and
+# `analyst_billed_history_chars` for a billed one. Both share the bounds, multiples of
+# `CHARS_PER_TOKEN` so Settings' token figures round-trip.
+LOCAL_HISTORY_DEFAULT_CHARS = 96_000
 BILLED_HISTORY_DEFAULT_CHARS = 24_000
-BILLED_HISTORY_MIN_CHARS = 6_000
-BILLED_HISTORY_MAX_CHARS = 400_000
+HISTORY_SETTING_MIN_CHARS = 6_000
+HISTORY_SETTING_MAX_CHARS = 400_000
 # However small the room, a tool turn and a tool result keep this much, and history its
 # newest messages: the new question and the two exchanges before it.
 TOOL_TURN_MIN_CHARS = 6_000
@@ -278,14 +280,14 @@ def default_sizing() -> Sizing:
 
 def size_budgets(
     window: int | None, *, fixed_chars: int, max_tokens: int, tools_offered: bool,
-    billed: bool, billed_cap: int,
+    billed: bool, billed_cap: int, local_cap: int,
 ) -> Sizing:
     """History, and with tools a turn's tool results, get the room `USABLE_WINDOW_SHARE`
     of the window leaves once the system prompt and context (`fixed_chars`, the tool
     schemas included) and the reply's Max tokens are taken, split evenly when tools are
     offered, as the two fixed sizes were equal. One tool result is a quarter of the turn,
-    as before. A billed provider is capped at `billed_cap`, a free one at
-    `LOCAL_CEILING_CHARS`. It sizes only: nothing refuses a send because of it.
+    as before. A billed provider is capped at `billed_cap`, a free one at `local_cap`, the
+    two settings. It sizes only: nothing refuses a send because of it.
 
     With the window unknown, a free provider keeps the fixed sizes, and a billed one takes
     `billed_cap` for both: most remote APIs report no window, and the setting is how the
@@ -298,7 +300,7 @@ def size_budgets(
         return Sizing(billed_cap, billed_cap, max(billed_cap // 4, TOOL_RESULT_MIN_CHARS), "billed cap")
     room_tokens = int(window * USABLE_WINDOW_SHARE) - math.ceil(fixed_chars / CHARS_PER_TOKEN) - int(max_tokens)
     room = max(0, room_tokens * CHARS_PER_TOKEN)
-    cap = billed_cap if billed else LOCAL_CEILING_CHARS
+    cap = billed_cap if billed else local_cap
     share = room // 2 if tools_offered else room
     history = min(share, cap)
     turn = max(min(share, cap), TOOL_TURN_MIN_CHARS) if tools_offered else TOOL_TURN_MAX_CHARS
@@ -1148,9 +1150,10 @@ async def build_context(
         # later rounds (the F3 review): history and tool text are sized around them.
         viewable = VIEW_PER_REPLY if can_view else 0
         steady = len(system) + (len(json.dumps(tools)) if tools else 0) + viewable * IMAGE_CHARS
+        caps = await get_thresholds(db)
         sized = dict(
             max_tokens=provider.max_tokens, tools_offered=bool(tools), billed=provider_is_billed(provider),
-            billed_cap=(await get_thresholds(db)).analyst_billed_history_chars,
+            billed_cap=caps.analyst_billed_history_chars, local_cap=caps.analyst_local_history_chars,
         )
         sizing = size_budgets(window, fixed_chars=steady + len(pixels) * IMAGE_CHARS, **sized)
         # The history's step is sized without this send's attached images. They take room

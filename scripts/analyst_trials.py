@@ -54,7 +54,7 @@ History-recall mode (`--history-chars N`, follow-up batch A): instead of the con
 above, one chat is seeded with the same long prior conversation whatever N is
 (`--seed-chars`, 86,000 characters by default, just under the provisional ceiling), with
 three unique facts planted early (first ~10%), in the middle and late (last ~10%), and then
-asked about them one by one. N replaces `LOCAL_CEILING_CHARS` for the run, the most history a
+asked about them one by one. N is set as the run's `analyst_local_history_chars`, the most history a
 free/local provider gets (the window is still detected from the server, or typed on the
 `--from-db` provider), so runs at different N compare like for like: what the model keeps in
 recall, and how fast it answers, as the history grows. The trial provider is sent as not
@@ -649,12 +649,11 @@ async def trial(cfg: dict, pause: float, probe_only: bool = False,
 async def history_trial(cfg: dict, pause: float, chars: int, seed_chars: int) -> tuple[dict, list[RecallResult]]:
     """Seed a long conversation, then ask for the three planted facts (see the docstring)."""
     from backend.models import ChatMessage
-    from backend.services import analyst_context
     from backend.tests.conftest import API, api_env
     from backend.tests.test_chat_send import _events
 
-    # `size_budgets` reads the module attribute at call time. The window is left alone.
-    analyst_context.LOCAL_CEILING_CHARS = chars
+    # N goes in as the throwaway database's local history setting, below. The window is
+    # left alone.
     info: dict = {"chars": chars, "window": None, "window_source": ""}
     results: list[RecallResult] = []
     tokens = {label: recall_token() for label, *_ in RECALL_FACTS}
@@ -689,6 +688,8 @@ async def history_trial(cfg: dict, pause: float, chars: int, seed_chars: int) ->
             r = await env.client.post(f"{API}/providers/", json=body)
             assert r.status_code == 201, r.text
             provider_id = r.json()["id"]
+            r = await env.client.patch(f"{API}/settings/thresholds", json={"analyst_local_history_chars": chars})
+            assert r.status_code == 200, r.text
             r = await env.client.get(f"{API}/providers/{provider_id}/context-window")
             if r.status_code == 200:
                 info["window"], info["window_source"] = r.json().get("tokens"), r.json().get("source") or ""
@@ -849,8 +850,11 @@ def main() -> None:
         sys.stdout.reconfigure(encoding="utf-8")  # the report's · and — on a Windows console
     os.chdir(REPO / "backend")  # as check_migrations.py does: some migrations import backend.*
     if args.history_chars:
-        if args.history_chars < 2000:
-            sys.exit("--history-chars must be at least 2000.")
+        from backend.services import analyst_context
+
+        if not analyst_context.HISTORY_SETTING_MIN_CHARS <= args.history_chars <= analyst_context.HISTORY_SETTING_MAX_CHARS:
+            sys.exit(f"--history-chars must be from {analyst_context.HISTORY_SETTING_MIN_CHARS} "
+                     f"to {analyst_context.HISTORY_SETTING_MAX_CHARS}, the setting's bounds.")
         info, recall = asyncio.run(history_trial(cfg, args.pause, args.history_chars, args.seed_chars))
         text = history_report(cfg, info, recall)
         print(text)

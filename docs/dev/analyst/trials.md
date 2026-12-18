@@ -110,8 +110,10 @@ is not usable as configured.
 
 ## History recall
 
-`--history-chars N` runs a different trial, for picking `LOCAL_CEILING_CHARS` ([chat.md](chat.md)
-§ Sizing to the window): it sets the ceiling to N, seeds one chat with the same earlier
+`--history-chars N` runs a different trial, for picking the default of
+`analyst_local_history_chars` ([chat.md](chat.md) § Sizing to the window): it sets that
+setting to N on the trial's throwaway database (so N is bounded like the setting, 6,000 to
+400,000), seeds one chat with the same earlier
 turns whatever N is (`--seed-chars`, 86,000 characters by default), holding three random
 codenames (early, middle and late), then asks for each in turn. Each row records whether the reply had the codename, the seconds,
 the tokens, and the stored manifest's history kept, dropped, budget and `sizing`. At a

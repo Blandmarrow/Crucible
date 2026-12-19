@@ -90,13 +90,6 @@ export interface ContentSummary {
   groups: ContentGroup[];
 }
 
-export interface ContentGroupRef {
-  id: string;
-  dataset_id: string;
-  index: number;
-  kind: ContentGroupKind;
-  name: string | null;
-}
 
 export type ContentTypical = "most" | "least";
 
@@ -131,17 +124,12 @@ export const contentGroupsApi = {
     limit?: number;
   }) =>
     client.get<ContentCandidatesPage>("/content-groups/candidates", { params }).then((r) => r.data),
-  /** A 404 says a regroup replaced it. */
-  group: (groupId: string) =>
-    client.get<ContentGroupRef>(`/content-groups/groups/${groupId}`).then((r) => r.data),
 };
 
 /** Under `content-groups`, not `images`, so an image job's end does not refetch them.
- *  Dataset-scoped keys start with `["content-groups", datasetId]` so `DATASET_CONTENT_SCOPE`
- *  invalidates both `summary` and `customConfig` without touching `["content-groups", "group", ...]`. */
+ *  Both keys start with `["content-groups", datasetId]`, so `DATASET_CONTENT_SCOPE`
+ *  invalidates `summary` and `customConfig` together. */
 export const contentGroupKeys = {
   summary: (datasetId: string) => ["content-groups", datasetId] as const,
   customConfig: (datasetId: string) => ["content-groups", datasetId, "custom"] as const,
-  groups: () => ["content-groups", "group"] as const,
-  group: (groupId: string) => ["content-groups", "group", groupId] as const,
 };

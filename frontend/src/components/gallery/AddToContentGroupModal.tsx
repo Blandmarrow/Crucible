@@ -184,7 +184,13 @@ export default function AddToContentGroupModal({
       toast.success(`Added ${vars.added} ${vars.added === 1 ? "example" : "examples"} to "${vars.targetName}" and regrouped`);
       onClose();
     },
-    onError: (err) => setError(apiErrorDetail(err, "Could not regroup images")),
+    onError: (err) => {
+      // The server saves the groups before it groups, so a 409/503 here may still have
+      // saved them (its message says so): refetch rather than trust the cached copy.
+      qc.invalidateQueries({ queryKey: contentGroupKeys.customConfig(datasetId) });
+      qc.invalidateQueries({ queryKey: contentGroupKeys.summary(datasetId) });
+      setError(apiErrorDetail(err, "Could not regroup images"));
+    },
   });
 
   const pending = saveMutation.isPending || runMutation.isPending;

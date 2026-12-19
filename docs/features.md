@@ -27,7 +27,7 @@ The order images travel through the app:
 | 3 | Check a dataset's health: what is wrong with it, which images, and the page that fixes it; keep notes on the dataset; ask an AI analyst about it | [Dataset Analyst](analyst.md) |
 | 3 | Check each caption against its image with a vision model, from the Captioning page's Check mode, a gallery selection or the image's own page | [Checking captions](analyst.md#checking-captions-against-images) |
 | 3 | Find the images that show something you describe, asked of a vision model from the gallery's Look for… button, a trial first; open the matches as a filter or label them | [Look for](look-for.md) |
-| 3 | See what a dataset is made of: its images grouped by what they show, on the Health page, each group opened in the gallery with its most or least typical quarter | [Content groups](content-groups.md) |
+| 3 | See what a dataset is made of: its images grouped by what they show, automatically or into groups you define with phrases and example images, filtered in the gallery or shown as a balance overview on the Health page | [Content groups](content-groups.md) |
 | 3 | Compare images side by side with linked zoom, to pick a keeper or judge an edit; export a contact sheet | [Compare](compare.md) |
 | 4 | Detect and segment objects; crop to subject; locate watermarks | [Object Detection](detection.md) |
 | 5 | Batch-edit captions, crops, resizes; upscale, LUT color grade and remove watermarks; regenerate thumbnails | [Batch Editing & Image Processing](editing.md) |

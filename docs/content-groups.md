@@ -33,16 +33,17 @@ or caption words that appear far more often there than in the rest of the datase
 ## Custom mode
 
 Switch to **Custom** in the **Content groups** window (**Filters → Content group → Edit
-groups…** in Gallery, or **Edit groups…** / **Custom groups…** on Health) to define **1 to
-20** groups of your own:
+groups…** in Gallery, which reads **Set up groups…** until the dataset is first grouped, or
+**Edit groups…** / **Custom groups…** on Health) to define **1 to 20** groups of your own:
 
 - **Group name**: the label shown in the Gallery filter and Health overview.
 - **CLIP match phrases** (optional): one or more short visual descriptions (one per line or
-  comma-separated). Describing what the images look like works much better than domain or
-  character names CLIP does not know. Multiple phrases are averaged together.
+  comma-separated), up to 20 a group. Describing what the images look like works much better
+  than domain or character names CLIP does not know. Multiple phrases are averaged together.
 - **Example images** (optional): pick images from the dataset with **Examples** (inside the
   modal) or select images in the Gallery and choose **More → Group examples** on the
-  selection bar. Multiple examples are averaged together.
+  selection bar. Up to 50 a group, all from this dataset. Multiple examples are averaged
+  together.
 - **Blending & fallback**: when a group has both phrases and example images, Crucible blends
   them 50/50 after aligning their score scales across the dataset (preserving true group
   size imbalance). If a group has neither phrases nor examples, it falls back to matching
@@ -54,6 +55,9 @@ groups…** in Gallery, or **Edit groups…** / **Custom groups…** on Health) 
   dataset's score distribution.
 - **Saved per dataset**: your custom group definitions survive switching back to **Auto**
   and regrouping later. Deleted or edited example images are flagged and skipped cleanly.
+  **Save & Regroup** saves your groups first, so if grouping then fails (no image has a CLIP
+  vector yet, or match phrases need a CLIP that is not installed), the message says your
+  groups were saved and nothing is lost.
 
 ## In the gallery
 

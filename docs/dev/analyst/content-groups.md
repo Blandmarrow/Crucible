@@ -42,12 +42,14 @@ which Warcraft was judged on), while the app groups every stored vector of the d
   pinned index (`dataset_service.STATS_SCAN_INDEX`) and sorts by id in Python: an `ORDER BY`
   would sort rows that carry the blobs.
 - **Names come from `caption_text`** (ruling 7): up to three terms the group has far more often
-  than the rest, by the app's own tag/prose split; ties go by the term. No name is "Group N".
+  than the rest, by the app's own tag/prose split; ties go by the term. A group with no such
+  term stores no name (NULL), and the UI shows it as "Group N"; the literal is never stored.
 
 ### Custom groups (`group_custom`, decision 22)
 
 Pure numpy in `backend/services/content_grouping.py` (`MIN_CUSTOM_VECTORS = 1`, `1` to `20`
-groups):
+groups, at most `MAX_PHRASES_PER_GROUP` (20) phrases and `MAX_EXAMPLES_PER_GROUP` (50)
+examples a group):
 
 - **Resolution (`resolve_custom_specs`)**: missing or vectorless `example_image_ids` are
   skipped cleanly. A group with explicit `phrases` uses them; with no phrases and valid
@@ -77,9 +79,9 @@ Four tables, `backend/models/content_groups.py`:
 
 | Table | Holds |
 |---|---|
-| `content_custom_configs` | The dataset's saved custom group definitions (`groups` JSON of `{name, phrases, example_image_ids}`, `strictness`, `updated_at`; unique on `dataset_id`, cascade). Survives switching back to Auto; no FK to `images`; not mirrored on `VersionImageState` |
+| `content_custom_configs` | The dataset's saved custom group definitions (`groups` JSON of `{name, phrases, example_image_ids}`, `strictness`, `updated_at`; unique on `dataset_id`, cascade). Survives switching back to Auto; no FK to `images`; not mirrored on `VersionImageState`. An example id naming an image of **another** dataset is refused with a 400 on save (`_refuse_foreign_examples`): it could never match, yet would count toward the 50-example cap. An id naming no image is kept and reported `missing`, since a restore can bring the image back |
 | `content_groupings` | The dataset's one active grouping (unique index on `dataset_id`, cascade): `mode` (`auto` / `custom`), `strictness`, `k`, `image_total` and `vector_count` when grouped, `seconds`, `created_at` |
-| `content_groups` | One per group (cascade with the grouping): `index` (largest first for Auto; user order with Other last for Custom), `kind` (`auto` / `custom` / `other`), stored `size`, `name`, `category` (`Tags`, `Captions`, or `Custom`), `terms`, `phrases`, `example_image_ids` |
+| `content_groups` | One per group (cascade with the grouping): `index` (largest first for Auto; user order with Other last for Custom), `kind` (`auto` / `custom` / `other`), stored `size`, `name` (NULL for an Auto "Group N"), `category` (`Tags`, `Captions`, or `Custom`), `terms`, `phrases`, `example_image_ids` |
 | `content_group_members` | One per grouped image (cascade with the group): score (`cosine`) and `rank`, 0 most typical (or clearest Other) |
 
 - **One grouping per dataset; Regroup replaces it** (ruling 6). A filter on a replaced group
@@ -115,6 +117,15 @@ worker would hold it behind a caption job (ruling 5):
 - **No busy guard**: a regroup during a restore groups whatever rows it reads, which the
   next Regroup puts right; it changes no image, so it does not wait for `dataset_busy`.
 
+**A custom run (`regroup_custom`) follows the same shape** under the same per-dataset lock,
+with two differences. Its phrases are encoded on the GPU thread (`clip_text.encode_texts`,
+§ Custom groups), while the assignment (`group_custom`) runs on the default pool like
+k-means. And a run that brings its own config (or a new strictness) **saves and commits
+that config first**, before reading vectors or encoding: a 409 (no vectors) or 503 (CLIP
+missing or failing) then keeps the user's edits, its message ends "Your group settings were
+saved.", and the old grouping stays as it was. Both modals refetch the config on such an
+error, so they never show the pre-save copy.
+
 ## The routes
 
 `backend/routers/content_groups.py`, under `/api/v1/content-groups`:
@@ -124,10 +135,10 @@ worker would hold it behind a caption job (ruling 5):
 | `GET /?dataset_id=` | `summary`: coverage, `min_vectors` (30), `min_custom_vectors` (1), `has_custom_config`, `clip_text_available`, and once grouped the grouping (`mode`, `strictness`), `changed`, and the groups |
 | `POST /` `{dataset_id}` | Auto `regroup`, then `summary`; 409 under 30 vectors, 404 for no dataset; leaves `content_custom_configs` intact |
 | `GET /custom?dataset_id=` | `get_custom_config`: saved custom groups, strictness, and `example_states` (`ok` / `no_vector` / `missing`) |
-| `PUT /custom` | `save_custom_config`: validate and upsert `content_custom_configs` without running grouping |
-| `POST /custom` | `regroup_custom`: optionally save inline config, encode phrases if needed (503 if `open_clip`/torch missing; skipped for example-only), run `group_custom`, swap `content_groupings` atomically, return `summary` (409 under 1 vector) |
+| `PUT /custom` | `save_custom_config`: validate and upsert `content_custom_configs` without running grouping; 400 for an example from another dataset |
+| `POST /custom` | `regroup_custom`: save and commit an inline config first (400 for an example from another dataset), encode phrases if needed (503 if `open_clip`/torch missing; skipped for example-only), run `group_custom`, swap `content_groupings` atomically, return `summary` (409 under 1 vector) |
 | `GET /candidates` | Paginated dataset images (`search`, `subfolder`, `vectors_only`, `offset`, `limit`) with `has_vector`, for the modal's example picker |
-| `GET /groups/{id}` | The group's dataset, index, kind and name, or 404 once replaced |
+| `GET /groups/{id}` | The group's dataset, index, kind and name, or 404 once replaced. No frontend caller since the gallery chip it served was replaced by the first-class filter (decision 22); kept for its tests and as a stable lookup |
 
 `summary`'s groups come in `index` order, each with its stored `size`, its `live_size` (members
 still in the dataset), `share` of all live members, and the 12 live members nearest the centre
@@ -183,7 +194,7 @@ refuses both (§ What it is not).
   Regroup**.
 - **Cache keys (`contentGroupKeys`)**: `summary(id)` is `["content-groups", id]` and
   `customConfig(id)` is `["content-groups", id, "custom"]`, so both ride
-  `DATASET_CONTENT_SCOPE` while `["content-groups", "group", …]` stays apart.
+  `DATASET_CONTENT_SCOPE` together.
 
 ## Tests
 
@@ -207,7 +218,7 @@ and captions into the throwaway DB via `e2eDbPath`):
   Regroup on Health → return to Gallery via sidebar (bounds check clears the replaced group
   with a toast and restores all 36 tiles).
 - **Custom**: select images in Gallery → **More → Group examples** to create `"Alpha"` →
-  open **Filters → Content group → Set up groups…** → add `"Beta"` via the dataset
+  open **Filters → Content group → Edit groups…** → add `"Beta"` via the dataset
   `ExamplePickerPanel` → run with `Balanced` strictness so the orthogonal cluster lands in
   `Other / Unmatched` → pin **Content group** to the row and switch groups + 25% quarters →
   verify Health shows `Custom · Other: Balanced` with `Other` pinned last → switch to Auto

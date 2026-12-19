@@ -164,7 +164,13 @@ export default function ContentGroupsModal({
     mutationFn: (payload: { groups: CustomGroupSpec[]; strictness: ContentStrictness }) =>
       contentGroupsApi.regroupCustom({ dataset_id: datasetId, ...payload }),
     onSuccess: finishGrouping,
-    onError: (err) => setFormError(apiErrorDetail(err, "Could not group images")),
+    onError: (err) => {
+      // The server saves the groups before it groups, so a 409/503 may still have saved
+      // them (its message says so). Edited drafts are not reseeded by the refetch (`isDirty`).
+      qc.invalidateQueries({ queryKey: contentGroupKeys.customConfig(datasetId) });
+      qc.invalidateQueries({ queryKey: contentGroupKeys.summary(datasetId) });
+      setFormError(apiErrorDetail(err, "Could not group images"));
+    },
   });
 
   const pending = autoMutation.isPending || customMutation.isPending || saveDraftMutation.isPending;

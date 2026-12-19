@@ -672,6 +672,12 @@ def test_custom_minimum_one_vector_and_missing_clip_503(tmp_path, monkeypatch):
             })
             assert r_phrase.status_code == 503
             assert "example images" in r_phrase.json()["detail"].lower()
+            # The edits were saved before the failing encode, and the error says so;
+            # no grouping was written.
+            assert "were saved" in r_phrase.json()["detail"]
+            saved = (await env.client.get(f"{API}/content-groups/custom", params={"dataset_id": ds})).json()
+            assert [g["name"] for g in saved["groups"]] == ["Cat"]
+            assert (await _summary(env, ds)).get("grouping") is None
 
             r_ex = await env.client.post(f"{API}/content-groups/custom", json={
                 "dataset_id": ds,
@@ -683,6 +689,32 @@ def test_custom_minimum_one_vector_and_missing_clip_503(tmp_path, monkeypatch):
             })
             assert r_ex.status_code == 200, r_ex.text
             assert r_ex.json()["grouping"]["vector_count"] == 2
+    run(scenario())
+
+
+def test_custom_examples_from_another_dataset_are_refused(tmp_path):
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = (await env.create_dataset("mine"))["id"]
+            other = (await env.create_dataset("theirs"))["id"]
+            mine = await _seed(env, ds, (3,))
+            theirs = await _seed(env, other, (2,), start=100)
+            body = {
+                "dataset_id": ds,
+                "groups": [{"name": "Mixed", "phrases": [], "example_image_ids": mine[0] + theirs[0]}],
+            }
+            for method in ("put", "post"):
+                r = await getattr(env.client, method)(f"{API}/content-groups/custom", json=body)
+                assert r.status_code == 400, (method, r.text)
+                assert "another dataset" in r.json()["detail"]
+            cfg = (await env.client.get(f"{API}/content-groups/custom", params={"dataset_id": ds})).json()
+            assert cfg["groups"] == []
+
+            # An id naming no image at all is kept and reported as missing.
+            body["groups"][0]["example_image_ids"] = mine[0] + ["no-such-image"]
+            r = await env.client.put(f"{API}/content-groups/custom", json=body)
+            assert r.status_code == 200, r.text
+            assert r.json()["example_states"]["no-such-image"] == "missing"
     run(scenario())
 
 

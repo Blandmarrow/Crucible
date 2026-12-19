@@ -239,6 +239,24 @@ async def _example_states(
     }
 
 
+async def _refuse_foreign_examples(db: AsyncSession, dataset_id: str, groups: list[dict]) -> None:
+    """400 when an example id names an image of another dataset. Such an id could never
+    contribute (grouping reads only this dataset's vectors) yet would count toward the
+    per-group example cap. An id that names no image at all is kept: it is shown as
+    `missing`, and a version restore can bring the image back."""
+    all_ids = list(dict.fromkeys(eid for g in groups for eid in (g.get("example_image_ids") or [])))
+    if not all_ids:
+        return
+    foreign = (await db.execute(
+        select(func.count()).select_from(Image)
+        .where(Image.id.in_(all_ids), Image.dataset_id != dataset_id)
+    )).scalar_one()
+    if foreign:
+        raise HTTPException(status_code=400, detail=(
+            f"{foreign} example {'image belongs' if foreign == 1 else 'images belong'} to another "
+            "dataset. Examples must come from this dataset."))
+
+
 async def _upsert_custom_config(
     db: AsyncSession, dataset_id: str, groups: list[dict], strictness: Strictness
 ) -> ContentCustomConfig:
@@ -302,6 +320,7 @@ async def save_custom_config(db: AsyncSession, body: ContentCustomConfigIn) -> C
     await _require_dataset(db, body.dataset_id)
     strictness = _resolve_strictness(len(body.groups), body.strictness)
     groups_dicts = [g.model_dump() for g in body.groups]
+    await _refuse_foreign_examples(db, body.dataset_id, groups_dicts)
     lock = _locks.setdefault(body.dataset_id, asyncio.Lock())
     async with lock:
         await _upsert_custom_config(db, body.dataset_id, groups_dicts, strictness)
@@ -312,10 +331,12 @@ async def save_custom_config(db: AsyncSession, body: ContentCustomConfigIn) -> C
 async def regroup_custom(db: AsyncSession, body: ContentCustomRunRequest) -> ContentSummaryOut:
     """Group the dataset's images into user-chosen custom groups (+ optional Other).
 
-    If `body.groups` is provided, saves that custom config atomically with the grouping.
-    Otherwise uses the dataset's saved `content_custom_configs` row. Example-only runs
-    never load CLIP; phrase runs encode all unique phrases in one batched GPU call before
-    mutating any DB rows.
+    If `body.groups` is provided (or a new strictness), that config is saved and committed
+    **before** anything fallible runs, so a 409 (no vectors) or 503 (CLIP unavailable or
+    failing) still keeps the user's edits; the error says so. Otherwise uses the dataset's
+    saved `content_custom_configs` row. Example-only runs never load CLIP; phrase runs
+    encode all unique phrases in one batched GPU call before touching the grouping, so a
+    failure leaves the old grouping as it was.
     """
     await _require_dataset(db, body.dataset_id)
     lock = _locks.setdefault(body.dataset_id, asyncio.Lock())
@@ -324,6 +345,7 @@ async def regroup_custom(db: AsyncSession, body: ContentCustomRunRequest) -> Con
         if body.groups is not None:
             specs = [g.model_dump() for g in body.groups]
             strictness = _resolve_strictness(len(specs), body.strictness)
+            await _refuse_foreign_examples(db, body.dataset_id, specs)
             save_config = True
         else:
             cfg = (await db.execute(
@@ -340,11 +362,17 @@ async def regroup_custom(db: AsyncSession, body: ContentCustomRunRequest) -> Con
             if body.strictness is not None and body.strictness != cfg.strictness:
                 save_config = True
 
+        saved_note = ""
+        if save_config:
+            await _upsert_custom_config(db, body.dataset_id, specs, strictness)
+            await db.commit()
+            saved_note = " Your group settings were saved."
+
         ids, blobs, _, total = await _read_vectors(db, body.dataset_id)
         if len(ids) < content_grouping.MIN_CUSTOM_VECTORS:
             raise HTTPException(status_code=409, detail=(
                 f"None of the {total} images have a CLIP vector yet. "
-                "The Quality page's CLIP embeddings check adds them."))
+                f"The Quality page's CLIP embeddings check adds them.{saved_note}"))
 
         started = time.perf_counter()
         resolved = content_grouping.resolve_custom_specs(ids, specs)
@@ -357,7 +385,7 @@ async def regroup_custom(db: AsyncSession, body: ContentCustomRunRequest) -> Con
                     status_code=503,
                     detail=(
                         "Encoding CLIP match phrases requires PyTorch and open_clip. "
-                        "You can still group using example images alone."
+                        f"You can still group using example images alone.{saved_note}"
                     ),
                 )
             try:
@@ -365,7 +393,7 @@ async def regroup_custom(db: AsyncSession, body: ContentCustomRunRequest) -> Con
             except Exception as exc:
                 raise HTTPException(
                     status_code=503,
-                    detail=f"Failed to encode CLIP match phrases: {exc}",
+                    detail=f"Failed to encode CLIP match phrases ({exc}).{saved_note}",
                 ) from exc
             phrase_vecs = {p: encoded[i] for i, p in enumerate(unique_phrases)}
 
@@ -375,8 +403,6 @@ async def regroup_custom(db: AsyncSession, body: ContentCustomRunRequest) -> Con
         seconds = time.perf_counter() - started
         del blobs
 
-        if save_config:
-            await _upsert_custom_config(db, body.dataset_id, specs, strictness)
         await _write_grouping(
             db,
             dataset_id=body.dataset_id,

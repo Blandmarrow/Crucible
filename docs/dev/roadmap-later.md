@@ -170,3 +170,35 @@ photos, SFace separated each of six people perfectly from 1,500 others. On this
 dataset's anime frames it could not tell the characters apart, though YuNet still found
 the faces. The plan follows style similarity's two steps: store the face vectors in a
 scoring job, then run a fast pass against reference faces.
+
+## In-app onboarding guide and per-feature walkthroughs
+
+Proposed by the user on 2026-12-19 to make the app less intimidating for newcomers before
+advertising it more widely. Rather than a long mandatory first-launch tour that users skip
+and that breaks when controls move, the shape discussed has three light pieces:
+
+- **A short first-run workflow checklist (4–5 steps)** covering one real pass through the
+  app: Import, Score, Caption, Export, ideally with an optional tiny bundled sample dataset
+  so new users can try the flow before importing their own images.
+- **On-demand per-feature mini-guides**, triggered from a `?` control on each page (such as
+  Runs, Health, Versions, or ComfyUI) to explain that one feature in plain language or walk
+  through its controls when asked.
+- **Helpful empty states** across pages that have no data yet, pairing a short explanation
+  with one clear starting action.
+
+## Low-friction install (Pinokio script and portable release)
+
+Parked by the user on 2026-12-19 as a pre-advertising follow-up to remove the current
+setup barrier (Git, Python venv, CUDA PyTorch prompt, and Node 20.19+/22.12+).
+
+- **Pinokio script (`pinokio.json`):** Low barrier to publish (no core PR gate), gives
+  one-click installs across Windows/macOS/Linux and directory discovery with no code-signing
+  cost.
+- **Portable GitHub release archive (`.zip`/`.7z`):** Bundles portable Python and the
+  pre-built `frontend/dist` assets so Windows users can unzip and run `Crucible.bat`
+  without installing Node.js or Git, and without paying for a code-signed `.exe` installer
+  to avoid Windows SmartScreen warnings.
+- **Later options:** A **Stability Matrix** package PR (curated C# repo, good fit once
+  Crucible has broader adoption) or a **Docker** image for Linux/macOS and studio setups.
+  If a standalone `.exe` is ever desired, free signing options to look at are SignPath.io
+  (for qualifying open-source projects) or a free Microsoft Store MSIX package.

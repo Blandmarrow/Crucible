@@ -216,6 +216,12 @@ Each line links the record that holds the full text.
 - Let look-for's "not this" lower an image's CLIP rank, not only shape the question; to
   measure before building, raised by the user on 2026-12-18
   ([details](roadmap-later.md#not-this-in-the-look-for-ranking)).
+- In-app onboarding guide (short first-run workflow checklist, optional sample dataset, and
+  on-demand per-feature walkthroughs), parked by the user on 2026-12-19
+  ([details](roadmap-later.md#in-app-onboarding-guide-and-per-feature-walkthroughs)).
+- Low-friction install (Pinokio script, portable release without Node.js or Git, and
+  Stability Matrix later), parked by the user on 2026-12-19
+  ([details](roadmap-later.md#low-friction-install-pinokio-script-and-portable-release)).
 
 ## Landed
 

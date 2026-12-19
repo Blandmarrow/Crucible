@@ -35,7 +35,6 @@ import {
   setOnboardingDismissed,
   type OnboardingStepId,
 } from "../utils/onboarding";
-import { useCopyMode } from "../utils/copyReview";
 import { useJobStore } from "../store/jobStore";
 import { invalidateDatasetContentScope, DECLARED_CATEGORIES_QUERY_KEY } from "../constants/queryKeys";
 
@@ -135,7 +134,6 @@ export default function DatasetsPage() {
   const [deletingCategory, setDeletingCategory] = useState<string | null>(null);
 
   // ── First-run workflow checklist ──────────────────────────────────────────
-  const copyMode = useCopyMode();
   const [onboardingDismissed, setOnboardingDismissedState] = useState<boolean>(() => isOnboardingDismissed());
   const [onboardingReopened, setOnboardingReopened] = useState(false);
   const [onboardingSteps, setOnboardingSteps] = useState<Set<OnboardingStepId>>(() => getOnboardingDoneSteps());
@@ -166,13 +164,11 @@ export default function DatasetsPage() {
   useEffect(() => {
     if (categoriesFailed) {
       toast.error(
-        copyMode === "before"
-          ? "Couldn't load your empty categories. They aren't lost: reload to try again."
-          : "Could not load empty categories. Reload to try again.",
+        "Could not load empty categories. Reload to try again.",
         { id: "declared-categories" },
       );
     }
-  }, [categoriesFailed, copyMode]);
+  }, [categoriesFailed]);
 
   // ── New Category modal ────────────────────────────────────────────────────
   const [showCreateCategory, setShowCreateCategory] = useState(false);
@@ -1290,7 +1286,7 @@ export default function DatasetsPage() {
               />
             )}
 
-          {!isLoading && datasets.length === 0 && onboardingDismissed && !onboardingReopened && copyMode === "after" && (
+          {!isLoading && datasets.length === 0 && onboardingDismissed && !onboardingReopened && (
             <div className="panel" style={{ padding: "28px 24px", textAlign: "center", maxWidth: 460, margin: "24px auto" }}>
               <div style={{ fontWeight: 600, fontSize: 14, marginBottom: 6 }}>No datasets yet</div>
               <p style={{ margin: "0 0 16px", fontSize: 12.5, color: "var(--fg-mute)" }}>

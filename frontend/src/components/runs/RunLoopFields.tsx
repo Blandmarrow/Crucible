@@ -3,8 +3,6 @@ import type { ProviderOut } from "../../api/providers";
 import { FLAG_OPTIONS } from "../../constants/flags";
 import NumberField from "../common/NumberField";
 import ModelPicker from "../providers/ModelPicker";
-import CopySwap from "../common/CopySwap";
-import { useCopyMode } from "../../utils/copyReview";
 import type { GateForm, LoopForm, RewriteForm } from "./runLoopForms";
 
 /**
@@ -17,22 +15,13 @@ const clampInt = (lo: number, hi: number) => (n: number) => Math.min(hi, Math.ma
 export function RunLoopFields({ value, onChange, paidCap }: {
   value: LoopForm; onChange: (v: LoopForm) => void; paidCap: boolean;
 }) {
-  const copyMode = useCopyMode();
   const set = (patch: Partial<LoopForm>) => onChange({ ...value, ...patch });
-  const passesLbl = copyMode === "before" ? "Most passes" : "Max passes";
-  const imagesLbl = copyMode === "before" ? "Most images" : "Max images";
-  const minutesLbl = copyMode === "before" ? "Most minutes of work" : "Max runtime (min)";
-  const minutesAria = copyMode === "before" ? "Most minutes" : "Max runtime (min)";
-  const paidLbl = copyMode === "before" ? "Most paid LLM calls" : "Max paid LLM calls";
   return (
     <div className="form-row">
       <div className="lbl-col">
         <h4>Repeat</h4>
         <p>
-          <CopySwap
-            before="Run pass after pass until every folder holds its target of images that pass the gate. A folder with no gain in two passes is given up on."
-            after="Keep running passes until every folder reaches its target count of passing images. Folders with no progress for two passes are skipped."
-          />
+          Keep running passes until every folder reaches its target count of passing images. Folders with no progress for two passes are skipped.
         </p>
       </div>
       <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
@@ -42,26 +31,23 @@ export function RunLoopFields({ value, onChange, paidCap }: {
         </label>
         {value.on && (
           <div style={{ display: "grid", gridTemplateColumns: "auto 110px", gap: "6px 12px", alignItems: "center", maxWidth: 360 }}>
-            <span style={{ fontSize: 12.5 }}>{passesLbl}</span>
-            <NumberField className="input" value={value.maxPasses} clamp={clampInt(1, 50)} onCommit={(n) => set({ maxPasses: n })} aria-label={passesLbl} />
-            <span style={{ fontSize: 12.5 }}>{imagesLbl}</span>
-            <NumberField className="input" value={value.maxImages} clamp={clampInt(1, 100000)} onCommit={(n) => set({ maxImages: n })} aria-label={imagesLbl} />
-            <span style={{ fontSize: 12.5 }}>{minutesLbl}</span>
-            <NumberField className="input" value={value.maxMinutes} clamp={clampInt(1, 10080)} onCommit={(n) => set({ maxMinutes: n })} aria-label={minutesAria} />
+            <span style={{ fontSize: 12.5 }}>Max passes</span>
+            <NumberField className="input" value={value.maxPasses} clamp={clampInt(1, 50)} onCommit={(n) => set({ maxPasses: n })} aria-label="Max passes" />
+            <span style={{ fontSize: 12.5 }}>Max images</span>
+            <NumberField className="input" value={value.maxImages} clamp={clampInt(1, 100000)} onCommit={(n) => set({ maxImages: n })} aria-label="Max images" />
+            <span style={{ fontSize: 12.5 }}>Max runtime (min)</span>
+            <NumberField className="input" value={value.maxMinutes} clamp={clampInt(1, 10080)} onCommit={(n) => set({ maxMinutes: n })} aria-label="Max runtime (min)" />
             {paidCap && (
               <>
-                <span style={{ fontSize: 12.5 }} title="Rewrite requests and captioned images sent to a billed provider">{paidLbl}</span>
-                <NumberField className="input" value={value.maxPaidCalls} clamp={clampInt(1, 1000000)} onCommit={(n) => set({ maxPaidCalls: n })} aria-label={paidLbl} />
+                <span style={{ fontSize: 12.5 }} title="Rewrite requests and captioned images sent to a billed provider">Max paid LLM calls</span>
+                <NumberField className="input" value={value.maxPaidCalls} clamp={clampInt(1, 1000000)} onCommit={(n) => set({ maxPaidCalls: n })} aria-label="Max paid LLM calls" />
               </>
             )}
           </div>
         )}
         {value.on && (
           <span style={{ fontSize: 11.5, color: "var(--fg-mute)" }}>
-            <CopySwap
-              before={`Minutes count only time spent working, not time paused.${paidCap ? " A billed provider is in this run, so its calls are capped; when captioning is billed the cap must cover captioning every image." : ""}`}
-              after={`Runtime counts active work only (not paused time).${paidCap ? " Billed LLM calls are capped; if captioning uses a billed provider, leave enough room to caption all images." : ""}`}
-            />
+            Runtime counts active work only (not paused time).{paidCap ? " Billed LLM calls are capped; if captioning uses a billed provider, leave enough room to caption all images." : ""}
           </span>
         )}
       </div>
@@ -116,10 +102,7 @@ export function RunRewriteFields({ value, onChange, providers, scenarios }: {
       <div className="lbl-col">
         <h4>Rewrite</h4>
         <p>
-          <CopySwap
-            before="Each pass rewrites its new template prompts into prose before generating. Ticking a scenario here is the review the rewrite needs; a folder whose rewrite fails sits that pass out."
-            after="Rewrites new template prompts into prose before each pass generates. Only checked scenarios are rewritten; if a folder's rewrite fails, it is skipped for that pass."
-          />
+          Rewrites new template prompts into prose before each pass generates. Only checked scenarios are rewritten; if a folder's rewrite fails, it is skipped for that pass.
         </p>
       </div>
       <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>

@@ -32,13 +32,12 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-19, PR 1 built on feat/ui-copy-and-onboarding, awaiting in-app review)
+## Next session (updated 2026-12-19, PR 1 ready for merge on feat/ui-copy-and-onboarding)
 
-1. **Review & finish PR 1 on `feat/ui-copy-and-onboarding`**: user reviews the new `?` help
-   popovers (`HelpTip`, `PageGuide`), US-English UI/backend copy cleanup, and first-run
-   checklist (`GettingStartedCard`) using the temporary top-bar **Copy: Before | After**
-   toggle; apply any wording tweaks, strip the temporary toggle (`copyReview.ts`,
-   `CopySwap.tsx`, `TopBar.tsx` pill), re-run gates, and merge.
+1. **Merge PR 1 on `feat/ui-copy-and-onboarding`**: temporary Before/After toggle removed
+   and review fixes applied for the `?` help popovers (`HelpTip`, `PageGuide`), US-English
+   UI/backend copy cleanup, and first-run checklist (`GettingStartedCard`); ready to open
+   PR, verify CI, and merge.
 2. **PR 2 (after PR 1 merges)**: rewrite `README.md` workflow and `docs/*.md` in batches
    to match the finalized UI wording and consistent US-English voice (18 high-severity
    files first, plus remaining user docs).

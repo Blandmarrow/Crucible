@@ -73,10 +73,6 @@ provenance rules built on `licenses.py`), `docs/dev/video.md` (`media_types.py`)
 - `frontend/src/utils/download.ts` (`triggerDownload(content, filename, mime)`, which hands the viewer a file the page made, and `safeFilename`; used by the Stats page's CSVs and the Runs page's recipe export) → `docs/dev/comfyui/recipes.md` § The recipe bar.
 
 **`frontend/src/utils/clipboard.ts`** — `copyText(text): Promise<boolean>`, the one way this
-
-**`frontend/src/utils/keepScroll.ts`** — `keepScroll(el, fn)` runs `fn` and puts back the scroll of every scrolled ancestor of `el` and the page. Wrap DOM work on a text box that the browser answers by scrolling: measuring an auto-sized textarea at `height: auto` (which clamps a panel scrolled near its bottom), or `setSelectionRange` on a focused one. See `docs/dev/captioning/editor.md`.
-
-**`frontend/src/components/common/HelpTip.tsx` & `PageGuide.tsx`** — reusable `?` help popovers built on `frontend/src/hooks/useFixedPopover.ts` (`role="dialog"`, viewport-clamped `position: fixed`, Escape returns focus). Use `HelpTip` beside form controls for secondary explanations, and `PageGuide` in page headers for per-feature mini-guides (`frontend/src/constants/pageGuides.ts`). See `docs/dev/menus-popovers.md`.
 app writes to the clipboard. `navigator.clipboard` is `[SecureContext]`, so Chromium installs
 it on HTTPS, `localhost` and `127.0.0.1` and nowhere else — on `http://0.0.0.0:8000` or a LAN
 IP the object is simply absent and `navigator.clipboard.writeText(…)` throws a *synchronous*
@@ -94,6 +90,10 @@ access only, so the expression is `undefined` and `.then` on it throws. An eslin
 `frontend/src/` and points here. Four call sites: `CopyErrorsButton`, `GenerationMetadata`,
 `BooruPage`, `QualityPage`. See
 `docs/dev/postmortems/PM-024-non-secure-origin-stripped-browser-apis.md`.
+
+**`frontend/src/utils/keepScroll.ts`** — `keepScroll(el, fn)` runs `fn` and puts back the scroll of every scrolled ancestor of `el` and the page. Wrap DOM work on a text box that the browser answers by scrolling: measuring an auto-sized textarea at `height: auto` (which clamps a panel scrolled near its bottom), or `setSelectionRange` on a focused one. See `docs/dev/captioning/editor.md`.
+
+**`frontend/src/components/common/HelpTip.tsx` & `PageGuide.tsx`** — reusable `?` help popovers built on `frontend/src/hooks/useFixedPopover.ts` (`role="dialog"`, viewport-clamped `position: fixed`, capture-phase Escape returns focus). Use `HelpTip` beside form controls for secondary explanations, and `PageGuide` in page headers for per-feature mini-guides (`frontend/src/constants/pageGuides.ts`). See `docs/dev/menus-popovers.md`.
 
 **`frontend/src/constants/aestheticModels.ts`** — `AESTHETIC_MODELS` (the picker's option list) and `aestheticModelLabel(marker)`, the one place the `Image.aesthetic_model` markers are named on screen. Four surfaces read it — the Score images picker, the duplicates *Keep best* refusal, the Export mixed-model advisory and the Stats coverage breakdown — and the copies that would drift are the ones inside warnings nobody reads until images have already been deleted. The marker set is **open** (a future learned head writes `head:{uuid}`), so `aestheticModelLabel` returns an unrecognised marker verbatim rather than swallowing it. See `docs/dev/quality/aesthetic-model.md`.
 

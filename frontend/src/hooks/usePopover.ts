@@ -27,7 +27,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
  * ancestor renders inline instead of absolutely — see `LabelPicker`'s
  * `placement` prop.
  */
-export function usePopover<T extends HTMLElement = HTMLDivElement>() {
+export function usePopover<T extends HTMLElement = HTMLDivElement>(
+  { captureEscape = false }: { captureEscape?: boolean } = {},
+) {
   const [open, setOpen] = useState(false);
   const anchorRef = useRef<T>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -48,12 +50,12 @@ export function usePopover<T extends HTMLElement = HTMLDivElement>() {
       close(true);
     };
     document.addEventListener("mousedown", onDown);
-    document.addEventListener("keydown", onKey);
+    document.addEventListener("keydown", onKey, captureEscape);
     return () => {
       document.removeEventListener("mousedown", onDown);
-      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("keydown", onKey, captureEscape);
     };
-  }, [open, close]);
+  }, [open, close, captureEscape]);
 
   return { open, setOpen, anchorRef, triggerRef };
 }

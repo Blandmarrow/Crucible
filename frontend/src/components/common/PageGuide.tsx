@@ -2,7 +2,6 @@ import type { ReactNode } from "react";
 import { HelpCircle, X } from "lucide-react";
 import { useFixedPopover } from "../../hooks/useFixedPopover";
 import { PAGE_GUIDES, type PageGuideKey } from "../../constants/pageGuides";
-import { useCopyMode } from "../../utils/copyReview";
 
 interface PageGuideProps {
   page: PageGuideKey;
@@ -15,12 +14,9 @@ interface PageGuideProps {
  * current feature page. Non-modal (`role="dialog"`), Escape returns focus.
  */
 export default function PageGuide({ page, footer }: PageGuideProps) {
-  const mode = useCopyMode();
   const guide = PAGE_GUIDES[page];
   const { open, setOpen, anchorRef, triggerRef, panelRef, panelStyle } =
     useFixedPopover<HTMLSpanElement>({ align: "right", width: 350 });
-
-  if (mode === "before") return null;
 
   return (
     <span ref={anchorRef} style={{ position: "relative", display: "inline-flex" }}>

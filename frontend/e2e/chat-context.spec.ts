@@ -44,7 +44,7 @@ test('analyst chat: the context meter warns, and an overflow is named', async ({
     await settings.getByRole('button', { name: 'LLM Providers', exact: true }).click()
     await settings.getByText(name).first().locator('xpath=ancestor::*[.//button[normalize-space()="Edit"]][1]')
       .getByRole('button', { name: 'Edit', exact: true }).click()
-    const field = settings.getByLabel('Context size')
+    const field = settings.getByLabel('Context size', { exact: true })
     await expect(field).toHaveValue('0')
     await field.fill(String(size))
     await field.blur()

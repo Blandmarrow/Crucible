@@ -28,7 +28,6 @@ export interface StyleModeDef {
   value: StyleMode;
   label: string;
   desc: string;
-  beforeDesc: string;
 }
 
 /** In picker order. */
@@ -37,19 +36,16 @@ export const STYLE_MODES: StyleModeDef[] = [
     value: "clip",
     label: "CLIP",
     desc: "Focuses on lighting, palette, and overall look. Best when style is strongly color-driven.",
-    beforeDesc: "Matches on lighting and palette — the closest of the three to \"looks like these references\". Strong on some reference sets and weak on others, more so than the DINOv2 modes.",
   },
   {
     value: "dino",
     label: "DINOv2",
     desc: "Steadier across varied references. Focuses more on subject and framing than palette.",
-    beforeDesc: "Spends a wider numeric range, and leans toward subject and framing rather than palette. Steadier than CLIP across different reference sets.",
   },
   {
     value: "combined",
     label: "CLIP + DINOv2",
     desc: "Blends 30% CLIP and 70% DINOv2 (layer 7 default). Most reliable across varied references.",
-    beforeDesc: "0.30 × CLIP + 0.70 × DINOv2, on layer 7 by default. The most reliable of the three across varied references — CLIP and DINOv2 are the pair that genuinely disagree, so blending them is worth more than either alone.",
   },
 ];
 
@@ -57,18 +53,12 @@ export const STYLE_MODES: StyleModeDef[] = [
 export const STYLE_MODE_NOTE =
   "Requires embeddings first. Each run overwrites previous style scores for the images it covers.";
 
-export const STYLE_MODE_NOTE_BEFORE =
-  "All modes require embeddings computed first. Scores from different modes, layers or blend weights are not comparable — a run overwrites the previous one for every image it covers, and the image detail page names what produced the score you are looking at.";
-
 export const STYLE_MODE_TIP =
   "Scores from different modes, layers, or blend weights are not directly comparable. The Image Detail page shows which mode and references produced each image's current score.";
 
 /** Concise inline hint under the per-layer picker. */
 export const DINO_LAYER_NOTE =
   "Middle layers (5–7) separate visual style best; deeper layers (9–10) lean toward subject and scene.";
-
-export const DINO_LAYER_NOTE_BEFORE =
-  "Low layers score almost every image alike; the middle of the stack separates styles best — layer 7 is the default and the last layer is measurably the weakest, so raw score range is a poor guide to which layer to use. Deeper layers lean further toward subject and framing over how an image is drawn: try 5–6 to weight the look more heavily, 9–10 to find more of the same scene. \"All layers\" scores each layer independently and stores the breakdown for the image detail view.";
 
 export const DINO_LAYER_TIP =
   "Low layers (1–4) score most images similarly, and the final layer separates style poorly. Try layers 5–6 to weight artistic look more heavily, or 9–10 to match similar scenes. \"All layers\" stores a per-layer breakdown on Image Detail. Numbered layers and All layers require DINOv2 per-layer embeddings; Final embedding uses standard DINOv2 embeddings.";

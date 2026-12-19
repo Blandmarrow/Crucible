@@ -33,10 +33,8 @@ import VisionCheck from "../components/providers/VisionCheck";
 import OtherModelsChecked from "../components/providers/OtherModelsChecked";
 import { LOGPROBS_VERDICT, VISION_VERDICT } from "../components/providers/probeVerdicts";
 import LabelsPanel from "../components/settings/LabelsPanel";
-import CopySwap from "../components/common/CopySwap";
 import HelpTip from "../components/common/HelpTip";
 import PageGuide from "../components/common/PageGuide";
-import { useCopyMode } from "../utils/copyReview";
 import AnalystPanel from "../components/settings/AnalystPanel";
 import SecretField from "../components/settings/SecretField";
 import SynonymsSetting from "../components/settings/SynonymsSetting";
@@ -71,7 +69,6 @@ interface ThresholdField {
   key: keyof Thresholds;
   label: string;
   description: string;
-  beforeDescription: string;
   tip?: string;
   step: string;
   min: string;
@@ -83,7 +80,6 @@ const FIELDS: ThresholdField[] = [
     key: "blur_threshold",
     label: "Blur threshold",
     description: "Flags images below this sharpness value as blurry. Higher = stricter.",
-    beforeDescription: "Laplacian variance — images below this value are flagged as blurry. Higher = stricter.",
     tip: "Measured with Laplacian variance. Higher values flag slightly softer images as blurry.",
     step: "1",
     min: "0",
@@ -92,7 +88,6 @@ const FIELDS: ThresholdField[] = [
     key: "noise_threshold",
     label: "Noise threshold",
     description: "Flags images above this grain level as noisy. Lower = stricter.",
-    beforeDescription: "Smooth-region std dev — images above this value are flagged as noisy. Lower = stricter.",
     tip: "Measured from standard deviation in smooth regions of the image.",
     step: "0.1",
     min: "0",
@@ -101,7 +96,6 @@ const FIELDS: ThresholdField[] = [
     key: "uniformity_threshold",
     label: "Uniformity threshold",
     description: "Flags flat or near-blank images below this contrast value. Higher = stricter.",
-    beforeDescription: "Grayscale std dev — images below this value are flagged as near-uniform. Higher = stricter.",
     tip: "Measured from grayscale standard deviation. Useful for catching blank frames or solid-color renders.",
     step: "0.1",
     min: "0",
@@ -110,7 +104,6 @@ const FIELDS: ThresholdField[] = [
     key: "duplicate_threshold",
     label: "Duplicate threshold",
     description: "Groups images within this visual distance as duplicates. Lower = stricter.",
-    beforeDescription: "pHash Hamming distance — images within this distance are considered duplicates. Lower = stricter.",
     tip: "Measured with perceptual hash (pHash) Hamming distance. Smaller values require closer matches.",
     step: "1",
     min: "1",
@@ -119,7 +112,6 @@ const FIELDS: ThresholdField[] = [
     key: "watermark_threshold",
     label: "Watermark threshold",
     description: "Flags images at or above this confidence (0–1) as watermarked. Lower = stricter.",
-    beforeDescription: "CLIP zero-shot probability (0–1) — images at or above this score are flagged as watermarked. Lower = stricter.",
     tip: "Scored using CLIP zero-shot classification.",
     step: "0.01",
     min: "0.01",
@@ -129,7 +121,6 @@ const FIELDS: ThresholdField[] = [
     key: "nsfw_threshold",
     label: "NSFW threshold",
     description: "Flags images at or above this confidence (0–1) as NSFW. Lower = stricter.",
-    beforeDescription: "Marqo classifier probability (0–1) — images at or above this score are flagged as NSFW. Lower = stricter.",
     tip: "Scored using the Marqo NSFW image classifier.",
     step: "0.01",
     min: "0.01",
@@ -139,7 +130,6 @@ const FIELDS: ThresholdField[] = [
     key: "gdino_threshold",
     label: "DINO box confidence",
     description: "Minimum confidence (0–1) for a Grounding DINO box sent to SAM 2. Higher = fewer, tighter boxes.",
-    beforeDescription: "Grounding DINO minimum confidence (0–1) for a detected box to be passed to SAM2. Lower = more detections (noisier); higher = fewer but more precise boxes.",
     step: "0.01",
     min: "0.01",
     max: "1",
@@ -148,7 +138,6 @@ const FIELDS: ThresholdField[] = [
     key: "sam3_threshold",
     label: "SAM 3 confidence",
     description: "Minimum confidence (0–1) to keep a SAM 3 mask. Higher = fewer, tighter masks.",
-    beforeDescription: "SAM 3 minimum confidence (0–1) for a segmented instance to be kept. Lower = more masks (noisier); higher = fewer but more precise masks.",
     step: "0.01",
     min: "0.01",
     max: "1",
@@ -487,7 +476,6 @@ export default function SettingsPage() {
     }
   }
 
-  const copyMode = useCopyMode();
   return (
     <div style={{ padding: "28px 32px", maxWidth: 980 }}>
       <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 12, marginBottom: 20 }}>
@@ -666,10 +654,7 @@ export default function SettingsPage() {
                       mutation.mutate({ llm_gpu_handoff: next });
                     }}
                   />
-                  <CopySwap
-                    before="Unload a local Strata server while ComfyUI generates"
-                    after="Unload local Strata server before ComfyUI generates"
-                  />
+                  Unload local Strata server before ComfyUI generates
                 </label>
                 <HelpTip label="About Strata GPU handoff" title="Strata GPU handoff">
                   Applies only if you run a local Strata LLM server on the same GPU as ComfyUI.
@@ -679,10 +664,7 @@ export default function SettingsPage() {
                 </HelpTip>
               </div>
               <p style={{ fontSize: 12, color: "var(--fg-mute)", margin: "6px 0 0 24px" }}>
-                <CopySwap
-                  before="For a graphics card too small for both. Before every generation, a Strata LLM server on this machine drops its model from the GPU; the next caption or prompt request loads it again by itself, which takes about a minute. Leave it off when your card has room for both."
-                  after="Frees GPU memory from a local Strata LLM server before ComfyUI runs. Leave off if your GPU fits both."
-                />
+                Frees GPU memory from a local Strata LLM server before ComfyUI runs. Leave off if your GPU fits both.
               </p>
             </div>
           </div>
@@ -767,10 +749,7 @@ export default function SettingsPage() {
             <div>
               <div style={{ fontWeight: 500, fontSize: 13, marginBottom: 6 }}>License badge on cards</div>
               <p style={{ fontSize: 12, color: "var(--fg-mute)", margin: "0 0 10px" }}>
-                <CopySwap
-                  before='Deliberately not one of the "Gallery defaults" below: this is a global display setting that applies immediately to every open gallery, and the gallery toolbar&apos;s reset button does not clear it.'
-                  after="Global display toggle. Applies right away to every open gallery."
-                />
+                Global display toggle. Applies right away to every open gallery.
               </p>
               <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12.5 }}>
                 <input
@@ -796,10 +775,7 @@ export default function SettingsPage() {
                 </HelpTip>
               </div>
               <p style={{ fontSize: 12, color: "var(--fg-mute)", margin: "0 0 10px" }}>
-                <CopySwap
-                  before="A thin bar under each thumbnail showing where that image's style-similarity score falls within this dataset's own scores. The raw score is a cosine whose scale depends on which embedding model produced it, so a percentile is the only reading that means the same thing in every mode. Images with no style score show nothing, and switching this off stops the gallery asking for the distribution at all."
-                  after="Shows a thin bar under each thumbnail indicating its relative style-match rank within the dataset."
-                />
+                Shows a thin bar under each thumbnail indicating its relative style-match rank within the dataset.
               </p>
               <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12.5 }} data-testid="style-meter-toggle">
                 <input
@@ -1047,9 +1023,9 @@ export default function SettingsPage() {
               <RadioGroup
                 name="theme"
                 options={[
-                  { value: "dark", label: "Dark", desc: copyMode === "before" ? "The default." : "Default dark theme." },
-                  { value: "light", label: "Light", desc: copyMode === "before" ? "A low-glare grey, so the page does not compete with your images." : "Low-glare neutral gray for bright rooms." },
-                  { value: "system", label: "Match system", desc: copyMode === "before" ? "Follows your computer's light or dark setting, and switches when it does." : "Follows your operating system appearance." },
+                  { value: "dark", label: "Dark", desc: "Default dark theme." },
+                  { value: "light", label: "Light", desc: "Low-glare neutral gray for bright rooms." },
+                  { value: "system", label: "Match system", desc: "Follows your operating system appearance." },
                 ]}
                 value={themePref}
                 onChange={(v) => {
@@ -1149,49 +1125,43 @@ export default function SettingsPage() {
                       )}
                     </div>
                     <p style={{ fontSize: 12, color: "var(--fg-mute)", margin: 0, paddingLeft: 192 }}>
-                      {copyMode === "before" ? field.beforeDescription : field.description}
+                      {field.description}
                     </p>
                   </div>
                 ))}
 
                 <div>
                   <div style={{ fontWeight: 500, fontSize: 13, marginBottom: 10 }}>Model memory</div>
-                  <label style={{ display: "flex", alignItems: "flex-start", gap: 10, cursor: "pointer" }}>
-                    <input
-                      type="checkbox"
-                      className="checkbox"
-                      style={{ marginTop: 2 }}
-                      checked={form.auto_unload_after_scoring}
-                      // Save-gated, unlike the Gallery tab's `auto_rescan_on_open`
-                      // toggle it otherwise resembles: this tab *has* a Save button,
-                      // and an inline `mutation.mutate` here invalidates
-                      // ["settings","thresholds"], whose refetch re-runs `setForm`
-                      // and silently discards every unsaved threshold edit beside
-                      // it. Do not "restore consistency" by auto-saving this one.
-                      onChange={(e) =>
-                        setForm((prev) => ({
-                          ...prev,
-                          auto_unload_after_scoring: e.target.checked,
-                        }))
-                      }
-                    />
-                    <div>
-                      <div style={{ fontSize: 13 }}>
-                        Unload scoring models when a run finishes
-                        <HelpTip label="About unloading scoring models" title="Unload scoring models">
-                          Frees VRAM used by aesthetic, DINOv2, and NSFW models as soon as a scoring
-                          job ends, cancels, or fails. Captioning and detection models stay loaded.
-                          Turn off if you re-score repeatedly and want to skip reload time.
-                        </HelpTip>
-                      </div>
-                      <p style={{ fontSize: 12, color: "var(--fg-mute)", margin: "2px 0 0" }}>
-                        <CopySwap
-                          before="Free the VRAM held by the aesthetic, DINOv2 and NSFW models as soon as a scoring run ends, cancels or fails. Only the models that run loaded are freed — a captioning or detection model stays put. On by default; turn it off to re-score repeatedly without paying the reload."
-                          after="Frees GPU memory used by scoring models after each run. Turn off to avoid reloading between runs."
-                        />
-                      </p>
-                    </div>
-                  </label>
+                  <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                    <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, cursor: "pointer" }}>
+                      <input
+                        type="checkbox"
+                        className="checkbox"
+                        checked={form.auto_unload_after_scoring}
+                        // Save-gated, unlike the Gallery tab's `auto_rescan_on_open`
+                        // toggle it otherwise resembles: this tab *has* a Save button,
+                        // and an inline `mutation.mutate` here invalidates
+                        // ["settings","thresholds"], whose refetch re-runs `setForm`
+                        // and silently discards every unsaved threshold edit beside
+                        // it. Do not "restore consistency" by auto-saving this one.
+                        onChange={(e) =>
+                          setForm((prev) => ({
+                            ...prev,
+                            auto_unload_after_scoring: e.target.checked,
+                          }))
+                        }
+                      />
+                      Unload scoring models when a run finishes
+                    </label>
+                    <HelpTip label="About unloading scoring models" title="Unload scoring models">
+                      Frees VRAM used by aesthetic, DINOv2, and NSFW models as soon as a scoring
+                      job ends, cancels, or fails. Captioning and detection models stay loaded.
+                      Turn off if you re-score repeatedly and want to skip reload time.
+                    </HelpTip>
+                  </div>
+                  <p style={{ fontSize: 12, color: "var(--fg-mute)", margin: "4px 0 0 22px" }}>
+                    Frees GPU memory used by scoring models after each run. Turn off to avoid reloading between runs.
+                  </p>
                 </div>
 
                 <p style={{
@@ -1241,10 +1211,7 @@ export default function SettingsPage() {
                   />
                   {thresholds && thresholds.versioning_mode !== "off" && form.versioning_mode === "off" && (
                     <p style={{ fontSize: 12, color: "var(--warn)", marginTop: 10, marginBottom: 0 }}>
-                      <CopySwap
-                        before="Switching to Off preserves existing snapshots and the object store, but no new backups will be taken."
-                        after="Existing snapshots and backups are kept, but no new backups will be saved."
-                      />
+                      Existing snapshots and backups are kept, but no new backups will be saved.
                     </p>
                   )}
                 </div>
@@ -1402,10 +1369,7 @@ export default function SettingsPage() {
                     <div style={{ minWidth: 120 }}>
                       <label style={{ fontSize: 12.5 }}>Max image size</label>
                       <p style={{ fontSize: 11, color: "var(--fg-mute)", margin: "2px 0 0" }}>
-                        <CopySwap
-                          before="Long edge the image is JPEG-encoded to before being sent. There is no upper limit — set whatever the provider accepts. Minimum 128."
-                          after="Resizes the longest edge (JPEG) before sending. Min 128 px; no upper limit."
-                        />
+                        Resizes the longest edge (JPEG) before sending. Min 128 px; no upper limit.
                       </p>
                     </div>
                     <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
@@ -1430,10 +1394,7 @@ export default function SettingsPage() {
                     <div style={{ minWidth: 120 }}>
                       <label style={{ fontSize: 12.5 }}>Max tokens</label>
                       <p style={{ fontSize: 11, color: "var(--fg-mute)", margin: "2px 0 0" }}>
-                        <CopySwap
-                          before="Increase for reasoning models (Gemma 4, QwQ, DeepSeek-R1) which use extra tokens for thinking. There is no upper limit — set whatever the model allows."
-                          after="Max output tokens per reply. Raise for reasoning models that spend tokens on thinking."
-                        />
+                        Max output tokens per reply. Raise for reasoning models that spend tokens on thinking.
                       </p>
                     </div>
                     <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
@@ -1461,10 +1422,7 @@ export default function SettingsPage() {
                         </HelpTip>
                       </div>
                       <p style={{ fontSize: 11, color: "var(--fg-mute)", margin: "2px 0 0" }}>
-                        <CopySwap
-                          before="How many tokens one request may hold, for the analyst chat's context meter. 0 asks the server, which works for llama.cpp, Strata and a loaded LM Studio model. Most remote APIs and Ollama say nothing, so type the model's size here. At least 512."
-                          after="Max request tokens for the analyst context meter. Use 0 to auto-detect, or enter a size (min 512)."
-                        />
+                        Max request tokens for the analyst context meter. Use 0 to auto-detect, or enter a size (min 512).
                       </p>
                     </div>
                     <div style={{ display: "grid", gap: 4 }}>
@@ -1499,10 +1457,7 @@ export default function SettingsPage() {
                         </HelpTip>
                       </div>
                       <p style={{ fontSize: 11, color: "var(--fg-mute)", margin: "2px 0 0" }}>
-                        <CopySwap
-                          before={<>Seconds to wait for one response — one attempt, not a retried one. A slow local reasoning model on a large image can exceed the 300 s default. Also bounds <strong>Stop</strong>: stopping a captioning run sends no new request but waits out the requests in flight. 10–3600.</>}
-                          after="Max seconds to wait for a single response (10–3600)."
-                        />
+                        Max seconds to wait for a single response (10–3600).
                       </p>
                     </div>
                     <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
@@ -1521,10 +1476,7 @@ export default function SettingsPage() {
                     <div style={{ minWidth: 120 }}>
                       <label style={{ fontSize: 12.5 }}>Max concurrent requests</label>
                       <p style={{ fontSize: 11, color: "var(--fg-mute)", margin: "2px 0 0" }}>
-                        <CopySwap
-                          before="How many images to send at once. Match your server's parallel slots; extra requests wait in its queue and that wait counts against Timeout. 1–16."
-                          after="Images sent in parallel (1–16). Match your server's parallel slots."
-                        />
+                        Images sent in parallel (1–16). Match your server's parallel slots.
                       </p>
                     </div>
                     <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
@@ -1546,10 +1498,7 @@ export default function SettingsPage() {
                         checked={providerForm.billed ?? providerUrlIsRemote(providerForm.base_url)}
                         onChange={(e) => setProviderForm((f) => ({ ...f, billed: e.target.checked }))}
                       />
-                      <CopySwap
-                        before="Billed — counts toward an automated run's paid-call cap"
-                        after="Billed provider (applies paid-call caps and token budgets)"
-                      />
+                      Billed provider (applies paid-call caps and token budgets)
                     </label>
                   </div>
                   {/* Untouched (send_images undefined) is not sent: see handleSaveProvider. */}
@@ -1561,16 +1510,10 @@ export default function SettingsPage() {
                         checked={sendImagesShown()}
                         onChange={(e) => setProviderForm((f) => ({ ...f, send_images: e.target.checked }))}
                       />
-                      <CopySwap
-                        before="Send images — lets the caption check and the analyst chat send this provider your images"
-                        after="Allow sending images in Analyst chat and Caption check"
-                      />
+                      Allow sending images in Analyst chat and Caption check
                     </label>
                     <span style={{ fontSize: 11.5, color: "var(--fg-dim)" }}>
-                      <CopySwap
-                        before="On by default for a server on this machine, off for a remote one. Captioning is not covered by it: it sends images to whichever provider you pick there."
-                        after="On by default for local servers, off for remote APIs. Does not affect batch Captioning."
-                      />
+                      On by default for local servers, off for remote APIs. Does not affect batch Captioning.
                     </span>
                   </div>
                   <div style={{ display: "flex", gap: 8, marginTop: 4 }}>

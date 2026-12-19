@@ -4,7 +4,6 @@ import { imagesApi } from "../../api/images";
 import { imagesReasonWords } from "./imagesReason";
 import ToolCheck from "../providers/ToolCheck";
 import VisionCheck from "../providers/VisionCheck";
-import CopySwap from "../common/CopySwap";
 import type { ProviderOut } from "../../api/providers";
 import {
   PRIVACY_CATEGORIES,
@@ -164,25 +163,12 @@ export default function ContextDialog({ chat, preview, loading, busy, provider, 
       {preview && (
         <p style={{ fontSize: 12, color: "var(--fg-mute)", margin: "0 0 8px" }} data-testid="context-tools">
           {preview.manifest.tools_offered?.length ? (
-            <CopySwap
-              before={
-                <>
-                  Tools it may call: <span className="mono">{preview.manifest.tools_offered.join(", ")}</span>. A
-                  tool's result is held to the boxes above too, and shown under the reply that asked for it.
-                </>
-              }
-              after={
-                <>
-                  Enabled tools: <span className="mono">{preview.manifest.tools_offered.join(", ")}</span>. Tool
-                  results follow the privacy checkboxes above and appear under each reply.
-                </>
-              }
-            />
+            <>
+              Enabled tools: <span className="mono">{preview.manifest.tools_offered.join(", ")}</span>. Tool
+              results follow the privacy checkboxes above and appear under each reply.
+            </>
           ) : (
-            <CopySwap
-              before="No tools: this chat's model has not passed the check below, or the boxes above allow none."
-              after="No tools enabled. Either this model has not passed the tool check below, or the checkboxes above block all tools."
-            />
+            "No tools enabled. Either this model has not passed the tool check below, or the checkboxes above block all tools."
           )}
         </p>
       )}
@@ -204,12 +190,9 @@ export default function ContextDialog({ chat, preview, loading, busy, provider, 
           History: {preview.manifest.history_messages} message{preview.manifest.history_messages === 1 ? "" : "s"}
           {historySize(preview.manifest, preview.context?.window)}
           {preview.manifest.history_dropped ? `, ${preview.manifest.history_dropped} older omitted for length` : ""}
-          {preview.manifest.history_withheld ? (
-            <CopySwap
-              before={`, ${preview.manifest.history_withheld} earlier repl${preview.manifest.history_withheld === 1 ? "y" : "ies"} withheld because they saw something now off`}
-              after={`, ${preview.manifest.history_withheld} earlier repl${preview.manifest.history_withheld === 1 ? "y" : "ies"} withheld due to stricter privacy settings`}
-            />
-          ) : null}
+          {preview.manifest.history_withheld
+            ? `, ${preview.manifest.history_withheld} earlier repl${preview.manifest.history_withheld === 1 ? "y" : "ies"} withheld due to stricter privacy settings`
+            : ""}
           .
         </p>
       )}

@@ -15,16 +15,14 @@ import { useJobStore } from "../store/jobStore";
 import StyleReferencePicker from "../components/quality/StyleReferencePicker";
 import { DINO_LAYER_LABELS } from "../constants/dinoLabels";
 import {
-  STYLE_MODES, STYLE_MODE_NOTE, STYLE_MODE_NOTE_BEFORE, STYLE_MODE_TIP,
-  DINO_LAYER_NOTE, DINO_LAYER_NOTE_BEFORE, DINO_LAYER_TIP,
+  STYLE_MODES, STYLE_MODE_NOTE, STYLE_MODE_TIP,
+  DINO_LAYER_NOTE, DINO_LAYER_TIP,
   styleModeLabel, normalizeDinoLayer,
   describeEmbeddingGap, DEFAULT_DINO_LAYER, styleRunMessage, type StyleMode, type DinoLayerChoice,
 } from "../constants/styleModes";
 import { AESTHETIC_MODELS, aestheticModelLabel, type AestheticModel } from "../constants/aestheticModels";
-import CopySwap from "../components/common/CopySwap";
 import HelpTip from "../components/common/HelpTip";
 import PageGuide from "../components/common/PageGuide";
-import { useCopyMode } from "../utils/copyReview";
 import { markOnboardingStep } from "../utils/onboarding";
 import { QUALITY_WORKFLOW_KEY, QUALITY_FILTERS_PREFIX } from "../constants/storage";
 import { loadPersisted, clearPersisted, datasetScopedKey } from "../utils/persistentState";
@@ -267,17 +265,16 @@ const QUALITY_FILTERS_DEFAULTS: QualityFilters = {
 const SCORING_OPTIONS = [
   // No model in the label: the producer is a choice now, made in the sub-row
   // below the grid rather than baked into the checkbox's name.
-  { key: "aesthetic", label: "Aesthetic score", desc: "Rates visual appeal on a 1–10 scale.", beforeDesc: "Learned aesthetic predictor (1–10). Trained on human ratings.", vram: "GPU · 2.1 GB" },
-  { key: "technical", label: "Technical · OpenCV", desc: "Blur, noise, flat images, color, brightness, and near-duplicates.", beforeDesc: "Blur, noise, near-uniform, color, saturation, brightness, pHash duplicates.", vram: "CPU only" },
-  { key: "watermark", label: "Watermark detection", desc: "Flags text overlays and logos using CLIP.", beforeDesc: "CLIP zero-shot classification for text overlays and logos.", vram: "GPU · 2.1 GB" },
-  { key: "embeddings", label: "Style embeddings · CLIP", desc: "Required for CLIP or blended style similarity.", beforeDesc: "Required for the style-similarity workflow below.", vram: "GPU · 2.1 GB" },
-  { key: "dino", label: "DINOv2 embeddings", desc: "Object-aware embeddings for DINOv2 or blended style similarity.", beforeDesc: "Object-aware embedding. Can be used alone or alongside CLIP for style similarity.", vram: "GPU · 1.2 GB" },
-  { key: "dino_layers", label: "DINOv2 per-layer embeds", desc: "Stores all 12 layer vectors so you can choose a specific layer for style matching.", beforeDesc: "Stores all 12 transformer layer CLS tokens. Enables per-layer style similarity.", vram: "GPU · 1.2 GB" },
-  { key: "nsfw", label: "NSFW detection · Marqo", desc: "Flags explicit images using the Marqo NSFW classifier.", beforeDesc: "ViT classifier (Marqo/nsfw-image-detection-384) — sets the is_nsfw quality flag.", vram: "GPU · 1.0 GB" },
+  { key: "aesthetic", label: "Aesthetic score", desc: "Rates visual appeal on a 1–10 scale.", vram: "GPU · 2.1 GB" },
+  { key: "technical", label: "Technical · OpenCV", desc: "Blur, noise, flat images, color, brightness, and near-duplicates.", vram: "CPU only" },
+  { key: "watermark", label: "Watermark detection", desc: "Flags text overlays and logos using CLIP.", vram: "GPU · 2.1 GB" },
+  { key: "embeddings", label: "Style embeddings · CLIP", desc: "Required for CLIP or blended style similarity.", vram: "GPU · 2.1 GB" },
+  { key: "dino", label: "DINOv2 embeddings", desc: "Object-aware embeddings for DINOv2 or blended style similarity.", vram: "GPU · 1.2 GB" },
+  { key: "dino_layers", label: "DINOv2 per-layer embeds", desc: "Stores all 12 layer vectors so you can choose a specific layer for style matching.", vram: "GPU · 1.2 GB" },
+  { key: "nsfw", label: "NSFW detection · Marqo", desc: "Flags explicit images using the Marqo NSFW classifier.", vram: "GPU · 1.0 GB" },
 ];
 
 export default function QualityPage() {
-  const copyMode = useCopyMode();
   const datasetId = usePaneDatasetId();
   const qc = useQueryClient();
   const openBeside = useOpenBeside();
@@ -857,11 +854,7 @@ export default function QualityPage() {
             className="btn"
             onClick={() => scoreMutation.mutate({ onlyUnscored: true })}
             disabled={isRunning}
-            title={
-              copyMode === "before"
-                ? "Runs the ticked checks only on images that are missing that check's result or are marked stale. Use it to finish a run that stopped partway."
-                : "Score only images missing results or marked stale"
-            }
+            title="Score only images missing results or marked stale"
           >
             Score what's missing
           </button>
@@ -884,7 +877,7 @@ export default function QualityPage() {
                   <input type="checkbox" className="checkbox" checked={checked} onChange={(e) => setChecked(e.target.checked)} style={{ marginRight: 4 }} />
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <div className="mr-name">{opt.label}</div>
-                    <div className="mr-desc">{copyMode === "before" ? opt.beforeDesc : opt.desc}</div>
+                    <div className="mr-desc">{opt.desc}</div>
                   </div>
                   <span className="mr-vram">{opt.vram}</span>
                 </label>
@@ -913,21 +906,8 @@ export default function QualityPage() {
               <div style={{ flex: 1, minWidth: 240 }}>
                 <div className="mr-name">Aesthetic model</div>
                 <div className="mr-desc">
-                  <CopySwap
-                    before={
-                      <>
-                        {AESTHETIC_MODELS.find((m) => m.value === aestheticModel)?.beforeDesc}
-                        {" "}The two scales are <strong>not</strong> comparable — every score is
-                        stored with the model that made it.
-                      </>
-                    }
-                    after={
-                      <>
-                        {AESTHETIC_MODELS.find((m) => m.value === aestheticModel)?.desc}
-                        {" "}Scales are not directly comparable between models.
-                      </>
-                    }
-                  />
+                  {AESTHETIC_MODELS.find((m) => m.value === aestheticModel)?.desc}
+                  {" "}Scales are not directly comparable between models.
                 </div>
               </div>
               <select
@@ -967,11 +947,7 @@ export default function QualityPage() {
                   className="btn sm"
                   disabled={isRunning}
                   onClick={() => scoreMutation.mutate({ onlyMismatched: true })}
-                  title={
-                    copyMode === "before"
-                      ? `Re-scores only the ${mismatchedCount} image${mismatchedCount === 1 ? "" : "s"} in this scope scored by a different model. Never-scored images are not included — use Run scoring for those.`
-                      : `Re-score the ${mismatchedCount} image${mismatchedCount === 1 ? "" : "s"} scored by a different model (skips unscored images)`
-                  }
+                  title={`Re-score the ${mismatchedCount} image${mismatchedCount === 1 ? "" : "s"} scored by a different model (skips unscored images)`}
                 >
                   Re-score {mismatchedCount} with {AESTHETIC_MODELS.find((m) => m.value === aestheticModel)?.label}
                 </button>
@@ -1023,10 +999,7 @@ export default function QualityPage() {
                   </HelpTip>
                 </h4>
                 <p>
-                  <CopySwap
-                    before={`${STYLE_MODES.find((m) => m.value === embeddingType)?.beforeDesc ?? ""} ${STYLE_MODE_NOTE_BEFORE}`}
-                    after={`${STYLE_MODES.find((m) => m.value === embeddingType)?.desc ?? ""} ${STYLE_MODE_NOTE}`}
-                  />
+                  {`${STYLE_MODES.find((m) => m.value === embeddingType)?.desc ?? ""} ${STYLE_MODE_NOTE}`}
                 </p>
               </div>
               <div className="row-flex">
@@ -1036,7 +1009,7 @@ export default function QualityPage() {
                     className={`btn sm${embeddingType === m.value ? " primary" : ""}`}
                     onClick={() => setEmbeddingType(m.value)}
                     disabled={m.value !== "clip" && externalRefFiles.length > 0}
-                    title={copyMode === "before" ? m.beforeDesc : m.desc}
+                    title={m.desc}
                   >
                     {m.label}
                   </button>
@@ -1053,16 +1026,7 @@ export default function QualityPage() {
                       {DINO_LAYER_TIP}
                     </HelpTip>
                   </h4>
-                  <p>
-                    <CopySwap
-                      before={
-                        <>
-                          {DINO_LAYER_NOTE_BEFORE} <em>Final embedding</em> uses the <span className="mono">dino_embedding</span> column; every numbered layer, and <em>All layers</em>, require per-layer embeddings.
-                        </>
-                      }
-                      after={DINO_LAYER_NOTE}
-                    />
-                  </p>
+                  <p>{DINO_LAYER_NOTE}</p>
                 </div>
                 <select
                   className="select"
@@ -1079,9 +1043,7 @@ export default function QualityPage() {
                       is the post-layernorm `dino_embedding` column, layer 12 is the
                       pre-layernorm `hidden_states[12]`. */}
                   <option value="final">
-                    {copyMode === "before"
-                      ? "Final embedding — post-layernorm CLS token"
-                      : "Final embedding — normalized standard output"}
+                    Final embedding — normalized standard output
                   </option>
                   <option value="all">{embeddingType === "combined" ? "All layers — Score CLIP + each DINOv2 layer individually" : "All layers — Score each layer individually"}</option>
                 </select>
@@ -1125,12 +1087,7 @@ export default function QualityPage() {
             <div className="form-row">
               <div className="lbl-col">
                 <h4>Action</h4>
-                <p>
-                  <CopySwap
-                    before={<>Score writes <span className="mono">style_similarity_score</span> per image. CPU-only, runs immediately.</>}
-                    after="Updates each image's style match score on CPU right away."
-                  />
-                </p>
+                <p>Updates each image's style match score on CPU right away.</p>
               </div>
               <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                 <button

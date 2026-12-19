@@ -31,9 +31,7 @@ import { useOpenChatBeside } from "../hooks/useOpenChatBeside";
 import { MAX_ATTACHED, useChatStore } from "../store/chatStore";
 import { compareUrl, compareView, COMPARE_MAX } from "../utils/compare";
 import MenuButton from "../components/common/MenuButton";
-import CopySwap from "../components/common/CopySwap";
 import HelpTip from "../components/common/HelpTip";
-import { useCopyMode } from "../utils/copyReview";
 import type { ContextMenuAction } from "../components/common/ContextMenu";
 import PromptPresetManager from "../components/caption/PromptPresetManager";
 import ResolutionPicker from "../components/caption/ResolutionPicker";
@@ -109,7 +107,6 @@ function formatSize(bytes: number | null) {
  *  badge at all, matching `StyleMatchPanel`'s "run details were not recorded".
  */
 function DinoLayerBreakdown({ scores, storedLayer }: { scores: Record<string, number>; storedLayer: number | null }) {
-  const copyMode = useCopyMode();
   const [open, setOpen] = useState(true);
   const layers = Array.from({ length: 12 }, (_, i) => String(i + 1))
     .filter((k) => scores[k] !== undefined);
@@ -145,11 +142,7 @@ function DinoLayerBreakdown({ scores, storedLayer }: { scores: Record<string, nu
                     {stored && (
                       <span
                         style={{ marginLeft: 6, fontSize: 8, letterSpacing: "0.06em", textTransform: "uppercase", color: "var(--fg-dim)" }}
-                        title={
-                          copyMode === "before"
-                            ? `Layer ${storedLayer} is the value this dataset's run wrote to style_similarity_score — the score every other screen shows.`
-                            : `Layer ${storedLayer} is the stored style score shown across the app.`
-                        }
+                        title={`Layer ${storedLayer} is the stored style score shown across the app.`}
                       >
                         stored
                       </span>
@@ -168,19 +161,12 @@ function DinoLayerBreakdown({ scores, storedLayer }: { scores: Record<string, nu
             <span style={{ minWidth: 32 }} />
           </div>
           <p style={{ fontSize: 10, color: "var(--fg-dim)", margin: "4px 0 0", lineHeight: 1.4 }}>
-            <CopySwap
-              before="Fixed 0–1 axis, so a bar means the same thing here as on the next image. A layer's usefulness is not its raw score: the low layers score high on almost everything, and the middle of the stack separates best."
-              after={
-                <>
-                  Fixed 0–1 scale. Middle layers (5–7) separate styles best.
-                  <HelpTip label="How to read per-layer bars" title="Reading per-layer scores">
-                    Low layers score high on almost every image, so raw bar height does not tell you
-                    which layer is best. Middle layers separate visual style best, while deeper layers
-                    lean toward subject and framing.
-                  </HelpTip>
-                </>
-              }
-            />
+            Fixed 0–1 scale. Middle layers (5–7) separate styles best.
+            <HelpTip label="How to read per-layer bars" title="Reading per-layer scores">
+              Low layers score high on almost every image, so raw bar height does not tell you
+              which layer is best. Middle layers separate visual style best, while deeper layers
+              lean toward subject and framing.
+            </HelpTip>
           </p>
         </div>
       )}
@@ -3110,18 +3096,12 @@ export default function ImageDetailPage() {
 
                 {aiModelBlocked && (
                   <p className="text-xs text-bad">
-                    <CopySwap
-                      before={`“${aiModel}” is not a captioning model — captioning cannot run while it is selected. A saved preset can carry one in; pick a model above.`}
-                      after={`“${aiModel}” is not a valid captioning model. Pick a model above to run.`}
-                    />
+                    “{aiModel}” is not a valid captioning model. Pick a model above to run.
                   </p>
                 )}
                 {aiModelUnlisted && (
                   <p className="text-xs text-warn">
-                    <CopySwap
-                      before={`“${aiModel}” is not in the current model list — the service may be offline, or the model may have been removed.`}
-                      after={`“${aiModel}” is not currently available. Check that its service is running or pick another model.`}
-                    />
+                    “{aiModel}” is not currently available. Check that its service is running or pick another model.
                   </p>
                 )}
 

@@ -20,12 +20,13 @@ export function useFixedPopover<T extends HTMLElement = HTMLSpanElement>({
   align = "left",
   width = 300,
 }: Options = {}) {
-  const { open, setOpen, anchorRef, triggerRef } = usePopover<T>();
+  const { open, setOpen, anchorRef, triggerRef } = usePopover<T>({ captureEscape: true });
   const panelRef = useRef<HTMLDivElement>(null);
   const [panelStyle, setPanelStyle] = useState<CSSProperties>({
     position: "fixed",
     top: 0,
     left: 0,
+    width,
     visibility: "hidden",
   });
 
@@ -51,10 +52,18 @@ export function useFixedPopover<T extends HTMLElement = HTMLSpanElement>({
     if (left + effectiveWidth > vw - EDGE_PAD) left = vw - EDGE_PAD - effectiveWidth;
     if (left < EDGE_PAD) left = EDGE_PAD;
 
-    // Vertical placement: prefer below, flip above if more room above
+    // Vertical placement: prefer below, flip above if more room above.
+    // Measure scrollHeight at effectiveWidth with no maxHeight cap so first-open
+    // and post-resize measurements reflect the true wrapped height.
     const spaceBelow = vh - t.bottom - GAP - EDGE_PAD;
     const spaceAbove = t.top - GAP - EDGE_PAD;
+    const prevWidth = panel.style.width;
+    const prevMaxHeight = panel.style.maxHeight;
+    panel.style.width = `${effectiveWidth}px`;
+    panel.style.maxHeight = "";
     const naturalHeight = panel.scrollHeight;
+    panel.style.width = prevWidth;
+    panel.style.maxHeight = prevMaxHeight;
     const openAbove = naturalHeight > spaceBelow && spaceAbove > spaceBelow;
     const maxHeight = Math.max(120, openAbove ? spaceAbove : spaceBelow);
     const renderedHeight = Math.min(naturalHeight, maxHeight);

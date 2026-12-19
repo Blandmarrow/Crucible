@@ -17,7 +17,6 @@ export interface AestheticModelDef {
   value: AestheticModel;
   label: string;
   desc: string;
-  beforeDesc: string;
   vram: string;
 }
 
@@ -28,14 +27,12 @@ export const AESTHETIC_MODELS: AestheticModelDef[] = [
     value: "laion",
     label: "LAION (CLIP ViT-L/14)",
     desc: "CLIP-based aesthetic scorer. Shares its model with watermark detection and CLIP embeddings.",
-    beforeDesc: "sac+logos+ava1 MLP over CLIP. Shares its backbone with watermark detection and CLIP embeddings.",
     vram: "GPU · 2.1 GB",
   },
   {
     value: "v2_5",
     label: "Aesthetic Predictor V2.5 (SigLIP)",
     desc: "SigLIP-based aesthetic scorer. Rates photos and illustrations more evenly than LAION.",
-    beforeDesc: "SigLIP-so400m backbone. Rates photographic and illustrated images more evenly than LAION.",
     vram: "GPU · 2.0 GB",
   },
 ];

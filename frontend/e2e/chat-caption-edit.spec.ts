@@ -40,7 +40,7 @@ test('analyst chat: a caption edit shows its change, runs at once, and Undo puts
     await expect(card.getByTestId('action-example')).toHaveCount(1)
     await expect(card.getByTestId('action-example-gone')).toHaveText('cat')
     await expect(card.getByTestId('action-example-added')).toHaveText('dog')
-    await expect(card.getByTestId('action-snapshot-plan')).toContainText('Undo on this card takes it back')
+    await expect(card.getByTestId('action-snapshot-plan')).toContainText('You can undo this action from this card')
 
     await card.getByRole('button', { name: 'Confirm' }).click()
     await expect(card).toHaveAttribute('data-status', 'done')

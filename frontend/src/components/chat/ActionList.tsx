@@ -13,18 +13,10 @@ import { useOpenBeside } from "../../hooks/useOpenBeside";
 import { useJobStore } from "../../store/jobStore";
 import { apiErrorDetail } from "../../utils/apiError";
 import { encodeFilterLink } from "../../utils/filterLink";
-import { useCopyMode } from "../../utils/copyReview";
 
 /** What a finished card says, by status. */
 const ENDED: Partial<Record<Action["status"], string>> = {
   partial: "Partially completed.",
-  failed: "Failed.",
-  stale: "Out of date: nothing was done.",
-  undone: "Undone.",
-};
-
-const ENDED_BEFORE: Partial<Record<Action["status"], string>> = {
-  partial: "Done in part.",
   failed: "Failed.",
   stale: "Out of date: nothing was done.",
   undone: "Undone.",
@@ -319,7 +311,6 @@ const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
 /** What the card says about the snapshot, for the choice picked now. */
 function SnapshotPlan({ preview: p, picked }: { preview: ActionPreview; picked: Record<string, string> }) {
-  const copyMode = useCopyMode();
   const plans = snapshotPlans(p, picked);
   const replacing = !!p.snapshot_key && pickedValue(p, picked) === p.snapshot_asks;
   let words: string;
@@ -333,9 +324,9 @@ function SnapshotPlan({ preview: p, picked }: { preview: ActionPreview; picked: 
     words = `A snapshot is taken first, so you can restore what it changes.${
       p.versioning_mode === "manual" ? " It reads every file first, so a large dataset waits on it." : ""}`;
   } else if (!p.changes_images) {
-    words = copyMode === "before" ? "No snapshot: it changes no image." : "No snapshot needed (does not modify images).";
+    words = "No snapshot needed (does not modify images).";
   } else if (p.undo) {
-    words = copyMode === "before" ? "No snapshot: once it has run, Undo on this card takes it back." : "No snapshot needed. You can undo this action from this card after it runs.";
+    words = "No snapshot needed. You can undo this action from this card after it runs.";
   } else if (replacing && p.versioning_mode === "off") {
     words = "No snapshot can be taken with versioning off, so the originals cannot be recovered.";
     warn = true;
@@ -398,7 +389,6 @@ function RunningLine({ chatId, jobId, snapshot }: { chatId: string; jobId: strin
 
 /** How a confirmed action ended: its snapshot, then what it handed on, or why it failed. */
 function Outcome({ datasetId, action: a }: { datasetId: string; action: Action }) {
-  const copyMode = useCopyMode();
   const scoreJobId = typeof a.result?.score_job_id === "string" ? a.result.score_job_id : null;
   const captionJobId = typeof a.result?.caption_job_id === "string" ? a.result.caption_job_id : null;
   const checkJobId = typeof a.result?.check_job_id === "string" ? a.result.check_job_id : null;
@@ -430,7 +420,7 @@ function Outcome({ datasetId, action: a }: { datasetId: string; action: Action }
       )}
       {a.status !== "done" && a.status !== "undone" && (
         <div role="status" style={{ color: a.status === "failed" ? "var(--bad)" : "var(--warn)" }} data-testid="action-outcome">
-          {a.error || (copyMode === "before" ? ENDED_BEFORE[a.status] : ENDED[a.status])}
+          {a.error || ENDED[a.status]}
         </div>
       )}
     </>
@@ -439,7 +429,6 @@ function Outcome({ datasetId, action: a }: { datasetId: string; action: Action }
 
 /** The snapshot the action took first, with the way to it: a restore is the undo. */
 function SnapshotLine({ datasetId, versionId }: { datasetId: string; versionId: string }) {
-  const copyMode = useCopyMode();
   // Beside the chat, never over it: see `useFindingActions`.
   const openBeside = useOpenBeside();
   const { data: version, error } = useQuery({
@@ -453,7 +442,7 @@ function SnapshotLine({ datasetId, versionId }: { datasetId: string; versionId: 
     <div style={{ display: "flex", gap: 8, alignItems: "center", color: "var(--fg-mute)" }} data-testid="action-snapshot">
       <span style={{ flex: 1, minWidth: 0 }}>
         {deleted
-          ? (copyMode === "before" ? "Its snapshot has been deleted since." : "Its snapshot was deleted.")
+          ? "Its snapshot was deleted."
           : `Snapshot taken${version ? `: ${version.name || new Date(version.created_at).toLocaleString()}` : ""}. Restore it to undo.`}
       </span>
       {!deleted && (

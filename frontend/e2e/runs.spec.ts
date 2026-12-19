@@ -317,7 +317,7 @@ test('a run stopped by its image cap carries on once the cap is raised', async (
 
   await page.goto(`/datasets/${ds.id}/runs`)
   const history = page.locator('.panel', { hasText: 'Past runs' })
-  await history.getByRole('button', { name: 'Raise caps and continue' }).click({ timeout: 60_000 })
+  await history.getByRole('button', { name: 'Raise limits and resume' }).click({ timeout: 60_000 })
   const dialog = page.getByRole('dialog', { name: 'Raise limits and resume' })
   await expect(dialog.getByText('(stopped the run)')).toBeVisible()
   await dialog.getByLabel('Max images').fill('2')

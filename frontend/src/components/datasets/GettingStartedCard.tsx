@@ -1,7 +1,6 @@
 import { Check, FolderInput, Sparkles, Star, Download, X } from "lucide-react";
 import type { Dataset } from "../../types";
 import type { OnboardingStepId } from "../../utils/onboarding";
-import { useCopyMode } from "../../utils/copyReview";
 
 interface GettingStartedCardProps {
   datasets: Dataset[];
@@ -27,9 +26,6 @@ export default function GettingStartedCard({
   onNewDataset,
   onNavigateDataset,
 }: GettingStartedCardProps) {
-  const mode = useCopyMode();
-  if (mode === "before") return null;
-
   const targetDataset = datasets.find((d) => d.image_count > 0) ?? datasets[0] ?? null;
   const hasImages = datasets.some((d) => d.image_count > 0);
   const hasCaptions = datasets.some((d) => d.captioned_count > 0);
@@ -39,6 +35,7 @@ export default function GettingStartedCard({
     title: string;
     desc: string;
     done: boolean;
+    autoDone: boolean;
     icon: React.ReactNode;
     actionLabel: string;
     secondaryLabel?: string;
@@ -51,6 +48,7 @@ export default function GettingStartedCard({
       title: "1. Add images",
       desc: "Import a local folder (with optional .txt captions) or create an empty dataset.",
       done: hasImages || manualDone.has("import"),
+      autoDone: hasImages,
       icon: <FolderInput size={14} />,
       actionLabel: "Import images",
       secondaryLabel: "Create empty dataset",
@@ -62,6 +60,7 @@ export default function GettingStartedCard({
       title: "2. Score quality",
       desc: "Check sharpness, aesthetics, watermarks, and duplicates so you can drop weak images.",
       done: manualDone.has("score"),
+      autoDone: false,
       icon: <Star size={14} />,
       actionLabel: "Score images",
       disabled: !targetDataset,
@@ -72,6 +71,7 @@ export default function GettingStartedCard({
       title: "3. Write captions",
       desc: "Generate captions with a local vision model or an API, then review or edit them.",
       done: hasCaptions || manualDone.has("caption"),
+      autoDone: hasCaptions,
       icon: <Sparkles size={14} />,
       actionLabel: "Open Captioning",
       disabled: !targetDataset,
@@ -82,6 +82,7 @@ export default function GettingStartedCard({
       title: "4. Export for training",
       desc: "Package your filtered images and captions for Kohya, AI Toolkit, or a plain folder.",
       done: manualDone.has("export"),
+      autoDone: false,
       icon: <Download size={14} />,
       actionLabel: "Open Export",
       disabled: !targetDataset,
@@ -144,29 +145,51 @@ export default function GettingStartedCard({
                   {s.icon}
                   <span>{s.title}</span>
                 </div>
-                <button
-                  type="button"
-                  aria-label={s.done ? `Mark ${s.title} incomplete` : `Mark ${s.title} done`}
-                  aria-pressed={s.done}
-                  title={s.done ? "Done" : "Mark done"}
-                  onClick={() => onToggleStep(s.id)}
-                  style={{
-                    width: 20,
-                    height: 20,
-                    borderRadius: "999px",
-                    border: `1px solid ${s.done ? "var(--accent)" : "var(--line-2)"}`,
-                    background: s.done ? "var(--accent)" : "transparent",
-                    color: s.done ? "var(--on-accent)" : "transparent",
-                    display: "inline-flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    cursor: "pointer",
-                    flexShrink: 0,
-                    padding: 0,
-                  }}
-                >
-                  <Check size={12} strokeWidth={2.4} />
-                </button>
+                {s.autoDone ? (
+                  <span
+                    role="img"
+                    aria-label={`${s.title} completed automatically`}
+                    title="Completed automatically"
+                    style={{
+                      width: 20,
+                      height: 20,
+                      borderRadius: "999px",
+                      border: "1px solid var(--accent)",
+                      background: "var(--accent)",
+                      color: "var(--on-accent)",
+                      display: "inline-flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      flexShrink: 0,
+                    }}
+                  >
+                    <Check size={12} strokeWidth={2.4} />
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    aria-label={s.done ? `Mark ${s.title} incomplete` : `Mark ${s.title} done`}
+                    aria-pressed={s.done}
+                    title={s.done ? "Done" : "Mark done"}
+                    onClick={() => onToggleStep(s.id)}
+                    style={{
+                      width: 20,
+                      height: 20,
+                      borderRadius: "999px",
+                      border: `1px solid ${s.done ? "var(--accent)" : "var(--line-2)"}`,
+                      background: s.done ? "var(--accent)" : "transparent",
+                      color: s.done ? "var(--on-accent)" : "transparent",
+                      display: "inline-flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      cursor: "pointer",
+                      flexShrink: 0,
+                      padding: 0,
+                    }}
+                  >
+                    <Check size={12} strokeWidth={2.4} />
+                  </button>
+                )}
               </div>
               <p style={{ margin: 0, fontSize: 12, lineHeight: 1.45, color: "var(--fg-mute)" }}>
                 {s.desc}

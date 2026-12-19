@@ -3,7 +3,6 @@ import { Tags } from "lucide-react";
 
 import type { Label } from "../../api/labels";
 import { LabelCheckList } from "../common/LabelPicker";
-import CopySwap from "../common/CopySwap";
 import { useModalBehavior } from "../../hooks/useModalBehavior";
 
 interface Props {
@@ -89,10 +88,7 @@ export default function LabelsBulkModal({
             </div>
 
             <p className="text-xs" style={{ color: "var(--fg-mute)" }}>
-              <CopySwap
-                before="Adding a label an image already has changes nothing, and removing one it does not have is equally harmless — this is safe to re-run."
-                after="Existing matching labels are left as-is, and missing labels are skipped."
-              />
+              Existing matching labels are left as-is, and missing labels are skipped.
             </p>
           </>
         )}

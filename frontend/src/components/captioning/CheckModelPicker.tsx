@@ -1,14 +1,11 @@
 import type { CheckChoiceState } from "../../hooks/useCheckChoice";
 import ModelPicker from "../providers/ModelPicker";
 import LogprobsCheck from "../providers/LogprobsCheck";
-import CopySwap from "../common/CopySwap";
-import { useCopyMode } from "../../utils/copyReview";
 
 /** The caption check's provider select, passed-model buttons, model input and logprobs
  *  check, driven by `useCheckChoice()`. Used by the Captioning panel and the gallery
  *  dialog. Renders nothing without an eligible provider; the caller words that case. */
 export default function CheckModelPicker({ choice }: { choice: CheckChoiceState }) {
-  const copyMode = useCopyMode();
   const { providers, provider, model, modelInput, verdict, choose, pickProvider } = choice;
   if (providers.length === 0) return null;
   return (
@@ -32,10 +29,10 @@ export default function CheckModelPicker({ choice }: { choice: CheckChoiceState 
                     onClick={() => choose({ providerId: provider.id, model: m.model })}
                     title={
                       m.measured
-                        ? (copyMode === "before" ? "The configuration Crucible measured and recommends" : "Recommended and verified settings")
+                        ? "Recommended and verified settings"
                         : "Passed the logprobs check"
                     }>
-                    {m.model}{m.measured ? (copyMode === "before" ? " · measured" : " · recommended") : ""}
+                    {m.model}{m.measured ? " · recommended" : ""}
                   </button>
                 ))}
               </div>
@@ -46,10 +43,7 @@ export default function CheckModelPicker({ choice }: { choice: CheckChoiceState 
           {model && <LogprobsCheck key={`${provider.id}:${model}`} providerId={provider.id} model={model} verdict={verdict} compact />}
           {verdict?.measured && (
             <p style={{ margin: 0, color: "var(--good)" }}>
-              <CopySwap
-                before={`The measured configuration: thinking off, images at ${provider.side} px.`}
-                after={`Recommended settings: thinking off, images at ${provider.side} px.`}
-              />
+              Recommended settings: thinking off, images at {provider.side} px.
             </p>
           )}
           {provider.warning && <p style={{ margin: 0, color: "var(--warn)" }}>{provider.warning}</p>}

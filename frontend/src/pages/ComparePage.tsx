@@ -29,7 +29,6 @@ import type { BestMarks } from "../components/compare/MetaStrip";
 import CompareLabelsDialog from "../components/compare/CompareLabelsDialog";
 import ConfirmDialog from "../components/common/ConfirmDialog";
 import PageGuide from "../components/common/PageGuide";
-import { useCopyMode } from "../utils/copyReview";
 
 type CompareMode = "side" | "ab" | "grid";
 interface ComparePrefs {
@@ -461,15 +460,10 @@ export default function ComparePage() {
     );
   }
 
-  const copyMode = useCopyMode();
   const canZoom = items.length >= 2;
   const notes: string[] = [];
   if (missing > 0) {
-    notes.push(
-      copyMode === "before"
-        ? `${missing} image${missing === 1 ? " was" : "s were"} not found (deleted, or from another install) and ${missing === 1 ? "is" : "are"} left out.`
-        : `${missing} missing image${missing === 1 ? " was" : "s were"} skipped.`,
-    );
+    notes.push(`${missing} missing image${missing === 1 ? " was" : "s were"} skipped.`);
   }
   if (ids.length > COMPARE_MAX) notes.push(`Only the first ${COMPARE_MAX} images are compared.`);
   if (mode === "side" && items.length > COMPARE_SIDE_MAX) notes.push(`Showing the first ${COMPARE_SIDE_MAX} of ${items.length}. Remove one to bring in the next, or tick up to ${COMPARE_SIDE_MAX} in Grid.`);
@@ -549,12 +543,12 @@ export default function ComparePage() {
         <span className="cmp-spacer" />
         {mode === "side" && (
           <button type="button" className="btn sm" disabled={!canZoom} onClick={openViewSheet}
-            title={copyMode === "before" ? "The images shown, each cropped to the part you are zoomed into, as one picture" : "Export the zoomed view of all visible images as one image"}>
+            title="Export the zoomed view of all visible images as one image">
             Export current view
           </button>
         )}
         <button type="button" className="btn sm primary" disabled={items.length < 1} onClick={openSheet}
-          title={copyMode === "before" ? "Every image in this comparison as one picture" : "Export all images in this comparison as one sheet"}>
+          title="Export all images in this comparison as one sheet">
           Export sheet
         </button>
         <PageGuide page="compare" />
@@ -567,11 +561,7 @@ export default function ComparePage() {
             onClick={() => vp.set({ ...vp.get(), z: vp.get().z * 1.5 })}><Plus size={13} /></button>
           <button type="button" className="btn sm" disabled={!canZoom} onClick={() => vp.reset()}>Fit</button>
           <button type="button" className="btn sm" disabled={!canZoom}
-            title={
-              copyMode === "before"
-                ? (abMode ? "Image A at its real pixels" : "The first image at its real pixels")
-                : (abMode ? "Image A at actual size (1:1)" : "First image at actual size (1:1)")
-            }
+            title={abMode ? "Image A at actual size (1:1)" : "First image at actual size (1:1)"}
             onClick={() => {
               const first = abMode ? abA : shown[0];
               const g = first ? measures.current.get(first.id)?.() : null;

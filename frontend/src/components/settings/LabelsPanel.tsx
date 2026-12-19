@@ -10,9 +10,7 @@ import { useLabels } from "../../hooks/useLabels";
 import { usePopover } from "../../hooks/usePopover";
 import { useUiPrefsStore } from "../../store/uiPrefsStore";
 import { apiErrorDetail } from "../../utils/apiError";
-import CopySwap from "../common/CopySwap";
 import HelpTip from "../common/HelpTip";
-import { useCopyText } from "../../utils/copyReview";
 import HotkeyCaptureButton from "./HotkeyCaptureButton";
 
 /** A strict superset of the original nine, so no existing label loses its
@@ -37,14 +35,13 @@ function SwatchGrid({
   onPick: (color: string) => void;
   size: number;
 }) {
-  const colorWord = useCopyText("Color", "Colour");
   return (
     <span style={{ display: "grid", gridTemplateColumns: `repeat(10, ${size}px)`, gap: 4 }}>
       {SWATCHES.map((c) => (
         <button
           key={c}
           type="button"
-          aria-label={`${colorWord} ${c}`}
+          aria-label={`Color ${c}`}
           aria-pressed={value.toLowerCase() === c}
           onClick={() => onPick(c)}
           style={{
@@ -85,14 +82,12 @@ function ColorSwatchButton({
     setCustom(label.color);
   }
 
-  const colorWordLower = useCopyText("color", "colour");
-
   return (
     <span ref={anchorRef} style={{ position: "relative", display: "inline-flex" }}>
       <button
         type="button"
         ref={triggerRef}
-        aria-label={`Change ${label.name} ${colorWordLower}`}
+        aria-label={`Change ${label.name} color`}
         aria-expanded={open}
         disabled={disabled}
         onClick={() => setOpen((o) => !o)}
@@ -121,7 +116,7 @@ function ColorSwatchButton({
                 would be its own `PATCH /labels/{id}`. */}
             <input
               type="color"
-              aria-label={`Custom ${colorWordLower} for ${label.name}`}
+              aria-label={`Custom color for ${label.name}`}
               value={custom}
               onChange={(e) => setCustom(e.target.value)}
               onBlur={() => { if (custom.toLowerCase() !== label.color.toLowerCase()) onPick(custom); }}
@@ -213,31 +208,15 @@ export default function LabelsPanel() {
     createMutation.isPending || updateMutation.isPending ||
     deleteMutation.isPending || reorderMutation.isPending;
 
-  const customColorAria = useCopyText("Custom color", "Custom colour");
-
   return (
     <div className="panel-b" style={{ display: "flex", flexDirection: "column", gap: 18 }}>
       <p style={{ fontSize: 12.5, color: "var(--fg-mute)", margin: 0 }}>
-        <CopySwap
-          before={
-            <>
-              Labels are a second way to organise images, alongside subfolders — an image can carry
-              any number of them. The vocabulary is global: a label means the same thing in every
-              dataset, and it travels with an image that is copied or duplicated elsewhere. Labels
-              are never written into captions and never appear in an exported <code style={{ fontSize: 11 }}>.txt</code>.
-            </>
-          }
-          after={
-            <>
-              Tag images across any dataset without changing folders or captions.
-              <HelpTip label="How labels work" title="Labels">
-                Labels are shared across all datasets and stay attached when you copy or duplicate
-                images. They are for organizing and filtering only — they are never written into
-                captions or exported .txt files.
-              </HelpTip>
-            </>
-          }
-        />
+        Tag images across any dataset without changing folders or captions.
+        <HelpTip label="How labels work" title="Labels">
+          Labels are shared across all datasets and stay attached when you copy or duplicate
+          images. They are for organizing and filtering only — they are never written into
+          captions or exported .txt files.
+        </HelpTip>
       </p>
 
       <form
@@ -262,7 +241,7 @@ export default function LabelsPanel() {
             value would be a PATCH. */}
         <input
           type="color"
-          aria-label={customColorAria}
+          aria-label="Custom color"
           value={newColor}
           onChange={(e) => setNewColor(e.target.value)}
           style={{ width: 28, height: 24, padding: 0, background: "none", border: "1px solid var(--line-2)", borderRadius: 4, cursor: "pointer" }}

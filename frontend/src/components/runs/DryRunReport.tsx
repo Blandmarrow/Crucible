@@ -1,5 +1,4 @@
 import { RUN_STAGE_LABELS, type RunPlanReport } from "../../api/runs";
-import CopySwap from "../common/CopySwap";
 
 /** Folders the report lists before "…and N more". */
 const SHOWN_FOLDERS = 12;
@@ -31,16 +30,11 @@ export default function DryRunReport({ report, stale, onClose }: {
       <div className="row-flex" style={{ gap: 10 }}>
         <h4 style={{ margin: 0 }}>Dry run</h4>
         <span style={{ fontSize: 12, color: report.ok ? "var(--good)" : "var(--bad)" }}>
-          {report.ok ? "Ready to start" : (
-            <CopySwap
-              before={`${errors.length} problem${errors.length !== 1 ? "s" : ""} would stop the start`}
-              after={`${errors.length} problem${errors.length !== 1 ? "s" : ""} blocking start`}
-            />
-          )}
+          {report.ok ? "Ready to start" : `${errors.length} problem${errors.length !== 1 ? "s" : ""} blocking start`}
         </span>
         {stale && (
           <span style={{ fontSize: 12, color: "var(--warn)" }}>
-            <CopySwap before="The form has changed since. Run it again." after="Form changed. Run dry run again." />
+            Form changed. Run dry run again.
           </span>
         )}
         <div style={{ flex: 1 }} />

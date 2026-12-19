@@ -125,8 +125,8 @@ export const PAGE_GUIDES: Record<PageGuideKey, PageGuideContent> = {
     title: "Merging duplicate and similar tags",
     summary: "Clean up inconsistent wording across comma-separated tag captions.",
     points: [
-      "Exact duplicates fixes case, spacing, and repeated tags without running an ML model.",
-      "Semantic clusters groups similar tags (such as 'car' and 'automobile') so you can merge them to one term.",
+      "Quick cleanup drops redundant tags within captions and removes exact duplicates without running an ML model.",
+      "Find synonyms groups similar tags or phrases (such as 'car' and 'automobile') so you can merge them into one term.",
       "Review and edit every proposed merge before clicking Apply.",
     ],
   },
@@ -164,11 +164,11 @@ export const PAGE_GUIDES: Record<PageGuideKey, PageGuideContent> = {
   compare: {
     pageName: "Compare",
     title: "Comparing images side by side",
-    summary: "Inspect two to four images together with linked zoom and pan to judge fine detail.",
+    summary: "Inspect images together with linked zoom and pan to judge fine detail.",
     points: [
-      "Switch between Grid mode (up to 4 images) and A/B Overlay (Swipe, Flip, or Difference).",
-      "Turn on Linked zoom to pan and zoom all images to the same region together.",
-      "Use Save comparison image to export the current cropped view as one image.",
+      "Switch between Side by side (up to 4 images), Grid (all images), and A/B Overlay (Swipe, Flip, or Difference).",
+      "Zoom and pan stay linked across images in Side by side and A/B modes so you can inspect the same region.",
+      "Use Export current view or Export sheet to save the comparison as a single image.",
     ],
   },
   "file-browser": {

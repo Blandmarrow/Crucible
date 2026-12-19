@@ -13,7 +13,6 @@ import { settingsApi, type Thresholds } from "../api/settings";
 import { OTHER_LICENSES_KEY, licenseInfo } from "../constants/licenses";
 import { aestheticModelLabel } from "../constants/aestheticModels";
 import PageGuide from "../components/common/PageGuide";
-import { useCopyMode } from "../utils/copyReview";
 import LicenseBadge from "../components/common/LicenseBadge";
 import { useJobStore } from "../store/jobStore";
 import { STATS_FILTERS_PREFIX } from "../constants/storage";
@@ -961,7 +960,6 @@ interface StatsFilters { activeSubfolder: string | null; }
 const STATS_FILTERS_DEFAULTS: StatsFilters = { activeSubfolder: null };
 
 export default function StatsPage() {
-  const copyMode = useCopyMode();
   const datasetId = usePaneDatasetId();
   const [panelFilter, setPanelFilter] = useState<PanelFilter>(null);
   const [activeSubfolder, setActiveSubfolder] = useState<string | undefined>(() => {
@@ -1620,11 +1618,7 @@ export default function StatsPage() {
                 {show("detections", "det_score") && (
                   <HistPanel
                     title="Detection score"
-                    subtitle={
-                      copyMode === "before"
-                        ? 'Confidence · "unscored" = manual rows · click to browse'
-                        : 'Confidence · "unscored" = manual boxes · click to browse'
-                    }
+                    subtitle='Confidence · "unscored" = manual boxes · click to browse'
                     entries={detScoreData}
                     onBarClick={open("Detection score")}
                   />

@@ -1,7 +1,6 @@
 import type { ReactNode } from "react";
 import { HelpCircle } from "lucide-react";
 import { useFixedPopover } from "../../hooks/useFixedPopover";
-import { useCopyMode } from "../../utils/copyReview";
 
 interface HelpTipProps {
   /** Accessible label for the `?` button and its popover dialog. */
@@ -27,11 +26,8 @@ export default function HelpTip({
   width = 300,
   children,
 }: HelpTipProps) {
-  const mode = useCopyMode();
   const { open, setOpen, anchorRef, triggerRef, panelRef, panelStyle } =
     useFixedPopover<HTMLSpanElement>({ align, width });
-
-  if (mode === "before") return null;
 
   return (
     <span
@@ -64,12 +60,10 @@ export default function HelpTip({
           padding: 0,
           border: "none",
           borderRadius: "999px",
-          background: open ? "var(--surface-3)" : "transparent",
-          color: open ? "var(--fg)" : "var(--fg-mute)",
           cursor: "pointer",
           lineHeight: 1,
         }}
-        className="hover:text-fg"
+        className={open ? "bg-surface-3 text-fg" : "bg-transparent text-fg-mute hover:text-fg"}
       >
         <HelpCircle size={14} />
       </button>

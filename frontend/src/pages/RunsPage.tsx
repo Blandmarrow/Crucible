@@ -26,9 +26,7 @@ import { serverWritesSettled, writeToServer } from "../utils/serverWriter";
 import { useDebouncedPersist } from "../hooks/useDebouncedPersist";
 import ConfirmDialog from "../components/common/ConfirmDialog";
 import { apiErrorDetail } from "../utils/apiError";
-import CopySwap from "../components/common/CopySwap";
 import PageGuide from "../components/common/PageGuide";
-import { useCopyMode } from "../utils/copyReview";
 
 /**
  * Automated runs (M6 §4): one press fills a plan's blueprint, generates, scores,
@@ -84,12 +82,7 @@ export default function RunsPage() {
       <div className="page-h" style={{ marginBottom: 20 }}>
         <div>
           <h1>Runs</h1>
-          <p>
-            <CopySwap
-              before="Fill a plan's folders, then generate, score, caption and export in one go."
-              after="Automate generation, quality scoring, captioning, and export in one pipeline."
-            />
-          </p>
+          <p>Automate generation, quality scoring, captioning, and export in one pipeline.</p>
         </div>
         <div className="phactions">
           <PageGuide page="runs" />
@@ -292,12 +285,7 @@ function StartRunForm({ datasetId, saved, onStarted, loadRequest, onLoaded }: {
         <div className="form-row">
           <div className="lbl-col">
             <h4>Plan</h4>
-            <p>
-              <CopySwap
-                before="The ComfyUI plan whose rows this run generates."
-                after="Choose the ComfyUI plan to run."
-              />
-            </p>
+            <p>Choose the ComfyUI plan to run.</p>
           </div>
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
             <select className="select" value={effectivePlanId ?? ""} onChange={(e) => setPlanId(e.target.value || null)}>
@@ -305,17 +293,9 @@ function StartRunForm({ datasetId, saved, onStarted, loadRequest, onLoaded }: {
               {plans.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
             </select>
             <span style={{ fontSize: 11.5, color: "var(--fg-mute)" }}>
-              {blueprint ? (
-                <CopySwap
-                  before="This plan has a blueprint: the run fills every folder that is short first."
-                  after="Blueprint active: adds prompts for any folder below its target count first."
-                />
-              ) : (
-                <CopySwap
-                  before="No blueprint: the run generates the plan's pending rows."
-                  after="Generates this plan's pending prompt rows."
-                />
-              )}
+              {blueprint
+                ? "Blueprint active: adds prompts for any folder below its target count first."
+                : "Generates this plan's pending prompt rows."}
             </span>
             <input className="input" placeholder="Run name (optional)" value={name} maxLength={120} onChange={(e) => setName(e.target.value)} />
           </div>
@@ -566,7 +546,6 @@ function RunHistory({ runs, datasetId, onUse }: {
   /** Fill the start form from a run's recipe; absent while a run is live (no form shows). */
   onUse?: (r: Run) => void;
 }) {
-  const copyMode = useCopyMode();
   const qc = useQueryClient();
   const [open, setOpen] = useState<string | null>(null);
   const [extending, setExtending] = useState<Run | null>(null);
@@ -591,10 +570,10 @@ function RunHistory({ runs, datasetId, onUse }: {
               {r.can_extend && onUse && (
                 <button
                   className="btn sm ghost"
-                  title={copyMode === "before" ? "Raise the cap that stopped this run, and carry on" : "Raise the limit that stopped this run and resume"}
+                  title="Raise the limit that stopped this run and resume"
                   onClick={() => setExtending(r)}
                 >
-                  Raise caps and continue
+                  Raise limits and resume
                 </button>
               )}
               {onUse && (

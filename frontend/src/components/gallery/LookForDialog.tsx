@@ -10,8 +10,6 @@ import {
 import { invalidateLabelScope } from "../../constants/queryKeys";
 import { useCheckChoice } from "../../hooks/useCheckChoice";
 import { useLabels } from "../../hooks/useLabels";
-import CopySwap from "../common/CopySwap";
-import { useCopyMode } from "../../utils/copyReview";
 import { usePaneNavigate } from "../../hooks/usePaneNavigate";
 import { useJobSSE } from "../../hooks/useSSE";
 import { useJobStore } from "../../store/jobStore";
@@ -137,10 +135,7 @@ export default function LookForDialog({ datasetId, selectedIds, filterParams, in
             <ScanSearch size={16} /> Look for…
           </h4>
           <p className="text-sm text-fg-dim" style={{ margin: 0 }}>
-            <CopySwap
-              before={`Asks a vision model whether each image shows what you describe. A trial on ${LOOK_FOR_TRIAL} images comes first, the likeliest where CLIP can order them, so you can reword before the rest.`}
-              after={`Ask a vision model whether each image matches your description. Runs a ${LOOK_FOR_TRIAL}-image trial first (prioritized with CLIP when available) so you can refine the wording before checking the rest.`}
-            />
+            Ask a vision model whether each image matches your description. Runs a {LOOK_FOR_TRIAL}-image trial first (prioritized with CLIP when available) so you can refine the wording before checking the rest.
           </p>
 
           <label className="block text-sm space-y-1">
@@ -391,7 +386,7 @@ function RunView({ datasetId, runId, jobId, setJobId, onReword, onBack, onClose 
         <button className="btn-secondary" onClick={() => onReword(run)} disabled={busy} data-testid="look-for-reword">Reword</button>
         {run.no > 0 && !busy && (
           <button className="btn-secondary" onClick={() => open("no")}>
-            <CopySwap before="Open the noes" after="Open non-matches" />
+            Open non-matches
           </button>
         )}
         {run.yes > 0 && (
@@ -419,7 +414,6 @@ function RunView({ datasetId, runId, jobId, setJobId, onReword, onBack, onClose 
 
 /** "Add as label" (ruling 15): a name, new or existing, put on the run's yeses. */
 function AddLabel({ datasetId, run }: { datasetId: string; run: LookForRun }) {
-  const copyMode = useCopyMode();
   const qc = useQueryClient();
   const { labels } = useLabels();
   const [name, setName] = useState(run.phrase.slice(0, 64));
@@ -427,11 +421,9 @@ function AddLabel({ datasetId, run }: { datasetId: string; run: LookForRun }) {
     mutationFn: () => lookForApi.label(run.id, name.trim()),
     onSuccess: (data) => {
       toast.success(
-        copyMode === "before"
-          ? `${data.created ? "Made the label" : "Labelled"} "${data.name}": ${plural(data.added, "image")} newly labelled`
-          : data.created
-            ? `Created label "${data.name}" and applied to ${plural(data.added, "image")}`
-            : `Applied label "${data.name}" to ${plural(data.added, "image")}`,
+        data.created
+          ? `Created label "${data.name}" and applied to ${plural(data.added, "image")}`
+          : `Applied label "${data.name}" to ${plural(data.added, "image")}`,
       );
       invalidateLabelScope(qc);
       qc.invalidateQueries({ queryKey: ["images", datasetId] });

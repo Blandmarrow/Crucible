@@ -18,8 +18,6 @@ import { apiErrorDetail } from "../../utils/apiError";
 import { formatTimeAgo } from "../../utils/duration";
 import { encodeFilterLink } from "../../utils/filterLink";
 import ContentGroupsModal from "../content/ContentGroupsModal";
-import CopySwap from "../common/CopySwap";
-import { useCopyMode } from "../../utils/copyReview";
 
 // `filterLink.ts`'s LABEL_MAX is 200; a name of three long tags can pass it, and the link
 // would then be refused whole.
@@ -74,10 +72,7 @@ export default function ContentSection({ datasetId }: { datasetId: string }) {
         <div style={{ flex: "1 1 420px" }}>
           <h2 id="content-h" style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>Content</h2>
           <p style={{ margin: "3px 0 0", fontSize: 12.5, color: "var(--fg-mute)" }}>
-            <CopySwap
-              before="Images grouped by what they show, from their stored CLIP vectors. Runs on this computer and changes no image. Groups can be loose, so judge each one by its thumbnails."
-              after="Groups images visually using stored CLIP embeddings (runs locally, read-only). Review thumbnails to judge each group."
-            />
+            Groups images visually using stored CLIP embeddings (runs locally, read-only). Review thumbnails to judge each group.
           </p>
         </div>
         {grouped && (
@@ -270,18 +265,12 @@ function GroupRow({ g, open, view, onToggle, onView, onOpen }: {
   onView: (v: ContentTypical) => void;
   onOpen: (typical?: ContentTypical) => void;
 }) {
-  const copyMode = useCopyMode();
   const name = contentGroupName(g);
   const bodyId = `content-group-${g.id}`;
   const isOther = g.kind === "other";
   const isCustom = g.kind === "custom";
   const shown = view === "most" ? g.most_typical : g.least_typical;
-  const emptyText =
-    g.size === 0
-      ? "No images matched"
-      : copyMode === "before"
-        ? "Every image has left this group"
-        : "No images left in this group";
+  const emptyText = g.size === 0 ? "No images matched" : "No images left in this group";
 
   return (
     <li
@@ -365,8 +354,8 @@ function GroupRow({ g, open, view, onToggle, onView, onOpen }: {
                   ? "Lowest match to every custom group: clearest out-of-scope images."
                   : "Closest to matching a custom group: borderline images near the cutoff."
                 : view === "most"
-                  ? "Nearest the centre: what the group is, and where repeats pile up."
-                  : "Farthest from the centre: the odd ones out, or images that belong elsewhere."}
+                  ? "Nearest the center: what the group is, and where repeats pile up."
+                  : "Farthest from the center: the odd ones out, or images that belong elsewhere."}
             </span>
           </div>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(12, minmax(0, 1fr))", gap: 6, maxWidth: 820 }}>

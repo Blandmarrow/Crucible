@@ -17,7 +17,6 @@ import { FolderOpen } from "lucide-react";
 import { FLAG_OPTIONS } from "../constants/flags";
 import { LICENSE_OPTIONS, OTHER_PREFIX, isKnownLicenseValue } from "../constants/licenses";
 import { aestheticModelLabel } from "../constants/aestheticModels";
-import CopySwap from "../components/common/CopySwap";
 import PageGuide from "../components/common/PageGuide";
 import { markOnboardingStep } from "../utils/onboarding";
 import { useCustomLicenses } from "../hooks/useCustomLicenses";
@@ -643,10 +642,7 @@ export default function ExportPage() {
                     <span style={{ fontSize: 12.5 }}>Commercial-use only</span>
                   </label>
                   <div style={{ fontSize: 11, color: "var(--fg-mute)", paddingLeft: 24, marginTop: 2 }}>
-                    <CopySwap
-                      before="Keeps only licenses known to permit it — unknown counts as no."
-                      after="Keeps only licenses that allow commercial use. Unknown licenses are excluded."
-                    />
+                    Keeps only licenses that allow commercial use. Unknown licenses are excluded.
                   </div>
                   {/* Its own flag, not an allowlist of every known id: that
                       would also drop `other:<free text>` licenses, which are
@@ -668,10 +664,7 @@ export default function ExportPage() {
                     <span style={{ fontSize: 12.5 }}>Exclude no-derivatives</span>
                   </label>
                   <div style={{ fontSize: 11, color: "var(--fg-mute)", paddingLeft: 24, marginTop: 2 }}>
-                    <CopySwap
-                      before="An export ships resized/cropped copies — which CC BY-ND forbids redistributing."
-                      after="Excludes No-Derivatives licenses (such as CC BY-ND) when resizing or cropping."
-                    />
+                    Excludes No-Derivatives licenses (such as CC BY-ND) when resizing or cropping.
                   </div>
                   <details style={{ marginTop: 7 }}>
                     <summary style={{ fontSize: 12, color: "var(--fg-mute)", cursor: "pointer" }}>
@@ -1041,36 +1034,11 @@ export default function ExportPage() {
                         fontSize: 12, color: "var(--warn)",
                       }}
                     >
-                      <CopySwap
-                        before={
-                          <>
-                            {preview.stale_scores_count.toLocaleString()} image
-                            {preview.stale_scores_count !== 1 ? "s were" : " was"} edited in place
-                            (resize, crop, upscale, LUT, or frame re-extraction) after being scored,
-                            so their quality scores and flags describe pixels that no longer exist.
-                            {preview.stale_scores_will_export === 0
-                              ? " None of them are included in this export."
-                              : preview.stale_scores_will_export === preview.stale_scores_count
-                                ? " They still export"
-                                : ` ${preview.stale_scores_will_export.toLocaleString()} of them still export`}
-                            {preview.stale_scores_will_export > 0 && (
-                              <>
-                                , and any flag-based exclusion may be dropping or keeping the wrong
-                                images. Re-run quality scoring to refresh them.
-                              </>
-                            )}
-                          </>
-                        }
-                        after={
-                          <>
-                            {preview.stale_scores_count.toLocaleString()} image
-                            {preview.stale_scores_count !== 1 ? "s have" : " has"} stale scores from in-place edits
-                            {preview.stale_scores_will_export === 0
-                              ? " (none included in this export)."
-                              : ` (${preview.stale_scores_will_export.toLocaleString()} included). Re-run quality scoring so flag filters use up-to-date results.`}
-                          </>
-                        }
-                      />
+                      {preview.stale_scores_count.toLocaleString()} image
+                      {preview.stale_scores_count !== 1 ? "s have" : " has"} stale scores from in-place edits
+                      {preview.stale_scores_will_export === 0
+                        ? " (none included in this export)."
+                        : ` (${preview.stale_scores_will_export.toLocaleString()} included). Re-run quality scoring so flag filters use up-to-date results.`}
                     </div>
                   )}
 
@@ -1090,38 +1058,10 @@ export default function ExportPage() {
                         fontSize: 12, color: "var(--warn)",
                       }}
                     >
-                      <CopySwap
-                        before={
-                          <>
-                            Aesthetic scores in this dataset come from more than one model
-                            {" — "}
-                            {Object.entries(preview.aesthetic_models)
-                              .map(([m, n]) => `${n.toLocaleString()} by ${aestheticModelLabel(m)}`)
-                              .join(", ")}
-                            . The scales are not comparable.
-                            {filterAesthetic && (
-                              <>
-                                {" "}The minimum-score filter applies one threshold to all of them, so it is
-                                over- or under-including depending on which model scored each image
-                                {Object.keys(preview.aesthetic_models_will_export).length > 0
-                                  ? ` (${Object.entries(preview.aesthetic_models_will_export)
-                                      .map(([m, n]) => `${n.toLocaleString()} by ${aestheticModelLabel(m)}`)
-                                      .join(", ")} still export)`
-                                  : ""}
-                                . Re-score with one model on the Score images page to make it meaningful.
-                              </>
-                            )}
-                          </>
-                        }
-                        after={
-                          <>
-                            Mixed aesthetic models ({Object.entries(preview.aesthetic_models)
-                              .map(([m, n]) => `${n.toLocaleString()} ${aestheticModelLabel(m)}`)
-                              .join(", ")}). Scales are not directly comparable
-                            {filterAesthetic ? "; re-score with one model on Score images before filtering by minimum score." : "."}
-                          </>
-                        }
-                      />
+                      Mixed aesthetic models ({Object.entries(preview.aesthetic_models)
+                        .map(([m, n]) => `${n.toLocaleString()} ${aestheticModelLabel(m)}`)
+                        .join(", ")}). Scales are not directly comparable
+                      {filterAesthetic ? "; re-score with one model on Score images before filtering by minimum score." : "."}
                     </div>
                   )}
 
@@ -1137,24 +1077,9 @@ export default function ExportPage() {
                         fontSize: 12, color: "var(--warn)",
                       }}
                     >
-                      <CopySwap
-                        before={
-                          <>
-                            {preview.freetext_will_export.toLocaleString()} exporting image
-                            {preview.freetext_will_export !== 1 ? "s have" : " has"} a free-text
-                            license Crucible can't classify. <strong>Exclude no-derivatives</strong> drops
-                            only licenses known to be ND, so these are included — check them if this
-                            export will be redistributed.
-                          </>
-                        }
-                        after={
-                          <>
-                            {preview.freetext_will_export.toLocaleString()} exporting image
-                            {preview.freetext_will_export !== 1 ? "s use" : " uses"} a custom license
-                            that cannot be checked automatically for No-Derivatives terms.
-                          </>
-                        }
-                      />
+                      {preview.freetext_will_export.toLocaleString()} exporting image
+                      {preview.freetext_will_export !== 1 ? "s use" : " uses"} a custom license
+                      that cannot be checked automatically for No-Derivatives terms.
                     </div>
                   )}
 

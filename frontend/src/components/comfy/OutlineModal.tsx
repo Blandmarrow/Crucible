@@ -6,7 +6,6 @@ import { providersApi } from "../../api/providers";
 import { useJobStore } from "../../store/jobStore";
 import { apiErrorDetail } from "../../utils/apiError";
 import ModelPicker from "../providers/ModelPicker";
-import CopySwap from "../common/CopySwap";
 import JobProgressBar from "../common/JobProgressBar";
 import ModalShell from "../common/ModalShell";
 import DraftReview from "./DraftReview";
@@ -191,10 +190,7 @@ export default function OutlineModal({
               <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
                 <JobProgressBar message={job?.message || "Drafting…"} percent={Math.max(0, job?.percent ?? 0)} />
                 <span style={{ fontSize: 11, color: "var(--fg-dim)" }}>
-                  <CopySwap
-                    before="The draft shows here when it is ready. You can close this window: it then waits for you above the blueprint."
-                    after="The draft appears here when ready. If you close this window, you can review it above the blueprint."
-                  />
+                  The draft appears here when ready. If you close this window, you can review it above the blueprint.
                 </span>
               </div>
             )}

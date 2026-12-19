@@ -29,7 +29,8 @@ import { showUploadSummaryToast, tallyUpload } from "../utils/uploadToast";
 import ImageCard, { SortableImageCard } from "../components/gallery/ImageCard";
 import DropZone from "../components/gallery/DropZone";
 import LookForDialog from "../components/gallery/LookForDialog";
-import ContentTypicalControl from "../components/gallery/ContentTypicalControl";
+import ContentGroupsModal from "../components/content/ContentGroupsModal";
+import { contentGroupKeys, contentGroupName, contentGroupsApi, type ContentSort, type ContentSummary, type ContentTypical } from "../api/contentGroups";
 import SubfolderRowDnd from "../components/gallery/SubfolderRowDnd";
 import MoveSubfolderModal from "../components/gallery/MoveSubfolderModal";
 import ContextMenu, { type ContextMenuAction } from "../components/common/ContextMenu";
@@ -49,13 +50,13 @@ import { useLabels } from "../hooks/useLabels";
 import { usePopover } from "../hooks/usePopover";
 import {
   MISSING_LICENSE, SORT_OPTIONS, canDropFolderOn, isSubfolderDragId, isSubfolderDropId, subfolderDragId, subfolderDropId, subfolderFromDragId, subfolderFromDropId, SIDEBAR_DROP_ID,
-  FILTER_KEYS, FILTER_TITLES, QUALITY_OPTIONS, SCORE_FIELDS, scoreChipLabel, sanitizePins,
+  FILTER_KEYS, FILTER_TITLES, DEFAULT_PINS, QUALITY_OPTIONS, SCORE_FIELDS, scoreChipLabel, hydratePins,
   type FilterKey, type QualityFilter, type ScoreFilter,
 } from "../constants/galleryOptions";
 import { MEDIA_ACCEPT, isMediaDragItem, isMediaFile } from "../constants/mediaTypes";
 import { imagesCountKey, invalidateDatasetContentScope } from "../constants/queryKeys";
 import {
-  FilterChip, FramesControl, LabelsControl, LicenseControl, ObjectsControl, QualityControl, ScoreAddForm, ScoreChips,
+  ContentGroupControl, FilterChip, FramesControl, LabelsControl, LicenseControl, ObjectsControl, QualityControl, ScoreAddForm, ScoreChips,
 } from "../components/gallery/FilterControls";
 import FiltersPanel, { type FilterSection } from "../components/gallery/FiltersPanel";
 import AddImagesMenu from "../components/gallery/AddImagesMenu";
@@ -149,7 +150,7 @@ function loadSavedState(datasetId: string) {
     // every guard in `sanitizeScoreFilters` read as dead code. The two flat strings
     // follow the `labelFilter` precedent — declared concrete, `typeof`-guarded at the
     // read site.
-    if (raw) return JSON.parse(raw) as { page: number; sortIdx: number; captionedFilter: boolean | "all" | null; qualityFilter?: string; licenseFilter?: string; labelFilter?: string[]; labelMatch?: string; labelMissing?: boolean; search?: string; detectionLabel?: string; scoreFilters?: unknown; scrollTop: number; activeSubfolder?: string | null; frameVideoId?: string; expandedPaths?: string[]; linkFilter?: unknown; pins?: unknown };
+    if (raw) return JSON.parse(raw) as { page: number; sortIdx: number; captionedFilter: boolean | "all" | null; qualityFilter?: string; licenseFilter?: string; labelFilter?: string[]; labelMatch?: string; labelMissing?: boolean; search?: string; detectionLabel?: string; scoreFilters?: unknown; scrollTop: number; activeSubfolder?: string | null; frameVideoId?: string; contentGroupId?: string; contentTypical?: string; contentSort?: string; expandedPaths?: string[]; linkFilter?: unknown; pins?: unknown; defaultPinsSeen?: unknown };
   } catch {}
   return null;
 }
@@ -159,7 +160,8 @@ interface GalleryViewState {
   page: number; sortIdx: number; captionedFilter: boolean | undefined; qualityFilter: QualityFilter;
   licenseFilter: string; labelFilter: string[]; labelMatch: "any" | "all"; labelMissing: boolean;
   search: string; detectionLabel: string; scoreFilters: ScoreFilter[]; activeSubfolder: string | undefined;
-  frameVideoId: string | undefined; expandedPaths: Set<string>; linkFilter: FilterLink | null; pins: FilterKey[];
+  frameVideoId: string | undefined; contentGroupId: string; contentTypical: "" | ContentTypical;
+  contentSort: ContentSort; expandedPaths: Set<string>; linkFilter: FilterLink | null; pins: FilterKey[];
 }
 
 /** The blob's one writer, shared by the debounced save, the unmount flush and Reset. It
@@ -170,7 +172,7 @@ function writeSavedState(datasetId: string, s: GalleryViewState, scrollTop: numb
   try {
     localStorage.setItem(
       `gallery-state-${datasetId}`,
-      JSON.stringify({ page: s.page, sortIdx: s.sortIdx, captionedFilter: s.captionedFilter ?? (getGalleryDefaultCaptionFilter() === undefined ? null : "all"), qualityFilter: s.qualityFilter, licenseFilter: s.licenseFilter, labelFilter: s.labelFilter, labelMatch: s.labelMatch, labelMissing: s.labelMissing, search: s.search, detectionLabel: s.detectionLabel, scoreFilters: s.scoreFilters, scrollTop, activeSubfolder: s.activeSubfolder ?? null, frameVideoId: s.frameVideoId ?? "", expandedPaths: [...s.expandedPaths], linkFilter: s.linkFilter, pins: s.pins }),
+      JSON.stringify({ page: s.page, sortIdx: s.sortIdx, captionedFilter: s.captionedFilter ?? (getGalleryDefaultCaptionFilter() === undefined ? null : "all"), qualityFilter: s.qualityFilter, licenseFilter: s.licenseFilter, labelFilter: s.labelFilter, labelMatch: s.labelMatch, labelMissing: s.labelMissing, search: s.search, detectionLabel: s.detectionLabel, scoreFilters: s.scoreFilters, scrollTop, activeSubfolder: s.activeSubfolder ?? null, frameVideoId: s.frameVideoId ?? "", contentGroupId: s.contentGroupId, contentTypical: s.contentTypical, contentSort: s.contentSort, expandedPaths: [...s.expandedPaths], linkFilter: s.linkFilter, pins: s.pins, defaultPinsSeen: [...DEFAULT_PINS] }),
     );
   } catch {}
 }
@@ -393,6 +395,28 @@ export default function GalleryPage() {
     setPage(1);
     dropScrollRestore();
   }
+  // First-class Content group filter (Decision 22), persisted per dataset and
+  // bounds-checked against `contentGroupsApi.summary` below.
+  const [contentGroupId, setContentGroupId] = useState<string>(() =>
+    typeof saved?.contentGroupId === "string" ? saved.contentGroupId : ""
+  );
+  const [contentTypical, setContentTypical] = useState<"" | ContentTypical>(() =>
+    saved?.contentGroupId && (saved.contentTypical === "most" || saved.contentTypical === "least")
+      ? saved.contentTypical
+      : ""
+  );
+  // Default to ranked order ("most" = most typical / clearest first) whenever a group is
+  // picked so the top of the grid shows the group's strongest matches rather than arbitrary
+  // gallery sort order. Users can switch to "least" or back to "gallery" at any time.
+  const [contentSort, setContentSort] = useState<ContentSort>(() => {
+    if (!saved?.contentGroupId) return "most";
+    if (saved.contentSort === "most" || saved.contentSort === "least" || saved.contentSort === "gallery") {
+      return saved.contentSort;
+    }
+    return saved.contentTypical === "least" ? "least" : "most";
+  });
+  const [showContentModal, setShowContentModal] = useState(false);
+
   // The `?filter=` deep link (M12; `utils/filterLink.ts`): "the images this filter
   // selects", from a Health finding today and the analyst's buttons later. Keys the
   // toolbar has a control for go into that control; the rest stay here as one
@@ -419,7 +443,10 @@ export default function GalleryPage() {
     setAppliedFilter(linkedFilter);
     const link = usableLink(linkedFilter);
     if (link) {
-      const { captioned, search: q, quality_flag, license_missing, subfolder, label_filter, ...rest } = link.spec;
+      const {
+        captioned, search: q, quality_flag, license_missing, subfolder, label_filter,
+        content_group, content_typical, ...rest
+      } = link.spec;
       const extra: FilterSpec = { ...rest };
       // The licence select can say "missing" but not "has one".
       if (license_missing === false) extra.license_missing = false;
@@ -439,6 +466,9 @@ export default function GalleryPage() {
       // alone so this never re-triggers that link.
       setActiveSubfolder(subfolder);
       setFrameVideoId(undefined);
+      setContentGroupId(content_group ?? "");
+      setContentTypical(content_group && content_typical ? content_typical : "");
+      setContentSort(content_group && content_typical === "least" ? "least" : "most");
       setLinkFilter(Object.keys(extra).length ? { label: link.label, spec: extra } : null);
       setPage(1);
       dropScrollRestore();
@@ -475,7 +505,7 @@ export default function GalleryPage() {
   // Which filters the user has pinned to the filter row, per dataset (the M12 review pass,
   // ruling 7). Layout, like `expandedPaths`, not a filter: it feeds no debounce, no
   // `filterParams` and no query key, and neither the `?filter=` link nor Reset touches it.
-  const [pins, setPins] = useState<FilterKey[]>(() => sanitizePins(saved?.pins));
+  const [pins, setPins] = useState<FilterKey[]>(() => hydratePins(saved?.pins, saved?.defaultPinsSeen));
   const [createChildOf, setCreateChildOf] = useState<string | null>(null);
   const [newChildName, setNewChildName] = useState("");
   // Right-click menu on a named subfolder row. Rendered with the other overlays, not
@@ -487,9 +517,12 @@ export default function GalleryPage() {
   const [renameDraft, setRenameDraft] = useState("");
 
   const sortOpt = SORT_OPTIONS[sortIdx];
-  const isCustomOrder = sortOpt.sort === "sort_order";
-  const liveStateRef = useRef<GalleryViewState>({ page, sortIdx, captionedFilter, qualityFilter, licenseFilter, labelFilter, labelMatch, labelMissing, search, detectionLabel, scoreFilters, activeSubfolder, frameVideoId, expandedPaths, linkFilter, pins });
-  liveStateRef.current = { page, sortIdx, captionedFilter, qualityFilter, licenseFilter, labelFilter, labelMatch, labelMissing, search, detectionLabel, scoreFilters, activeSubfolder, frameVideoId, expandedPaths, linkFilter, pins };
+  const useContentSort = contentGroupId !== "" && contentSort !== "gallery";
+  const effectiveSort = useContentSort ? "content_group_rank" : sortOpt.sort;
+  const effectiveOrder = useContentSort ? (contentSort === "least" ? "desc" : "asc") : sortOpt.order;
+  const isCustomOrder = effectiveSort === "sort_order";
+  const liveStateRef = useRef<GalleryViewState>({ page, sortIdx, captionedFilter, qualityFilter, licenseFilter, labelFilter, labelMatch, labelMissing, search, detectionLabel, scoreFilters, activeSubfolder, frameVideoId, contentGroupId, contentTypical, contentSort, expandedPaths, linkFilter, pins });
+  liveStateRef.current = { page, sortIdx, captionedFilter, qualityFilter, licenseFilter, labelFilter, labelMatch, labelMissing, search, detectionLabel, scoreFilters, activeSubfolder, frameVideoId, contentGroupId, contentTypical, contentSort, expandedPaths, linkFilter, pins };
   const [showRenumberConfirm, setShowRenumberConfirm] = useState(false);
   // "Look for…" (M12 batch G): on the selection here, else on the current filters.
   const [showLookFor, setShowLookFor] = useState(false);
@@ -656,10 +689,10 @@ export default function GalleryPage() {
   useEffect(() => {
     if (!datasetId) return;
     const t = setTimeout(() => {
-      writeSavedState(datasetId, { page, sortIdx, captionedFilter, qualityFilter, licenseFilter, labelFilter, labelMatch, labelMissing, search, detectionLabel, scoreFilters, activeSubfolder, frameVideoId, expandedPaths, linkFilter, pins }, scrollRef.current?.scrollTop ?? 0);
+      writeSavedState(datasetId, { page, sortIdx, captionedFilter, qualityFilter, licenseFilter, labelFilter, labelMatch, labelMissing, search, detectionLabel, scoreFilters, activeSubfolder, frameVideoId, contentGroupId, contentTypical, contentSort, expandedPaths, linkFilter, pins }, scrollRef.current?.scrollTop ?? 0);
     }, PERSIST_DEBOUNCE_MS);
     return () => clearTimeout(t);
-  }, [datasetId, page, sortIdx, captionedFilter, qualityFilter, licenseFilter, labelFilter, labelMatch, labelMissing, search, detectionLabel, scoreFilters, activeSubfolder, frameVideoId, expandedPaths, linkFilter, pins]);
+  }, [datasetId, page, sortIdx, captionedFilter, qualityFilter, licenseFilter, labelFilter, labelMatch, labelMissing, search, detectionLabel, scoreFilters, activeSubfolder, frameVideoId, contentGroupId, contentTypical, contentSort, expandedPaths, linkFilter, pins]);
 
   // Save precise scroll position + current state on unmount via ref — avoids stale localStorage reads
   // and the debounce gap where a <350ms navigation would otherwise lose state changes.
@@ -704,6 +737,24 @@ export default function GalleryPage() {
   // of problem `licenseFilter`'s vocabulary bounds-check solves.
   if (frameVideoId && videosLoaded && !videos?.some(v => v.id === frameVideoId)) {
     setFrameVideoId(undefined);
+  }
+
+  // Content groups summary for the first-class Content group filter (shares cache with
+  // Health's ContentSection). Bounds-checks any persisted or deep-linked group id.
+  const { data: contentSummary, isSuccess: contentSummaryLoaded } = useQuery({
+    queryKey: contentGroupKeys.summary(datasetId ?? ""),
+    queryFn: () => contentGroupsApi.summary(datasetId!),
+    enabled: !!datasetId,
+    staleTime: 30_000,
+  });
+  const contentGroups = contentSummary?.groups ?? [];
+  if (contentGroupId && contentSummaryLoaded && !contentGroups.some((g) => g.id === contentGroupId)) {
+    setContentGroupId("");
+    setContentTypical("");
+    setContentSort("most");
+    toast("Content group was replaced by a regroup.", { id: "content-group-replaced" });
+    setPage(1);
+    dropScrollRestore();
   }
 
   useEffect(() => {
@@ -836,17 +887,19 @@ export default function GalleryPage() {
     label_missing: labelMissing ? true : undefined,
     label_filter: labelFilter.length ? JSON.stringify(labelFilter) : undefined,
     label_match: labelFilter.length > 1 ? labelMatch : undefined,
+    content_group: contentGroupId || undefined,
+    content_typical: contentGroupId && contentTypical ? contentTypical : undefined,
     // Last, though its keys never overlap the controls' above (the apply block puts
     // those into their controls): a control's `undefined` must not erase a link key.
     ...(linkFilter ? filterSpecParams(linkFilter.spec) : {}),
     // The one key both can hold (a link may carry `license_missing: false`): the
     // License control, when it says "missing", must win over the chip's `false`.
     ...(licenseFilter === MISSING_LICENSE ? { license_missing: true } : {}),
-  }), [datasetId, captionedFilter, search, qualityFilter, scoreFiltersParam, activeSubfolder, detectionLabel, licenseFilter, labelFilter, labelMatch, labelMissing, frameVideoId, linkFilter]);
+  }), [datasetId, captionedFilter, search, qualityFilter, scoreFiltersParam, activeSubfolder, detectionLabel, licenseFilter, labelFilter, labelMatch, labelMissing, frameVideoId, contentGroupId, contentTypical, linkFilter]);
 
   const imagesQueryKey = useMemo(
-    () => ["images", datasetId, page, pageSize, sortOpt, captionedFilter, qualityFilter, search, scoreFiltersParam, activeSubfolder, detectionLabel, licenseFilter, labelFilter, labelMatch, labelMissing, frameVideoId, linkFilter],
-    [datasetId, page, pageSize, sortOpt, captionedFilter, qualityFilter, search, scoreFiltersParam, activeSubfolder, detectionLabel, licenseFilter, labelFilter, labelMatch, labelMissing, frameVideoId, linkFilter]
+    () => ["images", datasetId, page, pageSize, effectiveSort, effectiveOrder, captionedFilter, qualityFilter, search, scoreFiltersParam, activeSubfolder, detectionLabel, licenseFilter, labelFilter, labelMatch, labelMissing, frameVideoId, contentGroupId, contentTypical, linkFilter],
+    [datasetId, page, pageSize, effectiveSort, effectiveOrder, captionedFilter, qualityFilter, search, scoreFiltersParam, activeSubfolder, detectionLabel, licenseFilter, labelFilter, labelMatch, labelMissing, frameVideoId, contentGroupId, contentTypical, linkFilter]
   );
 
   const { data: images = [], isLoading, isPlaceholderData, refetch } = useQuery({
@@ -856,8 +909,8 @@ export default function GalleryPage() {
         ...filterParams,
         page,
         limit: pageSize,
-        sort: sortOpt.sort,
-        order: sortOpt.order,
+        sort: effectiveSort,
+        order: effectiveOrder,
       }),
     enabled: !!datasetId,
     placeholderData: keepPreviousData,
@@ -907,7 +960,7 @@ export default function GalleryPage() {
   const selectAllMatching = useCallback(() => {
     setSelectingAll(true);
     imagesApi
-      .listIds({ ...filterParams, sort: sortOpt.sort, order: sortOpt.order })
+      .listIds({ ...filterParams, sort: effectiveSort, order: effectiveOrder })
       .then((r) => {
         selectMany(r.ids, datasetId ?? "");
         if (r.truncated) {
@@ -922,7 +975,7 @@ export default function GalleryPage() {
       })
       .catch((err) => toast.error(apiErrorDetail(err, "Could not select all matching images")))
       .finally(() => setSelectingAll(false));
-  }, [filterParams, sortOpt, selectMany, datasetId]);
+  }, [filterParams, effectiveSort, effectiveOrder, selectMany, datasetId]);
 
   // The toolbar button's caret menu. Only worth showing when the filters match
   // more than one page — with everything on screen, "all matching" and "this
@@ -1015,12 +1068,12 @@ export default function GalleryPage() {
         ids: images.map((i) => i.id),
         page,
         limit: pageSize,
-        sort: sortOpt.sort,
-        order: sortOpt.order,
+        sort: effectiveSort,
+        order: effectiveOrder,
         filters: filterParams,
       });
     }
-  }, [images, isPlaceholderData, datasetId, page, pageSize, sortOpt, filterParams]);
+  }, [images, isPlaceholderData, datasetId, page, pageSize, effectiveSort, effectiveOrder, filterParams]);
 
   const reorderMutation = useMutation({
     mutationFn: (updates: { id: string; sort_order: number }[]) =>
@@ -1479,6 +1532,9 @@ export default function GalleryPage() {
       scoreFilters: [],
       activeSubfolder: undefined,
       frameVideoId: undefined,
+      contentGroupId: "",
+      contentTypical: "",
+      contentSort: "most",
       linkFilter: null,
       // `expandedPaths` and `pins` are deliberately kept. They ride in the same blob, but
       // they are the tree's shape and the row's layout, not filters — collapsing the tree
@@ -1509,6 +1565,9 @@ export default function GalleryPage() {
     setScoreFilters(cleared.scoreFilters);
     setActiveSubfolder(cleared.activeSubfolder);
     setFrameVideoId(cleared.frameVideoId);
+    setContentGroupId(cleared.contentGroupId);
+    setContentTypical(cleared.contentTypical);
+    setContentSort(cleared.contentSort);
     setLinkFilter(cleared.linkFilter);
     dropScrollRestore();
     // Immediate, unlike the deep-link paths: this is a direct gesture and wants
@@ -1548,6 +1607,24 @@ export default function GalleryPage() {
     return `Label: ${names.join(", ")}${labelFilter.length > 1 && labelMatch === "all" ? " (all)" : ""}`;
   };
   const frameVideo = videos?.find((v) => v.id === frameVideoId);
+  const activeContentGroup = contentGroups.find((g) => g.id === contentGroupId);
+  const handleContentGrouped = (next: ContentSummary) => {
+    if (!contentGroupId) return;
+    const prevName = activeContentGroup?.name;
+    const matched = prevName ? next.groups.find((g) => g.name === prevName) : undefined;
+    setContentGroupId(matched?.id ?? "");
+    if (!matched) {
+      setContentTypical("");
+      setContentSort("most");
+    }
+    resetPage();
+  };
+  const handleContentTypicalChange = (t: "" | ContentTypical) => {
+    setContentTypical(t);
+    if (t === "least" && contentSort === "most") setContentSort("least");
+    else if (t === "most" && contentSort === "least") setContentSort("most");
+    resetPage();
+  };
   // Data only. How a chip clears lives in `clearChip` below, called from a click: a table
   // holding those closures reads to the React compiler's lint as touching refs during render
   // (they reach `dropScrollRestore`).
@@ -1587,6 +1664,11 @@ export default function GalleryPage() {
       // suite has always counted them by.
       chips: scoreFilters.map((f) => ({ label: scoreChipLabel(f), title: "Remove filter" })),
     },
+    content: {
+      available: true,
+      active: contentGroupId !== "",
+      chips: [{ label: `Content: ${activeContentGroup ? contentGroupName(activeContentGroup) : "…"}` }],
+    },
   };
   /** Clear what chip `index` of filter `k` names — every chip but a score's clears its
    *  whole filter. Objects clears both halves of its debounced pair (PM-012). */
@@ -1598,13 +1680,14 @@ export default function GalleryPage() {
       case "objects": setDetectionLabelInput(""); setDetectionLabel(""); break;
       case "labels": setLabelFilter([]); setLabelMatch("any"); setLabelMissing(false); break;
       case "scores": setScoreFilters((prev) => prev.filter((_, j) => j !== index)); break;
+      case "content": setContentGroupId(""); setContentTypical(""); setContentSort("most"); break;
     }
     resetPage();
   };
   const isOnRow = (k: FilterKey) => pins.includes(k) && filterDefs[k].available;
   const activeFilterCount = FILTER_KEYS.filter((k) => filterDefs[k].active).length;
   const canClearFilters = activeFilterCount > 0 || linkFilter !== null;
-  // "Clear all" empties the six filters behind the panel and the link's chip, and leaves
+  // "Clear all" empties the filters behind the panel and the link's chip, and leaves
   // search, sort and captions alone: those are on the row in plain sight. "Reset sort and
   // filters" is the everything button.
   const clearAllFilters = () => {
@@ -1617,6 +1700,9 @@ export default function GalleryPage() {
     setLabelMatch("any");
     setLabelMissing(false);
     setScoreFilters([]);
+    setContentGroupId("");
+    setContentTypical("");
+    setContentSort("most");
     setLinkFilter(null);
     resetPage();
   };
@@ -1684,6 +1770,28 @@ export default function GalleryPage() {
           </div>
         );
       }
+      case "content":
+        return (
+          <ContentGroupControl
+            variant={where}
+            groups={contentGroups}
+            groupId={contentGroupId}
+            typical={contentTypical}
+            sort={contentSort}
+            onChangeGroup={(id) => {
+              if (!contentGroupId && id) setContentSort("most");
+              setContentGroupId(id);
+              if (!id) {
+                setContentTypical("");
+                setContentSort("most");
+              }
+              resetPage();
+            }}
+            onChangeTypical={handleContentTypicalChange}
+            onChangeSort={(s) => { setContentSort(s); resetPage(); }}
+            onOpenEditor={() => setShowContentModal(true)}
+          />
+        );
     }
   };
   const filterSections: FilterSection[] = FILTER_KEYS
@@ -2031,8 +2139,27 @@ export default function GalleryPage() {
             )}
           </div>
 
-          <select className="select" style={{ width: "auto" }} value={sortIdx} aria-label="Sort"
-            onChange={(e) => { setSortIdx(Number(e.target.value)); resetPage(); }}>
+          <select
+            className="select"
+            style={{ width: "auto" }}
+            value={useContentSort ? "__content__" : sortIdx}
+            aria-label="Sort"
+            title={useContentSort ? "Sorted by content group rank — pick a sort here to override" : undefined}
+            onChange={(e) => {
+              const next = Number(e.target.value);
+              if (Number.isNaN(next)) return;
+              setSortIdx(next);
+              if (useContentSort) setContentSort("gallery");
+              resetPage();
+            }}
+          >
+            {useContentSort && (
+              <option value="__content__" disabled>
+                {contentSort === "least"
+                  ? (activeContentGroup?.kind === "other" ? "Group: Borderline first" : "Group: Least typical")
+                  : (activeContentGroup?.kind === "other" ? "Group: Clearest first" : "Group: Most typical")}
+              </option>
+            )}
             {SORT_OPTIONS.map((o, i) => <option key={i} value={i}>{o.label}</option>)}
           </select>
 
@@ -2065,6 +2192,40 @@ export default function GalleryPage() {
             )),
           )}
 
+          {/* Inline Typical and Order selectors when Content group is active as an unpinned
+              chip, so quarter narrowing and rank sorting work without pinning to the row. */}
+          {contentGroupId && !isOnRow("content") && (
+            <>
+              <select
+                className="select"
+                data-testid="content-typical"
+                aria-label="Typical"
+                value={contentTypical || "all"}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  handleContentTypicalChange(v === "all" ? "" : (v as ContentTypical));
+                }}
+                style={{ width: "auto" }}
+              >
+                <option value="all">All of the group</option>
+                <option value="most">{activeContentGroup?.kind === "other" ? "Clearest 25%" : "Most typical 25%"}</option>
+                <option value="least">{activeContentGroup?.kind === "other" ? "Borderline 25%" : "Least typical 25%"}</option>
+              </select>
+              <select
+                className="select"
+                data-testid="content-sort"
+                aria-label="Content group order"
+                value={contentSort}
+                onChange={(e) => { setContentSort(e.target.value as ContentSort); resetPage(); }}
+                style={{ width: "auto" }}
+              >
+                <option value="most">{activeContentGroup?.kind === "other" ? "Clearest first" : "Most typical first"}</option>
+                <option value="least">{activeContentGroup?.kind === "other" ? "Borderline first" : "Least typical first"}</option>
+                <option value="gallery">Gallery sort</option>
+              </select>
+            </>
+          )}
+
           {/* A deep link's filter that no toolbar control can show (utils/filterLink.ts). */}
           {linkFilter && (
             <span className="badge info" data-testid="link-filter" title="Opened from a link; remove it to see the rest">
@@ -2077,9 +2238,6 @@ export default function GalleryPage() {
                 style={{ marginLeft: 4, width: 16, height: 16, fontSize: 13 }}
               >×</button>
             </span>
-          )}
-          {linkFilter?.spec.content_group && (
-            <ContentTypicalControl link={linkFilter} onChange={(link) => { setLinkFilter(link); resetPage(); }} />
           )}
 
           {canClearFilters && (
@@ -2535,7 +2693,7 @@ export default function GalleryPage() {
           covers an image; across the pane's full width rather than the grid column's,
           because a split pane's grid column alone (the pane less the 180 px sidebar)
           could not hold the count, More, Delete and × at all. */}
-      <SelectionToolbar datasetId={datasetId!} subfolders={subfolders} />
+      <SelectionToolbar datasetId={datasetId!} subfolders={subfolders} onContentGrouped={handleContentGrouped} />
 
       {/* Drag preview. Portaled out so it isn't clipped by the grid's overflow-y
           container when dragged over the sidebar. */}
@@ -2666,6 +2824,13 @@ export default function GalleryPage() {
         </div>
       )}
 
+      {showContentModal && datasetId && (
+        <ContentGroupsModal
+          datasetId={datasetId}
+          onClose={() => setShowContentModal(false)}
+          onGrouped={handleContentGrouped}
+        />
+      )}
       {showLookFor && datasetId && (
         <LookForDialog
           datasetId={datasetId}

@@ -1,11 +1,150 @@
-"""Content groups (M12 batch H, H2a). See services/content_groups_service.py."""
-from pydantic import BaseModel
+"""Content groups (M12 batch H, Decision 22). See services/content_groups_service.py."""
+from typing import Literal
+
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from backend.schemas import UtcDatetime
+from backend.services.content_grouping import (
+    MAX_CUSTOM_GROUPS,
+    MAX_EXAMPLES_PER_GROUP,
+    MAX_PHRASES_PER_GROUP,
+)
+
+Strictness = Literal["off", "loose", "balanced", "strict"]
+GroupKind = Literal["auto", "custom", "other"]
+GroupingMode = Literal["auto", "custom"]
+ExampleState = Literal["ok", "no_vector", "missing"]
 
 
 class ContentGroupsRequest(BaseModel):
     dataset_id: str
+
+
+class CustomGroupSpec(BaseModel):
+    """One user-chosen content group: display name, optional CLIP phrases, optional exclude
+    phrases, and optional example IDs."""
+
+    name: str
+    phrases: list[str] = Field(default_factory=list)
+    exclude_phrases: list[str] = Field(default_factory=list)
+    example_image_ids: list[str] = Field(default_factory=list)
+
+    @field_validator("name")
+    @classmethod
+    def _clean_name(cls, v: str) -> str:
+        s = v.strip()
+        if not s:
+            raise ValueError("Group name cannot be empty")
+        if len(s) > 120:
+            raise ValueError("Group name must be 120 characters or fewer")
+        return s
+
+    @field_validator("phrases")
+    @classmethod
+    def _clean_phrases(cls, v: list[str]) -> list[str]:
+        out: list[str] = []
+        seen: set[str] = set()
+        for raw in v:
+            s = raw.strip()
+            if not s or s in seen:
+                continue
+            if len(s) > 200:
+                raise ValueError("Each match phrase must be 200 characters or fewer")
+            seen.add(s)
+            out.append(s)
+        if len(out) > MAX_PHRASES_PER_GROUP:
+            raise ValueError(f"A group can have at most {MAX_PHRASES_PER_GROUP} match phrases")
+        return out
+
+    @field_validator("exclude_phrases")
+    @classmethod
+    def _clean_exclude_phrases(cls, v: list[str]) -> list[str]:
+        out: list[str] = []
+        seen: set[str] = set()
+        for raw in v:
+            s = raw.strip()
+            if not s or s in seen:
+                continue
+            if len(s) > 200:
+                raise ValueError("Each exclude phrase must be 200 characters or fewer")
+            seen.add(s)
+            out.append(s)
+        if len(out) > MAX_PHRASES_PER_GROUP:
+            raise ValueError(f"A group can have at most {MAX_PHRASES_PER_GROUP} exclude phrases")
+        return out
+
+    @field_validator("example_image_ids")
+    @classmethod
+    def _clean_examples(cls, v: list[str]) -> list[str]:
+        out: list[str] = []
+        seen: set[str] = set()
+        for raw in v:
+            s = raw.strip()
+            if not s or s in seen:
+                continue
+            seen.add(s)
+            out.append(s)
+        if len(out) > MAX_EXAMPLES_PER_GROUP:
+            raise ValueError(f"A group can have at most {MAX_EXAMPLES_PER_GROUP} example images")
+        return out
+
+
+def _validate_unique_names(groups: list[CustomGroupSpec]) -> None:
+    seen: set[str] = set()
+    for g in groups:
+        key = g.name.casefold()
+        if key in seen:
+            raise ValueError(f"Duplicate group name: {g.name}")
+        seen.add(key)
+
+
+class ContentCustomConfigIn(BaseModel):
+    dataset_id: str
+    groups: list[CustomGroupSpec] = Field(default_factory=list, max_length=MAX_CUSTOM_GROUPS)
+    strictness: Strictness | None = None
+
+    @model_validator(mode="after")
+    def _check_config(self) -> "ContentCustomConfigIn":
+        _validate_unique_names(self.groups)
+        if len(self.groups) == 1 and self.strictness == "off":
+            raise ValueError("Strictness 'off' cannot be used with a single custom group")
+        return self
+
+
+class ContentCustomConfigOut(BaseModel):
+    dataset_id: str
+    groups: list[CustomGroupSpec]
+    strictness: Strictness
+    example_states: dict[str, ExampleState]
+    updated_at: UtcDatetime | None
+
+
+class ContentCustomRunRequest(BaseModel):
+    dataset_id: str
+    groups: list[CustomGroupSpec] | None = Field(default=None, max_length=MAX_CUSTOM_GROUPS)
+    strictness: Strictness | None = None
+
+    @model_validator(mode="after")
+    def _check_run(self) -> "ContentCustomRunRequest":
+        if self.groups is not None:
+            if len(self.groups) < 1:
+                raise ValueError("At least one custom group is required")
+            _validate_unique_names(self.groups)
+            if len(self.groups) == 1 and self.strictness == "off":
+                raise ValueError("Strictness 'off' cannot be used with a single custom group")
+        return self
+
+
+class ContentCandidateItem(BaseModel):
+    id: str
+    filename: str
+    subfolder: str
+    has_vector: bool
+
+
+class ContentCandidatesOut(BaseModel):
+    items: list[ContentCandidateItem]
+    total: int
 
 
 class ContentTermOut(BaseModel):
@@ -18,26 +157,32 @@ class ContentTermOut(BaseModel):
 
 class ContentGroupOut(BaseModel):
     id: str
-    # 0-based, largest first when grouped; "Group N" is `index + 1`.
+    # 0-based: largest first for auto; user order with Other pinned last for custom.
     index: int
-    # NULL when the captions give no name: the page shows "Group N".
+    kind: GroupKind = "auto"
+    # NULL when auto captions give no name: the page shows "Group N".
     name: str | None
     category: str
     terms: list[ContentTermOut]
+    # Custom mode: match phrases, exclude phrases, and valid example image IDs used when grouped.
+    phrases: list[str] = Field(default_factory=list)
+    exclude_phrases: list[str] = Field(default_factory=list)
+    example_image_ids: list[str] = Field(default_factory=list)
     # The size when grouped, which the Typical quarters are cut from, and the members
     # still in the dataset now.
     size: int
     live_size: int
     # `live_size` over every group's `live_size`.
     share: float
-    # Up to 12 live members nearest the centre, nearest first, and up to 12 farthest,
-    # farthest first.
+    # Up to 12 live members nearest the centre (or clearest Other), and up to 12 farthest.
     most_typical: list[str]
     least_typical: list[str]
 
 
 class ContentGroupingOut(BaseModel):
     id: str
+    mode: GroupingMode = "auto"
+    strictness: Strictness | None = None
     k: int
     image_total: int
     vector_count: int
@@ -59,8 +204,11 @@ class ContentSummaryOut(BaseModel):
     # The dataset's images now, and those with a stored CLIP vector.
     image_total: int
     with_vector: int
-    # A grouping needs at least this many vectors.
+    # Minimum vectors for Auto (30) and Custom (1).
     min_vectors: int
+    min_custom_vectors: int = 1
+    has_custom_config: bool = False
+    clip_text_available: bool = True
     # NULL until the dataset is grouped; then `changed` and `groups` are filled.
     grouping: ContentGroupingOut | None
     changed: ContentChangedOut | None
@@ -73,4 +221,5 @@ class ContentGroupRefOut(BaseModel):
     id: str
     dataset_id: str
     index: int
+    kind: GroupKind = "auto"
     name: str | None

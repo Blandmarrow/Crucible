@@ -473,7 +473,7 @@ def _apply_image_filters(q, f: ImageFilterParams):
     return q
 
 
-def _apply_image_ordering(q, sort: str, order: str):
+def _apply_image_ordering(q, sort: str, order: str, content_group: str | None = None):
     """Order `q` the way the gallery grid is ordered.
 
     Split out of the filter chain so `GET /images/ids` hands back the *first N
@@ -495,6 +495,17 @@ def _apply_image_ordering(q, sort: str, order: str):
 
     `q` must select from the plain `Image` table: `_ROWID` names `images`.
     """
+    if sort == "content_group_rank" and content_group:
+        # 0 = most typical (or clearest Other for Other / Unmatched); asc = most
+        # typical first, desc = least typical first. Kept outside
+        # `_ALLOWED_SORT_FIELDS` because it is not an `Image` column and applies
+        # only when `content_group` is set (without a group it coerces cleanly
+        # to `created_at` below).
+        rank_col = content_groups_service.rank_subquery(content_group)
+        descending = order == "desc"
+        direction = rank_col.desc() if descending else rank_col.asc()
+        tie_breaker = _ROWID.desc() if descending else _ROWID.asc()
+        return q.order_by(direction.nulls_last(), tie_breaker)
     # Coerce rather than 400: an unknown name already fell back today, and a
     # stale persisted `sortIdx` must degrade to a working gallery.
     if sort not in _ALLOWED_SORT_FIELDS:
@@ -525,7 +536,9 @@ def _apply_image_ordering(q, sort: str, order: str):
 def _ordered_ids_query(f: ImageIdsParams):
     """Every id `f` matches, in the gallery's order. `GET /images/ids` caps it
     and `_page_ids_query` pages it, so the two cannot order differently."""
-    return _apply_image_ordering(_apply_image_filters(select(Image.id), f), f.sort, f.order)
+    return _apply_image_ordering(
+        _apply_image_filters(select(Image.id), f), f.sort, f.order, content_group=f.content_group
+    )
 
 
 def _page_ids_query(f: ImageListParams):

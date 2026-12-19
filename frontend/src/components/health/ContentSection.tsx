@@ -1,12 +1,14 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import toast from "react-hot-toast";
-import { ChevronDown, ChevronRight } from "lucide-react";
+import { ChevronDown, ChevronRight, SlidersHorizontal } from "lucide-react";
 import {
+  STRICTNESS_LABELS,
   contentGroupKeys,
   contentGroupName,
   contentGroupsApi,
   type ContentGroup,
+  type ContentGroupingMode,
   type ContentSummary,
   type ContentTypical,
 } from "../../api/contentGroups";
@@ -15,6 +17,7 @@ import { usePaneNavigate } from "../../hooks/usePaneNavigate";
 import { apiErrorDetail } from "../../utils/apiError";
 import { formatTimeAgo } from "../../utils/duration";
 import { encodeFilterLink } from "../../utils/filterLink";
+import ContentGroupsModal from "../content/ContentGroupsModal";
 
 // `filterLink.ts`'s LABEL_MAX is 200; a name of three long tags can pass it, and the link
 // would then be refused whole.
@@ -26,25 +29,28 @@ const pct = (share: number) => `${(share * 100).toFixed(1)}%`;
 const plural = (n: number, one: string, many: string) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
 
 /**
- * The Health page's Content section (M12 batch H, H2b): the dataset's images grouped by
- * what they show, from their stored CLIP vectors. Shown for a person to judge with the
- * thumbnails, never as a finding (ruling 16): a group can be loose, and its images show it.
- * A group opens in the gallery as a link chip, where its Typical select narrows it to the
- * quarter nearest or farthest from its centre. See docs/dev/analyst/content-groups.md.
+ * The Health page's Content section (M12 batch H, Decision 22): lightweight dataset-level
+ * balance overview (share bars, 6-thumbnail strips, coverage, Show in gallery), sharing one
+ * Auto/Custom editor modal with the Gallery's Content group filter.
+ *
+ * Shown for a person to judge with thumbnails, never as a finding (ruling 16) and never
+ * exposed to the analyst chat. See docs/dev/analyst/content-groups.md.
  */
 export default function ContentSection({ datasetId }: { datasetId: string }) {
   const qc = useQueryClient();
   const { go } = usePaneNavigate();
+  const [modalMode, setModalMode] = useState<ContentGroupingMode | null>(null);
   const key = contentGroupKeys.summary(datasetId);
   const { data, error, isLoading } = useQuery({ queryKey: key, queryFn: () => contentGroupsApi.summary(datasetId) });
+
   const regroup = useMutation({
-    mutationFn: () => contentGroupsApi.regroup(datasetId),
+    mutationFn: () =>
+      data?.grouping?.mode === "custom"
+        ? contentGroupsApi.regroupCustom({ dataset_id: datasetId })
+        : contentGroupsApi.regroup(datasetId),
     onSuccess: (summary) => {
       qc.setQueryData(key, summary);
-      // Every group of the old grouping is gone. The gallery chip's lookups and the
-      // gallery's own queries on a group are refetched, or the app's 30 s staleTime would
-      // keep showing a replaced group, and its old tiles, as live.
-      qc.invalidateQueries({ queryKey: contentGroupKeys.groups() });
+      // Invalidate gallery queries so the 30 s staleTime never keeps replaced groups' tiles live.
       qc.invalidateQueries({ queryKey: ["images", datasetId] });
     },
     onError: (err) => toast.error(apiErrorDetail(err, "Could not group the images")),
@@ -71,9 +77,25 @@ export default function ContentSection({ datasetId }: { datasetId: string }) {
           </p>
         </div>
         {grouped && (
-          <button className="btn sm" disabled={regroup.isPending} onClick={() => regroup.mutate()} title="Group the images again, replacing these groups">
-            {regroup.isPending ? "Grouping…" : "Regroup"}
-          </button>
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+            <button
+              type="button"
+              className="btn sm"
+              data-testid="health-edit-groups"
+              onClick={() => setModalMode(data.grouping?.mode ?? "auto")}
+            >
+              <SlidersHorizontal size={13} /> Edit groups…
+            </button>
+            <button
+              type="button"
+              className="btn sm"
+              disabled={regroup.isPending}
+              onClick={() => regroup.mutate()}
+              title="Run the current grouping again, replacing these groups"
+            >
+              {regroup.isPending ? "Grouping…" : "Regroup"}
+            </button>
+          </div>
         )}
       </div>
 
@@ -84,34 +106,74 @@ export default function ContentSection({ datasetId }: { datasetId: string }) {
       ) : grouped ? (
         <Grouped data={data} onOpenGroup={openGroup} onOpenQuality={openQuality} />
       ) : (
-        <NotGrouped data={data} pending={regroup.isPending} onGroup={() => regroup.mutate()} onOpenQuality={openQuality} />
+        <NotGrouped
+          data={data}
+          pending={regroup.isPending}
+          onGroupAuto={() => regroup.mutate()}
+          onOpenCustom={() => setModalMode("custom")}
+          onOpenQuality={openQuality}
+        />
+      )}
+
+      {modalMode !== null && (
+        <ContentGroupsModal
+          datasetId={datasetId}
+          initialMode={modalMode}
+          onClose={() => setModalMode(null)}
+        />
       )}
     </section>
   );
 }
 
-function NotGrouped({ data, pending, onGroup, onOpenQuality }: {
+function NotGrouped({ data, pending, onGroupAuto, onOpenCustom, onOpenQuality }: {
   data: ContentSummary;
   pending: boolean;
-  onGroup: () => void;
+  onGroupAuto: () => void;
+  onOpenCustom: () => void;
   onOpenQuality: () => void;
 }) {
-  const tooFew = data.with_vector < data.min_vectors;
+  const noVectors = data.with_vector < data.min_custom_vectors;
+  const tooFewAuto = data.with_vector < data.min_vectors;
   return (
-    <div className="card" data-testid={tooFew ? "content-too-few" : "content-not-grouped"} style={{ padding: 16, display: "flex", gap: 16, alignItems: "center", flexWrap: "wrap", borderStyle: "dashed" }}>
+    <div
+      className="card"
+      data-testid={tooFewAuto ? "content-too-few" : "content-not-grouped"}
+      style={{ padding: 16, display: "flex", gap: 16, alignItems: "center", flexWrap: "wrap", borderStyle: "dashed" }}
+    >
       <div style={{ flex: "1 1 420px", display: "flex", flexDirection: "column", gap: 4 }}>
-        <strong style={{ fontSize: 14 }}>{tooFew ? "Too few CLIP vectors to group" : "Not grouped yet"}</strong>
+        <strong style={{ fontSize: 14 }}>
+          {noVectors ? "No CLIP vectors yet" : tooFewAuto ? "Too few CLIP vectors to auto-group" : "Not grouped yet"}
+        </strong>
         <span style={{ fontSize: 12.5, color: "var(--fg-mute)" }}>
-          {tooFew
-            ? `Only ${data.with_vector.toLocaleString()} of ${plural(data.image_total, "image has", "images have")} one, and grouping needs at least ${data.min_vectors}. The Quality page's CLIP embeddings check adds them on the GPU.`
-            : `${data.with_vector.toLocaleString()} of ${plural(data.image_total, "image has", "images have")} a CLIP vector. Grouping takes a few seconds and changes no image.`}
+          {noVectors
+            ? `0 of ${plural(data.image_total, "image has", "images have")} a CLIP vector. The Quality page's CLIP embeddings check adds them on the GPU.`
+            : tooFewAuto
+              ? `Only ${data.with_vector.toLocaleString()} of ${plural(data.image_total, "image has", "images have")} one. Auto grouping needs at least ${data.min_vectors}, or you can set up Custom groups right now.`
+              : `${data.with_vector.toLocaleString()} of ${plural(data.image_total, "image has", "images have")} a CLIP vector. Auto-group in a few seconds, or define your own Custom groups.`}
         </span>
       </div>
-      {tooFew ? (
-        <button className="btn sm primary" onClick={onOpenQuality}>Add CLIP vectors on Quality</button>
-      ) : (
-        <button className="btn sm primary" disabled={pending} onClick={onGroup}>{pending ? "Grouping…" : "Group images"}</button>
-      )}
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+        {noVectors ? (
+          <button className="btn sm primary" onClick={onOpenQuality}>Add CLIP vectors on Quality</button>
+        ) : tooFewAuto ? (
+          <>
+            <button className="btn sm" onClick={onOpenQuality}>Add CLIP vectors on Quality</button>
+            <button className="btn sm primary" data-testid="health-custom-groups" onClick={onOpenCustom}>
+              Custom groups…
+            </button>
+          </>
+        ) : (
+          <>
+            <button className="btn sm" data-testid="health-custom-groups" onClick={onOpenCustom}>
+              Custom groups…
+            </button>
+            <button className="btn sm primary" disabled={pending} onClick={onGroupAuto}>
+              {pending ? "Grouping…" : "Group images"}
+            </button>
+          </>
+        )}
+      </div>
     </div>
   );
 }
@@ -124,6 +186,7 @@ function Grouped({ data, onOpenGroup, onOpenQuality }: {
   const [open, setOpen] = useState<string | null>(null);
   const [view, setView] = useState<ContentTypical>("most");
   const grouping = data.grouping!;
+  const isCustom = grouping.mode === "custom";
   const changed = data.changed ?? { added: 0, removed: 0, cleared: 0 };
   const changedTotal = changed.added + changed.removed + changed.cleared;
   const live = data.groups.reduce((n, g) => n + g.live_size, 0);
@@ -136,10 +199,15 @@ function Grouped({ data, onOpenGroup, onOpenQuality }: {
     changed.cleared && `${changed.cleared.toLocaleString()} edited`,
   ].filter(Boolean).join(", ");
 
+  const modeLabel = isCustom
+    ? `Custom${grouping.strictness ? ` · Other: ${STRICTNESS_LABELS[grouping.strictness]}` : ""}`
+    : "Auto";
+
   return (
     <>
       <div className="card" data-testid="content-coverage" style={{ padding: "8px 12px", display: "flex", gap: "6px 16px", flexWrap: "wrap", fontSize: 12, color: "var(--fg-mute)" }}>
         <span><span className="mono" style={{ color: "var(--fg)" }}>{live.toLocaleString()}</span> of {plural(data.image_total, "image", "images")} grouped</span>
+        <span data-testid="content-mode-badge" style={{ color: "var(--fg)" }}>{modeLabel}</span>
         {missing > 0 && (
           <span>
             {plural(missing, "has", "have")} no CLIP vector ·{" "}
@@ -154,7 +222,9 @@ function Grouped({ data, onOpenGroup, onOpenQuality }: {
             </span>
           )}
         </span>
-        <span style={{ marginLeft: "auto" }}>{plural(data.groups.length, "group", "groups")} · largest first when grouped</span>
+        <span style={{ marginLeft: "auto" }}>
+          {plural(data.groups.length, "group", "groups")} · {isCustom ? "your group order" : "largest first when grouped"}
+        </span>
       </div>
 
       <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: 8 }}>
@@ -198,36 +268,73 @@ function GroupRow({ g, open, view, onToggle, onView, onOpen }: {
 }) {
   const name = contentGroupName(g);
   const bodyId = `content-group-${g.id}`;
+  const isOther = g.kind === "other";
+  const isCustom = g.kind === "custom";
   const shown = view === "most" ? g.most_typical : g.least_typical;
+  const emptyText = g.size === 0 ? "No images matched" : "Every image has left this group";
+
   return (
-    <li className="card" data-testid="content-group" style={{ padding: "10px 12px", display: "flex", flexDirection: "column", gap: 10 }}>
+    <li
+      className="card"
+      data-testid="content-group"
+      data-kind={g.kind}
+      style={{
+        padding: "10px 12px",
+        display: "flex",
+        flexDirection: "column",
+        gap: 10,
+        ...(isOther ? { borderStyle: "dashed" } : {}),
+      }}
+    >
       <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
         <button
           type="button"
           onClick={onToggle}
-          aria-expanded={open}
+          disabled={g.live_size === 0}
+          aria-expanded={open && g.live_size > 0}
           aria-controls={bodyId}
-          style={{ font: "inherit", background: "none", border: "none", padding: 0, cursor: "pointer", display: "flex", alignItems: "center", gap: 8, textAlign: "left", flex: "0 1 200px", minWidth: 120, color: "var(--fg)" }}
+          style={{
+            font: "inherit", background: "none", border: "none", padding: 0,
+            cursor: g.live_size > 0 ? "pointer" : "default",
+            display: "flex", alignItems: "center", gap: 8, textAlign: "left",
+            flex: "0 1 200px", minWidth: 120, color: "var(--fg)",
+          }}
         >
-          {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-          <span data-testid="content-group-name" style={{ fontSize: 13.5, fontWeight: 500, color: g.name ? "var(--fg)" : "var(--fg-mute)" }}>{name}</span>
+          {g.live_size > 0 ? (open ? <ChevronDown size={13} /> : <ChevronRight size={13} />) : <span style={{ width: 13 }} />}
+          <span
+            data-testid="content-group-name"
+            style={{
+              fontSize: 13.5,
+              fontWeight: 500,
+              color: isOther || !g.name ? "var(--fg-mute)" : "var(--fg)",
+            }}
+          >
+            {name}
+          </span>
         </button>
         <div style={{ flex: "1 1 140px", minWidth: 100, display: "flex", flexDirection: "column", gap: 4 }}>
           <div style={{ height: 8, background: "var(--surface-2)", borderRadius: 4 }} aria-hidden="true">
-            <div style={{ height: "100%", width: pct(g.share), background: "var(--accent)", borderRadius: 4 }} />
+            <div
+              style={{
+                height: "100%",
+                width: pct(g.share),
+                background: isOther ? "var(--fg-mute)" : "var(--accent)",
+                borderRadius: 4,
+              }}
+            />
           </div>
           <div style={{ display: "flex", gap: 8, fontSize: 12, color: "var(--fg-mute)" }}>
             <span className="mono" style={{ color: "var(--fg)" }}>{pct(g.share)}</span>
             <span className="mono" data-testid="content-group-count">{plural(g.live_size, "image", "images")}</span>
           </div>
         </div>
-        <div role="group" style={{ display: "flex", gap: 4 }} aria-label="Six images near the group's centre">
+        <div role="group" style={{ display: "flex", gap: 4 }} aria-label={isOther ? "Six clearest unmatched images" : "Six images near the group's centre"}>
           {g.most_typical.slice(0, 6).map((id) => <Thumb key={id} id={id} size={30} />)}
         </div>
         {g.live_size > 0 ? (
           <button className="btn sm" onClick={() => onOpen()} aria-label={`Show in gallery: ${name}`}>Show in gallery</button>
         ) : (
-          <span style={{ fontSize: 12, color: "var(--fg-mute)" }}>Every image has left this group</span>
+          <span style={{ fontSize: 12, color: "var(--fg-mute)" }}>{emptyText}</span>
         )}
       </div>
 
@@ -235,22 +342,66 @@ function GroupRow({ g, open, view, onToggle, onView, onOpen }: {
         <div id={bodyId} style={{ display: "flex", flexDirection: "column", gap: 10, padding: "10px 0 2px 18px", borderTop: "1px solid var(--line)" }}>
           <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
             <div className="seg" role="group" aria-label="Which images">
-              <button type="button" aria-pressed={view === "most"} onClick={() => onView("most")}>Most typical</button>
-              <button type="button" aria-pressed={view === "least"} onClick={() => onView("least")}>Least typical</button>
+              <button type="button" aria-pressed={view === "most"} onClick={() => onView("most")}>
+                {isOther ? "Clearest Other" : "Most typical"}
+              </button>
+              <button type="button" aria-pressed={view === "least"} onClick={() => onView("least")}>
+                {isOther ? "Borderline" : "Least typical"}
+              </button>
             </div>
             <span style={{ fontSize: 12, color: "var(--fg-mute)" }}>
-              {view === "most"
-                ? "Nearest the centre: what the group is, and where repeats pile up."
-                : "Farthest from the centre: the odd ones out, or images that belong elsewhere."}
+              {isOther
+                ? view === "most"
+                  ? "Lowest match to every custom group: clearest out-of-scope images."
+                  : "Closest to matching a custom group: borderline images near the cutoff."
+                : view === "most"
+                  ? "Nearest the centre: what the group is, and where repeats pile up."
+                  : "Farthest from the centre: the odd ones out, or images that belong elsewhere."}
             </span>
           </div>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(12, minmax(0, 1fr))", gap: 6, maxWidth: 820 }}>
             {shown.map((id) => <Thumb key={id} id={id} />)}
           </div>
-          <p style={{ margin: 0, fontSize: 12.5, color: "var(--fg-mute)", maxWidth: 820 }}>{whyName(g)}</p>
+
+          {isCustom ? (
+            <div style={{ display: "flex", flexDirection: "column", gap: 6, maxWidth: 820 }}>
+              {g.phrases.length > 0 && (
+                <p style={{ margin: 0, fontSize: 12.5, color: "var(--fg-mute)" }}>
+                  Matched by phrases: <span style={{ color: "var(--fg)" }}>{g.phrases.join(" · ")}</span>
+                </p>
+              )}
+              {g.exclude_phrases.length > 0 && (
+                <p style={{ margin: 0, fontSize: 12.5, color: "var(--fg-mute)" }}>
+                  Excluding: <span style={{ color: "var(--fg)" }}>{g.exclude_phrases.join(" · ")}</span>
+                </p>
+              )}
+              {g.example_image_ids.length > 0 && (
+                <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                  <span style={{ fontSize: 12.5, color: "var(--fg-mute)" }}>
+                    {plural(g.example_image_ids.length, "example image", "example images")}:
+                  </span>
+                  {g.example_image_ids.slice(0, 10).map((id) => <Thumb key={id} id={id} size={26} />)}
+                  {g.example_image_ids.length > 10 && (
+                    <span style={{ fontSize: 11.5, color: "var(--fg-mute)" }}>+{g.example_image_ids.length - 10} more</span>
+                  )}
+                </div>
+              )}
+            </div>
+          ) : isOther ? (
+            <p style={{ margin: 0, fontSize: 12.5, color: "var(--fg-mute)", maxWidth: 820 }}>
+              Images below the strictness cutoff or too close between two groups.
+            </p>
+          ) : (
+            <p style={{ margin: 0, fontSize: 12.5, color: "var(--fg-mute)", maxWidth: 820 }}>{whyName(g)}</p>
+          )}
+
           <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-            <button className="btn sm" onClick={() => onOpen("most")}>Open most typical 25% in gallery</button>
-            <button className="btn sm" onClick={() => onOpen("least")}>Open least typical 25%</button>
+            <button className="btn sm" onClick={() => onOpen("most")}>
+              {isOther ? "Open clearest 25% in gallery" : "Open most typical 25% in gallery"}
+            </button>
+            <button className="btn sm" onClick={() => onOpen("least")}>
+              {isOther ? "Open borderline 25%" : "Open least typical 25%"}
+            </button>
           </div>
         </div>
       )}

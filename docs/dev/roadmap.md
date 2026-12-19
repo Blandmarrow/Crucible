@@ -32,20 +32,17 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-19, PR 1 ready for merge on feat/ui-copy-and-onboarding)
+## Next session (updated 2026-12-19, PR 2 ready for review on docs/user-docs-rewrite)
 
-1. **Merge PR 1 on `feat/ui-copy-and-onboarding`**: temporary Before/After toggle removed
-   and review fixes applied for the `?` help popovers (`HelpTip`, `PageGuide`), US-English
-   UI/backend copy cleanup, and first-run checklist (`GettingStartedCard`); ready to open
-   PR, verify CI, and merge.
-2. **PR 2 (after PR 1 merges)**: rewrite `README.md` workflow and `docs/*.md` in batches
-   to match the finalized UI wording and consistent US-English voice (18 high-severity
-   files first, plus remaining user docs).
-3. **Split `docs/dev/gallery/drag-drop.md` or `docs/dev/analyst/sending.md` first** when
+1. **Review & merge PR 2 on `docs/user-docs-rewrite`**: all 42 user docs (`README.md` and
+   41 `docs/*.md`) rewritten in 6 subsystem batches to match PR #281's UI wording and
+   consistent US English, with agent review fixes applied and `check_docs.py` clean; ready
+   for user Before/After review, push, and PR merge.
+2. **Split `docs/dev/gallery/drag-drop.md` or `docs/dev/analyst/sending.md` first** when
    next appending to either (`pending-splits.md`).
-4. **M7's Stage 3 stays next in Now**: dense features for prompt-free subject masks
+3. **M7's Stage 3 stays next in Now**: dense features for prompt-free subject masks
    (untested, no design; starts with the user).
-5. **Gemma 4 31B has no result** in batch F's trials: retry at a 32k context only with the
+4. **Gemma 4 31B has no result** in batch F's trials: retry at a 32k context only with the
    GPU free and the user's go, timing one request first. (The advisory `backend-tests-windows`
    run 50006541531 from #271 also remains to check if not already reviewed.)
 
@@ -377,8 +374,13 @@ Each line links the record that holds the full text.
   surviving Auto regroups; shared Auto/Custom modal (`ContentGroupsModal` +
   `ExamplePickerPanel`), pinnable Gallery **Content group** filter, Selection bar **Group
   examples**, and Health overview updates. Topic file: `docs/dev/analyst/content-groups.md`.
-- **Handoff notes, 19 December 2026**: the Next session item for PR #280, closed when
-  `feat/custom-content-groups` merged to `main` (`8b050ce9`). Record:
+- **In-app help popovers, onboarding checklist, and US-English UI copy cleanup** (2026-12-19,
+  `feat/ui-copy-and-onboarding`, PR #281): `? Guide` header popovers (`PageGuide`) on the 17
+  main feature pages, inline `?` control tips (`HelpTip`), first-run **Getting started**
+  workflow checklist (`GettingStartedCard`) on Datasets, and US-English UI/backend copy
+  cleanup across 60+ files. Topic file: `docs/dev/menus-popovers.md`.
+- **Handoff notes, 19 December 2026**: the Next session items for PR #280 (`8b050ce9`) and
+  PR #281 (`e3afaf4d`), closed when both merged to `main`. Record:
   [roadmap-archive/handoff-2026-12-19.md](roadmap-archive/handoff-2026-12-19.md).
 - **Executed doc splits** (2026-12-09): the history of every split carried out from
   `pending-splits.md`'s queue, moved out of that file when it went over budget. Record:

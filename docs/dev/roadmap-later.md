@@ -148,10 +148,11 @@ Proposed by the user on 2026-12-19 to make the app less intimidating for newcome
 advertising it more widely. Rather than a long mandatory first-launch tour that users skip
 and that breaks when controls move, the work splits into two stages:
 
-- **In progress on `feat/ui-copy-and-onboarding` (PR 1, followed by the `docs/*.md` pass in
-  PR 2):** a short first-run workflow checklist (Import, Score, Caption, Export), shared
-  on-demand `?` popovers (`HelpTip` for controls and `PageGuide` for per-feature
-  mini-guides), clearer empty states, and a US-English UI copy cleanup.
+- **Shipped in PR #281 (`feat/ui-copy-and-onboarding`), with the `docs/*.md` rewrite on
+  `docs/user-docs-rewrite` (PR 2):** a short first-run workflow checklist (Add images, Score
+  quality, Write captions, Export for training), shared on-demand `?` popovers (`HelpTip`
+  for controls and `PageGuide` for per-feature mini-guides), clearer empty states, and a
+  US-English UI and user-docs copy cleanup.
 - **Parked for follow-up:** an optional tiny bundled sample dataset and a real interactive
   guided walkthrough built on top of it, so new users can try the full flow before importing
   their own images.

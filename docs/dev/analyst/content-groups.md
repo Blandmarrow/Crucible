@@ -53,11 +53,18 @@ examples a group):
 
 - **Resolution (`resolve_custom_specs`)**: missing or vectorless `example_image_ids` are
   skipped cleanly. A group with explicit `phrases` uses them; with no phrases and valid
-  examples it is example-only (zero GPU text encoding); with neither it falls back to
-  `[name]`.
+  examples it is example-only (zero GPU text encoding unless `exclude_phrases` are set);
+  with neither it falls back to `[name]`.
 - **Batched text encoding (`backend/ml/clip_text.py::encode_texts`)**: deduplicates unique
-  phrases and encodes them in one GPU call (chunks of 128) under one `aesthetic` model lease,
-  unloading afterward if loaded here; empty phrase lists never touch `model_manager`.
+  positive and exclude phrases and encodes them in one GPU call (chunks of 128) under one
+  `aesthetic` model lease, unloading afterward if loaded here; empty phrase lists never
+  touch `model_manager`.
+- **Optional exclude phrases (`EXCLUDE_WEIGHT = 0.25`)**: when a text-bearing group has
+  `exclude_phrases`, its unit text prototype shifts gently away from the mean negative
+  vector (`normalize(v_pos - 0.25 * v_neg)`, measured offline as `vecsub_0.25` to improve
+  single-group and multi-group splits without collapsing close pairs). An example-only
+  group with `exclude_phrases` subtracts `0.25 * _global_z(neg_cos)` from its image-side
+  z-score.
 - **50/50 global-z blend**: each modality's score matrix (`T` for groups with text prototypes,
   `I` for groups with example prototypes) is z-scored globally across all its entries
   (`_global_z`, preserving class imbalance rather than per-group centering). Groups with both
@@ -79,9 +86,9 @@ Four tables, `backend/models/content_groups.py`:
 
 | Table | Holds |
 |---|---|
-| `content_custom_configs` | The dataset's saved custom group definitions (`groups` JSON of `{name, phrases, example_image_ids}`, `strictness`, `updated_at`; unique on `dataset_id`, cascade). Survives switching back to Auto; no FK to `images`; not mirrored on `VersionImageState`. An example id naming an image of **another** dataset is refused with a 400 on save (`_refuse_foreign_examples`): it could never match, yet would count toward the 50-example cap. An id naming no image is kept and reported `missing`, since a restore can bring the image back |
+| `content_custom_configs` | The dataset's saved custom group definitions (`groups` JSON of `{name, phrases, exclude_phrases, example_image_ids}`, `strictness`, `updated_at`; unique on `dataset_id`, cascade). Survives switching back to Auto; no FK to `images`; not mirrored on `VersionImageState`. An example id naming an image of **another** dataset is refused with a 400 on save (`_refuse_foreign_examples`): it could never match, yet would count toward the 50-example cap. An id naming no image is kept and reported `missing`, since a restore can bring the image back |
 | `content_groupings` | The dataset's one active grouping (unique index on `dataset_id`, cascade): `mode` (`auto` / `custom`), `strictness`, `k`, `image_total` and `vector_count` when grouped, `seconds`, `created_at` |
-| `content_groups` | One per group (cascade with the grouping): `index` (largest first for Auto; user order with Other last for Custom), `kind` (`auto` / `custom` / `other`), stored `size`, `name` (NULL for an Auto "Group N"), `category` (`Tags`, `Captions`, or `Custom`), `terms`, `phrases`, `example_image_ids` |
+| `content_groups` | One per group (cascade with the grouping): `index` (largest first for Auto; user order with Other last for Custom), `kind` (`auto` / `custom` / `other`), stored `size`, `name` (NULL for an Auto "Group N"), `category` (`Tags`, `Captions`, or `Custom`), `terms`, `phrases`, `exclude_phrases`, `example_image_ids` |
 | `content_group_members` | One per grouped image (cascade with the group): score (`cosine`) and `rank`, 0 most typical (or clearest Other) |
 
 - **One grouping per dataset; Regroup replaces it** (ruling 6). A filter on a replaced group

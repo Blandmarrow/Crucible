@@ -179,6 +179,7 @@ async def _write_grouping(
             category=g["category"],
             terms=g["terms"],
             phrases=list(g.get("phrases") or []),
+            exclude_phrases=list(g.get("exclude_phrases") or []),
             example_image_ids=list(g.get("example_image_ids") or []),
         )
         db.add(group)
@@ -267,6 +268,7 @@ async def _upsert_custom_config(
         {
             "name": g["name"],
             "phrases": list(g.get("phrases") or []),
+            "exclude_phrases": list(g.get("exclude_phrases") or []),
             "example_image_ids": list(g.get("example_image_ids") or []),
         }
         for g in groups
@@ -376,7 +378,9 @@ async def regroup_custom(db: AsyncSession, body: ContentCustomRunRequest) -> Con
 
         started = time.perf_counter()
         resolved = content_grouping.resolve_custom_specs(ids, specs)
-        unique_phrases = list(dict.fromkeys(p for s in resolved for p in s["phrases"]))
+        unique_phrases = list(dict.fromkeys(
+            p for s in resolved for p in (*s["phrases"], *s["exclude_phrases"])
+        ))
 
         phrase_vecs: dict[str, np.ndarray] = {}
         if unique_phrases:
@@ -565,6 +569,7 @@ async def summary(db: AsyncSession, dataset_id: str) -> ContentSummaryOut:
             category=g.category,
             terms=[ContentTermOut(**t) for t in g.terms or []],
             phrases=list(g.phrases or []),
+            exclude_phrases=list(g.exclude_phrases or []),
             example_image_ids=[eid for eid in (g.example_image_ids or []) if eid in live_ex_ids],
             size=g.size,
             live_size=n,

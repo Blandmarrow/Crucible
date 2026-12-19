@@ -20,6 +20,7 @@ export interface ContentTerm {
 export interface CustomGroupSpec {
   name: string;
   phrases: string[];
+  exclude_phrases?: string[];
   example_image_ids: string[];
 }
 
@@ -52,8 +53,9 @@ export interface ContentGroup {
   name: string | null;
   category: string;
   terms: ContentTerm[];
-  /** Custom mode: match phrases and valid example image IDs used when grouped. */
+  /** Custom mode: match phrases, exclude phrases, and valid example image IDs used when grouped. */
   phrases: string[];
+  exclude_phrases: string[];
   example_image_ids: string[];
   /** The size when grouped, which the Typical quarters are cut from. */
   size: number;

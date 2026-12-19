@@ -41,6 +41,12 @@ groups…** in Gallery, which reads **Set up groups…** until the dataset is fi
 - **CLIP match phrases** (optional): one or more short visual descriptions (one per line or
   comma-separated), up to 20 a group. Describing what the images look like works much better
   than domain or character names CLIP does not know. Multiple phrases are averaged together.
+- **Exclude phrases** (optional): up to 20 short visual phrases to gently push away from the
+  group (leave blank on your first run, then add only the specific lookalikes you see
+  sneaking in). Write what the wrong images look like without "no" or "not" (for example,
+  `character portrait, glasses` rather than `no glasses`), and avoid repeating words from
+  your match phrases. Most useful for a single group against **Other / Unmatched** or
+  stubborn bleed-over between two groups.
 - **Example images** (optional): pick images from the dataset with **Examples** (inside the
   modal) or select images in the Gallery and choose **Group examples** on the selection bar.
   Up to 50 a group, all from this dataset. Multiple examples are averaged together.

@@ -40,7 +40,7 @@ class ContentCustomConfig(Base):
     dataset_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("datasets.id", ondelete="CASCADE"), nullable=False
     )
-    # List of {"name": str, "phrases": list[str], "example_image_ids": list[str]}.
+    # List of {"name": str, "phrases": list[str], "exclude_phrases": list[str], "example_image_ids": list[str]}.
     groups: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
     # "off" | "loose" | "balanced" | "strict"
     strictness: Mapped[str] = mapped_column(String(16), nullable=False, default="loose")
@@ -97,8 +97,9 @@ class ContentGroup(Base):
     # The name's terms with their share in the group and in the rest of the dataset:
     # `[{"term", "group", "rest"}]`, for the page's "why this name".
     terms: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
-    # Match phrases and valid example image IDs used when grouped (empty for auto/other).
+    # Match phrases, exclude phrases, and valid example image IDs used when grouped (empty for auto/other).
     phrases: Mapped[list] = mapped_column(JSON, nullable=False, default=list, server_default="[]")
+    exclude_phrases: Mapped[list] = mapped_column(JSON, nullable=False, default=list, server_default="[]")
     example_image_ids: Mapped[list] = mapped_column(JSON, nullable=False, default=list, server_default="[]")
 
 

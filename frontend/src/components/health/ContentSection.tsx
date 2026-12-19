@@ -370,6 +370,11 @@ function GroupRow({ g, open, view, onToggle, onView, onOpen }: {
                   Matched by phrases: <span style={{ color: "var(--fg)" }}>{g.phrases.join(" · ")}</span>
                 </p>
               )}
+              {g.exclude_phrases.length > 0 && (
+                <p style={{ margin: 0, fontSize: 12.5, color: "var(--fg-mute)" }}>
+                  Excluding: <span style={{ color: "var(--fg)" }}>{g.exclude_phrases.join(" · ")}</span>
+                </p>
+              )}
               {g.example_image_ids.length > 0 && (
                 <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
                   <span style={{ fontSize: 12.5, color: "var(--fg-mute)" }}>

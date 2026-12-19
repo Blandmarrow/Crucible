@@ -21,10 +21,12 @@ class ContentGroupsRequest(BaseModel):
 
 
 class CustomGroupSpec(BaseModel):
-    """One user-chosen content group: display name, optional CLIP phrases, optional example IDs."""
+    """One user-chosen content group: display name, optional CLIP phrases, optional exclude
+    phrases, and optional example IDs."""
 
     name: str
     phrases: list[str] = Field(default_factory=list)
+    exclude_phrases: list[str] = Field(default_factory=list)
     example_image_ids: list[str] = Field(default_factory=list)
 
     @field_validator("name")
@@ -52,6 +54,23 @@ class CustomGroupSpec(BaseModel):
             out.append(s)
         if len(out) > MAX_PHRASES_PER_GROUP:
             raise ValueError(f"A group can have at most {MAX_PHRASES_PER_GROUP} match phrases")
+        return out
+
+    @field_validator("exclude_phrases")
+    @classmethod
+    def _clean_exclude_phrases(cls, v: list[str]) -> list[str]:
+        out: list[str] = []
+        seen: set[str] = set()
+        for raw in v:
+            s = raw.strip()
+            if not s or s in seen:
+                continue
+            if len(s) > 200:
+                raise ValueError("Each exclude phrase must be 200 characters or fewer")
+            seen.add(s)
+            out.append(s)
+        if len(out) > MAX_PHRASES_PER_GROUP:
+            raise ValueError(f"A group can have at most {MAX_PHRASES_PER_GROUP} exclude phrases")
         return out
 
     @field_validator("example_image_ids")
@@ -145,8 +164,9 @@ class ContentGroupOut(BaseModel):
     name: str | None
     category: str
     terms: list[ContentTermOut]
-    # Custom mode: match phrases and valid example image IDs used when grouped.
+    # Custom mode: match phrases, exclude phrases, and valid example image IDs used when grouped.
     phrases: list[str] = Field(default_factory=list)
+    exclude_phrases: list[str] = Field(default_factory=list)
     example_image_ids: list[str] = Field(default_factory=list)
     # The size when grouped, which the Typical quarters are cut from, and the members
     # still in the dataset now.

@@ -921,3 +921,112 @@ def test_content_group_rank_sort_orders_images_and_ids(tmp_path):
             assert fallback.status_code == 200, fallback.text
             assert len(fallback.json()) == 18
     run(scenario())
+
+
+def test_custom_exclude_phrases_push_away_lookalikes_and_persist(tmp_path, monkeypatch):
+    """`exclude_phrases` shifts the group prototype away from excluded concepts in one batched
+    CLIP encode call, persists on both `content_custom_configs` and `content_groups`, and
+    works for both phrase-based and example-only groups."""
+    from backend.ml import clip_text
+    from backend.services import look_for_service
+
+    monkeypatch.setattr(look_for_service, "clip_available", lambda: True)
+    calls: list[list[str]] = []
+    phrase_map = {
+        "glowing magic": _axis_vec(0),
+        "glasses": _axis_vec(1),
+    }
+
+    async def fake_encode_texts(phrases: list[str]) -> np.ndarray:
+        calls.append(list(phrases))
+        return np.stack([phrase_map[p] for p in phrases])
+
+    monkeypatch.setattr(clip_text, "encode_texts", fake_encode_texts)
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = (await env.create_dataset("excl"))["id"]
+            # Build 4 images:
+            # - pure_pos: strong axis 0 (magic only)
+            # - mixed: axis 0 + axis 1 (magic + glasses lookalike, slightly higher on axis 0
+            #   than pure_pos when unexcluded, but strongly on axis 1)
+            # - neg_only: axis 1 (glasses only)
+            # - bg: axis 2 (unrelated background)
+            v_pure = np.zeros(768, np.float32)
+            v_pure[0] = 0.90
+            v_pure[2] = 0.4359
+            v_pure /= np.linalg.norm(v_pure)
+
+            v_mixed = np.zeros(768, np.float32)
+            v_mixed[0] = 0.92
+            v_mixed[1] = 0.3919
+            v_mixed /= np.linalg.norm(v_mixed)
+
+            v_neg = _axis_vec(1)
+            v_bg = _axis_vec(2)
+
+            ids: dict[str, str] = {}
+            async with env.Session() as db:
+                for label, vec in (("pure", v_pure), ("mixed", v_mixed), ("neg", v_neg), ("bg", v_bg)):
+                    img = Image(
+                        dataset_id=ds,
+                        filename=f"{label}.png",
+                        original_filename=f"{label}.png",
+                        file_path=f"/nowhere/{label}.png",
+                        clip_embedding=vec.astype(np.float16).tobytes(),
+                    )
+                    db.add(img)
+                    await db.flush()
+                    ids[label] = img.id
+                await db.commit()
+
+            # 1. Without exclude_phrases, `mixed` (0.92 on axis 0) outranks `pure` (0.90).
+            r_base = await env.client.post(f"{API}/content-groups/custom", json={
+                "dataset_id": ds,
+                "strictness": "loose",
+                "groups": [{"name": "Magic", "phrases": ["glowing magic"], "example_image_ids": []}],
+            })
+            assert r_base.status_code == 200, r_base.text
+            assert r_base.json()["groups"][0]["most_typical"][:2] == [ids["mixed"], ids["pure"]]
+            assert r_base.json()["groups"][0]["exclude_phrases"] == []
+
+            # 2. With exclude_phrases=["glasses"], `pure` outranks `mixed`, and both phrases
+            #    are encoded in a single batched call.
+            calls.clear()
+            r_excl = await env.client.post(f"{API}/content-groups/custom", json={
+                "dataset_id": ds,
+                "strictness": "loose",
+                "groups": [{
+                    "name": "Magic",
+                    "phrases": ["glowing magic"],
+                    "exclude_phrases": ["glasses", "glasses"],
+                    "example_image_ids": [],
+                }],
+            })
+            assert r_excl.status_code == 200, r_excl.text
+            assert calls == [["glowing magic", "glasses"]]
+            body = r_excl.json()
+            assert body["groups"][0]["exclude_phrases"] == ["glasses"]
+            assert body["groups"][0]["most_typical"][:2] == [ids["pure"], ids["mixed"]]
+
+            # Persisted in custom config.
+            cfg = (await env.client.get(f"{API}/content-groups/custom", params={"dataset_id": ds})).json()
+            assert cfg["groups"][0]["exclude_phrases"] == ["glasses"]
+
+            # 3. Example-only group with exclude_phrases also applies the exclusion.
+            calls.clear()
+            r_ex_only = await env.client.post(f"{API}/content-groups/custom", json={
+                "dataset_id": ds,
+                "strictness": "loose",
+                "groups": [{
+                    "name": "Magic",
+                    "phrases": [],
+                    "exclude_phrases": ["glasses"],
+                    "example_image_ids": [ids["pure"], ids["mixed"]],
+                }],
+            })
+            assert r_ex_only.status_code == 200, r_ex_only.text
+            assert calls == [["glasses"]]
+            assert r_ex_only.json()["groups"][0]["exclude_phrases"] == ["glasses"]
+            assert r_ex_only.json()["groups"][0]["most_typical"][0] == ids["pure"]
+    run(scenario())

@@ -260,13 +260,20 @@ def group_by_count(ids: list[str], x: np.ndarray, captions: list[str | None],
 # ── User-chosen custom groups (Decision 22) ───────────────────────────────────
 
 
+# Gentle vector subtraction weight for optional custom-group `exclude_phrases`
+# (`normalize(v_pos - EXCLUDE_WEIGHT * v_neg)`). Measured offline on Warcraft and
+# Anime-2000s: 0.25 gave steady gains on single-group and multi-group splits without
+# collapsing close pairs the way 0.5–1.0 plain subtraction did.
+EXCLUDE_WEIGHT = 0.25
+
+
 def resolve_custom_specs(ids: list[str], specs: list[dict]) -> list[dict]:
     """Resolve each custom group spec against the dataset's valid vector-bearing `ids`.
 
     - Missing/vectorless example IDs are skipped cleanly.
     - If a group has explicit `phrases`, those are used.
     - If it has no `phrases` and at least one valid example, it is example-only (no GPU text
-      encoding needed).
+      encoding needed unless `exclude_phrases` are supplied).
     - If it has neither explicit `phrases` nor valid examples, it falls back to `[name]`.
     """
     valid_set = set(ids)
@@ -274,6 +281,7 @@ def resolve_custom_specs(ids: list[str], specs: list[dict]) -> list[dict]:
     for spec in specs:
         name = spec["name"]
         raw_phrases = list(spec.get("phrases") or [])
+        exclude_phrases = list(spec.get("exclude_phrases") or [])
         valid_examples = list(dict.fromkeys(
             eid for eid in (spec.get("example_image_ids") or []) if eid in valid_set
         ))
@@ -286,6 +294,7 @@ def resolve_custom_specs(ids: list[str], specs: list[dict]) -> list[dict]:
         resolved.append({
             "name": name,
             "phrases": eff_phrases,
+            "exclude_phrases": exclude_phrases,
             "example_image_ids": valid_examples,
         })
     return resolved
@@ -341,11 +350,26 @@ def group_custom(
     text_protos: list[np.ndarray] = []
     img_cols: list[int] = []
     img_protos: list[np.ndarray] = []
+    img_only_neg_protos: dict[int, np.ndarray] = {}
 
     for gi, spec in enumerate(resolved):
+        neg_proto = (
+            _unit_mean([phrase_vecs[p] for p in spec["exclude_phrases"]])
+            if spec["exclude_phrases"]
+            else None
+        )
         if spec["phrases"]:
+            pos_proto = _unit_mean([phrase_vecs[p] for p in spec["phrases"]])
+            if neg_proto is not None:
+                shifted = pos_proto - EXCLUDE_WEIGHT * neg_proto
+                s_norm = float(np.linalg.norm(shifted))
+                pos_proto = (shifted / s_norm) if (np.isfinite(s_norm) and s_norm > 1e-12) else pos_proto
             text_cols.append(gi)
-            text_protos.append(_unit_mean([phrase_vecs[p] for p in spec["phrases"]]))
+            text_protos.append(pos_proto)
+        elif neg_proto is not None:
+            # Example-only group with explicit exclude phrases: apply the same gentle
+            # weight against the negative text vector's z-scored cosines below.
+            img_only_neg_protos[gi] = neg_proto
         if spec["example_image_ids"]:
             img_cols.append(gi)
             img_protos.append(_unit_mean([x[id_to_idx[eid]] for eid in spec["example_image_ids"]]))
@@ -362,7 +386,11 @@ def group_custom(
         i_mat = x @ np.stack(img_protos).T
         i_z = _global_z(i_mat)
         for col_i, gi in enumerate(img_cols):
-            img_z_map[gi] = i_z[:, col_i]
+            col_scores = i_z[:, col_i]
+            if gi in img_only_neg_protos:
+                neg_z = _global_z((x @ img_only_neg_protos[gi])[:, None])[:, 0]
+                col_scores = col_scores - EXCLUDE_WEIGHT * neg_z
+            img_z_map[gi] = col_scores
 
     scores = np.empty((n, g), dtype=np.float32)
     for gi in range(g):
@@ -407,6 +435,7 @@ def group_custom(
             "category": "Custom",
             "terms": [],
             "phrases": spec["phrases"],
+            "exclude_phrases": spec["exclude_phrases"],
             "example_image_ids": spec["example_image_ids"],
             "members": [[ids[i], round(float(z[i, gi]), 5)] for i in ranked],
         })
@@ -423,6 +452,7 @@ def group_custom(
             "category": "Custom",
             "terms": [],
             "phrases": [],
+            "exclude_phrases": [],
             "example_image_ids": [],
             "members": [[ids[i], round(float(top1[i]), 5)] for i in other_ranked],
         })

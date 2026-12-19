@@ -265,4 +265,15 @@ test('content groups (custom): add examples from selection bar, edit in modal, p
   await modal.getByTestId('content-mode-custom').click()
   await expect(modal.getByLabel('Group 1 name')).toHaveValue('Alpha')
   await expect(modal.getByLabel('Group 2 name')).toHaveValue('Beta')
+
+  // Exclude phrases field saves via Save draft and reloads back into the modal.
+  await modal.getByTestId('exclude-phrases-0').fill('glasses, background')
+  const savedCfg = page.waitForResponse((r) => r.url().includes('/api/v1/content-groups/custom') && r.request().method() === 'PUT')
+  await modal.getByRole('button', { name: 'Save draft' }).click()
+  expect((await savedCfg).status()).toBe(200)
+  await page.keyboard.press('Escape')
+  await expect(modal).toBeHidden()
+  await section.getByTestId('health-edit-groups').click()
+  await modal.getByTestId('content-mode-custom').click()
+  await expect(modal.getByTestId('exclude-phrases-0')).toHaveValue('glasses, background')
 })

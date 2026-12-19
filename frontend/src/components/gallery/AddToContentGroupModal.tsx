@@ -117,6 +117,7 @@ export default function AddToContentGroupModal({
         {
           name: cleaned,
           phrases,
+          exclude_phrases: [],
           example_image_ids: picked,
         },
       ];

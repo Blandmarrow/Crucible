@@ -26,6 +26,7 @@ interface DraftGroup {
   key: string;
   name: string;
   phrasesText: string;
+  excludeText: string;
   exampleIds: string[];
 }
 
@@ -46,6 +47,7 @@ function makeDraft(spec?: CustomGroupSpec): DraftGroup {
     key: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
     name: spec?.name ?? "",
     phrasesText: (spec?.phrases ?? []).join("\n"),
+    excludeText: (spec?.exclude_phrases ?? []).join(", "),
     exampleIds: [...(spec?.example_image_ids ?? [])],
   };
 }
@@ -55,6 +57,7 @@ function toSpecs(drafts: DraftGroup[]): CustomGroupSpec[] {
     .map((d) => ({
       name: d.name.trim(),
       phrases: parsePhrases(d.phrasesText),
+      exclude_phrases: parsePhrases(d.excludeText),
       example_image_ids: d.exampleIds,
     }))
     .filter((g) => g.name.length > 0);
@@ -181,7 +184,8 @@ export default function ContentGroupsModal({
       const d = drafts[i];
       const name = d.name.trim();
       const phrases = parsePhrases(d.phrasesText);
-      if (!name && (phrases.length > 0 || d.exampleIds.length > 0)) {
+      const excludePhrases = parsePhrases(d.excludeText);
+      if (!name && (phrases.length > 0 || excludePhrases.length > 0 || d.exampleIds.length > 0)) {
         setFormError(`Group ${i + 1} has phrases or examples but no name.`);
         return null;
       }
@@ -192,6 +196,15 @@ export default function ContentGroupsModal({
       const tooLong = phrases.find((p) => p.length > MAX_PHRASE_LEN);
       if (tooLong) {
         setFormError(`A match phrase in "${name || `Group ${i + 1}`}" exceeds ${MAX_PHRASE_LEN} characters.`);
+        return null;
+      }
+      if (excludePhrases.length > MAX_PHRASES) {
+        setFormError(`"${name || `Group ${i + 1}`}" can have at most ${MAX_PHRASES} exclude phrases.`);
+        return null;
+      }
+      const excludeTooLong = excludePhrases.find((p) => p.length > MAX_PHRASE_LEN);
+      if (excludeTooLong) {
+        setFormError(`An exclude phrase in "${name || `Group ${i + 1}`}" exceeds ${MAX_PHRASE_LEN} characters.`);
         return null;
       }
     }
@@ -275,7 +288,7 @@ export default function ContentGroupsModal({
   const exampleStates = customCfg?.example_states ?? {};
 
   const specsNeedClipText = toSpecs(drafts).some((s) => {
-    if (s.phrases.length > 0) return true;
+    if (s.phrases.length > 0 || (s.exclude_phrases?.length ?? 0) > 0) return true;
     const usableExamples = s.example_image_ids.filter(
       (id) => exampleStates[id] !== "missing" && exampleStates[id] !== "no_vector",
     );
@@ -486,6 +499,16 @@ export default function ContentGroupsModal({
                           <ImagePlus size={13} /> Examples ({d.exampleIds.length})
                         </button>
                       </div>
+
+                      <input
+                        className="input"
+                        data-testid={`exclude-phrases-${idx}`}
+                        placeholder="Exclude phrases (optional, comma-separated — describe what to push away, e.g. character portrait, glasses)"
+                        aria-label={`Group ${idx + 1} exclude phrases`}
+                        value={d.excludeText}
+                        onChange={(e) => updateDraft(d.key, { excludeText: e.target.value })}
+                        style={{ fontSize: 12.5 }}
+                      />
 
                       {d.exampleIds.length > 0 && (
                         <div style={{ display: "flex", gap: 5, flexWrap: "wrap", alignItems: "center" }}>

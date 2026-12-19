@@ -90,7 +90,7 @@ export default function HelpTip({
             fontSize: 12,
             lineHeight: 1.5,
             fontWeight: 400,
-            color: "var(--fg-soft)",
+            color: "var(--fg-mute)",
             textAlign: "left",
             textTransform: "none",
             letterSpacing: "normal",

@@ -76,11 +76,11 @@ export default function PageGuide({ page, footer }: PageGuideProps) {
             </button>
           </div>
 
-          <p style={{ margin: "0 0 10px", fontSize: 12.5, lineHeight: 1.5, color: "var(--fg-soft)" }}>
+          <p style={{ margin: "0 0 10px", fontSize: 12.5, lineHeight: 1.5, color: "var(--fg-mute)" }}>
             {guide.summary}
           </p>
 
-          <ul style={{ margin: 0, paddingLeft: 16, display: "flex", flexDirection: "column", gap: 6, fontSize: 12, lineHeight: 1.45, color: "var(--fg-soft)" }}>
+          <ul style={{ margin: 0, paddingLeft: 16, display: "flex", flexDirection: "column", gap: 6, fontSize: 12, lineHeight: 1.45, color: "var(--fg-mute)" }}>
             {guide.points.map((pt, i) => (
               <li key={i}>{pt}</li>
             ))}

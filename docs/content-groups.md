@@ -72,11 +72,11 @@ groups…** / **Custom groups…** on Health) to define **1 to 20** groups of yo
   the group**, **Most typical 25%** (best matches, or clearest unmatched images for
   **Other / Unmatched**), or **Least typical 25%** (edge cases and borderline matches),
   and open **Edit groups…** without leaving the grid.
-- **Ranked order by default**: picking a group sorts the grid **Most typical first**
-  (**Clearest first** for **Other / Unmatched**) automatically so the strongest matches sit
-  at the top. Use the order dropdown next to **Typical** to switch to **Least typical
-  first** (**Borderline first** for Other) or back to **Gallery sort** (picking any sort
-  in the main **Sort** dropdown also switches to **Gallery sort**).
+- **Ranked order by default**: while a group is selected, the main **Sort** dropdown gains
+  **Most typical first** and **Least typical first** (**Clearest first** / **Borderline
+  first** for **Other / Unmatched**), starting on **Most typical first** automatically so
+  the strongest matches sit at the top. Pick any regular sort in the same dropdown whenever
+  you prefer; clearing the group removes those two options and returns to your normal sort.
 - Select images in the grid and click **Group examples** on the selection bar (shown by
   default; hide or move it in **More → Customize bar…**) to add them to an existing custom
   group (or create a new one), with **Save** or **Save & Regroup**.

@@ -61,8 +61,8 @@ would override the control silently.
 populate `contentGroupId`/`contentTypical` and default `contentSort` (`"least"` when
 `content_typical === "least"`, otherwise `"most"`) rather than leaving a separate
 `linkFilter` chip (`docs/dev/analyst/content-groups.md`). When `content` is unpinned and
-active, the filter row renders its `FilterChip` alongside inline **Typical** and **Order**
-selects; when a regroup elsewhere replaces the stored group id, the render-phase bounds check
+active, the filter row renders its `FilterChip` alongside an inline **Typical** select
+(while group-rank sorting stays in the main **Sort** dropdown); when a regroup elsewhere replaces the stored group id, the render-phase bounds check
 against `contentGroupsApi.summary` clears it and shows a toast.
 
 **Applied once, during render, as a replacement.** Like `subfolder` and `source_video_id`, it is

@@ -199,14 +199,17 @@ without `content_group` it degrades cleanly to `created_at`.
   pinned to the filter row by default (`DEFAULT_PINS = ["content"]`, hydrated once for
   existing blobs via `defaultPinsSeen` until unpinned) and always available in **Filters**
   (`contentGroupId`, `contentTypical`, and `contentSort` persisted in `gallery-state-*`,
-  `CONTROL_KEYS` in `filterLink.ts`). Picking a group defaults `contentSort` to `"most"`
-  (`Most typical first`, or `Clearest first` for `Other`), switching to `"least"` on a
-  Health `least` link or when narrowing to `Least typical 25%` from `"most"`, and returning
-  to `"gallery"` whenever the user chooses a sort in the main **Sort** dropdown. When
-  unpinned and active, the filter row renders its `FilterChip` alongside inline `Typical`
-  and `Order` selects. Regrouping from Gallery's own modal remaps `contentGroupId` by group
-  name; returning after a regroup elsewhere bounds-checks against
-  `contentGroupKeys.summary(datasetId)`, clears the stale id and toasts.
+  `CONTROL_KEYS` in `filterLink.ts`). While a group is selected, the main **Sort** dropdown
+  dynamically adds **Most typical first** (`__content_most__`) and **Least typical first**
+  (`__content_least__`; **Clearest first** / **Borderline first** for `Other`) without
+  changing `SORT_OPTIONS` indexes. Picking a group defaults `contentSort` to `"most"`,
+  switching to `"least"` on a Health `least` link or when narrowing to `Least typical 25%`
+  from `"most"`, and returning to `"gallery"` whenever the user chooses a regular sort;
+  clearing the group removes those two options and restores `sortIdx`. When unpinned and
+  active, the filter row renders its `FilterChip` alongside an inline `Typical` select.
+  Regrouping from Gallery's own modal remaps `contentGroupId` by group name; returning after
+  a regroup elsewhere bounds-checks against `contentGroupKeys.summary(datasetId)`, clears
+  the stale id and toasts.
 - **Selection bar (`SelectionToolbar.tsx` + `AddToContentGroupModal.tsx`)**: `content-examples`
   (**Group examples**, in `DEFAULT_SHOWN` by default) adds the current single-dataset
   selection as example images to an existing custom group or a new one, with **Save** and
@@ -246,9 +249,9 @@ and captions into the throwaway DB via `e2eDbPath`):
   Gallery → click **Group examples** on the default selection bar to create `"Alpha"` → add
   `"Beta"` via `ExamplePickerPanel` → run with `Balanced` strictness so the orthogonal
   cluster lands in `Other / Unmatched` → switch groups, 25% quarters, and unpin Content
-  group (showing the chip + inline Typical and Order selects) → verify Health shows
-  `Custom · Other: Balanced` with `Other` pinned last → switch to Auto regroup and confirm
-  saved custom groups and `exclude_phrases` drafts survive intact.
+  group (showing the chip + inline Typical select while Sort stays in the main dropdown) →
+  verify Health shows `Custom · Other: Balanced` with `Other` pinned last → switch to Auto
+  regroup and confirm saved custom groups and `exclude_phrases` drafts survive intact.
 
 ## The live check (H2c)
 

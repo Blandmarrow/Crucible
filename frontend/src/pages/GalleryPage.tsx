@@ -1777,7 +1777,6 @@ export default function GalleryPage() {
             groups={contentGroups}
             groupId={contentGroupId}
             typical={contentTypical}
-            sort={contentSort}
             onChangeGroup={(id) => {
               if (!contentGroupId && id) setContentSort("most");
               setContentGroupId(id);
@@ -1788,7 +1787,6 @@ export default function GalleryPage() {
               resetPage();
             }}
             onChangeTypical={handleContentTypicalChange}
-            onChangeSort={(s) => { setContentSort(s); resetPage(); }}
             onOpenEditor={() => setShowContentModal(true)}
           />
         );
@@ -2142,25 +2140,40 @@ export default function GalleryPage() {
           <select
             className="select"
             style={{ width: "auto" }}
-            value={useContentSort ? "__content__" : sortIdx}
+            value={
+              contentGroupId && contentSort === "most"
+                ? "__content_most__"
+                : contentGroupId && contentSort === "least"
+                  ? "__content_least__"
+                  : String(sortIdx)
+            }
             aria-label="Sort"
-            title={useContentSort ? "Sorted by content group rank — pick a sort here to override" : undefined}
             onChange={(e) => {
-              const next = Number(e.target.value);
-              if (Number.isNaN(next)) return;
-              setSortIdx(next);
-              if (useContentSort) setContentSort("gallery");
+              const v = e.target.value;
+              if (v === "__content_most__") {
+                setContentSort("most");
+              } else if (v === "__content_least__") {
+                setContentSort("least");
+              } else {
+                const next = Number(v);
+                if (Number.isNaN(next)) return;
+                setSortIdx(next);
+                if (contentGroupId && contentSort !== "gallery") setContentSort("gallery");
+              }
               resetPage();
             }}
           >
-            {useContentSort && (
-              <option value="__content__" disabled>
-                {contentSort === "least"
-                  ? (activeContentGroup?.kind === "other" ? "Group: Borderline first" : "Group: Least typical")
-                  : (activeContentGroup?.kind === "other" ? "Group: Clearest first" : "Group: Most typical")}
-              </option>
+            {contentGroupId && (
+              <>
+                <option value="__content_most__">
+                  {activeContentGroup?.kind === "other" ? "Clearest first" : "Most typical first"}
+                </option>
+                <option value="__content_least__">
+                  {activeContentGroup?.kind === "other" ? "Borderline first" : "Least typical first"}
+                </option>
+              </>
             )}
-            {SORT_OPTIONS.map((o, i) => <option key={i} value={i}>{o.label}</option>)}
+            {SORT_OPTIONS.map((o, i) => <option key={i} value={String(i)}>{o.label}</option>)}
           </select>
 
           <select className="select" style={{ width: "auto" }} aria-label="Captions"
@@ -2192,38 +2205,24 @@ export default function GalleryPage() {
             )),
           )}
 
-          {/* Inline Typical and Order selectors when Content group is active as an unpinned
-              chip, so quarter narrowing and rank sorting work without pinning to the row. */}
+          {/* Inline Typical selector when Content group is active as an unpinned chip, so
+              one-click quarter narrowing works without pinning the full control to the row. */}
           {contentGroupId && !isOnRow("content") && (
-            <>
-              <select
-                className="select"
-                data-testid="content-typical"
-                aria-label="Typical"
-                value={contentTypical || "all"}
-                onChange={(e) => {
-                  const v = e.target.value;
-                  handleContentTypicalChange(v === "all" ? "" : (v as ContentTypical));
-                }}
-                style={{ width: "auto" }}
-              >
-                <option value="all">All of the group</option>
-                <option value="most">{activeContentGroup?.kind === "other" ? "Clearest 25%" : "Most typical 25%"}</option>
-                <option value="least">{activeContentGroup?.kind === "other" ? "Borderline 25%" : "Least typical 25%"}</option>
-              </select>
-              <select
-                className="select"
-                data-testid="content-sort"
-                aria-label="Content group order"
-                value={contentSort}
-                onChange={(e) => { setContentSort(e.target.value as ContentSort); resetPage(); }}
-                style={{ width: "auto" }}
-              >
-                <option value="most">{activeContentGroup?.kind === "other" ? "Clearest first" : "Most typical first"}</option>
-                <option value="least">{activeContentGroup?.kind === "other" ? "Borderline first" : "Least typical first"}</option>
-                <option value="gallery">Gallery sort</option>
-              </select>
-            </>
+            <select
+              className="select"
+              data-testid="content-typical"
+              aria-label="Typical"
+              value={contentTypical || "all"}
+              onChange={(e) => {
+                const v = e.target.value;
+                handleContentTypicalChange(v === "all" ? "" : (v as ContentTypical));
+              }}
+              style={{ width: "auto" }}
+            >
+              <option value="all">All of the group</option>
+              <option value="most">{activeContentGroup?.kind === "other" ? "Clearest 25%" : "Most typical 25%"}</option>
+              <option value="least">{activeContentGroup?.kind === "other" ? "Borderline 25%" : "Least typical 25%"}</option>
+            </select>
           )}
 
           {/* A deep link's filter that no toolbar control can show (utils/filterLink.ts). */}

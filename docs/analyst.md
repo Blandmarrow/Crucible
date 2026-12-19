@@ -1,207 +1,131 @@
 # Dataset Analyst: Health and Notes
 
-The **Health** page lists what Crucible finds wrong with a dataset, by itself, with no AI
-involved: images with no caption, images below your target resolution, duplicates, stale
-scores, missing licences and more. Each finding says how many images it affects, shows them,
-and points at the page that fixes it. In a column beside the findings you keep **notes**
-about the dataset: your standing preferences, the decisions you made, and what is still to
-do. Below the findings, a **Content** section groups the images by what they show, so you
-can see what the dataset is made of: see [Content groups](content-groups.md).
+The **Health** page scans a dataset automatically—without calling an AI model—and flags common training issues: missing captions, low-resolution images, duplicates, stale scores, missing licenses, and more. Each finding shows how many images it affects, lets you inspect them, and links straight to the page that fixes it.
 
-The **Analyst** page is a chat about the dataset with an AI model you choose. The model reads
-the findings, your goal and your notes, explains what matters most for what you are making,
-and suggests what to do. It never changes the dataset itself: an action it suggests runs only
-when you confirm it, after a snapshot unless you turned that off. See
-[Analyst Chat](analyst-chat.md). The Health page and the notes work without it.
+Beside the findings, a **Notes** panel stores your standing preferences, past decisions, and open tasks. Below the findings, the **Content** section groups images by visual similarity so you can inspect dataset balance (see [Content groups](content-groups.md)). Click **`? Guide`** in the header anytime for a quick overview of the page.
 
-Open either from the sidebar, under a dataset (**Health**, **Analyst**), or pick it in a
-split pane.
+The **Analyst** page pairs those findings and notes with an AI chat model you choose. The model helps prioritize fixes and suggests actions, but never changes your dataset on its own—every action runs only after you confirm it. See [Analyst Chat](analyst-chat.md). Health and Notes work independently without an LLM.
 
-## The goal, target resolution and caption token limit
+Open **Health** or **Analyst** from the sidebar under a dataset, or open either in a split pane.
 
-Three optional fields, set in the **New Dataset** and **Edit** dialogs on the Datasets page, or
-on the Health page itself with **Edit** in its Goal box:
+## The goal, target resolution, and caption token limit
 
-- **Goal**: what the dataset is for, in your own words, such as "SDXL style LoRA of
-  watercolour landscapes". It is separate from the description, which usually says where the
-  images came from. The [analyst chat](analyst-chat.md) reads it, under **Name and goal** in
-  **What gets sent**, and the Health page reminds you when there is none.
-- **Target resolution**: the short side, in pixels, the dataset trains at, from 64 to 16384.
-  Leave it blank to use 1024. The "below the target resolution" finding checks against it.
-- **Caption token limit**: how many caption tokens the model you are training reads, from 16
-  to 4096. Leave it blank to use 77, CLIP's limit (SD 1.5, SDXL). Models with a T5 text
-  encoder, such as Flux and SD3, read 256 or 512, so set it for those datasets. The "captions
-  over the limit" finding, the caption editor's counter, the Stats token chart and the
-  analyst chat all use it. The count is GPT-2's: close to CLIP's own, but only a guide for
-  T5, which splits words differently.
+You can set three optional fields in **New Dataset** or **Edit** on the Datasets page, or directly in the Goal box on Health via **Edit**:
+
+- **Goal**: What the dataset is for in your own words (for example, "SDXL style LoRA of watercolor landscapes"). Unlike the description, which usually notes where images came from, the [analyst chat](analyst-chat.md) reads your goal under **Name and goal** in **What gets sent**. Health reminds you when no goal is set.
+- **Target resolution**: The training short-side size in pixels (64 to 16384; defaults to 1024 if blank). Used by the "Below the target resolution" finding.
+- **Caption token limit**: How many caption tokens your target model reads (16 to 4096; defaults to 77, CLIP's limit for SD 1.5 and SDXL). Raise this to 256 or 512 for T5-based models such as Flux and SD3. Used by "Captions over the token limit", the caption editor counter, the **Stats** token chart, and the analyst chat. Token counts use GPT-2 tokenization—close to CLIP, and an estimate for T5.
 
 ## Reading the findings
 
-Each finding has a level:
+Every finding has one of three severity levels:
 
-- **Error**: something that will break training.
-- **Warning**: something that will probably hurt it.
-- **Info**: worth knowing, often fine on purpose.
+- **Error**: Likely to break training.
+- **Warning**: Likely to hurt training quality.
+- **Info**: Useful context, often intentional.
 
-The tiles at the top of the page count the findings by level. Click **Errors**, **Warnings**
-or **Info** to show only that level, and click it again (or **All findings**) to show them
-all. **Resolved** counts the findings gone since the last snapshot (see below). The dataset's
-card on the Datasets page shows the worst level as a badge (errors before warnings; info alone
-shows no badge). The badge is from the last time the report was built, so it can be a little
-behind; hover it to see when its counts last changed. **Check again** rebuilds the report, and
-the line beside it says when it was last built.
+The summary tiles at the top count findings by level. Click **Errors**, **Warnings**, or **Info** to filter to that level, and click again (or click **All findings**) to show everything. **Resolved** counts findings cleared since the last snapshot.
 
-The findings are grouped by level, worst first. Each shows its count ("12 of 340 images") and
-up to three buttons:
+On the Datasets page, each dataset card shows a badge for its worst active level (errors over warnings; info-only shows no badge). Hover over the badge to see when counts last updated. Click **Check again** on the Health page to rebuild the report; the timestamp beside it shows when it was last generated.
 
-- The **fix** button opens the page that deals with it, such as Captioning or Score Images.
-- **Show images** opens the affected images, as on the Stats page. Click one for a larger
-  view, its details, or to delete it.
-- **Dismiss…** hides a finding you mean to keep (see below).
+Findings are grouped worst-first. Each card shows the affected count ("12 of 340 images") and up to three actions:
 
-Click a finding's title to open it. It then shows the threshold or values behind it, and
-**Open in gallery**, which shows the images in the gallery instead, where you can select them
-and use the selection toolbar. The gallery clears its other filters and shows the finding as a
-chip in the toolbar (or in the matching control, such as the caption filter); remove the chip
-to see the rest. A finding that came back after a dismissal starts open, so you see why.
+- **Fix button**: Opens the relevant page, such as **Captioning** or **Score images**.
+- **Show images**: Opens a quick preview of the affected images, where you can inspect details or delete images.
+- **Dismiss…**: Hides an intentional finding (see [Dismissing a finding](#dismissing-a-finding)).
 
-There is no single health score: one number hides the reason, and what counts as healthy
-depends on what the dataset is for.
+Click a finding's title to expand its thresholds and click **Open in gallery** to load those images in the Gallery for batch selection. Opening from Health clears other gallery filters and adds a finding chip (or sets the matching filter); remove the chip to view all images again. A dismissed finding that reappears starts expanded so you can see why.
+
+Crucible intentionally avoids a single numeric health score—what counts as healthy depends on your training goal.
 
 ### What it checks
 
-Videos are not checked; only images are.
+Health checks images only; videos are excluded.
 
 | Finding | Level | When it shows |
 |---|---|---|
-| No goal set | Info | the dataset has no goal |
-| Small dataset | Info | fewer than 20 images |
-| Images with no caption | Warning | any image has an empty caption |
-| Very short captions | Info | a caption of 1 to 4 tokens |
-| Captions over the token limit | Warning | a caption reaches the dataset's caption token limit (77 when none is set: CLIP reads only the first 77 tokens and drops the rest). With no limit set, the card says how to raise it, and the analyst can suggest one |
-| Captions that may not match their images | Warning | a caption check asked a vision model whether the caption describes the image, and it said no. Shows only after you have run a caption check |
-| Captions not checked against their images | Info | a caption check has been run, but some captioned images were never checked or were edited since. Shows only after a caption check has been run |
-| Below the target resolution | Warning | the short side is under your target (or 1024) |
-| Rarely used aspect ratios | Info | 3 or more images sit in aspect-ratio buckets that each hold under 5% of the images |
-| Blurry, watermarked, AI artifacts | Warning | the image's quality flag is set, and it is not in a `rejects` folder |
-| Noisy, flat, NSFW | Info | the image's quality flag is set, and it is not in a `rejects` folder |
-| Duplicate groups | Warning | a scoring run found near-identical images |
-| No aesthetic score, no technical scores | Info | the image has not been scored |
-| Scores older than the pixels | Warning | the image was edited in place after scoring ([details](reading-scores.md)) |
-| Style outliers | Info | a style similarity run exists and an image scores far below the rest |
-| No licence recorded | Info | neither the image nor the dataset sets a licence |
-| A tag in nearly every caption | Info | one tag is in 90% or more of the tag-style captions |
-| Tags used only once | Info | with 20 or more different tags, some appear in one caption only |
-| Tag-style and prose captions mixed | Info | the smaller of the two kinds is 10% or more of the captions |
+| No goal set | Info | The dataset has no goal |
+| Small dataset | Info | Fewer than 20 images |
+| Images with no caption | Warning | Any image has an empty caption |
+| Very short captions | Info | A caption has 1 to 4 tokens |
+| Captions over the token limit | Warning | A caption reaches the dataset's token limit (default 77, where CLIP truncates). If unset, the card explains how to raise it, and the analyst can suggest a limit |
+| Captions that may not match their images | Warning | A caption check asked a vision model whether the caption matches the image and got a "no". Appears only after running a caption check |
+| Captions not checked against their images | Info | A caption check has run, but some captioned images remain unchecked or were edited since |
+| Below the target resolution | Warning | Short side is below your target resolution (default 1024 px) |
+| Rarely used aspect ratios | Info | 3 or more images fall into aspect-ratio buckets holding under 5% of the dataset each |
+| Blurry, watermarked, AI artifacts | Warning | Quality flag is set and the image is not in a `rejects` folder |
+| Noisy, flat, NSFW | Info | Quality flag is set and the image is not in a `rejects` folder |
+| Duplicate groups | Warning | Scoring detected near-identical images |
+| No aesthetic score, no technical scores | Info | The image has not been scored |
+| Stale scores | Warning | The image was edited in place after scoring ([details](reading-scores.md)) |
+| Style outliers | Info | A style similarity run exists and an image scores far below the rest |
+| Images with no license recorded | Info | Neither the image nor the dataset specifies a license (use **Set a default license** to add one) |
+| A tag in nearly every caption | Info | One tag appears in 90% or more of tag-style captions |
+| Tags used only once | Info | With 20+ unique tags, some tags appear in only one caption |
+| Tag-style and prose captions mixed | Info | The smaller caption style makes up at least 10% of all captions |
 
-The quality flags use the thresholds in [Settings](settings.md), and each finding shows the
-threshold now set. A flag is written when an image is scored, so after you change a threshold
-the counts change only once you score again. Images filed in a `rejects` folder, at any depth,
-are left out of these six: once they are filed away, the finding has done its job.
+Quality flags follow the thresholds in [Settings](settings.md), and each finding displays the active threshold. Because flags are written during scoring, threshold changes take effect after you run **Score images** again. Images inside any `rejects` folder (at any nesting depth) are excluded from the six quality-flag findings.
 
 ## Checking captions against images
 
-A caption check asks a vision model, for each image, "does this image show: *the
-caption*?". The model's leaning between yes and no is stored with the image. A "no" is a
-caption worth a look, not proof of a mistake: in our tests the recommended model said "no" to
-about one good caption in a hundred.
+Caption checking asks a vision model for each image: *"Does this image show: [caption]?"* and stores how strongly the model leans yes or no. A "no" flags a caption worth reviewing rather than guaranteed proof of a mistake (even the recommended model flags roughly 1% of good captions).
 
-Run it from the Captioning page in **Check captions** mode (the switch at the top right):
+To run a check across your dataset, open **Captioning** and switch to **Check captions** (top right):
 
-1. **Pick a provider.** Only providers with **Send images** on are listed (see
-   [Settings](llm-providers.md#llm-providers)). It is on by default for a server on this
-   machine and off for one elsewhere, since the check sends every captioned image to it.
-2. **Pick a model and click Check logprobs.** The check reads the model's token
-   probabilities ("logprobs"), which not every server returns. One question about a small
-   test image finds out. The answer is kept, so you check each model once. Models that
-   passed are listed as buttons above the model box.
-3. **Pick which images**, in the **Which images** section:
-   - **Unchecked or changed**: the captions never checked, and the ones edited since.
-   - **Selected**: the captions you selected in the gallery. As in the gallery's dialog,
-     ones that already have a current answer are skipped unless you tick **Ask again**.
-   - **Answered "no"**: only the captions whose current answer is "no", for example to ask
-     again after fixing them.
-   - **Re-check all**: every captioned image.
+1. **Pick a provider.** Only providers with **Allow sending images in Analyst chat and Caption check** enabled appear here (see [LLM Providers](llm-providers.md#llm-providers)). This is on by default for servers on your machine and off for remote providers.
+2. **Pick a model and click Check logprobs.** Caption checking reads **logprobs**—token probabilities that show how strongly the model leans toward "yes" or "no". Not every server returns them, so Crucible runs one quick test on a small image and saves the result per model. Passing models appear as buttons above the model field.
+3. **Choose which images to check** under **Which images**:
+   - **Unchecked or changed**: Captioned images never checked or edited since the last check.
+   - **Selected**: Images currently selected in the Gallery. Captions with a current result are skipped unless you check **Ask again**.
+   - **Answered "no"**: Only captions currently marked "no" (useful after fixing them).
+   - **Re-check all**: Every captioned image.
 
-   The subfolder, minimum aesthetic score and flags to skip below them are the same ones
-   Write mode uses. Images with no caption are never checked.
-4. **Click Check captions.** The column on the right says how many captions it will ask
-   about. While it runs, it shows the time left. When it is done, it shows how many said
-   yes and no, and a button opens the "no" images in the gallery. A line below says how
-   the last check on this dataset went.
+   Subfolder, minimum aesthetic score, and skip-flag filters work the same way as in **Write captions**. Uncaptioned images are never checked.
+4. **Click Check captions.** The right column shows how many captions will be checked, tracks estimated time remaining, and summarizes matches and mismatches when done—with a button to open non-matching images in the Gallery. A status line below shows the most recent run.
 
-**The recommended model is Gemma 4 31B with thinking off.** It is marked "measured" when
-your server runs it that way. Other models that pass the logprobs check can run too, but
-nobody has measured how often they are right. Gemma 4 12B, for one, raised many more false
-alarms in our tests. A check makes one short call per image (two or three when an answer
-is cut off). Like captioning, it does not count toward the analyst's token budgets; on a
-paid provider each image is a paid call, and the panel says so.
+**Recommended model:** **Gemma 4 31B with thinking off**. When your server exposes it in that configuration, it appears with a **`· recommended`** badge. Other models that pass **Check logprobs** can run as well, though smaller models such as Gemma 4 12B tend to raise more false alarms.
 
-An image's detail page shows its answer under the caption, for example "Caption check: no
-(−2.31)". The number is how strongly the model leaned: below zero it leaned no. The answer
-reads **stale** once you edit the caption or the pixels change, and stale captions are asked
-again on the next check. The gallery's **Caption match ↑** sort puts the likeliest
-mismatches first; a stale answer still sorts by how the model leaned on the old caption.
+Each image takes one short model call (two or three if an answer cuts off). Like captioning, caption checks do not count against the analyst chat's token budgets—on a billed provider, each image is a paid call, and the panel notes this before you start.
 
-You can also check a few captions without leaving the gallery or the image:
+On an image's detail page, the result appears below the caption (for example, `Caption check: no (−2.31)`, where values below zero lean no). Editing the caption or pixels marks the answer **stale**, so the next check asks again. In the Gallery, sorting by **Caption match ↑** puts the likeliest mismatches first (stale results still sort by their previous score).
 
-- **From the gallery**, select images and click **Check captions** in the selection bar. The
-  dialog uses the model you last picked (click **Change** to pick another) and says how many
-  it will ask about. Captions that already have a current answer are skipped unless you tick
-  **Ask again**. Images with no caption are never checked.
-- **From an image's page**, click **Check this caption** (or **Check again**) beside the
-  answer, for example after you edit the caption. Save the caption first: the check reads
-  the saved one. If you have not picked a model yet, the button opens the Captioning page in
-  Check mode so you can.
+You can also check smaller batches without opening the Captioning page:
 
-Once a dataset has been checked, the analyst chat can also suggest checking the captions
-not checked yet, or edited since. See
-[Suggested actions](analyst-suggestions.md#suggested-actions).
+- **From the Gallery**: Select images and click **Check captions** on the selection bar. It reuses your last-picked model (click **Change** to switch) and skips current answers unless you check **Ask again**.
+- **From an image's detail page**: Click **Check this caption** (or **Check again**) beside the result. Save caption edits first, because the check reads the saved caption. If no model is configured yet, the button opens **Captioning** in **Check captions**.
+
+Once a dataset has been checked at least once, the analyst chat can also suggest checking new or edited captions (see [Suggested actions](analyst-suggestions.md#suggested-actions)).
 
 ## Dismissing a finding
 
-Some findings are fine on purpose: a trigger word is meant to be in every caption, and a
-dataset of grainy film scans is meant to look noisy. Click **Dismiss…**, give a reason, and
-the finding moves to the **Dismissed** list at the bottom. Click **Dismissed** to unfold it.
+Some findings are intentional—for example, a trigger word in every caption or film grain in a scanned photo dataset. Click **Dismiss…**, enter a reason, and the finding moves into the collapsed **Dismissed** list at the bottom of the page.
 
-The reason is saved as a **preference** in the dataset's notes, so the analyst will know why.
-A dismissed finding comes back on its own if its count more than doubles, unless you ticked
-**Keep it dismissed even if it gets worse**. To undo a dismissal, click **Restore** in the
-Dismissed list, or remove the note.
+Your reason is saved as a **Preference** in the dataset's notes so the analyst understands why it is intentional. By default, a dismissed finding reappears automatically if its count more than doubles. Check **Keep it dismissed even if it gets worse** to mark it **`(permanent)`**. To undo a dismissal, click **Restore** in the Dismissed list or delete the preference note.
 
 ## Compared with the last snapshot
 
-When you take a snapshot on the Versions page, Crucible records the findings at that moment.
-The Health page then compares against the latest snapshot of the branch you are on: a finding
-shows "was 12" when its count has changed, the Goal box says how many are resolved and how
-many got worse, and findings that have gone since are listed as resolved under the findings. A snapshot taken before this feature has no findings recorded, so the page says
-there is no baseline until you take a new one. See [Dataset Versioning](versioning.md).
+Each snapshot on the **Versions** page records the dataset's findings at that point. Health compares the current report against the latest snapshot on your active branch:
+
+- Changed counts show a delta such as `was 12`.
+- The Goal box summarizes how many findings were resolved or got worse.
+- Cleared findings appear under a resolved section below active findings.
+
+Until you take a snapshot on the current branch, Health has no baseline to compare against. See [Dataset Versioning](versioning.md).
 
 ## Notes
 
-The **Notes** column on the right of the page holds two sets of notes, one per tab. On a
-narrow pane it moves below the findings.
+The **Notes** column on the right (or below findings in a narrow pane) has two tabs:
 
-- **This dataset**: **Preferences** (standing rules, such as "Trigger word zxc comes first"),
-  **Decisions** (what you decided and why, dated when you add it) and **Open items** (what is
-  still to do).
-- **About me**: shared by every dataset, such as "I train SDXL LoRAs with kohya".
+- **This dataset**: **Preferences** (standing rules such as "Trigger word zxc comes first"), **Decisions** (dated log of choices and why), and **Open items** (remaining work).
+- **About me**: Shared across every dataset (for example, "I train SDXL LoRAs with kohya").
 
-The analyst chat can also suggest notes, which you accept one by one
-([Suggested notes](analyst-suggestions.md#suggested-notes)). Type into a section's box and press Enter to add a note. Click a note to edit it, use the
-arrows to reorder it, and × to remove it; the removal can be undone from the message that
-appears. Notes are kept short so they fit beside the findings for a small AI model: 4,000
-characters per dataset and 2,000 for About me by default, with a counter and bar above each
-set. Once the dataset has a chat, the counter also says what share of that chat's model's
-context the notes take ("≈ 2% of qwen's context"); the latest chat's model is the one used.
-Change both limits under Settings → [Analyst](llm-providers.md#analyst), which also shows what
-share of each provider's model's context full notes would take.
+Working with notes:
 
-Notes belong to the dataset: deleting the dataset deletes them, and they are not part of a
-snapshot or a duplicate. Duplicating a dataset does copy its goal, target resolution and caption token limit.
+- Type in any section box and press **Enter** to add a note. Click a note to edit it, use the arrows to reorder, or click **×** to remove it (an undo toast lets you restore a deletion).
+- The analyst chat can also propose note edits for you to accept one by one ([Suggested notes](analyst-suggestions.md#suggested-notes)).
+- Notes stay short so they fit alongside findings in smaller models: defaults are 4,000 characters per dataset and 2,000 for **About me**, with a counter and bar above each tab. Once the dataset has a chat, the counter estimates context usage against the latest chat's model (for example, `≈ 2% of qwen's context`). Adjust both caps in Settings → [Analyst](llm-providers.md#analyst).
+- Deleting a dataset deletes its notes. Notes are not included in snapshots or duplicated datasets, though duplicating a dataset copies its goal, target resolution, and caption token limit.
 
 ## The analyst chat
 
-The chat, what it may send, the models it works with, its tools and budgets are described
-in [Analyst Chat](analyst-chat.md), and the notes and actions it suggests in
-[Analyst Suggestions](analyst-suggestions.md).
+For chat setup, model choices, privacy controls, tools, and budgets, see [Analyst Chat](analyst-chat.md) and [What the Analyst Sees](analyst-context.md). For proposed note edits, setting updates, and actions, see [Analyst Suggestions](analyst-suggestions.md).

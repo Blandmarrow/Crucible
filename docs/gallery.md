@@ -1,50 +1,66 @@
 # Gallery
 
-Browsing, filtering, selecting and sorting the images inside a dataset. Inspecting and editing a single image — captions, crop/upscale/LUT tools and generation metadata — is covered in [Image Detail](image-detail.md); creating a dataset and getting images into it, in [Datasets](datasets.md); filing images into subfolders, and renaming or re-nesting them, in [Subfolders](subfolders.md).
+Browse, filter, select, and sort the images in a dataset. Inspecting and editing a single image is covered in [Image Detail](image-detail.md), creating datasets and importing files in [Datasets](datasets.md), and filing images into folders in [Subfolders](subfolders.md).
 
 Available from: the **Gallery** item on any dataset page.
 
 ## Browsing images
 
-- Gallery view with search (filename or caption text), pagination, and sort. The search box has a **×** to clear it in one click
-- **The filter row** keeps the search box, the sort and the caption filter (All / Captioned only / Uncaptioned) in view. Every other filter — quality flag, license, source video, detected objects, labels, scores and content groups — is behind the **Filters** button, which counts the ones that are on (*Filters · 2*). A filter that is on shows on the row as a chip; its **×** turns it off, and **Clear all** turns them all off while leaving the search, the sort and the caption filter alone
-- **Pin a filter you use often.** Each filter in the **Filters** panel has **Pin to row**, which puts its own control on the row, next to the caption filter, so you can change it without opening the panel; click **Pin to row** again (it shows a ✓ while pinned) to put it back. Pins belong to one dataset, so each dataset's row can show the filters that matter there; **Content group** starts pinned by default until you unpin it
-- **Your filters are remembered per dataset** — the search text, the score chips, the detected-object label, every dropdown and your pins come back as you left them when you return from an image, switch pages, or reopen Crucible entirely, along with the page you were on. **Reset sort and filters**, at the foot of the **Filters** panel, clears everything but the pins
-- Filter by caption status, quality flags, score ranges (multi-chip — add any number of field + min/max conditions combined as AND), and detected object label. In a dataset that holds videos, the **Source video** filter narrows the grid to the frames one video produced — wherever you have since moved or renamed them (see [Frame extraction](video-extraction.md#while-it-runs-and-afterwards))
-- Arriving from a [Health](analyst.md) finding's **Open in gallery**, the gallery shows exactly that finding's images: its other filters are cleared, and a filter no toolbar control can show (a caption length, a resolution, a missing score) appears as a chip you can remove
-- Filter by **license** — any single license, any free-text license already recorded in this dataset (listed under **Used in this dataset**, see [the license list](licenses.md#the-license-vocabulary)), or **Missing license only** to find images with no license at either the image or dataset level → [details](provenance.md)
-- Filter by **label** — a list of every label with the number of images carrying it here, a search box for a long vocabulary, and an **Unlabelled** option → [details](labels.md)
-- Filter by **content group** — pinned to the filter row by default. Pick any automatic or user-chosen CLIP content group (with live counts), narrow to **Most typical 25%** or **Least typical 25%**, or open **Edit groups…** to configure Auto/Custom grouping without leaving the grid. While a group is selected, the main **Sort** dropdown gains **Most typical first** and **Least typical first** (defaulting to **Most typical first**) → [details](content-groups.md)
-- **Add images**, at the right of the row, holds **Upload files…**, **Import folder…** and **Rescan from disk**, and the subfolder an upload goes into → [details](datasets.md#getting-images-in). While an upload or a rescan runs, the button says so
-- Organize images into subfolders (logical groupings — images stay flat on disk); move or copy images or entire subfolders to a different dataset in one operation → [details](subfolders.md)
-- Select images with the checkbox in each thumbnail's top-left corner (shift-click a second **checkbox** to select the run between them; shift-clicking the card itself just toggles that one image). If the checkbox feels too small to hit comfortably, **Settings → Gallery → Selection checkbox size** scales it from 14 to 32 px
-- **Select all** in the toolbar selects every image matching your current filters — the whole dataset, or just the subfolder, license or video's frames you have narrowed to — across every page, without leaving the one you are on. The small **⌄** beside it opens the alternative, *This page only*, for when you want just what is on screen. Selecting is always additive: picking a few images, paging on and selecting more, or gathering one subfolder and then another all build up one selection, and only **Deselect all** (the same button once everything is selected) or the selection toolbar's clear empties it. Anything you then do from the selection toolbar applies to the whole set, and a destructive action confirms with the real number. Very large selections stop at 20,000 images; you will be told when that happens, rather than quietly getting fewer than you asked for
-- **Look for…** in the toolbar asks a vision model which images show something you describe, on the selection or else on what the filters show; its matches open back here as a filter ([details](look-for.md))
-- **The selection bar** appears under the grid while anything is selected, and never covers an image. It shows how many images are selected, the actions you use most, **More**, and — always at the right end — **Delete** and **×** (clear the selection). Out of the box the bar shows Caption, Check captions, Score, Edit, Labels, Move to, Compare, Ask the analyst and Group examples; everything else is in **More**: Merge tags, Upscale, LUT, Detect, Crop, Remove WM, Re-extract, Thumbnails, Set source/license, Move to Dataset and Copy to Dataset. Where another page sends you to one of those on the selection bar, look under **More**, or add it to the bar. When the pane is too narrow for all of them (a small window, or split view), the ones that don't fit move into **More** under *Didn't fit*, in the same order; in a very narrow pane **More** shrinks to **⋯** and **Delete** to its bin icon. **More → Customize bar…** chooses which actions show on the bar and in what order: tick or untick an action, and move it with ↑ and ↓. Changes save at once and apply to every dataset, in every browser that opens this install; **Reset to default** brings back the original set
-- **Deleting an image that is open in another program** — an image viewer or editor, say — leaves that image in place instead of half-deleting it. From the selection toolbar or **Bulk Edit**, everything else is deleted and a message says how many were kept; from the detail view the delete is refused with the reason. Close the program and delete again
-- If you select a page some other way — the *This page only* menu item, a shift-click range, or checking every thumbnail — a line appears above the grid offering the rest: *All 50 on this page selected — **Select all 1,240 matching filters***
-- The pagination row under the grid says which page you are on out of how many, and how many images match — *Page 3 of 25 · 1,240 images*
-- **What a card shows** — the thumbnail carries the selection checkbox (top-left), a quality-flag cluster for NSFW, AI artifacts, duplicate, blurry, watermark, near-uniform and stale scores (top-right), the aesthetic score (bottom-right), and a thin **style match meter** along the bottom edge. The meter's length is the image's percentile among this dataset's own style-similarity scores — the reading that means the same thing whichever embedding model produced them → [details](style-similarity.md#reading-the-score). Images with no style score show no meter; switch it off entirely in Settings → Gallery. Below the thumbnail: the filename, an optional license badge (off by default, Settings → Gallery), a generation-info button when the image carries metadata, the dimensions, and the caption
-- Click any thumbnail to open the per-image view (metadata, caption editor and helpers, crop/upscale/LUT tools, provenance overrides and generation metadata) → [Image Detail](image-detail.md)
+### Filtering and pinning
+
+- **Search and caption filter** — The filter row keeps the search box (matches filenames and caption text, with **×** to clear), the sort dropdown, and the caption filter (All / Captioned only / Uncaptioned) always visible.
+- **Filters panel** — Every other filter lives under **Filters**, which shows an active count (*Filters · 2*). Active filters appear on the row as removable chips (**×** clears one; **Clear all** clears filter chips while keeping your search, sort, and caption filter).
+- **Available filters** — Narrow by quality flags, score ranges (stack multiple field + min/max chips combined with AND), detected object labels, **Source video** (tracks frames from one video even after moving or renaming them → [Frame extraction](video-extraction.md#while-it-runs-and-afterward)), **license** (any standard license, free-text values under **Used in this dataset** → [license list](licenses.md#the-license-vocabulary), or **Missing license only** → [provenance](provenance.md)), and **label** (counts per label, search box for large vocabularies, plus **Unlabeled** → [Labels](labels.md)).
+- **Content groups** — Pinned to the filter row by default. Pick any automatic or custom CLIP content group (with live counts), narrow to **Most typical 25%** or **Least typical 25%**, or open **Edit groups…** without leaving the grid. Selecting a group adds **Most typical first** (default) and **Least typical first** to the sort menu ([details](content-groups.md)).
+- **Pin frequent filters** — Click **Pin to row** inside the **Filters** panel to place a filter control directly on the filter row (click again when ✓ is shown to unpin). Pins are saved per dataset.
+- **Saved state and Health links** — Search text, filter chips, dropdowns, pins, and your current page are remembered per dataset across sessions. **Reset sort and filters** (bottom of **Filters**) clears everything except pins. Arriving from a [Health](analyst.md) finding's **Open in gallery** clears other filters and displays exact finding filters (such as resolution or caption length) as removable chips.
+
+### Selecting images
+
+- **Checkboxes and ranges** — Click the checkbox in any thumbnail's top-left corner to select it. Shift-click a second **checkbox** to select the range between them (shift-clicking the card itself toggles only that image). Adjust checkbox size (14–32 px) in **Settings → Gallery → Selection checkbox size**.
+- **Select all across pages** — **Select all** selects every image matching your current filters across all pages without leaving your page; open the **⌄** menu beside it for *This page only*. Selections are additive across pages and subfolders until you click **Deselect all** or clear the selection bar. Very large selections cap at 20,000 images with a notice rather than silently truncating.
+- **Full-page prompt** — If you select every image on the current page manually or via *This page only*, a banner above the grid offers the rest: *All 50 on this page selected — **Select all 1,240 matching filters***.
+- **Pagination** — The footer bar shows your position and total matches (*Page 3 of 25 · 1,240 images*).
+
+### The selection bar
+
+When one or more images are selected, the selection bar opens below the grid without covering any thumbnails. Actions apply to your entire selection, and destructive actions confirm the exact count.
+
+- **Default actions** — Shows the selection count, **Caption**, **Check captions**, **Score**, **Edit**, **Labels**, **Move to**, **Compare**, **Ask the analyst**, **Group examples**, **More**, and (always on the right) **Delete** and **×** (clear).
+- **More menu** — Holds **Merge tags**, **Upscale**, **LUT**, **Detect**, **Crop**, **Remove WM**, **Re-extract**, **Thumbnails**, **Set source/license**, **Move to Dataset**, and **Copy to Dataset**. On narrow panes or in Split View, overflow actions move into **More** under *Didn't fit*; in very narrow panes **More** shrinks to **⋯** and **Delete** to its trash icon.
+- **Customize the bar** — Open **More → Customize bar…** to check or uncheck actions and reorder them with ↑ and ↓. Changes save immediately across all datasets and browsers; **Reset to default** restores the original layout.
+- **Files open in another app** — If a selected image is locked by an external viewer or editor, Crucible skips it rather than half-deleting it. The selection bar and **Bulk Edit** delete the rest and report how many were kept; Image Detail refuses the delete with the reason until you close the other app.
+
+### Reading image cards
+
+- **Top overlays** — Selection checkbox (top-left) and quality-flag cluster (top-right) for NSFW, AI artifacts, duplicate, blurry, watermark, near-uniform, **Gate-rejected**, and **Stale scores**.
+- **Bottom overlays** — Aesthetic score (bottom-right) and a thin **style match meter** along the bottom edge showing the image's style-similarity percentile within this dataset ([reading the score](style-similarity.md#reading-the-score)). Unscored images show no meter, and you can hide it in **Settings → Gallery**.
+- **Card footer** — Filename, optional license badge (off by default in **Settings → Gallery**), generation-info button when metadata is present, dimensions, and caption. Click any thumbnail to open [Image Detail](image-detail.md).
+
+### Quick actions
+
+- **Add images** — At the right of the filter row: **Upload files…**, **Import folder…**, **Rescan from disk**, and the upload target subfolder ([details](datasets.md#getting-images-in)). The button label updates while an upload or rescan runs.
+- **Look for…** — In the toolbar: ask a vision model which images match a description (running on your selection or current filtered view) and open the matches as a gallery filter ([details](look-for.md)).
+- **Subfolders** — Organize images into logical subfolders (files stay flat on disk) and move or copy images or entire subfolders across datasets ([Subfolders](subfolders.md)).
 
 ## Sorting
 
-The gallery sort dropdown covers newest/oldest, name, aesthetic score, style similarity, colourfulness, brightness, **Caption match ↑** (likeliest mismatch first after a [caption check](analyst.md#checking-captions-against-images); unchecked images last), and **Custom order** (below). Your choice is remembered per dataset, and **Settings → Gallery** sets the default for datasets you have not sorted yet.
+Sort by newest/oldest, name, aesthetic score, style similarity, **Colorfulness**, brightness, **Caption match ↑** (likeliest mismatch first after a [caption check](analyst.md#checking-captions-against-images), unchecked images last), or **Custom order**. Crucible remembers your sort per dataset, and **Settings → Gallery** sets the default for new datasets.
 
-Two entries are for video frames:
+Two sort modes are built for video frames:
 
-- **Video timeline** — frames in the order they appear in their source video, earliest first
-- **Shot order** — frames grouped by the shot they were cut from, in shot order
+- **Video timeline** — Frames ordered by when they appear in the source video, earliest first.
+- **Shot order** — Frames grouped by cut shot, in shot order.
 
-Both are the natural way to review a triage extraction pass, and unlike browsing by subfolder they keep working after you have moved or renamed the frames. Images that did not come from a video sort to the end. Pair either with the **Source video** filter to see one video's frames on their own → [Frame extraction](video-extraction.md#while-it-runs-and-afterwards).
+Both keep working even after you move or rename frames; non-video images sort to the end. Pair either with the **Source video** filter to inspect one video's frames on their own ([Frame extraction](video-extraction.md#while-it-runs-and-afterward)).
 
-## Manual Image Ordering
+## Manual image ordering
 
-The gallery sort dropdown includes a **Custom order** option. Selecting it activates drag-and-drop reordering:
+Choose **Custom order** in the sort dropdown to activate drag-and-drop reordering:
 
-- Drag any image card to reposition it; the new order persists across sessions. The card you're dragging dims in place while a floating preview follows the cursor
-- **First activation** silently initialises order from the current page arrangement so existing sequences are preserved
-- **Renumber Files** button (visible in the gallery toolbar when Custom order is active) — renames all images in the current subfolder to `{slug}_001.ext`, `_002`, … in drag order; useful before export so filenames match the training sequence
-- Export always follows custom order (`sort_order ASC`) with `created_at` as tiebreak — numbered filenames in Kohya and AI Toolkit formats reflect the drag sequence
-- Dragging cards onto the analyst chat beside the gallery attaches them to your next message instead of moving them → [Showing the analyst images](analyst-chat.md#showing-the-analyst-images)
-- Custom order is preserved across same-dataset subfolder moves; images appended via cross-dataset moves/copies are added after the existing sequence. Crop, upscale, and LUT new-file outputs receive no order and sort last.
+- **Drag to reorder** — Drag any card to move it; the card dims in place while a floating preview follows your cursor. Order persists across sessions.
+- **First activation** — Silently initializes custom order from your current page arrangement so existing sequences stay intact.
+- **Renumber Files** — Visible in the toolbar while Custom order is active; renames all images in the current subfolder to `{slug}_001.ext`, `_002`, … in drag order so filenames match your training sequence.
+- **Export order** — Exports always follow custom order (`sort_order ASC`, tiebroken by `created_at`), so numbered Kohya and AI Toolkit filenames match your drag sequence.
+- **Analyst chat drag** — Dragging cards onto the Analyst chat pane beside the gallery attaches them to your message instead of reordering ([Showing the analyst images](analyst-chat.md#showing-the-analyst-images)).
+- **Moves and new outputs** — Same-dataset subfolder moves preserve custom order. Cross-dataset moves and copies append after the existing sequence, and new files created by crop, upscale, or LUT sort last.

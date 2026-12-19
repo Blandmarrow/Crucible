@@ -6,7 +6,7 @@
 
 Crucible is a local dataset engineering platform for AI image training. Instead of juggling folders, captioning scripts, scoring tools, duplicate finders, and export scripts, it brings the entire dataset workflow into one application.
 
-**Import or Generate → Organize → Caption → Score & Curate → Refine → Version → Export**
+**Import or Generate → Organize → Score & Curate → Caption → Refine → Version → Export**
 
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-blue)
 ![Python](https://img.shields.io/badge/python-3.12%2B-blue)
@@ -22,13 +22,13 @@ Crucible is a local dataset engineering platform for AI image training. Instead 
 
 Every step from raw images to a training-ready export, in order:
 
-1. **Import or Generate** — pull images from local folders (with subfolder organization, an optional native "Browse…" picker, and `.txt` caption sidecars), or browse your filesystem and import directly; source and license are captured as you import — typed into the import dialog, or read from scraper sidecars and EXIF → [details](docs/datasets.md#getting-images-in), [provenance](docs/provenance.md) — or generate them from scratch by queueing prompts against your own ComfyUI workflow → [details](docs/comfyui.md) — or add videos as sources and extract frames from them, shot by shot → [details](docs/video.md)
-2. **Organize** — group datasets into named categories; drag onto a category sidebar or section to reassign, and switch between card and compact-row density → [details](docs/datasets.md) — then cut across the subfolder tree with a shared vocabulary of labels → [details](docs/labels.md)
-3. **Caption** — batch-caption with local ML models (Florence-2, PaliGemma-2, JoyCaption, WD14, Ollama) or any OpenAI-compatible API → [details](docs/captioning.md), [which model](docs/caption-models.md) — then check each caption against its image with a vision model → [details](docs/analyst.md#checking-captions-against-images)
-4. **Score & Curate** — score every image across aesthetic, technical, watermark, NSFW, and style-similarity metrics, then filter by search, quality flags, score ranges, and detected object labels → [details](docs/scoring.md) — or ask a vision model which images show something you describe → [details](docs/look-for.md) — and check each dataset's health: what is wrong, which images, and the page that fixes it, with an AI analyst to talk it through → [details](docs/analyst.md) — and what it is made of, its images grouped by what they show → [details](docs/content-groups.md)
-5. **Refine** — consolidate tags, batch-edit captions/crops/resizes, upscale, LUT color grade, detect & segment objects, remove watermarks, and reorder manually → [details](docs/editing.md)
-6. **Version** — capture named snapshots and branches, and restore any prior state → [details](docs/versioning.md)
-7. **Export** — output to Kohya, AI Toolkit, or plain folder format — ready to train Stable Diffusion, SDXL, Flux, and more — with per-export filtering, resizing, and `CREDITS.md` / `licenses.csv` attribution manifests → [details](docs/export.md)
+1. **Import or Generate** — Import images from local folders (with subfolder preservation, a native "Browse…" picker, and `.txt` caption sidecars) or from the built-in File Browser, capturing source and license provenance as you go ([details](docs/datasets.md#getting-images-in), [provenance](docs/provenance.md)). You can also generate images by queuing prompts against your own ComfyUI workflow ([details](docs/comfyui.md)) or extract frames from video sources shot by shot ([details](docs/video.md)).
+2. **Organize** — Group datasets into named categories, drag cards between sections or sidebar categories, and switch between card grid and compact rows ([details](docs/datasets.md)). File images into logical subfolders ([details](docs/subfolders.md)) and tag them across folders with a shared label vocabulary ([details](docs/labels.md)).
+3. **Score & Curate** — Score every image for aesthetic quality, technical sharpness, watermarks, NSFW content, duplicates, and style similarity, then filter by flags, score ranges, and detected objects ([details](docs/scoring.md)). Find images by describing what they show ([details](docs/look-for.md)), group them by visual content ([details](docs/content-groups.md)), and review automated Health checks with an AI analyst ([details](docs/analyst.md)).
+4. **Caption** — Batch-caption images with local ML models (Florence-2, PaliGemma-2, JoyCaption, WD14, Ollama) or any OpenAI-compatible API ([details](docs/captioning.md), [choosing a model](docs/caption-models.md)). Then verify each caption against its image with a vision model in **Check captions** ([details](docs/analyst.md#checking-captions-against-images)).
+5. **Refine** — Consolidate duplicate and synonymous tags, batch-edit captions, crop, resize, upscale, apply LUT color grades, detect and segment objects, remove watermarks, and reorder images manually ([details](docs/editing.md)).
+6. **Version** — Capture named snapshots and branches, compare changes between them, and restore any prior dataset state ([details](docs/versioning.md)).
+7. **Export** — Output to Kohya, AI Toolkit, or a plain folder — ready to train Stable Diffusion, SDXL, Flux, and more — with per-export filtering, resizing, loss masks, and `CREDITS.md` / `licenses.csv` attribution manifests ([details](docs/export.md)).
 
 ---
 
@@ -46,9 +46,9 @@ Every feature has its own page. The [feature index](docs/features.md) lists them
 | Node.js | 20.19+ or 22.12+ (the build tooling refuses 21.x and older 20.x/22.x releases) |
 | GPU (ML features) | NVIDIA CUDA 12.6+ · AMD ROCm 6.3+ (Linux only) · Apple Silicon |
 
-Python and Node.js will be installed by `setup` if missing — you will be prompted before each download. GPU inference requires ~6 GB VRAM for most models; JoyCaption requires ~17 GB. The technical scorer and duplicate detector run on CPU only.
+Python and Node.js are installed by `setup` if missing — you are prompted before each download. GPU inference requires ~6 GB VRAM for most models; JoyCaption requires ~17 GB. The technical scorer and duplicate detector run on CPU only.
 
-Nothing else needs installing up front. Two kinds of feature talk to an outside program, and only if you use them. The ComfyUI generation page needs a running ComfyUI server (local or remote) reachable from the machine running Crucible → [details](docs/comfyui.md). The dataset analyst's chat, the caption check and Look for need an LLM provider, a local server such as LM Studio or a hosted API → [details](docs/llm-providers.md).
+Nothing else needs to be installed up front. Two kinds of features connect to an external program, and only if you use them: the ComfyUI generation page needs a running ComfyUI server (local or remote) reachable from your Crucible machine ([details](docs/comfyui.md)), and Analyst chat, Check captions, and Look for need an LLM provider such as LM Studio or a hosted API ([details](docs/llm-providers.md)).
 
 ---
 
@@ -72,19 +72,19 @@ chmod +x manage.sh && ./manage.sh setup
 
 Setup auto-detects your GPU and prompts before downloading the matching PyTorch wheel (~2.5 GB) — no manual pre-install needed.
 
-> **Answer Y to the GPU PyTorch prompt.** It installs the CUDA-enabled PyTorch build *into the venv*; it is not the system CUDA toolkit, and having CUDA already installed on your machine does not replace it. Declining leaves every ML feature running on CPU. To check afterwards:
+> **Answer Y to the GPU PyTorch prompt.** It installs the CUDA-enabled PyTorch build *into the venv*; it is not the system CUDA toolkit, and having CUDA already installed on your machine does not replace it. Declining leaves every ML feature running on CPU. To check afterward:
 >
 > ```bash
 > python -c "import torch; print(torch.__version__, torch.cuda.is_available())"
 > ```
 >
-> A `+cpu` version or `False` means you are on CPU — re-run setup/update and answer Y.
+> A `+cpu` version or `False` means you are on CPU — re-run setup or update and answer Y.
 
 During setup you are also prompted to install **SAM2** (Segment Anything Model 2, ~50 MB from GitHub) — required only for Grounded SAM 2.1 segmentation; all other features work without it.
 
-You are likewise prompted to install **SAM3** (Segment Anything Model 3, ~50 MB from GitHub) — required only for SAM 3 text-prompt segmentation. SAM 3 additionally needs its checkpoint downloaded manually: get `sam3.safetensors` (~3.4 GB) from [1038lab/sam3](https://huggingface.co/1038lab/sam3) and place it in `models/sam3/`. Only safetensors checkpoints are supported.
+You are likewise prompted to install **SAM3** (Segment Anything Model 3, ~50 MB from GitHub) — required only for SAM 3 text-prompt segmentation. SAM 3 also needs its checkpoint downloaded manually: get `sam3.safetensors` (~3.4 GB) from [1038lab/sam3](https://huggingface.co/1038lab/sam3) and place it in `models/sam3/`. Only safetensors checkpoints are supported.
 
-**Optional: ComfyUI bridge** — if you use the ComfyUI generation page, the **CrucibleBridge** extension lets *Sync from canvas* pull the workflow you currently have open, instead of the last one you queued. It is a copy-a-folder install into ComfyUI's `custom_nodes/` and is entirely optional — see [extras/ComfyUI-CrucibleBridge/README.md](extras/ComfyUI-CrucibleBridge/README.md).
+**Optional: ComfyUI bridge** — if you use the ComfyUI generation page, the **CrucibleBridge** extension lets *Sync from canvas* pull the workflow you currently have open instead of the last one you queued. It is a simple copy-a-folder install into ComfyUI's `custom_nodes/` and is completely optional — see [extras/ComfyUI-CrucibleBridge/README.md](extras/ComfyUI-CrucibleBridge/README.md).
 
 <details>
 <summary><strong>Manual installation (if you prefer not to use the setup script)</strong></summary>
@@ -123,7 +123,7 @@ This must happen *before* `requirements.txt` so that packages like `open_clip_to
 pip install "torch>=2.7" --index-url <INDEX_URL>
 ```
 
-> If a CPU-only PyTorch is **already** installed in the venv, that command does nothing — the existing build already satisfies `torch>=2.7`, so pip skips it and reports success. Uninstall first: `pip uninstall -y torch torchvision`, then run the command above. Verify with `python -c "import torch; print(torch.cuda.is_available())"`.
+> If a CPU-only PyTorch is **already** installed in the venv, that command does nothing — the existing build already satisfies `torch>=2.7`, so pip skips it and reports success. Uninstall first with `pip uninstall -y torch torchvision`, then run the command above. Verify with `python -c "import torch; print(torch.cuda.is_available())"`.
 
 **NVIDIA GPU** — check your CUDA version with `nvidia-smi`. CUDA 12.6 or newer is required:
 
@@ -171,7 +171,7 @@ pip install iopath ftfy pycocotools "setuptools<81"
 pip install triton-windows   # Windows only
 ```
 
-(`--no-deps` because sam3 pins `numpy<2` and `ftfy==6.1.1`, which conflict with `requirements.txt`; the second command installs its actual runtime dependencies.)
+(`--no-deps` avoids `sam3`'s pins on `numpy<2` and `ftfy==6.1.1`, which conflict with `requirements.txt`; the second command installs its actual runtime dependencies.)
 
 SAM 3 requires `triton`. PyTorch's Linux wheels already include it, but its **Windows** wheels do not — hence the third command. Without it, SAM 3 fails to load with `ModuleNotFoundError: No module named 'triton'`.
 
@@ -197,15 +197,13 @@ GELBOORU_API_KEY=...      # Optional — Safebooru works without a key
 GELBOORU_USER_ID=...
 ```
 
-All three can also be set from **Settings → API Keys** once the app is running, with no
-restart. A key saved there takes precedence over the `.env` value; clearing it falls back.
-See [docs/settings.md](docs/settings.md).
+All three can also be set from **Settings → API Keys** once the app is running, with no restart. A key saved there takes precedence over the `.env` value; clearing it falls back to `.env`. See [docs/settings.md](docs/settings.md).
 
 ---
 
 ## Usage
 
-**Windows** — double-click `Crucible.bat` and choose **Start**, or:
+**Windows** — double-click `Crucible.bat` and choose **Start**, or run:
 
 | Command | Effect |
 |---|---|
@@ -213,30 +211,30 @@ See [docs/settings.md](docs/settings.md).
 | `.\manage.ps1 dev` | Backend hot-reload + Vite dev server (:5173, change with `CRUCIBLE_VITE_PORT`) |
 | `.\manage.ps1 update` | Pull latest + rebuild |
 
-**Linux / macOS** — same commands via `./manage.sh start`, `./manage.sh dev`, `./manage.sh update`.
+**Linux / macOS** — same commands via `./manage.sh start`, `./manage.sh dev`, and `./manage.sh update`.
 
-`start` opens your browser on http://localhost:8000 right away and shows an animated placeholder until the server is ready, then loads the app by itself — set `CRUCIBLE_NO_BROWSER=1` to launch without it → [details](docs/server.md#starting-up). To use other ports, for example to run two installs on one machine, see [Changing the ports](docs/server.md#changing-the-ports).
+`start` opens your browser on http://localhost:8000 right away and shows a loading screen until the server is ready, then loads the app automatically. Set `CRUCIBLE_NO_BROWSER=1` to launch without opening a browser ([details](docs/server.md#starting-up)). To use other ports — for example, to run two installs on one machine — see [Changing the ports](docs/server.md#changing-the-ports).
 
-> **If `update` stops at "git pull failed"** with *"Your local changes to the following files would be overwritten by merge"*, you have edited a tracked file. Run `git stash` (to keep the changes) or `git checkout -- <file>` (to discard them), then re-run `update`. `frontend/package-lock.json` is handled automatically — `update` discards npm's rewrites of it, since it is regenerated from the repo copy anyway.
+On first launch, the **Datasets** page displays a **Getting started** checklist that guides you through adding images, scoring quality, writing captions, and exporting. Every main feature page also includes a **`? Guide`** button in its header and inline **`?`** help tips next to technical controls ([details](docs/workspace.md#in-app-help-and-guides)).
 
-To shut down, click the power icon in the top-right of the app, or press `Ctrl+C` in the terminal. The circular-arrow button beside it restarts the server in place without needing the terminal → [details](docs/server.md#restarting--shutting-down).
+> **If `update` stops at "git pull failed"** with *"Your local changes to the following files would be overwritten by merge"*, you have edited a tracked file. Run `git stash` (to keep your changes) or `git checkout -- <file>` (to discard them), then re-run `update`. `frontend/package-lock.json` is handled automatically — `update` discards npm's rewrites of it, since it is regenerated from the repo copy anyway.
+
+To shut down, click the power icon in the top-right corner of the app, or press `Ctrl+C` in the terminal. The circular-arrow button beside it restarts the server in place without needing the terminal ([details](docs/server.md#restarting--shutting-down)).
 
 ### Access from other devices (LAN)
 
-By default Crucible listens on this machine only (`127.0.0.1`). To open it from a phone, tablet or another computer on your network, opt in:
+By default, Crucible listens on this machine only (`127.0.0.1`). To open it from a phone, tablet, or another computer on your network, opt in:
 
 | | Windows | Linux / macOS |
 |---|---|---|
 | One run | `.\manage.ps1 start -Lan` | `./manage.sh start --lan` |
 | Every run | `CRUCIBLE_HOST=0.0.0.0` in `.env` | same |
 
-`dev` takes the same flag. The launcher then prints the address to open on the other device (e.g. `http://192.168.1.20:8000`); on Windows, allow Python through the firewall on *private* networks when asked.
+`dev` accepts the same flag. The launcher prints the address to open on the other device (for example, `http://192.168.1.20:8000`). On Windows, allow Python through the firewall on *private* networks when prompted.
 
-> **Crucible has no login.** With LAN access on, anyone who can reach that address can browse, edit and delete your datasets, and shut the server down. Only turn it on at home or on another network you trust — never on public Wi-Fi.
+> **Crucible has no login.** With LAN access enabled, anyone who can reach that address can browse, edit, and delete your datasets, and shut the server down. Only turn it on at home or on another network you trust — never on public Wi-Fi.
 
-Browsing by IP address or by this computer's own name (`mypc`, `mypc.local`) works as-is. Any other name — a DNS entry, a reverse proxy — must be listed in `.env` as `CRUCIBLE_ALLOWED_HOSTS=crucible.home.lan` (comma-separated); requests naming an unknown host are refused, which is what stops a malicious website from reaching your local server through DNS tricks.
-
-**Upgrading from an earlier version?** Crucible used to listen on every network interface without asking. If you opened it from other devices, add `CRUCIBLE_HOST=0.0.0.0` to `.env` (or start with `--lan`) to keep doing so.
+Browsing by IP address or by this computer's own hostname (`mypc`, `mypc.local`) works as-is. Any other hostname — such as a DNS entry or reverse proxy — must be listed in `.env` as `CRUCIBLE_ALLOWED_HOSTS=crucible.home.lan` (comma-separated). Requests naming an unknown host are refused to block DNS rebinding attacks.
 
 ---
 
@@ -281,19 +279,19 @@ Start at the [feature index](docs/features.md), or jump straight to a topic:
 | Object Detection | [docs/detection.md](docs/detection.md) |
 | Batch Editing & Image Processing | [docs/editing.md](docs/editing.md) |
 | Tag Consolidation | [docs/tag-consolidation.md](docs/tag-consolidation.md) |
-| Statistics Dashboard | [docs/statistics.md](docs/statistics.md) |
+| Stats Dashboard | [docs/statistics.md](docs/statistics.md) |
 | Dataset Analyst: Health and Notes | [docs/analyst.md](docs/analyst.md) |
 | Look for: find images by what they show | [docs/look-for.md](docs/look-for.md) |
 | Content groups: what a dataset is made of | [docs/content-groups.md](docs/content-groups.md) |
 | Analyst Chat | [docs/analyst-chat.md](docs/analyst-chat.md) |
-| What the Analyst Sees — what is sent, lookups, context and budgets | [docs/analyst-context.md](docs/analyst-context.md) |
+| What the Analyst Sees — what is sent, lookups, context, and budgets | [docs/analyst-context.md](docs/analyst-context.md) |
 | Analyst Suggestions — notes and actions | [docs/analyst-suggestions.md](docs/analyst-suggestions.md) |
 | Dataset Versioning | [docs/versioning.md](docs/versioning.md) |
 | Source & License Provenance | [docs/provenance.md](docs/provenance.md) |
 | Licenses and Credits | [docs/licenses.md](docs/licenses.md) |
 | Export | [docs/export.md](docs/export.md) |
 | Settings | [docs/settings.md](docs/settings.md) |
-| LLM Providers and the Analyst settings | [docs/llm-providers.md](docs/llm-providers.md) |
-| Workspace — dialogs, jobs, hardware meters, split view, logs, booru lookup | [docs/workspace.md](docs/workspace.md) |
+| LLM Providers and Analyst Settings | [docs/llm-providers.md](docs/llm-providers.md) |
+| Workspace — guides, dialogs, jobs, hardware meters, split view, logs, booru lookup | [docs/workspace.md](docs/workspace.md) |
 | Server — starting, restarting, shutting down, database backups | [docs/server.md](docs/server.md) |
 | File Browser | [docs/file-browser.md](docs/file-browser.md) |

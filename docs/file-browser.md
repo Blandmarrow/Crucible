@@ -1,16 +1,30 @@
 # File Browser
 
-A three-panel filesystem explorer built into the app: browsing and previewing files, creating folders, renaming and deleting files and folders while keeping dataset records in step, and importing a folder straight into a dataset. The other ways of getting images into a dataset — uploading, the import dialog, rescanning — are covered in [Datasets](datasets.md).
+A built-in three-panel file explorer for browsing local folders, previewing images and videos, organizing files and folders while keeping dataset records in sync, and importing folders straight into a dataset. For other ingest methods (uploading, import dialog, rescanning), see [Datasets](datasets.md).
 
-Available from: the **File Browser** sidebar item.
+Available from the **File Browser** sidebar item. Click **`? Guide`** in the top right for a quick summary.
 
-- Left panel: drive roots + quick-access shortcut to the datasets folder. Opening the datasets folder may show a `.orphaned` folder in the list: it holds folders Crucible found at startup with no dataset record, kept rather than deleted → [what to do with them](datasets.md#creating-and-managing-datasets)
-- Centre panel: breadcrumb navigation, file list with **sort by Name / Size / Modified date** (click column header to toggle ascending/descending), **Media only** toggle to hide anything that is neither an image nor a video, context menu (rename / delete / import into dataset)
-- Right panel: preview + size and modified date. For an image, also dimensions/format and generation metadata (A1111 / ComfyUI); for a video, a player you can scrub
-- The video preview steps aside for anything that changes the file. Start a rename, or open the delete or import dialog, and the player is replaced by **Preview paused** until you are done — a file still being played cannot be renamed or deleted on Windows, and the player is released so the change goes through. Cancel, and the preview comes back
-- If a video will not play, a short line under the filename says why. When Crucible can see from the file that no browser decodes it, it says so and confirms the file itself is fine — importing, posters and frame extraction all read it directly. When it cannot tell, it says both possibilities plainly: either the browser has no decoder, or the file could not be loaded (it may have been renamed, moved or deleted)
-- Videos are listed with a film-strip icon and counted in the status bar
-- Create folders, rename files and directories, delete items (syncs DB records automatically — renaming or deleting an image or video that belongs to a dataset keeps its record in step). Deleting a dataset's file or folder also removes the thumbnail or poster that went with it and updates the dataset's image and video counts, and it is refused while that dataset is busy with another job
-- Some things cannot be renamed, and Crucible says which: a dataset's own folder (rename the dataset from the Datasets page instead, so its record follows), any folder *above* one, the `images` / `videos` / `thumbnails` / `.versions` folders a dataset is built from, and any folder holding images or videos that belong to a dataset — including one holding only their thumbnails or posters. Renaming a *file* is refused when the new name is already taken in that folder, or when it would claim the thumbnail name another image owns
-- Moving a file into a *different* dataset is not done here: use the gallery's **Move to dataset** action, which carries the caption, provenance and thumbnail with it. The same applies to a whole folder — moving one that holds images or videos belonging to a dataset is refused wherever you point it, *including* somewhere else inside that same dataset, because the app only ever looks for a dataset's media in the images and videos folders it created for it → [how that affects rescan](datasets.md#getting-images-in). A file that belongs to a dataset also has to stay directly in that dataset's own images or videos folder, so moving one into a subfolder is refused too. Folders of your own, and files no dataset has registered, still move anywhere
-- Import any folder of images directly into an existing dataset without leaving the browser; tick **Include videos** to bring video files in as well
+## Layout
+
+- **Left panel** — drive roots and a quick-access shortcut to the datasets folder. Inside the datasets folder you may see `.orphaned`, which holds folders Crucible found at startup with no matching dataset record so nothing is deleted automatically → [what to do with them](datasets.md#creating-and-managing-datasets).
+- **Center panel** — breadcrumb navigation, file list sortable by **Name**, **Size**, or **Modified** (click a column header to toggle ascending/descending), a **Media only** toggle to hide non-image/non-video files, and a context menu (rename, delete, or import into a dataset). Videos display a film-strip icon and are counted in the status bar.
+- **Right panel** — live preview plus file size and modified date. Images also show dimensions, format, and embedded generation metadata (A1111 / ComfyUI); videos show a scrubbable player.
+
+## Video previews
+
+- **Automatic pause during file actions** — starting a rename or opening the delete or import dialog replaces the video player with **Preview paused** until you finish. On Windows, open media handles block renaming or deleting files; releasing the player lets the operation succeed, and canceling restores the preview.
+- **Unplayable formats** — if a video cannot play in the browser, a note under the filename explains why. When Crucible detects an unsupported codec or container, it confirms the file itself is fine (importing, posters, and frame extraction read the file directly). Otherwise it lists both possibilities: either the browser lacks a decoder, or the file could not be loaded (moved, renamed, or deleted).
+
+## Renaming and deleting
+
+You can create folders, rename files and folders, and delete items directly from the File Browser. Renaming or deleting an image or video that belongs to a dataset keeps dataset records in sync automatically: deleting removes its thumbnail or poster and updates the dataset's image and video counts. Deletions are refused while that dataset has an active job running.
+
+Several dataset-managed paths are protected:
+
+- **Cannot be renamed** — a dataset's own folder (rename it on the Datasets page instead), any parent folder above a dataset, a dataset's internal `images`, `videos`, `thumbnails`, or `.versions` folders, and any folder containing dataset-tracked media, thumbnails, or posters. Renaming a file is also refused if the target name already exists or collides with another image's thumbnail filename.
+- **Moving files across datasets** — File Browser does not move files; use the gallery's **More → Move to Dataset** action to move images between datasets while preserving captions, provenance, and thumbnails. Dataset-tracked files must remain directly inside their dataset's `images` or `videos` folder → [how this affects rescan](datasets.md#getting-images-in).
+- **Unregistered files and folders** — your own folders and files not tracked by any dataset can be renamed and deleted freely.
+
+## Importing folders
+
+Import any folder of images directly into an existing dataset from a folder's right-click context menu without leaving the File Browser. Check **Include videos** in the import dialog to bring video files in as well.

@@ -1,87 +1,97 @@
 # ComfyUI Queue
 
-How to fill a plan's queue on the **Rows** section of the ComfyUI page: the toolbar, per-row folders, the folder list, and the prompt library. Setting up ComfyUI, loading a workflow, pinning parameters and running the queue are in [ComfyUI Generation](comfyui.md). Filling the queue from a description of the whole dataset is [ComfyUI Blueprints](comfy-structured.md).
+Manage a plan's queue on the **Rows** tab of the ComfyUI page: toolbar actions, LLM prompt generation, per-row folders, drag-and-drop, and the shared prompt library. For ComfyUI setup, workflow loading, pinned parameters, and running jobs, see [ComfyUI Generation](comfyui.md). For expanding a whole dataset from structured combinations, see [ComfyUI Blueprints](comfy-structured.md).
 
 ## Building the queue
 
-The **Rows** toolbar holds the filters (see [Folders](#folders)), **Reset failed** (shown when rows have failed; it puts them back to pending), the **Add** menu and the **Library** toggle. The **Add** menu adds rows:
+The **Rows** toolbar holds the search and status filters (see [Folders](#folders)), **Reset failed** (shown when rows have failed; returns them to pending), the **Add** menu, and the **Library** toggle. Use **Add** to populate the queue:
 
-- **Add row** — one empty row.
-- **Paste prompts…** — one row per line of pasted text. Closing the dialog keeps what you typed for the next time you open it.
-- **Import .txt…** — one row per selected file; each file becomes a single prompt (internal line breaks collapse to spaces). The rows go into the folder you have picked in the folder list, or the base folder when **All rows** is shown.
-- **Generate prompts…** — write prompts with an LLM using any provider configured under Settings → LLM Providers → [details](llm-providers.md). Two fields do different jobs: **Instructions** describe *how* prompts should be written and are saved with the plan in the app, so they are the same in every browser, while **Request** describes *what* to generate this time. Instructions saved before this change are copied over the first time each browser opens the updated app. If a second browser holds a different copy, you are asked which to keep. To reuse Instructions in other plans, click **+ Save as preset** under the box and name it; **Presets** lists what you have saved, and clicking one fills the Instructions box (× deletes it). These presets are their own list, separate from the caption presets on the Captioning page, and they keep only the Instructions text. The model is told which prompts already exist so it diverges from them, and duplicates are dropped. There are two ways to run it:
-  - **Generate N more** makes one batch and puts it in the review box, where you edit or delete lines before clicking **Add N rows**.
-  - **Generate until N** runs in the background until the queue holds N prompts, adding rows batch by batch **without a review step**. You can close the window, leave the page, or reload — it keeps going, shows up in the progress bar at the top, and can be stopped from either place. Rows already added are always kept when it stops. Because nothing is reviewed by eye first, glance over the new rows before running them.
-- **Edit prompts…** — find/replace, prepend, append, or remove across every row's prompt or just the selected ones, with an optional regex mode.
+- **Add row** — appends one empty row.
+- **Paste prompts…** — adds one row per line of pasted text. Closing the dialog keeps your draft for next time.
+- **Import .txt…** — adds one row per selected file, turning each file into a single prompt (internal line breaks collapse to spaces). Rows go into the selected folder, or the base folder when **All rows** is active.
+- **Generate prompts…** — writes prompts with an LLM (see [Generating prompts with an LLM](#generating-prompts-with-an-llm)).
+- **Edit prompts…** — runs find/replace, prepend, append, or remove across all prompts or only selected rows, with optional regex support.
 
-An entry that cannot be used yet is greyed out; point at it to see why (most need a pinned parameter marked as the prompt).
+Unavailable entries appear grayed out; hover over an entry to see why (most require a pinned parameter marked as **★ the prompt**).
 
-Under the toolbar, the **selection bar** acts on the rows you have ticked. It always keeps its place, so the table does not move when you tick the first row:
+Below the toolbar, the **selection bar** acts on checked rows. It stays in place even when nothing is checked so the table never shifts:
 
-- **Set folder…** — give every selected row the same destination folder (see below).
-- **Copy to plan…** — copy the selected rows into another plan of this dataset, or move them there. See [Copying rows between plans](#copying-rows-between-plans).
-- **Save to library…** — store their prompts in the prompt library (see below).
-- **Run selected** — run only these rows, whatever their status.
-- **Delete** — remove them, after asking. Images already imported are kept. Delete is off while the plan is running, or while an automated run on it is running or paused.
-- **Clear** — untick them all.
+- **Set folder…** — assigns the same destination folder to every checked row.
+- **Copy to plan…** — copies or moves checked rows into another plan in this dataset (see [Copying rows between plans](#copying-rows-between-plans)).
+- **Save to library…** — saves their prompts to the shared prompt library.
+- **Run selected** — runs only the checked rows regardless of status.
+- **Delete** — removes checked rows after confirmation while keeping already-imported images. Disabled while the plan is running or while an automated run on it is running or paused.
+- **Clear** — unchecks all rows.
 
-The **Blueprint** is its own tab of the plan. Describe the whole dataset once (characters, places, camera angles, alone and in pairs) and it expands into rows, each already filed in its folder → [details](comfy-structured.md). To take those rows on through scoring, captioning and export in one press, see [Automated Runs](runs.md).
+For structured datasets, use the plan's **Blueprint** tab to define characters, places, and variations once and expand them into folder-organized rows → [details](comfy-structured.md). To run generation, scoring, captioning, and export automatically, see [Automated Runs](runs.md).
+
+### Generating prompts with an LLM
+
+**Add → Generate prompts…** writes prompts using any provider configured in **Settings → LLM Providers** → [details](llm-providers.md).
+
+- **Instructions** describe *how* prompts should be written and are saved with the plan in Crucible so they match across browsers. **Request** describes *what* to generate for this batch.
+- **Presets:** Click **+ Save as preset** under **Instructions** to reuse those instructions in other plans. Click any entry in **Presets** to fill **Instructions** (click `×` to delete it). These presets are separate from Captioning presets and store only the **Instructions** text.
+- **Duplicate avoidance:** Crucible shares existing prompts with the model so new batches diverge from them, and drops exact duplicates automatically.
+- **Generate N more** creates one batch in a review box where you can edit or delete lines before clicking **Add N rows**.
+- **Generate until N** runs in the background, adding rows batch by batch **without a review step** until the queue holds N prompts. You can close the dialog, leave the page, or reload while it works; track or stop it from the dialog or the top progress bar. Rows already added are kept if you stop early. Skim the generated rows before running them.
 
 ## Folders
 
-Each row has its own **Folder**, the leftmost column, which decides where that row's images are filed — so one run can produce a whole folder structure instead of a single pile. Type a path like `salt-fen/iron-knight` into the cell, or tick several rows and use **Set folder** to give them all the same one. Blank means the run's base folder. Nested paths are written with `/`, folders that do not exist yet are created as the run starts, and the images are named after the folder rather than the plan.
+Each row's leftmost **Folder** column chooses where its images are filed, letting one run build an entire folder tree. Type a nested path like `salt-fen/iron-knight` directly, or check several rows and use **Set folder…**. Blank cells use the run's base folder. Missing folders are created when the run starts, and images are named after their folder instead of the plan.
 
-**Folders** are listed under the plans, with a row count each. Click one to show only its rows (and its subfolders' rows), or **All rows** to show them all. The table groups rows under a header per folder, which shows how many of its rows are pending, failed and done, and a *from blueprint* tag when the blueprint made some of them. Fold a header with its arrow; the page remembers which folders you folded, for each plan. Above the table, a filter box matches prompt text and folder names, and the status buttons show only pending, running, failed or done rows. A finished row shows a small picture of its image (with *+n* when it made several); click it to open the image.
+The **Folders** list appears below the plan list with a row count for each folder. Click a folder to filter to its rows (and subfolders), or click **All rows** to show everything. The table groups rows under collapsible folder headers showing pending, failed, and done counts—plus a *from blueprint* tag when a blueprint created some rows. Click a header's arrow to collapse or expand it; Crucible remembers collapsed folders per plan.
 
-A row that leaves what is shown also leaves the selection, whatever moved it: a filter, a fold, **Set folder** or **Reset failed**. So an action never touches rows you cannot see.
+Above the table, a filter box matches prompt text and folder names, and status buttons filter by pending, running, failed, or done. Finished rows display a thumbnail (with *+n* for multiple outputs); click it to open the image.
 
-A folder's **⋯** menu (or a right-click) makes a **New folder inside…**, or does **Rename…**, **Move to…** and **Delete…**. A new folder stays in the list while it is still empty. Rename and Move take the folder's rows with them. Delete removes the folder's rows, but the images they made stay in the gallery. None of these works while the plan is running.
+Rows hidden by a filter, a collapsed folder, **Set folder…**, or **Reset failed** are automatically unchecked, so batch actions never affect rows you cannot see.
 
-**Rows made by the blueprint** carry a lock in their Folder cell. The blueprint counts the images in each of its folders, so moving one of those rows takes it out of the blueprint. **Set folder** asks first, and offers **Move and unlink** (the blueprint then sees its old folder as short, and the next Top up refills it), **Move hand-made rows only**, or **Cancel**. A folder holding blueprint rows cannot be renamed, moved or deleted from the list: rename it in the **Blueprint** tab instead.
+A folder's **⋯** menu (or right-click) creates a **New folder inside…** or lets you **Rename…**, **Move to…**, or **Delete…** it. Empty folders stay in the list. Renaming or moving a folder updates its rows too. Deleting a folder removes its rows but keeps images already in the gallery. Folder actions are disabled while the plan is running.
+
+**Blueprint rows** show a lock icon in their Folder cell because the blueprint tracks image counts per folder. Moving a blueprint row unlinks it from the blueprint: **Set folder…** prompts you to **Move and unlink** (the blueprint then counts its old folder as below target and refills it on the next **Top up**), **Move hand-made rows only**, or **Cancel**. Folders containing blueprint rows cannot be renamed, moved, or deleted from the folder list; rename them on the **Blueprint** tab instead.
 
 ## Editing rows
 
-Each row starts with a ⋮⋮ handle. Click it for **Move to top of folder**, **Move up**, **Move down** and **Move to bottom of folder**. Rows run in this order, so it decides which run first. To move a row into another folder, use **Set folder**.
+Click a row's `⋮⋮` handle to **Move to top of folder**, **Move up**, **Move down**, or **Move to bottom of folder**. Rows execute in table order. To move a row to a different folder, use **Set folder…**.
 
-Cells edit in place. Editing a row's parameters after it has run resets it to pending, so it will be picked up by the next run — **changing a folder does not**, since it only affects where the *next* image goes, and a finished row keeps its image. To set one parameter column across the whole queue at once, use the ✎ in that column's header — including clearing it back to the default.
+Click any cell to edit it in place. Editing a completed row's parameters resets it to pending for the next run, but **changing its folder does not**—folder edits only affect future generations, and completed rows keep their images. Click the `✎` icon in a parameter column header to set or clear that parameter across the entire queue at once.
 
 ## Dragging and dropping
 
-Everything the toolbar and menus do with rows and prompts also works by dragging, if you prefer the mouse:
+You can also organize rows, folders, and prompts by dragging:
 
-- Drag a row by its ⋮⋮ handle onto a folder in the list or a folder's header in the table to file it there, or between two rows to put it in that spot. Drag several at once by ticking them first.
-- Drop rows on another plan in the list to copy them there; hold **Shift** as you drop to move them instead.
-- Drop rows on a library category to save their prompts there.
-- Drag a library prompt by its handle onto the table to add it to the folder you have picked, or onto a folder to add it there.
-- Drag a folder onto another folder, or onto *(root)*, to move it with its rows. Drag a category onto another category, or onto *Top level*, to move it.
-- Drop `.txt` files from your computer onto the table to import them, one prompt per file. Drop a workflow `.json` onto the **Workflow template** box to load it.
+- Drag a row's `⋮⋮` handle onto a folder (in the sidebar or table header) to file it there, or between rows to reorder. Check multiple rows first to drag them together.
+- Drop rows onto another plan in the plan list to copy them; hold **Shift** while dropping to move them instead.
+- Drop rows onto a prompt library category to save their prompts there.
+- Drag a library prompt onto the table to add it to the current folder, or onto a specific folder to add it there.
+- Drag a folder onto another folder (or onto *(root)*) to move it with its rows. Drag a library category onto another category (or onto *Top level*) to move it.
+- Drop `.txt` files from your computer onto the table to import one prompt per file, or drop a workflow `.json` onto **Workflow template** to load it.
 
-A chip next to the pointer says what the drop will do. Moving rows the blueprint made asks first. Dropping rows on the folder they are already in, or prompts on their own category, does nothing. Rows cannot be dragged while the plan is running, and a folder the blueprint made cannot be dragged at all.
+A label beside the pointer explains what the drop will do. Moving blueprint rows prompts for confirmation first. Dropping rows onto their current folder or prompts onto their current category does nothing. Rows cannot be dragged while the plan is running, and blueprint folders cannot be dragged.
 
-A file dropped anywhere else on the page is ignored, rather than opening in the browser tab.
+Files dropped elsewhere on the page are ignored instead of opening in your browser tab.
 
 ## Prompt library
 
-A single library shared across every dataset and plan, so a set of prompts written once is reusable everywhere. Click **Library** in the toolbar to open it as a panel beside the queue; click it again, or the ✕, to close it. The page remembers whether it was open.
+The prompt library is shared across every dataset and plan so you can reuse prompts anywhere. Click **Library** in the toolbar to open it beside the queue, and click **Library** or `✕` to close it. Crucible remembers whether the panel was open.
 
-- **Categories nest.** Write a category as a path, like `portraits/studio`, and it shows as a tree: `portraits` with `studio` inside it. Each category shows how many prompts it and its subcategories hold. Fold a category with its arrow.
-- **Search** the box at the top to find prompts by their text or their category.
-- **Edit a prompt** with its ✎. A prompt that is already in that category is refused.
-- **Tick prompts** to act on them. The buttons stay above the list, greyed out until something is ticked, so the list never jumps when you tick or untick:
-  - **Add to plan** puts them in the current plan as new rows, in the folder you choose. It starts on the folder you have picked in the folder list.
-  - **Move to…** files them under another category. A prompt already in that category is merged into it rather than stored twice.
-  - **Delete** removes them from the library.
-- **A category's ⋯ menu** (or a right-click) renames it, moves it inside another category, or deletes it with every prompt in it. Renaming a category to the name of one that exists merges the two.
+- **Nested categories:** Enter a path such as `portraits/studio` to display a tree with prompt counts (including subcategories). Click a category's arrow to collapse or expand it.
+- **Search:** Filter prompts by prompt text or category name using the box at the top.
+- **Edit:** Click a prompt's `✎` icon to edit it. Duplicate text within the same category is rejected.
+- **Check prompts** to act on them. Action buttons stay above the list—grayed out until at least one prompt is checked—so the list never jumps:
+  - **Add to plan** adds checked prompts as new rows in the chosen folder (defaulting to the folder selected in the sidebar).
+  - **Move to…** moves checked prompts into another category, merging duplicates instead of storing them twice.
+  - **Delete** removes checked prompts from the library.
+- **Category actions:** Open a category's **⋯** menu (or right-click) to rename, move, or delete it along with its prompts. Renaming a category to match an existing one merges them.
 
-**Save to library** stores the selected rows' prompts under a category, which can be a new path. It saves the prompt *text* only — the rest of a row's parameters come from the plan you add them to later. Duplicates within a category are skipped.
+**Save to library…** saves checked rows' prompt *text* under an existing or new category path, skipping duplicates. Other row parameters come from whichever plan you add the prompts to later.
 
 ## Copying rows between plans
 
-Two routes, both of which keep each row's folder:
+Two ways to copy or move rows while preserving each row's folder:
 
-- **Copy to plan…** in the selection bar copies the selected rows into another plan in this dataset. Choose **Move** to take them out of this plan instead.
-- The library panel's **Other plans** tab browses the rows of any plan, in any dataset, with each row's folder shown. Tick some and use **Copy here** or **Move here**.
+- Use **Copy to plan…** in the selection bar to copy or **Move** checked rows into another plan in this dataset.
+- Open the library panel's **Other plans** tab to browse rows from any plan in any dataset, check the ones you want, and click **Copy here** or **Move here**.
 
-A copied row carries its prompt, and every other value that the receiving plan also has as a per-row column. Values for anything else are left behind, and the receiving plan's own settings apply. The new row starts as pending, even if the original had already run.
+Copied rows carry their prompt and any parameter that exists as a per-row column in the destination plan. Unmatched values are dropped, destination plan defaults apply, and copied rows start as pending even if the originals already ran.
 
-Moving rows the blueprint made asks first, as **Set folder** does: the blueprint then counts their folder as short, and the next **Top up** refills it. A move is refused while the plan it takes rows from is running, or while one of its rows is. Adding rows to a plan whose automated run is running or paused is refused too, by any route (Add row, copy, paste, import or a library drop), since the run would take the new rows as its own: finish or cancel the run on the Runs page first.
+Moving blueprint rows prompts for confirmation just like **Set folder…**: the blueprint counts the old folder as below target and refills it on the next **Top up**. Moves are blocked while the source plan or any of its rows is running. Adding rows to a plan with a running or paused automated run is also blocked through every route (Add row, copy, paste, import, or library drop) so new rows are not pulled into the active run; finish or cancel the run on the **Runs** page first.

@@ -1,67 +1,39 @@
 # Setting up a run
 
-This page covers the start form of an automated run: the caption and export settings,
-checking a run with a dry run before you start it, and saving the form as a recipe. For
-what each stage does, how to follow a run and what to do when one stops, see
-[Automated Runs](runs.md). To make a run repeat until every folder is full, see
-[Repeating a run](repeating-runs.md).
+Configure the start form for an automated run: caption and export settings, pre-flight dry runs, and reusable recipes. For stage details, monitoring, and recovery, see [Automated Runs](runs.md). For repeating passes until every folder is full, see [Repeating a run](repeating-runs.md).
 
 ## Caption and export settings
 
-When you switch on **Caption** or **Export**, the form shows the same settings as the
-Captioning and Export pages, so you can set them for this run:
+Enabling **Caption** or **Export** reveals the same controls found on the Captioning and Export pages so you can configure them for this run:
 
-- **Caption:** the model (for LM Studio or another provider, pick the model from its
-  list), the prompt or one of your saved prompt presets, the style, target resolution,
-  how existing captions are handled, quality filters and the post-processing options.
-- **Export:** the format, output folder, concept and repeats, caption file, filters,
-  resize, image format, stripping metadata, and captions only.
+- **Caption:** model selection (for LM Studio or another provider, choose from its model list), prompt or saved prompt preset, style, target resolution, handling of existing captions, quality filters, and post-processing options.
+- **Export:** format, output folder, concept and repeats, caption file format, filters, resize, image format, metadata stripping, and captions-only mode.
 
-The export's **Has caption** filter is ticked to start with, so an image with no caption
-is left out. A custom resize is a whole number from 1 to 16384; a blank one counts as 1024.
+The export **Has caption** filter starts checked so uncaptioned images are excluded by default. A custom resize takes a whole number from `1` to `16384` px (longest side); leaving it blank defaults to `1024` px.
 
-Each section has a **Fill from the Captioning page** or **Fill from the Export page**
-button. It copies what that page last used, and you can change anything after. If the
-Captioning page's **Include current caption** box was ticked, the copied prompt already
-contains `{previous_caption}` (see [Building on the current caption](caption-models.md#building-on-the-current-caption)). Without
-it, the form starts from the usual defaults. A run keeps its settings once started, so
-changing those pages later does not change a run in progress.
+Each section includes a **Fill from the Captioning page** or **Fill from the Export page** button that copies what that page last used, which you can then adjust. If **Include current caption** was checked on the Captioning page, the copied prompt already includes `{previous_caption}` (see [Building on the current caption](caption-models.md#building-on-the-current-caption)). Otherwise, the form starts from defaults. Once started, a run locks in its settings so later changes on other pages do not affect it.
 
-Loss masks, the license and label filters, and limiting the export to some subfolders are
-only on the Export page for now.
+Loss masks, license and label filters, and exporting specific subfolders are available only on the Export page for now.
 
 ## Checking before you start
 
-Press **Dry run** to see what the run would do without doing it. Nothing is written and
-nothing is generated. The report shows:
-- every **problem** that would stop the start, such as ComfyUI not answering, a blueprint
-  over the row limit, or a caption model your provider does not list;
-- **warnings** that do not stop it, such as versioning being off with Snapshot on;
-- the stages, and what the first pass would do: the rows it generates and the images that
-  should make, an estimate of the disk space needed, and about how many rewrite and
-  caption calls it makes (marked when the provider is billed);
-- each folder, with how many images it holds against its target and how many rows the
-  first pass makes for it, and a total.
+Click **Dry run** to run a preview check of your settings without writing files or generating images. The report lists:
 
-Press **Close** to hide the report.
+- **Blocking issues** that prevent starting, such as an unreachable ComfyUI server, a blueprint exceeding the row limit, or a caption model missing from your provider.
+- **Warnings** that allow starting, such as **Snapshot the dataset** enabled while versioning is off.
+- **First-pass summary:** active stages, rows to generate, expected image count, estimated disk space, and approximate rewrite and caption LLM calls (marked when using a billed provider).
+- **Per-folder breakdown:** current image counts against targets, first-pass rows per folder, and totals.
 
-**Start run** makes the same checks and refuses on the first problem, before anything is
-written. If you change the form after a dry run, the report says it is out of date.
+Click **Close** to dismiss the report.
+
+**Start run** runs the same validation and stops on the first blocking issue before writing anything. If you edit the form after running a dry run, the report displays **"Form changed. Run dry run again."**
 
 ## Saving the form as a recipe
 
-The form is remembered between visits. Its plan and base folder are remembered for each
-dataset.
+Crucible remembers your form settings between visits, storing the chosen plan and base folder per dataset.
 
-To keep a set of settings, type a name under **Recipe** and press **Save as recipe**.
-Recipes are shared by every dataset. Pick one and press **Load** to fill the form, or
-**Rename** or **Delete** it. Loading keeps the plan and run name you have chosen.
+To save a reusable configuration, enter a name under **Recipe** and click **Save as recipe**. Recipes are shared across all datasets. Select a saved recipe and click **Load** to populate the form (keeping your current plan and run name), or click **Rename** or **Delete**.
 
-**Export** saves a recipe as a file to share, and **Import…** reads one. A file never
-carries your export folder, and it names each LLM provider instead of pointing at yours.
-On import, a provider with the same name here is used. Otherwise that field is left empty,
-and the page says what to choose. It is also left empty, with a note saying
-*ambiguous*, when two providers here have names that differ only in capital letters.
+Click **Export** to save a recipe as a shareable file, and **Import…** to load one. Exported recipe files omit your export folder and reference LLM providers by name rather than internal ID. On import, Crucible matches any provider with the same name in your Settings; if none matches, the field stays blank and prompts you to pick one. It also stays blank with an *ambiguous* note if two providers in your Settings differ only in capitalization.
 
-Each past run also has **Use these settings**, which fills the form with what it ran with
-(see [Following a run](runs.md#following-a-run)).
+You can also click **Use these settings** on any entry under **Past runs** to reload its configuration into the start form (see [Following a run](runs.md#following-a-run)).

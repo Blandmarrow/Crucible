@@ -1,20 +1,36 @@
 # Statistics Dashboard
 
-Inspect the composition of a dataset — score distributions, caption lengths, tag frequencies, and detection coverage — before it feeds export or training.
+Inspect your dataset's composition—score distributions, caption lengths, tag frequencies, licenses, and detection coverage—before exporting or training.
 
-Available from: the **Stats** sidebar item on any dataset page.
+Available from: the **Stats** sidebar item on any dataset page. Click **`? Guide`** in the header for a quick overview, or use the subfolder dropdown to scope every chart to a single subfolder.
 
-Everything here describes the dataset's **images**. Videos are counted separately and appear on the dataset card rather than on this page → [Videos](video.md).
+Everything on this page describes the dataset's **images**. Videos are counted separately on the dataset card — see [Videos](video.md).
 
-- 15+ interactive histograms: aesthetic, blur, noise, uniformity, color, saturation, brightness, watermark, megapixels, file size, aspect ratio, caption length, caption token distribution, style similarity, quality flags
-  - **Caption token distribution** uses GPT-2 BPE tokenisation and highlights captions past the dataset's caption token limit (CLIP's 77 when none is set; the buckets are quarters of the limit when it is set)
-- Editable histogram bucket edges — click a panel's pencil to set your own. Rebucketing runs in the browser against the raw score arrays, which load when you open an editor, and on each visit while any panel has edges of its own (a short wait on a very large dataset; a page with only default edges never loads them). Edited edges are remembered per dataset and per panel, so a panel whose defaults have since been corrected keeps showing your saved ones — the Saturation panel's defaults changed to the 0–1 scale it is actually measured on. Use **Reset** in the panel's edit popover to pick the corrected defaults back up
-- Top-20 tag frequency chart (the full 500 are in the tag CSV) and tag co-occurrence matrix
-- The **Summary** section includes a score guide table (metric, value range, flag threshold, detection method) and score coverage bars showing what percentage of images have been scored for each metric. When a dataset's aesthetic scores came from more than one model, the Aesthetic bar carries a breakdown of the split and a note that the scales are not comparable → [details](reading-scores.md#choosing-the-aesthetic-model)
-- The **Licenses** panel (in the Summary section) breaks the dataset down by *effective* license — the image's own value, or the dataset default it inherits — as a table of License / Commercial use / Images / Share. A warning badge counts images with no license at either level. Click any row to open a filtered thumbnail grid of exactly those images, including the "No license" row. Only the largest license buckets are listed individually; a footnote counts the remainder (a scrape folder can produce a free-text license per image) and points you at the gallery's license filter to reach them → [details](provenance.md)
-- The **Detections & Masks** section audits object-detection/mask data before it feeds export or training: overview cards (total detections, % of images with detections, distinct labels, bbox-only count, images with no detections), a label distribution, a per-model breakdown, and detection-score, mask-coverage, and detections-per-image histograms. Mask coverage is an approximate percentage of the image each mask covers, useful for spotting masks that are too small (<2%) or that swallowed the whole frame (>95%). Clicking a bar opens the same filtered thumbnail grid — e.g. jump straight to the suspicious masks. The section live-updates while a detection job runs
-- Click any histogram bar or quality flag card to open a filtered thumbnail grid; clicking a thumbnail in that grid opens a full-resolution **lightbox** with prev/next navigation, a "View Details →" link to the image detail page, and a two-step delete button; a per-thumbnail × button on hover also provides inline delete
-- A gear icon in the page header opens a settings drawer to toggle individual histogram panels on/off; visibility state is persisted per-browser
-- All histograms and charts can be scoped to a specific subfolder via a dropdown in the page header
-- **Export Stats CSV** — downloads a key-value CSV of all dataset statistics: summary fields, file-size percentiles, quality flag counts, score coverage, mean scores, and every histogram distribution. The histogram sections always use the default bucket edges, not a panel's custom ones
-- **Export Tags CSV** — downloads a tabular CSV (`tag,count`) of all tag frequencies (up to 500 tags), computed from caption text; disabled when no tags exist
+## Charts and custom buckets
+
+**Stats** provides 15+ interactive histograms covering aesthetic score, blur, noise, uniformity, color, saturation, brightness, watermark, megapixels, file size, aspect ratio, caption word length, caption token distribution, style similarity, and quality flags.
+
+- **Caption token distribution** uses `GPT-2 BPE` tokenization (Byte Pair Encoding, the text-splitting method CLIP uses to count prompt tokens) and highlights captions that exceed the dataset's caption token limit. The default limit is CLIP's 77 tokens; when you set a custom limit, buckets divide it into quarters.
+- **Top-20 tags and co-occurrence:** Shows the 20 most frequent tags (up to 500 are available in **Export Tags CSV**) alongside a `co-occurrence matrix`—a grid showing which pairs of tags appear together most often.
+- **Custom histogram buckets:** Click a panel's pencil icon to set custom bucket edges. Re-bucketing runs in the browser using raw score arrays, which load when you open an editor and on future visits while custom edges are active (a brief wait on very large datasets; default panels never load them). Custom edges are saved per dataset and per panel. Click **Reset** inside a panel's edit popover to restore the default buckets.
+
+## Summary and licenses
+
+The **Summary** section gives you a high-level audit of scoring and licensing:
+
+- **Score guide and coverage:** A reference table lists each metric's range, flag threshold, and method alongside coverage bars showing what percentage of images have been scored. If a dataset holds aesthetic scores from more than one model, the Aesthetic bar displays the split and notes that the scales are not comparable — see [Choosing the aesthetic model](reading-scores.md#choosing-the-aesthetic-model).
+- **Licenses:** Breaks down every image by its *effective* license (the image's own license, or the dataset default it inherits) across **License**, **Commercial use**, **Images**, and **Share**. A warning badge counts images with no license at either level. Click any row—including **No license**—to browse those exact images. Only the largest license buckets appear individually; a footnote summarizes smaller tail buckets (common in scraped folders with per-image free text) and directs you to the gallery's license filter — see [Provenance](provenance.md).
+
+## Detections and masks
+
+The **Detections & Masks** section audits object detections and segmentation masks before they feed export or training, and live-updates while a detection job runs:
+
+- **Overview cards:** Total detections, percentage of images with detections, distinct labels, `bounding-box-only` count (detections with a rectangle box around an object but no pixel mask), and images without detections.
+- **Breakdowns and histograms:** Label distribution, per-model breakdown, detection confidence scores, detections per image, and mask coverage. Mask coverage estimates the percentage of an image a mask covers—click bars at the extremes to spot tiny (`<2%`) or full-frame (`>95%`) masks right away.
+
+## Browsing and exporting
+
+- **Drill down from any chart:** Click any histogram bar, quality flag card, detection bar, or license row to open a filtered thumbnail grid of matching images. Click a thumbnail to open a full-resolution **lightbox** with previous/next navigation, a **View Details →** link, and a two-step delete button. Hovering over a thumbnail in the grid also shows an inline `×` delete button.
+- **`Display settings`:** Click the gear icon (**`Display settings`**) in the page header to toggle individual chart panels on or off. Panel visibility is saved per browser.
+- **Export Stats CSV:** Downloads a key-value CSV containing summary fields, file-size percentiles, quality flag counts, score coverage, mean scores, and every histogram distribution. Histogram exports always use default bucket edges rather than custom edits.
+- **Export Tags CSV:** Downloads a `tag,count` CSV of up to 500 tag frequencies computed from your captions (disabled when no tags exist).

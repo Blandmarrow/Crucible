@@ -1,10 +1,24 @@
 # Tag Consolidation
 
-Reduce redundant and synonymous wording across a dataset's captions.
+Remove duplicate tags and merge similar wording across a dataset's captions.
 
-Available from: the **Consolidate Tags** sidebar item on any dataset page.
+Available from: **Consolidate Tags** in the dataset sidebar (click **`? Guide`** in the header for a quick overview). When a dataset has subfolders, a **Scope** dropdown at the top of the page lets you limit cleanup or synonym analysis to one subfolder instead of the whole dataset.
 
-It works on comma-separated segments of each caption — individual tags for booru-style captions, or whole phrases/sentences for natural-language captions (so the synonym finder can also consolidate near-duplicate phrasings in prose, not just booru tags). It offers two tools:
+Consolidation operates on comma-separated segments in each caption — individual tags in booru-style captions, or whole phrases and sentences in natural-language prose.
 
-- **Quick cleanup** — deterministic, instant, no model. Removes redundant text *within* each caption: drops any tag/phrase that is wholly contained in a longer one in the same caption (`tail` when `long tail` is present; `shirt` when `white shirt` is present) and collapses exact duplicates. Whole-word matching means `car` is never removed because of `scar` or `carpet`. A live preview shows how many captions would change before you run it. The same cleanup is available across a gallery selection (selection bar → **More** → **Merge tags**) and on a single image (detail view → **Merge redundant tags**).
-- **Find synonyms** — semantic clustering. Embeds the dataset's unique segments with a small text model (`all-MiniLM-L6-v2`, ~90 MB, downloaded on first use — a sentence transformer, so it handles whole phrases and sentences, not just short tags) and groups those whose meaning is close (e.g. `car` / `automobile` / `auto`) above a tunable similarity threshold. Each cluster proposes a canonical form (the most descriptive one); you review the proposals — search, sort (by impact, cluster size, "needs review", or name), edit which one wins, exclude individual variants, or skip whole clusters — then **Apply** rewrites every caption across the dataset. Replacement is whole-segment (so `car` never rewrites `carpet`), duplicates are collapsed, and the list is virtualized so it stays responsive even with hundreds of clusters. By default every cluster is accepted, so a clean run is essentially one click.
+## Quick cleanup
+
+Drops redundant tags within each caption and removes exact duplicates — instant, deterministic, and needs no ML model.
+
+- Removes any tag or phrase wholly contained inside a longer one in the same caption (such as `tail` when `long tail` is present, or `shirt` when `white shirt` is present) and collapses exact duplicates.
+- Uses whole-word matching, so `car` is never dropped because of `scar` or `carpet`.
+- Displays a live preview count of how many captions will change before you click **Run cleanup**.
+- Also available on a gallery selection (**More → Merge tags**) and on a single image (**Image Detail** → **Merge redundant tags**).
+
+## Find synonyms
+
+Groups similar tags or phrases (such as `car`, `automobile`, and `auto`) so you can merge them into one consistent term across your dataset.
+
+1. **Analyze** — Set the **Similarity threshold** slider (`0.50`–`1.00`; higher values produce stricter, tighter clusters, and `0.85` is a good starting point) and click **Analyze**. Crucible embeds the dataset's unique segments using a small sentence-transformer model (`all-MiniLM-L6-v2`, ~90 MB, downloaded automatically on first use), which handles both short tags and full phrases.
+2. **Review and adjust** — Each cluster proposes the most descriptive term as its canonical form, and all clusters start accepted so a clean run takes one click. Use the filter box and **Sort** menu (*Impact*, *Cluster size*, *Needs review*, or *A–Z*) to inspect results, pick or edit the winning term, exclude individual variants, or skip whole clusters. The list is virtualized so hundreds of clusters stay responsive.
+3. **Apply** — Click **Apply** to rewrite matching captions across the dataset (or selected subfolder). Replacement matches whole segments only (so `car` never alters `carpet`) and automatically collapses any duplicate segments created by a merge.

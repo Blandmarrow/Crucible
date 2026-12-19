@@ -143,7 +143,7 @@ test('a narrow split pane moves what does not fit into More, in order', async ({
   await barMoreButton(left).click()
   const didntFit = await selectionBar(left).getByRole('group', { name: "Didn't fit" }).getByRole('menuitem')
     .evaluateAll((els) => els.map((el) => (el.textContent ?? '').trim()))
-  // Half of the window cannot hold all seven defaults beside Delete.
+  // Half of the window cannot hold all nine defaults beside Delete.
   expect(didntFit.length).toBeGreaterThan(0)
   // What is on the bar, then what did not fit, is exactly the defaults in order.
   expect([...shown, ...didntFit]).toEqual(DEFAULTS)

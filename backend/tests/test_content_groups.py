@@ -1030,3 +1030,119 @@ def test_custom_exclude_phrases_push_away_lookalikes_and_persist(tmp_path, monke
             assert r_ex_only.json()["groups"][0]["exclude_phrases"] == ["glasses"]
             assert r_ex_only.json()["groups"][0]["most_typical"][0] == ids["pure"]
     run(scenario())
+
+
+def test_custom_exclude_phrases_edge_cases_and_validation(tmp_path, monkeypatch):
+    """Covers exclude_phrases boundary/error paths: 503 with saved settings when CLIP is
+    absent on an example-only group, schema limits (>20 phrases, >200 chars, whitespace),
+    identical positive/exclude vector (`v_pos == v_neg`), single-image dataset (`n == 1`),
+    and a blended group combining phrases + examples + exclude_phrases."""
+    from backend.ml import clip_text
+    from backend.services import look_for_service
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = (await env.create_dataset("excl-edge"))["id"]
+            clusters = await _seed(env, ds, (4, 4))
+
+            # 1. Schema validation: >20 exclude phrases -> 422; >200 char phrase -> 422;
+            #    whitespace-only entries are stripped.
+            r_many = await env.client.put(f"{API}/content-groups/custom", json={
+                "dataset_id": ds,
+                "groups": [{
+                    "name": "TooMany",
+                    "phrases": [],
+                    "exclude_phrases": [f"neg-{i}" for i in range(21)],
+                    "example_image_ids": [],
+                }],
+            })
+            assert r_many.status_code == 422, r_many.text
+
+            r_long = await env.client.put(f"{API}/content-groups/custom", json={
+                "dataset_id": ds,
+                "groups": [{
+                    "name": "TooLong",
+                    "phrases": [],
+                    "exclude_phrases": ["x" * 201],
+                    "example_image_ids": [],
+                }],
+            })
+            assert r_long.status_code == 422, r_long.text
+
+            r_ws = await env.client.put(f"{API}/content-groups/custom", json={
+                "dataset_id": ds,
+                "groups": [{
+                    "name": "Clean",
+                    "phrases": [],
+                    "exclude_phrases": ["  ", "", "  glasses  "],
+                    "example_image_ids": [],
+                }],
+            })
+            assert r_ws.status_code == 200, r_ws.text
+            assert r_ws.json()["groups"][0]["exclude_phrases"] == ["glasses"]
+
+            # 2. Example-only + exclude_phrases when CLIP is unavailable -> 503 AND settings saved.
+            monkeypatch.setattr(look_for_service, "clip_available", lambda: False)
+            r_503 = await env.client.post(f"{API}/content-groups/custom", json={
+                "dataset_id": ds,
+                "strictness": "balanced",
+                "groups": [{
+                    "name": "ExOnlyNeg",
+                    "phrases": [],
+                    "exclude_phrases": ["glasses"],
+                    "example_image_ids": clusters[0][:2],
+                }],
+            })
+            assert r_503.status_code == 503, r_503.text
+            assert "Your group settings were saved." in r_503.json()["detail"]
+            cfg = (await env.client.get(f"{API}/content-groups/custom", params={"dataset_id": ds})).json()
+            assert cfg["groups"][0]["name"] == "ExOnlyNeg"
+            assert cfg["groups"][0]["exclude_phrases"] == ["glasses"]
+
+            # 3. Identical positive and exclude phrase (`v_pos == v_neg`) + blended group
+            #    (`phrases` + `examples` + `exclude_phrases`): stays finite and succeeds.
+            monkeypatch.setattr(look_for_service, "clip_available", lambda: True)
+            vec_map = {"magic": _axis_vec(0), "other": _axis_vec(1)}
+
+            async def fake_encode(phrases: list[str]) -> np.ndarray:
+                return np.stack([vec_map[p] for p in phrases])
+
+            monkeypatch.setattr(clip_text, "encode_texts", fake_encode)
+
+            r_same = await env.client.post(f"{API}/content-groups/custom", json={
+                "dataset_id": ds,
+                "strictness": "off",
+                "groups": [
+                    {
+                        "name": "SameVec",
+                        "phrases": ["magic"],
+                        "exclude_phrases": ["magic"],
+                        "example_image_ids": clusters[0][:2],
+                    },
+                    {
+                        "name": "Blended",
+                        "phrases": ["other"],
+                        "exclude_phrases": ["magic"],
+                        "example_image_ids": clusters[1][:2],
+                    },
+                ],
+            })
+            assert r_same.status_code == 200, r_same.text
+            assert sum(g["size"] for g in r_same.json()["groups"]) == 8
+
+            # 4. Single-image dataset (`n == 1`) with example-only + exclude_phrases: no NaN.
+            ds_one = (await env.create_dataset("one-img"))["id"]
+            one_cluster = await _seed(env, ds_one, (1,))
+            r_one = await env.client.post(f"{API}/content-groups/custom", json={
+                "dataset_id": ds_one,
+                "strictness": "loose",
+                "groups": [{
+                    "name": "Solo",
+                    "phrases": [],
+                    "exclude_phrases": ["other"],
+                    "example_image_ids": one_cluster[0],
+                }],
+            })
+            assert r_one.status_code == 200, r_one.text
+            assert sum(g["size"] for g in r_one.json()["groups"]) == 1
+    run(scenario())

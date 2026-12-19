@@ -184,16 +184,17 @@ without `content_group` it degrades cleanly to `created_at`.
 ## The shared modal, Health overview and Gallery filter
 
 - **Shared modal (`frontend/src/components/content/ContentGroupsModal.tsx` + `ExamplePickerPanel.tsx`)**:
-  opened from Gallery (**Filters → Content group → Edit groups…**) and Health (**Edit
-  groups…** / **Custom groups…**). Switches between **Auto** and **Custom** (`1–20` groups
-  with name, phrases, removable example thumbnails, paginated dataset example picker, and
-  `Off` / `Loose` / `Balanced` / `Strict` strictness).
+  opened from Gallery (**Edit groups…** on the default-pinned filter row, or inside
+  **Filters → Content group** when unpinned) and Health (**Edit groups…** / **Custom
+  groups…**). Switches between **Auto** and **Custom** (`1–20` groups with name, match
+  phrases, optional exclude phrases, removable example thumbnails, paginated dataset example
+  picker, and `Off` / `Loose` / `Balanced` / `Strict` strictness).
 - **Health overview (`frontend/src/components/health/ContentSection.tsx`)**: stays a
   lightweight balance overview (mode badge, share bars, 6-thumbnail strips, coverage,
   one-click **Regroup** in the active mode, **Edit groups…**, and **Show in gallery**).
-  Custom rows show their match phrases and example thumbnails when opened; `Other /
-  Unmatched` sits last with Clearest Other / Borderline ends; 0-match custom groups stay
-  visible and non-expandable.
+  Custom rows show their match phrases, exclude phrases, and example thumbnails when opened;
+  `Other / Unmatched` sits last with Clearest Other / Borderline ends; 0-match custom groups
+  stay visible and non-expandable.
 - **Gallery filter (`FILTER_KEYS` key `content`, `FilterControls.tsx::ContentGroupControl`)**:
   pinned to the filter row by default (`DEFAULT_PINS = ["content"]`, hydrated once for
   existing blobs via `defaultPinsSeen` until unpinned) and always available in **Filters**
@@ -220,27 +221,34 @@ without `content_group` it degrades cleanly to `created_at`.
 vectors: three tight clusters of 81, 59 and 41 for Auto (which the count rule's k of 3
 recovers, and which 4 does not divide so the Typical quarters' ceiling runs), plus custom
 group tests covering batched `encode_texts`, example-only runs without CLIP, mocked
-phrase-only and name-fallback runs, 50/50 global-z blending and mixed modalities, 0-match
-custom groups, `Other / Unmatched` pinned last and ranked lowest-score-first, 1-group
-strictness rules, custom config survival across Auto regroups, `example_states` for deleted
-and vectorless examples, the 1-vector custom minimum vs 30-vector Auto minimum, 503 when
-CLIP is absent for phrases, `/candidates` filtering, dataset cascade, and `ToolFilter`'s
-refusal. The harness keeps its own tests (`test_content_groups_script.py`), which patch the
-app module for `FIT_CAP` and the k-means++ start.
+phrase-only and name-fallback runs, 50/50 global-z blending and mixed modalities, optional
+`exclude_phrases` (phrase-based, blended, example-only, validation limits, degenerate
+identical/single-image vectors, and 503 with config preserved), `sort=content_group_rank`
+paging and `/images/ids` alignment (plus the PM-036 tie-breaker guard in
+`test_image_sort_plan.py`), 0-match custom groups, `Other / Unmatched` pinned last and
+ranked lowest-score-first, 1-group strictness rules, custom config survival across Auto
+regroups, `example_states` for deleted and vectorless examples, the 1-vector custom minimum
+vs 30-vector Auto minimum, 503 when CLIP is absent for phrases, `/candidates` filtering,
+dataset cascade, and `ToolFilter`'s refusal. The harness keeps its own tests
+(`test_content_groups_script.py`), which patch the app module for `FIT_CAP` and the
+k-means++ start.
 
 The e2e journeys live in `frontend/e2e/content-groups.spec.ts` (torch-free, planting vectors
 and captions into the throwaway DB via `e2eDbPath`):
 
 - **Auto**: no vectors → plant 24 + 12 → group on Health → expand row → Show in gallery
-  (populates the first-class Content filter chip + inline Typical quarters, 3 of 12) →
-  Regroup on Health → return to Gallery via sidebar (bounds check clears the replaced group
-  with a toast and restores all 36 tiles).
-- **Custom**: select images in Gallery → **More → Group examples** to create `"Alpha"` →
-  open **Filters → Content group → Edit groups…** → add `"Beta"` via the dataset
-  `ExamplePickerPanel` → run with `Balanced` strictness so the orthogonal cluster lands in
-  `Other / Unmatched` → pin **Content group** to the row and switch groups + 25% quarters →
-  verify Health shows `Custom · Other: Balanced` with `Other` pinned last → switch to Auto
-  regroup and confirm saved custom groups survive intact.
+  (populates the default-pinned Content group filter on the row, sorted **Most typical
+  first** by default, reverses under **Least typical first**, switches to **Gallery sort**
+  via the main Sort select, and narrows 25% quarters, 3 of 12) → Regroup on Health → return
+  to Gallery via sidebar (bounds check clears the replaced group with a toast and restores
+  all 36 tiles).
+- **Custom**: open **Edit groups…** from the default-pinned filter row → select images in
+  Gallery → click **Group examples** on the default selection bar to create `"Alpha"` → add
+  `"Beta"` via `ExamplePickerPanel` → run with `Balanced` strictness so the orthogonal
+  cluster lands in `Other / Unmatched` → switch groups, 25% quarters, and unpin Content
+  group (showing the chip + inline Typical and Order selects) → verify Health shows
+  `Custom · Other: Balanced` with `Other` pinned last → switch to Auto regroup and confirm
+  saved custom groups and `exclude_phrases` drafts survive intact.
 
 ## The live check (H2c)
 

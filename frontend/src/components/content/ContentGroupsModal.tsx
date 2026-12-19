@@ -420,7 +420,7 @@ export default function ContentGroupsModal({
               {!clipAvailable && specsNeedClipText && (
                 <div className="card" style={{ padding: "8px 10px", fontSize: 12, color: "var(--warn)", borderColor: "var(--warn)" }}>
                   PyTorch / open_clip is not available on this server, so CLIP text phrases cannot be encoded.
-                  Add valid example images to every group to group without text encoding.
+                  Clear match and exclude phrases and add valid example images to every group to group without text encoding.
                 </div>
               )}
 

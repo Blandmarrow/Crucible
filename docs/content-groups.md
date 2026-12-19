@@ -33,9 +33,9 @@ or caption words that appear far more often there than in the rest of the datase
 
 ## Custom mode
 
-Switch to **Custom** in the **Content groups** window (**Filters → Content group → Edit
-groups…** in Gallery, which reads **Set up groups…** until the dataset is first grouped, or
-**Edit groups…** / **Custom groups…** on Health) to define **1 to 20** groups of your own:
+Switch to **Custom** in the **Content groups** window (**Edit groups…** on the Gallery
+filter row, which reads **Set up groups…** until the dataset is first grouped, or **Edit
+groups…** / **Custom groups…** on Health) to define **1 to 20** groups of your own:
 
 - **Group name**: the label shown in the Gallery filter and Health overview.
 - **CLIP match phrases** (optional): one or more short visual descriptions (one per line or
@@ -86,5 +86,5 @@ groups…** in Gallery, which reads **Set up groups…** until the dataset is fi
 The **Content** section at the bottom of **Health** gives a quick dataset-level balance
 overview: share bars, six-thumbnail strips, coverage and changed-since counts, **Edit
 groups…**, one-click **Regroup**, and **Show in gallery**. Open any row to compare its 12
-most typical and 12 least typical thumbnails, see its caption terms (Auto) or match phrases
-and examples (Custom), and open either 25% quarter in the gallery.
+most typical and 12 least typical thumbnails, see its caption terms (Auto) or match phrases,
+exclude phrases, and examples (Custom), and open either 25% quarter in the gallery.

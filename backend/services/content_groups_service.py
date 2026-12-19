@@ -388,7 +388,7 @@ async def regroup_custom(db: AsyncSession, body: ContentCustomRunRequest) -> Con
                 raise HTTPException(
                     status_code=503,
                     detail=(
-                        "Encoding CLIP match phrases requires PyTorch and open_clip. "
+                        "Encoding CLIP phrases requires PyTorch and open_clip. "
                         f"You can still group using example images alone.{saved_note}"
                     ),
                 )
@@ -397,7 +397,7 @@ async def regroup_custom(db: AsyncSession, body: ContentCustomRunRequest) -> Con
             except Exception as exc:
                 raise HTTPException(
                     status_code=503,
-                    detail=f"Failed to encode CLIP match phrases ({exc}).{saved_note}",
+                    detail=f"Failed to encode CLIP phrases ({exc}).{saved_note}",
                 ) from exc
             phrase_vecs = {p: encoded[i] for i, p in enumerate(unique_phrases)}
 

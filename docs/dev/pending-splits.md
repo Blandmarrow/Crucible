@@ -99,3 +99,19 @@ deletes its entry below and adds a paragraph to the top of that record.
   rows for `context_window.py` and `llm_limiter.py` move with them. § The order of a send
   refers to "a provider slot (below)" and "a budget (409, below)", which become cross-file.
   § Tests lists the budget and limiter tests in one bullet list: split it by file.
+
+## docs/dev/roadmap.md
+
+- **Moves:** older § Landed entries (the 2026-10 through 2026-12-17 milestones, releases,
+  and handoff records up to v1.6.1 — about 1,400 words)
+- **New file:** docs/dev/roadmap-archive/landed-2026-10-to-12.md (status `archive (landed
+  2026-12-17)`), linked by one pointer line at the top of § Landed; no new CLAUDE.md Map row
+  needed since it lives in `roadmap-archive/`
+- **Why here:** `docs/dev/roadmap.md` crossed 3,500 words (3,584 on 2026-12-20) purely from
+  § Landed growing to 1,593 words while the active sections (Next session, Now, Waiting,
+  Later) stay ~1,680 words combined. Moving the older Landed log to `roadmap-archive/` leaves
+  `roadmap.md` near ~2,150 words (~61% of budget) and keeps recent post-v1.6.1 entries inline.
+- **Watch for:** check relative links inside moved Landed lines — links to `roadmap-archive/…`
+  become sibling links (drop the `roadmap-archive/` prefix), and links to `decisions/…` or
+  `postmortems/…` become `../decisions/…` and `../postmortems/…`. Refresh `CLAUDE.md`'s word
+  count cell for `docs/dev/roadmap.md` after executing the split.

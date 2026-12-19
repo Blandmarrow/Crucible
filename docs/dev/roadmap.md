@@ -32,15 +32,20 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-19, PR 2 ready for review on docs/user-docs-rewrite)
+## Next session (updated 2026-12-20, pre-advertising roadmap agreed)
 
-1. **Review & merge PR 2 on `docs/user-docs-rewrite`**: all 42 user docs (`README.md` and
-   41 `docs/*.md`) rewritten in 6 subsystem batches to match PR #281's UI wording and
-   consistent US English, with agent review fixes applied and `check_docs.py` clean; ready
-   for user Before/After review, push, and PR merge.
+1. **Start the pre-advertising sequence (agreed 2026-12-20)** in order:
+   (1) **Analyst expansion** (all filters + Send gallery filter to chat, content groups,
+   versioning & missing context), (2) **Scale & performance pass 2** (`bench_scaling.py`
+   for custom content groups, analyst queries, and post-M9 filters), (3) **Keyboard
+   navigation** (#16), (4) **Easy install** (Pinokio / portable zip) + quick-win fixes
+   (technical-only scoring without torch, `bg-accent/10`), then (5) **Cross-dataset
+   duplicates** (#9, optional before launch or first post-launch feature). Before coding
+   step 1, confirm with the user which extra context gaps to include and Auto vs. Custom
+   content groups in chat (superseding decision 21 batch H ruling 16 / decision 22).
 2. **Split `docs/dev/gallery/drag-drop.md` or `docs/dev/analyst/sending.md` first** when
    next appending to either (`pending-splits.md`).
-3. **M7's Stage 3 stays next in Now**: dense features for prompt-free subject masks
+3. **M7's Stage 3 stays open in Now**: dense features for prompt-free subject masks
    (untested, no design; starts with the user).
 4. **Gemma 4 31B has no result** in batch F's trials: retry at a 32k context only with the
    GPU free and the user's go, timing one request first. (The advisory `backend-tests-windows`
@@ -204,25 +209,31 @@ Each line links the record that holds the full text.
   ([details](roadmap-later.md#no-guard-against-fixed-palette-colours)).
 - `bg-accent/10`, the selected model row's tint, generates no CSS
   ([details](roadmap-later.md#the-accent-tint-generates-no-css)).
-- Duplicates across datasets (issue #9), parked by the user on 2026-11-14
+- Duplicates across datasets (issue #9), parked 2026-11-14; step 5 of the pre-advertising
+  sequence (optional before launch or first post-launch feature)
   ([details](roadmap-later.md#duplicates-across-datasets)).
-- Keyboard navigation (issue #16), parked by the user on 2026-11-14
+- Keyboard navigation (issue #16), parked 2026-11-14; step 3 of the pre-advertising sequence
   ([details](roadmap-later.md#keyboard-navigation)).
 - Face similarity (issue #90), researched 2026-11-13 and parked by the user
   ([details](roadmap-later.md#face-similarity)).
-- Send a gallery filter to the analyst chat, as images are attached, proposed by the user on
-  2026-12-18 ([details](roadmap-later.md#send-a-gallery-filter-to-the-analyst-chat)).
+- Send a gallery filter to the analyst chat, as images are attached, proposed 2026-12-18
+  (paired with Analyst expansion, step 1 of the pre-advertising sequence)
+  ([details](roadmap-later.md#send-a-gallery-filter-to-the-analyst-chat)).
+- Analyst expansion: all gallery filters, content groups, versioning visibility, and missing
+  context; step 1 of the pre-advertising sequence (2026-12-20)
+  ([details](roadmap-later.md#analyst-expansion-filters-content-groups-versioning-and-context)).
+- Scale and performance pass 2: benchmark and tune post-M9 features (custom content groups,
+  analyst/health queries, newer filters); step 2 of the pre-advertising sequence (2026-12-20)
+  ([details](roadmap-later.md#scale-and-performance-pass-2-post-m9-features)).
 - Let look-for's "not this" lower an image's CLIP rank, not only shape the question; to
   measure before building, raised by the user on 2026-12-18
   ([details](roadmap-later.md#not-this-in-the-look-for-ranking)).
-- Interactive guided walkthrough and optional tiny bundled sample dataset (held back while
-  the first-run checklist, `?` per-feature mini-guides, and UI copy cleanup ship on
-  `feat/ui-copy-and-onboarding`, followed by the `docs/*.md` rewrite PR), parked by the
-  user on 2026-12-19
+- Interactive guided walkthrough and optional tiny bundled sample dataset (follow-up after
+  PR #281 and PR #282), parked by the user on 2026-12-19
   ([details](roadmap-later.md#in-app-onboarding-guide-and-per-feature-walkthroughs)).
 - Low-friction install (Pinokio script, portable release without Node.js or Git, and
-  Stability Matrix later), parked by the user on 2026-12-19
-  ([details](roadmap-later.md#low-friction-install-pinokio-script-and-portable-release)).
+  Stability Matrix later); step 4 of the pre-advertising sequence with quick-win polish
+  fixes ([details](roadmap-later.md#low-friction-install-pinokio-script-and-portable-release)).
 
 ## Landed
 
@@ -379,9 +390,12 @@ Each line links the record that holds the full text.
   main feature pages, inline `?` control tips (`HelpTip`), first-run **Getting started**
   workflow checklist (`GettingStartedCard`) on Datasets, and US-English UI/backend copy
   cleanup across 60+ files. Topic file: `docs/dev/menus-popovers.md`.
-- **Handoff notes, 19 December 2026**: the Next session items for PR #280 (`8b050ce9`) and
-  PR #281 (`e3afaf4d`), closed when both merged to `main`. Record:
-  [roadmap-archive/handoff-2026-12-19.md](roadmap-archive/handoff-2026-12-19.md).
+- **User documentation rewrite** (2026-12-19, `docs/user-docs-rewrite`, PR #282): all 42
+  user docs (`README.md` and 41 `docs/*.md`) rewritten to match PR #281's UI wording and
+  consistent US English.
+- **Handoff notes, 19 December 2026**: the Next session items for PR #280 (`8b050ce9`),
+  PR #281 (`e3afaf4d`), and PR #282 (`ecd8ca3f`), closed when all three merged to `main`.
+  Record: [roadmap-archive/handoff-2026-12-19.md](roadmap-archive/handoff-2026-12-19.md).
 - **Executed doc splits** (2026-12-09): the history of every split carried out from
   `pending-splits.md`'s queue, moved out of that file when it went over budget. Record:
   [roadmap-archive/splits-executed.md](roadmap-archive/splits-executed.md), its splits

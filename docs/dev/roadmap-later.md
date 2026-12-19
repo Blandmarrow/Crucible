@@ -57,23 +57,30 @@ is `color-mix` or an `<alpha-value>` colour definition. Found 2026-11-14.
 ## Duplicates across datasets
 
 Duplicates across datasets (issue #9), taken out of M11 and parked by the user on
-2026-11-14. The shape found when it was reviewed: a read-only report job. The `phash` scan
-(`find_duplicates_sync` in `backend/ml/technical_scorer.py`) already scales; the duplicate
-flag stays per dataset and the report writes none (CLAUDE.md § Key invariants, PM-022).
+2026-11-14; slotted last in the pre-advertising sequence (2026-12-20, optional before launch
+or first post-launch feature). The shape found when it was reviewed: an on-demand, read-only
+report job across 2+ selected datasets (or all datasets). The `phash` scan
+(`find_duplicates_sync` in `backend/ml/technical_scorer.py`) already scales linearly and
+just filters to groups spanning more than one dataset. The duplicate flag stays per dataset
+and the report writes none (CLAUDE.md § Key invariants, PM-022); any resolution action
+(delete/move) refreshes stats, prunes per-dataset duplicate flags, and checks `dataset_busy`
+per touched dataset (PM-029).
 
 ## Keyboard navigation
 
 Keyboard navigation (issue #16), taken out of M11 and parked by the user on 2026-11-14
-after a scope estimate for the whole app. Today there is almost no focus ring (one
-`:focus-visible` rule), about 46 clickable `div`s in 13 files that Tab cannot reach
-(gallery cards hold buttons, so they need `tabIndex` and a role, not `<button>`), and about
-15 window `keydown` listeners whose text-field guards are spelled four ways (one helper
-exists, `frontend/src/utils/keyboard.ts`). The phases proposed: a focus ring and one shared
-guard; the file browser (arrows, Enter, Backspace); the clickable `div`s; gallery grid
-arrows, the risky one (clashes with the detail page's arrows, the crop nudge,
-`VideoStrip`, `ComfyPage`'s capture listener, and every key needing the active-pane check);
-page shortcuts and a `?` help screen. Each phase adds Playwright key tests, since none
-exist.
+after a scope estimate for the whole app; queued as step 3 of the pre-advertising sequence
+(2026-12-20). Today there is almost no focus ring (one `:focus-visible` rule), about 46+
+clickable `div`s across 13+ files that Tab cannot reach (plus newer M12 and content-group
+controls; gallery cards hold buttons, so they need `tabIndex` and a role, not `<button>`),
+and about 15 window `keydown` listeners whose text-field guards are spelled four ways (one
+helper exists, `frontend/src/utils/keyboard.ts`). Staged rollout: (1) consistent
+`:focus-visible` ring, shared text-input guard, and active-pane routing; (2) Tab-reachable
+clickable cards, rows, chips, and modals; (3) File Browser arrows/Enter/Backspace, Gallery
+grid arrows + Space/Shift/Enter (the risky phase — clashes with detail arrows, crop nudge,
+`VideoStrip`, and `ComfyPage`'s capture listener, all needing the active-pane check),
+sidebar/page shortcuts, and a `?` cheat-sheet modal; (4) Playwright keyboard E2E tests per
+stage.
 
 ## Send a gallery filter to the analyst chat
 
@@ -148,19 +155,21 @@ Proposed by the user on 2026-12-19 to make the app less intimidating for newcome
 advertising it more widely. Rather than a long mandatory first-launch tour that users skip
 and that breaks when controls move, the work splits into two stages:
 
-- **Shipped in PR #281 (`feat/ui-copy-and-onboarding`), with the `docs/*.md` rewrite on
-  `docs/user-docs-rewrite` (PR 2):** a short first-run workflow checklist (Add images, Score
-  quality, Write captions, Export for training), shared on-demand `?` popovers (`HelpTip`
-  for controls and `PageGuide` for per-feature mini-guides), clearer empty states, and a
-  US-English UI and user-docs copy cleanup.
+- **Shipped in PR #281 (`feat/ui-copy-and-onboarding`) and PR #282 (`docs/user-docs-rewrite`):**
+  a short first-run workflow checklist (Add images, Score quality, Write captions, Export for
+  training), shared on-demand `?` popovers (`HelpTip` for controls and `PageGuide` for
+  per-feature mini-guides), clearer empty states, and a US-English UI and user-docs copy
+  cleanup across all 42 user docs.
 - **Parked for follow-up:** an optional tiny bundled sample dataset and a real interactive
   guided walkthrough built on top of it, so new users can try the full flow before importing
   their own images.
 
 ## Low-friction install (Pinokio script and portable release)
 
-Parked by the user on 2026-12-19 as a pre-advertising follow-up to remove the current
-setup barrier (Git, Python venv, CUDA PyTorch prompt, and Node 20.19+/22.12+).
+Parked by the user on 2026-12-19 and queued as step 4 of the pre-advertising sequence
+(2026-12-20, paired with quick-win polish fixes: `Technical-only scoring still needs torch`
+and `The accent tint generates no CSS`) to remove the current setup barrier (Git, Python
+venv, CUDA PyTorch prompt, and Node 20.19+/22.12+).
 
 - **Pinokio script (`pinokio.json`):** Low barrier to publish (no core PR gate), gives
   one-click installs across Windows/macOS/Linux and directory discovery with no code-signing
@@ -173,3 +182,45 @@ setup barrier (Git, Python venv, CUDA PyTorch prompt, and Node 20.19+/22.12+).
   Crucible has broader adoption) or a **Docker** image for Linux/macOS and studio setups.
   If a standalone `.exe` is ever desired, free signing options to look at are SignPath.io
   (for qualifying open-source projects) or a free Microsoft Store MSIX package.
+
+## Analyst expansion (filters, content groups, versioning, and context)
+
+Agreed on 2026-12-20 as step 1 of the pre-advertising sequence (ahead of the scale pass so
+newly exposed queries are benchmarked too). Four parts to confirm and design before coding:
+
+- **All gallery filters:** Widen `FilterSpec` (`backend/schemas/health.py`), `ToolFilter`
+  (`backend/services/analyst_tools.py`), and `describe_filter` to cover the remaining
+  `ImageFilterParams` fields (file size, megapixels, aspect ratio, format, `min_score` /
+  `max_score`, `score_filters`, `label_match`, `label_missing`, detection score / count /
+  mask coverage, `license_filter`, caption word count, and `source_video_id`). This also
+  unblocks **Send a gallery filter to the analyst chat** above. Keep tool schemas flat and
+  re-run `scripts/analyst_trials.py` to confirm small local models (e.g. Gemma 4 12B) do not
+  regress.
+- **Content groups in the analyst:** Revisit decision 21 batch H's ruling 16 and decision 22
+  with a superseding entry in `docs/dev/decisions.md` (deciding Custom-only vs. both Auto
+  and Custom, and the privacy category for Custom names/phrases). Label group outputs
+  clearly as CLIP-estimated (approximate, not ground truth) with staleness counts.
+- **Versioning snapshots:** Add a short base-context summary line in `build_context` (on/off,
+  active branch, snapshot count, latest snapshot age), include branch info in
+  `list_snapshots`, and support live-vs-latest diffing in `compare_snapshot`.
+- **Other context gaps to confirm with the user:** Full embedding/style/caption-check
+  coverage counts, score spread (percentiles/min/median beyond means), gallery-started
+  look-for runs (not only chat-started ones), unextracted dataset videos, active quality
+  thresholds, and duplicate group inspection.
+
+## Scale and performance pass 2 (post-M9 features)
+
+Agreed on 2026-12-20 as step 2 of the pre-advertising sequence. `backend/scripts/bench_scaling.py`
+covers M9's endpoints up to 1M rows, but features shipped after M9 are unmeasured at scale.
+Measure first at 20k and 100k rows with query plans (`EXPLAIN QUERY PLAN`), then fix only
+real bottlenecks:
+
+- **Custom and Auto content groups:** `regroup_custom` (in-request memory, 20-group z-score
+  matrix, chunked member swap), `GET /content-groups/candidates`, `content_group` /
+  `content_typical` filters, and `sort=content_group_rank`'s correlated `rank_subquery`.
+- **Analyst and Health queries:** `health_service.caption_summary`, `analyst_breakdown`
+  (especially `edits` via `json_each(processing_history)`), `build_context` stratified
+  sampling, and any new analyst filter/context queries added in step 1.
+- **Newer gallery paths:** `label_filter` (especially `label_match="all"`), `caption_match`,
+  `look_for_run`, `/images/similar-captions`, and frontend responsiveness (`ExamplePickerPanel`,
+  large label/group filter lists).

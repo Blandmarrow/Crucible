@@ -32,17 +32,14 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-19, user-chosen content groups measured and designed)
+## Next session (updated 2026-12-19, user-chosen content groups implemented on feat/custom-content-groups)
 
-1. **Implement user-chosen content groups** ([decision 22](decisions/22-user-chosen-content-groups.md);
-   full measurement and two-pass plan in
-   [roadmap-later.md](roadmap-later.md#content-groups-the-user-chooses)): separate group
-   names, CLIP match phrases and optional example images, scale-free `Other / Unmatched`
-   cutoff, pinnable Gallery filter + lightweight Health overview sharing one Auto/Custom
-   modal. Cut a feature branch after user go-ahead.
-2. **Split `docs/gallery.md` first** before documenting the new Gallery filter
-   (`pending-splits.md`); also split `docs/dev/gallery/drag-drop.md` or
-   `docs/dev/analyst/sending.md` first when next appending to either.
+1. **Review & merge `feat/custom-content-groups`** (Decision 22): user-chosen CLIP content
+   groups, pinnable Gallery filter, Selection bar **Group examples**, shared Auto/Custom
+   modal, lightweight Health overview, and the `docs/gallery.md` → `docs/image-detail.md`
+   split. Run a quick manual browser check with real CLIP phrases before merging to `main`.
+2. **Split `docs/dev/gallery/drag-drop.md` or `docs/dev/analyst/sending.md` first** when
+   next appending to either (`pending-splits.md`).
 3. **M7's Stage 3 stays next in Now**: dense features for prompt-free subject masks
    (untested, no design; starts with the user).
 4. **Gemma 4 31B has no result** in batch F's trials: retry at a 32k context only with the
@@ -214,10 +211,6 @@ Each line links the record that holds the full text.
   ([details](roadmap-later.md#keyboard-navigation)).
 - Face similarity (issue #90), researched 2026-11-13 and parked by the user
   ([details](roadmap-later.md#face-similarity)).
-- Content groups the user chooses: measured and designed on 2026-12-19 (separate names,
-  CLIP phrases, optional example images, scale-free `Other`, Gallery filter + Health
-  overview; [decision 22](decisions/22-user-chosen-content-groups.md)); ready to implement
-  next session ([details](roadmap-later.md#content-groups-the-user-chooses)).
 - Send a gallery filter to the analyst chat, as images are attached, proposed by the user on
   2026-12-18 ([details](roadmap-later.md#send-a-gallery-filter-to-the-analyst-chat)).
 - Let look-for's "not this" lower an image's CLIP rank, not only shape the question; to
@@ -372,6 +365,14 @@ Each line links the record that holds the full text.
   chat cards blamed Send images even where local providers already sent them; the refusal
   now names the logprobs probe when that is the gap, and a probe verdict or a saved
   provider refreshes pending cards. Topic file: `docs/dev/analyst/action-kinds.md`.
+- **User-chosen content groups** (2026-12-19, `feat/custom-content-groups`,
+  [decision 22](decisions/22-user-chosen-content-groups.md)): 1–20 custom groups with
+  separate names, CLIP match phrases (batched `encode_texts`), and optional example images
+  blended 50/50 after global modality z-scoring; scale-free `Other / Unmatched` strictness
+  (`Off` / `Loose` / `Balanced` / `Strict`); saved per-dataset `content_custom_configs`
+  surviving Auto regroups; shared Auto/Custom modal (`ContentGroupsModal` +
+  `ExamplePickerPanel`), pinnable Gallery **Content group** filter, Selection bar **Group
+  examples**, and Health overview updates. Topic file: `docs/dev/analyst/content-groups.md`.
 - **Executed doc splits** (2026-12-09): the history of every split carried out from
   `pending-splits.md`'s queue, moved out of that file when it went over budget. Record:
   [roadmap-archive/splits-executed.md](roadmap-archive/splits-executed.md), its splits

@@ -106,7 +106,7 @@ export function scoreChipLabel(f: ScoreFilter): string {
  *  and the row draw them. Search, sort and the caption filter are not here: they always
  *  stay on the row. A key is what a pin stores, in `gallery-state-${datasetId}`, so
  *  **never rename one** — a renamed key silently unpins it in every saved gallery. */
-export const FILTER_KEYS = ["quality", "license", "frames", "objects", "labels", "scores"] as const;
+export const FILTER_KEYS = ["quality", "license", "frames", "objects", "labels", "scores", "content"] as const;
 
 export type FilterKey = (typeof FILTER_KEYS)[number];
 
@@ -117,6 +117,7 @@ export const FILTER_TITLES: Record<FilterKey, string> = {
   objects: "Objects",
   labels: "Labels",
   scores: "Scores",
+  content: "Content group",
 };
 
 /** Read the pins restored from the blob, which can have been written by another build:

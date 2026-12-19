@@ -55,7 +55,9 @@ const CAPTION_MATCH_KEYS: readonly string[] = ["no", "unchecked", "stale", "need
 
 /** Keys that a toolbar control holds once a link is applied, so a chip never carries
  *  them (`license_missing: false` excepted: the licence select cannot say "has one"). */
-const CONTROL_KEYS = new Set(["captioned", "search", "quality_flag", "subfolder", "label_filter"]);
+const CONTROL_KEYS = new Set([
+  "captioned", "search", "quality_flag", "subfolder", "label_filter", "content_group", "content_typical",
+]);
 
 const LABEL_MAX = 200;
 // A bound well past any real count or pixel size, and inside SQLite's integer range.

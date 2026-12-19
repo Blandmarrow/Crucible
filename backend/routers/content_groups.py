@@ -1,11 +1,19 @@
-"""Content groups (M12 batch H): the Health page's Content section and the gallery chip's
-check. The work lives in services/content_groups_service.py; docs/dev/analyst/content-groups.md
-is the record."""
-from fastapi import APIRouter, Depends
+"""Content groups (M12 batch H, Decision 22): automatic and user-chosen custom groups,
+serving both the Gallery filter and Health overview. The work lives in
+services/content_groups_service.py; docs/dev/analyst/content-groups.md is the record."""
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.database import get_db
-from backend.schemas.content_groups import ContentGroupRefOut, ContentGroupsRequest, ContentSummaryOut
+from backend.schemas.content_groups import (
+    ContentCandidatesOut,
+    ContentCustomConfigIn,
+    ContentCustomConfigOut,
+    ContentCustomRunRequest,
+    ContentGroupRefOut,
+    ContentGroupsRequest,
+    ContentSummaryOut,
+)
 from backend.services import content_groups_service
 
 router = APIRouter(prefix="/content-groups", tags=["content-groups"])
@@ -19,8 +27,48 @@ async def content_summary(dataset_id: str, db: AsyncSession = Depends(get_db)):
 
 @router.post("/", response_model=ContentSummaryOut)
 async def group_content(body: ContentGroupsRequest, db: AsyncSession = Depends(get_db)):
-    """Group the dataset's images in the request, replacing its grouping (a few seconds)."""
+    """Auto-group the dataset's images in the request, replacing its grouping (a few seconds)."""
     return await content_groups_service.regroup(db, body.dataset_id)
+
+
+@router.get("/custom", response_model=ContentCustomConfigOut)
+async def get_custom_config(dataset_id: str, db: AsyncSession = Depends(get_db)):
+    """The dataset's saved custom content group definitions and example image availability."""
+    return await content_groups_service.get_custom_config(db, dataset_id)
+
+
+@router.put("/custom", response_model=ContentCustomConfigOut)
+async def save_custom_config(body: ContentCustomConfigIn, db: AsyncSession = Depends(get_db)):
+    """Save the dataset's custom content group definitions without running grouping."""
+    return await content_groups_service.save_custom_config(db, body)
+
+
+@router.post("/custom", response_model=ContentSummaryOut)
+async def group_content_custom(body: ContentCustomRunRequest, db: AsyncSession = Depends(get_db)):
+    """Group the dataset's images into user-chosen custom groups (+ optional Other)."""
+    return await content_groups_service.regroup_custom(db, body)
+
+
+@router.get("/candidates", response_model=ContentCandidatesOut)
+async def content_candidates(
+    dataset_id: str,
+    search: str | None = None,
+    subfolder: str | None = None,
+    vectors_only: bool = True,
+    offset: int = Query(0, ge=0),
+    limit: int = Query(48, ge=1, le=100),
+    db: AsyncSession = Depends(get_db),
+):
+    """Paginated dataset images for the custom-groups example image picker."""
+    return await content_groups_service.list_candidates(
+        db,
+        dataset_id,
+        search=search,
+        subfolder=subfolder,
+        vectors_only=vectors_only,
+        offset=offset,
+        limit=limit,
+    )
 
 
 @router.get("/groups/{group_id}", response_model=ContentGroupRefOut)

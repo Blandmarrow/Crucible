@@ -13,7 +13,7 @@ from pydantic import ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
-from backend.models import ContentGroup, ContentGroupMember, ContentGrouping, Image
+from backend.models import ContentCustomConfig, ContentGroup, ContentGroupMember, ContentGrouping, Image
 from backend.services import content_grouping
 from backend.services.analyst_tools import ToolFilter
 from backend.tests.conftest import API, api_env, run
@@ -174,7 +174,9 @@ def test_grouping_stores_the_groups_their_names_and_both_ends(tmp_path):
             assert [m.rank for m in members] == list(range(81))
             ref = await env.client.get(f"{API}/content-groups/groups/{groups[1]['id']}")
             assert ref.status_code == 200
-            assert ref.json() == {"id": groups[1]["id"], "dataset_id": ds, "index": 1, "name": groups[1]["name"]}
+            assert ref.json() == {
+                "id": groups[1]["id"], "dataset_id": ds, "index": 1, "kind": "auto", "name": groups[1]["name"],
+            }
     run(scenario())
 
 
@@ -376,3 +378,336 @@ def test_the_chat_may_not_send_a_content_group(extra):
     # Ruling 16: a loose group would read as a fact in the chat.
     with pytest.raises(ValidationError, match="content groups"):
         ToolFilter(**extra)
+
+
+# --- User-chosen custom content groups (Decision 22) -------------------------------------
+
+
+def _axis_vec(axis: int) -> np.ndarray:
+    v = np.zeros(768, np.float32)
+    v[axis] = 1.0
+    return v
+
+
+def test_encode_texts_empty_and_deduplicates(monkeypatch):
+    import contextlib
+
+    from backend.ml import clip_text
+    from backend.ml import device as _device
+    from backend.ml.model_manager import ModelEntry, model_manager
+
+    # Empty input must not touch model_manager at all.
+    called = []
+    monkeypatch.setattr(model_manager, "load_aesthetic", lambda: called.append("load"))
+    empty = run(clip_text.encode_texts([]))
+    assert empty.shape == (0, 768) and empty.dtype == np.float32 and called == []
+
+    # Duplicate phrases are encoded once and mapped back in order.
+    entry = ModelEntry(model={"clip": object()}, processor=None, vram_mb=1)
+    seen_batches = []
+    unloaded = []
+
+    async def load_aesthetic():
+        return entry
+
+    async def unload(mid):
+        unloaded.append(mid)
+
+    async def run_on_gpu(fn, *a, **kw):
+        # fn is functools.partial(_encode_batch_sync, unique, model)
+        unique = fn.args[0]
+        seen_batches.append(list(unique))
+        return np.stack([_axis_vec(i) for i in range(len(unique))])
+
+    monkeypatch.setattr(model_manager, "is_loaded", lambda mid: False)
+    monkeypatch.setattr(model_manager, "load_aesthetic", load_aesthetic)
+    monkeypatch.setattr(model_manager, "unload", unload)
+    monkeypatch.setattr(model_manager, "lease", lambda e: contextlib.nullcontext(e))
+    monkeypatch.setattr(_device, "run_on_gpu", run_on_gpu)
+
+    out = run(clip_text.encode_texts(["alpha", "beta", "alpha"]))
+    assert seen_batches == [["alpha", "beta"]]
+    assert out.shape == (3, 768)
+    assert np.array_equal(out[0], out[2])
+    assert not np.array_equal(out[0], out[1])
+    assert unloaded == ["aesthetic"]
+
+
+def test_custom_example_only_runs_without_clip_text_and_preserves_user_order(tmp_path, monkeypatch):
+    from backend.services import look_for_service
+
+    monkeypatch.setattr(look_for_service, "clip_available", lambda: False)
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = (await env.create_dataset("c"))["id"]
+            # Reverse sizes relative to user order so we prove user order beats largest-first.
+            clusters = await _seed(env, ds, (6, 14, 10))
+            payload = {
+                "dataset_id": ds,
+                "strictness": "off",
+                "groups": [
+                    {"name": "Small First", "phrases": [], "example_image_ids": clusters[0][:2]},
+                    {"name": "Big Second", "phrases": [], "example_image_ids": clusters[1][:2]},
+                    {"name": "Mid Third", "phrases": [], "example_image_ids": clusters[2][:2]},
+                ],
+            }
+            r = await env.client.post(f"{API}/content-groups/custom", json=payload)
+            assert r.status_code == 200, r.text
+            body = r.json()
+            assert body["grouping"]["mode"] == "custom"
+            assert body["grouping"]["strictness"] == "off"
+            assert body["has_custom_config"] is True
+            groups = body["groups"]
+            assert [g["name"] for g in groups] == ["Small First", "Big Second", "Mid Third"]
+            assert [g["kind"] for g in groups] == ["custom", "custom", "custom"]
+            assert [g["size"] for g in groups] == [6, 14, 10]
+            assert [g["index"] for g in groups] == [0, 1, 2]
+            for grp, expected_ids in zip(groups, clusters):
+                grid, count, _ = await _filtered(env, ds, content_group=grp["id"])
+                assert grid == set(expected_ids) and count == len(expected_ids)
+    run(scenario())
+
+
+def test_custom_phrases_name_fallback_blend_and_mixed_modalities(tmp_path, monkeypatch):
+    from backend.ml import clip_text
+    from backend.services import look_for_service
+
+    monkeypatch.setattr(look_for_service, "clip_available", lambda: True)
+    phrase_map = {
+        "red hair girl": _axis_vec(0),
+        "Fallback Name": _axis_vec(1),
+        "dark knight": _axis_vec(2),
+    }
+
+    async def fake_encode_texts(phrases: list[str]) -> np.ndarray:
+        return np.stack([phrase_map[p] for p in phrases])
+
+    monkeypatch.setattr(clip_text, "encode_texts", fake_encode_texts)
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = (await env.create_dataset("c"))["id"]
+            clusters = await _seed(env, ds, (10, 12, 8))
+            r = await env.client.post(f"{API}/content-groups/custom", json={
+                "dataset_id": ds,
+                "strictness": "off",
+                "groups": [
+                    # Blended: explicit phrase + examples
+                    {"name": "Blended", "phrases": ["red hair girl"], "example_image_ids": clusters[0][:2]},
+                    # Neither phrases nor examples -> falls back to group name as phrase
+                    {"name": "Fallback Name", "phrases": [], "example_image_ids": []},
+                    # Phrase-only
+                    {"name": "Phrase Only", "phrases": ["dark knight"], "example_image_ids": []},
+                ],
+            })
+            assert r.status_code == 200, r.text
+            groups = r.json()["groups"]
+            assert [g["size"] for g in groups] == [10, 12, 8]
+            assert groups[1]["phrases"] == ["Fallback Name"]
+            assert groups[0]["example_image_ids"] == clusters[0][:2]
+            for grp, expected_ids in zip(groups, clusters):
+                grid, count, _ = await _filtered(env, ds, content_group=grp["id"])
+                assert grid == set(expected_ids) and count == len(expected_ids)
+    run(scenario())
+
+
+def test_custom_zero_match_group_and_other_pinned_last_lowest_score_first(tmp_path, monkeypatch):
+    from backend.ml import clip_text
+    from backend.services import look_for_service
+
+    monkeypatch.setattr(look_for_service, "clip_available", lambda: True)
+    phrase_map = {
+        "axis zero": _axis_vec(0),
+        "axis one": _axis_vec(1),
+        "axis ninety nine": _axis_vec(99),  # matches nothing
+    }
+
+    async def fake_encode_texts(phrases: list[str]) -> np.ndarray:
+        return np.stack([phrase_map[p] for p in phrases])
+
+    monkeypatch.setattr(clip_text, "encode_texts", fake_encode_texts)
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = (await env.create_dataset("c"))["id"]
+            # Cluster 0 -> axis 0, Cluster 1 -> axis 1, Cluster 2 -> axis 2 (orthogonal -> Other!)
+            clusters = await _seed(env, ds, (15, 15, 10))
+            r = await env.client.post(f"{API}/content-groups/custom", json={
+                "dataset_id": ds,
+                "strictness": "balanced",
+                "groups": [
+                    {"name": "Alpha", "phrases": ["axis zero"], "example_image_ids": []},
+                    {"name": "Empty Group", "phrases": ["axis ninety nine"], "example_image_ids": []},
+                    {"name": "Beta", "phrases": ["axis one"], "example_image_ids": []},
+                ],
+            })
+            assert r.status_code == 200, r.text
+            groups = r.json()["groups"]
+            assert [g["name"] for g in groups] == ["Alpha", "Empty Group", "Beta", "Other / Unmatched"]
+            assert [g["kind"] for g in groups] == ["custom", "custom", "custom", "other"]
+            # Empty group preserved in user order, filterable with 0 rows
+            empty_grp = groups[1]
+            assert empty_grp["size"] == 0 and empty_grp["live_size"] == 0
+            assert empty_grp["most_typical"] == [] and empty_grp["least_typical"] == []
+            assert await _filtered(env, ds, content_group=empty_grp["id"]) == (set(), 0, set())
+
+            # Other catches cluster 2 and ranks lowest match score first (rank 0 = clearest Other)
+            other_grp = groups[3]
+            other_grid, other_count, _ = await _filtered(env, ds, content_group=other_grp["id"])
+            assert other_grid == set(clusters[2]) and other_count == 10
+            async with env.Session() as db:
+                members = (await db.execute(
+                    select(ContentGroupMember)
+                    .where(ContentGroupMember.group_id == other_grp["id"])
+                    .order_by(ContentGroupMember.rank)
+                )).scalars().all()
+            cosines = [m.cosine for m in members]
+            assert cosines == sorted(cosines)  # ascending: lowest best-match first
+    run(scenario())
+
+
+def test_custom_single_group_strictness_rules(tmp_path):
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = (await env.create_dataset("c"))["id"]
+            clusters = await _seed(env, ds, (12, 18))
+            # 1 group + off must be rejected
+            bad = await env.client.post(f"{API}/content-groups/custom", json={
+                "dataset_id": ds,
+                "strictness": "off",
+                "groups": [{"name": "Only One", "phrases": [], "example_image_ids": clusters[0][:3]}],
+            })
+            assert bad.status_code in (400, 422)
+
+            # Default strictness for 1 group is "balanced" and splits cluster 0 from cluster 1
+            ok = await env.client.post(f"{API}/content-groups/custom", json={
+                "dataset_id": ds,
+                "groups": [{"name": "Only One", "phrases": [], "example_image_ids": clusters[0][:3]}],
+            })
+            assert ok.status_code == 200, ok.text
+            body = ok.json()
+            assert body["grouping"]["strictness"] == "balanced"
+            assert [g["kind"] for g in body["groups"]] == ["custom", "other"]
+            assert body["groups"][0]["size"] == 12
+            assert body["groups"][1]["size"] == 18
+    run(scenario())
+
+
+def test_custom_config_survives_auto_regroup_and_reports_example_states(tmp_path):
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = (await env.create_dataset("c"))["id"]
+            clusters = await _seed(env, ds, (20, 20))
+            ex_ok = clusters[0][0]
+            ex_cleared = clusters[0][1]
+            ex_deleted = clusters[0][2]
+
+            save = await env.client.put(f"{API}/content-groups/custom", json={
+                "dataset_id": ds,
+                "strictness": "strict",
+                "groups": [
+                    {"name": "A", "phrases": [], "example_image_ids": [ex_ok, ex_cleared, ex_deleted]},
+                    {"name": "B", "phrases": [], "example_image_ids": [clusters[1][0]]},
+                ],
+            })
+            assert save.status_code == 200, save.text
+            assert save.json()["example_states"][ex_ok] == "ok"
+
+            # Switch to Auto regroup: custom config must survive intact
+            auto = await _group(env, ds)
+            assert auto["grouping"]["mode"] == "auto"
+            assert auto["has_custom_config"] is True
+
+            # Mutate example images: delete one, clear another's vector
+            async with env.Session() as db:
+                await db.delete(await db.get(Image, ex_deleted))
+                (await db.get(Image, ex_cleared)).clip_embedding = None
+                await db.commit()
+
+            cfg = (await env.client.get(f"{API}/content-groups/custom", params={"dataset_id": ds})).json()
+            assert [g["name"] for g in cfg["groups"]] == ["A", "B"]
+            assert cfg["strictness"] == "strict"
+            assert cfg["example_states"] == {
+                ex_ok: "ok",
+                ex_cleared: "no_vector",
+                ex_deleted: "missing",
+                clusters[1][0]: "ok",
+            }
+
+            # Re-running custom from saved config skips deleted/vectorless examples cleanly
+            custom_again = await env.client.post(f"{API}/content-groups/custom", json={"dataset_id": ds})
+            assert custom_again.status_code == 200, custom_again.text
+            assert custom_again.json()["groups"][0]["example_image_ids"] == [ex_ok]
+
+            # Deleting dataset cascades ContentCustomConfig
+            await env.client.delete(f"{API}/datasets/{ds}")
+            async with env.Session() as db:
+                assert (await db.execute(select(func.count(ContentCustomConfig.id)))).scalar_one() == 0
+    run(scenario())
+
+
+def test_custom_minimum_one_vector_and_missing_clip_503(tmp_path, monkeypatch):
+    from backend.services import look_for_service
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = (await env.create_dataset("c"))["id"]
+            # 0 vectors -> 409
+            async with env.Session() as db:
+                db.add(Image(dataset_id=ds, filename="nv.png", file_path="/nowhere/nv.png"))
+                await db.commit()
+            r0 = await env.client.post(f"{API}/content-groups/custom", json={
+                "dataset_id": ds,
+                "groups": [{"name": "Any", "phrases": ["a cat"], "example_image_ids": []}],
+            })
+            assert r0.status_code == 409
+
+            # 2 vectors -> Custom succeeds (example-only), Auto still 409s
+            clusters = await _seed(env, ds, (1, 1))
+            monkeypatch.setattr(look_for_service, "clip_available", lambda: False)
+            r_phrase = await env.client.post(f"{API}/content-groups/custom", json={
+                "dataset_id": ds,
+                "groups": [{"name": "Cat", "phrases": ["a cat"], "example_image_ids": []}],
+            })
+            assert r_phrase.status_code == 503
+            assert "example images" in r_phrase.json()["detail"].lower()
+
+            r_ex = await env.client.post(f"{API}/content-groups/custom", json={
+                "dataset_id": ds,
+                "strictness": "off",
+                "groups": [
+                    {"name": "One", "phrases": [], "example_image_ids": clusters[0]},
+                    {"name": "Two", "phrases": [], "example_image_ids": clusters[1]},
+                ],
+            })
+            assert r_ex.status_code == 200, r_ex.text
+            assert r_ex.json()["grouping"]["vector_count"] == 2
+    run(scenario())
+
+
+def test_candidates_endpoint_filters_and_paginates(tmp_path):
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = (await env.create_dataset("c"))["id"]
+            await _seed(env, ds, (3,))
+            async with env.Session() as db:
+                db.add(Image(dataset_id=ds, filename="no_vec.png", original_filename="no_vec.png",
+                             file_path="/nowhere/no_vec.png", subfolder="sub"))
+                await db.commit()
+            r_vec = (await env.client.get(
+                f"{API}/content-groups/candidates", params={"dataset_id": ds, "vectors_only": True}
+            )).json()
+            assert r_vec["total"] == 3 and all(it["has_vector"] for it in r_vec["items"])
+
+            r_all = (await env.client.get(
+                f"{API}/content-groups/candidates", params={"dataset_id": ds, "vectors_only": False, "limit": 2}
+            )).json()
+            assert r_all["total"] == 4 and len(r_all["items"]) == 2
+
+            r_sub = (await env.client.get(
+                f"{API}/content-groups/candidates", params={"dataset_id": ds, "vectors_only": False, "subfolder": "sub"}
+            )).json()
+            assert r_sub["total"] == 1 and r_sub["items"][0]["filename"] == "no_vec.png"
+            assert r_sub["items"][0]["has_vector"] is False
+    run(scenario())

@@ -1,65 +1,76 @@
 # Content groups
 
-See what a dataset is made of: its images sorted into groups by what they show, largest
-first, so you can spot the kind of picture there is too much of, and the odd ones out.
-Crucible does this on your computer from each image's CLIP vector, a summary of the
-picture that the Quality page stores. No image is changed and nothing is sent anywhere.
+See what a dataset is made of — either automatically or using your own custom groups —
+from each image's stored CLIP vector. No image is changed and nothing is sent anywhere.
 
-Available from: the **Content** section at the bottom of the **Health** page, and from
-there the gallery, where a group opens as a filter.
+Available from: the **Gallery** (**Filters → Content group**, which you can pin to the
+filter row, plus **More → Group examples** on the selection bar) and the **Content**
+section at the bottom of the **Health** page. Both share one **Auto / Custom** editor.
 
 ## Groups are a guide, not a verdict
 
-CLIP sorts by many things at once: subject, framing, colour, setting. Some groups are
-clearly one kind of picture; others are looser, held together by something you may not
-see at first. When this was measured on real datasets, the groups held up well on a
-varied set of game renders and less well on frames from one show. So **judge each group by
-its thumbnails**, and never by its name or its size alone. For the same reason, the
-groups are never a Health finding, and the analyst chat does not see them.
+CLIP sorts by many things at once: subject, framing, colour, setting. Even with custom
+phrases and example images, some matches will be borderline. Always **judge each group by
+its thumbnails**, never by its name or count alone. For the same reason, content groups are
+never a Health finding, and the analyst chat does not see them.
 
 ## Before you start
 
-Grouping needs at least 30 images with a CLIP vector. If the section says **Too few CLIP
-vectors to group**, its button takes you to the Quality page, where the **Style
-embeddings · CLIP** check adds them (it needs the GPU). Images without a vector are left out of
-the groups and counted.
+Every image you want grouped needs a stored CLIP vector from the Quality page's
+**Style embeddings · CLIP** check (runs on your GPU). Images without a vector are left out
+and counted.
 
-## Grouping
+- **Auto mode** needs at least **30** images with a CLIP vector.
+- **Custom mode** works from **1** image with a CLIP vector upwards.
 
-Press **Group images**. It takes a few seconds, longer on a very large dataset. The number
-of groups follows the size of the dataset: 2 for a small one, about 6 for 700 images, and
-at most 12.
+## Auto mode
 
-The line above the groups says how many images were grouped, how many have no vector, when
-the grouping was made, and how many images **changed since**: added, removed, or edited
-(an edit that changes the pixels clears the image's vector). The groups do not update by
-themselves: press **Regroup** to include the changes. Regroup replaces the groups; a
-gallery filter opened on an old group then says so.
+Auto mode clusters the dataset's CLIP vectors automatically (spherical k-means) into 2 to
+12 groups based on dataset size, largest first, and names each group from up to three tags
+or caption words that appear far more often there than in the rest of the dataset (or
+**Group N** when captions do not distinguish it).
 
-## Reading a group
+## Custom mode
 
-Each row shows the group's name, its share of the grouped images, how many images it
-holds, and six of its most typical images.
+Switch to **Custom** in the **Content groups** window (**Filters → Content group → Edit
+groups…** in Gallery, or **Edit groups…** / **Custom groups…** on Health) to define **1 to
+20** groups of your own:
 
-- **The name** is up to three tags or caption words that the group has far more often than
-  the rest of the dataset. A group whose images have too few captions, or where no word
-  stands out, is called **Group N**.
-- **Open a row** to see twelve images. **Most typical** shows those nearest the group's
-  centre: what the group is, and where near-repeats pile up. **Least typical** shows those
-  farthest from it: the odd ones out, or images that belong in another group. Below them,
-  the row says why the group has its name, with how often each word appears in the group
-  and elsewhere.
+- **Group name**: the label shown in the Gallery filter and Health overview.
+- **CLIP match phrases** (optional): one or more short visual descriptions (one per line or
+  comma-separated). Describing what the images look like works much better than domain or
+  character names CLIP does not know. Multiple phrases are averaged together.
+- **Example images** (optional): pick images from the dataset with **Examples** (inside the
+  modal) or select images in the Gallery and choose **More → Group examples** on the
+  selection bar. Multiple examples are averaged together.
+- **Blending & fallback**: when a group has both phrases and example images, Crucible blends
+  them 50/50 after aligning their score scales across the dataset (preserving true group
+  size imbalance). If a group has neither phrases nor examples, it falls back to matching
+  its group name. Example-only groups need no GPU text encoding at all.
+- **Other / Unmatched strictness**: controls how easily weak or ambiguous images go into the
+  **Other / Unmatched** bucket pinned at the bottom — **Off** (every image goes into its
+  closest group), **Loose** (default for 2+ groups), **Balanced** (default for 1 group,
+  where **Off** is disabled), or **Strict**. The cutoff adapts automatically to each
+  dataset's score distribution.
+- **Saved per dataset**: your custom group definitions survive switching back to **Auto**
+  and regrouping later. Deleted or edited example images are flagged and skipped cleanly.
 
 ## In the gallery
 
-**Show in gallery** opens the group's images in the gallery as a filter chip. Beside the
-chip, **Typical** narrows it:
+- Open **Filters → Content group** to pick any group (with live counts), narrow to
+  **All of the group**, **Most typical 25%** (best matches, or clearest unmatched images
+  for **Other / Unmatched**), or **Least typical 25%** (edge cases and borderline matches),
+  or click **Edit groups…** without leaving the grid.
+- Click **Pin to row** inside **Filters** to keep the group dropdown, **Typical** selector,
+  and **Edit groups…** directly on the gallery toolbar.
+- Select images in the grid and use **More → Group examples** on the selection bar to add
+  them to an existing custom group (or create a new one), with **Save** or **Save &
+  Regroup**.
 
-- **All of the group**
-- **Most typical 25%**: the quarter nearest the centre. If a group is too big, this is
-  where to thin it, by hand, since near-repeats teach a model less than varied images.
-- **Least typical 25%**: the quarter farthest from the centre, to check for images that do
-  not belong.
+## On the Health page
 
-From there the gallery's usual tools apply: select, label, move to rejects or delete.
-Crucible never picks images to remove for you.
+The **Content** section at the bottom of **Health** gives a quick dataset-level balance
+overview: share bars, six-thumbnail strips, coverage and changed-since counts, **Edit
+groups…**, one-click **Regroup**, and **Show in gallery**. Open any row to compare its 12
+most typical and 12 least typical thumbnails, see its caption terms (Auto) or match phrases
+and examples (Custom), and open either 25% quarter in the gallery.

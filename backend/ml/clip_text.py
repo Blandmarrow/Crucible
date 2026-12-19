@@ -18,15 +18,28 @@ import numpy as np
 from backend.ml import device as _device
 
 
-def _encode_sync(phrase: str, model_entry: dict) -> np.ndarray:
+_BATCH_SIZE = 128
+
+
+def _encode_batch_sync(phrases: list[str], model_entry: dict) -> np.ndarray:
     import open_clip
     import torch
 
-    tokens = open_clip.get_tokenizer("ViT-L-14")([phrase]).to(_device.get_device())
+    tokenizer = open_clip.get_tokenizer("ViT-L-14")
+    dev = _device.get_device()
+    chunks: list[np.ndarray] = []
     with torch.no_grad():
-        feats = model_entry["clip"].encode_text(tokens)
-        feats = feats / feats.norm(dim=-1, keepdim=True)
-    return feats[0].float().cpu().numpy()
+        for start in range(0, len(phrases), _BATCH_SIZE):
+            tokens = tokenizer(phrases[start:start + _BATCH_SIZE]).to(dev)
+            feats = model_entry["clip"].encode_text(tokens)
+            norms = feats.norm(dim=-1, keepdim=True).clamp(min=1e-12)
+            feats = feats / norms
+            chunks.append(feats.float().cpu().numpy())
+    return np.concatenate(chunks, axis=0)
+
+
+def _encode_sync(phrase: str, model_entry: dict) -> np.ndarray:
+    return _encode_batch_sync([phrase], model_entry)[0]
 
 
 # Encodes in flight, and whether one of them loaded the model. Two starts at once share
@@ -34,6 +47,29 @@ def _encode_sync(phrase: str, model_entry: dict) -> np.ndarray:
 # (the G2a review). One event loop, so plain module state is enough.
 _in_flight = 0
 _loaded_here = False
+
+
+async def _run_with_clip(fn) -> np.ndarray:
+    """Load aesthetic CLIP if needed, run `fn(model_dict)` on the GPU thread under a lease,
+    and unload CLIP once the last overlapping encode finishes if this module loaded it."""
+    global _in_flight, _loaded_here
+    from backend.ml.model_manager import ModelInUseError, model_manager
+
+    if not model_manager.is_loaded("aesthetic"):
+        _loaded_here = True
+    _in_flight += 1
+    try:
+        entry = await model_manager.load_aesthetic()
+        with model_manager.lease(entry):
+            return await _device.run_on_gpu(functools.partial(fn, entry.model))
+    finally:
+        _in_flight -= 1
+        if _in_flight == 0 and _loaded_here:
+            _loaded_here = False
+            try:
+                await model_manager.unload("aesthetic")
+            except ModelInUseError:
+                pass  # a scoring job took it meanwhile: it is that job's to unload
 
 
 async def encode_text(phrase: str) -> np.ndarray:
@@ -45,21 +81,20 @@ async def encode_text(phrase: str) -> np.ndarray:
     unless something else holds it by then: the run that follows sends its images to a
     vision model, often on the same GPU, and ruling 18 keeps CLIP out of its way. A model
     that was already resident stays, as its loader left it."""
-    global _in_flight, _loaded_here
-    from backend.ml.model_manager import ModelInUseError, model_manager
+    return await _run_with_clip(functools.partial(_encode_sync, phrase))
 
-    if not model_manager.is_loaded("aesthetic"):
-        _loaded_here = True
-    _in_flight += 1
-    try:
-        entry = await model_manager.load_aesthetic()
-        with model_manager.lease(entry):
-            return await _device.run_on_gpu(functools.partial(_encode_sync, phrase, entry.model))
-    finally:
-        _in_flight -= 1
-        if _in_flight == 0 and _loaded_here:
-            _loaded_here = False
-            try:
-                await model_manager.unload("aesthetic")
-            except ModelInUseError:
-                pass  # a scoring job took it meanwhile: it is that job's to unload
+
+async def encode_texts(phrases: list[str]) -> np.ndarray:
+    """Batched L2-normalised CLIP text vectors, float32, shape (len(phrases), 768).
+
+    Deduplicates repeated phrases before running on the GPU thread under one model lease,
+    and returns an empty (0, 768) array without touching `model_manager` when `phrases` is
+    empty (so example-only custom content groups need no GPU at all)."""
+    if not phrases:
+        return np.empty((0, 768), dtype=np.float32)
+    unique = list(dict.fromkeys(phrases))
+    vecs = await _run_with_clip(functools.partial(_encode_batch_sync, unique))
+    if len(unique) == len(phrases):
+        return vecs
+    idx_map = {p: i for i, p in enumerate(unique)}
+    return np.stack([vecs[idx_map[p]] for p in phrases])

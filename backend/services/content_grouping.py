@@ -21,7 +21,28 @@ COUNT_K_DIVISOR = 20          # the count rule: k = clamp(round(sqrt(n / 20)), 2
 FIT_CAP = 20000               # above this many vectors, centres come from a sample of this many
 N_INIT = 4                    # k-means++ starts; the best total cosine wins
 MAX_ITER = 50
-MIN_VECTORS = 30              # a grouping needs at least this many vectors
+MIN_VECTORS = 30              # an auto grouping needs at least this many vectors
+MIN_CUSTOM_VECTORS = 1        # a custom grouping works from 1 vector upwards
+MAX_CUSTOM_GROUPS = 20
+MAX_PHRASES_PER_GROUP = 20
+MAX_EXAMPLES_PER_GROUP = 50
+
+STRICTNESS_VALUES = ("off", "loose", "balanced", "strict")
+OTHER_GROUP_NAME = "Other / Unmatched"
+
+# Scale-free cutoffs on the globally z-scored score matrix Z (mean=0, std=1).
+# 2+ groups: require top1 >= floor AND (top1 - top2) >= min_gap.
+CUTOFF_MULTI: dict[str, tuple[float, float]] = {
+    "loose": (0.0, 0.15),
+    "balanced": (0.35, 0.30),
+    "strict": (0.70, 0.50),
+}
+# 1 group: `off` is disallowed; require top1 >= floor on Z[:, 0].
+CUTOFF_SINGLE: dict[str, float] = {
+    "loose": 0.0,
+    "balanced": 0.50,
+    "strict": 1.00,
+}
 
 NAME_TERMS = 3                # a name is this many terms
 NAME_MIN_SHARE = 0.25         # a term must be in at least this share of the group's captions
@@ -232,3 +253,170 @@ def group_by_count(ids: list[str], x: np.ndarray, captions: list[str | None],
     x /= np.where(norms == 0, 1, norms)
     labels, centres = spherical_kmeans(x, count_k(len(x)), seed)
     return describe(ids, x, labels, centres, captions)
+
+
+# ── User-chosen custom groups (Decision 22) ───────────────────────────────────
+
+
+def resolve_custom_specs(ids: list[str], specs: list[dict]) -> list[dict]:
+    """Resolve each custom group spec against the dataset's valid vector-bearing `ids`.
+
+    - Missing/vectorless example IDs are skipped cleanly.
+    - If a group has explicit `phrases`, those are used.
+    - If it has no `phrases` and at least one valid example, it is example-only (no GPU text
+      encoding needed).
+    - If it has neither explicit `phrases` nor valid examples, it falls back to `[name]`.
+    """
+    valid_set = set(ids)
+    resolved: list[dict] = []
+    for spec in specs:
+        name = spec["name"]
+        raw_phrases = list(spec.get("phrases") or [])
+        valid_examples = [eid for eid in (spec.get("example_image_ids") or []) if eid in valid_set]
+        if raw_phrases:
+            eff_phrases = raw_phrases
+        elif valid_examples:
+            eff_phrases = []
+        else:
+            eff_phrases = [name]
+        resolved.append({
+            "name": name,
+            "phrases": eff_phrases,
+            "example_image_ids": valid_examples,
+        })
+    return resolved
+
+
+def _global_z(mat: np.ndarray) -> np.ndarray:
+    """Standardise an entire score matrix using its global mean and standard deviation,
+    preserving true class imbalance across groups."""
+    mean = float(mat.mean())
+    std = float(mat.std())
+    if std < 1e-6:
+        return np.zeros_like(mat, dtype=np.float32)
+    return ((mat - mean) / std).astype(np.float32)
+
+
+def _unit_mean(vecs: list[np.ndarray]) -> np.ndarray:
+    proto = np.stack(vecs).astype(np.float32).mean(axis=0)
+    norm = float(np.linalg.norm(proto))
+    return proto / norm if norm > 1e-12 else proto
+
+
+def group_custom(
+    ids: list[str],
+    x: np.ndarray,
+    specs: list[dict],
+    phrase_vecs: dict[str, np.ndarray],
+    strictness: str,
+) -> dict:
+    """Assign each vector in `x` (normalised in place) to one of the user's custom groups or
+    to `Other / Unmatched`, blending text phrases and example images 50/50 after global
+    modality z-scoring (Decision 22). Pure numpy and CPU-bound."""
+    n = len(ids)
+    g = len(specs)
+    if n < MIN_CUSTOM_VECTORS:
+        raise ValueError("At least one vector is required for custom grouping")
+    if g < 1 or g > MAX_CUSTOM_GROUPS:
+        raise ValueError(f"Custom grouping requires 1 to {MAX_CUSTOM_GROUPS} groups")
+    if g == 1 and strictness == "off":
+        raise ValueError("Strictness 'off' is not allowed with a single custom group")
+    if strictness not in STRICTNESS_VALUES:
+        raise ValueError(f"Invalid strictness: {strictness}")
+
+    norms = np.linalg.norm(x, axis=1, keepdims=True)
+    x /= np.where(norms == 0, 1, norms)
+    id_to_idx = {img_id: i for i, img_id in enumerate(ids)}
+
+    resolved = resolve_custom_specs(ids, specs)
+    text_cols: list[int] = []
+    text_protos: list[np.ndarray] = []
+    img_cols: list[int] = []
+    img_protos: list[np.ndarray] = []
+
+    for gi, spec in enumerate(resolved):
+        if spec["phrases"]:
+            text_cols.append(gi)
+            text_protos.append(_unit_mean([phrase_vecs[p] for p in spec["phrases"]]))
+        if spec["example_image_ids"]:
+            img_cols.append(gi)
+            img_protos.append(_unit_mean([x[id_to_idx[eid]] for eid in spec["example_image_ids"]]))
+
+    text_z_map: dict[int, np.ndarray] = {}
+    if text_protos:
+        t_mat = x @ np.stack(text_protos).T
+        t_z = _global_z(t_mat)
+        for col_i, gi in enumerate(text_cols):
+            text_z_map[gi] = t_z[:, col_i]
+
+    img_z_map: dict[int, np.ndarray] = {}
+    if img_protos:
+        i_mat = x @ np.stack(img_protos).T
+        i_z = _global_z(i_mat)
+        for col_i, gi in enumerate(img_cols):
+            img_z_map[gi] = i_z[:, col_i]
+
+    scores = np.empty((n, g), dtype=np.float32)
+    for gi in range(g):
+        has_t = gi in text_z_map
+        has_i = gi in img_z_map
+        if has_t and has_i:
+            scores[:, gi] = 0.5 * text_z_map[gi] + 0.5 * img_z_map[gi]
+        elif has_t:
+            scores[:, gi] = text_z_map[gi]
+        else:
+            scores[:, gi] = img_z_map[gi]
+
+    # Re-standardise combined scores globally so the scale-free cutoff sees exact mean=0, std=1
+    # regardless of whether groups used text-only, example-only, or a 50/50 blend.
+    z = _global_z(scores)
+
+    if g == 1:
+        top1 = z[:, 0]
+        floor = CUTOFF_SINGLE[strictness]
+        assigned = np.where(top1 >= floor, 0, -1)
+    else:
+        order = np.argsort(-z, axis=1, kind="stable")
+        top1_idx = order[:, 0]
+        top1 = z[np.arange(n), top1_idx]
+        top2 = z[np.arange(n), order[:, 1]]
+        gap = top1 - top2
+        if strictness == "off":
+            assigned = top1_idx
+        else:
+            floor, min_gap = CUTOFF_MULTI[strictness]
+            assigned = np.where((top1 >= floor) & (gap >= min_gap), top1_idx, -1)
+
+    groups: list[dict] = []
+    for gi, spec in enumerate(resolved):
+        idx = np.flatnonzero(assigned == gi)
+        ranked = sorted(idx.tolist(), key=lambda i: (-float(z[i, gi]), ids[i]))
+        groups.append({
+            "index": gi,
+            "kind": "custom",
+            "size": len(ranked),
+            "name": spec["name"],
+            "category": "Custom",
+            "terms": [],
+            "phrases": spec["phrases"],
+            "example_image_ids": spec["example_image_ids"],
+            "members": [[ids[i], round(float(z[i, gi]), 5)] for i in ranked],
+        })
+
+    other_idx = np.flatnonzero(assigned == -1)
+    if len(other_idx) > 0:
+        # Lowest best-match score first: rank 0 is the clearest unmatched image.
+        other_ranked = sorted(other_idx.tolist(), key=lambda i: (float(top1[i]), ids[i]))
+        groups.append({
+            "index": g,
+            "kind": "other",
+            "size": len(other_ranked),
+            "name": OTHER_GROUP_NAME,
+            "category": "Custom",
+            "terms": [],
+            "phrases": [],
+            "example_image_ids": [],
+            "members": [[ids[i], round(float(top1[i]), 5)] for i in other_ranked],
+        })
+
+    return {"k": len(groups), "groups": groups}

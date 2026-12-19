@@ -18,7 +18,7 @@ The order images travel through the app:
 | 1 | Hold videos as sources for frame extraction | [Videos](video.md) |
 | 1 | Extract frames from videos, shot by shot | [Frame Extraction](video-extraction.md) |
 | 2 | Caption with local ML models or any OpenAI-compatible API, from the Captioning page's Write mode | [AI Captioning](captioning.md) |
-| 2 | Caption by hand with help: other images' captions, a Danbooru tag check and synonym suggestions | [Gallery: the detail view](gallery.md#browsing-images) |
+| 2 | Caption by hand with help: other images' captions, a Danbooru tag check and synonym suggestions | [Image Detail](image-detail.md) |
 | 2 | Pick a captioning model, and what to do when images come back uncaptioned | [Caption Models](caption-models.md) |
 | 2 | Mark images with a shared vocabulary of labels — a second axis alongside subfolders | [Labels](labels.md) |
 | 3 | Score for aesthetics, technical quality, watermarks and NSFW | [Quality Scoring](scoring.md) |
@@ -41,7 +41,7 @@ The order images travel through the app:
 | Sidebar item | Documented in |
 |---|---|
 | Datasets | [datasets.md](datasets.md) |
-| Gallery, image detail, Compare | [gallery.md](gallery.md) · [subfolders.md](subfolders.md) · [compare.md](compare.md) |
+| Gallery, image detail, Compare | [gallery.md](gallery.md) · [image-detail.md](image-detail.md) · [subfolders.md](subfolders.md) · [compare.md](compare.md) |
 | Videos strip, video detail | [video.md](video.md) · [video-extraction.md](video-extraction.md) · [video-reextract.md](video-reextract.md) |
 | Captioning | [captioning.md](captioning.md) · [caption-models.md](caption-models.md) · [analyst.md](analyst.md#checking-captions-against-images) |
 | Score images | [scoring.md](scoring.md) · [reading-scores.md](reading-scores.md) · [style-similarity.md](style-similarity.md) · [duplicates.md](duplicates.md) |

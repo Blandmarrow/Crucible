@@ -28,6 +28,7 @@ export const BAR_ACTIONS = [
   { id: "provenance", label: "Set source/license" },
   { id: "move-to-dataset", label: "Move to Dataset" },
   { id: "copy-to-dataset", label: "Copy to Dataset" },
+  { id: "content-examples", label: "Group examples" },
 ] as const;
 
 export type BarActionId = (typeof BAR_ACTIONS)[number]["id"];

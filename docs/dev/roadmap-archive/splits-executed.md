@@ -13,6 +13,15 @@ Splits executed before 2026-11-14 are in
 
 ## December 2026
 
+`docs/gallery.md` was split on 2026-12-19 on `feat/custom-content-groups`, before adding user
+docs for the Gallery's Content group filter. As the entry recorded, the "Per-image detail
+view" bullet (with its five sub-bullets) and the "Generation Metadata" bullet (with its three
+sub-bullets) moved to `docs/image-detail.md` (mirroring `docs/dev/image-detail.md`). The seam
+held cleanly, with both halves well under the 2,500-word user-doc budget (~1,640 words in
+`docs/gallery.md`, ~1,040 words in `docs/image-detail.md`). `docs/features.md` was updated at
+both its workflow row and its By-page row, and `README.md` gained a Docs-table row for
+`docs/image-detail.md`.
+
 `docs/dev/roadmap.md` was split on 2026-12-16 on `feat/analyst`, in the commit that archived
 M12 for its final PR to `main` (#271), as the entry recorded: § Now's M12 section moved word
 for word to `docs/dev/roadmap-archive/m12-dataset-analyst.md`, leaving one Landed line, and

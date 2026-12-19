@@ -259,6 +259,7 @@ Start at the [feature index](docs/features.md), or jump straight to a topic:
 | Feature index | [docs/features.md](docs/features.md) |
 | Datasets | [docs/datasets.md](docs/datasets.md) |
 | Gallery | [docs/gallery.md](docs/gallery.md) |
+| Image Detail | [docs/image-detail.md](docs/image-detail.md) |
 | Compare | [docs/compare.md](docs/compare.md) |
 | Subfolders | [docs/subfolders.md](docs/subfolders.md) |
 | Labels | [docs/labels.md](docs/labels.md) |

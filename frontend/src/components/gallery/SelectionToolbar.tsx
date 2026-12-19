@@ -1,6 +1,6 @@
 import { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Trash2, X, Sparkles, Star, FolderInput, ArrowRightFromLine, ScanSearch, Pencil, Maximize2, Palette, Copy, Combine, Crop, ScrollText, Scissors, RefreshCw, Tags, Eraser, SquareSplitHorizontal, ScanEye, MessageSquarePlus } from "lucide-react";
+import { Trash2, X, Sparkles, Star, FolderInput, ArrowRightFromLine, ScanSearch, Pencil, Maximize2, Palette, Copy, Combine, Crop, ScrollText, Scissors, RefreshCw, Tags, Eraser, SquareSplitHorizontal, ScanEye, MessageSquarePlus, Layers } from "lucide-react";
 import { useOpenBeside } from "../../hooks/useOpenBeside";
 import { useOpenChatBeside } from "../../hooks/useOpenChatBeside";
 import { MAX_ATTACHED, useChatStore } from "../../store/chatStore";
@@ -33,6 +33,7 @@ import CustomizeBarDialog from "./CustomizeBarDialog";
 import { BAR_ACTIONS, BAR_ACTION_LABELS, type BarActionId } from "./selectionBarActions";
 import { useSelectionBarChoice } from "../../hooks/useSelectionBarChoice";
 import MoveToDatasetModal from "../common/MoveToDatasetModal";
+import AddToContentGroupModal from "./AddToContentGroupModal";
 import LabelsBulkModal from "./LabelsBulkModal";
 import SetProvenanceModal from "./SetProvenanceModal";
 import { invalidateLabelScope, invalidateProvenanceScope } from "../../constants/queryKeys";
@@ -155,6 +156,7 @@ export default function SelectionToolbar({ datasetId, subfolders = [] }: Props) 
   const [showInpaint, setShowInpaint] = useState(false);
   const [showReextract, setShowReextract] = useState(false);
   const [showThumbnails, setShowThumbnails] = useState(false);
+  const [showContentExamples, setShowContentExamples] = useState(false);
   // Set by whichever job form (upscale, LUT, crop, remove-WM, thumbnails) is
   // watching a running job. Those forms disable Cancel while one runs, because
   // closing them unmounts the watcher and loses its result toast and refresh;
@@ -585,7 +587,7 @@ export default function SelectionToolbar({ datasetId, subfolders = [] }: Props) 
   // hand-maintained, so a new modal state belongs here in the same edit.
   // `showCustomize` matters more than most: its ↑/↓ are buttons, which the
   // handler's text-field check does not skip.
-  const anyModalOpen = showCaption || showCheck || showScore || showDetect || showBulkEdit || showUpscale || showLut || showCropDetect || showInpaint || showReextract || showThumbnails || showMoveSubfolder || showMoveDataset || showCopyDataset || showProvenance || showLabels || showDeleteConfirm || showCustomize;
+  const anyModalOpen = showCaption || showCheck || showScore || showDetect || showBulkEdit || showUpscale || showLut || showCropDetect || showInpaint || showReextract || showThumbnails || showMoveSubfolder || showMoveDataset || showCopyDataset || showProvenance || showLabels || showDeleteConfirm || showCustomize || showContentExamples;
 
   useEffect(() => {
     if (count === 0) return;
@@ -616,6 +618,10 @@ export default function SelectionToolbar({ datasetId, subfolders = [] }: Props) 
     : ownIds.length === 0 ? "These images are in another dataset: ask about them from that dataset's gallery"
     : ownIds.length > MAX_ATTACHED ? `Select up to ${MAX_ATTACHED} images to show the analyst`
     : "Attach the selected images to a message to the analyst";
+  const contentExamplesTitle =
+    idsByDataset.length > 1 ? "Add group examples from one dataset at a time"
+    : ownIds.length === 0 ? "These images are in another dataset: add them from that dataset's gallery"
+    : "Add the selected images as examples for a custom content group";
   const compareTitle =
     count < 2 ? "Select two or more images to compare"
     : count > COMPARE_MAX ? `Compare takes up to ${COMPARE_MAX} images`
@@ -676,6 +682,12 @@ export default function SelectionToolbar({ datasetId, subfolders = [] }: Props) 
     provenance: { icon: <ScrollText size={14} />, onClick: () => setShowProvenance(true), title: "Set source, URL, license and attribution" },
     "move-to-dataset": { icon: <ArrowRightFromLine size={14} />, onClick: () => setShowMoveDataset(true) },
     "copy-to-dataset": { icon: <Copy size={14} />, onClick: () => setShowCopyDataset(true) },
+    "content-examples": {
+      icon: <Layers size={14} />,
+      disabled: idsByDataset.length > 1 || ownIds.length === 0,
+      title: contentExamplesTitle,
+      onClick: () => setShowContentExamples(true),
+    },
   };
 
   // ── What fits ────────────────────────────────────────────────────────────────
@@ -1720,6 +1732,14 @@ export default function SelectionToolbar({ datasetId, subfolders = [] }: Props) 
             </button>
           </div>
         </ModalShell>
+      )}
+      {showContentExamples && ownIds.length > 0 && (
+        <AddToContentGroupModal
+          datasetId={datasetId}
+          imageIds={ownIds}
+          overlayClassName={TOOLBAR_OVERLAY}
+          onClose={() => setShowContentExamples(false)}
+        />
       )}
     </>
   );

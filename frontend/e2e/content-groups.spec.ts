@@ -1,12 +1,10 @@
 import { test, expect } from '@playwright/test'
 import { execFileSync } from 'child_process'
-import { createDatasetViaApi, e2eDbPath, uploadViaApi } from './helpers'
+import { clickBarAction, createDatasetViaApi, e2eDbPath, uploadViaApi } from './helpers'
 
-// M12 batch H2b: the Health page's Content section and the gallery's Typical filter.
-// e2e has no torch, so the CLIP vectors are planted straight into the throwaway DB: two
-// tight clusters of 24 and 12 around orthogonal directions, which the count rule's k (2 for
-// 36 vectors) recovers. The groups are named from the captions, planted the same way.
-// The algorithm itself is pinned by backend/tests/test_content_groups.py.
+// M12 batch H2b + Decision 22: Auto and user-chosen Custom content groups across Health
+// and Gallery. e2e has no torch, so CLIP vectors are planted straight into the throwaway DB
+// and Custom mode is exercised end-to-end via example-only groups (zero GPU required).
 
 const A = 24
 const B = 12
@@ -29,7 +27,7 @@ c.commit()`
   execFileSync(python, ['-I', '-c', py, db, JSON.stringify(rows)])
 }
 
-test('content groups: group on Health, open one in the gallery, narrow it, regroup', async ({ page, request }) => {
+test('content groups (auto): group on Health, open one in the gallery, narrow it, regroup', async ({ page, request }) => {
   const ds = await createDatasetViaApi(request, `e2e-content-${Date.now()}`)
   const names = [
     ...Array.from({ length: A }, (_, i) => `a${String(i).padStart(2, '0')}.png`),
@@ -37,10 +35,10 @@ test('content groups: group on Health, open one in the gallery, narrow it, regro
   ]
   for (const n of names) await uploadViaApi(request, ds.id, n)
 
-  // No vectors yet: too few to group, with the way to add them.
+  // No vectors yet: prompts to add CLIP vectors on Quality.
   await page.goto(`/datasets/${ds.id}/health`)
   const section = page.getByTestId('content-section')
-  await expect(section.getByTestId('content-too-few')).toContainText('Too few CLIP vectors to group')
+  await expect(section.getByTestId('content-too-few')).toContainText('No CLIP vectors yet')
   await expect(section.getByRole('button', { name: 'Add CLIP vectors on Quality' })).toBeVisible()
 
   const list = await (await request.get('/api/v1/images/', { params: { dataset_id: ds.id, limit: '100' } })).json()
@@ -70,11 +68,10 @@ test('content groups: group on Health, open one in the gallery, narrow it, regro
   await groups.nth(0).getByRole('button', { name: 'Least typical', exact: true }).click()
   await expect(groups.nth(0).getByRole('button', { name: 'Least typical', exact: true })).toHaveAttribute('aria-pressed', 'true')
 
-  // Show in gallery: the group as a link chip, its images only.
+  // Show in gallery: populates the first-class Content group filter (chip on row when unpinned).
   await groups.nth(1).getByRole('button', { name: /^Show in gallery/ }).click()
-  const chip = page.getByTestId('link-filter')
-  await expect(chip).toContainText('Content: ')
-  await expect(chip).toContainText('castle')
+  const removeBtn = page.getByRole('button', { name: /Remove filter: Content: .*castle/ })
+  await expect(removeBtn).toBeVisible()
   const tiles = page.getByTestId('gallery-tile')
   await expect(tiles).toHaveCount(B)
   for (const name of await tiles.allTextContents()) expect(name).toMatch(/b\d\d\.png/)
@@ -88,9 +85,8 @@ test('content groups: group on Health, open one in the gallery, narrow it, regro
   await typical.selectOption('all')
   await expect(tiles).toHaveCount(B)
 
-  // Regroup replaces the groups: the gallery's chip, kept in the gallery's saved state,
-  // says so instead of an unexplained empty grid. In-app links, not page loads: the
-  // gallery saves its state on unmount, which a reload skips.
+  // Regroup on Health replaces the groups: returning to Gallery bounds-checks the stale id,
+  // clears the filter with a toast, and shows all 36 images again.
   await page.getByRole('link', { name: 'Health', exact: true }).click()
   const regroup = section.getByRole('button', { name: 'Regroup' })
   const before = await groups.nth(1).getByTestId('content-group-name').textContent()
@@ -100,8 +96,111 @@ test('content groups: group on Health, open one in the gallery, narrow it, regro
   await expect(regroup).toBeEnabled()
   await expect(groups.nth(1).getByTestId('content-group-name')).toHaveText(before ?? '')
   await page.getByRole('link', { name: /^Gallery/ }).click()
-  await expect(page.getByTestId('link-filter')).toContainText('castle')
-  await expect(page.getByTestId('content-replaced')).toBeVisible()
-  // The grid follows: a replaced group matches nothing.
-  await expect(tiles).toHaveCount(0)
+  await expect(page.getByText('Content group was replaced by a regroup.')).toBeVisible()
+  await expect(removeBtn).toHaveCount(0)
+  await expect(tiles).toHaveCount(A + B)
+})
+
+test('content groups (custom): add examples from selection bar, edit in modal, pin filter, survive auto regroup', async ({ page, request }) => {
+  const ds = await createDatasetViaApi(request, `e2e-custom-content-${Date.now()}`)
+  const names = [
+    ...Array.from({ length: 12 }, (_, i) => `a${String(i).padStart(2, '0')}.png`),
+    ...Array.from({ length: 12 }, (_, i) => `b${String(i).padStart(2, '0')}.png`),
+    ...Array.from({ length: 8 }, (_, i) => `c${String(i).padStart(2, '0')}.png`),
+  ]
+  for (const n of names) await uploadViaApi(request, ds.id, n)
+
+  const list = await (await request.get('/api/v1/images/', { params: { dataset_id: ds.id, limit: '100' } })).json()
+  const rows: Record<string, [number, string]> = {}
+  for (const img of list as { id: string; filename: string }[]) {
+    const cluster = img.filename.startsWith('a') ? 0 : img.filename.startsWith('b') ? 1 : 2
+    rows[img.id] = [cluster, '']
+  }
+  plantVectors(e2eDbPath(ds.folder_path), rows)
+
+  // 1. In Gallery, select two 'a' images and add them as examples for a new custom group via More -> Group examples.
+  await page.goto(`/datasets/${ds.id}/gallery`)
+  const tiles = page.getByTestId('gallery-tile')
+  await expect(tiles).toHaveCount(32)
+
+  await page.getByTestId('select-a00.png').click()
+  await page.getByTestId('select-a01.png').click()
+  await clickBarAction(page, 'Group examples')
+
+  await page.getByTestId('add-examples-new-name').fill('Alpha')
+  await page.getByTestId('add-examples-save').click()
+  await expect(page.getByText('Added examples to "Alpha"')).toBeVisible()
+
+  // 2. Open Filters -> Content group -> Set up groups… to open the shared Auto/Custom modal.
+  await page.getByRole('button', { name: /^Filters/ }).click()
+  await page.getByTestId('content-edit-groups-panel').click()
+
+  const modal = page.getByRole('dialog', { name: 'Content groups' })
+  await expect(modal).toBeVisible()
+  await expect(modal.getByTestId('content-mode-custom')).toHaveAttribute('aria-pressed', 'true')
+  await expect(modal.getByLabel('Group 1 name')).toHaveValue('Alpha')
+
+  // Add a second group "Beta" and pick two 'b' examples from the dataset picker.
+  await modal.getByTestId('add-custom-group').click()
+  await modal.getByLabel('Group 2 name').fill('Beta')
+  await modal.getByTestId('pick-examples-1').click()
+
+  const picker = modal.getByTestId('example-picker')
+  await expect(picker).toBeVisible()
+  await picker.getByPlaceholder('Search filename or caption…').fill('b0')
+  await picker.getByRole('button', { name: 'b00.png' }).click()
+  await picker.getByRole('button', { name: 'b01.png' }).click()
+  await picker.getByRole('button', { name: /^Done \(2\)/ }).click()
+
+  // Set strictness to Balanced so the orthogonal 'c' cluster lands in Other / Unmatched.
+  await modal.getByTestId('strictness-balanced').click()
+  const customRun = page.waitForResponse((r) => r.url().includes('/api/v1/content-groups/custom') && r.request().method() === 'POST')
+  await modal.getByTestId('content-custom-submit').click()
+  expect((await customRun).status()).toBe(200)
+  await expect(modal).toBeHidden()
+
+  // 3. Pin Content group to the filter row and switch between Alpha, Beta, and Other / Unmatched.
+  await page.getByRole('button', { name: /^Filters/ }).click()
+  await page.getByRole('button', { name: 'Pin to row: Content group' }).click()
+  await page.getByRole('button', { name: 'Done' }).click()
+
+  const select = page.getByTestId('content-group-select')
+  await expect(select).toBeVisible()
+  await select.selectOption({ label: 'Alpha (12)' })
+  await expect(tiles).toHaveCount(12)
+
+  // Narrow Alpha to Most typical 25% -> ceil(12 / 4) = 3.
+  await page.getByTestId('content-typical').selectOption('most')
+  await expect(tiles).toHaveCount(3)
+  await page.getByTestId('content-typical').selectOption('all')
+
+  await select.selectOption({ label: 'Beta (12)' })
+  await expect(tiles).toHaveCount(12)
+
+  await select.selectOption({ label: 'Other / Unmatched (8)' })
+  await expect(tiles).toHaveCount(8)
+  for (const name of await tiles.allTextContents()) expect(name).toMatch(/c\d\d\.png/)
+
+  // 4. Verify Health shows the custom overview with Other pinned last, and Auto regroup preserves custom config.
+  await page.getByRole('link', { name: 'Health', exact: true }).click()
+  const section = page.getByTestId('content-section')
+  await expect(section.getByTestId('content-mode-badge')).toContainText('Custom · Other: Balanced')
+  const hGroups = section.getByTestId('content-group')
+  await expect(hGroups).toHaveCount(3)
+  await expect(hGroups.nth(0).getByTestId('content-group-name')).toHaveText('Alpha')
+  await expect(hGroups.nth(1).getByTestId('content-group-name')).toHaveText('Beta')
+  await expect(hGroups.nth(2).getByTestId('content-group-name')).toHaveText('Other / Unmatched')
+  await expect(hGroups.nth(2)).toHaveAttribute('data-kind', 'other')
+
+  // Switch to Auto regroup via the shared modal and verify saved custom config survives.
+  await section.getByTestId('health-edit-groups').click()
+  await modal.getByTestId('content-mode-auto').click()
+  await modal.getByTestId('content-auto-submit').click()
+  await expect(modal).toBeHidden()
+  await expect(section.getByTestId('content-mode-badge')).toHaveText('Auto')
+
+  await section.getByTestId('health-edit-groups').click()
+  await modal.getByTestId('content-mode-custom').click()
+  await expect(modal.getByLabel('Group 1 name')).toHaveValue('Alpha')
+  await expect(modal.getByLabel('Group 2 name')).toHaveValue('Beta')
 })

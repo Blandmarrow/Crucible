@@ -7,8 +7,8 @@
 - **Date:** 2026-12-19.
 - **Status:** **Decided** (2026-12-19, by the user), after an offline CLIP measurement on
   `Warcraft` (`661` images) and `test2` (`564` single-show anime frames) and a visual
-  thumbnail check. Implementation is scheduled for the next session; the full build notes
-  live in [roadmap-later.md](../roadmap-later.md#content-groups-the-user-chooses).
+  thumbnail check. Implemented on `feat/custom-content-groups`; the subsystem record lives
+  in [content-groups.md](../analyst/content-groups.md).
 - **Decision:**
   - **Each custom group has a display name, optional CLIP match phrases, and optional
     example images** (`1` to `20` groups). A group with neither phrases nor examples falls

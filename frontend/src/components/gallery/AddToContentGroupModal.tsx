@@ -1,0 +1,244 @@
+import { useEffect, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import toast from "react-hot-toast";
+import {
+  contentGroupKeys,
+  contentGroupsApi,
+  type ContentStrictness,
+  type CustomGroupSpec,
+} from "../../api/contentGroups";
+import { apiErrorDetail } from "../../utils/apiError";
+import ModalShell from "../common/ModalShell";
+
+const MAX_GROUPS = 20;
+const MAX_EXAMPLES = 50;
+const NEW_GROUP_SENTINEL = "__new__";
+
+interface Props {
+  datasetId: string;
+  imageIds: string[];
+  overlayClassName: string;
+  onClose: () => void;
+}
+
+/**
+ * Compact modal opened from `SelectionToolbar` ("Group examples") to add the currently
+ * selected gallery images to an existing custom content group or create a new one, with
+ * Save or Save & Regroup.
+ */
+export default function AddToContentGroupModal({
+  datasetId,
+  imageIds,
+  overlayClassName,
+  onClose,
+}: Props) {
+  const qc = useQueryClient();
+  const { data: cfg, isLoading } = useQuery({
+    queryKey: contentGroupKeys.customConfig(datasetId),
+    queryFn: () => contentGroupsApi.getCustomConfig(datasetId),
+  });
+
+  const [target, setTarget] = useState<string>(NEW_GROUP_SENTINEL);
+  const [newName, setNewName] = useState("");
+  const [newPhrases, setNewPhrases] = useState("");
+  const [seeded, setSeeded] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!cfg || seeded) return;
+    if (cfg.groups.length > 0) {
+      setTarget(cfg.groups[0].name);
+    } else {
+      setTarget(NEW_GROUP_SENTINEL);
+    }
+    setSeeded(true);
+  }, [cfg, seeded]);
+
+  const buildNextPayload = (): { groups: CustomGroupSpec[]; strictness: ContentStrictness; targetName: string } | null => {
+    const existing = cfg?.groups ?? [];
+    let groups: CustomGroupSpec[];
+    let targetName: string;
+
+    if (target === NEW_GROUP_SENTINEL) {
+      const cleaned = newName.trim();
+      if (!cleaned) {
+        setError("Enter a name for the new group.");
+        return null;
+      }
+      if (existing.length >= MAX_GROUPS) {
+        setError(`You can have at most ${MAX_GROUPS} custom groups.`);
+        return null;
+      }
+      if (existing.some((g) => g.name.toLowerCase() === cleaned.toLowerCase())) {
+        setError(`A group named "${cleaned}" already exists.`);
+        return null;
+      }
+      const phrases = newPhrases
+        .split(/[\n,]/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      targetName = cleaned;
+      groups = [
+        ...existing,
+        {
+          name: cleaned,
+          phrases,
+          example_image_ids: imageIds.slice(0, MAX_EXAMPLES),
+        },
+      ];
+    } else {
+      const idx = existing.findIndex((g) => g.name === target);
+      if (idx === -1) {
+        setError("Select a group.");
+        return null;
+      }
+      const prev = existing[idx];
+      const merged = [...new Set([...prev.example_image_ids, ...imageIds])].slice(0, MAX_EXAMPLES);
+      targetName = prev.name;
+      groups = existing.map((g, i) => (i === idx ? { ...g, example_image_ids: merged } : g));
+    }
+
+    const baseStrictness: ContentStrictness = cfg?.strictness ?? (groups.length === 1 ? "balanced" : "loose");
+    const strictness: ContentStrictness =
+      groups.length === 1 && baseStrictness === "off" ? "balanced" : baseStrictness;
+    setError(null);
+    return { groups, strictness, targetName };
+  };
+
+  const saveMutation = useMutation({
+    mutationFn: (payload: { groups: CustomGroupSpec[]; strictness: ContentStrictness; targetName: string }) =>
+      contentGroupsApi.saveCustomConfig({
+        dataset_id: datasetId,
+        groups: payload.groups,
+        strictness: payload.strictness,
+      }),
+    onSuccess: (nextCfg, vars) => {
+      qc.setQueryData(contentGroupKeys.customConfig(datasetId), nextCfg);
+      qc.invalidateQueries({ queryKey: contentGroupKeys.summary(datasetId) });
+      toast.success(`Added examples to "${vars.targetName}"`);
+      onClose();
+    },
+    onError: (err) => setError(apiErrorDetail(err, "Could not save custom group")),
+  });
+
+  const runMutation = useMutation({
+    mutationFn: (payload: { groups: CustomGroupSpec[]; strictness: ContentStrictness; targetName: string }) =>
+      contentGroupsApi.regroupCustom({
+        dataset_id: datasetId,
+        groups: payload.groups,
+        strictness: payload.strictness,
+      }),
+    onSuccess: (summary, vars) => {
+      qc.setQueryData(contentGroupKeys.summary(datasetId), summary);
+      qc.invalidateQueries({ queryKey: contentGroupKeys.customConfig(datasetId) });
+      qc.invalidateQueries({ queryKey: contentGroupKeys.groups() });
+      qc.invalidateQueries({ queryKey: ["images", datasetId] });
+      toast.success(`Updated "${vars.targetName}" and regrouped`);
+      onClose();
+    },
+    onError: (err) => setError(apiErrorDetail(err, "Could not regroup images")),
+  });
+
+  const pending = saveMutation.isPending || runMutation.isPending;
+
+  return (
+    <ModalShell
+      label="Add as group examples"
+      onClose={onClose}
+      closeOnBackdrop={!pending}
+      overlayClassName={overlayClassName}
+      className="card p-5 w-full max-w-md"
+      style={{ display: "flex", flexDirection: "column", gap: 12 }}
+    >
+      <div>
+        <h3 style={{ margin: 0, fontSize: 15, fontWeight: 600 }}>Add as group examples</h3>
+        <p style={{ margin: "3px 0 0", fontSize: 12.5, color: "var(--fg-mute)" }}>
+          Add {imageIds.length.toLocaleString()} selected {imageIds.length === 1 ? "image" : "images"} as example
+          {imageIds.length === 1 ? "" : "s"} for a custom content group (up to {MAX_EXAMPLES} per group).
+        </p>
+      </div>
+
+      {error && (
+        <div role="alert" style={{ fontSize: 12.5, color: "var(--bad)" }}>
+          {error}
+        </div>
+      )}
+
+      {isLoading ? (
+        <div style={{ fontSize: 13, color: "var(--fg-mute)" }}>Loading custom groups…</div>
+      ) : (
+        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12.5 }}>
+            <span style={{ color: "var(--fg-mute)" }}>Target group</span>
+            <select
+              className="select"
+              data-testid="add-examples-target"
+              value={target}
+              onChange={(e) => { setTarget(e.target.value); setError(null); }}
+            >
+              {(cfg?.groups ?? []).map((g) => (
+                <option key={g.name} value={g.name}>
+                  {g.name} ({g.example_image_ids.length} examples)
+                </option>
+              ))}
+              <option value={NEW_GROUP_SENTINEL}>+ New custom group…</option>
+            </select>
+          </label>
+
+          {target === NEW_GROUP_SENTINEL && (
+            <>
+              <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12.5 }}>
+                <span style={{ color: "var(--fg-mute)" }}>New group name</span>
+                <input
+                  className="input"
+                  data-testid="add-examples-new-name"
+                  placeholder="e.g. Characters"
+                  value={newName}
+                  onChange={(e) => setNewName(e.target.value)}
+                  maxLength={120}
+                />
+              </label>
+              <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12.5 }}>
+                <span style={{ color: "var(--fg-mute)" }}>CLIP match phrases (optional)</span>
+                <input
+                  className="input"
+                  placeholder="Optional visual phrases, comma-separated"
+                  value={newPhrases}
+                  onChange={(e) => setNewPhrases(e.target.value)}
+                />
+              </label>
+            </>
+          )}
+        </div>
+      )}
+
+      <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, paddingTop: 6, borderTop: "1px solid var(--line)" }}>
+        <button type="button" className="btn sm" onClick={onClose} disabled={pending}>Cancel</button>
+        <button
+          type="button"
+          className="btn sm"
+          data-testid="add-examples-save"
+          disabled={pending || isLoading}
+          onClick={() => {
+            const p = buildNextPayload();
+            if (p) saveMutation.mutate(p);
+          }}
+        >
+          {saveMutation.isPending ? "Saving…" : "Save"}
+        </button>
+        <button
+          type="button"
+          className="btn sm primary"
+          data-testid="add-examples-run"
+          disabled={pending || isLoading}
+          onClick={() => {
+            const p = buildNextPayload();
+            if (p) runMutation.mutate(p);
+          }}
+        >
+          {runMutation.isPending ? "Grouping…" : "Save & Regroup"}
+        </button>
+      </div>
+    </ModalShell>
+  );
+}

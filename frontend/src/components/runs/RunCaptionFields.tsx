@@ -17,7 +17,7 @@ import ModelPicker from "../providers/ModelPicker";
 const OPTION_ROWS: { key: keyof CaptionForm; label: string }[] = [
   { key: "stripRefusals", label: "Strip refusal phrases & identity guesses" },
   { key: "stripThinking", label: "Strip thinking blocks (<think>…</think> and reasoning preambles)" },
-  { key: "stripUnderscores", label: "Normalise underscores in prose (word_word → word word)" },
+  { key: "stripUnderscores", label: "Normalize underscores in prose (word_word → word word)" },
   { key: "stripHedges", label: "Strip hedging phrases (\"It appears to be…\" → \"…\")" },
   { key: "dedupeTags", label: "Merge redundant tags (drop \"tail\" when \"long tail\" present; tag styles only)" },
   { key: "saveBackup", label: "Save backup of previous caption to .caption.bak" },

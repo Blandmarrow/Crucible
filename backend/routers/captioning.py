@@ -73,9 +73,9 @@ def _failure_headline(
     parts: list[str] = []
     if timed_out:
         parts.append(
-            f"{timed_out} image(s) timed out — provider "
-            f"'{getattr(timeout_provider, 'name', '?')}' did not respond within its "
-            f"{getattr(timeout_provider, 'timeout_s', '?')}s timeout. "
+            f"{timed_out} image(s) timed out: provider "
+            f"'{getattr(timeout_provider, 'name', '?')}' did not respond within "
+            f"{getattr(timeout_provider, 'timeout_s', '?')}s. "
             "Raise Timeout in Settings \u2192 LLM Providers."
         )
     if rate_limited:
@@ -86,7 +86,7 @@ def _failure_headline(
         )
     if empty:
         sentence = (
-            f"{empty} image(s) came back empty — the model returned no caption text."
+            f"{empty} image(s) returned no caption text."
         )
         if empty_provider is not None:
             # Only a remote provider has a Max tokens setting; the advice is
@@ -95,8 +95,8 @@ def _failure_headline(
         parts.append(sentence)
     if stripped:
         parts.append(
-            f"{stripped} image(s) had their whole caption removed by post-processing "
-            "— turn off Strip thinking blocks or Strip refusals."
+            f"{stripped} image(s) had their entire caption removed by post-processing. "
+            "Try turning off Strip thinking blocks or Strip refusals."
         )
     return " ".join(parts) if parts else None
 

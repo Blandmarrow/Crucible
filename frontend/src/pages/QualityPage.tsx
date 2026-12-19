@@ -15,10 +15,15 @@ import { useJobStore } from "../store/jobStore";
 import StyleReferencePicker from "../components/quality/StyleReferencePicker";
 import { DINO_LAYER_LABELS } from "../constants/dinoLabels";
 import {
-  STYLE_MODES, STYLE_MODE_NOTE, DINO_LAYER_NOTE, styleModeLabel, normalizeDinoLayer,
+  STYLE_MODES, STYLE_MODE_NOTE, STYLE_MODE_TIP,
+  DINO_LAYER_NOTE, DINO_LAYER_TIP,
+  styleModeLabel, normalizeDinoLayer,
   describeEmbeddingGap, DEFAULT_DINO_LAYER, styleRunMessage, type StyleMode, type DinoLayerChoice,
 } from "../constants/styleModes";
 import { AESTHETIC_MODELS, aestheticModelLabel, type AestheticModel } from "../constants/aestheticModels";
+import HelpTip from "../components/common/HelpTip";
+import PageGuide from "../components/common/PageGuide";
+import { markOnboardingStep } from "../utils/onboarding";
 import { QUALITY_WORKFLOW_KEY, QUALITY_FILTERS_PREFIX } from "../constants/storage";
 import { loadPersisted, clearPersisted, datasetScopedKey } from "../utils/persistentState";
 import { invalidateDatasetContentScope } from "../constants/queryKeys";
@@ -260,13 +265,13 @@ const QUALITY_FILTERS_DEFAULTS: QualityFilters = {
 const SCORING_OPTIONS = [
   // No model in the label: the producer is a choice now, made in the sub-row
   // below the grid rather than baked into the checkbox's name.
-  { key: "aesthetic", label: "Aesthetic score", desc: "Learned aesthetic predictor (1–10). Trained on human ratings.", vram: "GPU · 2.1 GB" },
-  { key: "technical", label: "Technical · OpenCV", desc: "Blur, noise, near-uniform, color, saturation, brightness, pHash duplicates.", vram: "CPU only" },
-  { key: "watermark", label: "Watermark detection", desc: "CLIP zero-shot classification for text overlays and logos.", vram: "GPU · 2.1 GB" },
-  { key: "embeddings", label: "Style embeddings · CLIP", desc: "Required for the style-similarity workflow below.", vram: "GPU · 2.1 GB" },
-  { key: "dino", label: "DINOv2 embeddings", desc: "Object-aware embedding. Can be used alone or alongside CLIP for style similarity.", vram: "GPU · 1.2 GB" },
-  { key: "dino_layers", label: "DINOv2 per-layer embeds", desc: "Stores all 12 transformer layer CLS tokens. Enables per-layer style similarity.", vram: "GPU · 1.2 GB" },
-  { key: "nsfw", label: "NSFW detection · Marqo", desc: "ViT classifier (Marqo/nsfw-image-detection-384) — sets the is_nsfw quality flag.", vram: "GPU · 1.0 GB" },
+  { key: "aesthetic", label: "Aesthetic score", desc: "Rates visual appeal on a 1–10 scale.", vram: "GPU · 2.1 GB" },
+  { key: "technical", label: "Technical · OpenCV", desc: "Blur, noise, flat images, color, brightness, and near-duplicates.", vram: "CPU only" },
+  { key: "watermark", label: "Watermark detection", desc: "Flags text overlays and logos using CLIP.", vram: "GPU · 2.1 GB" },
+  { key: "embeddings", label: "Style embeddings · CLIP", desc: "Required for CLIP or blended style similarity.", vram: "GPU · 2.1 GB" },
+  { key: "dino", label: "DINOv2 embeddings", desc: "Object-aware embeddings for DINOv2 or blended style similarity.", vram: "GPU · 1.2 GB" },
+  { key: "dino_layers", label: "DINOv2 per-layer embeds", desc: "Stores all 12 layer vectors so you can choose a specific layer for style matching.", vram: "GPU · 1.2 GB" },
+  { key: "nsfw", label: "NSFW detection · Marqo", desc: "Flags explicit images using the Marqo NSFW classifier.", vram: "GPU · 1.0 GB" },
 ];
 
 export default function QualityPage() {
@@ -483,7 +488,11 @@ export default function QualityPage() {
         label: jobLabel.trim() || undefined,
       }),
     onSuccess: (data) => {
-      if (data.job_id) { setActiveJobId(data.job_id); toast.success("Quality scoring started"); }
+      if (data.job_id) {
+        markOnboardingStep("score");
+        setActiveJobId(data.job_id);
+        toast.success("Quality scoring started");
+      }
       // `{job_id: null}` when the scope matched nothing — the ordinary answer for
       // a re-score offer whose mismatch count raced to zero.
       else toast(data.message ?? "No images matched");
@@ -783,7 +792,10 @@ export default function QualityPage() {
       <div className="page-h">
         <div>
           <h1>Score images</h1>
-          <p>Run aesthetic, technical, watermark and embedding analysis on the dataset.</p>
+          <p>Run aesthetic, technical, watermark, and style analysis on this dataset.</p>
+        </div>
+        <div className="phactions">
+          <PageGuide page="quality" />
         </div>
       </div>
 
@@ -842,10 +854,7 @@ export default function QualityPage() {
             className="btn"
             onClick={() => scoreMutation.mutate({ onlyUnscored: true })}
             disabled={isRunning}
-            title={
-              "Runs the ticked checks only on images that are missing that check's " +
-              "result or are marked stale. Use it to finish a run that stopped partway."
-            }
+            title="Score only images missing results or marked stale"
           >
             Score what's missing
           </button>
@@ -898,8 +907,7 @@ export default function QualityPage() {
                 <div className="mr-name">Aesthetic model</div>
                 <div className="mr-desc">
                   {AESTHETIC_MODELS.find((m) => m.value === aestheticModel)?.desc}
-                  {" "}The two scales are <strong>not</strong> comparable — every score is
-                  stored with the model that made it.
+                  {" "}Scales are not directly comparable between models.
                 </div>
               </div>
               <select
@@ -939,11 +947,7 @@ export default function QualityPage() {
                   className="btn sm"
                   disabled={isRunning}
                   onClick={() => scoreMutation.mutate({ onlyMismatched: true })}
-                  title={
-                    `Re-scores only the ${mismatchedCount} image${mismatchedCount === 1 ? "" : "s"} ` +
-                    `in this scope scored by a different model. Never-scored images are not included — ` +
-                    `use Run scoring for those.`
-                  }
+                  title={`Re-score the ${mismatchedCount} image${mismatchedCount === 1 ? "" : "s"} scored by a different model (skips unscored images)`}
                 >
                   Re-score {mismatchedCount} with {AESTHETIC_MODELS.find((m) => m.value === aestheticModel)?.label}
                 </button>
@@ -988,8 +992,15 @@ export default function QualityPage() {
           <div style={{ padding: "4px 22px" }}>
             <div className="form-row">
               <div className="lbl-col">
-                <h4>Embedding model</h4>
-                <p>{STYLE_MODES.find((m) => m.value === embeddingType)?.desc} {STYLE_MODE_NOTE}</p>
+                <h4>
+                  Embedding model
+                  <HelpTip label="About style similarity modes" title="Style similarity modes">
+                    {STYLE_MODE_TIP}
+                  </HelpTip>
+                </h4>
+                <p>
+                  {`${STYLE_MODES.find((m) => m.value === embeddingType)?.desc ?? ""} ${STYLE_MODE_NOTE}`}
+                </p>
               </div>
               <div className="row-flex">
                 {STYLE_MODES.map((m) => (
@@ -1009,8 +1020,13 @@ export default function QualityPage() {
             {(embeddingType === "dino" || embeddingType === "combined") && externalRefFiles.length === 0 && (
               <div className="form-row">
                 <div className="lbl-col">
-                  <h4>DINOv2 layer</h4>
-                  <p>{DINO_LAYER_NOTE} <em>Final embedding</em> uses the <span className="mono">dino_embedding</span> column; every numbered layer, and <em>All layers</em>, require per-layer embeddings.</p>
+                  <h4>
+                    DINOv2 layer
+                    <HelpTip label="How to pick a DINOv2 layer" title="Choosing a DINOv2 layer">
+                      {DINO_LAYER_TIP}
+                    </HelpTip>
+                  </h4>
+                  <p>{DINO_LAYER_NOTE}</p>
                 </div>
                 <select
                   className="select"
@@ -1026,7 +1042,9 @@ export default function QualityPage() {
                   {/* A separate option from "Layer 12", not a relabelling of it: this
                       is the post-layernorm `dino_embedding` column, layer 12 is the
                       pre-layernorm `hidden_states[12]`. */}
-                  <option value="final">Final embedding — post-layernorm CLS token</option>
+                  <option value="final">
+                    Final embedding — normalized standard output
+                  </option>
                   <option value="all">{embeddingType === "combined" ? "All layers — Score CLIP + each DINOv2 layer individually" : "All layers — Score each layer individually"}</option>
                 </select>
               </div>
@@ -1069,7 +1087,7 @@ export default function QualityPage() {
             <div className="form-row">
               <div className="lbl-col">
                 <h4>Action</h4>
-                <p>Score writes <span className="mono">style_similarity_score</span> per image. CPU-only, runs immediately.</p>
+                <p>Updates each image's style match score on CPU right away.</p>
               </div>
               <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                 <button

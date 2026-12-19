@@ -117,7 +117,7 @@ export const SETTING_FIELD_LABELS: Record<SettingField, string> = {
   goal: "the goal",
   target_resolution: "the target resolution",
   caption_token_limit: "the caption token limit",
-  license: "the default licence",
+  license: "the default license",
 };
 
 export type ActionStatus = "pending" | "rejected" | "running" | "done" | "partial" | "failed" | "stale" | "undone";

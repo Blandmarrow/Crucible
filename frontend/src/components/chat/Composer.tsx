@@ -115,16 +115,23 @@ function BudgetLine({ budget, estimate, blockedReason, hasMeter }: {
   if (!budget) return <span style={style}>{estimate && !hasMeter ? `About ${estimate.toLocaleString()} tokens of context` : ""}</span>;
   if (!budget.billed) {
     return hasMeter
-      ? <span style={style}>A free provider, so no budget applies</span>
-      : <span style={style}>About {(estimate ?? 0).toLocaleString()} tokens of context · a free provider, so no budget applies</span>;
+      ? <span style={style}>Free provider (no token budget limit)</span>
+      : <span style={style}>About {(estimate ?? 0).toLocaleString()} tokens of context · free provider (no budget limit)</span>;
   }
   const line = `Up to ${budget.estimate.toLocaleString()} tokens · this chat ${budget.chat_used.toLocaleString()} of ${budget.chat_budget.toLocaleString()} · today ${budget.day_used.toLocaleString()} of ${budget.day_budget.toLocaleString()}`;
   if (budget.would_exceed) {
     return (
       <span role="alert" style={{ ...style, color: "var(--bad)" }} data-testid="chat-over-budget">
-        This send could pass a budget ({line}). Raise it in Settings → Analyst, or start a new chat.
+        This message could exceed your token budget ({line}). Raise the limit in Settings → Analyst, or start a new chat.
       </span>
     );
   }
-  return <span style={style} title="A billed provider: the most this send could use, and where the budgets stand">{line}</span>;
+  return (
+    <span
+      style={style}
+      title="Billed provider: max tokens for this message and current budget usage"
+    >
+      {line}
+    </span>
+  );
 }

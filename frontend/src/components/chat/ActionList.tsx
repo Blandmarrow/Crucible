@@ -16,7 +16,7 @@ import { encodeFilterLink } from "../../utils/filterLink";
 
 /** What a finished card says, by status. */
 const ENDED: Partial<Record<Action["status"], string>> = {
-  partial: "Done in part.",
+  partial: "Partially completed.",
   failed: "Failed.",
   stale: "Out of date: nothing was done.",
   undone: "Undone.",
@@ -324,14 +324,14 @@ function SnapshotPlan({ preview: p, picked }: { preview: ActionPreview; picked: 
     words = `A snapshot is taken first, so you can restore what it changes.${
       p.versioning_mode === "manual" ? " It reads every file first, so a large dataset waits on it." : ""}`;
   } else if (!p.changes_images) {
-    words = "No snapshot: it changes no image.";
+    words = "No snapshot needed (does not modify images).";
   } else if (p.undo) {
-    words = "No snapshot: once it has run, Undo on this card takes it back.";
+    words = "No snapshot needed. You can undo this action from this card after it runs.";
   } else if (replacing && p.versioning_mode === "off") {
     words = "No snapshot can be taken with versioning off, so the originals cannot be recovered.";
     warn = true;
   } else {
-    words = "No snapshot will be taken: turned off in Settings → Analyst.";
+    words = "No snapshot will be taken (disabled in Settings → Analyst).";
   }
   return (
     <div style={{ fontSize: 11.5, color: warn ? "var(--warn)" : "var(--fg-mute)" }} data-testid="action-snapshot-plan">
@@ -442,7 +442,7 @@ function SnapshotLine({ datasetId, versionId }: { datasetId: string; versionId: 
     <div style={{ display: "flex", gap: 8, alignItems: "center", color: "var(--fg-mute)" }} data-testid="action-snapshot">
       <span style={{ flex: 1, minWidth: 0 }}>
         {deleted
-          ? "Its snapshot has been deleted since."
+          ? "Its snapshot was deleted."
           : `Snapshot taken${version ? `: ${version.name || new Date(version.created_at).toLocaleString()}` : ""}. Restore it to undo.`}
       </span>
       {!deleted && (

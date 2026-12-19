@@ -11,6 +11,7 @@ import { NOTES_WARN_SHARE, notesTokens } from "../health/notesShare";
 import ToolCheck from "../providers/ToolCheck";
 import OtherModelsChecked from "../providers/OtherModelsChecked";
 import { TOOL_VERDICT } from "../providers/probeVerdicts";
+import HelpTip from "../common/HelpTip";
 
 const MIN_BUDGET = 1_000;
 const MAX_BUDGET = 2 ** 31 - 1;
@@ -24,8 +25,7 @@ export default function AnalystPanel() {
   return (
     <div className="panel-b" style={{ display: "flex", flexDirection: "column", gap: 24 }}>
       <p style={{ fontSize: 12.5, color: "var(--fg-mute)", margin: 0 }}>
-        The analyst is the chat on each dataset's Analyst page. It reads the dataset's findings, and
-        whatever else the settings below allow, and suggests what to do.
+        Configure token budgets, history limits, snapshots, and privacy defaults for each dataset's Analyst chat.
       </p>
       <Budgets />
       <NotesLimits />
@@ -33,30 +33,36 @@ export default function AnalystPanel() {
         field="analyst_local_history_chars"
         fallback={96_000}
         title="History for local providers"
-        text={<>
-          The most of the conversation so far a free provider is sent with each message, and the most a
-          reply's tool lookups may add, however large its model's context. More history means the analyst
-          remembers more of a long chat, and a local model takes longer over every message. A smaller
-          context holds it lower. With the context size unknown, up to 6,000 tokens are sent.
-        </>}
+        text={
+          <>
+            Max chat history sent to a free or local provider on each message.
+            <HelpTip label="About local history limit" title="Local history limit">
+              Caps both prior chat messages and tool lookups added during a reply. Larger limits keep
+              more context in long chats, but slow down local models. If the model's context size is
+              smaller or unknown, Crucible caps history lower (up to 6,000 tokens when unknown).
+            </HelpTip>
+          </>
+        }
       />
       <HistoryLimit
         field="analyst_billed_history_chars"
         fallback={24_000}
         title="History for billed providers"
-        text={<>
-          How much of the conversation so far a billed provider is sent with each message, and how much a
-          reply's tool lookups may add. More history means the analyst remembers more of a long chat, and
-          each message costs more.
-        </>}
+        text={
+          <>
+            Max chat history sent to a billed provider on each message.
+            <HelpTip label="About billed history limit" title="Billed history limit">
+              Caps both prior chat messages and tool lookups added during a reply. Higher limits
+              remember more of long conversations, at higher per-message token cost.
+            </HelpTip>
+          </>
+        }
       />
       <ActionSnapshots />
       <ProviderPrivacy />
       <div style={{ fontSize: 12, color: "var(--fg-mute)" }}>
-        <strong style={{ color: "var(--fg)" }}>Reasoning models need room.</strong> A model that thinks
-        before it answers spends its thinking from the same Max tokens as the reply. Gemini 2.5 Flash
-        stopped after two sentences at 1,024 and finished at 2,048. If replies end early with “cut off
-        at Max tokens”, raise the provider's Max tokens on the LLM Providers tab.
+        <strong style={{ color: "var(--fg)" }}>Tip for reasoning models:</strong>{" "}
+        Thinking tokens count against Max tokens. If replies cut off early, raise Max tokens on the LLM Providers tab.
       </div>
     </div>
   );
@@ -87,9 +93,12 @@ function Budgets() {
     <section>
       <h3 style={{ fontSize: 13, fontWeight: 600, margin: "0 0 4px" }}>Token budgets</h3>
       <p style={{ fontSize: 12, color: "var(--fg-mute)", margin: "0 0 10px" }}>
-        Only a billed provider meets these; a free one is never capped. Before each send Crucible adds
-        the context to a full-length reply, and refuses the send if that could pass either budget. A
-        deleted chat's tokens still count toward today.
+        Applies to billed providers only (free local servers are never capped).
+        <HelpTip label="How token budgets work" title="Token budgets">
+          Before sending a message, Crucible estimates the full request plus a max-length reply
+          and blocks the send if it would exceed either limit. Tokens from deleted chats still
+          count toward today's daily total.
+        </HelpTip>
       </p>
       <div style={{ display: "flex", gap: 16, flexWrap: "wrap", alignItems: "flex-end" }}>
         <div>
@@ -290,9 +299,12 @@ function ActionSnapshots() {
     <section>
       <h3 style={{ fontSize: 13, fontWeight: 600, margin: "0 0 4px" }}>Snapshots before actions</h3>
       <p style={{ fontSize: 12, color: "var(--fg-mute)", margin: "0 0 10px" }}>
-        A snapshot lets you restore what an analyst action changed, from the Versions page. It needs
-        versioning on, and each one adds a version. Off, actions run without one and work with
-        versioning off. Deleting duplicates always takes one, since it deletes files.
+        Save a restore point before confirmed analyst actions run (requires Versioning).
+        <HelpTip label="About action snapshots" title="Snapshots before actions">
+          When enabled, each confirmed action creates a snapshot you can restore from the Versions
+          page. When disabled, actions run even with Versioning turned off. Deleting duplicate files
+          always requires a snapshot.
+        </HelpTip>
       </p>
       <label htmlFor={`${uid}-snapshot`} style={{ display: "flex", gap: 6, alignItems: "center", fontSize: 12.5 }}>
         <input
@@ -372,20 +384,25 @@ function ProviderPrivacy() {
   const { data: providers, isLoading } = useQuery({ queryKey: ["providers"], queryFn: providersApi.list, staleTime: 30_000 });
   return (
     <section>
-      <h3 style={{ fontSize: 13, fontWeight: 600, margin: "0 0 4px" }}>What each provider may be sent</h3>
+      <h3 style={{ fontSize: 13, fontWeight: 600, margin: "0 0 4px" }}>
+        Default privacy and tools per provider
+      </h3>
       <p style={{ fontSize: 12, color: "var(--fg-mute)", margin: "0 0 10px" }}>
-        By default a billed provider gets numbers only, and a free one gets everything. A chat can make
-        its own choice under “What gets sent”; a chat that has not follows the boxes here. The default
-        comes from the provider's <em>billed</em> box, which overrides the guess from its address: a
-        paid service reached through a tunnel on <code style={{ fontSize: 11 }}>localhost</code> looks
-        local, so tick <em>billed</em> on it, or it is sent everything.
+        Billed providers default to summary numbers only; free providers default to full dataset details.
+        <HelpTip label="How provider privacy defaults work" title="Privacy defaults">
+          Individual chats can override these checkboxes under “What gets sent”. Defaults follow
+          each provider's Billed setting. If you reach a paid API through a localhost tunnel, mark
+          it Billed so it does not receive full dataset details by default.
+        </HelpTip>
       </p>
       <p style={{ fontSize: 12, color: "var(--fg-mute)", margin: "0 0 10px" }}>
-        <strong style={{ color: "var(--fg)" }}>Tools.</strong> A model that passes “Check tool support”
-        can look things up during a reply, such as the captions behind a finding, within what the boxes
-        allow. Each row checks the provider's default model; a chat on another model checks its own under
-        “What gets sent”. The check makes two short calls to the model; on a billed provider they count
-        toward today's budget. A model that has not passed it chats without tools.
+        <strong style={{ color: "var(--fg)" }}>Tools:</strong>{" "}
+        Models that pass “Check tool support” can inspect findings and captions during chat, within the checkboxes below.
+        <HelpTip label="How tool checks work" title="Tool support checks">
+          Each row tests the provider's default model. If a chat uses a different model, test it
+          under “What gets sent”. The check makes two short calls (counted toward today's budget on
+          billed providers). Unchecked models chat without tools.
+        </HelpTip>
       </p>
       {isLoading && <div style={{ fontSize: 12.5, color: "var(--fg-dim)" }}>Loading…</div>}
       {providers && providers.length === 0 && (

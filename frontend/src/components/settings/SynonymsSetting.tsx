@@ -116,7 +116,7 @@ export default function SynonymsSetting() {
             <a href="https://en-word.net/" target="_blank" rel="noreferrer" style={{ color: "var(--accent-text)" }}>
               Open English WordNet 2025
             </a>{" "}
-            (CC BY 4.0), derived from Princeton WordNet. The licence and notices are kept beside the
+            (CC BY 4.0), derived from Princeton WordNet. The license and notices are kept beside the
             installed file, and in <code>THIRD_PARTY_NOTICES.md</code>.
           </p>
         </div>

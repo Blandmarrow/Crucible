@@ -31,6 +31,7 @@ import { useOpenChatBeside } from "../hooks/useOpenChatBeside";
 import { MAX_ATTACHED, useChatStore } from "../store/chatStore";
 import { compareUrl, compareView, COMPARE_MAX } from "../utils/compare";
 import MenuButton from "../components/common/MenuButton";
+import HelpTip from "../components/common/HelpTip";
 import type { ContextMenuAction } from "../components/common/ContextMenu";
 import PromptPresetManager from "../components/caption/PromptPresetManager";
 import ResolutionPicker from "../components/caption/ResolutionPicker";
@@ -141,7 +142,7 @@ function DinoLayerBreakdown({ scores, storedLayer }: { scores: Record<string, nu
                     {stored && (
                       <span
                         style={{ marginLeft: 6, fontSize: 8, letterSpacing: "0.06em", textTransform: "uppercase", color: "var(--fg-dim)" }}
-                        title={`Layer ${storedLayer} is the value this dataset's run wrote to style_similarity_score — the score every other screen shows.`}
+                        title={`Layer ${storedLayer} is the stored style score shown across the app.`}
                       >
                         stored
                       </span>
@@ -160,9 +161,12 @@ function DinoLayerBreakdown({ scores, storedLayer }: { scores: Record<string, nu
             <span style={{ minWidth: 32 }} />
           </div>
           <p style={{ fontSize: 10, color: "var(--fg-dim)", margin: "4px 0 0", lineHeight: 1.4 }}>
-            Fixed 0–1 axis, so a bar means the same thing here as on the next image.
-            A layer's usefulness is not its raw score: the low layers score high on
-            almost everything, and the middle of the stack separates best.
+            Fixed 0–1 scale. Middle layers (5–7) separate styles best.
+            <HelpTip label="How to read per-layer bars" title="Reading per-layer scores">
+              Low layers score high on almost every image, so raw bar height does not tell you
+              which layer is best. Middle layers separate visual style best, while deeper layers
+              lean toward subject and framing.
+            </HelpTip>
           </p>
         </div>
       )}
@@ -2625,7 +2629,7 @@ export default function ImageDetailPage() {
               {image?.scores_stale === true && (
                 <span
                   className="badge-yellow flex items-center gap-1"
-                  title="This image was edited in place (resize, crop, upscale, LUT, or frame re-extraction) after it was scored. The scores and flags above describe pixels that no longer exist — re-run quality scoring to refresh them."
+                  title="Edited in place after scoring. Re-run quality scoring to refresh."
                 >
                   <AlertTriangle size={10} />Scores stale
                 </span>
@@ -3092,14 +3096,12 @@ export default function ImageDetailPage() {
 
                 {aiModelBlocked && (
                   <p className="text-xs text-bad">
-                    “{aiModel}” is not a captioning model — captioning cannot run while it is
-                    selected. A saved preset can carry one in; pick a model above.
+                    “{aiModel}” is not a valid captioning model. Pick a model above to run.
                   </p>
                 )}
                 {aiModelUnlisted && (
                   <p className="text-xs text-warn">
-                    “{aiModel}” is not in the current model list — the service may be offline, or
-                    the model may have been removed.
+                    “{aiModel}” is not currently available. Check that its service is running or pick another model.
                   </p>
                 )}
 

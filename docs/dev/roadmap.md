@@ -32,22 +32,24 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-19, user-chosen content groups implemented on feat/custom-content-groups)
+## Next session (updated 2026-12-19, PR 1 ready for merge on feat/ui-copy-and-onboarding)
 
-1. **Review & merge `feat/custom-content-groups`** (PR #280, Decision 22): user-chosen CLIP content
-   groups, pinnable Gallery filter, Selection bar **Group examples**, shared Auto/Custom
-   modal, lightweight Health overview, and the `docs/gallery.md` → `docs/image-detail.md`
-   split. Run a quick manual browser check with real CLIP phrases before merging to `main`.
-2. **Split `docs/dev/gallery/drag-drop.md` or `docs/dev/analyst/sending.md` first** when
+1. **Merge PR 1 on `feat/ui-copy-and-onboarding`**: temporary Before/After toggle removed
+   and review fixes applied for the `?` help popovers (`HelpTip`, `PageGuide`), US-English
+   UI/backend copy cleanup, and first-run checklist (`GettingStartedCard`); ready to open
+   PR, verify CI, and merge.
+2. **PR 2 (after PR 1 merges)**: rewrite `README.md` workflow and `docs/*.md` in batches
+   to match the finalized UI wording and consistent US-English voice (18 high-severity
+   files first, plus remaining user docs).
+3. **Split `docs/dev/gallery/drag-drop.md` or `docs/dev/analyst/sending.md` first** when
    next appending to either (`pending-splits.md`).
-3. **M7's Stage 3 stays next in Now**: dense features for prompt-free subject masks
+4. **M7's Stage 3 stays next in Now**: dense features for prompt-free subject masks
    (untested, no design; starts with the user).
-4. **Gemma 4 31B has no result** in batch F's trials: retry at a 32k context only with the
-   GPU free and the user's go, timing one request first.
-5. **The Windows job on `main` is advisory and slow**: #271's merge started run
-   50006541531; check `backend-tests-windows` directly if not already checked.
+5. **Gemma 4 31B has no result** in batch F's trials: retry at a 32k context only with the
+   GPU free and the user's go, timing one request first. (The advisory `backend-tests-windows`
+   run 50006541531 from #271 also remains to check if not already reviewed.)
 
-Earlier blocks: [roadmap-archive/handoff-2026-12-17.md](roadmap-archive/handoff-2026-12-17.md).
+Earlier blocks: [roadmap-archive/handoff-2026-12-19.md](roadmap-archive/handoff-2026-12-19.md).
 
 ## Now
 
@@ -216,8 +218,10 @@ Each line links the record that holds the full text.
 - Let look-for's "not this" lower an image's CLIP rank, not only shape the question; to
   measure before building, raised by the user on 2026-12-18
   ([details](roadmap-later.md#not-this-in-the-look-for-ranking)).
-- In-app onboarding guide (short first-run workflow checklist, optional sample dataset, and
-  on-demand per-feature walkthroughs), parked by the user on 2026-12-19
+- Interactive guided walkthrough and optional tiny bundled sample dataset (held back while
+  the first-run checklist, `?` per-feature mini-guides, and UI copy cleanup ship on
+  `feat/ui-copy-and-onboarding`, followed by the `docs/*.md` rewrite PR), parked by the
+  user on 2026-12-19
   ([details](roadmap-later.md#in-app-onboarding-guide-and-per-feature-walkthroughs)).
 - Low-friction install (Pinokio script, portable release without Node.js or Git, and
   Stability Matrix later), parked by the user on 2026-12-19
@@ -373,6 +377,9 @@ Each line links the record that holds the full text.
   surviving Auto regroups; shared Auto/Custom modal (`ContentGroupsModal` +
   `ExamplePickerPanel`), pinnable Gallery **Content group** filter, Selection bar **Group
   examples**, and Health overview updates. Topic file: `docs/dev/analyst/content-groups.md`.
+- **Handoff notes, 19 December 2026**: the Next session item for PR #280, closed when
+  `feat/custom-content-groups` merged to `main` (`8b050ce9`). Record:
+  [roadmap-archive/handoff-2026-12-19.md](roadmap-archive/handoff-2026-12-19.md).
 - **Executed doc splits** (2026-12-09): the history of every split carried out from
   `pending-splits.md`'s queue, moved out of that file when it went over budget. Record:
   [roadmap-archive/splits-executed.md](roadmap-archive/splits-executed.md), its splits

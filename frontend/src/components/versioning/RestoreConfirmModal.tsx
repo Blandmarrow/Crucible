@@ -121,8 +121,7 @@ export default function RestoreConfirmModal({ datasetId, version, onClose, onSuc
             background: "color-mix(in srgb, var(--warn) 10%, transparent)", border: "1px solid color-mix(in srgb, var(--warn) 30%, transparent)",
             borderRadius: "var(--r)", padding: "8px 10px",
           }}>
-            Files can only be restored if they were backed up to the object store. Files modified
-            outside this app, or before any snapshot was created, cannot be recovered.
+            Only files saved in version backups can be restored. Files changed outside Crucible or before your first snapshot cannot be recovered.
           </div>
 
           {isRunning && (

@@ -175,7 +175,7 @@ export default function PipelineStepCard({
               {([
                 { label: "Strip refusal phrases", key: "stripRefusals" as const },
                 { label: "Strip thinking blocks", key: "stripThinking" as const },
-                { label: "Normalise underscores (word_word → word word)", key: "stripUnderscores" as const },
+                { label: "Normalize underscores (word_word → word word)", key: "stripUnderscores" as const },
                 { label: "Strip hedging phrases", key: "stripHedges" as const },
                 { label: "Merge redundant tags (tag styles only)", key: "dedupeTags" as const },
               ] as { label: string; key: keyof StepConfig }[]).map((opt) => (

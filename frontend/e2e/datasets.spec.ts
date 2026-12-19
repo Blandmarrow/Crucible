@@ -92,7 +92,7 @@ test.describe('empty categories', () => {
     await page.route('**/api/v1/app-data/categories', (route) =>
       route.fulfill({ status: 200, contentType: 'text/html', body: '<!doctype html>' }))
     await page.goto('/datasets')
-    await expect(page.getByText(/Couldn't load your empty categories/)).toBeVisible({ timeout: 15_000 })
+    await expect(page.getByText(/Could not load empty categories/)).toBeVisible({ timeout: 15_000 })
   })
 
   test('renaming a category that has datasets moves them and declares nothing', async ({ page, request }) => {

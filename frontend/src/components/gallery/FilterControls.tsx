@@ -177,7 +177,7 @@ export function LabelsControl({
           border: "1px solid var(--line)", whiteSpace: "nowrap",
         }}
       >
-        Unlabelled
+        Unlabeled
       </button>
     </div>
   );

@@ -35,7 +35,7 @@ test('analyst chat: a label action runs at once, and Undo takes it back', async 
     await expect(card).toContainText(`Add the label "${LABEL}" to 1 image`)
     // A new label is named as one, and the card says Undo stands in for a snapshot.
     await expect(card.getByTestId('action-note')).toContainText('Creates the new label')
-    await expect(card.getByTestId('action-snapshot-plan')).toContainText('Undo on this card takes it back')
+    await expect(card.getByTestId('action-snapshot-plan')).toContainText('You can undo this action from this card')
     await expect(card.getByTestId('action-thumbnails').locator('img')).toHaveCount(1)
 
     // Inline: done when Confirm answers, with no job.

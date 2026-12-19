@@ -88,8 +88,7 @@ export default function LabelsBulkModal({
             </div>
 
             <p className="text-xs" style={{ color: "var(--fg-mute)" }}>
-              Adding a label an image already has changes nothing, and removing one it does not
-              have is equally harmless — this is safe to re-run.
+              Existing matching labels are left as-is, and missing labels are skipped.
             </p>
           </>
         )}

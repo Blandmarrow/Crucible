@@ -181,15 +181,14 @@ export default function ImportFolderModal({ datasets, initialDatasetId, onClose 
           </label>
           {includeVideos && (
             <p style={{ fontSize: 11.5, color: "var(--fg-mute)", marginBottom: 18, paddingLeft: 22 }}>
-              Videos are imported as sources, not gallery images, and always land flat —
-              subfolder and folder structure apply to images only.
+              Videos are stored as sources (not gallery images) and ignore subfolder structure.
             </p>
           )}
           <div style={{ marginBottom: 18 }}>
             <ProvenanceFields
               value={provenance}
               onChange={setProvenance}
-              note="Applied to every imported image, overriding anything read from a {stem}.json scraper sidecar or the file's EXIF. Leave blank to use those, then the dataset default."
+              note="Applies to all imported images, overriding JSON sidecars and EXIF. Leave blank to fall back to those, then the dataset default."
               customLicenses={customLicenses}
             />
           </div>

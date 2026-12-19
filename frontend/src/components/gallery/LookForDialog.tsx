@@ -135,9 +135,7 @@ export default function LookForDialog({ datasetId, selectedIds, filterParams, in
             <ScanSearch size={16} /> Look for…
           </h4>
           <p className="text-sm text-fg-dim" style={{ margin: 0 }}>
-            Asks a vision model whether each image shows what you describe. A trial on{" "}
-            {LOOK_FOR_TRIAL} images comes first, the likeliest where CLIP can order them, so you
-            can reword before the rest.
+            Ask a vision model whether each image matches your description. Runs a {LOOK_FOR_TRIAL}-image trial first (prioritized with CLIP when available) so you can refine the wording before checking the rest.
           </p>
 
           <label className="block text-sm space-y-1">
@@ -293,7 +291,7 @@ function RunView({ datasetId, runId, jobId, setJobId, onReword, onBack, onClose 
       setJobId(data.job_id);
       qc.invalidateQueries({ queryKey: lookForKeys.all(datasetId) });
     },
-    onError: (err) => toast.error(apiErrorDetail(err, "The rest could not start.")),
+    onError: (err) => toast.error(apiErrorDetail(err, "Could not start the remaining images.")),
   });
   const remove = useMutation({
     mutationFn: () => lookForApi.remove(runId),
@@ -387,7 +385,9 @@ function RunView({ datasetId, runId, jobId, setJobId, onReword, onBack, onClose 
         <button className="btn-ghost btn-sm" onClick={onBack}>All runs</button>
         <button className="btn-secondary" onClick={() => onReword(run)} disabled={busy} data-testid="look-for-reword">Reword</button>
         {run.no > 0 && !busy && (
-          <button className="btn-secondary" onClick={() => open("no")}>Open the noes</button>
+          <button className="btn-secondary" onClick={() => open("no")}>
+            Open non-matches
+          </button>
         )}
         {run.yes > 0 && (
           <button className="btn-secondary" onClick={() => open("yes")} data-testid="look-for-open">Open in gallery</button>
@@ -420,11 +420,15 @@ function AddLabel({ datasetId, run }: { datasetId: string; run: LookForRun }) {
   const label = useMutation({
     mutationFn: () => lookForApi.label(run.id, name.trim()),
     onSuccess: (data) => {
-      toast.success(`${data.created ? "Made the label" : "Labelled"} "${data.name}": ${plural(data.added, "image")} newly labelled`);
+      toast.success(
+        data.created
+          ? `Created label "${data.name}" and applied to ${plural(data.added, "image")}`
+          : `Applied label "${data.name}" to ${plural(data.added, "image")}`,
+      );
       invalidateLabelScope(qc);
       qc.invalidateQueries({ queryKey: ["images", datasetId] });
     },
-    onError: (err) => toast.error(apiErrorDetail(err, "The label could not be added.")),
+    onError: (err) => toast.error(apiErrorDetail(err, "Could not apply the label.")),
   });
   const listId = `look-for-labels-${run.id}`;
   return (

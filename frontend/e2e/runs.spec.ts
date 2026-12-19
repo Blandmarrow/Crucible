@@ -56,7 +56,7 @@ test('a run fills the blueprint, generates and exports in one press', async ({ p
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'crucible-e2e-run-'))
 
   await page.goto(`/datasets/${ds.id}/runs`)
-  await expect(page.getByText('This plan has a blueprint', { exact: false })).toBeVisible()
+  await expect(page.getByText('Blueprint active:', { exact: false })).toBeVisible()
   await page.getByRole('checkbox', { name: 'Score', exact: true }).uncheck()
   await page.getByRole('checkbox', { name: 'Export', exact: true }).check()
   // "Fill from the Export page" copies what that page saved in this browser.
@@ -115,14 +115,14 @@ test('a recipe saves, loads back to the same run, and exports without local path
   const recipeName = `e2e recipe ${Date.now()}`
 
   await page.goto(`/datasets/${ds.id}/runs`)
-  await expect(page.getByText('This plan has a blueprint', { exact: false })).toBeVisible()
+  await expect(page.getByText('Blueprint active:', { exact: false })).toBeVisible()
   // Away from the defaults in every section the form converts.
   await page.getByRole('checkbox', { name: 'Snapshot the dataset' }).check()
   await page.getByRole('checkbox', { name: 'Gate', exact: true }).check()
   await page.getByPlaceholder('Base folder (optional)').fill('gen/base')
   await page.locator('select').filter({ hasText: 'LAION' }).selectOption('v2_5')
   await page.getByRole('checkbox', { name: 'Repeat until every folder is full' }).check()
-  await page.getByLabel('Most passes').fill('3')
+  await page.getByLabel('Max passes').fill('3')
   await page.getByRole('checkbox', { name: 'Export', exact: true }).check()
   await page.getByPlaceholder('Output folder (absolute path)').fill(outDir)
   await page.getByRole('button', { name: 'Custom', exact: true }).click()
@@ -186,7 +186,7 @@ test('a dry run reports the first pass and writes nothing', async ({ page, reque
   expect(r.status(), await r.text()).toBe(200)
 
   await page.goto(`/datasets/${ds.id}/runs`)
-  await expect(page.getByText('This plan has a blueprint', { exact: false })).toBeVisible()
+  await expect(page.getByText('Blueprint active:', { exact: false })).toBeVisible()
   await page.getByRole('checkbox', { name: 'Score', exact: true }).uncheck()
   await page.getByRole('button', { name: 'Dry run' }).click()
 
@@ -196,7 +196,7 @@ test('a dry run reports the first pass and writes nothing', async ({ page, reque
   await expect(report.getByText('knights/iron_knight: 0 of 1 kept', { exact: false })).toBeVisible()
   // Changing the form marks the report stale.
   await page.getByPlaceholder('Run name (optional)').fill('changed')
-  await expect(report.getByText('The form has changed since', { exact: false })).toBeVisible()
+  await expect(report.getByText('Form changed', { exact: false })).toBeVisible()
 
   const runs = await (await request.get('/api/v1/runs/', { params: { dataset_id: ds.id } })).json()
   expect(runs).toEqual([])
@@ -258,13 +258,13 @@ test('a repeating run stops after the pass that fills every folder', async ({ pa
   expect(r.status(), await r.text()).toBe(200)
 
   await page.goto(`/datasets/${ds.id}/runs`)
-  await expect(page.getByText('This plan has a blueprint', { exact: false })).toBeVisible()
+  await expect(page.getByText('Blueprint active:', { exact: false })).toBeVisible()
   await page.getByRole('checkbox', { name: 'Score', exact: true }).uncheck()
   // The snapshot (M6 §6) is a head stage: once, before the first pass. Versioning is
   // off on a fresh install, so it is skipped with a note and the run goes on.
   await page.getByRole('checkbox', { name: 'Snapshot the dataset' }).check()
   await page.getByRole('checkbox', { name: 'Repeat until every folder is full' }).check()
-  await expect(page.getByLabel('Most passes')).toHaveValue('5')
+  await expect(page.getByLabel('Max passes')).toHaveValue('5')
   await page.getByPlaceholder('Run name (optional)').fill('e2e loop')
   await page.getByRole('button', { name: 'Start run' }).click()
 
@@ -317,13 +317,13 @@ test('a run stopped by its image cap carries on once the cap is raised', async (
 
   await page.goto(`/datasets/${ds.id}/runs`)
   const history = page.locator('.panel', { hasText: 'Past runs' })
-  await history.getByRole('button', { name: 'Raise caps and continue' }).click({ timeout: 60_000 })
-  const dialog = page.getByRole('dialog', { name: 'Raise the caps and carry on' })
+  await history.getByRole('button', { name: 'Raise limits and resume' }).click({ timeout: 60_000 })
+  const dialog = page.getByRole('dialog', { name: 'Raise limits and resume' })
   await expect(dialog.getByText('(stopped the run)')).toBeVisible()
-  await dialog.getByLabel('Most images').fill('2')
-  await dialog.getByLabel('Most images').blur()
-  await dialog.getByRole('button', { name: 'Carry on' }).click()
-  await expect(page.getByText('The run carries on')).toBeVisible()
+  await dialog.getByLabel('Max images').fill('2')
+  await dialog.getByLabel('Max images').blur()
+  await dialog.getByRole('button', { name: 'Resume' }).click()
+  await expect(page.getByText('Run resumed')).toBeVisible()
 
   // The past run already read "completed" before it carried on, so wait on the outcome.
   const listRuns = async () => (await request.get('/api/v1/runs/', { params: { dataset_id: ds.id } })).json()
@@ -353,7 +353,7 @@ test('a run started elsewhere shows up on an open Runs page without a reload', a
   expect(r.status(), await r.text()).toBe(200)
 
   await page.goto(`/datasets/${ds.id}/runs`)
-  await expect(page.getByText('This plan has a blueprint', { exact: false })).toBeVisible()
+  await expect(page.getByText('Blueprint active:', { exact: false })).toBeVisible()
 
   // Started over the API, as another tab or device would: the page's own Start is not used.
   r = await request.post('/api/v1/runs/', {

@@ -106,8 +106,7 @@ export default function RewriteModal({ planId, onClose }: Props) {
         ) : (
           <>
             <p style={{ fontSize: 12, color: "var(--fg-mute)", margin: 0 }}>
-              An LLM rewrites the pending and failed template prompts of scenarios that opted in.
-              Rewritten prompts replace the template text on those rows.
+              Rewrites pending and failed template prompts for enabled scenarios, replacing the template text on those rows.
             </p>
             <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
               <label style={{ fontSize: 12, color: "var(--fg-mute)" }}>Provider</label>
@@ -163,7 +162,7 @@ export default function RewriteModal({ planId, onClose }: Props) {
               <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
                 <JobProgressBar message={job?.message || "Rewriting…"} percent={Math.max(0, job?.percent ?? 0)} />
                 <span style={{ fontSize: 11, color: "var(--fg-dim)" }}>
-                  You can close this window. A toast says when the rewrite is done.
+                  You can close this window; a notification will appear when rewriting finishes.
                 </span>
               </div>
             )}

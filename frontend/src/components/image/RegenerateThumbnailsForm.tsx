@@ -93,10 +93,7 @@ export default function RegenerateThumbnailsForm({
   return (
     <div className="space-y-4">
       <p className="text-sm" style={{ color: "var(--fg-mute)" }}>
-        Re-cuts the preview thumbnail for every image in the scope above. Use this
-        when an upscale, LUT, crop or re-extraction run reported that some previews
-        are out of date — the images themselves are already correct, only the small
-        preview the gallery draws is stale.
+        Regenerates gallery preview thumbnails for the selected scope without modifying the original images.
       </p>
 
       {running && jobProgress && (

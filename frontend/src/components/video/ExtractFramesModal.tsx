@@ -368,11 +368,14 @@ export default function ExtractFramesModal({ datasetId, videos, onClose }: Props
 
         <div className="panel-b" style={{ display: "flex", flexDirection: "column", gap: 10, overflowY: "auto" }}>
           <div style={{ fontSize: 12, color: "var(--fg-mute)" }}>
-            {batch
-              ? <>Previewing <b>{primary.filename}</b> — these settings apply to all {videos.length} videos.
-                The crop, deinterlacer and trim shown are this video's; each is written to the whole
-                batch only if you change it here, and otherwise every video keeps its own.</>
-              : <span className="mono">{primary.filename}</span>}
+            {batch ? (
+              <>
+                Previewing <b>{primary.filename}</b> (applying to all {videos.length} videos). Unchanged
+                crop, deinterlacer, and trim settings stay per-video.
+              </>
+            ) : (
+              <span className="mono">{primary.filename}</span>
+            )}
           </div>
 
           {/* Deliberately **not** a view swap on `liveJobs.size > 0`:
@@ -399,10 +402,7 @@ export default function ExtractFramesModal({ datasetId, videos, onClose }: Props
                   their own route, so the warnings below survive this. */}
               {!probe && !probeQuery.isPending && (
                 <p style={{ fontSize: 11.5, color: "var(--warn)", margin: 0 }}>
-                  This video could not be sampled, so there is no crop preview, no detected
-                  matte and no interlace or telecine warning. Extraction does not need any of
-                  them — it will run with whatever crop, deinterlacer and trims are already
-                  stored on the video.
+                  Could not sample preview frames. Extraction will still run using this video's saved crop, deinterlacer, and trim settings.
                 </p>
               )}
 
@@ -501,10 +501,7 @@ export default function ExtractFramesModal({ datasetId, videos, onClose }: Props
                 />
                 {trimInvalid && (
                   <p style={{ fontSize: 11.5, color: "var(--warn)", margin: "4px 0 0" }}>
-                    The trims saved on this video — {formatDuration(trimStart)} off the head and{" "}
-                    {formatDuration(trimEnd)} off the tail — cover its whole measured length of{" "}
-                    {formatDuration(durationMs)}, so there is nothing left to extract from.
-                    Extraction will be refused until one of them is reduced.
+                    Trim start ({formatDuration(trimStart)}) and end ({formatDuration(trimEnd)}) cover the full {formatDuration(durationMs)} video. Reduce either trim to extract frames.
                   </p>
                 )}
               </div>
@@ -518,7 +515,9 @@ export default function ExtractFramesModal({ datasetId, videos, onClose }: Props
                   {/* Honest about the limit: telecine is detected, never corrected
                       — only bwdif ships, and it is not an inverse pulldown. */}
                   {probe.telecine && (
-                    <span>Telecine (3:2 pulldown) detected. It is <b>not</b> corrected — only bwdif ships, so expect some duplicated frames.</span>
+                    <span>
+                      Telecine (3:2 pulldown) detected. Automatic inverse telecine is not available, so expect some duplicated frames.
+                    </span>
                   )}
                   {probe.samples_failed > 0 && <span>{probe.samples_failed} sample(s) failed to decode.</span>}
                   {probe.truncated && <span>The file appears truncated — the tail may not decode.</span>}

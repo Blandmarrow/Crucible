@@ -95,8 +95,8 @@ export default function StyleMatchPanel({ score, stale, distribution, datasetId,
       {pct === null && distribution && (
         <p style={{ fontSize: 11, color: "var(--fg-dim)", margin: "6px 0 0", lineHeight: 1.4 }}>
           {distribution.scored <= 1
-            ? "Only this image is scored, so there is nothing to rank it against — the raw cosine is all this number can mean."
-            : "Every scored image in this dataset has the same score, so a ranking would be meaningless."}
+            ? "Only one image is scored, so no relative rank is available yet."
+            : "All scored images have the same score, so no relative rank applies."}
         </p>
       )}
 
@@ -115,15 +115,13 @@ export default function StyleMatchPanel({ score, stale, distribution, datasetId,
             {run.updated_at && ` · scored ${formatTimeAgo(run.updated_at)}`}
           </>
         ) : (
-          <>Scored, but the run details were not recorded — these scores predate run tracking, or were copied from another dataset.</>
+          "Run details unavailable (older score or copied from another dataset)."
         )}
       </div>
 
       {run?.scoped_image_count != null && isPartialScopeRun(distribution) && (
         <p style={{ fontSize: 11, color: "var(--warn)", margin: "6px 0 0", lineHeight: 1.4 }}>
-          That run covered only {run.scoped_image_count} selected image
-          {run.scoped_image_count === 1 ? "" : "s"}. The rest of this dataset still carries scores from an
-          earlier run, so the percentile above mixes two runs and may not be comparable.
+          Last run scored only {run.scoped_image_count} selected image{run.scoped_image_count === 1 ? "" : "s"}. Other images still hold older scores, so ranks may not be comparable.
         </p>
       )}
 
@@ -142,9 +140,7 @@ export default function StyleMatchPanel({ score, stale, distribution, datasetId,
                 border: refId === imageId ? "2px solid var(--accent)" : "1px solid var(--line-2)",
                 background: "var(--surface-2)", flexShrink: 0,
               }}
-              title={refId === imageId
-                ? "This image was one of the references — a reference scores near 1.0 against its own centroid, so its high match is expected."
-                : "Open this reference image"}
+              title={refId === imageId ? "This image was used as a reference, so its high score is expected." : "Open this reference image"}
               onClick={(e) => { e.stopPropagation(); onOpenImage(refId); }}
               disabled={!datasetId}
             >

@@ -349,9 +349,8 @@ def telecine_from_series(
     if r < TELECINE_MIN_AUTOCORR:
         return False, None
     return True, (
-        "3:2 pulldown (telecine) detected — this source is film shot at 24 fps. "
-        "Deinterlacing will work but an inverse-telecine pass would be cleaner; "
-        "this build ships bwdif only."
+        "3:2 pulldown (telecine) detected (24 fps film source). "
+        "Deinterlacing will run, though automatic inverse telecine is not available so some frames may duplicate."
     )
 
 

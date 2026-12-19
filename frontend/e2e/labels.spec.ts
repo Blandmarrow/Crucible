@@ -69,10 +69,10 @@ test('create a label, bulk-apply it, filter by it, then toggle it off with the h
   // text entry to the detail view's hotkeys, and this list stays open across toggles.
   await expect(panel.getByRole('textbox')).not.toBeFocused()
 
-  await panel.getByRole('button', { name: 'Unlabelled' }).click()
+  await panel.getByRole('button', { name: 'Unlabeled' }).click()
   await expect(page.getByTestId('gallery-tile')).toHaveCount(1)
 
-  await panel.getByRole('button', { name: 'Unlabelled' }).click()
+  await panel.getByRole('button', { name: 'Unlabeled' }).click()
   await panel.getByRole('checkbox', { name: new RegExp(name) }).check()
   await expect(page.getByTestId('gallery-tile')).toHaveCount(1)
 
@@ -238,16 +238,16 @@ test('recolouring a label sticks, and its Custom input follows the new colour', 
   // carries its own palette and a "Custom colour" input whose accessible name is
   // a *substring* of the row's "Custom colour for {name}".
   const row = page.getByRole('listitem').filter({ hasText: name })
-  const trigger = row.getByRole('button', { name: `Change ${name} colour` })
+  const trigger = row.getByRole('button', { name: `Change ${name} color` })
 
   await trigger.click()
-  await row.getByRole('button', { name: 'Colour #22c55e' }).click()
+  await row.getByRole('button', { name: 'Color #22c55e' }).click()
   await expect(trigger).toHaveCSS('background-color', 'rgb(34, 197, 94)')
 
   // Reopen. This is the assertion that fails loudly on the unfixed build — the
   // draft still held the colour the row was created with — and it is timing-free.
   await trigger.click()
-  const custom = row.getByLabel(`Custom colour for ${name}`)
+  const custom = row.getByLabel(`Custom color for ${name}`)
   await expect(custom).toHaveValue('#22c55e')
 
   // Never `click()` a colour input: that opens the browser's own picker, which

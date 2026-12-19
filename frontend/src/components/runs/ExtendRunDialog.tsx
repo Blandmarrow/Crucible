@@ -10,10 +10,10 @@ const clampInt = (lo: number, hi: number) => (n: number) => Math.min(hi, Math.ma
 
 /** The loop's caps, by the key the run records for the one that stopped it. */
 const CAPS: { cap: string; field: keyof RunLoopSettings; label: string; hi: number }[] = [
-  { cap: "passes", field: "max_passes", label: "Most passes", hi: 50 },
-  { cap: "images", field: "max_images", label: "Most images", hi: 100000 },
-  { cap: "minutes", field: "max_minutes", label: "Most minutes", hi: 10080 },
-  { cap: "paid_calls", field: "max_paid_calls", label: "Most paid LLM calls", hi: 1000000 },
+  { cap: "passes", field: "max_passes", label: "Max passes", hi: 50 },
+  { cap: "images", field: "max_images", label: "Max images", hi: 100000 },
+  { cap: "minutes", field: "max_minutes", label: "Max runtime (min)", hi: 10080 },
+  { cap: "paid_calls", field: "max_paid_calls", label: "Max paid LLM calls", hi: 1000000 },
 ];
 
 /**
@@ -32,16 +32,18 @@ export default function ExtendRunDialog({ run, onClose, onDone }: { run: Run; on
 
   const extend = useMutation({
     mutationFn: () => runsApi.extend(run.id, caps),
-    onSuccess: () => { toast.success("The run carries on"); onDone(); },
-    onError: (err) => toast.error(apiErrorDetail(err, "The run could not carry on")),
+    onSuccess: () => {
+      toast.success("Run resumed");
+      onDone();
+    },
+    onError: (err) => toast.error(apiErrorDetail(err, "Could not resume run")),
   });
 
   return (
-    <ModalShell label="Raise the caps and carry on" onClose={onClose} closeOnBackdrop>
-      <h3 style={{ marginTop: 0 }}>Raise the caps and carry on</h3>
+    <ModalShell label="Raise limits and resume" onClose={onClose} closeOnBackdrop>
+      <h3 style={{ marginTop: 0 }}>Raise limits and resume</h3>
       <p style={{ fontSize: 12.5, color: "var(--fg-mute)" }}>
-        Stopped: {run.outcome?.reason ?? "a cap was reached"}. The run adds another pass for the folders still short,
-        then captions and exports again. Captions go only to the new images. What it has used so far still counts.
+        Stopped: {run.outcome?.reason ?? "a limit was reached"}. Resuming runs another pass for incomplete folders, captions only new images, and re-exports. Usage so far still counts toward these limits.
       </p>
       <div style={{ display: "grid", gridTemplateColumns: "auto 120px", gap: "8px 14px", alignItems: "center", margin: "12px 0" }}>
         {shown.map((c) => (
@@ -56,10 +58,10 @@ export default function ExtendRunDialog({ run, onClose, onDone }: { run: Run; on
         ))}
       </div>
       <div className="row-flex" style={{ gap: 10, justifyContent: "flex-end" }}>
-        {!raised && <span style={{ fontSize: 12, color: "var(--fg-mute)" }}>Raise the cap that stopped the run.</span>}
+        {!raised && <span style={{ fontSize: 12, color: "var(--fg-mute)" }}>Raise the limit that stopped this run.</span>}
         <button className="btn ghost" onClick={onClose}>Cancel</button>
         <button className="btn primary" disabled={!raised || extend.isPending} onClick={() => extend.mutate()}>
-          {extend.isPending ? "Starting…" : "Carry on"}
+          {extend.isPending ? "Starting…" : "Resume"}
         </button>
       </div>
     </ModalShell>

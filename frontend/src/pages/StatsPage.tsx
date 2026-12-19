@@ -12,6 +12,7 @@ import type { ScoreValues } from "../api/datasets";
 import { settingsApi, type Thresholds } from "../api/settings";
 import { OTHER_LICENSES_KEY, licenseInfo } from "../constants/licenses";
 import { aestheticModelLabel } from "../constants/aestheticModels";
+import PageGuide from "../components/common/PageGuide";
 import LicenseBadge from "../components/common/LicenseBadge";
 import { useJobStore } from "../store/jobStore";
 import { STATS_FILTERS_PREFIX } from "../constants/storage";
@@ -1178,6 +1179,7 @@ export default function StatsPage() {
           <button className="icon-btn" title="Display settings" onClick={() => setDrawerOpen(true)}>
             <Settings size={15} />
           </button>
+          <PageGuide page="stats" />
           {subfolders.length > 0 && (
             <select
               className="select"
@@ -1614,7 +1616,12 @@ export default function StatsPage() {
             {(show("detections", "det_score") || show("detections", "det_coverage")) && (
               <div style={{ display: "grid", gridTemplateColumns: show("detections", "det_score") && show("detections", "det_coverage") ? "1fr 1fr" : "1fr", gap: 10, marginBottom: 14 }}>
                 {show("detections", "det_score") && (
-                  <HistPanel title="Detection score" subtitle="Confidence · &ldquo;unscored&rdquo; = manual rows · click to browse" entries={detScoreData} onBarClick={open("Detection score")} />
+                  <HistPanel
+                    title="Detection score"
+                    subtitle='Confidence · "unscored" = manual boxes · click to browse'
+                    entries={detScoreData}
+                    onBarClick={open("Detection score")}
+                  />
                 )}
                 {show("detections", "det_coverage") && (
                   <HistPanel title="Mask coverage" subtitle="Approx. % of image covered · &lt;2% or &gt;95% often flag bad masks" entries={detCoverageData} onBarClick={open("Mask coverage")} />

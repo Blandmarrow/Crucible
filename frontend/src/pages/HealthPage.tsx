@@ -20,6 +20,7 @@ import { SEVERITIES, SEVERITY_COLOR, SEVERITY_GROUP, SEVERITY_HINT } from "../co
 import { useFindingActions } from "../components/health/useFindingActions";
 import { useHealthReport } from "../components/health/useHealthReport";
 import { useOpenChatBeside } from "../hooks/useOpenChatBeside";
+import PageGuide from "../components/common/PageGuide";
 
 /** The Health page (M12): what Crucible finds wrong with a dataset, with no AI.
  *  The body is keyed on the dataset so its drafts, filter, open cards and dialogs reset
@@ -57,9 +58,10 @@ function HealthBody({ datasetId }: { datasetId: string }) {
         <div className="page-h" style={{ marginBottom: 0 }}>
           <div>
             <h1>Health</h1>
-            <p>What Crucible finds in this dataset by itself, with no AI. Dismiss what you mean to keep.</p>
+            <p>Automatic checks on this dataset, without AI. Dismiss findings you want to keep.</p>
           </div>
           <div className="phactions">
+            <PageGuide page="health" />
             {report && (
               <span style={{ fontSize: 12, color: "var(--fg-mute)" }} title={new Date(report.computed_at).toLocaleString()}>
                 Checked {formatTimeAgo(report.computed_at)}
@@ -237,7 +239,8 @@ function DismissedList({ report, datasetId, onChange }: { report: HealthReport; 
               <span style={{ flex: 1 }}>
                 <strong style={{ fontWeight: 500 }}>{f.title}</strong> · {f.count.toLocaleString()}
                 <span style={{ color: "var(--fg-mute)" }}>
-                  {" "}— “{f.dismissal?.reason}”{f.dismissal?.permanent ? " (for good)" : ""}
+                  {" "}— “{f.dismissal?.reason}”
+                  {f.dismissal?.permanent ? " (permanent)" : ""}
                 </span>
               </span>
               {f.dismissal && (

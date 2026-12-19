@@ -277,7 +277,7 @@ test('a failed probe still reaches step 2, and says what is missing', async ({ p
   await page.getByRole('button', { name: 'Extract frames' }).click()
   const dialog = page.getByRole('dialog', { name: 'Extract frames' })
 
-  await expect(dialog.getByText(/could not be sampled/)).toBeVisible()
+  await expect(dialog.getByText(/Could not sample preview frames/)).toBeVisible()
   const next = dialog.getByRole('button', { name: 'Next' })
   await expect(next).toBeEnabled()
   await next.click()
@@ -606,7 +606,7 @@ test('the import modal sends include_videos when the box is ticked', async ({ pa
   await expect(dialog.getByText(/land flat/)).toHaveCount(0)
   await include.check()
   // The explanatory paragraph is the only visible consequence of ticking it.
-  await expect(dialog.getByText(/land flat/)).toBeVisible()
+  await expect(dialog.getByText(/ignore subfolder structure/)).toBeVisible()
 
   await dialog.getByRole('textbox').first().fill(path.join(os.tmpdir(), 'e2e-import-source'))
   await dialog.getByRole('button', { name: 'Import' }).click()

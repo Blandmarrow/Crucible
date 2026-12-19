@@ -15,6 +15,10 @@ export const LEGACY_IMPORT_MARKER_KEY = "crucible-legacy-import-v1"; // JSON: wh
 // "dark" | "light" | "system" (absent = dark). The inline script in index.html
 // reads this same literal before first paint, so a rename must change both.
 export const THEME_KEY = "crucible-theme";
+// First-run workflow checklist on DatasetsPage ("true" when dismissed).
+export const ONBOARDING_DISMISSED_KEY = "onboarding-checklist-dismissed";
+// JSON string[] of completed workflow checklist steps that have no Dataset summary counter ("score" | "export").
+export const ONBOARDING_DONE_STEPS_KEY = "onboarding-done-steps";
 
 import { SORT_OPTIONS } from "./galleryOptions";
 

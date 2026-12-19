@@ -20,7 +20,9 @@ export function RunLoopFields({ value, onChange, paidCap }: {
     <div className="form-row">
       <div className="lbl-col">
         <h4>Repeat</h4>
-        <p>Run pass after pass until every folder holds its target of images that pass the gate. A folder with no gain in two passes is given up on.</p>
+        <p>
+          Keep running passes until every folder reaches its target count of passing images. Folders with no progress for two passes are skipped.
+        </p>
       </div>
       <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
         <label className="row-flex" style={{ gap: 8 }}>
@@ -29,24 +31,23 @@ export function RunLoopFields({ value, onChange, paidCap }: {
         </label>
         {value.on && (
           <div style={{ display: "grid", gridTemplateColumns: "auto 110px", gap: "6px 12px", alignItems: "center", maxWidth: 360 }}>
-            <span style={{ fontSize: 12.5 }}>Most passes</span>
-            <NumberField className="input" value={value.maxPasses} clamp={clampInt(1, 50)} onCommit={(n) => set({ maxPasses: n })} aria-label="Most passes" />
-            <span style={{ fontSize: 12.5 }}>Most images</span>
-            <NumberField className="input" value={value.maxImages} clamp={clampInt(1, 100000)} onCommit={(n) => set({ maxImages: n })} aria-label="Most images" />
-            <span style={{ fontSize: 12.5 }}>Most minutes of work</span>
-            <NumberField className="input" value={value.maxMinutes} clamp={clampInt(1, 10080)} onCommit={(n) => set({ maxMinutes: n })} aria-label="Most minutes" />
+            <span style={{ fontSize: 12.5 }}>Max passes</span>
+            <NumberField className="input" value={value.maxPasses} clamp={clampInt(1, 50)} onCommit={(n) => set({ maxPasses: n })} aria-label="Max passes" />
+            <span style={{ fontSize: 12.5 }}>Max images</span>
+            <NumberField className="input" value={value.maxImages} clamp={clampInt(1, 100000)} onCommit={(n) => set({ maxImages: n })} aria-label="Max images" />
+            <span style={{ fontSize: 12.5 }}>Max runtime (min)</span>
+            <NumberField className="input" value={value.maxMinutes} clamp={clampInt(1, 10080)} onCommit={(n) => set({ maxMinutes: n })} aria-label="Max runtime (min)" />
             {paidCap && (
               <>
-                <span style={{ fontSize: 12.5 }} title="Rewrite requests and captioned images sent to a billed provider">Most paid LLM calls</span>
-                <NumberField className="input" value={value.maxPaidCalls} clamp={clampInt(1, 1000000)} onCommit={(n) => set({ maxPaidCalls: n })} aria-label="Most paid LLM calls" />
+                <span style={{ fontSize: 12.5 }} title="Rewrite requests and captioned images sent to a billed provider">Max paid LLM calls</span>
+                <NumberField className="input" value={value.maxPaidCalls} clamp={clampInt(1, 1000000)} onCommit={(n) => set({ maxPaidCalls: n })} aria-label="Max paid LLM calls" />
               </>
             )}
           </div>
         )}
         {value.on && (
           <span style={{ fontSize: 11.5, color: "var(--fg-mute)" }}>
-            Minutes count only time spent working, not time paused.
-            {paidCap && " A billed provider is in this run, so its calls are capped; when captioning is billed the cap must cover captioning every image."}
+            Runtime counts active work only (not paused time).{paidCap ? " Billed LLM calls are capped; if captioning uses a billed provider, leave enough room to caption all images." : ""}
           </span>
         )}
       </div>
@@ -100,7 +101,9 @@ export function RunRewriteFields({ value, onChange, providers, scenarios }: {
     <div className="form-row">
       <div className="lbl-col">
         <h4>Rewrite</h4>
-        <p>Each pass rewrites its new template prompts into prose before generating. Ticking a scenario here is the review the rewrite needs; a folder whose rewrite fails sits that pass out.</p>
+        <p>
+          Rewrites new template prompts into prose before each pass generates. Only checked scenarios are rewritten; if a folder's rewrite fails, it is skipped for that pass.
+        </p>
       </div>
       <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
         {scenarios.length === 0

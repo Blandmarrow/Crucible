@@ -14,6 +14,7 @@ import { datasetsApi } from "../api/datasets";
 import { adoptJob } from "../utils/jobReconcile";
 import ContextMenu, { type ContextMenuAction } from "../components/common/ContextMenu";
 import GenerationMetadata from "../components/image/GenerationMetadata";
+import PageGuide from "../components/common/PageGuide";
 import type { Dataset, GenerationMetadata as GenMeta } from "../types";
 
 function formatSize(bytes: number | null) {
@@ -468,6 +469,7 @@ export default function FileBrowserPage() {
             <button className="btn sm" onClick={() => setModal({ type: "mkdir" })} style={{ display: "flex", alignItems: "center", gap: 4 }}>
               <Plus size={12} /> New Folder
             </button>
+            <PageGuide page="file-browser" />
           </div>
         </div>
 

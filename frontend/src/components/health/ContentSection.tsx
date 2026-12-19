@@ -72,8 +72,7 @@ export default function ContentSection({ datasetId }: { datasetId: string }) {
         <div style={{ flex: "1 1 420px" }}>
           <h2 id="content-h" style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>Content</h2>
           <p style={{ margin: "3px 0 0", fontSize: 12.5, color: "var(--fg-mute)" }}>
-            Images grouped by what they show, from their stored CLIP vectors. Runs on this computer and changes no image.
-            Groups can be loose, so judge each one by its thumbnails.
+            Groups images visually using stored CLIP embeddings (runs locally, read-only). Review thumbnails to judge each group.
           </p>
         </div>
         {grouped && (
@@ -271,7 +270,7 @@ function GroupRow({ g, open, view, onToggle, onView, onOpen }: {
   const isOther = g.kind === "other";
   const isCustom = g.kind === "custom";
   const shown = view === "most" ? g.most_typical : g.least_typical;
-  const emptyText = g.size === 0 ? "No images matched" : "Every image has left this group";
+  const emptyText = g.size === 0 ? "No images matched" : "No images left in this group";
 
   return (
     <li
@@ -328,7 +327,7 @@ function GroupRow({ g, open, view, onToggle, onView, onOpen }: {
             <span className="mono" data-testid="content-group-count">{plural(g.live_size, "image", "images")}</span>
           </div>
         </div>
-        <div role="group" style={{ display: "flex", gap: 4 }} aria-label={isOther ? "Six clearest unmatched images" : "Six images near the group's centre"}>
+        <div role="group" style={{ display: "flex", gap: 4 }} aria-label={isOther ? "Six clearest unmatched images" : "Six images near the group's center"}>
           {g.most_typical.slice(0, 6).map((id) => <Thumb key={id} id={id} size={30} />)}
         </div>
         {g.live_size > 0 ? (
@@ -355,8 +354,8 @@ function GroupRow({ g, open, view, onToggle, onView, onOpen }: {
                   ? "Lowest match to every custom group: clearest out-of-scope images."
                   : "Closest to matching a custom group: borderline images near the cutoff."
                 : view === "most"
-                  ? "Nearest the centre: what the group is, and where repeats pile up."
-                  : "Farthest from the centre: the odd ones out, or images that belong elsewhere."}
+                  ? "Nearest the center: what the group is, and where repeats pile up."
+                  : "Farthest from the center: the odd ones out, or images that belong elsewhere."}
             </span>
           </div>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(12, minmax(0, 1fr))", gap: 6, maxWidth: 820 }}>

@@ -146,16 +146,15 @@ scoring job, then run a fast pass against reference faces.
 
 Proposed by the user on 2026-12-19 to make the app less intimidating for newcomers before
 advertising it more widely. Rather than a long mandatory first-launch tour that users skip
-and that breaks when controls move, the shape discussed has three light pieces:
+and that breaks when controls move, the work splits into two stages:
 
-- **A short first-run workflow checklist (4–5 steps)** covering one real pass through the
-  app: Import, Score, Caption, Export, ideally with an optional tiny bundled sample dataset
-  so new users can try the flow before importing their own images.
-- **On-demand per-feature mini-guides**, triggered from a `?` control on each page (such as
-  Runs, Health, Versions, or ComfyUI) to explain that one feature in plain language or walk
-  through its controls when asked.
-- **Helpful empty states** across pages that have no data yet, pairing a short explanation
-  with one clear starting action.
+- **In progress on `feat/ui-copy-and-onboarding` (PR 1, followed by the `docs/*.md` pass in
+  PR 2):** a short first-run workflow checklist (Import, Score, Caption, Export), shared
+  on-demand `?` popovers (`HelpTip` for controls and `PageGuide` for per-feature
+  mini-guides), clearer empty states, and a US-English UI copy cleanup.
+- **Parked for follow-up:** an optional tiny bundled sample dataset and a real interactive
+  guided walkthrough built on top of it, so new users can try the full flow before importing
+  their own images.
 
 ## Low-friction install (Pinokio script and portable release)
 

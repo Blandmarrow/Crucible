@@ -1,76 +1,84 @@
 # Workspace
 
-The app shell: dialogs, the top bar and background jobs, hardware meters, split view, logs, and the booru lookup. Starting, restarting and shutting down the server, and its database backups, are covered in [Server](server.md); the filesystem explorer in [File Browser](file-browser.md).
+The application shell: in-app help guides, dialogs, background jobs and the top bar, hardware meters, split view, logs, and booru tag lookup. Starting, restarting, and shutting down the server — and managing database backups — are covered in [Server](server.md); the local filesystem explorer in [File Browser](file-browser.md).
 
-Available from: the top bar, the bottom of the sidebar, and the **Logs** and **Booru Browser** sidebar items; dialogs and Split View work on every page.
+Available from: page headers, the top bar, the bottom of the sidebar, and the **Logs** and **Booru Browser** sidebar items; dialogs and Split View work on every page.
+
+## In-app help and guides
+
+- **`? Guide` popover** — Every page has a **`? Guide`** button in its header. Click it for a plain-language overview of what the page does, key workflow tips, and suggested next steps. Press `Esc` or click outside to close it.
+- **Inline `?` help tips** — Technical settings and controls across the app (such as quality thresholds, token budgets, scoring modes, and run limits) include a small **`?`** button beside the label. Click it for a short explanation without leaving the page.
+- **Reopening Getting started** — On the **Datasets** page, click **`? Guide`** and choose **Show getting started checklist** to bring back the 4-step workflow checklist anytime after dismissing it ([Datasets](datasets.md#creating-and-managing-datasets)).
 
 ## Dialogs
 
-Confirmation prompts and the app's main dialogs — the folder picker, folder import, move-to-dataset, set-provenance, the ComfyUI and version dialogs, every dialog on the Datasets page, and every form the gallery's selection toolbar opens — can be driven from the keyboard and are announced as dialogs by screen readers. **Esc** closes the one you are in — when a folder picker is open on top of another dialog, it closes only the picker. **Tab** and **Shift+Tab** cycle through the dialog's own controls without wandering into the page behind it, and focus returns to the button you opened it from. Clicking the dimmed background closes a dialog only where it always has (the import, ComfyUI and New Category dialogs); a confirmation for something destructive never closes that way — use **Esc** or **Cancel**. While an upscale, LUT, crop, watermark-removal or thumbnail run started from the selection toolbar is in progress, its dialog stays open on **Esc**, just as its **Cancel** button is disabled: the dialog reports the result when the run ends.
+Confirmation prompts and main dialogs (folder picker, folder import, Datasets dialogs, selection-bar forms, ComfyUI, Versions, and both video extraction dialogs) support keyboard navigation and screen-reader dialog announcements:
 
-Some smaller pop-ups do not yet have all of this: the detect, crop and watermark-removal forms on an image's detail page, the generation-metadata view in the gallery, the [File Browser](file-browser.md)'s import, new-folder and delete prompts, the Statistics image viewer, bucket list and settings drawer, and a few ComfyUI pop-ups (paste prompts, run defaults, set a column on all rows). Some of them close on **Esc** and some do not, and **Tab** can wander out into the page; each has a **Cancel** or close button, which always works. The two video dialogs are not among them: **Extract frames** and **Re-extract at full resolution** have the full keyboard behaviour, and the re-extract one can be closed mid-run without stopping anything → [Frame extraction](video-extraction.md) · [Re-extracting frames](video-reextract.md).
+- **`Esc` to close** — Closes the active dialog. When a folder picker is open on top of another dialog, `Esc` closes only the picker.
+- **Focus trapping** — `Tab` and `Shift+Tab` cycle inside the dialog and return focus to the trigger button when it closes.
+- **Backdrop click** — Clicking the dimmed backdrop closes non-destructive dialogs (such as Import, ComfyUI, and New Category). Destructive confirmations never close on backdrop click — use `Esc` or **Cancel**.
+- **In-progress runs** — Selection-bar processing dialogs (upscale, LUT, crop, watermark removal, thumbnails) stay open on `Esc` while running so they can report their result when done. **Re-extract at full resolution** can be closed mid-run without stopping the job ([Frame extraction](video-extraction.md) · [Re-extracting frames](video-reextract.md)).
+- **Smaller in-page pop-ups** — Detail-page detect/crop/watermark forms, gallery generation metadata, [File Browser](file-browser.md) prompts, Stats viewers/drawers, and quick ComfyUI pop-ups always provide a **Cancel** or close button if `Esc` does not dismiss them.
 
 ## Background jobs & the top bar
 
-Every long-running operation — captioning, scoring, import, export, detection, versioning, generation — runs as a background job. You can keep working while it runs, and queue more jobs on top of it.
+Every long-running operation — captioning, scoring, import, export, detection, versioning, generation — runs as a background job. You can keep working while it runs and queue additional jobs behind it.
 
-The centre of the top bar shows what is happening:
+The center of the top bar shows live job status:
 
-- **Running job** — a progress pill with the job's label, a progress bar, and a `done / total` count. Two things can be missing, independently. A job that cannot report progress at all shows an indeterminate bar. A job that *can* show a percentage but is in a phase that finishes no items — frame extraction while it is still finding cuts, say — shows the bar and **no count**, rather than a misleading `0 / 0`. The **×** cancels the running job.
-- **Queued jobs** — an `N queued` badge followed by a chip per waiting job, each with its own **×** to drop just that one. Beyond three, the rest collapse into **+N more**; hover it to see their names.
-- **Cancel all** — cancels every queued job *and* the one currently running.
-- **Uploading files** — drag-and-drop uploads get their own pill with a file count; it turns amber if any file failed. It persists here if you navigate away mid-upload.
-- When nothing is running the bar reads **Ready**.
+- **Running job** — A progress pill with the job label, a progress bar, and a `done / total` count. Jobs without progress reporting show an indeterminate bar; jobs with a percentage but no completed items yet (such as frame extraction detecting shots) show the bar with no count instead of a misleading `0 / 0`. Click **×** to cancel the running job.
+- **Queued jobs** — An `N queued` badge with a chip per waiting job, each with its own **×** to remove it. Beyond three jobs, the rest collapse into **+N more** (hover over it to see their names).
+- **Cancel all** — Cancels every queued job and the currently running job.
+- **Uploading files** — Drag-and-drop uploads display a separate pill with a file count that turns amber if any file fails, staying visible if you navigate away mid-upload.
+- **Ready** — Shown when no jobs are active.
 
-Jobs run one at a time, in submission order, so queueing several runs back to back is the normal way to work.
+Jobs run one at a time in submission order, so queuing several runs back to back is the standard workflow.
 
 ## Hardware meters
 
-The bottom of the sidebar shows live **CPU**, **RAM**, and **GPU** meters, refreshed every few seconds. The GPU row shows VRAM use and is labelled with your card's name — useful for checking headroom before loading a large captioning model, or confirming VRAM was actually released after a model unload. Rows show "No data" on machines where a reading is unavailable (for example, no supported GPU).
+The bottom of the sidebar displays live **CPU**, **RAM**, and **GPU** meters, refreshed every few seconds. The GPU row shows VRAM usage and is labeled with your card's name — handy for checking headroom before loading a large captioning model or verifying VRAM was released after unloading. Rows show "No data" when a reading is unavailable (for example, with no supported GPU).
 
 ## Split View
 
-Split the main content area into two independently operating panes:
+Split the workspace into two or more independent panes:
 
-- Toggle via the **Columns** icon in the top-right toolbar
-- Split any pane horizontally or vertically with the split buttons in the pane header, split panes can be split again
-- Each pane has its own page selector and dataset selector — run Gallery in one pane and Stats in another, for example
-- Drag the resize handle between panes to adjust the split ratio
-- Close all panes to return to single-view
-- The layout, and what each pane shows, comes back when you reload the page. The first pane
-  always shows what the address bar says; the sidebar's links change that pane only. It
-  works the other way too: open a dataset or page inside the first pane, and the address
-  bar and the sidebar follow it
-- Settings and Logs open full width over split view; the panes come back on the next
-  dataset page
+- Toggle Split View with the **Columns** icon in the top-right toolbar.
+- Split any pane horizontally or vertically using the split buttons in its header; split panes can be split again.
+- Each pane has its own dataset selector and page selector (for example, **Gallery** beside **Stats**).
+- Drag the resize handle between panes to adjust proportions, or close all extra panes to return to single view.
+- Layout and pane contents persist across reloads. The first pane stays synced with the address bar and sidebar links (changing either updates the other).
+- **Settings** and **Logs** open full-width over Split View; your panes return when you navigate back to a dataset page.
 
 ## Logs
 
-A global **Logs** page (sidebar nav item) with two tabs:
+Open the global **Logs** page from the sidebar to view two tabs:
 
-**History tab**
-- Lists up to 200 recent background jobs, newest first
-- Each row shows status badge (`pending` / `running` / `done` / `failed` / `cancelled`), label, dataset ID chip, relative timestamp (absolute on hover), duration, and item count. A finished job shows `done/total` (`3000/3000`). A stopped captioning job shows how far it got (`1200/3000`). Any other stopped job shows only how many items it was given (`3000 items`), because how far it got is not recorded. For a stopped scoring job, the scores it saved are what tell you, and its Retry button picks up the rest
-- Failed jobs display their error message below the row in red
-- A job that finished but lost some of its items shows an amber line below the row saying how many, and why when the cause is known — a captioning run cut short by a provider timeout names the provider and its timeout, so you can act on it from [Settings → LLM Providers](llm-providers.md). This is read from the stored job record, so it is still there after a reload or on a job you were not watching
-- A failed or cancelled scoring job has a **Retry** button. It queues the same job again, named `Retry: …`, but scores only images with no score or a stale one, like [Score what's missing](scoring.md#stopping-and-finishing-a-run). If nothing is left, it says so and queues nothing. An image that already had a score before the stopped job keeps it, so if that job was re-scoring everything (with another aesthetic model, say), start it again from the Quality page instead. A job whose dataset was deleted has no Retry, and neither does one started by an automated ComfyUI run: resume the run instead. A failed or cancelled **caption check** or **Look for** run has **Retry** too, and it picks up where the stopped job left off: only the images it did not reach, or that failed, are asked again. Other job types will gain the button one at a time.
-- Plain-text filter input to search by label, type, or dataset ID
-- **Refresh** button to re-fetch the list on demand
-- Finished jobs are kept for **30 days**, and the 500 most recent runs are always kept regardless of age. Older rows are cleaned up when the server starts, so job history does not grow without bound. Jobs still queued or running are never removed.
+### History tab
 
-**Errors tab**
-- Captures JS runtime errors (`window.onerror`), unhandled promise rejections (`unhandledrejection`), and React render errors (ErrorBoundary)
-- Each entry shows timestamp, type badge (`error` / `rejection` / `render`), message, source file/line, and a collapsible stack trace
-- **Copy Errors** exports all entries as plain text; **Clear** removes them and resets the sidebar badge
+- Lists up to 200 recent background jobs, newest first.
+- Each row shows a status badge (`pending` / `running` / `done` / `failed` / `cancelled`), label, dataset ID chip, relative timestamp (hover over it for the exact time), duration, and item count. Finished jobs show `done/total` (`3000/3000`), stopped captioning jobs show how far they got (`1200/3000`), and other stopped jobs show their total input count (`3000 items`).
+- Failed jobs display their error message in red below the row.
+- Completed jobs that dropped some items show an amber summary below the row with the count and cause (for example, naming an LLM provider and its timeout so you can adjust it in [Settings → LLM Providers](llm-providers.md)). This is read from the stored job record and persists across reloads.
+- **Retry button** — Shown on failed or canceled jobs for supported job types:
+  - **Scoring jobs** — Queues `Retry: …` to score only unscored or stale images, like [Score what's missing](scoring.md#stopping-and-finishing-a-run) (queues nothing if none remain). Already-scored images keep their scores, so start a fresh run from **Score images** if you intended to overwrite existing scores with another model.
+  - **Check captions & Look for** — Picks up where the stopped run left off, retrying only unreached or failed images.
+  - **Unavailable cases** — No Retry button appears if the dataset was deleted, or for jobs started by an automated ComfyUI run (resume the run on **Runs** instead).
+- Filter jobs by label, type, or dataset ID with the search box, or click **Refresh** to reload.
+- Finished jobs are kept for **30 days**, and at least the 500 most recent runs are always retained regardless of age; older entries are pruned at server startup. Queued and running jobs are never removed.
 
-**Persistent overlay**: a fixed bottom panel auto-opens whenever a new JS error is captured, showing the same entries without requiring navigation to the Logs page. Close it with **×** — the sidebar badge count remains until errors are cleared.
+### Errors tab
+
+- Captures JavaScript runtime errors (`window.onerror`), unhandled promise rejections (`unhandledrejection`), and React render errors (ErrorBoundary).
+- Each entry shows timestamp, type badge (`error` / `rejection` / `render`), message, source file/line, and a collapsible stack trace.
+- Click **Copy Errors** to copy all entries as plain text, or **Clear** to remove them and reset the sidebar badge.
+- **Persistent overlay** — A bottom panel opens automatically whenever a new JavaScript error occurs so you can inspect it without switching pages. Close it with **×**; the sidebar badge remains until you clear the errors.
 
 ## Booru Tag Lookup
 
-Search booru image boards for tag vocabulary when building tag lists for your training subjects:
+Open **Booru Browser** in the sidebar (page heading **Booru tags**) to search image boards for canonical tag names and post counts:
 
-- Searches **Safebooru** (SFW) or **Gelbooru** (requires an API key + user ID, set in Settings → API Keys or in `.env`). Safebooru shares Danbooru's tag list, and the lookup reads it from danbooru.donmai.us, since the Safebooru site turns away automated requests
-- If the board cannot be reached, the page says why (for example `HTTP 403`) rather than showing no results
-- Shows tag name, category (character / artist / copyright / general / meta), and post count
-- Configurable result limit (20 / 50 / 100); results cached for 5 minutes
-- Copy individual tags or the full list to clipboard
+- Searches **Safebooru** (SFW) or **Gelbooru** (requires an API key and user ID in **Settings → API Keys** or `.env`). Safebooru shares Danbooru's tag list and queries `danbooru.donmai.us` because Safebooru blocks automated requests.
+- Reports connection or HTTP errors (such as `HTTP 403`) directly instead of showing an empty list.
+- Displays tag name, category (character, artist, copyright, general, or meta), and post count.
+- Configurable result limit (20, 50, or 100), cached for 5 minutes.
+- Click any tag to copy it, or copy the full list to your clipboard.

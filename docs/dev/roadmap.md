@@ -34,7 +34,7 @@ restates its stages.
 
 ## Next session (updated 2026-12-19, user-chosen content groups implemented on feat/custom-content-groups)
 
-1. **Review & merge `feat/custom-content-groups`** (Decision 22): user-chosen CLIP content
+1. **Review & merge `feat/custom-content-groups`** (PR #280, Decision 22): user-chosen CLIP content
    groups, pinnable Gallery filter, Selection bar **Group examples**, shared Auto/Custom
    modal, lightweight Health overview, and the `docs/gallery.md` → `docs/image-detail.md`
    split. Run a quick manual browser check with real CLIP phrases before merging to `main`.
@@ -365,7 +365,7 @@ Each line links the record that holds the full text.
   chat cards blamed Send images even where local providers already sent them; the refusal
   now names the logprobs probe when that is the gap, and a probe verdict or a saved
   provider refreshes pending cards. Topic file: `docs/dev/analyst/action-kinds.md`.
-- **User-chosen content groups** (2026-12-19, `feat/custom-content-groups`,
+- **User-chosen content groups** (2026-12-19, `feat/custom-content-groups`, PR #280,
   [decision 22](decisions/22-user-chosen-content-groups.md)): 1–20 custom groups with
   separate names, CLIP match phrases (batched `encode_texts`), and optional example images
   blended 50/50 after global modality z-scoring; scale-free `Other / Unmatched` strictness

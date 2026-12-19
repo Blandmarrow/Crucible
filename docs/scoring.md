@@ -1,88 +1,63 @@
 # Quality Scoring
 
-Score every image across aesthetic, technical, watermark and NSFW metrics, and compute the embeddings [Style Similarity](style-similarity.md) compares, then filter and curate on the results.
+Score every image across aesthetic, technical, watermark, and NSFW metrics, and generate the visual embeddings that [Style Similarity](style-similarity.md) compares. Then filter and curate your dataset using the results.
 
-Available from: the **Score images** sidebar item on any dataset page, and the **Score** button in the gallery selection toolbar (scoped to the selection).
+Available from: the **Score images** sidebar item on any dataset page, and the **Score** button in the gallery selection toolbar (which scores only the selected images). Click **`? Guide`** in the header for a quick overview of the page.
 
 ## Running a scoring run
 
-Tick the scorers you want and start the run — they execute together in one background job, so scoring for several metrics at once costs one pass over the images rather than several.
+Check the scorers you want and click **Run scoring**. All checked scorers run together in one background job, so measuring several metrics at once takes a single pass over the dataset.
 
-| Scorer | Cost |
-|---|---|
-| **Aesthetic score** — a learned aesthetic predictor (1–10), trained on human ratings; pick which model runs it, see [Choosing the aesthetic model](reading-scores.md#choosing-the-aesthetic-model) | GPU · 2.0–2.1 GB |
-| **Technical · OpenCV** — blur, noise, near-uniform, color richness, saturation, brightness, duplicates | CPU only |
-| **Watermark detection** — CLIP zero-shot classification for text overlays and logos | GPU · 2.1 GB |
-| **Style embeddings · CLIP** — required for [style similarity](style-similarity.md) | GPU · 2.1 GB |
-| **DINOv2 embeddings** — object-aware embedding; usable alone or alongside CLIP | GPU · 1.2 GB |
-| **DINOv2 per-layer embeds** — stores all 12 transformer layer CLS tokens; enables per-layer style similarity (only offered when DINOv2 embeddings is ticked) | GPU · 1.2 GB |
-| **NSFW detection · Marqo** — ViT classifier, sets the `is_nsfw` flag | GPU · 1.0 GB |
+| Scorer | What it does | Cost |
+|---|---|---|
+| **Aesthetic score** | Rates visual appeal on a 1–10 scale. Pick **`LAION (CLIP ViT-L/14)`** or **`Aesthetic Predictor V2.5 (SigLIP)`** — see [Choosing the aesthetic model](reading-scores.md#choosing-the-aesthetic-model). | GPU · 2.0–2.1 GB |
+| **Technical · OpenCV** | Measures blur, noise, flat (near-uniform) images, color, saturation, brightness, and near-duplicates. | CPU only |
+| **Watermark detection** | Flags text overlays and logos using CLIP. | GPU · 2.1 GB |
+| **Style embeddings · CLIP** | Generates CLIP embeddings required for CLIP or blended [style similarity](style-similarity.md). | GPU · 2.1 GB |
+| **DINOv2 embeddings** | Generates object-aware embeddings for DINOv2 or blended style similarity. | GPU · 1.2 GB |
+| **DINOv2 per-layer embeds** | Stores all 12 layer vectors so you can choose a specific layer for style matching (shown only when **DINOv2 embeddings** is checked). | GPU · 1.2 GB |
+| **NSFW detection · Marqo** | Flags explicit images using the Marqo NSFW classifier. | GPU · 1.0 GB |
 
-The CLIP-based costs are not additive. Watermark, Style embeddings and the *LAION* aesthetic
-model are three uses of a single CLIP ViT-L/14 load, so ticking all three costs that 2.1 GB
-once, not three times over. Picking **Aesthetic Predictor V2.5** instead takes the aesthetic
-score off that shared backbone and onto its own SigLIP one, so it adds roughly 2 GB on top
-whenever Watermark or Style embeddings is also ticked. DINOv2 and NSFW are separate models,
-so those do add to the total.
+CLIP-based VRAM costs do not stack. **Watermark detection**, **Style embeddings · CLIP**, and **`LAION (CLIP ViT-L/14)`** share one CLIP ViT-L/14 model, so checking all three uses 2.1 GB once. Choosing **`Aesthetic Predictor V2.5 (SigLIP)`** loads its own SigLIP model (~2.0 GB) on top of CLIP when Watermark or CLIP embeddings are also checked. **DINOv2** and **NSFW** are separate models and add to the total.
 
-A **subfolder** dropdown in the page header (shown only when subfolders exist) scopes the run, so you can score one subset at a time without touching the rest of the dataset. An optional **job label** field names the run in the queue and in [Logs](workspace.md#logs).
+If your dataset has subfolders, use the subfolder dropdown in the panel header to score one folder at a time. You can also enter an optional **job label** to identify the run in the job queue and in [Logs](workspace.md#logs).
 
-### Stopping and finishing a run
+## Stopping and finishing a run
 
-A run saves its scores as it goes, about 1,000 images at a time, one scorer after another. If a run stops partway — you cancel it, the app restarts, or the machine goes down — the images it already finished keep their scores. Only the chunk in progress is lost.
+A scoring run saves results in chunks of about 1,000 images, one scorer after another. If you cancel a run, restart the app, or lose power partway through, completed chunks keep their scores and only the chunk in progress is lost.
 
-To finish the run, press **Score what's missing** beside **Run scoring**, with the same scorers ticked. Each scorer then runs only on the images that lack its result, plus any image whose scores are marked stale (see [Stale scores](reading-scores.md#stale-scores)). Images that already have a result are skipped, so the run picks up where the last one stopped. An image a scorer failed to read counts as missing too, so the button also retries those. When nothing is left, it says so and starts no job.
+To finish an incomplete run, check the same scorers and click **Score what's missing** beside **Run scoring**. Each scorer runs only on images that lack its result, images marked stale (see [Stale scores](reading-scores.md#stale-scores)), and images that previously failed to decode. Already-scored images are skipped; if nothing is left, Crucible tells you and starts no job.
 
-You can also finish a stopped run from [Logs](workspace.md#logs): its **Retry** button does the same as **Score what's missing**, with the scorers and scope that run used, so you don't need to tick them again. Like that button, it skips every image that already has a result, so it cannot finish a run that was replacing existing scores; press **Run scoring** again for that. A stopped **Re-score N with …** run is simply run again, which skips the images it already moved onto the new model.
+You can also resume a stopped run from [Logs](workspace.md#logs) using its **Retry** button. **Retry** behaves like **Score what's missing** using the original scorers and scope, so you do not need to re-check them. Because it skips images that already have results, use **Run scoring** instead when replacing existing scores. To resume a stopped **Re-score N with …** run, click that button again—it automatically skips images already moved to the new model.
 
-The progress bar covers the whole run, across every scorer. The text under it counts images for the scorer running now, and says which step of how many it is on.
+The progress bar tracks the whole run across all checked scorers. The text beneath it shows the image count and step number for the scorer running now.
 
 ### VRAM after a run
 
-When a run finishes, the models it loaded are unloaded and their VRAM is returned — including when the run is cancelled or fails partway. Only the scoring models go: a captioning or detection model you loaded for other work stays where it is.
+- **Automatic unload (default):** When a run finishes, cancels, or fails, Crucible unloads the scoring models it loaded and frees their VRAM. Captioning or detection models loaded for other work stay loaded.
+- **Keep models warm:** Turn off **Settings → Quality Thresholds → Unload scoring models when a run finishes** if you score repeatedly and want to skip reloading models each time.
+- **Manual unload:** Whenever scoring models remain loaded—with auto-unload off, after uploading external reference images for style similarity, or after a canceled run—an **Unload models · N GB** button appears in the panel header. It shows how much VRAM it will free and disappears once cleared.
+- **Active-job safety:** The unload button is disabled while a scoring run is active, and rejects requests from another pane or tab with *A scoring run is in progress* so it cannot interrupt a live job. If another feature is using a scoring model, Crucible leaves that model loaded, frees the rest, and notifies you.
 
-Turn this off in **Settings → Quality Thresholds → Unload scoring models when a run finishes** if you re-score repeatedly and would rather keep the models warm than pay the reload each time. With it off, an **Unload models · N GB** button appears in the Score images panel header whenever a scoring model is resident; it names how much it will free, and disappears once it has. The button is also how you free the models left behind by uploading reference images for style similarity, and how you clean up after a cancelled run. It is disabled while a run is going, and refuses with *A scoring run is in progress* if you reach it anyway — from a second pane, say, or a tab opened after the run started. Pulling a model out from under a running scorer would fail the run. If another part of the app is using one of the scoring models at that moment, that model is left loaded and the toast says so; everything else is still freed.
-
-Embeddings are a prerequisite, not a score: CLIP and DINOv2 embedding scorers write vectors that the [style-similarity](style-similarity.md) workflow consumes afterwards. Run them first, or nothing will be there to compare against.
+Embeddings are inputs for comparison, not scores themselves. Run **Style embeddings · CLIP** or **DINOv2 embeddings** first so [Style Similarity](style-similarity.md) has vectors to compare afterward.
 
 ## What each scorer produces
 
 | Scorer | Metrics |
 |---|---|
-| **Technical** | Blur (Laplacian variance), noise (smooth-region std dev), uniformity (grayscale std dev), color, saturation, brightness (mean grayscale, 0–1) — then duplicate grouping across the dataset |
-| **Aesthetic** | Aesthetic score 1–10, plus a record of which model produced it |
-| **Watermark** | Watermark score 0–1 (CLIP zero-shot), flag `has_watermark` |
-| **Style embeddings** | 768-dim CLIP ViT-L/14 embedding per image |
-| **DINOv2** | 768-dim final-layer embedding + all 12 transformer-layer CLS tokens for per-layer style analysis |
-| **NSFW** | NSFW score 0–1 (Marqo `nsfw-image-detection-384` ViT classifier), flag `is_nsfw` |
+| **Technical · OpenCV** | Blur (`Laplacian variance`, a sharpness measure based on edge contrast), noise (pixel variation in smooth regions), uniformity (grayscale standard deviation), color richness, saturation, brightness (mean grayscale, 0–1), plus duplicate grouping |
+| **Aesthetic score** | Aesthetic score (1–10) and which model produced it |
+| **Watermark detection** | Watermark score (0–1, CLIP zero-shot) and the **Watermark** flag |
+| **Style embeddings · CLIP** | 768-number CLIP ViT-L/14 embedding (a numeric summary of visual features) per image |
+| **DINOv2 embeddings** | 768-number final embedding, plus vectors from all 12 transformer layers when **DINOv2 per-layer embeds** is checked |
+| **NSFW detection · Marqo** | NSFW score (0–1, Marqo `nsfw-image-detection-384` classifier) and the **NSFW** flag |
 
-The Technical scorer has gained metrics over time, and a score is only recorded by the
-run that computed it. A dataset scored before a metric existed keeps every other value
-but has nothing for that one, so its histogram on [Statistics](statistics.md) is empty
-and its gallery filter and sort return nothing — even though the page still reports the
-dataset as fully scored, because coverage is counted on blur alone. Brightness is the
-current case: it arrived with video frame extraction, so anything scored before that
-needs a Technical re-run. The Statistics panel says as much in place of a bare "No data".
+A few details to keep in mind when reviewing results:
 
-An image whose file cannot be read — corrupt, truncated, or a format the decoder does
-not handle — records **no** technical scores rather than zeros. It appears as unscored,
-which is what it is; previously it was stored as a pitch-black, perfectly uniform,
-out-of-focus image and counted toward the dataset's technical coverage. The same now holds
-for Aesthetic, Watermark and NSFW: an image one of them could not score is left blank
-instead of being recorded as a confident 0.
+- **Unreadable files:** Corrupt, truncated, or unsupported image files record no scores rather than zeros across Technical, Aesthetic, Watermark, and NSFW. They stay unscored instead of skewing averages or coverage.
+- **Newer technical metrics:** Datasets scored before a metric existed (such as brightness) keep all older scores but have no data for the new metric. **Stats** notes that a Technical re-run is needed rather than showing an empty chart, even if overall coverage looks complete.
+- **Older photo datasets and EXIF rotation:** GPU runs before 2026-07-30 read stored pixels without applying camera EXIF rotation tags, while Technical scoring applied them. Generated PNG and WebP images carry no rotation tag and are unaffected. If you have an older photo dataset, re-run the GPU scorers—especially embeddings used for style similarity.
 
-**Photo datasets scored before this release may need re-scoring.** Until 2026-07-30 the
-GPU scorers — Aesthetic, Watermark, NSFW and the CLIP/DINOv2 embeddings — read the stored
-pixels without applying a photo's EXIF *rotation* tag, while the Technical scorer always
-applied it. On a library of camera or phone photos that means those scores and embeddings
-describe a sideways image, and disagree with the technical scores computed in the same run.
-Generated images (PNG/WebP out of ComfyUI) carry no rotation tag and are unaffected. If your
-dataset is photographs, re-run the affected scorers; the embeddings matter most, since style
-similarity compares them against each other.
+Duplicate detection has no separate checkbox. Crucible computes each image's `perceptual hash (pHash)`—a compact visual fingerprint that stays similar across resizes and recompression—at import time. Checking **Technical · OpenCV** runs the grouping pass that compares those hashes, sets the **Duplicate** flag, and clears stale duplicate marks. Review and clear duplicate groups on [Duplicate Resolution](duplicates.md).
 
-Duplicate detection has no checkbox of its own: the perceptual hash (pHash) is computed
-once when an image is imported, and the **Technical** scorer does the grouping pass that
-compares those hashes and sets `is_duplicate` — and clears it from every image that is no longer a duplicate, so re-running Technical is the repair for a stale mark. Ticking Technical is what runs it. Reviewing
-and clearing the groups it finds is its own page — see [Duplicate Resolution](duplicates.md).
-
-The quality flags these scores set, when scores go stale, and choosing between the two aesthetic models are on [Reading your scores](reading-scores.md).
+See [Reading your scores](reading-scores.md) for quality flag thresholds, stale score rules, and choosing an aesthetic model.

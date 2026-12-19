@@ -1,12 +1,15 @@
-"""Content groups (M12 batch H, H2a): the dataset's images grouped by what they show, for the
-Health page's Content section and the gallery's Typical filter.
+"""Content groups (M12 batch H, Decision 22): automatic k-means grouping and user-chosen
+custom groups over stored CLIP vectors, for both the Gallery filter and Health overview.
 
-- **One grouping per dataset, replaced by Regroup** (batch H's ruling 6). `regroup` reads
-  every stored CLIP vector of the dataset, groups them with `content_grouping.group_by_count`
-  (k by the count rule, ruling 17) on the default CPU pool, never the GPU thread nor the
-  job queue (ruling 5), and swaps the old grouping for the new one in one commit.
-- **Images without a vector are left out and counted** (ruling 3): nothing here embeds an
-  image. Under `MIN_VECTORS` vectors there is no grouping.
+- **One grouping per dataset, replaced by Regroup** (batch H's ruling 6). Auto `regroup`
+  uses `content_grouping.group_by_count` (k by the count rule, ruling 17) on the default
+  CPU pool. Custom `regroup_custom` uses `content_grouping.group_custom` (50/50 global-z
+  blend of match phrases and example images + scale-free `Other / Unmatched` cutoff),
+  encoding phrases in one batched GPU call (`ml/clip_text.py::encode_texts`) only when
+  phrases are needed (example-only runs use zero GPU).
+- **Saved custom config survives switching back to Auto** (`content_custom_configs`).
+- **Images without a vector are left out and counted** (ruling 3): Auto needs at least 30
+  vectors; Custom works from 1 vector upwards.
 - **The grouping pins its images**: `summary` reads the members still in the dataset and
   counts what changed since rather than regrouping.
 - **The filter** (`group_filter`) is a correlated EXISTS tied to the image's dataset, as
@@ -18,24 +21,42 @@ See docs/dev/analyst/content-groups.md.
 """
 import asyncio
 import time
+from datetime import datetime, timezone
 
 import numpy as np
 from fastapi import HTTPException
-from sqlalchemy import and_, case, delete, func, insert, select
+from sqlalchemy import and_, case, delete, func, insert, literal_column, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.database import indexed_by
-from backend.models import ContentGroup, ContentGroupMember, ContentGrouping, Dataset, Image
+from backend.ml import clip_text
+from backend.models import (
+    ContentCustomConfig,
+    ContentGroup,
+    ContentGroupMember,
+    ContentGrouping,
+    Dataset,
+    Image,
+)
 from backend.schemas.content_groups import (
+    ContentCandidateItem,
+    ContentCandidatesOut,
     ContentChangedOut,
+    ContentCustomConfigIn,
+    ContentCustomConfigOut,
+    ContentCustomRunRequest,
     ContentGroupingOut,
     ContentGroupOut,
     ContentGroupRefOut,
     ContentSummaryOut,
     ContentTermOut,
+    CustomGroupSpec,
+    ExampleState,
+    Strictness,
 )
-from backend.services import content_grouping
+from backend.services import content_grouping, look_for_service
 from backend.services.dataset_service import STATS_SCAN_INDEX
+from backend.utils import sql_subtree
 
 PAGE_SIZE = 2000
 _INSERT_ROWS = 2000
@@ -51,24 +72,65 @@ _HAS_VECTOR = and_(Image.clip_embedding.is_not(None),
 _locks: dict[str, asyncio.Lock] = {}
 
 
+def _now() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def _default_strictness(group_count: int) -> Strictness:
+    return "balanced" if group_count == 1 else "loose"
+
+
+def _resolve_strictness(group_count: int, requested: Strictness | None) -> Strictness:
+    strictness: Strictness = requested or _default_strictness(group_count)
+    if group_count == 1 and strictness == "off":
+        raise HTTPException(
+            status_code=400,
+            detail="Strictness 'off' cannot be used with a single custom group.",
+        )
+    return strictness
+
+
 async def _require_dataset(db: AsyncSession, dataset_id: str) -> None:
     if await db.get(Dataset, dataset_id) is None:
         raise HTTPException(status_code=404, detail="Dataset not found")
 
 
-def _compute(ids: list[str], blobs: list[bytes], captions: list[str | None]) -> dict:
-    """Decode, group and name: CPU-bound, run on the default pool. The vectors are decoded
-    into one preallocated array, so a large dataset holds one float32 copy, not two."""
+def _decode_blobs(blobs: list[bytes]) -> np.ndarray:
     x = np.empty((len(blobs), content_grouping.VECTOR_BYTES // 2), np.float32)
     for i, b in enumerate(blobs):
         x[i] = np.frombuffer(b, np.float16)
+    return x
+
+
+def _compute(ids: list[str], blobs: list[bytes], captions: list[str | None]) -> dict:
+    """Decode, group and name: CPU-bound, run on the default pool. The vectors are decoded
+    into one preallocated array, so a large dataset holds one float32 copy, not two."""
+    x = _decode_blobs(blobs)
     return content_grouping.group_by_count(ids, x, captions)
 
 
+def _compute_custom(
+    ids: list[str],
+    blobs: list[bytes],
+    specs: list[dict],
+    phrase_vecs: dict[str, np.ndarray],
+    strictness: str,
+) -> dict:
+    """Decode and assign custom groups: pure numpy, CPU-bound, run on the default pool."""
+    x = _decode_blobs(blobs)
+    return content_grouping.group_custom(ids, x, specs, phrase_vecs, strictness)
+
+
+def _is_finite_blob(blob: bytes | None) -> bool:
+    if blob is None or len(blob) != content_grouping.VECTOR_BYTES:
+        return False
+    return bool(np.isfinite(np.frombuffer(blob, np.float16)).all())
+
+
 async def _read_vectors(db: AsyncSession, dataset_id: str) -> tuple[list[str], list[bytes], list[str | None], int]:
-    """The dataset's images with a usable vector, ordered by id as the H1 harness read them
-    (the seeded grouping depends on the order), and the image count. One pinned streamed
-    pass, sorted here: an `ORDER BY` would sort rows that carry the blobs."""
+    """The dataset's images with a usable, finite vector, ordered by id as the H1 harness
+    read them (the seeded grouping depends on the order), and the image count. One pinned
+    streamed pass, sorted here: an `ORDER BY` would sort rows that carry the blobs."""
     rows: list[tuple[str, bytes, str | None]] = []
     total = 0
     result = await db.stream(indexed_by(
@@ -78,21 +140,68 @@ async def _read_vectors(db: AsyncSession, dataset_id: str) -> tuple[list[str], l
     async for part in result.partitions(PAGE_SIZE):
         total += len(part)
         rows.extend((r.id, r.clip_embedding, r.caption_text) for r in part
-                    if r.clip_embedding is not None and len(r.clip_embedding) == content_grouping.VECTOR_BYTES)
+                    if _is_finite_blob(r.clip_embedding))
     rows.sort(key=lambda r: r[0])
     return [r[0] for r in rows], [r[1] for r in rows], [r[2] for r in rows], total
 
 
+async def _write_grouping(
+    db: AsyncSession,
+    *,
+    dataset_id: str,
+    mode: str,
+    strictness: str | None,
+    grouped: dict,
+    image_total: int,
+    vector_count: int,
+    seconds: float,
+) -> None:
+    """Replace the dataset's grouping, groups, and members in the active transaction."""
+    await db.execute(delete(ContentGrouping).where(ContentGrouping.dataset_id == dataset_id))
+    grouping = ContentGrouping(
+        dataset_id=dataset_id,
+        mode=mode,
+        strictness=strictness,
+        k=grouped["k"],
+        image_total=image_total,
+        vector_count=vector_count,
+        seconds=round(seconds, 3),
+    )
+    db.add(grouping)
+    await db.flush()
+    for g in grouped["groups"]:
+        group = ContentGroup(
+            grouping_id=grouping.id,
+            index=g["index"],
+            kind=g.get("kind", "auto"),
+            size=g["size"],
+            name=g["name"],
+            category=g["category"],
+            terms=g["terms"],
+            phrases=list(g.get("phrases") or []),
+            exclude_phrases=list(g.get("exclude_phrases") or []),
+            example_image_ids=list(g.get("example_image_ids") or []),
+        )
+        db.add(group)
+        await db.flush()
+        members = g["members"]
+        for start in range(0, len(members), _INSERT_ROWS):
+            await db.execute(insert(ContentGroupMember), [
+                {"group_id": group.id, "image_id": image_id, "cosine": cos, "rank": start + n}
+                for n, (image_id, cos) in enumerate(members[start:start + _INSERT_ROWS])
+            ])
+
+
 async def regroup(db: AsyncSession, dataset_id: str) -> ContentSummaryOut:
-    """Group the dataset's images afresh, replacing its grouping. A 409 under
-    `MIN_VECTORS` vectors, which leaves any old grouping as it was."""
+    """Auto-group the dataset's images afresh, replacing its grouping (never touches saved
+    custom config). A 409 under `MIN_VECTORS` vectors leaves any old grouping as it was."""
     await _require_dataset(db, dataset_id)
     lock = _locks.setdefault(dataset_id, asyncio.Lock())
     async with lock:
         ids, blobs, captions, total = await _read_vectors(db, dataset_id)
         if len(ids) < content_grouping.MIN_VECTORS:
             raise HTTPException(status_code=409, detail=(
-                f"Only {len(ids)} of {total} images have a CLIP vector, and grouping needs at "
+                f"Only {len(ids)} of {total} images have a CLIP vector, and automatic grouping needs at "
                 f"least {content_grouping.MIN_VECTORS}. The Quality page's CLIP embeddings "
                 "check adds them."))
         started = time.perf_counter()
@@ -100,25 +209,273 @@ async def regroup(db: AsyncSession, dataset_id: str) -> ContentSummaryOut:
         seconds = time.perf_counter() - started
         del blobs
 
-        # The old grouping's groups and members go with it (FK cascade).
-        await db.execute(delete(ContentGrouping).where(ContentGrouping.dataset_id == dataset_id))
-        grouping = ContentGrouping(dataset_id=dataset_id, k=grouped["k"], image_total=total,
-                                   vector_count=len(ids), seconds=round(seconds, 3))
-        db.add(grouping)
-        await db.flush()
-        for g in grouped["groups"]:
-            group = ContentGroup(grouping_id=grouping.id, index=g["index"], size=g["size"],
-                                 name=g["name"], category=g["category"], terms=g["terms"])
-            db.add(group)
-            await db.flush()
-            members = g["members"]
-            for start in range(0, len(members), _INSERT_ROWS):
-                await db.execute(insert(ContentGroupMember), [
-                    {"group_id": group.id, "image_id": image_id, "cosine": cos, "rank": start + n}
-                    for n, (image_id, cos) in enumerate(members[start:start + _INSERT_ROWS])
-                ])
+        await _write_grouping(
+            db,
+            dataset_id=dataset_id,
+            mode="auto",
+            strictness=None,
+            grouped=grouped,
+            image_total=total,
+            vector_count=len(ids),
+            seconds=seconds,
+        )
         await db.commit()
     return await summary(db, dataset_id)
+
+
+async def _example_states(
+    db: AsyncSession, dataset_id: str, groups: list[CustomGroupSpec]
+) -> dict[str, ExampleState]:
+    all_ids = list(dict.fromkeys(eid for g in groups for eid in g.example_image_ids))
+    if not all_ids:
+        return {}
+    rows = (await db.execute(
+        select(Image.id, case((_HAS_VECTOR, 1), else_=0))
+        .where(Image.dataset_id == dataset_id, Image.id.in_(all_ids))
+    )).all()
+    found = {img_id: bool(has_vec) for img_id, has_vec in rows}
+    return {
+        eid: ("ok" if found[eid] else "no_vector") if eid in found else "missing"
+        for eid in all_ids
+    }
+
+
+async def _refuse_foreign_examples(db: AsyncSession, dataset_id: str, groups: list[dict]) -> None:
+    """400 when an example id names an image of another dataset. Such an id could never
+    contribute (grouping reads only this dataset's vectors) yet would count toward the
+    per-group example cap. An id that names no image at all is kept: it is shown as
+    `missing`, and a version restore can bring the image back."""
+    all_ids = list(dict.fromkeys(eid for g in groups for eid in (g.get("example_image_ids") or [])))
+    if not all_ids:
+        return
+    foreign = (await db.execute(
+        select(func.count()).select_from(Image)
+        .where(Image.id.in_(all_ids), Image.dataset_id != dataset_id)
+    )).scalar_one()
+    if foreign:
+        raise HTTPException(status_code=400, detail=(
+            f"{foreign} example {'image belongs' if foreign == 1 else 'images belong'} to another "
+            "dataset. Examples must come from this dataset."))
+
+
+async def _upsert_custom_config(
+    db: AsyncSession, dataset_id: str, groups: list[dict], strictness: Strictness
+) -> ContentCustomConfig:
+    cfg = (await db.execute(
+        select(ContentCustomConfig).where(ContentCustomConfig.dataset_id == dataset_id)
+    )).scalar_one_or_none()
+    payload = [
+        {
+            "name": g["name"],
+            "phrases": list(g.get("phrases") or []),
+            "exclude_phrases": list(g.get("exclude_phrases") or []),
+            "example_image_ids": list(g.get("example_image_ids") or []),
+        }
+        for g in groups
+    ]
+    now = _now()
+    if cfg is None:
+        cfg = ContentCustomConfig(
+            dataset_id=dataset_id,
+            groups=payload,
+            strictness=strictness,
+            updated_at=now,
+        )
+        db.add(cfg)
+    else:
+        # Always assign a fresh list so SQLAlchemy detects JSON mutation.
+        cfg.groups = payload
+        cfg.strictness = strictness
+        cfg.updated_at = now
+    await db.flush()
+    return cfg
+
+
+async def get_custom_config(db: AsyncSession, dataset_id: str) -> ContentCustomConfigOut:
+    await _require_dataset(db, dataset_id)
+    cfg = (await db.execute(
+        select(ContentCustomConfig).where(ContentCustomConfig.dataset_id == dataset_id)
+    )).scalar_one_or_none()
+    if cfg is None:
+        return ContentCustomConfigOut(
+            dataset_id=dataset_id,
+            groups=[],
+            strictness="loose",
+            example_states={},
+            updated_at=None,
+        )
+    parsed = [CustomGroupSpec.model_validate(g) for g in (cfg.groups or [])]
+    strictness: Strictness = cfg.strictness if cfg.strictness in content_grouping.STRICTNESS_VALUES else _default_strictness(len(parsed))
+    if len(parsed) == 1 and strictness == "off":
+        strictness = "balanced"
+    states = await _example_states(db, dataset_id, parsed)
+    return ContentCustomConfigOut(
+        dataset_id=dataset_id,
+        groups=parsed,
+        strictness=strictness,
+        example_states=states,
+        updated_at=cfg.updated_at,
+    )
+
+
+async def save_custom_config(db: AsyncSession, body: ContentCustomConfigIn) -> ContentCustomConfigOut:
+    await _require_dataset(db, body.dataset_id)
+    strictness = _resolve_strictness(len(body.groups), body.strictness)
+    groups_dicts = [g.model_dump() for g in body.groups]
+    await _refuse_foreign_examples(db, body.dataset_id, groups_dicts)
+    lock = _locks.setdefault(body.dataset_id, asyncio.Lock())
+    async with lock:
+        await _upsert_custom_config(db, body.dataset_id, groups_dicts, strictness)
+        await db.commit()
+    return await get_custom_config(db, body.dataset_id)
+
+
+async def regroup_custom(db: AsyncSession, body: ContentCustomRunRequest) -> ContentSummaryOut:
+    """Group the dataset's images into user-chosen custom groups (+ optional Other).
+
+    If `body.groups` is provided (or a new strictness), that config is saved and committed
+    **before** anything fallible runs, so a 409 (no vectors) or 503 (CLIP unavailable or
+    failing) still keeps the user's edits; the error says so. Otherwise uses the dataset's
+    saved `content_custom_configs` row. Example-only runs never load CLIP; phrase runs
+    encode all unique phrases in one batched GPU call before touching the grouping, so a
+    failure leaves the old grouping as it was.
+    """
+    await _require_dataset(db, body.dataset_id)
+    lock = _locks.setdefault(body.dataset_id, asyncio.Lock())
+    async with lock:
+        save_config = False
+        if body.groups is not None:
+            specs = [g.model_dump() for g in body.groups]
+            strictness = _resolve_strictness(len(specs), body.strictness)
+            await _refuse_foreign_examples(db, body.dataset_id, specs)
+            save_config = True
+        else:
+            cfg = (await db.execute(
+                select(ContentCustomConfig).where(ContentCustomConfig.dataset_id == body.dataset_id)
+            )).scalar_one_or_none()
+            if cfg is None or not cfg.groups:
+                raise HTTPException(
+                    status_code=400,
+                    detail="No custom content groups are saved for this dataset yet.",
+                )
+            specs = [CustomGroupSpec.model_validate(g).model_dump() for g in cfg.groups]
+            requested = body.strictness or cfg.strictness
+            strictness = _resolve_strictness(len(specs), requested)
+            if body.strictness is not None and body.strictness != cfg.strictness:
+                save_config = True
+
+        saved_note = ""
+        if save_config:
+            await _upsert_custom_config(db, body.dataset_id, specs, strictness)
+            await db.commit()
+            saved_note = " Your group settings were saved."
+
+        ids, blobs, _, total = await _read_vectors(db, body.dataset_id)
+        if len(ids) < content_grouping.MIN_CUSTOM_VECTORS:
+            raise HTTPException(status_code=409, detail=(
+                f"None of the {total} images have a CLIP vector yet. "
+                f"The Quality page's CLIP embeddings check adds them.{saved_note}"))
+
+        started = time.perf_counter()
+        resolved = content_grouping.resolve_custom_specs(ids, specs)
+        unique_phrases = list(dict.fromkeys(
+            p for s in resolved for p in (*s["phrases"], *s["exclude_phrases"])
+        ))
+
+        phrase_vecs: dict[str, np.ndarray] = {}
+        if unique_phrases:
+            if not look_for_service.clip_available():
+                raise HTTPException(
+                    status_code=503,
+                    detail=(
+                        "Encoding CLIP phrases requires PyTorch and open_clip. "
+                        f"You can still group using example images alone.{saved_note}"
+                    ),
+                )
+            try:
+                encoded = await clip_text.encode_texts(unique_phrases)
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=503,
+                    detail=f"Failed to encode CLIP phrases ({exc}).{saved_note}",
+                ) from exc
+            phrase_vecs = {p: encoded[i] for i, p in enumerate(unique_phrases)}
+
+        grouped = await asyncio.get_running_loop().run_in_executor(
+            None, _compute_custom, ids, blobs, specs, phrase_vecs, strictness
+        )
+        seconds = time.perf_counter() - started
+        del blobs
+
+        await _write_grouping(
+            db,
+            dataset_id=body.dataset_id,
+            mode="custom",
+            strictness=strictness,
+            grouped=grouped,
+            image_total=total,
+            vector_count=len(ids),
+            seconds=seconds,
+        )
+        await db.commit()
+    return await summary(db, body.dataset_id)
+
+
+def _escape_like(text: str) -> str:
+    return text.replace("/", "//").replace("%", "/%").replace("_", "/_")
+
+
+async def list_candidates(
+    db: AsyncSession,
+    dataset_id: str,
+    *,
+    search: str | None = None,
+    subfolder: str | None = None,
+    vectors_only: bool = True,
+    offset: int = 0,
+    limit: int = 48,
+) -> ContentCandidatesOut:
+    """Paginated dataset images for the custom-groups example picker."""
+    await _require_dataset(db, dataset_id)
+    limit = max(1, min(limit, 100))
+    offset = max(0, offset)
+
+    q = select(Image.id, Image.filename, Image.subfolder, case((_HAS_VECTOR, 1), else_=0)).where(
+        Image.dataset_id == dataset_id
+    )
+    count_q = select(func.count(Image.id)).where(Image.dataset_id == dataset_id)
+    if subfolder is None:
+        count_q = indexed_by(count_q, Image, STATS_SCAN_INDEX)
+
+    if vectors_only:
+        q = q.where(_HAS_VECTOR)
+        count_q = count_q.where(_HAS_VECTOR)
+    if subfolder is not None:
+        sub_clause = sql_subtree(Image.subfolder, subfolder)
+        q = q.where(sub_clause)
+        count_q = count_q.where(sub_clause)
+    if search and search.strip():
+        term = f"%{_escape_like(search.strip())}%"
+        search_clause = or_(
+            Image.filename.ilike(term, escape="/"),
+            Image.original_filename.ilike(term, escape="/"),
+            Image.caption_text.ilike(term, escape="/"),
+        )
+        q = q.where(search_clause)
+        count_q = count_q.where(search_clause)
+
+    total = int((await db.execute(count_q)).scalar_one() or 0)
+    # Same-direction rowid tiebreak avoids a TEMP B-TREE on ix_images_dataset_created_at (PM-036).
+    rows = (await db.execute(
+        q.order_by(Image.created_at.desc(), literal_column("images.rowid").desc()).offset(offset).limit(limit)
+    )).all()
+    return ContentCandidatesOut(
+        items=[
+            ContentCandidateItem(id=r[0], filename=r[1], subfolder=r[2] or "", has_vector=bool(r[3]))
+            for r in rows
+        ],
+        total=total,
+    )
 
 
 async def _ends(db: AsyncSession, group_id: str, dataset_id: str, farthest: bool) -> list[str]:
@@ -140,9 +497,22 @@ async def summary(db: AsyncSession, dataset_id: str) -> ContentSummaryOut:
         .where(Image.dataset_id == dataset_id),
         Image, STATS_SCAN_INDEX,
     ))).one()
-    out = ContentSummaryOut(dataset_id=dataset_id, image_total=total, with_vector=with_vector,
-                            min_vectors=content_grouping.MIN_VECTORS, grouping=None,
-                            changed=None, groups=[])
+    cfg = (await db.execute(
+        select(ContentCustomConfig).where(ContentCustomConfig.dataset_id == dataset_id)
+    )).scalar_one_or_none()
+    has_custom = cfg is not None and bool(cfg.groups)
+    out = ContentSummaryOut(
+        dataset_id=dataset_id,
+        image_total=total,
+        with_vector=with_vector,
+        min_vectors=content_grouping.MIN_VECTORS,
+        min_custom_vectors=content_grouping.MIN_CUSTOM_VECTORS,
+        has_custom_config=has_custom,
+        clip_text_available=look_for_service.clip_available(),
+        grouping=None,
+        changed=None,
+        groups=[],
+    )
     grouping = (await db.execute(
         select(ContentGrouping).where(ContentGrouping.dataset_id == dataset_id)
     )).scalar_one_or_none()
@@ -181,27 +551,44 @@ async def summary(db: AsyncSession, dataset_id: str) -> ContentSummaryOut:
 
     out.grouping = ContentGroupingOut.model_validate(grouping, from_attributes=True)
     out.changed = ContentChangedOut(added=added, removed=stored - live_total, cleared=cleared)
+    all_ex_ids = list(dict.fromkeys(eid for g in groups for eid in (g.example_image_ids or [])))
+    live_ex_ids: set[str] = set()
+    if all_ex_ids:
+        live_ex_ids = set((await db.execute(
+            select(Image.id).where(Image.dataset_id == dataset_id, Image.id.in_(all_ex_ids))
+        )).scalars().all())
     for g in groups:
         n = live_sizes.get(g.id, 0)
+        most = await _ends(db, g.id, dataset_id, farthest=False) if n > 0 else []
+        least = await _ends(db, g.id, dataset_id, farthest=True) if n > 0 else []
         out.groups.append(ContentGroupOut(
-            id=g.id, index=g.index, name=g.name, category=g.category,
+            id=g.id,
+            index=g.index,
+            kind=g.kind or "auto",
+            name=g.name,
+            category=g.category,
             terms=[ContentTermOut(**t) for t in g.terms or []],
-            size=g.size, live_size=n, share=round(n / live_total, 4) if live_total else 0.0,
-            most_typical=await _ends(db, g.id, dataset_id, farthest=False),
-            least_typical=await _ends(db, g.id, dataset_id, farthest=True),
+            phrases=list(g.phrases or []),
+            exclude_phrases=list(g.exclude_phrases or []),
+            example_image_ids=[eid for eid in (g.example_image_ids or []) if eid in live_ex_ids],
+            size=g.size,
+            live_size=n,
+            share=round(n / live_total, 4) if live_total else 0.0,
+            most_typical=most,
+            least_typical=least,
         ))
     return out
 
 
 async def get_group(db: AsyncSession, group_id: str) -> ContentGroupRefOut:
     row = (await db.execute(
-        select(ContentGroup.id, ContentGrouping.dataset_id, ContentGroup.index, ContentGroup.name)
+        select(ContentGroup.id, ContentGrouping.dataset_id, ContentGroup.index, ContentGroup.kind, ContentGroup.name)
         .join(ContentGrouping, ContentGrouping.id == ContentGroup.grouping_id)
         .where(ContentGroup.id == group_id)
     )).one_or_none()
     if row is None:
         raise HTTPException(status_code=404, detail="This content group was replaced by a regroup.")
-    return ContentGroupRefOut(id=row[0], dataset_id=row[1], index=row[2], name=row[3])
+    return ContentGroupRefOut(id=row[0], dataset_id=row[1], index=row[2], kind=row[3] or "auto", name=row[4])
 
 
 def group_filter(group_id: str, typical: str | None = None):
@@ -224,3 +611,15 @@ def group_filter(group_id: str, typical: str | None = None):
     elif typical == "least":
         q = q.where(ContentGroupMember.rank >= ContentGroup.size - quarter)
     return q.exists()
+
+
+def rank_subquery(group_id: str):
+    """Correlated scalar subquery returning this image's 0-based `rank` in `group_id`
+    (0 = most typical, or clearest Other). Probed via the `(group_id, image_id)` primary
+    key so `_apply_image_ordering` can order by group rank without changing the FROM clause
+    or duplicating rows."""
+    return (
+        select(ContentGroupMember.rank)
+        .where(ContentGroupMember.group_id == group_id, ContentGroupMember.image_id == Image.id)
+        .scalar_subquery()
+    )

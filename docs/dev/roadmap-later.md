@@ -131,35 +131,6 @@ glasses" on `test2` and Warcraft is one ready pair
 though a ranking test needs truth for every image, not only G1's yeses. A ranking change
 only matters to trials and to how soon matches turn up: a full run still asks every image.
 
-## Content groups the user chooses
-
-Today's grouping leaves the user no choice: spherical k-means over the stored CLIP vectors,
-k from the count rule, names from the captions afterwards
-([content-groups.md § The algorithm](analyst/content-groups.md#the-algorithm)). The groups
-follow whatever CLIP finds the largest differences, often style, colour or setting, which
-need not be the axis the user cares about. H1 left this open
-([content-measurement.md § What it leaves open](analyst/content-measurement.md#what-it-leaves-open)).
-The ways discussed with the user on 2026-12-18, most useful first:
-
-1. **Typed groups.** The user types the group names; each image joins the phrase whose CLIP
-   text vector is nearest, through `ml/clip_text.encode_text` as look for uses it. It needs
-   a "none of these" bucket (a cosine floor or margin), or every image is forced into a
-   group. Seconds once vectors exist, no LLM. CLIP alone is rough (G1: a mean 67% of the
-   matches in the top 20%), so the groups would be loose.
-2. **Example images.** The user picks a few images per group from a gallery selection and
-   the rest join the nearest group's mean vector. Often more accurate than words, since an
-   image says what is meant better than a phrase does.
-3. **Pick the count.** A number in place of the count rule. The easiest change, but it sets
-   only how fine the split is, not what it splits on; fewer groups is untried as well.
-4. **Tags or captions as the axis**, such as WD14 tags for characters on an anime set.
-   Strong where the tags are good, weak where they are not.
-
-The pick discussed: 1 and 2 together, typed names with optional example images for a group
-the words miss. Both reuse what exists (the stored vectors and look for's text encode).
-**Measure before building**, as H1 did for the automatic groups: Warcraft's labels can
-serve as the truth, though they are partial. Ruling 16 still holds: a chosen group is
-CLIP's guess, so it is shown with its thumbnails and never stated as a fact.
-
 ## Face similarity
 
 Face similarity (issue #90), researched 2026-11-13 and parked by the user. The pick is

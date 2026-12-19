@@ -106,7 +106,7 @@ export function scoreChipLabel(f: ScoreFilter): string {
  *  and the row draw them. Search, sort and the caption filter are not here: they always
  *  stay on the row. A key is what a pin stores, in `gallery-state-${datasetId}`, so
  *  **never rename one** — a renamed key silently unpins it in every saved gallery. */
-export const FILTER_KEYS = ["quality", "license", "frames", "objects", "labels", "scores"] as const;
+export const FILTER_KEYS = ["quality", "license", "frames", "objects", "labels", "scores", "content"] as const;
 
 export type FilterKey = (typeof FILTER_KEYS)[number];
 
@@ -117,7 +117,14 @@ export const FILTER_TITLES: Record<FilterKey, string> = {
   objects: "Objects",
   labels: "Labels",
   scores: "Scores",
+  content: "Content group",
 };
+
+/** Filters pinned to the gallery filter row by default until the user unpins them.
+ *  Tracked via `defaultPinsSeen` in `gallery-state-${datasetId}` so an existing dataset
+ *  whose blob predates a new default gets it pinned once, while an explicit unpin stays
+ *  unpinned across reloads and resets. */
+export const DEFAULT_PINS: readonly FilterKey[] = ["content"];
 
 /** Read the pins restored from the blob, which can have been written by another build:
  *  unknown keys and duplicates go, and a blob without the field reads as no pins. A pin
@@ -127,4 +134,17 @@ export function sanitizePins(value: unknown): FilterKey[] {
   if (!Array.isArray(value)) return [];
   // Walking the known keys rather than the stored list drops strays and duplicates at once.
   return FILTER_KEYS.filter((k) => value.includes(k));
+}
+
+/** Restore pins from `gallery-state-${datasetId}`, turning on any `DEFAULT_PINS` entry
+ *  that has not yet been seen for this dataset (new datasets and pre-existing blobs alike)
+ *  while preserving explicit unpins once seen. */
+export function hydratePins(savedPins: unknown, savedDefaultPinsSeen: unknown): FilterKey[] {
+  const existing = sanitizePins(savedPins);
+  const seen = Array.isArray(savedDefaultPinsSeen)
+    ? new Set(savedDefaultPinsSeen.filter((x): x is string => typeof x === "string"))
+    : new Set<string>();
+  const missingDefaults = DEFAULT_PINS.filter((k) => !seen.has(k));
+  if (!missingDefaults.length) return existing;
+  return FILTER_KEYS.filter((k) => existing.includes(k) || missingDefaults.includes(k));
 }

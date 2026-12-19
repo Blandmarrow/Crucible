@@ -257,3 +257,22 @@ def test_tied_rows_keep_their_order_across_a_vacuum(tmp_path, order):
         assert after == before
     finally:
         engine.dispose()
+
+
+@pytest.mark.parametrize("order", ["asc", "desc"])
+def test_content_group_rank_sort_carries_ids_and_same_direction_rowid(conn, order):
+    """`content_group_rank` lives outside `_ALLOWED_SORT_FIELDS` because it is not an
+    `Image` column and applies only when `content_group` is set. Guard its PM-036
+    invariants explicitly: ids-only selection and a same-direction `images.rowid` tail."""
+    params = _page("content_group_rank", order, content_group="g1")
+    stmt = _page_ids_query(params)
+    assert [c.name for c in stmt.selected_columns] == ["id"]
+
+    sql = _sql(_ordered_ids_query(ImageIdsParams(
+        dataset_id="d", sort="content_group_rank", order=order, content_group="g1"
+    )))
+    order_clause = re.search(r"ORDER BY (.+)$", sql, re.S).group(1)
+    expected_tail = f"images.rowid {'DESC' if order == 'desc' else 'ASC'}"
+    assert order_clause.strip().endswith(expected_tail), sql
+    assert "content_group_members.rank" in order_clause, sql
+    assert any(SORT_STEP in step for step in _plan(conn, stmt))

@@ -55,7 +55,7 @@ not a see-also, and says which part of the code it owns.
 | `frontend/src/hooks/usePaneDatasetId.ts` (`usePaneGallerySubfolder`, `usePaneGalleryFilter`) | `docs/dev/panes-routing.md`; + `docs/dev/gallery/subfolders.md` for why a deep link seeds `seenSubfolder` as an arrival; + `docs/dev/gallery/state.md` for the `?filter=` link |
 | `frontend/src/utils/filterLink.ts` | `docs/dev/gallery/state.md` § The `?filter=` deep link |
 | `frontend/src/components/gallery/FiltersPanel.tsx`, `FilterControls.tsx`, `AddImagesMenu.tsx` | `docs/dev/gallery/filters.md` § The filter row |
-| `frontend/src/components/gallery/LookForDialog.tsx`, `ContentTypicalControl.tsx` | `docs/dev/analyst/look-for.md`; `docs/dev/analyst/content-groups.md` |
+| `frontend/src/components/gallery/LookForDialog.tsx`, `AddToContentGroupModal.tsx`, `frontend/src/components/content/ContentGroupsModal.tsx`, `ExamplePickerPanel.tsx` | `docs/dev/analyst/look-for.md`; `docs/dev/analyst/content-groups.md` |
 | `frontend/src/utils/galleryNav.ts`, `frontend/src/pages/ImageDetailPage.tsx` (the arrows) | `docs/dev/gallery/nav.md` |
 | `frontend/e2e/gallery-select-all.spec.ts` | `docs/dev/gallery/selection.md`; + `docs/dev/frontend/core.md` § Frontend state for the docked `SelectionToolbar`'s regression |
 | `frontend/e2e/gallery-subfolders.spec.ts` | `docs/dev/gallery/subfolder-rename.md`; + `docs/dev/gallery/drag-drop.md` for why the drag is verified by hand |

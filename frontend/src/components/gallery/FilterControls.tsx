@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 
+import { contentGroupName, type ContentGroup, type ContentTypical } from "../../api/contentGroups";
 import type { Label } from "../../api/labels";
 import LabelPicker, { LabelCheckList } from "../common/LabelPicker";
 import { LICENSE_OPTIONS, OTHER_PREFIX } from "../../constants/licenses";
@@ -294,6 +295,81 @@ export function ScoreAddForm({
         onChange={(e) => onMax(e.target.value)} style={{ width: 62 }} onKeyDown={onKeyDown} />
       <button className="btn sm" onClick={onApply} disabled={!min && !max}>Apply</button>
       <button className="icon-btn" style={{ fontSize: 14 }} aria-label="Cancel score filter" onClick={onCancel}>×</button>
+    </div>
+  );
+}
+
+/**
+ * First-class Content group filter (Decision 22): group picker with counts, optional
+ * Most/Least typical 25% selector, and an "Edit groups…" button opening the shared
+ * Auto/Custom modal. Props-only (no `useState`) so pinning/unpinning never loses state.
+ * Group-rank sorting lives directly in the main gallery Sort dropdown while a group is active.
+ */
+export function ContentGroupControl({
+  groups,
+  groupId,
+  typical,
+  variant,
+  onChangeGroup,
+  onChangeTypical,
+  onOpenEditor,
+}: {
+  groups: ContentGroup[];
+  groupId: string;
+  typical: "" | ContentTypical;
+  variant: "row" | "panel";
+  onChangeGroup: (id: string) => void;
+  onChangeTypical: (t: "" | ContentTypical) => void;
+  onOpenEditor: () => void;
+}) {
+  const fill = variant === "panel";
+  const hasGroups = groups.length > 0;
+  const activeGroup = groups.find((g) => g.id === groupId);
+  const isOther = activeGroup?.kind === "other";
+  return (
+    <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", ...(fill ? { width: "100%" } : {}) }}>
+      <select
+        className="select"
+        data-testid={variant === "row" ? "content-group-select" : "content-group-select-panel"}
+        aria-label="Filter by content group"
+        disabled={!hasGroups}
+        value={groupId}
+        onChange={(e) => onChangeGroup(e.target.value)}
+        style={fill ? { flex: "1 1 160px", width: "100%" } : { width: "auto", maxWidth: 210 }}
+      >
+        <option value="">{hasGroups ? "All content groups" : "Not grouped yet"}</option>
+        {groups.map((g) => (
+          <option key={g.id} value={g.id}>
+            {contentGroupName(g)} ({g.live_size.toLocaleString()})
+          </option>
+        ))}
+      </select>
+      {groupId && (
+        <select
+          className="select"
+          data-testid={variant === "row" ? "content-typical" : "content-typical-panel"}
+          aria-label="Typical"
+          value={typical || "all"}
+          onChange={(e) => {
+            const v = e.target.value;
+            onChangeTypical(v === "all" ? "" : (v as ContentTypical));
+          }}
+          style={{ width: "auto" }}
+        >
+          <option value="all">All of the group</option>
+          <option value="most">{isOther ? "Clearest 25%" : "Most typical 25%"}</option>
+          <option value="least">{isOther ? "Borderline 25%" : "Least typical 25%"}</option>
+        </select>
+      )}
+      <button
+        type="button"
+        className="btn ghost sm"
+        data-testid={variant === "row" ? "content-edit-groups" : "content-edit-groups-panel"}
+        onClick={onOpenEditor}
+        style={{ whiteSpace: "nowrap" }}
+      >
+        {hasGroups ? "Edit groups…" : "Set up groups…"}
+      </button>
     </div>
   );
 }

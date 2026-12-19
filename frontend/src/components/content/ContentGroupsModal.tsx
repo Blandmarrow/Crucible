@@ -18,6 +18,8 @@ import ModalShell from "../common/ModalShell";
 import ExamplePickerPanel from "./ExamplePickerPanel";
 
 const MAX_GROUPS = 20;
+const MAX_PHRASES = 20;
+const MAX_PHRASE_LEN = 200;
 const STRICTNESS_ORDER: ContentStrictness[] = ["off", "loose", "balanced", "strict"];
 
 interface DraftGroup {
@@ -82,37 +84,57 @@ export default function ContentGroupsModal({
     queryKey: contentGroupKeys.summary(datasetId),
     queryFn: () => contentGroupsApi.summary(datasetId),
   });
-  const { data: customCfg, isLoading: loadingCustom } = useQuery({
+  const {
+    data: customCfg,
+    isFetching: fetchingCustom,
+    isFetchedAfterMount: fetchedCustomAfterMount,
+  } = useQuery({
     queryKey: contentGroupKeys.customConfig(datasetId),
     queryFn: () => contentGroupsApi.getCustomConfig(datasetId),
+    refetchOnMount: "always",
   });
 
-  const resolvedInitialMode: ContentGroupingMode =
+  const derivedMode: ContentGroupingMode =
     initialMode ?? summary?.grouping?.mode ?? (summary?.has_custom_config ? "custom" : "auto");
 
-  const [mode, setMode] = useState<ContentGroupingMode>(resolvedInitialMode);
-  const [seeded, setSeeded] = useState(false);
+  const [mode, setMode] = useState<ContentGroupingMode>(derivedMode);
+  const [modeTouched, setModeTouched] = useState(initialMode !== undefined);
+  const [isDirty, setIsDirty] = useState(false);
+  const [strictnessTouched, setStrictnessTouched] = useState(false);
   const [drafts, setDrafts] = useState<DraftGroup[]>(() => [makeDraft()]);
   const [strictness, setStrictness] = useState<ContentStrictness>("loose");
   const [pickingKey, setPickingKey] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
 
-  // Sync draft rows once customCfg arrives.
+  // Sync mode if `summary` arrived after mount and the user has not switched tabs.
   useEffect(() => {
-    if (!customCfg || seeded) return;
+    if (!summary || modeTouched) return;
+    setMode(summary.grouping?.mode ?? (summary.has_custom_config ? "custom" : "auto"));
+  }, [summary, modeTouched]);
+
+  // Always seed from fresh server data (never latch onto stale pre-refetch cache) until
+  // the user actually edits a field.
+  useEffect(() => {
+    if (!customCfg || fetchingCustom || isDirty) return;
     setDrafts(customCfg.groups.length > 0 ? customCfg.groups.map(makeDraft) : [makeDraft()]);
     setStrictness(customCfg.strictness);
-    setSeeded(true);
-  }, [customCfg, seeded]);
+    setStrictnessTouched(customCfg.updated_at !== null);
+  }, [customCfg, fetchingCustom, isDirty]);
 
   const activeNonEmptyCount = drafts.filter((d) => d.name.trim().length > 0).length;
-  const effectiveStrictness: ContentStrictness =
-    activeNonEmptyCount === 1 && strictness === "off" ? "balanced" : strictness;
+  const effectiveStrictness: ContentStrictness = !strictnessTouched
+    ? activeNonEmptyCount === 1
+      ? "balanced"
+      : "loose"
+    : activeNonEmptyCount === 1 && strictness === "off"
+      ? "balanced"
+      : strictness;
 
   const finishGrouping = (next: ContentSummary) => {
     qc.setQueryData(contentGroupKeys.summary(datasetId), next);
-    qc.invalidateQueries({ queryKey: contentGroupKeys.customConfig(datasetId) });
-    qc.invalidateQueries({ queryKey: contentGroupKeys.groups() });
+    // Drop cached customConfig instead of only marking stale while unmounting so the next
+    // modal open never briefly renders a pre-save copy.
+    qc.removeQueries({ queryKey: contentGroupKeys.customConfig(datasetId) });
     qc.invalidateQueries({ queryKey: ["images", datasetId] });
     onGrouped?.(next);
     onClose();
@@ -130,6 +152,8 @@ export default function ContentGroupsModal({
     onSuccess: (cfg) => {
       qc.setQueryData(contentGroupKeys.customConfig(datasetId), cfg);
       qc.invalidateQueries({ queryKey: contentGroupKeys.summary(datasetId) });
+      setIsDirty(false);
+      setStrictnessTouched(true);
       toast.success("Custom group settings saved");
       setFormError(null);
     },
@@ -144,8 +168,28 @@ export default function ContentGroupsModal({
   });
 
   const pending = autoMutation.isPending || customMutation.isPending || saveDraftMutation.isPending;
+  const customReady = fetchedCustomAfterMount && !fetchingCustom;
 
   const validateCustom = (allowEmpty: boolean): { groups: CustomGroupSpec[]; strictness: ContentStrictness } | null => {
+    for (let i = 0; i < drafts.length; i++) {
+      const d = drafts[i];
+      const name = d.name.trim();
+      const phrases = parsePhrases(d.phrasesText);
+      if (!name && (phrases.length > 0 || d.exampleIds.length > 0)) {
+        setFormError(`Group ${i + 1} has phrases or examples but no name.`);
+        return null;
+      }
+      if (phrases.length > MAX_PHRASES) {
+        setFormError(`"${name || `Group ${i + 1}`}" can have at most ${MAX_PHRASES} match phrases.`);
+        return null;
+      }
+      const tooLong = phrases.find((p) => p.length > MAX_PHRASE_LEN);
+      if (tooLong) {
+        setFormError(`A match phrase in "${name || `Group ${i + 1}`}" exceeds ${MAX_PHRASE_LEN} characters.`);
+        return null;
+      }
+    }
+
     const specs = toSpecs(drafts);
     if (!allowEmpty && specs.length === 0) {
       setFormError("Add at least one group with a name.");
@@ -160,7 +204,14 @@ export default function ContentGroupsModal({
       }
       seen.add(k);
     }
-    const str: ContentStrictness = specs.length === 1 && strictness === "off" ? "balanced" : strictness;
+    const str: ContentStrictness =
+      !strictnessTouched
+        ? specs.length === 1
+          ? "balanced"
+          : "loose"
+        : specs.length === 1 && strictness === "off"
+          ? "balanced"
+          : strictness;
     setFormError(null);
     return { groups: specs, strictness: str };
   };
@@ -176,12 +227,14 @@ export default function ContentGroupsModal({
   };
 
   const updateDraft = (key: string, patch: Partial<DraftGroup>) => {
+    setIsDirty(true);
     setDrafts((prev) => prev.map((d) => (d.key === key ? { ...d, ...patch } : d)));
   };
 
   const moveDraft = (index: number, delta: -1 | 1) => {
     const target = index + delta;
     if (target < 0 || target >= drafts.length) return;
+    setIsDirty(true);
     setDrafts((prev) => {
       const next = [...prev];
       [next[index], next[target]] = [next[target], next[index]];
@@ -190,12 +243,22 @@ export default function ContentGroupsModal({
   };
 
   const removeDraft = (key: string) => {
+    setIsDirty(true);
     setDrafts((prev) => (prev.length <= 1 ? [makeDraft()] : prev.filter((d) => d.key !== key)));
   };
 
   const openQuality = () => {
     onClose();
     go(`/datasets/${datasetId}/quality`, { page: "quality", datasetId });
+  };
+
+  const handleModalClose = () => {
+    if (pending) return;
+    if (pickingKey) {
+      setPickingKey(null);
+      return;
+    }
+    onClose();
   };
 
   const pickingDraft = pickingKey ? drafts.find((d) => d.key === pickingKey) ?? null : null;
@@ -205,15 +268,19 @@ export default function ContentGroupsModal({
   const clipAvailable = summary?.clip_text_available ?? true;
   const exampleStates = customCfg?.example_states ?? {};
 
-  const specsNeedClipText = toSpecs(drafts).some(
-    (s) => s.phrases.length > 0 || s.example_image_ids.length === 0,
-  );
+  const specsNeedClipText = toSpecs(drafts).some((s) => {
+    if (s.phrases.length > 0) return true;
+    const usableExamples = s.example_image_ids.filter(
+      (id) => exampleStates[id] !== "missing" && exampleStates[id] !== "no_vector",
+    );
+    return usableExamples.length === 0;
+  });
 
   return (
     <ModalShell
       label="Content groups"
-      onClose={onClose}
-      closeOnBackdrop={!pending}
+      onClose={handleModalClose}
+      closeOnBackdrop={!pending && !pickingKey}
       style={{
         width: "min(760px, 94vw)",
         maxHeight: "88vh",
@@ -230,7 +297,7 @@ export default function ContentGroupsModal({
             {imageTotal.toLocaleString()} images have a CLIP vector.
           </p>
         </div>
-        <button type="button" className="icon-btn" aria-label="Close" onClick={onClose} disabled={pending}>
+        <button type="button" className="icon-btn" aria-label="Close" onClick={handleModalClose} disabled={pending}>
           <X size={16} />
         </button>
       </div>
@@ -251,7 +318,7 @@ export default function ContentGroupsModal({
                 type="button"
                 data-testid="content-mode-auto"
                 aria-pressed={mode === "auto"}
-                onClick={() => { setMode("auto"); setFormError(null); }}
+                onClick={() => { setMode("auto"); setModeTouched(true); setFormError(null); }}
               >
                 Auto
               </button>
@@ -259,7 +326,7 @@ export default function ContentGroupsModal({
                 type="button"
                 data-testid="content-mode-custom"
                 aria-pressed={mode === "custom"}
-                onClick={() => { setMode("custom"); setFormError(null); }}
+                onClick={() => { setMode("custom"); setModeTouched(true); setFormError(null); }}
               >
                 Custom
               </button>
@@ -334,12 +401,12 @@ export default function ContentGroupsModal({
               {!clipAvailable && specsNeedClipText && (
                 <div className="card" style={{ padding: "8px 10px", fontSize: 12, color: "var(--warn)", borderColor: "var(--warn)" }}>
                   PyTorch / open_clip is not available on this server, so CLIP text phrases cannot be encoded.
-                  Add example images to every group to group without text encoding.
+                  Add valid example images to every group to group without text encoding.
                 </div>
               )}
 
               <div style={{ flex: 1, overflowY: "auto", display: "flex", flexDirection: "column", gap: 8, minHeight: 140, paddingRight: 2 }}>
-                {loadingCustom && !seeded ? (
+                {!customReady ? (
                   <div style={{ fontSize: 13, color: "var(--fg-mute)", padding: 12 }}>Loading saved groups…</div>
                 ) : (
                   drafts.map((d, idx) => (
@@ -489,8 +556,8 @@ export default function ContentGroupsModal({
                   type="button"
                   className="btn sm"
                   data-testid="add-custom-group"
-                  disabled={drafts.length >= MAX_GROUPS}
-                  onClick={() => setDrafts((prev) => [...prev, makeDraft()])}
+                  disabled={!customReady || drafts.length >= MAX_GROUPS}
+                  onClick={() => { setIsDirty(true); setDrafts((prev) => [...prev, makeDraft()]); }}
                 >
                   <Plus size={13} /> Add group ({drafts.length}/{MAX_GROUPS})
                 </button>
@@ -499,7 +566,7 @@ export default function ContentGroupsModal({
                   <span style={{ fontSize: 12, color: "var(--fg-mute)" }}>Other / Unmatched:</span>
                   <div className="seg" role="group" aria-label="Other bucket strictness">
                     {STRICTNESS_ORDER.map((s) => {
-                      const disabled = s === "off" && activeNonEmptyCount === 1;
+                      const disabled = !customReady || (s === "off" && activeNonEmptyCount === 1);
                       return (
                         <button
                           key={s}
@@ -507,8 +574,8 @@ export default function ContentGroupsModal({
                           data-testid={`strictness-${s}`}
                           aria-pressed={effectiveStrictness === s}
                           disabled={disabled}
-                          title={disabled ? "A single group needs a cutoff for Other / Unmatched" : undefined}
-                          onClick={() => setStrictness(s)}
+                          title={s === "off" && activeNonEmptyCount === 1 ? "A single group needs a cutoff for Other / Unmatched" : undefined}
+                          onClick={() => { setIsDirty(true); setStrictnessTouched(true); setStrictness(s); }}
                         >
                           {STRICTNESS_LABELS[s]}
                         </button>
@@ -522,7 +589,7 @@ export default function ContentGroupsModal({
                 <button
                   type="button"
                   className="btn sm ghost"
-                  disabled={pending}
+                  disabled={pending || !customReady}
                   onClick={handleSaveDraft}
                 >
                   {saveDraftMutation.isPending ? "Saving…" : "Save draft"}
@@ -533,7 +600,7 @@ export default function ContentGroupsModal({
                     type="button"
                     className="btn sm primary"
                     data-testid="content-custom-submit"
-                    disabled={pending || withVector < 1 || activeNonEmptyCount === 0}
+                    disabled={pending || !customReady || withVector < 1 || activeNonEmptyCount === 0}
                     onClick={handleRunCustom}
                   >
                     {customMutation.isPending ? "Grouping…" : "Group images"}

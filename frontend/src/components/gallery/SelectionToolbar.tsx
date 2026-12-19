@@ -41,6 +41,7 @@ import { useCustomLicenses } from "../../hooks/useCustomLicenses";
 import { useLabels } from "../../hooks/useLabels";
 import PromptPresetManager from "../caption/PromptPresetManager";
 import ResolutionPicker from "../caption/ResolutionPicker";
+import type { ContentSummary } from "../../api/contentGroups";
 import type { SubfolderInfo } from "../../types";
 import ModelPicker from "../providers/ModelPicker";
 import { STYLE_LABELS, modelType } from "../../constants/captionStyles";
@@ -91,9 +92,10 @@ function resolveModelId(base: string, providerModel: string): string {
 interface Props {
   datasetId: string;
   subfolders?: SubfolderInfo[];
+  onContentGrouped?: (summary: ContentSummary) => void;
 }
 
-export default function SelectionToolbar({ datasetId, subfolders = [] }: Props) {
+export default function SelectionToolbar({ datasetId, subfolders = [], onContentGrouped }: Props) {
   const { selectedIds, clear, count } = useSelectionStore();
   const datasetByImageId = useSelectionStore((s) => s.datasetByImageId);
   const qc = useQueryClient();
@@ -1739,6 +1741,7 @@ export default function SelectionToolbar({ datasetId, subfolders = [] }: Props) 
           imageIds={ownIds}
           overlayClassName={TOOLBAR_OVERLAY}
           onClose={() => setShowContentExamples(false)}
+          onGrouped={onContentGrouped}
         />
       )}
     </>

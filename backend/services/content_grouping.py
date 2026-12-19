@@ -249,6 +249,8 @@ def group_by_count(ids: list[str], x: np.ndarray, captions: list[str | None],
     """The app's grouping (ruling 17): k by the count rule, then `describe`. `x` holds the
     vectors of `ids` as float32, in the same order; they are normalised here, **in place**,
     to save a copy. CPU-bound: the caller runs it off the event loop."""
+    if not np.isfinite(x).all():
+        np.nan_to_num(x, copy=False, nan=0.0, posinf=0.0, neginf=0.0)
     norms = np.linalg.norm(x, axis=1, keepdims=True)
     x /= np.where(norms == 0, 1, norms)
     labels, centres = spherical_kmeans(x, count_k(len(x)), seed)
@@ -272,7 +274,9 @@ def resolve_custom_specs(ids: list[str], specs: list[dict]) -> list[dict]:
     for spec in specs:
         name = spec["name"]
         raw_phrases = list(spec.get("phrases") or [])
-        valid_examples = [eid for eid in (spec.get("example_image_ids") or []) if eid in valid_set]
+        valid_examples = list(dict.fromkeys(
+            eid for eid in (spec.get("example_image_ids") or []) if eid in valid_set
+        ))
         if raw_phrases:
             eff_phrases = raw_phrases
         elif valid_examples:
@@ -292,7 +296,7 @@ def _global_z(mat: np.ndarray) -> np.ndarray:
     preserving true class imbalance across groups."""
     mean = float(mat.mean())
     std = float(mat.std())
-    if std < 1e-6:
+    if not np.isfinite(mean) or not np.isfinite(std) or std < 1e-6:
         return np.zeros_like(mat, dtype=np.float32)
     return ((mat - mean) / std).astype(np.float32)
 
@@ -300,7 +304,9 @@ def _global_z(mat: np.ndarray) -> np.ndarray:
 def _unit_mean(vecs: list[np.ndarray]) -> np.ndarray:
     proto = np.stack(vecs).astype(np.float32).mean(axis=0)
     norm = float(np.linalg.norm(proto))
-    return proto / norm if norm > 1e-12 else proto
+    if not np.isfinite(norm) or norm <= 1e-12:
+        return np.zeros_like(proto, dtype=np.float32)
+    return proto / norm
 
 
 def group_custom(
@@ -324,6 +330,8 @@ def group_custom(
     if strictness not in STRICTNESS_VALUES:
         raise ValueError(f"Invalid strictness: {strictness}")
 
+    if not np.isfinite(x).all():
+        np.nan_to_num(x, copy=False, nan=0.0, posinf=0.0, neginf=0.0)
     norms = np.linalg.norm(x, axis=1, keepdims=True)
     x /= np.where(norms == 0, 1, norms)
     id_to_idx = {img_id: i for i, img_id in enumerate(ids)}

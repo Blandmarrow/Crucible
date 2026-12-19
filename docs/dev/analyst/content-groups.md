@@ -83,8 +83,9 @@ Four tables, `backend/models/content_groups.py`:
 | `content_group_members` | One per grouped image (cascade with the group): score (`cosine`) and `rank`, 0 most typical (or clearest Other) |
 
 - **One grouping per dataset; Regroup replaces it** (ruling 6). A filter on a replaced group
-  matches nothing, and `GET /content-groups/groups/{id}` answers 404 so the gallery chip can
-  say why.
+  matches nothing; the Gallery's first-class Content group filter bounds-checks against
+  `summary` (clearing stale ids with a toast), and `GET /content-groups/groups/{id}` answers
+  404 for replaced ids.
 - **It pins its images.** Images added since are not in it; `summary` counts what changed
   instead of regrouping (§ The routes).
 - **No foreign key to the image, and not mirrored on `VersionImageState`**, as look-for's

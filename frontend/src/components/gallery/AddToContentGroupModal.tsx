@@ -5,6 +5,7 @@ import {
   contentGroupKeys,
   contentGroupsApi,
   type ContentStrictness,
+  type ContentSummary,
   type CustomGroupSpec,
 } from "../../api/contentGroups";
 import { apiErrorDetail } from "../../utils/apiError";
@@ -19,6 +20,7 @@ interface Props {
   imageIds: string[];
   overlayClassName: string;
   onClose: () => void;
+  onGrouped?: (summary: ContentSummary) => void;
 }
 
 /**
@@ -31,33 +33,63 @@ export default function AddToContentGroupModal({
   imageIds,
   overlayClassName,
   onClose,
+  onGrouped,
 }: Props) {
   const qc = useQueryClient();
-  const { data: cfg, isLoading } = useQuery({
+  const {
+    data: cfg,
+    isFetching,
+    isFetchedAfterMount,
+  } = useQuery({
     queryKey: contentGroupKeys.customConfig(datasetId),
     queryFn: () => contentGroupsApi.getCustomConfig(datasetId),
+    refetchOnMount: "always",
   });
 
   const [target, setTarget] = useState<string>(NEW_GROUP_SENTINEL);
+  const [userPickedTarget, setUserPickedTarget] = useState(false);
   const [newName, setNewName] = useState("");
   const [newPhrases, setNewPhrases] = useState("");
-  const [seeded, setSeeded] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const ready = isFetchedAfterMount && !isFetching;
+
   useEffect(() => {
-    if (!cfg || seeded) return;
+    if (!cfg || !ready || userPickedTarget) return;
     if (cfg.groups.length > 0) {
       setTarget(cfg.groups[0].name);
     } else {
       setTarget(NEW_GROUP_SENTINEL);
     }
-    setSeeded(true);
-  }, [cfg, seeded]);
+  }, [cfg, ready, userPickedTarget]);
 
-  const buildNextPayload = (): { groups: CustomGroupSpec[]; strictness: ContentStrictness; targetName: string } | null => {
+  const selectedExisting =
+    target !== NEW_GROUP_SENTINEL
+      ? (cfg?.groups ?? []).find((g) => g.name === target) ?? null
+      : null;
+
+  const existingIds = selectedExisting?.example_image_ids ?? [];
+  const existingSet = new Set(existingIds);
+  const newUniqueIds = imageIds.filter((id) => !existingSet.has(id));
+  const roomLeft = Math.max(0, MAX_EXAMPLES - existingIds.length);
+  const willAddCount = target === NEW_GROUP_SENTINEL
+    ? Math.min(imageIds.length, MAX_EXAMPLES)
+    : Math.min(newUniqueIds.length, roomLeft);
+  const willDropCount = target === NEW_GROUP_SENTINEL
+    ? Math.max(0, imageIds.length - MAX_EXAMPLES)
+    : Math.max(0, newUniqueIds.length - roomLeft);
+  const nothingToAdd = target !== NEW_GROUP_SENTINEL && ready && willAddCount === 0;
+
+  const buildNextPayload = (): {
+    groups: CustomGroupSpec[];
+    strictness: ContentStrictness;
+    targetName: string;
+    added: number;
+  } | null => {
     const existing = cfg?.groups ?? [];
     let groups: CustomGroupSpec[];
     let targetName: string;
+    let added: number;
 
     if (target === NEW_GROUP_SENTINEL) {
       const cleaned = newName.trim();
@@ -77,13 +109,15 @@ export default function AddToContentGroupModal({
         .split(/[\n,]/)
         .map((s) => s.trim())
         .filter(Boolean);
+      const picked = imageIds.slice(0, MAX_EXAMPLES);
       targetName = cleaned;
+      added = picked.length;
       groups = [
         ...existing,
         {
           name: cleaned,
           phrases,
-          example_image_ids: imageIds.slice(0, MAX_EXAMPLES),
+          example_image_ids: picked,
         },
       ];
     } else {
@@ -94,19 +128,31 @@ export default function AddToContentGroupModal({
       }
       const prev = existing[idx];
       const merged = [...new Set([...prev.example_image_ids, ...imageIds])].slice(0, MAX_EXAMPLES);
+      added = merged.length - prev.example_image_ids.length;
+      if (added === 0) {
+        setError(
+          prev.example_image_ids.length >= MAX_EXAMPLES
+            ? `"${prev.name}" already has the maximum ${MAX_EXAMPLES} examples.`
+            : `All selected images are already examples for "${prev.name}".`,
+        );
+        return null;
+      }
       targetName = prev.name;
       groups = existing.map((g, i) => (i === idx ? { ...g, example_image_ids: merged } : g));
     }
 
-    const baseStrictness: ContentStrictness = cfg?.strictness ?? (groups.length === 1 ? "balanced" : "loose");
+    // Only inherit stored strictness when a config has actually been saved before;
+    // otherwise follow Decision 22's default (Balanced for 1 group, Loose for 2+).
+    const baseStrictness: ContentStrictness =
+      cfg?.updated_at != null ? cfg.strictness : groups.length === 1 ? "balanced" : "loose";
     const strictness: ContentStrictness =
       groups.length === 1 && baseStrictness === "off" ? "balanced" : baseStrictness;
     setError(null);
-    return { groups, strictness, targetName };
+    return { groups, strictness, targetName, added };
   };
 
   const saveMutation = useMutation({
-    mutationFn: (payload: { groups: CustomGroupSpec[]; strictness: ContentStrictness; targetName: string }) =>
+    mutationFn: (payload: { groups: CustomGroupSpec[]; strictness: ContentStrictness; targetName: string; added: number }) =>
       contentGroupsApi.saveCustomConfig({
         dataset_id: datasetId,
         groups: payload.groups,
@@ -115,14 +161,14 @@ export default function AddToContentGroupModal({
     onSuccess: (nextCfg, vars) => {
       qc.setQueryData(contentGroupKeys.customConfig(datasetId), nextCfg);
       qc.invalidateQueries({ queryKey: contentGroupKeys.summary(datasetId) });
-      toast.success(`Added examples to "${vars.targetName}"`);
+      toast.success(`Added ${vars.added} ${vars.added === 1 ? "example" : "examples"} to "${vars.targetName}"`);
       onClose();
     },
     onError: (err) => setError(apiErrorDetail(err, "Could not save custom group")),
   });
 
   const runMutation = useMutation({
-    mutationFn: (payload: { groups: CustomGroupSpec[]; strictness: ContentStrictness; targetName: string }) =>
+    mutationFn: (payload: { groups: CustomGroupSpec[]; strictness: ContentStrictness; targetName: string; added: number }) =>
       contentGroupsApi.regroupCustom({
         dataset_id: datasetId,
         groups: payload.groups,
@@ -130,10 +176,12 @@ export default function AddToContentGroupModal({
       }),
     onSuccess: (summary, vars) => {
       qc.setQueryData(contentGroupKeys.summary(datasetId), summary);
-      qc.invalidateQueries({ queryKey: contentGroupKeys.customConfig(datasetId) });
-      qc.invalidateQueries({ queryKey: contentGroupKeys.groups() });
+      // Drop cached customConfig instead of only marking stale while unmounting so the
+      // next modal open always fetches fresh groups.
+      qc.removeQueries({ queryKey: contentGroupKeys.customConfig(datasetId) });
       qc.invalidateQueries({ queryKey: ["images", datasetId] });
-      toast.success(`Updated "${vars.targetName}" and regrouped`);
+      onGrouped?.(summary);
+      toast.success(`Added ${vars.added} ${vars.added === 1 ? "example" : "examples"} to "${vars.targetName}" and regrouped`);
       onClose();
     },
     onError: (err) => setError(apiErrorDetail(err, "Could not regroup images")),
@@ -144,7 +192,7 @@ export default function AddToContentGroupModal({
   return (
     <ModalShell
       label="Add as group examples"
-      onClose={onClose}
+      onClose={() => { if (!pending) onClose(); }}
       closeOnBackdrop={!pending}
       overlayClassName={overlayClassName}
       className="card p-5 w-full max-w-md"
@@ -164,7 +212,7 @@ export default function AddToContentGroupModal({
         </div>
       )}
 
-      {isLoading ? (
+      {!ready ? (
         <div style={{ fontSize: 13, color: "var(--fg-mute)" }}>Loading custom groups…</div>
       ) : (
         <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
@@ -174,16 +222,29 @@ export default function AddToContentGroupModal({
               className="select"
               data-testid="add-examples-target"
               value={target}
-              onChange={(e) => { setTarget(e.target.value); setError(null); }}
+              onChange={(e) => { setUserPickedTarget(true); setTarget(e.target.value); setError(null); }}
             >
               {(cfg?.groups ?? []).map((g) => (
                 <option key={g.name} value={g.name}>
-                  {g.name} ({g.example_image_ids.length} examples)
+                  {g.name} ({g.example_image_ids.length}/{MAX_EXAMPLES} examples)
                 </option>
               ))}
               <option value={NEW_GROUP_SENTINEL}>+ New custom group…</option>
             </select>
           </label>
+
+          {willDropCount > 0 && (
+            <div style={{ fontSize: 12, color: "var(--warn)" }}>
+              Only {willAddCount} of {imageIds.length} selected images fit within the {MAX_EXAMPLES}-example limit; {willDropCount} will be skipped.
+            </div>
+          )}
+          {nothingToAdd && (
+            <div style={{ fontSize: 12, color: "var(--warn)" }}>
+              {existingIds.length >= MAX_EXAMPLES
+                ? `This group already has ${MAX_EXAMPLES} examples (the maximum).`
+                : "All selected images are already examples for this group."}
+            </div>
+          )}
 
           {target === NEW_GROUP_SENTINEL && (
             <>
@@ -218,7 +279,7 @@ export default function AddToContentGroupModal({
           type="button"
           className="btn sm"
           data-testid="add-examples-save"
-          disabled={pending || isLoading}
+          disabled={pending || !ready || nothingToAdd}
           onClick={() => {
             const p = buildNextPayload();
             if (p) saveMutation.mutate(p);
@@ -230,7 +291,7 @@ export default function AddToContentGroupModal({
           type="button"
           className="btn sm primary"
           data-testid="add-examples-run"
-          disabled={pending || isLoading}
+          disabled={pending || !ready || nothingToAdd}
           onClick={() => {
             const p = buildNextPayload();
             if (p) runMutation.mutate(p);

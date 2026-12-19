@@ -11,6 +11,7 @@ The encode runs on the GPU thread under a lease, like every other CUDA call (PM-
 """
 from __future__ import annotations
 
+import asyncio
 import functools
 
 import numpy as np
@@ -44,9 +45,22 @@ def _encode_sync(phrase: str, model_entry: dict) -> np.ndarray:
 
 # Encodes in flight, and whether one of them loaded the model. Two starts at once share
 # one load: the last one out unloads it, so neither leaves CLIP resident for the other
-# (the G2a review). One event loop, so plain module state is enough.
+# (the G2a review). `_state_lock` serialises entry checks against an active unload so a
+# new caller cannot observe `is_loaded == True` on a model that is mid-unload and then
+# reload it without unloading it afterwards.
 _in_flight = 0
 _loaded_here = False
+_state_lock: asyncio.Lock | None = None
+_state_lock_loop: asyncio.AbstractEventLoop | None = None
+
+
+def _get_state_lock() -> asyncio.Lock:
+    global _state_lock, _state_lock_loop
+    loop = asyncio.get_running_loop()
+    if _state_lock is None or _state_lock_loop is not loop:
+        _state_lock = asyncio.Lock()
+        _state_lock_loop = loop
+    return _state_lock
 
 
 async def _run_with_clip(fn) -> np.ndarray:
@@ -55,21 +69,24 @@ async def _run_with_clip(fn) -> np.ndarray:
     global _in_flight, _loaded_here
     from backend.ml.model_manager import ModelInUseError, model_manager
 
-    if not model_manager.is_loaded("aesthetic"):
-        _loaded_here = True
-    _in_flight += 1
+    lock = _get_state_lock()
+    async with lock:
+        if not model_manager.is_loaded("aesthetic"):
+            _loaded_here = True
+        _in_flight += 1
     try:
         entry = await model_manager.load_aesthetic()
         with model_manager.lease(entry):
             return await _device.run_on_gpu(functools.partial(fn, entry.model))
     finally:
-        _in_flight -= 1
-        if _in_flight == 0 and _loaded_here:
-            _loaded_here = False
-            try:
-                await model_manager.unload("aesthetic")
-            except ModelInUseError:
-                pass  # a scoring job took it meanwhile: it is that job's to unload
+        async with lock:
+            _in_flight -= 1
+            if _in_flight == 0 and _loaded_here:
+                _loaded_here = False
+                try:
+                    await model_manager.unload("aesthetic")
+                except ModelInUseError:
+                    pass  # a scoring job took it meanwhile: it is that job's to unload
 
 
 async def encode_text(phrase: str) -> np.ndarray:

@@ -25,7 +25,7 @@ from datetime import datetime, timezone
 
 import numpy as np
 from fastapi import HTTPException
-from sqlalchemy import and_, case, delete, func, insert, or_, select
+from sqlalchemy import and_, case, delete, func, insert, literal_column, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.database import indexed_by
@@ -121,10 +121,16 @@ def _compute_custom(
     return content_grouping.group_custom(ids, x, specs, phrase_vecs, strictness)
 
 
+def _is_finite_blob(blob: bytes | None) -> bool:
+    if blob is None or len(blob) != content_grouping.VECTOR_BYTES:
+        return False
+    return bool(np.isfinite(np.frombuffer(blob, np.float16)).all())
+
+
 async def _read_vectors(db: AsyncSession, dataset_id: str) -> tuple[list[str], list[bytes], list[str | None], int]:
-    """The dataset's images with a usable vector, ordered by id as the H1 harness read them
-    (the seeded grouping depends on the order), and the image count. One pinned streamed
-    pass, sorted here: an `ORDER BY` would sort rows that carry the blobs."""
+    """The dataset's images with a usable, finite vector, ordered by id as the H1 harness
+    read them (the seeded grouping depends on the order), and the image count. One pinned
+    streamed pass, sorted here: an `ORDER BY` would sort rows that carry the blobs."""
     rows: list[tuple[str, bytes, str | None]] = []
     total = 0
     result = await db.stream(indexed_by(
@@ -134,7 +140,7 @@ async def _read_vectors(db: AsyncSession, dataset_id: str) -> tuple[list[str], l
     async for part in result.partitions(PAGE_SIZE):
         total += len(part)
         rows.extend((r.id, r.clip_embedding, r.caption_text) for r in part
-                    if r.clip_embedding is not None and len(r.clip_embedding) == content_grouping.VECTOR_BYTES)
+                    if _is_finite_blob(r.clip_embedding))
     rows.sort(key=lambda r: r[0])
     return [r[0] for r in rows], [r[1] for r in rows], [r[2] for r in rows], total
 
@@ -296,8 +302,10 @@ async def save_custom_config(db: AsyncSession, body: ContentCustomConfigIn) -> C
     await _require_dataset(db, body.dataset_id)
     strictness = _resolve_strictness(len(body.groups), body.strictness)
     groups_dicts = [g.model_dump() for g in body.groups]
-    await _upsert_custom_config(db, body.dataset_id, groups_dicts, strictness)
-    await db.commit()
+    lock = _locks.setdefault(body.dataset_id, asyncio.Lock())
+    async with lock:
+        await _upsert_custom_config(db, body.dataset_id, groups_dicts, strictness)
+        await db.commit()
     return await get_custom_config(db, body.dataset_id)
 
 
@@ -383,6 +391,10 @@ async def regroup_custom(db: AsyncSession, body: ContentCustomRunRequest) -> Con
     return await summary(db, body.dataset_id)
 
 
+def _escape_like(text: str) -> str:
+    return text.replace("/", "//").replace("%", "/%").replace("_", "/_")
+
+
 async def list_candidates(
     db: AsyncSession,
     dataset_id: str,
@@ -402,6 +414,8 @@ async def list_candidates(
         Image.dataset_id == dataset_id
     )
     count_q = select(func.count(Image.id)).where(Image.dataset_id == dataset_id)
+    if subfolder is None:
+        count_q = indexed_by(count_q, Image, STATS_SCAN_INDEX)
 
     if vectors_only:
         q = q.where(_HAS_VECTOR)
@@ -411,14 +425,19 @@ async def list_candidates(
         q = q.where(sub_clause)
         count_q = count_q.where(sub_clause)
     if search and search.strip():
-        term = f"%{search.strip()}%"
-        search_clause = or_(Image.original_filename.ilike(term), Image.caption_text.ilike(term))
+        term = f"%{_escape_like(search.strip())}%"
+        search_clause = or_(
+            Image.filename.ilike(term, escape="/"),
+            Image.original_filename.ilike(term, escape="/"),
+            Image.caption_text.ilike(term, escape="/"),
+        )
         q = q.where(search_clause)
         count_q = count_q.where(search_clause)
 
     total = int((await db.execute(count_q)).scalar_one() or 0)
+    # Same-direction rowid tiebreak avoids a TEMP B-TREE on ix_images_dataset_created_at (PM-036).
     rows = (await db.execute(
-        q.order_by(Image.created_at.desc(), Image.id.asc()).offset(offset).limit(limit)
+        q.order_by(Image.created_at.desc(), literal_column("images.rowid").desc()).offset(offset).limit(limit)
     )).all()
     return ContentCandidatesOut(
         items=[
@@ -502,6 +521,12 @@ async def summary(db: AsyncSession, dataset_id: str) -> ContentSummaryOut:
 
     out.grouping = ContentGroupingOut.model_validate(grouping, from_attributes=True)
     out.changed = ContentChangedOut(added=added, removed=stored - live_total, cleared=cleared)
+    all_ex_ids = list(dict.fromkeys(eid for g in groups for eid in (g.example_image_ids or [])))
+    live_ex_ids: set[str] = set()
+    if all_ex_ids:
+        live_ex_ids = set((await db.execute(
+            select(Image.id).where(Image.dataset_id == dataset_id, Image.id.in_(all_ex_ids))
+        )).scalars().all())
     for g in groups:
         n = live_sizes.get(g.id, 0)
         most = await _ends(db, g.id, dataset_id, farthest=False) if n > 0 else []
@@ -514,7 +539,7 @@ async def summary(db: AsyncSession, dataset_id: str) -> ContentSummaryOut:
             category=g.category,
             terms=[ContentTermOut(**t) for t in g.terms or []],
             phrases=list(g.phrases or []),
-            example_image_ids=list(g.example_image_ids or []),
+            example_image_ids=[eid for eid in (g.example_image_ids or []) if eid in live_ex_ids],
             size=g.size,
             live_size=n,
             share=round(n / live_total, 4) if live_total else 0.0,

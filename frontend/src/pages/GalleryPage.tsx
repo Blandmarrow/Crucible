@@ -30,7 +30,7 @@ import ImageCard, { SortableImageCard } from "../components/gallery/ImageCard";
 import DropZone from "../components/gallery/DropZone";
 import LookForDialog from "../components/gallery/LookForDialog";
 import ContentGroupsModal from "../components/content/ContentGroupsModal";
-import { contentGroupKeys, contentGroupName, contentGroupsApi, type ContentTypical } from "../api/contentGroups";
+import { contentGroupKeys, contentGroupName, contentGroupsApi, type ContentSummary, type ContentTypical } from "../api/contentGroups";
 import SubfolderRowDnd from "../components/gallery/SubfolderRowDnd";
 import MoveSubfolderModal from "../components/gallery/MoveSubfolderModal";
 import ContextMenu, { type ContextMenuAction } from "../components/common/ContextMenu";
@@ -1591,6 +1591,14 @@ export default function GalleryPage() {
   };
   const frameVideo = videos?.find((v) => v.id === frameVideoId);
   const activeContentGroup = contentGroups.find((g) => g.id === contentGroupId);
+  const handleContentGrouped = (next: ContentSummary) => {
+    if (!contentGroupId) return;
+    const prevName = activeContentGroup?.name;
+    const matched = prevName ? next.groups.find((g) => g.name === prevName) : undefined;
+    setContentGroupId(matched?.id ?? "");
+    if (!matched) setContentTypical("");
+    resetPage();
+  };
   // Data only. How a chip clears lives in `clearChip` below, called from a click: a table
   // holding those closures reads to the React compiler's lint as touching refs during render
   // (they reach `dropScrollRestore`).
@@ -2148,8 +2156,8 @@ export default function GalleryPage() {
               style={{ width: "auto" }}
             >
               <option value="all">All of the group</option>
-              <option value="most">Most typical 25%</option>
-              <option value="least">Least typical 25%</option>
+              <option value="most">{activeContentGroup?.kind === "other" ? "Clearest 25%" : "Most typical 25%"}</option>
+              <option value="least">{activeContentGroup?.kind === "other" ? "Borderline 25%" : "Least typical 25%"}</option>
             </select>
           )}
 
@@ -2620,7 +2628,7 @@ export default function GalleryPage() {
           covers an image; across the pane's full width rather than the grid column's,
           because a split pane's grid column alone (the pane less the 180 px sidebar)
           could not hold the count, More, Delete and × at all. */}
-      <SelectionToolbar datasetId={datasetId!} subfolders={subfolders} />
+      <SelectionToolbar datasetId={datasetId!} subfolders={subfolders} onContentGrouped={handleContentGrouped} />
 
       {/* Drag preview. Portaled out so it isn't clipped by the grid's overflow-y
           container when dragged over the sidebar. */}
@@ -2755,14 +2763,7 @@ export default function GalleryPage() {
         <ContentGroupsModal
           datasetId={datasetId}
           onClose={() => setShowContentModal(false)}
-          onGrouped={(next) => {
-            if (!contentGroupId) return;
-            const prevName = activeContentGroup?.name;
-            const matched = prevName ? next.groups.find((g) => g.name === prevName) : undefined;
-            setContentGroupId(matched?.id ?? "");
-            if (!matched) setContentTypical("");
-            resetPage();
-          }}
+          onGrouped={handleContentGrouped}
         />
       )}
       {showLookFor && datasetId && (

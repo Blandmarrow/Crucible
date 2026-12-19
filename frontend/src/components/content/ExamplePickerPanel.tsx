@@ -35,12 +35,13 @@ export default function ExamplePickerPanel({
   const [page, setPage] = useState(0);
 
   useEffect(() => {
+    if (searchInput === search) return;
     const t = window.setTimeout(() => {
       setSearch(searchInput);
       setPage(0);
     }, 250);
     return () => window.clearTimeout(t);
-  }, [searchInput]);
+  }, [searchInput, search]);
 
   const { data: subfolders = [] } = useQuery({
     queryKey: ["subfolders", datasetId],
@@ -142,7 +143,7 @@ export default function ExamplePickerPanel({
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(84px, 1fr))", gap: 6 }}>
             {data.items.map((item) => {
               const isSelected = selectedSet.has(item.id);
-              const disabled = (!isSelected && selectedIds.length >= MAX_EXAMPLES) || !item.has_vector;
+              const disabled = !isSelected && (selectedIds.length >= MAX_EXAMPLES || !item.has_vector);
               return (
                 <button
                   key={item.id}

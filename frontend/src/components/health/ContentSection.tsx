@@ -50,9 +50,7 @@ export default function ContentSection({ datasetId }: { datasetId: string }) {
         : contentGroupsApi.regroup(datasetId),
     onSuccess: (summary) => {
       qc.setQueryData(key, summary);
-      // Every group of the old grouping is gone. Invalidate group lookups and gallery
-      // queries so the 30 s staleTime never keeps replaced groups looking live.
-      qc.invalidateQueries({ queryKey: contentGroupKeys.groups() });
+      // Invalidate gallery queries so the 30 s staleTime never keeps replaced groups' tiles live.
       qc.invalidateQueries({ queryKey: ["images", datasetId] });
     },
     onError: (err) => toast.error(apiErrorDetail(err, "Could not group the images")),

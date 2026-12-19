@@ -323,6 +323,8 @@ export function ContentGroupControl({
 }) {
   const fill = variant === "panel";
   const hasGroups = groups.length > 0;
+  const activeGroup = groups.find((g) => g.id === groupId);
+  const isOther = activeGroup?.kind === "other";
   return (
     <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", ...(fill ? { width: "100%" } : {}) }}>
       <select
@@ -354,8 +356,8 @@ export function ContentGroupControl({
           style={{ width: "auto" }}
         >
           <option value="all">All of the group</option>
-          <option value="most">Most typical 25%</option>
-          <option value="least">Least typical 25%</option>
+          <option value="most">{isOther ? "Clearest 25%" : "Most typical 25%"}</option>
+          <option value="least">{isOther ? "Borderline 25%" : "Least typical 25%"}</option>
         </select>
       )}
       <button

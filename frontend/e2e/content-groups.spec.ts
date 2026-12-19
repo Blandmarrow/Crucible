@@ -118,36 +118,59 @@ test('content groups (custom): add examples from selection bar, edit in modal, p
   }
   plantVectors(e2eDbPath(ds.folder_path), rows)
 
-  // 1. In Gallery, select two 'a' images and add them as examples for a new custom group via More -> Group examples.
+  // 1. Prime customConfig cache as empty by opening and closing the modal first (regression
+  //    for stale-cache overwrite after Save & Regroup in AddToContentGroupModal).
   await page.goto(`/datasets/${ds.id}/gallery`)
   const tiles = page.getByTestId('gallery-tile')
   await expect(tiles).toHaveCount(32)
 
+  await page.getByRole('button', { name: /^Filters/ }).click()
+  await page.getByTestId('content-edit-groups-panel').click()
+  const modal = page.getByRole('dialog', { name: 'Content groups' })
+  await expect(modal).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(modal).toBeHidden()
+  await page.getByRole('button', { name: 'Done' }).click()
+
+  // Select two 'a' images -> More -> Group examples -> create "Alpha" with Save & Regroup
+  // (1-group default strictness must be Balanced, producing Alpha + Other / Unmatched).
   await page.getByTestId('select-a00.png').click()
   await page.getByTestId('select-a01.png').click()
   await clickBarAction(page, 'Group examples')
 
   await page.getByTestId('add-examples-new-name').fill('Alpha')
-  await page.getByTestId('add-examples-save').click()
-  await expect(page.getByText('Added examples to "Alpha"')).toBeVisible()
+  const firstRun = page.waitForResponse((r) => r.url().includes('/api/v1/content-groups/custom') && r.request().method() === 'POST')
+  await page.getByTestId('add-examples-run').click()
+  expect((await firstRun).status()).toBe(200)
+  await expect(page.getByText('Added 2 examples to "Alpha" and regrouped')).toBeVisible()
 
-  // 2. Open Filters -> Content group -> Set up groups… to open the shared Auto/Custom modal.
+  // 2. Open Filters -> Content group -> Edit groups… and confirm fresh "Alpha" survived (no stale cache).
   await page.getByRole('button', { name: /^Filters/ }).click()
   await page.getByTestId('content-edit-groups-panel').click()
 
-  const modal = page.getByRole('dialog', { name: 'Content groups' })
   await expect(modal).toBeVisible()
   await expect(modal.getByTestId('content-mode-custom')).toHaveAttribute('aria-pressed', 'true')
   await expect(modal.getByLabel('Group 1 name')).toHaveValue('Alpha')
+  await expect(modal.getByTestId('strictness-off')).toBeDisabled()
+  await expect(modal.getByTestId('strictness-balanced')).toHaveAttribute('aria-pressed', 'true')
 
-  // Add a second group "Beta" and pick two 'b' examples from the dataset picker.
+  // Add a second group "Beta" and open the dataset picker. Pressing Escape inside the picker
+  // must return to the group editor rather than closing the entire modal.
   await modal.getByTestId('add-custom-group').click()
   await modal.getByLabel('Group 2 name').fill('Beta')
   await modal.getByTestId('pick-examples-1').click()
 
   const picker = modal.getByTestId('example-picker')
   await expect(picker).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(picker).toBeHidden()
+  await expect(modal).toBeVisible()
+  await expect(modal.getByLabel('Group 2 name')).toHaveValue('Beta')
+
+  await modal.getByTestId('pick-examples-1').click()
+  await expect(picker).toBeVisible()
   await picker.getByPlaceholder('Search filename or caption…').fill('b0')
+  await expect(picker.getByRole('button', { name: 'a00.png' })).toHaveCount(0)
   await picker.getByRole('button', { name: 'b00.png' }).click()
   await picker.getByRole('button', { name: 'b01.png' }).click()
   await picker.getByRole('button', { name: /^Done \(2\)/ }).click()
@@ -169,6 +192,16 @@ test('content groups (custom): add examples from selection bar, edit in modal, p
   await select.selectOption({ label: 'Alpha (12)' })
   await expect(tiles).toHaveCount(12)
 
+  // Save & Regroup from SelectionToolbar while filtered on Alpha must remap to Alpha without
+  // firing a false "replaced by a regroup" toast.
+  await page.getByTestId('select-a02.png').click()
+  await clickBarAction(page, 'Group examples')
+  const remapRun = page.waitForResponse((r) => r.url().includes('/api/v1/content-groups/custom') && r.request().method() === 'POST')
+  await page.getByTestId('add-examples-run').click()
+  expect((await remapRun).status()).toBe(200)
+  await expect(page.getByText('Content group was replaced by a regroup.')).toHaveCount(0)
+  await expect(tiles).toHaveCount(12)
+
   // Narrow Alpha to Most typical 25% -> ceil(12 / 4) = 3.
   await page.getByTestId('content-typical').selectOption('most')
   await expect(tiles).toHaveCount(3)
@@ -179,9 +212,11 @@ test('content groups (custom): add examples from selection bar, edit in modal, p
 
   await select.selectOption({ label: 'Other / Unmatched (8)' })
   await expect(tiles).toHaveCount(8)
+  await expect(page.getByTestId('content-typical').locator('option[value="most"]')).toHaveText('Clearest 25%')
   for (const name of await tiles.allTextContents()) expect(name).toMatch(/c\d\d\.png/)
 
-  // 4. Verify Health shows the custom overview with Other pinned last, and Auto regroup preserves custom config.
+  // 4. Verify Health shows the custom overview with Other pinned last, one-click Regroup stays
+  //    in Custom mode, and Auto regroup preserves the saved custom config.
   await page.getByRole('link', { name: 'Health', exact: true }).click()
   const section = page.getByTestId('content-section')
   await expect(section.getByTestId('content-mode-badge')).toContainText('Custom · Other: Balanced')
@@ -191,6 +226,11 @@ test('content groups (custom): add examples from selection bar, edit in modal, p
   await expect(hGroups.nth(1).getByTestId('content-group-name')).toHaveText('Beta')
   await expect(hGroups.nth(2).getByTestId('content-group-name')).toHaveText('Other / Unmatched')
   await expect(hGroups.nth(2)).toHaveAttribute('data-kind', 'other')
+
+  const healthRegroup = page.waitForResponse((r) => r.url().includes('/api/v1/content-groups/custom') && r.request().method() === 'POST')
+  await section.getByRole('button', { name: 'Regroup' }).click()
+  expect((await healthRegroup).status()).toBe(200)
+  await expect(section.getByTestId('content-mode-badge')).toContainText('Custom · Other: Balanced')
 
   // Switch to Auto regroup via the shared modal and verify saved custom config survives.
   await section.getByTestId('health-edit-groups').click()

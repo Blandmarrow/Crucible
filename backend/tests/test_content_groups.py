@@ -710,4 +710,70 @@ def test_candidates_endpoint_filters_and_paginates(tmp_path):
             )).json()
             assert r_sub["total"] == 1 and r_sub["items"][0]["filename"] == "no_vec.png"
             assert r_sub["items"][0]["has_vector"] is False
+
+            # Searches visible renamed filename and escapes LIKE wildcards (% and _).
+            async with env.Session() as db:
+                db.add(Image(dataset_id=ds, filename="hero_50%_final.png", original_filename="raw.png",
+                             file_path="/nowhere/hero_50%_final.png"))
+                db.add(Image(dataset_id=ds, filename="hero_500_final.png", original_filename="raw2.png",
+                             file_path="/nowhere/hero_500_final.png"))
+                await db.commit()
+            r_lit = (await env.client.get(
+                f"{API}/content-groups/candidates",
+                params={"dataset_id": ds, "vectors_only": False, "search": "50%"},
+            )).json()
+            assert [it["filename"] for it in r_lit["items"]] == ["hero_50%_final.png"]
+    run(scenario())
+
+
+def test_nan_and_inf_vectors_are_skipped_cleanly(tmp_path):
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = (await env.create_dataset("c"))["id"]
+            clusters = await _seed(env, ds, (6, 6))
+            nan_vec = np.zeros(768, np.float16)
+            nan_vec[0] = np.nan
+            inf_vec = np.zeros(768, np.float16)
+            inf_vec[1] = np.inf
+            async with env.Session() as db:
+                db.add(Image(dataset_id=ds, filename="nan.png", file_path="/nowhere/nan.png",
+                             clip_embedding=nan_vec.tobytes()))
+                db.add(Image(dataset_id=ds, filename="inf.png", file_path="/nowhere/inf.png",
+                             clip_embedding=inf_vec.tobytes()))
+                await db.commit()
+            r = await env.client.post(f"{API}/content-groups/custom", json={
+                "dataset_id": ds,
+                "strictness": "balanced",
+                "groups": [
+                    {"name": "A", "phrases": [], "example_image_ids": clusters[0][:2]},
+                    {"name": "B", "phrases": [], "example_image_ids": clusters[1][:2]},
+                ],
+            })
+            assert r.status_code == 200, r.text
+            body = r.json()
+            assert body["grouping"]["vector_count"] == 12
+            assert [g["size"] for g in body["groups"]] == [6, 6]
+    run(scenario())
+
+
+def test_summary_omits_deleted_example_ids(tmp_path):
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = (await env.create_dataset("c"))["id"]
+            clusters = await _seed(env, ds, (6, 6))
+            ex_keep, ex_del = clusters[0][0], clusters[0][1]
+            r = await env.client.post(f"{API}/content-groups/custom", json={
+                "dataset_id": ds,
+                "strictness": "off",
+                "groups": [
+                    {"name": "A", "phrases": [], "example_image_ids": [ex_keep, ex_del]},
+                    {"name": "B", "phrases": [], "example_image_ids": [clusters[1][0]]},
+                ],
+            })
+            assert r.status_code == 200, r.text
+            async with env.Session() as db:
+                await db.delete(await db.get(Image, ex_del))
+                await db.commit()
+            body = await _summary(env, ds)
+            assert body["groups"][0]["example_image_ids"] == [ex_keep]
     run(scenario())

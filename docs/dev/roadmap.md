@@ -32,17 +32,23 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-17, M12 and the request's cost on `main`)
+## Next session (updated 2026-12-19, user-chosen content groups measured and designed)
 
-1. **M7's Stage 3 is next** (Now): dense features for prompt-free subject masks. It is
-   untested and has no design, so it starts with the user, not with code.
-2. **Gemma 4 31B has no result** in batch F's trials: retry at a 32k context only with the
+1. **Implement user-chosen content groups** ([decision 22](decisions/22-user-chosen-content-groups.md);
+   full measurement and two-pass plan in
+   [roadmap-later.md](roadmap-later.md#content-groups-the-user-chooses)): separate group
+   names, CLIP match phrases and optional example images, scale-free `Other / Unmatched`
+   cutoff, pinnable Gallery filter + lightweight Health overview sharing one Auto/Custom
+   modal. Cut a feature branch after user go-ahead.
+2. **Split `docs/gallery.md` first** before documenting the new Gallery filter
+   (`pending-splits.md`); also split `docs/dev/gallery/drag-drop.md` or
+   `docs/dev/analyst/sending.md` first when next appending to either.
+3. **M7's Stage 3 stays next in Now**: dense features for prompt-free subject masks
+   (untested, no design; starts with the user).
+4. **Gemma 4 31B has no result** in batch F's trials: retry at a 32k context only with the
    GPU free and the user's go, timing one request first.
-3. **Split `docs/gallery.md`, `docs/dev/gallery/drag-drop.md` or
-   `docs/dev/analyst/sending.md` first** when next appending to one (`pending-splits.md`).
-4. **The Windows job on `main` is advisory and slow**: #271's merge started run
-   50006541531. Read the `backend-tests-windows` job's own result, since the run shows
-   green either way; it takes up to 2 h 40 min.
+5. **The Windows job on `main` is advisory and slow**: #271's merge started run
+   50006541531; check `backend-tests-windows` directly if not already checked.
 
 Earlier blocks: [roadmap-archive/handoff-2026-12-17.md](roadmap-archive/handoff-2026-12-17.md).
 
@@ -208,9 +214,10 @@ Each line links the record that holds the full text.
   ([details](roadmap-later.md#keyboard-navigation)).
 - Face similarity (issue #90), researched 2026-11-13 and parked by the user
   ([details](roadmap-later.md#face-similarity)).
-- Content groups the user chooses (typed names, example images, the count, or tags),
-  unmeasured; other vectors were measured on 2026-12-17 and CLIP stays
-  ([details](roadmap-later.md#content-groups-the-user-chooses)).
+- Content groups the user chooses: measured and designed on 2026-12-19 (separate names,
+  CLIP phrases, optional example images, scale-free `Other`, Gallery filter + Health
+  overview; [decision 22](decisions/22-user-chosen-content-groups.md)); ready to implement
+  next session ([details](roadmap-later.md#content-groups-the-user-chooses)).
 - Send a gallery filter to the analyst chat, as images are attached, proposed by the user on
   2026-12-18 ([details](roadmap-later.md#send-a-gallery-filter-to-the-analyst-chat)).
 - Let look-for's "not this" lower an image's CLIP rank, not only shape the question; to

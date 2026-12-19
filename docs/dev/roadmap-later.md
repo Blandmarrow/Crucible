@@ -133,32 +133,76 @@ only matters to trials and to how soon matches turn up: a full run still asks ev
 
 ## Content groups the user chooses
 
-Today's grouping leaves the user no choice: spherical k-means over the stored CLIP vectors,
-k from the count rule, names from the captions afterwards
-([content-groups.md § The algorithm](analyst/content-groups.md#the-algorithm)). The groups
-follow whatever CLIP finds the largest differences, often style, colour or setting, which
-need not be the axis the user cares about. H1 left this open
-([content-measurement.md § What it leaves open](analyst/content-measurement.md#what-it-leaves-open)).
-The ways discussed with the user on 2026-12-18, most useful first:
+**Measured and designed on 2026-12-19; ready to implement next session**
+([decision 22](decisions/22-user-chosen-content-groups.md)). Today's automatic grouping
+leaves the user no choice: spherical k-means over stored CLIP vectors, k from the count
+rule, names from captions afterwards
+([content-groups.md § The algorithm](analyst/content-groups.md#the-algorithm)).
 
-1. **Typed groups.** The user types the group names; each image joins the phrase whose CLIP
-   text vector is nearest, through `ml/clip_text.encode_text` as look for uses it. It needs
-   a "none of these" bucket (a cosine floor or margin), or every image is forced into a
-   group. Seconds once vectors exist, no LLM. CLIP alone is rough (G1: a mean 67% of the
-   matches in the top 20%), so the groups would be loose.
-2. **Example images.** The user picks a few images per group from a gallery selection and
-   the rest join the nearest group's mean vector. Often more accurate than words, since an
-   image says what is meant better than a phrase does.
-3. **Pick the count.** A number in place of the count rule. The easiest change, but it sets
-   only how fine the split is, not what it splits on; fewer groups is untried as well.
-4. **Tags or captions as the axis**, such as WD14 tags for characters on an anime set.
-   Strong where the tags are good, weak where they are not.
+### Offline measurement (2026-12-19)
 
-The pick discussed: 1 and 2 together, typed names with optional example images for a group
-the words miss. Both reuse what exists (the stored vectors and look for's text encode).
-**Measure before building**, as H1 did for the automatic groups: Warcraft's labels can
-serve as the truth, though they are partial. Ruling 16 still holds: a chosen group is
-CLIP's guess, so it is shown with its thumbnails and never stated as a fact.
+Measured read-only on `Warcraft` (`661` images, cached CLIP vectors) and `test2` (`564`
+single-show anime frames, stored CLIP vectors), using hand-sorted subfolders as ground truth
+and `20` held-out seeds for example images (scratch harness and HTML thumbnail sheet in
+`.claude/local/custom-content-groups/`):
+
+- **Separate match phrases** (`mean_phrase`, raw cosine) lifted accuracy by `+12` to `+19`
+  points over using the group name alone: Warcraft art style `83.0%` → `99.5%`, Warcraft 6
+  races `65.6%` → `70.6%` (`81.0%` per-group z-scored), `test2` 4 broad groups `62.8%` →
+  `74.6%`, `test2` 6 finer groups `37.6%` → `56.4%`. Averaging a group's phrases beat
+  max-phrase across the board.
+- **Phrases + `5` example images (`50/50` global-z blend)** beat either modality alone on
+  every set while preserving class imbalance: Warcraft art style `99.7%`, Warcraft 6 races
+  `76.9%`, Warcraft 10 races `73.2%`, `test2` 4 broad groups `79.6%`, `test2` 6 finer
+  groups `63.3%`. Per-group z-scoring hurt unbalanced sets (`74.6%` → `53.2%` on `test2`'s
+  `71%`-character split), so scores stay un-centered by default.
+- **`Other / Unmatched` cutoff:** Raw CLIP cosines shift across domains (median `~0.26` on
+  Warcraft races vs `~0.18` on `test2`), so a fixed raw floor fails. A **scale-free** cutoff
+  (global-z floor + relative top-1/top-2 gap across `Off` / `Loose` / `Balanced` / `Strict`)
+  behaved consistently across all five sets; on Warcraft's 4-of-10 partial split, named
+  precision rose from `37.2%` to `75–82%` with `86–91%` of left-out images caught in `Other`.
+- **Visual check:** The user reviewed the HTML thumbnail sheet and confirmed the groups look
+  accurate — even spotting props that had been misfiled in another subfolder by hand.
+
+### Build plan (two passes on a feature branch)
+
+1. **Backend + unit tests:**
+   - One Alembic migration: new `content_custom_configs` table (one per dataset, cascades on
+     delete, stores custom group specs `{name, phrases, example_image_ids}` and `strictness`,
+     not mirrored on `VersionImageState`, no FK to `images`); add `mode` and `strictness` to
+     `content_groupings`, and `kind` (`auto` / `custom` / `other`), `phrases`, and
+     `example_image_ids` to `content_groups`. `content_group_members` stays unchanged so all
+     existing gallery filters, Typical 25% quarters, and "changed since" counts work as-is.
+   - Add batched `encode_texts(phrases)` in `backend/ml/clip_text.py` (one GPU forward pass
+     under a model lease, unloads after if loaded here; example-only groups need no GPU).
+   - Add `group_custom` in `backend/services/content_grouping.py` (pure numpy) and service +
+     router endpoints (`GET`/`PUT` custom config, `POST /content-groups/custom`, minimum `1`
+     vector for Custom vs `30` for Auto; keep custom groups in user order, preserve `0`-match
+     groups, pin non-empty `Other` last with lowest-score-first ranking).
+   - Extend `backend/tests/test_content_groups.py` (mocked `encode_texts`, example-only,
+     blended, empty group, `1`-group strictness rule, `Other` ordering, config survival
+     across Auto regroup, `ToolFilter` still refuses content keys).
+2. **Frontend + e2e + docs:**
+   - **First**, execute the queued split of `docs/gallery.md` (`docs/dev/pending-splits.md`)
+     before adding user docs for the new Gallery filter.
+   - Build one shared **Content Groups modal** (Auto / Custom switch, `1–20` group rows with
+     name, phrases, removable example thumbnails + dataset thumbnail picker, Strictness
+     control, Group / Regroup action).
+   - **Gallery (`GalleryPage.tsx`, `FiltersPanel.tsx`, `FilterControls.tsx`):** Add a
+     pinnable `content` filter key in `FILTER_KEYS` (group dropdown with counts, `All / Most
+     typical 25% / Least typical 25%`, **Edit groups…** trigger for the shared modal, plus
+     a selection-bar action to add selected images to a custom group as examples). Persist
+     and bounds-check against `contentGroupsApi.summary`.
+   - **Health (`ContentSection.tsx`):** Keep the lightweight overview (share bars, 6-thumb
+     strips, **Show in gallery**), open the shared modal from its button, show custom
+     phrases/examples in an open custom row, and pin `Other / Unmatched` at the bottom.
+   - Add Playwright e2e coverage (example-only path works torch-free in CI) and update user
+     docs (`docs/content-groups.md`, split gallery docs) and dev docs
+     (`docs/dev/analyst/content-groups.md`, `docs/dev/gallery/filters.md`), then run
+     `check_docs.py` and `check_migrations.py`.
+
+*(Remaining parked sub-ideas from earlier: picking `k` for Auto k-means, and grouping by
+WD14/caption tags — neither is needed for this build.)*
 
 ## Face similarity
 

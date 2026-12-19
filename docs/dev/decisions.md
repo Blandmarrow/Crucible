@@ -235,3 +235,15 @@ batches' about what the chat sees (A to C, then F) are in [decisions/21-dataset-
 the action batches' (D, E, then G) in
 [decisions/21-dataset-analyst-followup-actions.md](decisions/21-dataset-analyst-followup-actions.md), and batch H's in
 [decisions/21-dataset-analyst-content-balance.md](decisions/21-dataset-analyst-content-balance.md).
+
+## 22. User-chosen content groups live in both Gallery and Health
+
+**Decided** (2026-12-19, by the user): custom content groups let the user choose each group's
+display name, optional CLIP match phrases (averaged), and optional example images (blended
+`50/50` via global modality scaling), assigning one group per image plus an `Other / Unmatched`
+bucket behind a scale-free strictness control (`Off`, `Loose`, `Balanced`, `Strict`). The
+Gallery gains a pinnable **Content group** filter and selection-to-examples flow, Health stays
+a lightweight balance overview, both share one Auto/Custom editor modal backed by a saved
+per-dataset config, and batch H's ruling 16 still keeps groups out of Health findings and the
+analyst chat. Full record:
+[decisions/22-user-chosen-content-groups.md](decisions/22-user-chosen-content-groups.md).

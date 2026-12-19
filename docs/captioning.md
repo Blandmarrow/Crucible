@@ -1,125 +1,97 @@
 # AI Captioning
 
-Batch-caption any selection of images from the Captioning page. Which model to pick and what each one does is in [Caption models](caption-models.md).
+Batch-caption any selection of images from the **Captioning** page. For details on each model and how to choose one, see [Caption models](caption-models.md).
 
-Captions can also be **imported** rather than generated: from `.txt` sidecars during a folder import, via the per-dataset "Import captions" folder dialog, or by dragging a `.txt` file onto an image — see [Getting images in](datasets.md#getting-images-in).
+You can also **import** captions instead of generating them: from `.txt` sidecars during folder import, via the per-dataset **Import captions** dialog, or by dragging a `.txt` file onto an image. See [Getting images in](datasets.md#getting-images-in).
 
 ## The Captioning page
 
-The page has two modes, picked with the switch at the top right:
+The page has two modes, chosen with the switch at the top right (next to the **`? Guide`** button for a quick page overview):
 
 - **Write captions** runs a caption job over many images.
-- **Check captions** asks a vision model whether each caption describes its image. See
-  [Checking captions against images](analyst.md#checking-captions-against-images).
+- **Check captions** asks a vision model whether each caption matches its image. See [Checking captions against images](analyst.md#checking-captions-against-images).
 
-The page opens in the mode you used last.
+The page reopens in the mode you used last.
 
-The settings sit in sections on the left. Click a section's title to fold it away. A folded
-section shows one line saying what it is set to, and it stays folded the next time you
-come. Write mode has six sections:
+Settings are grouped into collapsible sections on the left. Click any section title to collapse or expand it. A collapsed section displays a one-line summary of its current setting and stays collapsed the next time you visit. **Write captions** has six sections:
 
-- **Model and prompt**: the model, its style and the prompt. Your saved prompt presets sit
-  as chips right above the prompt box. Click one to load its prompt and style.
-- **Which images**: see [Scope and filters](#scope-and-filters).
-- **Existing captions**: see [Delimiter mode](#delimiter-mode).
-- **Post-processing**: see [Post-processing options](#post-processing-options).
-- **More**: target resolution, the WD14 tag threshold and Florence-2 object detection.
-  The last two are greyed out unless the picked model uses them.
-- **Pipeline**: more steps that run after the first. See [Caption Pipeline](#caption-pipeline).
+- **Model and prompt**: Choose the model, caption style, and custom prompt. Your saved prompt presets appear as chips right above the prompt box — click one to load its prompt and style.
+- **Which images**: See [Scope and filters](#scope-and-filters).
+- **Existing captions**: See [Delimiter mode](#delimiter-mode).
+- **Post-processing**: See [Post-processing options](#post-processing-options).
+- **More**: Set target resolution, the WD14 tag threshold, or Florence-2 object detection (**Run Detection**). The last two are grayed out unless the selected model supports them.
+- **Pipeline**: Chain additional captioning steps after the first. See [Caption Pipeline](#caption-pipeline).
 
-The column on the right says how many images **Run captioning** will caption. It is counted the same way
-the job counts, so it changes as you change the scope, the filters or **Existing
-captions**. Below it are the job label, **Run captioning** (**Run Pipeline (N steps)** when the pipeline has steps), the live progress of the current job, and
-a line about the last caption run on this dataset. The column stays in view as you scroll
-the settings. In a narrow window or pane it moves above them.
+The right-hand column shows how many images **Run captioning** will process, updating live as you adjust scope, filters, or **Existing captions**. Below the count are the optional job label, **Run captioning** (or **Run Pipeline (N steps)** when pipeline steps are added), live job progress, and a summary of the last caption run on this dataset. This column stays visible as you scroll, or moves above the settings in narrow windows.
 
 ## Your setup is remembered
 
-The page remembers your model, prompts, options and pipeline steps as you change them. They are saved in the app rather than your browser, so they are the same in every browser and survive clearing browser data. **Reset to defaults** clears them. The subfolder and quality filters are still remembered per dataset in each browser, and both modes share them. The [analyst's](analyst-suggestions.md#suggested-actions) **Caption** action captions with this saved setup too.
-
-A setup saved before this change is copied over the first time each browser opens the updated app. If a second browser holds a different one, you are asked which to keep.
+Crucible saves your model, prompts, options, and pipeline steps in the app as you edit them, so your setup stays consistent across browsers and survives clearing browser data. Click **Reset to defaults** to clear them. Subfolder and quality filters are remembered per dataset in each browser and shared between **Write captions** and **Check captions**. The [analyst's](analyst-suggestions.md#suggested-actions) **Caption** action uses this saved setup as well.
 
 ## Post-processing options
 
-- **Strip refusal phrases & identity guesses** — removes the usual "I'm sorry, I can't…" boilerplate and speculative name-guessing
-- **Strip thinking blocks** — removes `<think>…</think>` spans and reasoning preambles, which reasoning-capable models emit ahead of the caption proper
-- **Normalise underscores in prose** — `word_word` → `word word`; applies to prose styles only, so booru tags keep their underscores
-- **Strip hedging phrases** — "It appears to be a cat" → "a cat"
-- **Merge redundant tags** — drops a tag that is contained in a longer one in the same caption (`tail` when `long tail` is present) and collapses exact duplicates; tag styles only → [details](tag-consolidation.md)
-- **Save backup of previous caption to `.caption.bak`** — backs up the original `.txt` sidecar before overwriting
-- **Rename files using subfolder name and increment** — after each caption is saved, rename the image file to `{subfolder_slug}_{NNN}.ext` (or `image_{NNN}.ext` for root images); useful for building consistently named datasets
-- The backup and rename options work in single-model runs only. Add a second step and both are greyed out, because a pipeline does not support them yet
-- **Target resolution preprocessing** — when a target width/height is set, each image is center-cropped to that aspect ratio and scaled to that resolution *in memory* before being sent to the model; no files are written to disk
+- **Strip refusal phrases & identity guesses** — removes boilerplate refusals ("I'm sorry, I can't…") and speculative name-guessing.
+- **Strip thinking blocks** — removes `<think>…</think>` spans and reasoning preambles that reasoning-capable models output before the caption.
+- **Normalize underscores in prose** — turns `word_word` into `word word` for prose styles only, leaving booru tags untouched.
+- **Strip hedging phrases** — simplifies hedged wording such as "It appears to be a cat" to "a cat".
+- **Merge redundant tags** — removes tags contained inside a longer tag in the same caption (such as `tail` when `long tail` is present) and collapses exact duplicates; applies to tag styles only → [details](tag-consolidation.md).
+- **Save backup of previous caption to `.caption.bak`** — saves a backup copy of the existing `.txt` sidecar before overwriting.
+- **Rename files using subfolder name and increment** — renames each image after saving its caption to `{subfolder_slug}_{NNN}.ext` (or `image_{NNN}.ext` in the dataset root) for consistent dataset filenames.
+- The backup and rename options apply to single-model runs only; adding a pipeline step grays them out.
+- **Target resolution preprocessing** — when you set a target width and height under **More**, each image is center-cropped to that aspect ratio and scaled in memory before being sent to the model. No files on disk are modified.
 
-### The AI-artifacts flag
+### The AI artifacts flag
 
-Whenever a generated caption contains a thinking block or a hedging phrase, the image is
-flagged `has_ai_artifacts` — **whether or not** the matching strip option is ticked. The
-flag records that the model produced cruft, so it stays on even when the cruft was cleaned
-up, letting you find and re-caption those images later. It clears if the caption is
-emptied.
+Whenever a generated caption contains a thinking block or hedging phrase, Crucible flags the image with `has_ai_artifacts` — **whether or not** the matching strip option is checked. Keeping the flag even after cleanup lets you locate and re-caption those images later. Clearing the caption clears the flag.
 
-This is the one quality flag scoring never sets. It shows up beside the scoring flags in
-the dataset flag counts, the gallery filters and the **Exclude quality flags** option below
-→ [details](reading-scores.md#quality-flags)
+Unlike other quality flags, scoring never sets **AI artifacts**. It appears alongside scoring flags in dataset flag counts, gallery filters, and **Skip images flagged as** → [details](reading-scores.md#quality-flags).
 
 ## Delimiter mode
 
-Controls how a new caption is merged with an existing one:
+Controls how a new caption combines with an existing caption:
 
-| Mode | Behaviour |
+| Mode | Behavior |
 |---|---|
-| **Overwrite** (default) | Replaces the existing caption entirely |
-| **Append** | Adds new text after the existing caption: `existing + delimiter + new` |
-| **Prepend** | Adds new text before the existing caption: `new + delimiter + existing` |
+| **Overwrite** (default) | Replaces the existing caption completely |
+| **Append** | Adds new text after the existing caption (`existing + delimiter + new`) |
+| **Prepend** | Adds new text before the existing caption (`new + delimiter + existing`) |
 
-The **delimiter** is the separator string inserted between the two parts when appending or prepending (default `", "`). Merge only runs when the image already has a non-empty caption; images with no prior caption always receive just the new text regardless of mode.
+The **delimiter** is the separator inserted between the two parts when appending or prepending (default `", "`). Merging only runs when an image already has a non-empty caption; uncaptioned images always receive only the new text.
 
-Note: Overwrite mode with *Uncaptioned only* scope skips already-captioned images; Append and Prepend always process all images in scope. This holds for single-model runs and pipelines alike; in a pipeline, the first step's mode decides.
+With **Overwrite** and *Uncaptioned only* scope, already-captioned images are skipped. **Append** and **Prepend** always process every image in scope. In a pipeline, the first step's mode determines this behavior.
 
 ## Scope and filters
 
-These are the **Which images** section of the Captioning page. Check mode has the same
-section, with its own choices but the same filters, so a flag you skip in one mode is
-skipped in the other too. The gallery's **Caption** action has none of them: it captions
-exactly the selected images, captioned or not, and its delimiter mode decides whether a new
-caption replaces or joins the old one.
+These controls live in the **Which images** section. **Check captions** uses the same section with its own scope choices and shared filters, so any flag skipped in one mode is skipped in the other. The gallery's **Caption** action ignores these filters — it always captions the exact images you selected, using its delimiter mode to replace or join existing captions.
 
-- **Scope**: Uncaptioned only, Selected, or Re-caption all, each with how many images **Run captioning**
-  would caption with it. The
-  selection is not kept when you reload the page, so *Selected* with nothing selected in
-  this dataset blocks **Run captioning** (and Run Detection) with a note, rather than captioning the whole
-  dataset. Pick images in the gallery, then open the Captioning page from the sidebar.
-- **Subfolder**: limit the run to one subfolder (shown when subfolders exist). *Selected*
-  does not use it, since the selection names the images.
-- **Min aesthetic score**: skip images below this score (requires aesthetic scoring to have been run first)
-- **Skip images flagged as**: click a flag to skip the images that carry it: blurry, noisy,
-  near-uniform, watermarked, duplicate, NSFW, AI artifacts, or rejected by a run's gate
+- **Scope**: Choose *Uncaptioned only*, *Selected*, or *Re-caption all*. Each choice shows how many images will be processed. Because gallery selections clear on page reload, choosing *Selected* with nothing selected blocks **Run captioning** (and **Run Detection**) with a note instead of running on the whole dataset. Select images in the gallery first, then open **Captioning** from the sidebar.
+- **Subfolder**: Limit the run to one subfolder (shown when subfolders exist). Ignored when **Scope** is *Selected*.
+- **Min aesthetic score**: Skip images below this score (requires aesthetic scoring first).
+- **Skip images flagged as**: Click any quality flag to exclude matching images — blurry, noisy, near-uniform, watermarked, duplicate, NSFW, AI artifacts, or rejected by a run's gate.
 
 ## Caption Pipeline
 
-Chain two or more captioning steps that run in sequence as a single job:
+Chain two or more captioning steps that run in sequence as a single background job:
 
-- Each step has its own model, style, custom prompt, and delimiter settings
-- Use `{previous_caption}` in a step's custom prompt to inject the prior step's output into the next model — enables iterative refinement (e.g. WD14 tags as input to an Ollama narrative prompt). In the first step it is the caption the image already has: see [Building on the current caption](caption-models.md#building-on-the-current-caption)
-- Added with **+ Add Pipeline Step** in the Captioning page's **Pipeline** section (the gallery's Caption action runs one model only)
-- Uses the same scope and filters as a single-model run
-- Runs as a background job with the same queue and progress display as a single-model run
+- Each step has its own model, style, custom prompt, and delimiter settings.
+- Use `{previous_caption}` in a step's custom prompt to pass the prior step's output into the next model (for example, feeding WD14 tags into an Ollama prose prompt). In the first step, `{previous_caption}` inserts the image's current caption — see [Building on the current caption](caption-models.md#building-on-the-current-caption).
+- Click **+ Add Pipeline Step** in the **Pipeline** section to add steps (the gallery's **Caption** action runs a single model only).
+- Pipelines share the same scope, filters, job queue, and live progress display as single-model runs.
 
 ## Job queuing
 
-Multiple captioning or pipeline jobs can be submitted while one is already running; they execute serially and each can be cancelled independently. Within one job, an OpenAI-compatible provider or Ollama can be sent several images at once: see **Max concurrent requests** in [Settings](llm-providers.md#llm-providers). A queue badge on the **Live progress** panel shows how many jobs are waiting. Each job shows a descriptive auto-generated name (model and image count) in the queue; enter a custom **label** in the optional field above **Run captioning** to tell runs apart more easily.
+You can queue multiple captioning or pipeline jobs while one is already running. Jobs run one after another, and you can cancel each job independently. Within a single job, OpenAI-compatible providers and Ollama can process several images in parallel — see **Max concurrent requests** in [Settings](llm-providers.md#llm-providers).
+
+A queue badge on the **Live progress** panel shows how many jobs are waiting. Each job gets an automatic name (model and image count), or you can enter a custom **label** above **Run captioning** to tell runs apart.
 
 ## Prompt Preset Manager
 
-Save and reload named combinations of model, style, and custom prompt text so you can reproduce captioning runs without re-entering settings.
+Save and reuse named combinations of style and custom prompt text without retyping settings. Presets are saved in the app rather than the browser, so they stay available across browsers and survive clearing browser data.
 
-Presets are saved in the app rather than your browser, so they are the same in every browser and survive clearing browser data. Presets saved before this change are copied over the first time each browser opens the updated app, and identical ones are merged.
+On the **Captioning** page, the **Presets** row above the prompt box displays one chip per saved preset:
 
-On the Captioning page, the **Presets** row above the prompt box holds one chip per saved preset:
+- Click a chip to load its style and prompt while keeping your selected model. A toast confirms `Loaded "name"`.
+- Click **+ Save current as preset**, type a name in **Preset name…**, and click **OK** or press Enter. Click **Cancel** or press Esc to close without saving. Inside a pipeline step, this button stays grayed out until you pick a model for that step.
+- Click the **×** on a chip to delete the preset immediately (no confirmation prompt).
 
-- Click a chip to load its style and prompt; the model stays as it is. A toast says `Loaded "name"`.
-- Click **+ Save current as preset**, type a name in the **Preset name…** box and press **OK** or Enter. A toast says "Preset saved". **Cancel** or Esc backs out. In a pipeline step's card, the button is greyed out until the step has a model.
-- Click the **×** on a chip to delete that preset. There is no confirmation.
-
-The gallery's Caption dialog and the image detail page have a collapsible **Presets** box instead. It has **Save current as preset**, and a trash icon appears on each preset when you hover over it.
+The gallery's **Caption** dialog and the **Image Detail** page use a collapsible **Presets** panel instead, with **Save current as preset** and a trash icon on hover to delete presets.

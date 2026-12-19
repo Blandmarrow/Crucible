@@ -68,19 +68,37 @@ test('content groups (auto): group on Health, open one in the gallery, narrow it
   await groups.nth(0).getByRole('button', { name: 'Least typical', exact: true }).click()
   await expect(groups.nth(0).getByRole('button', { name: 'Least typical', exact: true })).toHaveAttribute('aria-pressed', 'true')
 
-  // Show in gallery: populates the first-class Content group filter (chip on row when unpinned).
+  // Show in gallery: Content group is pinned by default, so the row dropdown + Typical + Order
+  // selectors populate directly and sort by Most typical first by default.
   await groups.nth(1).getByRole('button', { name: /^Show in gallery/ }).click()
-  const removeBtn = page.getByRole('button', { name: /Remove filter: Content: .*castle/ })
-  await expect(removeBtn).toBeVisible()
+  const groupSelect = page.getByTestId('content-group-select')
+  await expect(groupSelect).toBeVisible()
+  await expect(groupSelect.locator('option:checked')).toContainText('castle')
+  const sortSelect = page.getByTestId('content-sort')
+  await expect(sortSelect).toHaveValue('most')
+  await expect(page.getByRole('combobox', { name: 'Sort', exact: true })).toHaveValue('__content__')
+
   const tiles = page.getByTestId('gallery-tile')
   await expect(tiles).toHaveCount(B)
-  for (const name of await tiles.allTextContents()) expect(name).toMatch(/b\d\d\.png/)
+  const mostOrder = await tiles.allTextContents()
+  for (const name of mostOrder) expect(name).toMatch(/b\d\d\.png/)
 
-  // Typical narrows it to a quarter, ceil(12 / 4) = 3, and back.
+  // Switching to Least typical first reverses the exact ranked order.
+  await sortSelect.selectOption('least')
+  await expect.poll(async () => tiles.allTextContents()).toEqual([...mostOrder].reverse())
+
+  // Picking a main Gallery sort switches Content group order to Gallery sort.
+  await page.getByRole('combobox', { name: 'Sort', exact: true }).selectOption({ label: 'Name A-Z' })
+  await expect(sortSelect).toHaveValue('gallery')
+  await expect.poll(async () => tiles.allTextContents()).toEqual([...mostOrder].sort())
+
+  // Back to Most typical first, then Typical narrows to a quarter, ceil(12 / 4) = 3, and back.
+  await sortSelect.selectOption('most')
   const typical = page.getByTestId('content-typical')
   await typical.selectOption('most')
   await expect(tiles).toHaveCount(3)
   await typical.selectOption('least')
+  await expect(sortSelect).toHaveValue('least')
   await expect(tiles).toHaveCount(3)
   await typical.selectOption('all')
   await expect(tiles).toHaveCount(B)
@@ -97,7 +115,7 @@ test('content groups (auto): group on Health, open one in the gallery, narrow it
   await expect(groups.nth(1).getByTestId('content-group-name')).toHaveText(before ?? '')
   await page.getByRole('link', { name: /^Gallery/ }).click()
   await expect(page.getByText('Content group was replaced by a regroup.')).toBeVisible()
-  await expect(removeBtn).toHaveCount(0)
+  await expect(groupSelect).toHaveValue('')
   await expect(tiles).toHaveCount(A + B)
 })
 
@@ -118,22 +136,21 @@ test('content groups (custom): add examples from selection bar, edit in modal, p
   }
   plantVectors(e2eDbPath(ds.folder_path), rows)
 
-  // 1. Prime customConfig cache as empty by opening and closing the modal first (regression
-  //    for stale-cache overwrite after Save & Regroup in AddToContentGroupModal).
+  // 1. Content group is pinned to the filter row by default. Prime customConfig cache as
+  //    empty by opening and closing the modal first (regression for stale-cache overwrite
+  //    after Save & Regroup in AddToContentGroupModal).
   await page.goto(`/datasets/${ds.id}/gallery`)
   const tiles = page.getByTestId('gallery-tile')
   await expect(tiles).toHaveCount(32)
 
-  await page.getByRole('button', { name: /^Filters/ }).click()
-  await page.getByTestId('content-edit-groups-panel').click()
+  await page.getByTestId('content-edit-groups').click()
   const modal = page.getByRole('dialog', { name: 'Content groups' })
   await expect(modal).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(modal).toBeHidden()
-  await page.getByRole('button', { name: 'Done' }).click()
 
-  // Select two 'a' images -> More -> Group examples -> create "Alpha" with Save & Regroup
-  // (1-group default strictness must be Balanced, producing Alpha + Other / Unmatched).
+  // Select two 'a' images -> Group examples (shown on selection bar by default) -> create
+  // "Alpha" with Save & Regroup (1-group default strictness must be Balanced).
   await page.getByTestId('select-a00.png').click()
   await page.getByTestId('select-a01.png').click()
   await clickBarAction(page, 'Group examples')
@@ -144,9 +161,8 @@ test('content groups (custom): add examples from selection bar, edit in modal, p
   expect((await firstRun).status()).toBe(200)
   await expect(page.getByText('Added 2 examples to "Alpha" and regrouped')).toBeVisible()
 
-  // 2. Open Filters -> Content group -> Edit groups… and confirm fresh "Alpha" survived (no stale cache).
-  await page.getByRole('button', { name: /^Filters/ }).click()
-  await page.getByTestId('content-edit-groups-panel').click()
+  // 2. Open Edit groups… from the pinned filter row and confirm fresh "Alpha" survived.
+  await page.getByTestId('content-edit-groups').click()
 
   await expect(modal).toBeVisible()
   await expect(modal.getByTestId('content-mode-custom')).toHaveAttribute('aria-pressed', 'true')
@@ -182,15 +198,12 @@ test('content groups (custom): add examples from selection bar, edit in modal, p
   expect((await customRun).status()).toBe(200)
   await expect(modal).toBeHidden()
 
-  // 3. Pin Content group to the filter row and switch between Alpha, Beta, and Other / Unmatched.
-  await page.getByRole('button', { name: /^Filters/ }).click()
-  await page.getByRole('button', { name: 'Pin to row: Content group' }).click()
-  await page.getByRole('button', { name: 'Done' }).click()
-
+  // 3. Switch between Alpha, Beta, and Other / Unmatched directly on the pinned filter row.
   const select = page.getByTestId('content-group-select')
   await expect(select).toBeVisible()
   await select.selectOption({ label: 'Alpha (12)' })
   await expect(tiles).toHaveCount(12)
+  await expect(page.getByTestId('content-sort')).toHaveValue('most')
 
   // Save & Regroup from SelectionToolbar while filtered on Alpha must remap to Alpha without
   // firing a false "replaced by a regroup" toast.
@@ -213,7 +226,16 @@ test('content groups (custom): add examples from selection bar, edit in modal, p
   await select.selectOption({ label: 'Other / Unmatched (8)' })
   await expect(tiles).toHaveCount(8)
   await expect(page.getByTestId('content-typical').locator('option[value="most"]')).toHaveText('Clearest 25%')
+  await expect(page.getByTestId('content-sort').locator('option[value="most"]')).toHaveText('Clearest first')
   for (const name of await tiles.allTextContents()) expect(name).toMatch(/c\d\d\.png/)
+
+  // Unpinning Content group shows a chip plus inline Typical and Order selectors.
+  await page.getByRole('button', { name: /^Filters/ }).click()
+  await page.getByRole('button', { name: 'Pin to row: Content group' }).click()
+  await page.getByRole('button', { name: 'Done' }).click()
+  await expect(page.getByRole('button', { name: /Remove filter: Content: Other \/ Unmatched/ })).toBeVisible()
+  await expect(page.getByTestId('content-typical')).toBeVisible()
+  await expect(page.getByTestId('content-sort')).toBeVisible()
 
   // 4. Verify Health shows the custom overview with Other pinned last, one-click Regroup stays
   //    in Custom mode, and Auto regroup preserves the saved custom config.

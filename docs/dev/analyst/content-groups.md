@@ -167,6 +167,13 @@ put as images come and go: a deleted image leaves a gap rather than pulling in t
 builder. Both keys are on `FilterSpec`, so a group opens as a gallery link, and `ToolFilter`
 refuses both (§ What it is not).
 
+**Rank sorting (`sort=content_group_rank`)**: when `content_group` is set,
+`_apply_image_ordering` orders by `content_groups_service.rank_subquery(content_group)`
+(`asc` = most typical / clearest Other first, `desc` = least typical / borderline first,
+nulls last, with `images.rowid` tie-break) across `/images/`, `/images/ids`, and the detail
+view's nav arrows. Kept outside `_ALLOWED_SORT_FIELDS` because it is not an `Image` column;
+without `content_group` it degrades cleanly to `created_at`.
+
 ## The shared modal, Health overview and Gallery filter
 
 - **Shared modal (`frontend/src/components/content/ContentGroupsModal.tsx` + `ExamplePickerPanel.tsx`)**:
@@ -181,17 +188,21 @@ refuses both (§ What it is not).
   Unmatched` sits last with Clearest Other / Borderline ends; 0-match custom groups stay
   visible and non-expandable.
 - **Gallery filter (`FILTER_KEYS` key `content`, `FilterControls.tsx::ContentGroupControl`)**:
-  always available in **Filters** and pinnable to the row (`contentGroupId` and
-  `contentTypical` persisted in `gallery-state-*`, `CONTROL_KEYS` in `filterLink.ts`).
-  Health's **Show in gallery** populates this control directly; when unpinned and active,
-  the filter row renders its `FilterChip` alongside an inline `Typical` select. Regrouping
-  from Gallery's own modal remaps `contentGroupId` by group name; returning after a regroup
-  elsewhere bounds-checks against `contentGroupKeys.summary(datasetId)`, clears the stale
-  id and toasts.
+  pinned to the filter row by default (`DEFAULT_PINS = ["content"]`, hydrated once for
+  existing blobs via `defaultPinsSeen` until unpinned) and always available in **Filters**
+  (`contentGroupId`, `contentTypical`, and `contentSort` persisted in `gallery-state-*`,
+  `CONTROL_KEYS` in `filterLink.ts`). Picking a group defaults `contentSort` to `"most"`
+  (`Most typical first`, or `Clearest first` for `Other`), switching to `"least"` on a
+  Health `least` link or when narrowing to `Least typical 25%` from `"most"`, and returning
+  to `"gallery"` whenever the user chooses a sort in the main **Sort** dropdown. When
+  unpinned and active, the filter row renders its `FilterChip` alongside inline `Typical`
+  and `Order` selects. Regrouping from Gallery's own modal remaps `contentGroupId` by group
+  name; returning after a regroup elsewhere bounds-checks against
+  `contentGroupKeys.summary(datasetId)`, clears the stale id and toasts.
 - **Selection bar (`SelectionToolbar.tsx` + `AddToContentGroupModal.tsx`)**: `content-examples`
-  (**Group examples**, under **More** by default) adds the current single-dataset selection
-  as example images to an existing custom group or a new one, with **Save** and **Save &
-  Regroup**.
+  (**Group examples**, in `DEFAULT_SHOWN` by default) adds the current single-dataset
+  selection as example images to an existing custom group or a new one, with **Save** and
+  **Save & Regroup**.
 - **Cache keys (`contentGroupKeys`)**: `summary(id)` is `["content-groups", id]` and
   `customConfig(id)` is `["content-groups", id, "custom"]`, so both ride
   `DATASET_CONTENT_SCOPE` together.

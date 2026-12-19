@@ -3,9 +3,10 @@
 See what a dataset is made of — either automatically or using your own custom groups —
 from each image's stored CLIP vector. No image is changed and nothing is sent anywhere.
 
-Available from: the **Gallery** (**Filters → Content group**, which you can pin to the
-filter row, plus **More → Group examples** on the selection bar) and the **Content**
-section at the bottom of the **Health** page. Both share one **Auto / Custom** editor.
+Available from: the **Gallery** (**Content group** pinned to the filter row by default —
+and unpinnable in **Filters** — plus **Group examples** on the selection bar) and the
+**Content** section at the bottom of the **Health** page. Both share one **Auto / Custom**
+editor.
 
 ## Groups are a guide, not a verdict
 
@@ -41,9 +42,8 @@ groups…** in Gallery, which reads **Set up groups…** until the dataset is fi
   comma-separated), up to 20 a group. Describing what the images look like works much better
   than domain or character names CLIP does not know. Multiple phrases are averaged together.
 - **Example images** (optional): pick images from the dataset with **Examples** (inside the
-  modal) or select images in the Gallery and choose **More → Group examples** on the
-  selection bar. Up to 50 a group, all from this dataset. Multiple examples are averaged
-  together.
+  modal) or select images in the Gallery and choose **Group examples** on the selection bar.
+  Up to 50 a group, all from this dataset. Multiple examples are averaged together.
 - **Blending & fallback**: when a group has both phrases and example images, Crucible blends
   them 50/50 after aligning their score scales across the dataset (preserving true group
   size imbalance). If a group has neither phrases nor examples, it falls back to matching
@@ -61,15 +61,19 @@ groups…** in Gallery, which reads **Set up groups…** until the dataset is fi
 
 ## In the gallery
 
-- Open **Filters → Content group** to pick any group (with live counts), narrow to
-  **All of the group**, **Most typical 25%** (best matches, or clearest unmatched images
-  for **Other / Unmatched**), or **Least typical 25%** (edge cases and borderline matches),
-  or click **Edit groups…** without leaving the grid.
-- Click **Pin to row** inside **Filters** to keep the group dropdown, **Typical** selector,
-  and **Edit groups…** directly on the gallery toolbar.
-- Select images in the grid and use **More → Group examples** on the selection bar to add
-  them to an existing custom group (or create a new one), with **Save** or **Save &
-  Regroup**.
+- The **Content group** filter starts pinned to the gallery filter row (unpin it any time
+  under **Filters → Pin to row**). Pick any group (with live counts), narrow to **All of
+  the group**, **Most typical 25%** (best matches, or clearest unmatched images for
+  **Other / Unmatched**), or **Least typical 25%** (edge cases and borderline matches),
+  and open **Edit groups…** without leaving the grid.
+- **Ranked order by default**: picking a group sorts the grid **Most typical first**
+  (**Clearest first** for **Other / Unmatched**) automatically so the strongest matches sit
+  at the top. Use the order dropdown next to **Typical** to switch to **Least typical
+  first** (**Borderline first** for Other) or back to **Gallery sort** (picking any sort
+  in the main **Sort** dropdown also switches to **Gallery sort**).
+- Select images in the grid and click **Group examples** on the selection bar (shown by
+  default; hide or move it in **More → Customize bar…**) to add them to an existing custom
+  group (or create a new one), with **Save** or **Save & Regroup**.
 
 ## On the Health page
 

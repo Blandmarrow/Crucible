@@ -809,3 +809,115 @@ def test_summary_omits_deleted_example_ids(tmp_path):
             body = await _summary(env, ds)
             assert body["groups"][0]["example_image_ids"] == [ex_keep]
     run(scenario())
+
+
+def test_content_group_rank_sort_orders_images_and_ids(tmp_path):
+    """`sort=content_group_rank` orders by stored group rank (asc = most typical / clearest
+    first, desc = least typical / borderline first) across pages and `/images/ids`, and
+    degrades cleanly to `created_at` when `content_group` is absent."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = (await env.create_dataset("ranked"))["id"]
+            # Build 12 images in cluster 0 with strictly decreasing cosine to axis 0 so
+            # every member has a distinct rank, plus 6 images in cluster 1.
+            rng = np.random.default_rng(7)
+            a_ids: list[str] = []
+            async with env.Session() as db:
+                for i in range(12):
+                    # Increasing noise pushes later images further from axis 0.
+                    v = np.zeros(768, np.float32)
+                    v[0] = 1.0
+                    v[2:] = rng.normal(0.0, 0.01 * (i + 1), size=766).astype(np.float32)
+                    v /= np.linalg.norm(v)
+                    img = Image(
+                        dataset_id=ds,
+                        filename=f"a_{i:02d}.png",
+                        original_filename=f"a_{i:02d}.png",
+                        file_path=f"/nowhere/a_{i:02d}.png",
+                        clip_embedding=v.astype(np.float16).tobytes(),
+                    )
+                    db.add(img)
+                    await db.flush()
+                    a_ids.append(img.id)
+                b_ids: list[str] = []
+                for i in range(6):
+                    v = np.zeros(768, np.float32)
+                    v[1] = 1.0
+                    v[2:] = rng.normal(0.0, 0.01 * (i + 1), size=766).astype(np.float32)
+                    v /= np.linalg.norm(v)
+                    img = Image(
+                        dataset_id=ds,
+                        filename=f"b_{i:02d}.png",
+                        original_filename=f"b_{i:02d}.png",
+                        file_path=f"/nowhere/b_{i:02d}.png",
+                        clip_embedding=v.astype(np.float16).tobytes(),
+                    )
+                    db.add(img)
+                    await db.flush()
+                    b_ids.append(img.id)
+                await db.commit()
+
+            r = await env.client.post(f"{API}/content-groups/custom", json={
+                "dataset_id": ds,
+                "strictness": "off",
+                "groups": [
+                    {"name": "Alpha", "phrases": [], "example_image_ids": [a_ids[0]]},
+                    {"name": "Beta", "phrases": [], "example_image_ids": [b_ids[0]]},
+                ],
+            })
+            assert r.status_code == 200, r.text
+            alpha = r.json()["groups"][0]
+            gid = alpha["id"]
+            # `most_typical` is all 12 images in exact rank 0..11 order.
+            expected_asc = list(alpha["most_typical"])
+            expected_desc = list(alpha["least_typical"])
+            assert len(expected_asc) == 12
+            assert expected_desc == list(reversed(expected_asc))
+
+            # Paged `/images/` and `/images/ids` match exact rank order in both directions.
+            for order, expected in (("asc", expected_asc), ("desc", expected_desc)):
+                paged: list[str] = []
+                for page in (1, 2, 3):
+                    resp = await env.client.get(f"{API}/images/", params={
+                        "dataset_id": ds,
+                        "content_group": gid,
+                        "sort": "content_group_rank",
+                        "order": order,
+                        "page": page,
+                        "limit": 5,
+                    })
+                    assert resp.status_code == 200, resp.text
+                    paged.extend(it["id"] for it in resp.json())
+                assert paged == expected, (order, paged, expected)
+
+                ids_resp = await env.client.get(f"{API}/images/ids", params={
+                    "dataset_id": ds,
+                    "content_group": gid,
+                    "sort": "content_group_rank",
+                    "order": order,
+                })
+                assert ids_resp.status_code == 200, ids_resp.text
+                assert ids_resp.json()["ids"] == expected
+
+            # Combined with `content_typical=least` + `order=desc`: worst 3, worst first.
+            least_resp = await env.client.get(f"{API}/images/", params={
+                "dataset_id": ds,
+                "content_group": gid,
+                "content_typical": "least",
+                "sort": "content_group_rank",
+                "order": "desc",
+                "limit": 50,
+            })
+            assert least_resp.status_code == 200, least_resp.text
+            assert [it["id"] for it in least_resp.json()] == expected_desc[:3]
+
+            # Without `content_group`, `sort=content_group_rank` degrades cleanly (200).
+            fallback = await env.client.get(f"{API}/images/", params={
+                "dataset_id": ds,
+                "sort": "content_group_rank",
+                "order": "asc",
+                "limit": 50,
+            })
+            assert fallback.status_code == 200, fallback.text
+            assert len(fallback.json()) == 18
+    run(scenario())

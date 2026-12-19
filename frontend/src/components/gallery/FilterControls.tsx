@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 
-import { contentGroupName, type ContentGroup, type ContentTypical } from "../../api/contentGroups";
+import { contentGroupName, type ContentGroup, type ContentSort, type ContentTypical } from "../../api/contentGroups";
 import type { Label } from "../../api/labels";
 import LabelPicker, { LabelCheckList } from "../common/LabelPicker";
 import { LICENSE_OPTIONS, OTHER_PREFIX } from "../../constants/licenses";
@@ -301,24 +301,29 @@ export function ScoreAddForm({
 
 /**
  * First-class Content group filter (Decision 22): group picker with counts, optional
- * Most/Least typical 25% selector, and an "Edit groups…" button opening the shared
- * Auto/Custom modal. Props-only (no `useState`) so pinning/unpinning never loses state.
+ * Most/Least typical 25% selector, rank order selector, and an "Edit groups…" button
+ * opening the shared Auto/Custom modal. Props-only (no `useState`) so pinning/unpinning
+ * never loses state.
  */
 export function ContentGroupControl({
   groups,
   groupId,
   typical,
+  sort,
   variant,
   onChangeGroup,
   onChangeTypical,
+  onChangeSort,
   onOpenEditor,
 }: {
   groups: ContentGroup[];
   groupId: string;
   typical: "" | ContentTypical;
+  sort: ContentSort;
   variant: "row" | "panel";
   onChangeGroup: (id: string) => void;
   onChangeTypical: (t: "" | ContentTypical) => void;
+  onChangeSort: (s: ContentSort) => void;
   onOpenEditor: () => void;
 }) {
   const fill = variant === "panel";
@@ -344,21 +349,35 @@ export function ContentGroupControl({
         ))}
       </select>
       {groupId && (
-        <select
-          className="select"
-          data-testid={variant === "row" ? "content-typical" : "content-typical-panel"}
-          aria-label="Typical"
-          value={typical || "all"}
-          onChange={(e) => {
-            const v = e.target.value;
-            onChangeTypical(v === "all" ? "" : (v as ContentTypical));
-          }}
-          style={{ width: "auto" }}
-        >
-          <option value="all">All of the group</option>
-          <option value="most">{isOther ? "Clearest 25%" : "Most typical 25%"}</option>
-          <option value="least">{isOther ? "Borderline 25%" : "Least typical 25%"}</option>
-        </select>
+        <>
+          <select
+            className="select"
+            data-testid={variant === "row" ? "content-typical" : "content-typical-panel"}
+            aria-label="Typical"
+            value={typical || "all"}
+            onChange={(e) => {
+              const v = e.target.value;
+              onChangeTypical(v === "all" ? "" : (v as ContentTypical));
+            }}
+            style={{ width: "auto" }}
+          >
+            <option value="all">All of the group</option>
+            <option value="most">{isOther ? "Clearest 25%" : "Most typical 25%"}</option>
+            <option value="least">{isOther ? "Borderline 25%" : "Least typical 25%"}</option>
+          </select>
+          <select
+            className="select"
+            data-testid={variant === "row" ? "content-sort" : "content-sort-panel"}
+            aria-label="Content group order"
+            value={sort}
+            onChange={(e) => onChangeSort(e.target.value as ContentSort)}
+            style={{ width: "auto" }}
+          >
+            <option value="most">{isOther ? "Clearest first" : "Most typical first"}</option>
+            <option value="least">{isOther ? "Borderline first" : "Least typical first"}</option>
+            <option value="gallery">Gallery sort</option>
+          </select>
+        </>
       )}
       <button
         type="button"

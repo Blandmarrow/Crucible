@@ -80,7 +80,7 @@ test('a pin shows the real control on the row, survives a reload and stays with 
   await expect(pin).toHaveAttribute('aria-pressed', 'true')
   // One control, one place: pinned, it leaves the panel for the row.
   await expect(panel.getByRole('combobox', { name: 'Quality', exact: true })).toHaveCount(0)
-  await expect(panel.getByText('On the filter row.')).toBeVisible()
+  await expect(panel.getByRole('region', { name: 'Quality' }).getByText('On the filter row.')).toBeVisible()
   await page.keyboard.press('Escape')
 
   const quality = page.getByRole('combobox', { name: 'Quality', exact: true })
@@ -91,16 +91,28 @@ test('a pin shows the real control on the row, survives a reload and stays with 
   await expect(filtersButton(page)).toHaveText(/^Filters · 1$/)
 
   await page.waitForTimeout(PERSIST_DEBOUNCE_MS * 3)
-  expect(await blob(page, a.id)).toMatchObject({ pins: ['quality'], qualityFilter: 'is_noisy' })
+  expect(await blob(page, a.id)).toMatchObject({ pins: ['quality', 'content'], qualityFilter: 'is_noisy' })
   await page.reload()
   await expect(page.getByRole('combobox', { name: 'Quality', exact: true })).toHaveValue('is_noisy')
 
-  // Pins are per dataset: B has never pinned anything.
+  // Unpinning a default-pinned filter stays off across reloads.
+  const panelA2 = await openFilters(page)
+  await panelA2.getByRole('button', { name: 'Pin to row: Content group' }).click()
+  await page.keyboard.press('Escape')
+  await expect(page.getByTestId('content-group-select')).toHaveCount(0)
+  await page.waitForTimeout(PERSIST_DEBOUNCE_MS * 3)
+  expect(await blob(page, a.id)).toMatchObject({ pins: ['quality'], defaultPinsSeen: ['content'] })
+  await page.reload()
+  await expect(page.getByTestId('content-group-select')).toHaveCount(0)
+
+  // Pins are per dataset: B has never pinned Quality, and starts with default Content group pinned.
   await page.goto(`/datasets/${b.id}/gallery`)
   await expect(page.getByTestId('gallery-tile')).toHaveCount(1)
   await expect(page.getByRole('combobox', { name: 'Quality', exact: true })).toHaveCount(0)
+  await expect(page.getByTestId('content-group-select')).toBeVisible()
   const panelB = await openFilters(page)
   await expect(panelB.getByRole('button', { name: 'Pin to row: Quality' })).toHaveAttribute('aria-pressed', 'false')
+  await expect(panelB.getByRole('button', { name: 'Pin to row: Content group' })).toHaveAttribute('aria-pressed', 'true')
 })
 
 // Reset used to `removeItem` the whole blob and leave the debounced save to write it back
@@ -121,11 +133,11 @@ test('Reset sort and filters keeps the pins, and a reload straight after it keep
   await page.getByPlaceholder('Search filename or caption…').fill('keep')
   await expect(page.getByTestId('gallery-tile')).toHaveCount(0)
   await page.waitForTimeout(PERSIST_DEBOUNCE_MS * 3)
-  expect(await blob(page, ds.id)).toMatchObject({ pins: ['objects'], detectionLabel: 'cat', search: 'keep' })
+  expect(await blob(page, ds.id)).toMatchObject({ pins: ['objects', 'content'], detectionLabel: 'cat', search: 'keep' })
 
   // Reset, then reload at once, well inside the debounce window.
   await (await openFilters(page)).getByRole('button', { name: 'Reset sort and filters' }).click()
-  expect(await blob(page, ds.id)).toMatchObject({ pins: ['objects'], detectionLabel: '', search: '' })
+  expect(await blob(page, ds.id)).toMatchObject({ pins: ['objects', 'content'], detectionLabel: '', search: '' })
   await page.reload()
   // Pinned still, and still reset: no filter came back from the old blob.
   await expect(objects).toBeVisible()
@@ -136,10 +148,10 @@ test('Reset sort and filters keeps the pins, and a reload straight after it keep
   // And the debounce has nothing to put back afterwards (PM-012).
   await page.waitForTimeout(PERSIST_DEBOUNCE_MS * 3)
   await expect(objects).toHaveValue('')
-  expect(await blob(page, ds.id)).toMatchObject({ pins: ['objects'], detectionLabel: '', search: '' })
+  expect(await blob(page, ds.id)).toMatchObject({ pins: ['objects', 'content'], detectionLabel: '', search: '' })
 })
 
-test('a blob from before pins existed reads as no pins', async ({ page, request }) => {
+test('a blob from before default pins turns on Content group once and leaves other filters unpinned', async ({ page, request }) => {
   const ds = await createDatasetViaApi(request, `filter-row-old-blob-${Date.now()}`)
   await uploadViaApi(request, ds.id, 'a.png')
   await page.addInitScript((key) => {
@@ -151,6 +163,7 @@ test('a blob from before pins existed reads as no pins', async ({ page, request 
 
   await expect(page.getByRole('button', { name: 'Remove filter: Flagged: blurry' })).toBeVisible()
   await expect(page.getByRole('combobox', { name: 'Quality', exact: true })).toHaveCount(0)
+  await expect(page.getByTestId('content-group-select')).toBeVisible()
   await expect(filtersButton(page)).toHaveText(/^Filters · 1$/)
 })
 

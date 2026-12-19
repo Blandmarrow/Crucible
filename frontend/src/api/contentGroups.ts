@@ -8,6 +8,7 @@ export type ContentStrictness = "off" | "loose" | "balanced" | "strict";
 export type ContentGroupKind = "auto" | "custom" | "other";
 export type ContentGroupingMode = "auto" | "custom";
 export type ExampleState = "ok" | "no_vector" | "missing";
+export type ContentSort = "most" | "least" | "gallery";
 
 export interface ContentTerm {
   term: string;

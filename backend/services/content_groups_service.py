@@ -606,3 +606,15 @@ def group_filter(group_id: str, typical: str | None = None):
     elif typical == "least":
         q = q.where(ContentGroupMember.rank >= ContentGroup.size - quarter)
     return q.exists()
+
+
+def rank_subquery(group_id: str):
+    """Correlated scalar subquery returning this image's 0-based `rank` in `group_id`
+    (0 = most typical, or clearest Other). Probed via the `(group_id, image_id)` primary
+    key so `_apply_image_ordering` can order by group rank without changing the FROM clause
+    or duplicating rows."""
+    return (
+        select(ContentGroupMember.rank)
+        .where(ContentGroupMember.group_id == group_id, ContentGroupMember.image_id == Image.id)
+        .scalar_subquery()
+    )

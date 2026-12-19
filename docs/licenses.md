@@ -1,12 +1,6 @@
 # Licenses and Credits
 
-This page covers the license list Crucible understands, what each license means for
-commercial use and attribution, and how an export turns those licenses into credit
-files for the dataset you publish. It is the second half of source tracking: for how
-source, URL, license and attribution get onto an image in the first place (dataset
-defaults, import, rescan, videos, bulk labelling), see
-[Source & License Provenance](provenance.md). For the export options themselves, see
-[Export](export.md).
+This page covers the licenses Crucible recognizes, what each means for commercial use and attribution, and how exports turn those licenses into credit files. For setting source, URL, license, and attribution on images (dataset defaults, import, rescan, videos, and bulk editing), see [Source & License Provenance](provenance.md). For general export settings, see [Export](export.md).
 
 ## The license vocabulary
 
@@ -26,97 +20,51 @@ defaults, import, rescan, videos, bulk labelling), see
 | Synthetic (AI-generated) | Yes | No |
 | No license granted | **No** | No |
 
-Anything outside this list is stored as free text and shown as-is. Choose
-**Other (free text)…** at the bottom of any license *editor* — on the image
-detail page, in the dataset Edit modal, in the import dialog, or in the bulk
-**Set source/license** action — and a text box appears for you to type it
-(up to 58 characters). A license Crucible doesn't recognise in a scraper
-sidecar's `license` field is kept the same way rather than dropped.
+Any license outside this table is stored as free text and shown as entered. Choose **Other (free text)…** at the bottom of any license editor — image detail page, dataset **Edit** modal, folder-import dialog, or bulk **Set source/license** — and type up to 58 characters. Unrecognized license strings from a scraper sidecar's `license` field are stored the same way rather than dropped.
 
-You only type it once. Every license control scoped to a dataset then offers the
-free-text licenses **already recorded in that dataset** — including the dataset's
-own default: the gallery's license filter, the image detail editor, the bulk
-**Set source/license** action, the dataset Edit modal, and the folder-import
-dialog (which reads the dataset you are importing *into*, and updates when you
-change it) list them under a **Used in this dataset** heading, and the Export
-page's *Specific licenses* checklist appends them below the standard entries. Pick one instead of retyping it; a one-character difference is a
-second, near-duplicate license. The list is per-dataset, so it never offers a
-license none of that dataset's images have. (The create-dataset dialog has no
-dataset to read yet, so it shows the standard list only.)
+Once a custom free-text license exists in a dataset (including the dataset default), you do not need to retype it. Crucible automatically lists it under **Used in this dataset** across every dataset-scoped control:
 
-**"No license granted" is not the same as "Unknown", and neither is the same as
-blank.** Blank means *nothing recorded* — the image still inherits its dataset's
-default, and "Exclude unlicensed images" drops it. *Unknown* is a recorded answer
-meaning the rights could not be established; it is a real license value, so
-"Exclude unlicensed" does **not** drop it — only the commercial-use filter does.
-*No license granted* is the source explicitly reserving all rights ("all rights
-reserved" in a scraper sidecar maps here); it too is a recorded value, so it
-overrides the dataset default rather than inheriting past it.
+- The gallery's license filter
+- The image detail license editor
+- The bulk **Set source/license** modal
+- The dataset **Edit** modal
+- The folder-import dialog (updates when you change the target dataset)
+- The Export page's **Specific licenses** checklist (appended below the standard entries)
 
-"Commercial use" filters are deliberately conservative: **unknown counts as no**.
-An image whose rights were never established must not slip into an export you
-made specifically to be commercially safe.
+Pick an existing entry instead of retyping it, since even a one-character difference creates a separate license entry. The list is per-dataset, and the create-dataset dialog shows the standard list only.
+
+**"No license granted", "Unknown", and blank mean different things:**
+
+- **Blank** — nothing recorded. The image inherits its dataset default, and **Exclude unlicensed images** drops it.
+- **Unknown** — rights could not be established. Because it is a recorded value, **Exclude unlicensed images** keeps it, while **Commercial-use only** excludes it.
+- **No license granted** — the source explicitly reserved all rights (`"all rights reserved"` in a scraper sidecar maps here). It is a recorded value that overrides the dataset default.
+
+Commercial-use filtering is conservative: **Unknown counts as no**, so unverified images are excluded from commercial exports.
 
 ## Export
 
-Every export writes two manifests at the top level of the output directory,
-in all three formats (Kohya, AI Toolkit, plain):
+Every export writes two manifests at the top level of the output directory across all three formats (Kohya, AI Toolkit, Plain folder):
 
-- **`CREDITS.md`** — human-readable, grouped by license and then by source.
-  Attribution-required licenses come first, because those are the entries a
-  redistributor has to act on.
-- **`licenses.csv`** — one row per exported file:
-  `file,source_name,source_url,license,attribution`. The `file` column is
-  relative to the output directory, since images sit one level down.
+- **`CREDITS.md`** — human-readable credits grouped by license, then by source. Attribution-required licenses appear first.
+- **`licenses.csv`** — one row per exported file (`file,source_name,source_url,license,attribution`). The `file` column is relative to the output directory.
 
-Both record the *resolved* license, so an image that inherited its license from
-the dataset shows the real value, not a blank.
+Both manifests record each image's *resolved* license, so images inheriting from the dataset display the real license rather than a blank.
 
-They are written whenever an export stops early, not only when it succeeds — if
-you cancel it, or it fails on an unreadable image or a full disk, the files
-already on disk still get a manifest. Such a run writes
-**`CREDITS.partial.md`** and **`licenses.partial.csv`** instead — the entries
-cover only the files that were actually written, and the file says so at the top.
-The separate name matters: if the interrupted run took `CREDITS.md`, the later
-complete export would land beside it (see below) and the incomplete manifest
-would stay the one a redistributor opens.
+If an export stops early (canceled, or failed on an unreadable image or full disk), Crucible still writes **`CREDITS.partial.md`** and **`licenses.partial.csv`** for the files already written, marked as partial at the top. Using separate filenames ensures an incomplete manifest never collides with a later complete export's `CREDITS.md`.
 
-**Re-exporting the same output folder replaces its manifests.** When every file
-the existing `licenses.csv` lists sits inside the folder this run is writing, the
-new run is describing the same material again, so it takes `CREDITS.md` /
-`licenses.csv` and the old ones are gone.
+**Manifest replacement and numbering:**
 
-A manifest describing *other* files is never destroyed. Exports routinely share
-a directory — Kohya's `10_concept/` beside an earlier `20_concept/`, with the
-manifests in their common parent — and there the new manifest is written
-alongside as `CREDITS.2.md` / `licenses.2.csv`. Identical content is left alone
-entirely. The Export page names the files each run actually wrote when it
-finishes, so you never have to guess which case you got.
+- Re-exporting into the same output folder replaces `CREDITS.md` and `licenses.csv` when every file listed in the existing `licenses.csv` belongs to the folder being overwritten.
+- When an existing manifest covers *other* files in a shared parent directory (for example, Kohya's `10_concept/` next to an earlier `20_concept/`), Crucible preserves it and writes the new manifest beside it as `CREDITS.2.md` / `licenses.2.csv`.
+- Identical manifest content is left untouched. The Export page reports the exact manifest filenames written when each run finishes.
 
-Four optional filters live in the Export page's filter panel:
+Four license filters are available in the Export page's filter panel:
 
-- **Commercial-use only** — keeps only images whose license is known to permit
-  commercial use.
-- **Exclude unlicensed images** — drops images with no license at either level.
-  Free-text licenses count as licensed, so this keeps them.
-- **Exclude no-derivatives** — drops CC BY-ND. An export ships resized, cropped
-  or re-encoded copies, which is what "no derivatives" forbids redistributing.
-  Only licenses *known* to be ND are dropped, so a free-text license is kept —
-  including one you typed yourself as, say, "CC BY-ND (custom)" instead of
-  picking the vocabulary entry. With this filter on, the export summary counts
-  how many shipping images carry a license it could not classify, so the ones it
-  waved through are visible before you build.
-- **Specific licenses** — a collapsible checklist: the standard vocabulary, any
-  free-text licenses recorded in this dataset, and a **No license recorded**
-  entry, so you can build an export of exactly the images you still need to
-  label. Tick the ones to keep; ticking nothing means no filter.
+- **Commercial-use only** — keeps only images whose license permits commercial use.
+- **Exclude unlicensed images** — drops images with no license at either the image or dataset level. Free-text licenses count as licensed and are kept.
+- **Exclude no-derivatives** — drops CC BY-ND images because exports produce resized, cropped, or re-encoded copies. Only licenses *known* to be no-derivatives are dropped, so custom free-text entries (for example, `"CC BY-ND (custom)"`) remain; the export preview reports how many shipping images carry an unclassified custom license so you can check them before exporting.
+- **Specific licenses** — a collapsible checklist covering the standard vocabulary, custom licenses in the dataset, and **No license recorded** (useful for exporting images that still need a license). Check the licenses you want to keep; checking none disables the filter.
 
-If any images have no license, the export summary warns you before you build. It
-tells you how many there are, and how many of them this export still ships — a
-count that accounts for **every** filter you have on, not just the license ones,
-so an unlicensed image already dropped by the caption or aesthetic filter is
-counted as not shipping. If none survive it says so; otherwise it reminds you
-they will ship listed as unlicensed in `CREDITS.md`. It never blocks the export
-— the call is yours.
+If any images have no license, the export preview displays an advisory warning showing the total count and how many will ship after all other filters (such as caption or aesthetic score) are applied. If none survive those filters, the preview says so; otherwise it notes that they will appear as unlicensed in `CREDITS.md`. This warning never blocks an export.
 
 See [Export](export.md) for the rest of the export options.

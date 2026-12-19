@@ -1,81 +1,76 @@
 # Export
 
-Three fully implemented export formats, all with identical filter and processing options:
+Export packages your curated dataset into a training-ready folder structure. Click **? Guide** in the top right of the Export page for a quick overview of the workflow.
+
+Three export formats are supported, all sharing the same filtering and processing options:
 
 | Format | Use case |
 |---|---|
-| **Kohya** | Kohya SS LoRA / full fine-tune training |
+| **Kohya** | Kohya SS LoRA or full fine-tune training |
 | **AI Toolkit** | AI Toolkit training |
 | **Plain folder** | Any other framework (`images/` + `captions.jsonl`) |
 
 ## Per-export options
 
-- Minimum aesthetic score filter
-- Captioned-only filter
-- Per-flag exclusions (blurry, noisy, near-uniform, watermarked, duplicate, NSFW, AI artifacts)
-- Minimum style similarity filter
-- Image format conversion (original / JPEG with quality setting)
-- Resize longest side (downscale only)
-- Caption sidecar format: `.txt`, `.caption`, or single `captions.jsonl`
-- Subfolder scoping — **Limit to subfolders** shows your folders as an indented tree, each with a count that includes everything under it. Tick a parent to take all its subfolders, even if the parent holds no images itself, then untick any you want to leave out; a dash in the box means only part of that branch is selected. A parent that holds images itself also gets a **(this folder)** row, so you can take or leave those images separately from its subfolders. `(root)` is separate, so ticking a parent never adds it. With the filter on and nothing ticked, **Build export** stays disabled. Your selection is saved as a list of folders, so a subfolder added later is not ticked automatically
-- Export order follows the **Custom order** drag sequence when set, with `created_at` as tiebreak — numbered filenames (`0001.jpg`, `0002.jpg`, …) in Kohya and AI Toolkit formats reflect this order
-- If two images would land on the same output filename (e.g. `same.png` and `same.jpg`, or when converting both to one format), the second is suffixed `_001`, `_002`, … so no image, caption, or mask overwrites another
-- **Strip metadata** — forces a lossless PIL round-trip to discard embedded PNG text chunks (A1111 `parameters`, ComfyUI `workflow`/`prompt`, EXIF) even when no format conversion or resize is requested
-- **Captions only** — skip image files entirely and export only caption sidecars / JSONL manifests; useful for updating captions in an existing dataset without re-copying images
-- **Commercial-use only** / **Exclude unlicensed images** / specific-license selection — filter on each image's effective license (its own value, or its dataset's default). The specific-license list includes any free-text licenses recorded in the dataset, so a custom license can be exported or held back like any other. "Commercial use" is conservative: an unknown license counts as *not* permitted → [details](licenses.md#the-license-vocabulary)
-- **Exclude no-derivatives** — drops CC BY-ND images. An export ships resized, cropped or re-encoded copies, which is exactly what "no derivatives" forbids redistributing. Unlike the commercial filter this one is not conservative: only licenses *known* to be ND are dropped, so a free-text license is kept — the preview counts those so you can see them before shipping → [details](licenses.md#export)
-- **Live export preview** — shows exact will-export and excluded counts (broken down by filter reason) before you run, and warns when any images have no license recorded, when free-text licenses are slipping past the no-derivatives filter, or when images were edited in place after they were scored
-- **Stale-score warning** — resizing, cropping, upscaling, grading or re-extracting an image does not re-score it, so its quality scores and flags describe pixels that are gone. The preview counts those images and says how many the current filters will actually ship. It matters here because *per-flag exclusions* decide what to ship from exactly those flags, so a stale run can drop images worth keeping. Re-run scoring to clear it → [details](reading-scores.md#stale-scores). Advisory only — the export never blocks
-- **Mixed aesthetic models** — when a dataset's aesthetic scores were produced by more than one model, the preview reports the split, because the two scales are not comparable. If a minimum-aesthetic filter is on, it also says that one threshold is being applied to both. Advisory only, and shown whether or not you are filtering, since the gallery's aesthetic sort reads the same column → [details](reading-scores.md#choosing-the-aesthetic-model)
-- **Loss masks** — see below
+### Filtering images
 
-The output folder must be an **absolute** path (`D:\datasets\out`, `/home/me/out`). The **Browse…** picker always produces one; a relative path typed in by hand is rejected before the export starts.
+- **Minimum aesthetic score** — require images to meet or exceed a chosen aesthetic score (`Aesthetic ≥`).
+- **Has caption** — export captioned images only.
+- **Labels** — filter to images matching **Any** or **All** selected labels, or choose **Unlabeled only** to export images with no labels (shown when the dataset has labels; see [Labels](labels.md)).
+- **Exclude flagged** — drop images carrying selected quality flags: Blurry, Noisy, Near-uniform, Watermarked, Duplicate, NSFW, AI artifacts, and **Gate-rejected** (**Gate-rejected** is excluded by default).
+- **Minimum style similarity** — require images to meet or exceed a style similarity score (`Style similarity ≥`).
+- **License filters** — **Commercial-use only**, **Exclude unlicensed images**, and **Specific licenses** filter on each image's effective license (its own value or its dataset default). **Specific licenses** includes any custom free-text licenses recorded in the dataset. **Commercial-use only** is conservative: unknown licenses are treated as not permitted → [details](licenses.md#the-license-vocabulary).
+- **Exclude no-derivatives** — drops CC BY-ND images, since an export ships resized, cropped, or re-encoded copies. Only licenses known to be no-derivatives are dropped, so custom free-text licenses remain; the preview counts them so you can review before building → [details](licenses.md#export).
+- **Limit to subfolders** — displays your subfolders as an indented tree with cumulative image counts:
+  - Check a parent folder to include all of its subfolders (even if the parent holds no images itself), then uncheck individual subfolders to exclude them. A dash in the box means only part of that branch is selected.
+  - A parent folder that directly holds images gets a **(this folder)** row so you can include or exclude those images separately from its subfolders.
+  - `(root)` is listed separately, so checking a parent folder never selects it.
+  - With the filter enabled and nothing checked, **Build export** stays disabled. Selections are saved as a list of folders, so subfolders added later are not checked automatically.
 
-Before writing anything, an export checks that the destination drive has room for the images it is about to copy (plus a margin for sidecars, masks and manifests). If it does not, the export is refused up front — with the free and required sizes in the message — rather than filling the disk and leaving a half-written dataset behind.
+### Output format and resizing
+
+- **Image format conversion** — keep the original format or convert to JPEG with a chosen quality level.
+- **Resize longest side** — downscale only; smaller images are never upscaled and originals are untouched.
+- **Caption sidecar format** — write `.txt`, `.caption`, or a single `captions.jsonl` manifest (Plain folder always uses `captions.jsonl`).
+- **Export order** — follows the **Custom order** drag sequence when set, with `created_at` as tiebreaker. Numbered filenames (`0001.jpg`, `0002.jpg`, …) in Kohya and AI Toolkit formats match this order.
+- **Filename collisions** — if two images would share an output filename (for example, `same.png` and `same.jpg` converted to one format), the second gets a `_001`, `_002`, … suffix so no image, caption, or mask is overwritten.
+- **Strip metadata** — performs a lossless re-encode to discard embedded PNG text chunks (A1111 `parameters`, ComfyUI `workflow`/`prompt`) and EXIF (embedded camera and image metadata), even when no format conversion or resize is requested.
+- **Captions only** — skips image files and exports only caption sidecars or JSONL manifests, useful for updating captions in an existing export without re-copying images.
+- **Loss masks** — see [Loss masks (masked training loss)](#loss-masks-masked-training-loss).
+
+The output folder must be an **absolute** path (for example, `D:\datasets\out` or `/home/me/out`). The **Browse…** picker always enters an absolute path; a relative path typed manually is rejected before export starts.
+
+Before writing files, Crucible checks that the destination drive has enough free space for the exported images plus margin for sidecars, masks, and manifests. If space is short, the export is refused up front with the free and required sizes shown.
+
+### Pre-export warnings
+
+- **Live export preview** — shows exact will-export and excluded counts (broken down by filter reason) before you build, and flags unlicensed images, free-text licenses passing the no-derivatives filter, stale scores, or mixed aesthetic models.
+- **Stale-score warning** — resizing, cropping, upscaling, grading, or re-extracting an image in place does not re-score it, so its quality flags describe old pixels and could exclude images you want to keep. The preview counts stale images and how many will ship; re-run scoring to clear the warning (advisory only, never blocks) → [details](reading-scores.md#stale-scores).
+- **Mixed aesthetic models** — when aesthetic scores came from more than one model, the preview reports the split because the two scales are not comparable (and notes if a minimum-aesthetic filter applies one cutoff to both). Advisory only → [details](reading-scores.md#choosing-the-aesthetic-model).
 
 ## Provenance manifests
 
-Every export writes two files at the top level of the output directory, in all
-three formats:
+Every export writes two files at the top level of the output directory in all three formats:
 
 | File | Contents |
 |---|---|
-| `CREDITS.md` | Human-readable credits grouped by license, then by source. Attribution-required licenses are listed first. |
+| `CREDITS.md` | Human-readable credits grouped by license, then by source. Attribution-required licenses come first. |
 | `licenses.csv` | One row per exported file: `file,source_name,source_url,license,attribution` |
 
-Both record the **resolved** license — an image that inherits its license from
-its dataset shows the real value, not a blank. They are always written, even
-when nothing carries a license: a missing attribution file reads as "no
-attribution needed", which is exactly the claim an unlabeled dataset cannot
-make. An export that stops early — cancelled, or failed on an unreadable image —
-writes `CREDITS.partial.md` / `licenses.partial.csv` for what it did write.
-Re-exporting into the same output folder replaces its manifests; a manifest
-describing a *different* set of files is never destroyed and the new one lands
-beside it as `CREDITS.2.md`. The page names the files each run wrote when it
-finishes. See [Licenses and Credits](licenses.md#export) for the manifests in full, and [Source & License Provenance](provenance.md) for how source and license get onto an image.
+Both files record the **resolved** license — an image inheriting its license from the dataset shows the real value, not a blank. They are always written, even when nothing carries a license: a missing attribution file reads as "no attribution needed", which an unlicensed dataset cannot claim.
+
+An export that stops early (canceled, or failed on an unreadable image) writes `CREDITS.partial.md` and `licenses.partial.csv` for the files already on disk. Re-exporting into the same folder replaces its manifests; a manifest describing a *different* set of files is kept intact and the new one is saved beside it as `CREDITS.2.md`. When the run finishes, the Export page lists the manifest files it wrote. See [Licenses and Credits](licenses.md#export) for manifest details and [Source & License Provenance](provenance.md) for how provenance is recorded.
 
 ## Loss masks (masked training loss)
 
-When **Export masks** is enabled, every exported image gets a matching grayscale
-mask PNG rasterized from its object detections (see [Object Detection](detection.md)),
-sized to the exported image (including any resize). White areas train, black areas
-are ignored. SAM2/SAM3 detections contribute their precise polygon masks;
-bbox-only detections (Florence-2, NudeNet) contribute filled rectangles.
+**Loss masks** are grayscale PNGs that tell a training script which pixels to learn from: white areas train and black areas are ignored. When **Export masks** is enabled, each exported image gets a matching mask rasterized from its object detections (see [Object Detection](detection.md)), resized to match the exported image. SAM 2 and SAM 3 detections contribute precise polygon masks; bounding-box detectors (Florence-2, NudeNet) contribute filled rectangles.
 
 Options:
 
-- **Detection labels** — pick which labels form the mask (chips show per-label
-  image counts); selecting none uses all labels
-- **Exclude from mask** — pick labels whose regions are always painted black,
-  even inside a trained area and even with Invert on. Useful for punching a
-  located watermark out of the loss (see [Locating watermarks](detection.md#locating-watermarks)).
-  Exclusion overrides inclusion: a label in both lists is excluded. An image with
-  only excluded regions (no included detection) counts as "without detections" and
-  follows the setting below.
-- **Invert** — flip the mask to train the *background* and mask out the detections
-- **Images without detections** — write a full-white mask (image trains normally,
-  the count is reported in the job result) or skip the image entirely; the live
-  export preview's will-export count reflects the skip policy
+- **Detection labels** — pick which labels form the mask (chips show per-label image counts); selecting none uses all labels.
+- **Exclude from mask** — pick labels whose regions are always painted black, even inside a trained area and even with **Invert** on. Useful for masking out a detected watermark (see [Locating watermarks](detection.md#locating-watermarks)). Exclusion overrides inclusion; an image with only excluded regions counts as "without detections" and follows the setting below.
+- **Invert** — flip the mask to train the *background* and ignore the detections.
+- **Images without detections** — write a full-white mask (image trains normally; the count is reported in the job result) or skip the image entirely (reflected in the live export preview count).
 
 Mask folder per format (filenames match the exported image stems):
 
@@ -87,8 +82,7 @@ Mask folder per format (filenames match the exported image stems):
 
 ### Wiring the masks into your trainer
 
-**kohya (sd-scripts)** — masked loss requires a TOML dataset config pointing
-`conditioning_data_dir` at the mask folder, plus the `--masked_loss` flag:
+**kohya (sd-scripts)** — masked loss requires a TOML dataset config pointing `conditioning_data_dir` at the mask folder, plus the `--masked_loss` flag:
 
 ```toml
 [[datasets.subsets]]
@@ -98,8 +92,7 @@ conditioning_data_dir = "C:/training/my_export/10_concept_mask"
 num_repeats = 10
 ```
 
-**ai-toolkit** — set `mask_path` on the dataset in your job config (and optionally
-`mask_min_value`, e.g. `0.1`, so masked regions keep a small residual loss):
+**ai-toolkit** — set `mask_path` on the dataset in your job config (and optionally `mask_min_value`, for example `0.1`, so masked regions keep a small residual loss):
 
 ```yaml
 datasets:

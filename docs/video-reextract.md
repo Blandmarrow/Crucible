@@ -1,52 +1,42 @@
 # Re-extracting frames at full resolution
 
-**Experimental.** Re-extraction is the second pass over a video's frames. Once you have curated a triage [extraction](video-extraction.md), it cuts the frames you kept again from the original video, this time at full size. This page covers where it is offered, which frames it skips and why, its format and size settings, and what happens to the frames' captions and scores. It needs the same optional packages as extraction; see [Optional packages](video-extraction.md#optional-packages). The videos themselves are covered in [Videos](video.md).
+**Experimental.** Re-extraction is the second pass over a video's frames. The first pass ([Frame extraction](video-extraction.md)) writes smaller triage frames on purpose — a long clip can yield hundreds of frames, and a 1024px frame is enough to score, spot duplicates, and decide what to keep. Once you delete the rejects, **Re-extract** cuts the survivors again from the original video at full size.
 
-Extraction is meant to be done twice. The first pass writes small frames on purpose — a
-long episode can produce hundreds, and a 1024px frame is enough to score it, spot
-duplicates and decide what is worth keeping. Once you have thrown the rest away,
-**Re-extract** goes back to the video and cuts the survivors again at full size.
+This is not an upscale. Crucible records the exact timestamp each frame came from, seeks back to that point in the original video, and decodes it fresh using the same crop and deinterlacer from the first pass. Frames are replaced in place: same subfolder, captions, and scores, just higher resolution.
 
-It is not an upscale. Crucible recorded the exact moment each frame came from, so it seeks
-back to that moment in the original file and decodes it fresh, replaying the same crop and
-deinterlacer the first pass used. The frames are replaced in place: same images, same
-subfolder, same captions and scores, just bigger.
+Re-extraction requires the same [Optional packages](video-extraction.md#optional-packages) as initial extraction. For managing video files, see [Videos](video.md).
 
-Three places offer it: select frames in the gallery and press **Re-extract**, under the
-selection bar's **More**; open a single
-frame and use the **re-extract** link on the line that names its source video; or, on a
-video's page, use the scissors beside any row under **Extracted frames** to do a whole
-batch at once.
+## Where to start re-extraction
 
-The dialog first says what it can actually do — *"38 frames from 2 videos will be
-re-extracted · 3 skipped (already edited in place)"* — because not everything selected can
-be. A frame is skipped when it did not come from a video, when its source video has been
-deleted or moved off disk, when it has since been cropped, upscaled or graded in place —
-those pixels are no longer the extracted frame, and re-cutting would silently throw the
-edit away — when Crucible has no recorded timestamp for it, or when its source video is
-already being extracted, which you will hit by starting an extraction and then re-extracting
-that video's frames. Selecting ordinary images alongside frames is harmless; they are simply counted
-as skipped.
+You can launch **Re-extract** from three places:
 
-Two choices: **JPEG** or **PNG** (lossless, and larger), and a **max long edge** left empty
-for the video's native resolution. Choosing PNG changes the file extension; nothing else
-moves — captions and thumbnails stay attached, and the old file is removed.
+- **Gallery selection bar** — select frames in the gallery and choose **More → Re-extract**.
+- **Image detail page** — open a single frame and click **re-extract** on the line naming its source video.
+- **Video detail page** — click the scissors icon beside any row under **Extracted frames** to re-extract an entire batch at once.
 
-One run covers at most **5000 frames**. Past that the dialog asks you to narrow it — to a
-single subfolder, or to a selection made in the gallery — rather than starting a job whose
-size nothing on screen could report honestly.
+## Options and skipped frames
 
-Closing the dialog while a run is going is safe, and the dialog says so. Escape, the **✕**
-in its corner and the **Close** button all work mid-run; the re-extraction is a background
-job and carries on without the window. Reopening it on the same frames picks the progress
-bar back up, and whether or not you are watching, the gallery, the open image and the
-video's **Extracted frames** list all refresh themselves when the run finishes.
+Before you start, the dialog summarizes what it can process — for example, *"38 frames from 2 videos will be re-extracted · 3 skipped (already edited in place)"*. Selecting ordinary images alongside video frames is harmless; Crucible simply counts them as skipped.
 
-The completion message counts the frames re-extracted and any that failed. When some
-failed, it also names up to three of them and the first reason, and the **Logs** page keeps
-that line after you reload.
+A frame is skipped when:
 
-Quality scores are deliberately left alone, since they were measured on the small frames.
-The dialog says so and so does the completion message; re-run scoring if you want numbers
-that describe the full-resolution images. If you took a snapshot beforehand, restoring it
-brings the original small frames back.
+- It did not come from a video.
+- Its source video has been deleted or moved off disk.
+- It was edited in place (cropped, upscaled, or color-graded), because re-cutting would overwrite those edits.
+- Crucible has no recorded timestamp for it.
+- Its source video is already running an extraction job.
+
+Choose two output settings:
+
+- **Format** — **JPEG** or **PNG** (lossless, larger files). Switching to PNG changes the file extension and removes the old file while keeping captions and thumbnails attached.
+- **Max long edge** — leave empty for the video's native resolution, or enter a pixel cap.
+
+Each run handles up to **5,000 frames**. If your selection is larger, narrow it to a single subfolder or a smaller gallery selection first.
+
+## Progress and quality scores
+
+Closing the dialog mid-run (with Escape, **✕**, or **Close**) is safe. Re-extraction runs in the background and continues without the window open. Reopening it on the same frames reconnects to the progress bar, and when the job finishes, the gallery, open image, and video's **Extracted frames** list refresh automatically.
+
+The completion message counts how many frames succeeded and how many failed. When failures occur, it names up to three files and the first error reason, and the **Logs** page keeps that summary after a reload.
+
+Existing quality scores are left unchanged even though they were measured on the smaller triage frames. Re-run scoring if you want scores that reflect the full-resolution images. If you created a snapshot beforehand, restoring it brings back the original smaller frames.

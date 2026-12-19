@@ -29,7 +29,7 @@ Switch to **Custom** in the **Content groups** window (open via **Edit groups…
 - **Example images** (optional): Pick up to 50 images per group from this dataset using **Examples** inside the modal, or select images in the Gallery and click **Group examples** on the selection bar. Multiple examples are averaged together.
 - **Blending and fallback**: When a group has both phrases and examples, Crucible aligns their score scales across the dataset and blends them 50/50 (preserving true group size differences). A group with neither falls back to matching its group name. Example-only groups require no GPU text encoding.
 - **Other / Unmatched strictness**: Controls how easily weak or ambiguous images fall into the **Other / Unmatched** bucket pinned at the bottom—**Off** (every image joins its closest group), **Loose** (default for 2+ groups), **Balanced** (default for 1 group, where **Off** is disabled), or **Strict**. The threshold adapts automatically to the dataset's score distribution.
-- **Saved per dataset**: Custom definitions survive switching back to **Auto** and regrouping later. Deleted or edited example images are flagged and skipped cleanly. **Save & Regroup** saves your definitions first, so nothing is lost if regrouping fails (for example, missing CLIP embeddings or an uninstalled CLIP model for match phrases).
+- **Saved per dataset**: Custom definitions survive switching back to **Auto** and regrouping later. Deleted or edited example images are flagged and skipped cleanly. **Group images** saves your definitions first, so nothing is lost if regrouping fails (for example, missing CLIP embeddings or an uninstalled CLIP model for match phrases); use **Save draft** to save definitions without regrouping.
 
 ## In the gallery
 

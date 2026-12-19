@@ -8,9 +8,9 @@ Available from: the gallery selection bar, the **Bulk Edit** sidebar page (click
 
 Select images in the gallery by clicking their checkboxes, **shift+click** to extend a contiguous range (a new shift+click replaces the previous range without clearing independently selected images), or press **Space** on the **Image Detail** page. Selections persist as you switch datasets; the selection bar and action dialogs show a **per-dataset badge breakdown** (images from other datasets appear in amber as a warning).
 
-Bulk scoring, upscaling, LUT grading, detection, detection-cropping, watermark removal, thumbnail regeneration, and renaming all support a **quality flag exclusion** filter to skip flagged images without deleting them.
+On **Bulk Edit**, caption editing, upscaling, LUT grading, detection, detection-cropping, thumbnail regeneration, and renaming all share a **quality flag exclusion** filter to skip flagged images without deleting them (the **Delete** tab flips this filter to target flagged images instead).
 
-- **Batch caption & pipeline** — run a single captioning model or multi-step pipeline on the selected images with the same options as the **Captioning** page.
+- **Batch caption & pipeline** — run a single captioning model on the selection from the selection bar's **Caption** button, or switch to the **Captioning** page with **Scope** set to *Selected* for multi-step pipelines and full post-processing options.
 - **Batch score** (**Score**) — run technical, aesthetic, watermark, CLIP, or DINOv2 scoring on the selection, with an optional collapsible style-similarity section → [details](scoring.md) · [style similarity](style-similarity.md).
 - **Batch upscale** — upscale selected images using any installed upscale model.
 - **Batch LUT** — apply a **LUT** (color lookup table) to selected images at a chosen blend intensity.
@@ -66,7 +66,7 @@ Paints detected regions out of an image and fills them with matching surrounding
 
 **Watermark removal is a two-step workflow.** It only paints over regions that detection already found:
 
-1. Run detection first using **Detect** on the selection bar (or the **Detections** panel on a single image) with SAM 3, Grounded SAM 2.1 (prompt `watermark`), or Florence-2 **Phrase Grounding**. Check **Sync watermark flag from results** so flagged images are easy to find afterward.
+1. Run detection first using **Detect** on the selection bar (or the **Detections** panel on a single image) with SAM 3, Grounded SAM 2.1 (prompt `watermark`), or Florence-2 **Grounded Caption (draw boxes around phrases)**. Check **Sync watermark flag from results** so flagged images are easy to find afterward.
 2. Review the detections, then run **Remove Watermark**. Leave all label chips unselected to paint out every detection, or pick specific labels.
 
 Options and behavior:

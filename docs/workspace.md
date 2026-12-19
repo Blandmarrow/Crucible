@@ -6,7 +6,7 @@ Available from: page headers, the top bar, the bottom of the sidebar, and the **
 
 ## In-app help and guides
 
-- **`? Guide` popover** — Every page has a **`? Guide`** button in its header. Click it for a plain-language overview of what the page does, key workflow tips, and suggested next steps. Press `Esc` or click outside to close it.
+- **`? Guide` popover** — Every main feature page has a **`? Guide`** button in its header (Image Detail, Video Detail, and Logs omit it). Click it for a plain-language overview of what the page does, key workflow tips, and suggested next steps. Press `Esc` or click outside to close it.
 - **Inline `?` help tips** — Technical settings and controls across the app (such as quality thresholds, token budgets, scoring modes, and run limits) include a small **`?`** button beside the label. Click it for a short explanation without leaving the page.
 - **Reopening Getting started** — On the **Datasets** page, click **`? Guide`** and choose **Show getting started checklist** to bring back the 4-step workflow checklist anytime after dismissing it ([Datasets](datasets.md#creating-and-managing-datasets)).
 
@@ -36,7 +36,7 @@ Jobs run one at a time in submission order, so queuing several runs back to back
 
 ## Hardware meters
 
-The bottom of the sidebar displays live **CPU**, **RAM**, and **GPU** meters, refreshed every few seconds. The GPU row shows VRAM usage and is labeled with your card's name — handy for checking headroom before loading a large captioning model or verifying VRAM was released after unloading. Rows show "No data" when a reading is unavailable (for example, with no supported GPU).
+The bottom of the sidebar displays live **CPU**, **RAM**, and **GPU** meters, refreshed every few seconds. The GPU row shows VRAM usage and is labeled with your card's name — handy for checking headroom before loading a large captioning model or verifying VRAM was released after unloading. Rows show "No CPU data", "No RAM data", or "No GPU data" when a reading is unavailable (for example, with no supported GPU).
 
 ## Split View
 
@@ -81,4 +81,4 @@ Open **Booru Browser** in the sidebar (page heading **Booru tags**) to search im
 - Reports connection or HTTP errors (such as `HTTP 403`) directly instead of showing an empty list.
 - Displays tag name, category (character, artist, copyright, general, or meta), and post count.
 - Configurable result limit (20, 50, or 100), cached for 5 minutes.
-- Click any tag to copy it, or copy the full list to your clipboard.
+- Click **Copy** on any row to copy that tag to your clipboard.

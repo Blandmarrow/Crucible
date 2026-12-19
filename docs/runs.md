@@ -2,7 +2,7 @@
 
 An automated run takes a ComfyUI plan all the way to a training-ready export automatically. It fills every short folder in the plan's blueprint (the structured folder-and-prompt plan), generates the images, scores them, captions them, and exports the dataset one stage after another. A run can also repeat in passes—generating and filtering images against a quality bar until every folder holds enough passing images (see [Repeating a run](repeating-runs.md)).
 
-Open **Runs** from any dataset's sidebar. Click **? Guide** in the page header for a quick overview. A run requires an existing ComfyUI plan with a workflow, a pinned prompt (★), and either queued rows or a blueprint. See [ComfyUI Generation](comfyui.md) and [ComfyUI Blueprints](comfy-structured.md).
+Open **Runs** from any dataset's sidebar. Click **`? Guide`** in the page header for a quick overview. A run requires an existing ComfyUI plan with a workflow, a pinned prompt (★), and either queued rows or a blueprint. See [ComfyUI Generation](comfyui.md) and [ComfyUI Blueprints](comfy-structured.md).
 
 For caption and export form options, dry runs, and saved recipes, see [Setting up a run](run-setup.md). For repeating passes and safety limits, see [Repeating a run](repeating-runs.md).
 
@@ -65,7 +65,7 @@ Only one run can be active or paused per dataset at a time. While a run on a pla
 
 ### Past runs
 
-Completed, failed, and canceled runs appear under **Past runs**. Each entry offers **Delete**, **Use these settings**, **Resume** (if it failed), and **Raise limits and resume** (if a repeating-run limit stopped it; see [Repeating a run](repeating-runs.md)). The last three actions stay hidden while another run is active because the start form is hidden. If a run cannot start its first stage, the page shows the error directly instead of "Run started".
+Completed, failed, and canceled runs appear under **Past runs**. Each entry offers **Delete**, **Use these settings**, **Resume** (if it failed), and **Raise limits and resume** (if a repeating-run limit stopped it; see [Repeating a run](repeating-runs.md)). **Use these settings** and **Raise limits and resume** stay hidden while another run is active. If a run cannot start its first stage, the page shows the error directly instead of "Run started".
 
 ## When a run stops on its own
 

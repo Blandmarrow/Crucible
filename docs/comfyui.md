@@ -2,7 +2,7 @@
 
 Queue prompts and parameters against a running ComfyUI server and import the results straight into a dataset. Crucible drives *your* workflow instead of rebuilding one: you provide a workflow export, pin the inputs you want to vary, and fill a queue of rows. Each row runs in ComfyUI as one prompt, and every output image imports into the dataset with a thumbnail, generation metadata, and optionally the prompt as its caption.
 
-Open **ComfyUI** from any dataset's sidebar. Click **? Guide** in the page header for a quick overview.
+Open **ComfyUI** from any dataset's sidebar. Click **`? Guide`** in the page header for a quick overview.
 
 ## Setup
 

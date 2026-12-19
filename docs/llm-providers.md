@@ -2,7 +2,7 @@
 
 These two **Settings** tabs configure the AI language models Crucible connects to. **LLM Providers** stores each local server or hosted API along with its model, limits, billing flag, and image-sharing permission. **Analyst** controls what [Analyst Chat](analyst-chat.md) may spend and which data categories each provider may receive.
 
-Click **? Guide** in the Settings header for a quick overview. For other tabs, see [Settings](settings.md). For captioning workflows, see [Captioning](captioning.md); for chat usage, see [Analyst Chat](analyst-chat.md).
+Click **`? Guide`** in the Settings header for a quick overview. For other tabs, see [Settings](settings.md). For captioning workflows, see [Captioning](captioning.md); for chat usage, see [Analyst Chat](analyst-chat.md).
 
 ## LLM Providers
 
@@ -12,7 +12,7 @@ Add, edit, or delete OpenAI-compatible API providers used for Captioning, Analys
 
 - **Name, Base URL, and API key**: Name and Base URL are required; API key is optional (leave blank for local servers).
 - **Default model**: Pick from built-in presets for common cloud APIs (Gemini, Groq, OpenAI, Together.ai), fetch live models from local servers (LM Studio, llama.cpp) with the refresh button, or type any model name.
-- **Max image resolution**: Long edge in pixels to JPEG-downscale images before sending (minimum 128 px, no upper limit, default 1024). Never upscales smaller images.
+- **Max image size**: Long edge in pixels to JPEG-downscale images before sending (minimum 128 px, no upper limit, default 1024). Never upscales smaller images.
 - **Max tokens**: Maximum output tokens per response (minimum 1, no upper limit). Reasoning models spend thinking tokens from this allowance, so raise it generously for those models.
 - **Context size**: Total tokens the model reads at once, used by the analyst chat's [context bar](analyst-context.md#how-full-the-context-is). Leave at `0` to auto-detect on llama.cpp, Strata (a local LLM server), and LM Studio (when loaded); the detected figure appears below the field. Remote APIs and Ollama do not report context size, so enter it manually (minimum 512). Changing the Base URL resets this to `0`.
 - **Timeout**: Seconds to wait for a single response before failing (10–3600, default 300). Slow local reasoning models on large images may need more. Because each request is a single attempt, this also bounds how long **Stop** can take (Stop sends no new requests, waits for in-flight requests to finish, and saves their captions). Timeouts mark images failed and display an amber badge on Captioning plus a persistent amber line on the Logs page so you can inspect failures afterward. This timeout also bounds ComfyUI prompt generation, blueprint drafts, and prompt rewrites.
@@ -43,5 +43,5 @@ Configure budgets, privacy defaults, snapshots, and tool checks for [Analyst Cha
 ### Privacy, snapshots, and tool support
 
 - **Take a snapshot before each action**: On by default and saved immediately. When on, each [suggested action](analyst-suggestions.md#suggested-actions) creates a snapshot first (requiring versioning enabled). Turning it off lets actions run without snapshots or versioning. Deleting duplicates always takes a snapshot because it deletes files.
-- **What each provider may be sent**: One row per provider with toggles for each category (numbers, name and goal, notes, tags, captions, file names, sources, prompts, images). Billed providers default to **numbers** only; free providers default to everything. Changes save immediately, and **Back to the defaults** resets a row. Individual chats can still override categories under **What gets sent**. Defaults follow the **Billed provider** checkbox rather than the URL—check it for paid services reached through a `localhost` tunnel so they do not receive everything.
+- **Default privacy and tools per provider**: One row per provider with toggles for each category (numbers, name and goal, notes, tags, captions, file names, sources, prompts, images). Billed providers default to **numbers** only; free providers default to everything. Changes save immediately, and **Back to the defaults** resets a row. Individual chats can still override categories under **What gets sent**. Defaults follow the **Billed provider** checkbox rather than the URL—check it for paid services reached through a `localhost` tunnel so they do not receive everything.
 - **Check tool support**: Tests whether each provider's default model can run [tool lookups](analyst-context.md#tools) during a reply (non-default models are checked inside **What gets sent** and listed under **Other models checked**). Runs two short calls (counting toward the daily budget on billed providers) and reports supported, not supported, or not checked. Failed checks (busy server, wrong key) leave prior results unchanged and explain why. Changing the Base URL or billing checkbox clears stored results.

@@ -15,7 +15,7 @@ A repeating run requires:
 
 ### Limits
 
-Every repeating run enforces hard limits so it cannot loop forever. Read the inline helper notes under the **Repeat** controls (or hover over **Max paid LLM calls**) for quick reminders while configuring, or open **? Guide** in the Runs header for an overview.
+Every repeating run enforces hard limits so it cannot loop forever. Read the inline helper notes under the **Repeat** controls (or hover over **Max paid LLM calls**) for quick reminders while configuring, or open **`? Guide`** in the Runs header for an overview.
 
 | Limit | What it controls |
 |---|---|

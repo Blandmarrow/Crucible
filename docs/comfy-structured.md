@@ -50,7 +50,7 @@ The model invents entities, descriptors, variations, and scenarios while Crucibl
 
 - **Runs in the background:** You can close the dialog or leave the page; a notification announces when the draft is ready.
 - **Review before replacing:** If the dialog is open, it displays every entity, variation, scenario template, folder and row count, errors, and sample prompts. If you closed it, a green banner appears above the editors—click **Review…** to open the same view.
-- **Nothing changes until you confirm:** Click **Use it** to replace your blueprint (with confirmation if one exists), then edit normally. Click **Discard** to drop the draft, or **Draft again…** to revise your description.
+- **Nothing changes until you confirm:** In the review modal, click **Use it** when the blueprint is empty or **Replace my blueprint** when one already exists (on the green banner, **Use it** prompts to confirm before replacing), then edit normally. Click **Discard** to drop the draft, or **Draft again…** to revise your description.
 - Drafting never adds queue rows—only **Apply** does.
 
 ## Preview and Apply

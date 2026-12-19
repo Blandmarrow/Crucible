@@ -36,7 +36,7 @@ Choose where extracted frames land:
 - **Add to …** — places frames alongside the video's previous run, in any existing image subfolder, or in the dataset root (via *Automatic*, if the previous run landed there). To send an entire batch into one shared folder, pick **Add to …** and enter a folder name.
 - **Replace** — deletes the previous run's frames before writing new ones (the button shows how many frames will be removed). Deletion is tracked normally, so an earlier snapshot can still restore them.
 
-You can type a custom folder name instead of using the automatic one in any mode.
+In **New subfolder** and **Add to …** modes, pick **Name it…** to type a custom folder name instead of using the automatic one (**Replace** always targets each video's previous extraction subfolder).
 
 ## While it runs, and afterward
 

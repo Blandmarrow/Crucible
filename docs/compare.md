@@ -9,7 +9,7 @@ Available from: the **Compare** button in the gallery selection toolbar, the **C
 1. In the gallery, select two or more images (up to 100).
 2. Click **Compare** in the selection toolbar.
 
-Images appear in the order you selected them, and selections can span multiple datasets. Sets of two to four images open in **Side by side** mode; larger sets open in [Grid](#grid) mode.
+Images appear in the order you selected them, and selections can span multiple datasets. Sets of two to four images open in **Side by side** mode by default (or **A/B** if you used it last); larger sets open in [Grid](#grid) mode.
 
 **In split view**, Compare opens in the *other* pane so your gallery stays visible. Change your selection and click **Compare** again to swap in a new set. Without split view, Compare replaces the gallery and your browser's Back button returns you where you left off.
 
@@ -82,7 +82,7 @@ Each pane has action buttons in its top-right corner:
 - **Labels** and **Delete:** See below.
 - **Remove:** Drops the image from the comparison without touching the file (a comparison needs at least two images).
 
-If some images in the URL no longer exist (deleted since, or from a link on another install), a note below the panes reports how many were skipped (`"{N} missing image(s) skipped."`).
+If some images in the URL no longer exist (deleted since, or from a link on another install), a note below the panes reports how many were skipped (`"{N} missing image was skipped."` or `"{N} missing images were skipped."`).
 
 ## Acting on images
 

@@ -215,7 +215,7 @@ All three can also be set from **Settings → API Keys** once the app is running
 
 `start` opens your browser on http://localhost:8000 right away and shows a loading screen until the server is ready, then loads the app automatically. Set `CRUCIBLE_NO_BROWSER=1` to launch without opening a browser ([details](docs/server.md#starting-up)). To use other ports — for example, to run two installs on one machine — see [Changing the ports](docs/server.md#changing-the-ports).
 
-On first launch, the **Datasets** page displays a **Getting started** checklist that guides you through adding images, scoring quality, writing captions, and exporting. Every page also includes a **`? Guide`** button in its header and inline **`?`** help tips next to technical controls ([details](docs/workspace.md#in-app-help-and-guides)).
+On first launch, the **Datasets** page displays a **Getting started** checklist that guides you through adding images, scoring quality, writing captions, and exporting. Every main feature page also includes a **`? Guide`** button in its header and inline **`?`** help tips next to technical controls ([details](docs/workspace.md#in-app-help-and-guides)).
 
 > **If `update` stops at "git pull failed"** with *"Your local changes to the following files would be overwritten by merge"*, you have edited a tracked file. Run `git stash` (to keep your changes) or `git checkout -- <file>` (to discard them), then re-run `update`. `frontend/package-lock.json` is handled automatically — `update` discards npm's rewrites of it, since it is regenerated from the repo copy anyway.
 

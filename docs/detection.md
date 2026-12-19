@@ -11,7 +11,7 @@ Detection runs in the background: the **Detect** dialog closes as soon as the jo
 | Task | Description |
 |---|---|
 | **Object Detection** (`<OD>`) | Fixed-vocabulary detection — finds categories the model was trained on with no prompt needed |
-| **Phrase Grounding** (`<CAPTION_TO_PHRASE_GROUNDING>`) | Draws boxes around noun phrases in a text prompt; use **Use caption as prompt** to ground each image's own caption automatically |
+| **Grounded Caption (draw boxes around phrases)** (`<CAPTION_TO_PHRASE_GROUNDING>`) | Draws boxes around noun phrases in a text prompt; use **Use each image's existing caption as prompt** to ground each image's own caption automatically |
 
 Available from **Detect** in the gallery selection bar's **More** menu, and from the **More** section on the **Captioning** page when a Florence-2 model is selected.
 
@@ -49,7 +49,7 @@ SAM 3 requires two manual setup steps (both offered by `manage` setup/update):
 
 ## Viewing results
 
-Detections appear in the **DETECTIONS** panel on the **Image Detail** page:
+Detections appear in the **Detections** panel on the **Image Detail** page:
 
 - Label chips showing per-label counts.
 - An SVG overlay on the image with per-label color coding (filled polygons for SAM 2 / SAM 3, bounding boxes for all models).
@@ -62,7 +62,7 @@ The detection dialog includes an **Overwrite existing detections** toggle (on by
 
 ## Locating watermarks
 
-The batch **watermark** score (from **Score images** or **Score** on the gallery selection bar) detects *whether* an image has a watermark, not *where* it sits. To locate the region, run a text-prompt detection (SAM 2, SAM 3, or Florence-2 **Phrase Grounding**) with a prompt such as `watermark. text. logo.`. Located regions appear on the **Image Detail** overlay with the same edit and delete controls as other detections.
+The batch **watermark** score (from **Score images** or **Score** on the gallery selection bar) detects *whether* an image has a watermark, not *where* it sits. To locate the region, run a text-prompt detection (SAM 2, SAM 3, or Florence-2 **Grounded Caption (draw boxes around phrases)**) with a prompt such as `watermark. text. logo.`. Located regions appear on the **Image Detail** overlay with the same edit and delete controls as other detections.
 
 With one of these grounding tasks selected, the detect dialog displays **Sync watermark flag from results**. When checked, Crucible updates each scanned image's watermark flag from the run: images with a located region are flagged, and images scanned clean have the flag cleared. Only scanned images change — failed images keep their previous flag, and uncaptioned images are untouched during caption-as-prompt runs. Re-running with a sharper prompt corrects earlier false positives, and watermark counts on the **Stats** page update automatically.
 
@@ -70,13 +70,13 @@ A typical workflow: filter the gallery to watermarked images → detect with syn
 
 ## Managing detections
 
-Every detection in the **DETECTIONS** panel is an editable row so you can fix individual errors without re-running detection:
+Every detection in the **Detections** panel is an editable row so you can fix individual errors without re-running detection:
 
 - **Rename** — click a detection's label to edit it inline (Enter saves, Esc cancels).
 - **Delete** — click the trash icon to remove one detection immediately (no confirmation prompt, since detections can be re-run).
 - **Merge** — check two or more rows and click **Merge N → {label}** to combine them into a single detection (covering all boxes and unioning masks) under the first selected row's label.
 - **Draw a box manually** — click **Draw Box** in the toolbar, drag a rectangle on the image, and enter a label. Check **Refine with SAM** to convert the box into a segmentation mask with SAM 2 (GPU host only); leave it unchecked to store the plain rectangle. Draw mode stays active for annotating multiple boxes; press Esc to exit.
-- **Refine a mask** — click **Refine** on any masked detection, place foreground (left-click) and background (right-click) points, then click **Apply** to re-segment with SAM 2 (GPU host only).
+- **Refine a mask** — click the **Refine mask with point prompts** icon button on any masked detection, place foreground (left-click) and background (right-click) points, then click **Apply** to re-segment with SAM 2 (GPU host only).
 - **Crop from Detections** — opens the crop tool with a padded box around currently visible detections. With an aspect preset selected, the box expands where space allows rather than cutting into the subject. See [Crop](editing.md#crop).
 
 Manually drawn, refined, and merged detections are tagged `manual` so automatic detection re-runs never overwrite them.

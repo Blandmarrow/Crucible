@@ -20,12 +20,12 @@ This page covers the licenses Crucible recognizes, what each means for commercia
 | Synthetic (AI-generated) | Yes | No |
 | No license granted | **No** | No |
 
-Any license outside this table is stored as free text and shown as entered. Choose **Other (free text)…** at the bottom of any license editor — image detail page, dataset **Edit** modal, folder-import dialog, or bulk **Set source/license** — and type up to 58 characters. Unrecognized license strings from a scraper sidecar's `license` field are stored the same way rather than dropped.
+Any license outside this table is stored as free text and shown as entered. Choose **Other (free text)…** at the bottom of any license editor — **Image Detail** page, dataset **Edit** modal, folder-import dialog, or bulk **Set source/license** — and type up to 58 characters. Unrecognized license strings from a scraper sidecar's `license` field are stored the same way rather than dropped.
 
 Once a custom free-text license exists in a dataset (including the dataset default), you do not need to retype it. Crucible automatically lists it under **Used in this dataset** across every dataset-scoped control:
 
 - The gallery's license filter
-- The image detail license editor
+- The **Image Detail** page license editor
 - The bulk **Set source/license** modal
 - The dataset **Edit** modal
 - The folder-import dialog (updates when you change the target dataset)

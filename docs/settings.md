@@ -1,6 +1,6 @@
 # Settings
 
-Route: `/settings` — accessible from the sidebar. Settings are grouped into ten tabs. Click **? Guide** in the top right for a quick summary, and hover or click inline **?** help tips next to individual settings for details.
+Route: `/settings` — accessible from the sidebar. Settings are grouped into ten tabs. Click **`? Guide`** in the top right for a quick summary, and hover or click inline **?** help tips next to individual settings for details.
 
 The Labels tab is covered in [Labels](labels.md), and the LLM Providers and Analyst tabs are covered in [LLM Providers & Analyst](llm-providers.md).
 
@@ -35,10 +35,9 @@ Browser-local preferences that take effect immediately (applied when the Caption
 Preferences that take effect immediately (browser-local unless noted):
 
 - **Appearance** — *Dark* (default), *Light* (low-glare gray with dark chips on image overlays and the viewer), or *Match system* (tracks your OS theme automatically). Saved per browser.
-- **Default-focused button in destructive confirmations** — *Cancel* (safe default) or *Confirm* (faster workflows).
-- **Branch snapshot behavior** — *Ask* (prompt before checkout or branch creation) or *Auto* (create snapshots automatically without prompting).
+- **Delete confirmation default button** — *Cancel (safe default)* or *Confirm delete*.
 - **Auto-rescan dataset on open** (off by default; **server-side**, shared across browsers) — scans a dataset's folder on disk for new images and `.txt` captions added outside Crucible whenever you open its gallery.
-- **Synonym suggestions** (off by default) — selecting a word in the image detail caption editor shows related words grouped by meaning. Turning it on downloads an English dictionary once (Open English WordNet 2025, ~10 MB download stored as a 24 MB file in `data/dictionary/`), then works offline. The toggle is browser-local while the dictionary is shared across the install; click **Remove** to delete it. Dictionary license and credits are in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
+- **Synonym suggestions** (off by default) — selecting a word in the **Image Detail** page caption editor shows related words grouped by meaning. Turning it on downloads an English dictionary once (Open English WordNet 2025, ~10 MB download stored as a 24 MB file in `data/dictionary/`), then works offline. The toggle is browser-local while the dictionary is shared across the install; click **Remove** to delete it. Dictionary license and credits are in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
 
 ## Quality Thresholds
 
@@ -61,7 +60,10 @@ Saved by the same **Save** button:
 
 ## Versioning
 
-Set the version control mode (*Off* / *Manual* / *Auto*; requires **Save**) and branch snapshot behavior. See [Dataset Versioning](versioning.md).
+Configure version control settings (see [Dataset Versioning](versioning.md)):
+
+- **Version control mode** (*Off* / *Manual* / *Auto*; requires **Save**) — controls whether snapshots are disabled, copied eagerly, or backed up copy-on-write.
+- **Branch snapshot behavior** (*Ask before branching (Recommended)* or *Auto-create snapshots*; browser-local, saves immediately) — controls whether Crucible prompts before checkout and branch creation or creates safety snapshots automatically.
 
 ## LLM Providers
 

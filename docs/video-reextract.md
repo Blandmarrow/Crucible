@@ -11,7 +11,7 @@ Re-extraction requires the same [Optional packages](video-extraction.md#optional
 You can launch **Re-extract** from three places:
 
 - **Gallery selection bar** — select frames in the gallery and choose **More → Re-extract**.
-- **Image detail page** — open a single frame and click **re-extract** on the line naming its source video.
+- **Image Detail** page — open a single frame and click **re-extract** on the line naming its source video.
 - **Video detail page** — click the scissors icon beside any row under **Extracted frames** to re-extract an entire batch at once.
 
 ## Options and skipped frames
@@ -39,4 +39,4 @@ Closing the dialog mid-run (with Escape, **✕**, or **Close**) is safe. Re-extr
 
 The completion message counts how many frames succeeded and how many failed. When failures occur, it names up to three files and the first error reason, and the **Logs** page keeps that summary after a reload.
 
-Existing quality scores are left unchanged even though they were measured on the smaller triage frames. Re-run scoring if you want scores that reflect the full-resolution images. If you created a snapshot beforehand, restoring it brings back the original smaller frames.
+Re-extracted frames are marked **scores stale** because their pixels changed; existing quality scores stay visible with a stale marker until you re-run scoring to reflect the full-resolution images. If you created a snapshot beforehand, restoring it brings back the original smaller frames.

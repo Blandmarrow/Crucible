@@ -11,7 +11,7 @@ Every image carries four provenance fields:
 | **License** | An entry from the [license vocabulary](licenses.md#the-license-vocabulary), or custom text via **Other (free text)…** in any license editor (up to 58 characters) |
 | **Attribution** | Who to credit — for example, `Photo by Jane Doe` |
 
-A fifth read-only field, **scrape metadata**, is captured automatically from scraper sidecars (post ID, upload date, tags, and the raw JSON metadata) and shown on the image detail page.
+A fifth read-only field, **scrape metadata**, is captured automatically from scraper sidecars (post ID, upload date, tags, and the raw JSON metadata) and shown on the **Image Detail** page.
 
 For the license list, commercial-use rules, and exported `CREDITS.md` / `licenses.csv` manifests, see [Licenses and Credits](licenses.md).
 
@@ -20,9 +20,9 @@ For the license list, commercial-use rules, and exported `CREDITS.md` / `license
 Provenance works at two levels so you do not have to tag every image individually:
 
 - **Dataset defaults** — set when creating a dataset or via its **Edit** modal on the Datasets page. Each dataset card and compact row shows the default license as a color-coded badge so you can spot commercial-ready and *No license* datasets at a glance.
-- **Per-image values** — set on the image detail page or in bulk from the gallery.
+- **Per-image values** — set on the **Image Detail** page or in bulk from the gallery.
 
-Any empty field on an image **inherits the dataset default**. Crucible resolves inheritance on read, so changing a dataset default updates every inheriting image immediately. The image detail page marks inherited fields so you can tell them apart from per-image overrides.
+Any empty field on an image **inherits the dataset default**. Crucible resolves inheritance on read, so changing a dataset default updates every inheriting image immediately. The **Image Detail** page marks inherited fields so you can tell them apart from per-image overrides.
 
 To return an image field to inheriting, clear the text box and save — or pick **Inherit from dataset** in the License dropdown. In the bulk **Set source/license** action, choose **Inherit**.
 

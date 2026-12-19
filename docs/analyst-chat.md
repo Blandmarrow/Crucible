@@ -2,7 +2,7 @@
 
 The **Analyst** page gives you an AI chat scoped to one dataset. The model reads the dataset's health findings, your goal, and your notes, helps prioritize fixes, and proposes concrete next steps. It never modifies your dataset on its own: every [suggested action](analyst-suggestions.md#suggested-actions) runs only after you click **Confirm**, and takes a snapshot first unless you disable snapshots.
 
-The findings and notes it reads live on the Health page ([Dataset Analyst: Health and Notes](analyst.md)). Click **? Guide** in the header anytime for a quick page summary.
+The findings and notes it reads live on the Health page ([Dataset Analyst: Health and Notes](analyst.md)). Click **`? Guide`** in the header anytime for a quick page summary.
 
 To use Analyst Chat, add a local LLM server (such as LM Studio) or a hosted API in Settings → [LLM Providers](llm-providers.md#llm-providers).
 

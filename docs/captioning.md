@@ -67,7 +67,7 @@ These controls live in the **Which images** section. **Check captions** uses the
 - **Scope**: Choose *Uncaptioned only*, *Selected*, or *Re-caption all*. Each choice shows how many images will be processed. Because gallery selections clear on page reload, choosing *Selected* with nothing selected blocks **Run captioning** (and **Run Detection**) with a note instead of running on the whole dataset. Select images in the gallery first, then open **Captioning** from the sidebar.
 - **Subfolder**: Limit the run to one subfolder (shown when subfolders exist). Ignored when **Scope** is *Selected*.
 - **Min aesthetic score**: Skip images below this score (requires aesthetic scoring first).
-- **Skip images flagged as**: Click any quality flag to exclude matching images — blurry, noisy, near-uniform, watermarked, duplicate, NSFW, AI artifacts, or rejected by a run's gate.
+- **Skip images flagged as**: Click any quality flag to exclude matching images — blurry, noisy, near-uniform, watermarked, duplicate, NSFW, AI artifacts, or Gate-rejected.
 
 ## Caption Pipeline
 

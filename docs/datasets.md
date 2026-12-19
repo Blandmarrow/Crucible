@@ -15,7 +15,7 @@ When you first open **Datasets**, a **Getting started** checklist guides you thr
 3. **3. Write captions** — Open **Captioning** to generate or edit captions. Checks off automatically once any dataset has captioned images.
 4. **4. Export for training** — Open **Export** to package filtered images and captions. Checks off automatically when you start an export, or toggle it manually.
 
-Click **Dismiss** to hide the checklist. You can bring it back anytime from the **`? Guide`** button in the Datasets header by clicking **Show getting started checklist**. Every page has a **`? Guide`** popover for quick in-app help ([details](workspace.md#in-app-help-and-guides)).
+Click **Dismiss** to hide the checklist. You can bring it back anytime from the **`? Guide`** button in the Datasets header by clicking **Show getting started checklist**. Every main feature page has a **`? Guide`** popover for quick in-app help ([details](workspace.md#in-app-help-and-guides)).
 
 ### Creating and editing
 
@@ -57,7 +57,7 @@ Once you are sure you do not need a folder in `.orphaned`, delete it in the [Fil
 - **Upload files** — Use **Add images → Upload files…** in the gallery to pick files. When a dataset has subfolders, the **Upload into** picker chooses which subfolder new uploads land in — the current subfolder, or *(root)* when viewing all images. It affects uploads only and does not change the grid filter.
 - **Drag and drop** — Drop image or video files onto the gallery or onto any dataset card on the **Datasets** page (which shows a *Drop to upload* overlay). A live progress bar tracks processed files and stays visible in the top bar if you navigate away. Files that fail to upload count as **failed** and turn the bar amber; unsupported file types count separately as **skipped**. Either way, a toast names the file and explains why.
 - **Import a folder** — Open the import dialog from a dataset card, the Datasets page header, or the gallery's **Add images** menu. Pick the target dataset, choose the source folder via **"Browse…"** or a typed path, and leave **Import captions** on to pull in matching `.txt` sidecars.
-  - Turn on **Preserve structure** to walk subdirectories and mirror their relative paths as logical subfolders; leave it off to place all images in one target subfolder.
+  - Turn on **Preserve source folder structure** to walk subdirectories and mirror their relative paths as logical subfolders; leave it off to place all images in one target subfolder.
   - Open the collapsible **Source & license** section to tag every imported image with a source name, URL, license, and attribution; blank fields fall back to scraper sidecars or EXIF ([details](provenance.md)).
   - Folder imports check free disk space upfront and fail immediately (listing free vs. required sizes) rather than stopping partway through. Once started, the dialog closes with **Import submitted** and runs in the background; when it ends, a toast reports the summary, an **Import failed:** reason, or a canceled notice (images already imported are kept). Imports started from the File Browser behave the same way.
 

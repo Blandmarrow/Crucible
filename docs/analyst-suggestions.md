@@ -32,7 +32,7 @@ When **Numbers** is enabled in [What gets sent](analyst-context.md#what-gets-sen
 ### Available actions
 
 - **Score**: Runs scoring on images missing technical or aesthetic scores, or images with **Stale scores**.
-- **Move to rejects**: Files quality-flagged images (blurry, noisy, flat, watermarked, NSFW, or AI artifacts) into `rejects/<subfolder>` and marks them as rejects. No files move or are deleted on disk; rejects are excluded from exports, kept counts, and Health findings, matching [automated runs](comfyui.md).
+- **Move to rejects**: Files quality-flagged images (blurry, noisy, flat, watermarked, NSFW, or AI artifacts) into `rejects/<subfolder>` and marks them as rejects. No files move or are deleted on disk; rejects are excluded from exports, kept counts, and Health findings, matching [automated runs](runs.md#the-gate).
 - **Delete duplicates**: Keeps one image per duplicate group—**Keep best** (highest aesthetic score; skips unscored or mixed-model groups) or **Keep first** (scan order)—matching [Duplicate Resolution](duplicates.md). Deletes duplicate files on disk and always takes a snapshot first.
 - **Caption**: Captions uncaptioned images using the setup last saved on the [Captioning page](captioning.md) (style, prompt, and cleanup options; falls back to job defaults if unused; browser-stored Settings defaults are not used). Never overwrites existing captions, never renames files, and runs only the first step of a multi-step setup.
 - **Check captions**: Runs [caption checking](analyst.md#checking-captions-against-images) on unchecked or modified images while keeping up-to-date answers. Suggested only after the dataset has been checked at least once.

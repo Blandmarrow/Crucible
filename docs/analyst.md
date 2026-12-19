@@ -2,7 +2,7 @@
 
 The **Health** page scans a dataset automatically—without calling an AI model—and flags common training issues: missing captions, low-resolution images, duplicates, stale scores, missing licenses, and more. Each finding shows how many images it affects, lets you inspect them, and links straight to the page that fixes it.
 
-Beside the findings, a **Notes** panel stores your standing preferences, past decisions, and open tasks. Below the findings, the **Content** section groups images by visual similarity so you can inspect dataset balance (see [Content groups](content-groups.md)). Click **? Guide** in the header anytime for a quick overview of the page.
+Beside the findings, a **Notes** panel stores your standing preferences, past decisions, and open tasks. Below the findings, the **Content** section groups images by visual similarity so you can inspect dataset balance (see [Content groups](content-groups.md)). Click **`? Guide`** in the header anytime for a quick overview of the page.
 
 The **Analyst** page pairs those findings and notes with an AI chat model you choose. The model helps prioritize fixes and suggests actions, but never changes your dataset on its own—every action runs only after you confirm it. See [Analyst Chat](analyst-chat.md). Health and Notes work independently without an LLM.
 

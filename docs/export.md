@@ -1,6 +1,6 @@
 # Export
 
-Export packages your curated dataset into a training-ready folder structure. Click **? Guide** in the top right of the Export page for a quick overview of the workflow.
+Export packages your curated dataset into a training-ready folder structure. Click **`? Guide`** in the top right of the Export page for a quick overview of the workflow.
 
 Three export formats are supported, all sharing the same filtering and processing options:
 
@@ -29,7 +29,7 @@ Three export formats are supported, all sharing the same filtering and processin
 
 ### Output format and resizing
 
-- **Image format conversion** — keep the original format or convert to JPEG with a chosen quality level.
+- **Image format conversion** — **Keep original**, **Force PNG**, or **Force JPEG**.
 - **Resize longest side** — downscale only; smaller images are never upscaled and originals are untouched.
 - **Caption sidecar format** — write `.txt`, `.caption`, or a single `captions.jsonl` manifest (Plain folder always uses `captions.jsonl`).
 - **Export order** — follows the **Custom order** drag sequence when set, with `created_at` as tiebreaker. Numbered filenames (`0001.jpg`, `0002.jpg`, …) in Kohya and AI Toolkit formats match this order.

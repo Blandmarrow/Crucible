@@ -27,7 +27,7 @@ The **Watermark** flag only indicates *that* an image likely contains a watermar
 
 ## Stale scores
 
-Editing an image **in place**—resizing, cropping, upscaling, applying a LUT grade, cropping to a detected subject, or re-extracting a video frame at full resolution—replaces its pixels without re-running scoring. Existing numbers then describe an image that no longer exists. Blur is affected most because it depends on resolution: a score from a 1024 px preview frame says little about the 4K frame that replaced it.
+Editing an image **in place**—resizing, cropping, upscaling, applying a LUT grade, cropping to a detected subject, removing a watermark, or re-extracting a video frame at full resolution—replaces its pixels without re-running scoring. Existing numbers then describe an image that no longer exists. Blur is affected most because it depends on resolution: a score from a 1024 px preview frame says little about the 4K frame that replaced it.
 
 Crucible marks only images that already have scores. Editing an unscored upload leaves it clean, since there are no scores to invalidate. (Images marked by an older version of Crucible keep their mark until you score or edit them again.)
 

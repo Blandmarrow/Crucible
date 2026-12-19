@@ -30,10 +30,10 @@ Snapshots capture **images and their metadata** — image files, captions, label
 ## Features
 
 - **Snapshots** — create named, timestamped checkpoints with an optional description. Each snapshot carries a source badge: **Manual** (user-created), **Pre-restore** (created automatically before a restore), **Branch init** (created when starting a new branch), or **Analyst action** (saved before confirming a change in [Analyst chat](analyst-suggestions.md#suggested-actions)).
-- **Pin** — star a snapshot to keep it pinned at the top of the list regardless of date.
+- **Pin** — pin a snapshot using its pin icon to keep it at the top of the list regardless of date.
 - **Branches** — create named branches with independent snapshot histories. Switch branches or restore recent snapshots from the **sidebar accordion** without leaving your current page, or use the full selector on **Versions**. Delete any inactive branch (and its snapshots) via the trash icon; switch away from the active branch before deleting it.
 - **Diff** — compare any two snapshots to see added, removed, and modified images with field-level changes.
-- **Filter** — narrow the snapshot list using the search box (matches name or description) and *Created after* / *Created before* date pickers in the header.
+- **Filter** — narrow the snapshot list using the search box (matches name or description) and the **After** and **Before** date pickers in the filter bar below the header.
 - **Branch snapshot prompts** — in **Settings**, choose whether to prompt before checkout and branch creation (*Ask* mode) or take safety snapshots automatically (*Auto* mode).
 - **Prune storage** — click **Prune storage** in the **Versions** header to permanently delete unreferenced files from the version backup store (such as after deleting old snapshots) and report how much disk space was freed.
 

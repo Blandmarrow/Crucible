@@ -51,9 +51,13 @@ import { DETECTION_MODELS, detectionModelFamily } from "../../constants/detectio
 import StyleReferencePicker from "../quality/StyleReferencePicker";
 import { DINO_LAYER_LABELS } from "../../constants/dinoLabels";
 import {
-  STYLE_MODES, STYLE_MODE_NOTE, DINO_LAYER_NOTE, DEFAULT_DINO_LAYER, styleRunMessage,
+  STYLE_MODES, STYLE_MODE_NOTE, STYLE_MODE_NOTE_BEFORE, STYLE_MODE_TIP,
+  DINO_LAYER_NOTE, DINO_LAYER_NOTE_BEFORE, DINO_LAYER_TIP, DEFAULT_DINO_LAYER, styleRunMessage,
   type StyleMode, type DinoLayerChoice,
 } from "../../constants/styleModes";
+import CopySwap from "../common/CopySwap";
+import HelpTip from "../common/HelpTip";
+import { useCopyMode } from "../../utils/copyReview";
 import { invalidateDatasetContentScope } from "../../constants/queryKeys";
 
 
@@ -131,6 +135,7 @@ export default function SelectionToolbar({ datasetId, subfolders = [], onContent
   const [embeddingType, setEmbeddingType] = useState<StyleMode>("clip");
   // No persistence here (unlike QualityPage), so this takes the measured default
   // immediately rather than inheriting a stored one.
+  const copyMode = useCopyMode();
   const [dinoLayer, setDinoLayer] = useState<DinoLayerChoice>(DEFAULT_DINO_LAYER);
   const [scoreJobLabel, setScoreJobLabel] = useState("");
   const [scoreJobId, setScoreJobId] = useState<string | null>(null);
@@ -1230,7 +1235,17 @@ export default function SelectionToolbar({ datasetId, subfolders = [], onContent
               <div style={{ marginTop: 12, display: "flex", flexDirection: "column", gap: 12 }}>
                 <div>
                   <div style={{ fontSize: 12, color: "var(--fg-mute)", marginBottom: 6 }}>
-                    {STYLE_MODES.find((m) => m.value === embeddingType)?.desc} {STYLE_MODE_NOTE}
+                    <CopySwap
+                      before={`${STYLE_MODES.find((m) => m.value === embeddingType)?.beforeDesc ?? ""} ${STYLE_MODE_NOTE_BEFORE}`}
+                      after={
+                        <>
+                          {STYLE_MODES.find((m) => m.value === embeddingType)?.desc} {STYLE_MODE_NOTE}
+                          <HelpTip label="About style similarity modes" title="Style similarity modes">
+                            {STYLE_MODE_TIP}
+                          </HelpTip>
+                        </>
+                      }
+                    />
                   </div>
                   <div className="row-flex">
                     {STYLE_MODES.map((m) => (
@@ -1239,7 +1254,7 @@ export default function SelectionToolbar({ datasetId, subfolders = [], onContent
                         className={`btn sm${embeddingType === m.value ? " primary" : ""}`}
                         onClick={() => setEmbeddingType(m.value)}
                         disabled={m.value !== "clip" && externalRefFiles.length > 0}
-                        title={m.desc}
+                        title={copyMode === "before" ? m.beforeDesc : m.desc}
                       >
                         {m.label}
                       </button>
@@ -1249,7 +1264,12 @@ export default function SelectionToolbar({ datasetId, subfolders = [], onContent
 
                 {(embeddingType === "dino" || embeddingType === "combined") && externalRefFiles.length === 0 && (
                   <div>
-                    <div style={{ fontSize: 12, color: "var(--fg-mute)", marginBottom: 6 }}>DINOv2 layer</div>
+                    <div style={{ fontSize: 12, color: "var(--fg-mute)", marginBottom: 6 }}>
+                      DINOv2 layer
+                      <HelpTip label="How to pick a DINOv2 layer" title="Choosing a DINOv2 layer">
+                        {DINO_LAYER_TIP}
+                      </HelpTip>
+                    </div>
                     <select
                       className="select w-full"
                       value={String(dinoLayer)}
@@ -1264,15 +1284,15 @@ export default function SelectionToolbar({ datasetId, subfolders = [], onContent
                       ))}
                       {/* Not a relabelling of "Layer 12": this is the post-layernorm
                           `dino_embedding` column, layer 12 is `hidden_states[12]`. */}
-                      <option value="final">Final embedding — post-layernorm CLS token</option>
+                      <option value="final">
+                        {copyMode === "before"
+                          ? "Final embedding — post-layernorm CLS token"
+                          : "Final embedding — normalized standard output"}
+                      </option>
                       <option value="all">{embeddingType === "combined" ? "All layers — Score CLIP + each DINOv2 layer individually" : "All layers — Score each layer individually"}</option>
                     </select>
-                    {/* Visible copy, not a `title=`. QualityPage has always shown
-                        this note in full; carrying it only as a tooltip here made
-                        it invisible on touch and to keyboard users, for the one
-                        control where the choice is least obvious. */}
                     <p style={{ fontSize: 11, color: "var(--fg-mute)", margin: "6px 0 0", lineHeight: 1.45 }}>
-                      {DINO_LAYER_NOTE}
+                      <CopySwap before={DINO_LAYER_NOTE_BEFORE} after={DINO_LAYER_NOTE} />
                     </p>
                   </div>
                 )}

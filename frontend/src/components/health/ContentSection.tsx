@@ -18,6 +18,8 @@ import { apiErrorDetail } from "../../utils/apiError";
 import { formatTimeAgo } from "../../utils/duration";
 import { encodeFilterLink } from "../../utils/filterLink";
 import ContentGroupsModal from "../content/ContentGroupsModal";
+import CopySwap from "../common/CopySwap";
+import { useCopyMode } from "../../utils/copyReview";
 
 // `filterLink.ts`'s LABEL_MAX is 200; a name of three long tags can pass it, and the link
 // would then be refused whole.
@@ -72,8 +74,10 @@ export default function ContentSection({ datasetId }: { datasetId: string }) {
         <div style={{ flex: "1 1 420px" }}>
           <h2 id="content-h" style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>Content</h2>
           <p style={{ margin: "3px 0 0", fontSize: 12.5, color: "var(--fg-mute)" }}>
-            Images grouped by what they show, from their stored CLIP vectors. Runs on this computer and changes no image.
-            Groups can be loose, so judge each one by its thumbnails.
+            <CopySwap
+              before="Images grouped by what they show, from their stored CLIP vectors. Runs on this computer and changes no image. Groups can be loose, so judge each one by its thumbnails."
+              after="Groups images visually using stored CLIP embeddings (runs locally, read-only). Review thumbnails to judge each group."
+            />
           </p>
         </div>
         {grouped && (
@@ -266,12 +270,18 @@ function GroupRow({ g, open, view, onToggle, onView, onOpen }: {
   onView: (v: ContentTypical) => void;
   onOpen: (typical?: ContentTypical) => void;
 }) {
+  const copyMode = useCopyMode();
   const name = contentGroupName(g);
   const bodyId = `content-group-${g.id}`;
   const isOther = g.kind === "other";
   const isCustom = g.kind === "custom";
   const shown = view === "most" ? g.most_typical : g.least_typical;
-  const emptyText = g.size === 0 ? "No images matched" : "Every image has left this group";
+  const emptyText =
+    g.size === 0
+      ? "No images matched"
+      : copyMode === "before"
+        ? "Every image has left this group"
+        : "No images left in this group";
 
   return (
     <li
@@ -328,7 +338,7 @@ function GroupRow({ g, open, view, onToggle, onView, onOpen }: {
             <span className="mono" data-testid="content-group-count">{plural(g.live_size, "image", "images")}</span>
           </div>
         </div>
-        <div role="group" style={{ display: "flex", gap: 4 }} aria-label={isOther ? "Six clearest unmatched images" : "Six images near the group's centre"}>
+        <div role="group" style={{ display: "flex", gap: 4 }} aria-label={isOther ? "Six clearest unmatched images" : "Six images near the group's center"}>
           {g.most_typical.slice(0, 6).map((id) => <Thumb key={id} id={id} size={30} />)}
         </div>
         {g.live_size > 0 ? (

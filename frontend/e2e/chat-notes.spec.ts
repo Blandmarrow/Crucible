@@ -104,7 +104,7 @@ test('analyst chat: a suggested setting is accepted, shown on the Health page, a
     await expect(reply.getByRole('region', { name: 'Suggested changes' })).toBeVisible()
     const resolution = reply.getByTestId('proposal').filter({ hasText: 'target resolution' })
     await expect(resolution).toContainText('1024px short side')
-    await expect(reply.getByTestId('proposal').filter({ hasText: 'default licence' })).toContainText('1 image uses')
+    await expect(reply.getByTestId('proposal').filter({ hasText: 'default license' })).toContainText('1 image uses')
 
     // The caption token limit: accepted, then undone, like any other setting.
     const tokens = reply.getByTestId('proposal').filter({ hasText: 'caption token limit' })

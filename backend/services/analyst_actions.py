@@ -88,7 +88,7 @@ VERSIONING_OFF_ALWAYS_MSG = ("Versioning is off, and this action always takes a 
                              "files. Turn versioning on in Settings.")
 SNAPSHOT_CHANGED_MSG = ("The snapshot setting has changed since the card was shown. "
                         "Check whether a snapshot will be taken, and confirm again.")
-CHANGED_MSG = "This suggestion has changed since; reload the chat."
+CHANGED_MSG = "This suggestion changed; reload the chat."
 STOPPED_MSG = "The action was stopped before it finished. Check its snapshot on the Versions page."
 STOPPED_NO_SNAPSHOT_MSG = ("The action was stopped before it finished, and it took no snapshot. "
                            "Check what it changed.")

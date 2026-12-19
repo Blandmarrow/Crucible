@@ -67,7 +67,7 @@ test('look for: a trial, the rest, a label and the matches in the gallery', asyn
     // Add as label: the phrase is the default name.
     await expect(results.getByTestId('look-for-label-name')).toHaveValue('red')
     await results.getByTestId('look-for-label-add').click()
-    await expect(page.getByText(/Made the label "red": 9 images newly labelled/)).toBeVisible()
+    await expect(page.getByText(/Created label "red" and applied to 9 images/)).toBeVisible()
 
     // The matches open as a gallery filter.
     await results.getByTestId('look-for-open').click()

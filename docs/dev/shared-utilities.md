@@ -75,6 +75,8 @@ provenance rules built on `licenses.py`), `docs/dev/video.md` (`media_types.py`)
 **`frontend/src/utils/clipboard.ts`** — `copyText(text): Promise<boolean>`, the one way this
 
 **`frontend/src/utils/keepScroll.ts`** — `keepScroll(el, fn)` runs `fn` and puts back the scroll of every scrolled ancestor of `el` and the page. Wrap DOM work on a text box that the browser answers by scrolling: measuring an auto-sized textarea at `height: auto` (which clamps a panel scrolled near its bottom), or `setSelectionRange` on a focused one. See `docs/dev/captioning/editor.md`.
+
+**`frontend/src/components/common/HelpTip.tsx` & `PageGuide.tsx`** — reusable `?` help popovers built on `frontend/src/hooks/useFixedPopover.ts` (`role="dialog"`, viewport-clamped `position: fixed`, Escape returns focus). Use `HelpTip` beside form controls for secondary explanations, and `PageGuide` in page headers for per-feature mini-guides (`frontend/src/constants/pageGuides.ts`). See `docs/dev/menus-popovers.md`.
 app writes to the clipboard. `navigator.clipboard` is `[SecureContext]`, so Chromium installs
 it on HTTPS, `localhost` and `127.0.0.1` and nowhere else — on `http://0.0.0.0:8000` or a LAN
 IP the object is simply absent and `navigator.clipboard.writeText(…)` throws a *synchronous*

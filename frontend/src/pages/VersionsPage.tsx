@@ -15,6 +15,7 @@ import DiffModal from "../components/versioning/DiffModal";
 import RestoreConfirmModal from "../components/versioning/RestoreConfirmModal";
 import BranchSelector from "../components/versioning/BranchSelector";
 import ConfirmDialog from "../components/common/ConfirmDialog";
+import PageGuide from "../components/common/PageGuide";
 
 const SOURCE_BADGE: Record<string, { label: string; cls: string }> = {
   manual:      { label: "Manual",      cls: "badge solid" },
@@ -261,6 +262,7 @@ export default function VersionsPage() {
         <button className="btn sm primary" onClick={() => setShowCreateModal(true)}>
           + Create Snapshot
         </button>
+        <PageGuide page="versions" />
       </div>
 
       {/* Filter bar */}

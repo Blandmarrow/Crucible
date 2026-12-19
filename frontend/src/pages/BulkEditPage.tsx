@@ -16,6 +16,7 @@ import LutForm from "../components/lut/LutForm";
 import BulkRenameForm from "../components/image/BulkRenameForm";
 import BulkDeleteForm from "../components/image/BulkDeleteForm";
 import RegenerateThumbnailsForm from "../components/image/RegenerateThumbnailsForm";
+import PageGuide from "../components/common/PageGuide";
 import { BULK_EDIT_WORKFLOW_KEY, BULK_EDIT_FILTERS_PREFIX } from "../constants/storage";
 import { loadPersisted, clearPersisted, datasetScopedKey } from "../utils/persistentState";
 import { useDebouncedPersist } from "../hooks/useDebouncedPersist";
@@ -149,6 +150,7 @@ export default function BulkEditPage() {
         <button className="btn ghost sm" onClick={handleResetToDefaults} title="Clear remembered configuration and revert to defaults">
           Reset to defaults
         </button>
+        <PageGuide page="bulk-edit" />
       </div>
 
       {/* Tab bar */}

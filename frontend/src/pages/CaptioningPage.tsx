@@ -43,6 +43,8 @@ import { scopeSummary } from "../utils/captionScope";
 import { useDebouncedPersist } from "../hooks/useDebouncedPersist";
 import { CAPTIONING_WORKFLOW_DEFAULTS, type CaptioningWorkflow, type Scope, type StepConfig } from "../constants/captioningWorkflow";
 import ServerStateGate from "../components/common/ServerStateGate";
+import PageGuide from "../components/common/PageGuide";
+import { useCopyMode } from "../utils/copyReview";
 import { CAPTIONING_WORKFLOW_PATH, appDataApi } from "../api/appData";
 import { runLegacyImport } from "../utils/legacyImport";
 import { serverWritesSettled, writeToServer } from "../utils/serverWriter";
@@ -690,10 +692,11 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
     { key: "selected", label: "Selected", count: selCountForDataset === 0 ? 0 : (selPreview?.queued ?? null), warn: selCountForDataset === 0 },
     { key: "all", label: "Re-caption all", count: preview?.images ?? null },
   ];
+  const copyMode = useCopyMode();
   const postOptions: { label: ReactNode; val: boolean; set: (v: boolean) => void; singleOnly?: boolean }[] = [
     { label: "Strip refusal phrases & identity guesses", val: stripRefusals, set: setStripRefusals },
     { label: "Strip thinking blocks (<think>…</think> and reasoning preambles)", val: stripThinking, set: setStripThinking },
-    { label: "Normalise underscores in prose (word_word → word word)", val: stripUnderscores, set: setStripUnderscores },
+    { label: copyMode === "before" ? "Normalise underscores in prose (word_word → word word)" : "Normalize underscores in prose (word_word → word word)", val: stripUnderscores, set: setStripUnderscores },
     { label: "Strip hedging phrases (\"It appears to be…\" → \"…\")", val: stripHedges, set: setStripHedges },
     { label: "Merge redundant tags (drop \"tail\" when \"long tail\" present; tag styles only)", val: dedupeTags, set: setDedupeTags },
     { label: <>Save backup of previous caption to <span className="mono">.caption.bak</span></>, val: saveBackup, set: setSaveBackup, singleOnly: true },
@@ -762,6 +765,7 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
               </button>
             ))}
           </div>
+          <PageGuide page="captioning" />
         </div>
       </div>
 
@@ -864,8 +868,10 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
                           opacity: step1CaptionsEmpty ? 0.55 : 1,
                         }}
                         title={step1CaptionsEmpty
-                          ? "With Uncaptioned only and Overwrite, every image in scope has an empty caption. Pick Selected or Re-caption all, or Append or Prepend, to use this."
-                          : "Adds each image's current caption to the prompt. With the prompt box empty, asks the model to improve it."}
+                          ? (copyMode === "before"
+                              ? "With Uncaptioned only and Overwrite, every image in scope has an empty caption. Pick Selected or Re-caption all, or Append or Prepend, to use this."
+                              : "Requires Selected or Re-caption all (or Append/Prepend mode).")
+                          : "Pass each image's existing caption into the prompt."}
                       >
                         <input
                           type="checkbox"
@@ -928,7 +934,7 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
                       key={i}
                       className="row-flex"
                       style={{ gap: 8, cursor: off ? "not-allowed" : "pointer", opacity: off ? 0.5 : 1 }}
-                      title={off ? "Not available in a pipeline yet. Remove the extra steps to use it." : undefined}
+                      title={off ? "Single-model runs only" : undefined}
                     >
                       <input
                         type="checkbox"
@@ -1149,9 +1155,13 @@ function CaptioningForm({ saved }: { saved: Partial<CaptioningWorkflow> | null }
         <ConfirmDialog
           title="Reset to defaults"
           message={
-            isPipeline
-              ? "This clears your remembered captioning configuration and reverts every field to its Settings-configured default, including the pipeline steps after step 1 — they will be removed. This cannot be undone."
-              : "This clears your remembered captioning configuration and reverts every field to its Settings-configured default."
+            copyMode === "before"
+              ? (isPipeline
+                  ? "This clears your remembered captioning configuration and reverts every field to its Settings-configured default, including the pipeline steps after step 1 — they will be removed. This cannot be undone."
+                  : "This clears your remembered captioning configuration and reverts every field to its Settings-configured default.")
+              : (isPipeline
+                  ? "Reset all captioning fields to your Settings defaults and remove extra pipeline steps? This cannot be undone."
+                  : "Reset all captioning fields to your Settings defaults?")
           }
           confirmLabel="Reset"
           danger

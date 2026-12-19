@@ -33,6 +33,7 @@ import ComfyPlanRail from "../components/comfy/ComfyPlanRail";
 import ComfyFolderTree from "../components/comfy/ComfyFolderTree";
 import { inFolder, planFolderItems, type FolderFilter } from "../components/comfy/folderTree";
 import FolderNameModal from "../components/comfy/FolderNameModal";
+import PageGuide from "../components/common/PageGuide";
 import DuplicatePlanModal from "../components/comfy/DuplicatePlanModal";
 import MoveSubfolderModal from "../components/gallery/MoveSubfolderModal";
 import { rowsViewKey, usePlanRowsView } from "../components/comfy/rowsView";
@@ -871,6 +872,9 @@ export default function ComfyPage() {
         <div>
           <h1>ComfyUI generation</h1>
           <p>Manage prompt queues, run them on your ComfyUI server, and import the results into this dataset.</p>
+        </div>
+        <div className="phactions">
+          <PageGuide page="comfy" />
         </div>
       </div>
 

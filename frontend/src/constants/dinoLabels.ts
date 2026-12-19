@@ -40,9 +40,6 @@ export const DINO_LAYER_LABELS: Record<string, string> = {
   "9":  "Deep: leans toward subject",
   "10": "Deep: leans toward subject",
   "11": "Deep: leans toward subject",
-  // Keeps "pre-layernorm": the layer picker offers a separate "Final embedding"
-  // option for the post-layernorm `dino_embedding` column, and two options both
-  // reading as the last layer would be exactly the confusion the three-valued
-  // picker exists to remove. This is `hidden_states[12]`.
-  "12": "Last block, pre-layernorm: leans most toward subject",
+  // Distinct from "Final embedding" (normalized output): this is raw layer 12 (`hidden_states[12]`).
+  "12": "Last block (raw): leans most toward subject",
 };

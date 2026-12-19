@@ -17,6 +17,7 @@ import { showImportSummaryToast } from "../../utils/importToast";
 import { invalidateDatasetContentScope } from "../../constants/queryKeys";
 import { createThrottledInvalidator } from "../../utils/throttledInvalidate";
 import { Columns2, RefreshCw } from "lucide-react";
+import { setCopyMode, useCopyMode } from "../../utils/copyReview";
 
 // Jobs that import/produce images incrementally — refresh the gallery each time
 // the done-count advances, not only on completion (#39, ComfyUI queue).
@@ -138,6 +139,7 @@ export default function TopBar() {
   const [showRestartConfirm, setShowRestartConfirm] = useState(false);
   const [restarting, setRestarting] = useState(false);
   const [restartSlow, setRestartSlow] = useState(false);
+  const copyMode = useCopyMode();
   const { enabled: paneEnabled, toggleEnabled: togglePane } = usePaneStore();
 
   // Page-level job watchers (e.g. in ImageDetailPage) stop when the component
@@ -717,6 +719,47 @@ export default function TopBar() {
             {shuttingDown ? "Shutting down…" : restarting ? "Restarting…" : "Ready"}
           </span>
         )}
+
+        {/* TEMPORARY PR 1 review toggle — removed before merge */}
+        <div
+          role="group"
+          aria-label="Copy review mode"
+          title="Temporary PR 1 review toggle: compare original (Before) and rewritten (After) UI copy"
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 2,
+            padding: 2,
+            borderRadius: "var(--r)",
+            border: "1px solid color-mix(in srgb, var(--warn) 45%, transparent)",
+            background: "var(--surface-2)",
+            fontSize: 11,
+          }}
+        >
+          <span style={{ padding: "0 4px", color: "var(--warn)", fontWeight: 600, fontSize: 10, letterSpacing: ".04em", textTransform: "uppercase" }}>
+            Copy
+          </span>
+          {(["before", "after"] as const).map((m) => (
+            <button
+              key={m}
+              type="button"
+              aria-pressed={copyMode === m}
+              onClick={() => setCopyMode(m)}
+              style={{
+                border: "none",
+                borderRadius: "calc(var(--r) - 2px)",
+                padding: "2px 7px",
+                fontSize: 11,
+                fontWeight: copyMode === m ? 600 : 400,
+                cursor: "pointer",
+                background: copyMode === m ? "var(--surface-3)" : "transparent",
+                color: copyMode === m ? "var(--fg)" : "var(--fg-mute)",
+              }}
+            >
+              {m === "before" ? "Before" : "After"}
+            </button>
+          ))}
+        </div>
 
         {/* Split view toggle */}
         <button

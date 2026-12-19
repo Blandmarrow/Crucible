@@ -210,7 +210,7 @@ def describe_filter(spec: dict, label_names: dict[str, str] | None = None,
         parts.append("scores out of date" if stale else "scores up to date")
     missing = take("license_missing")
     if missing is not None:
-        parts.append("no licence" if missing else "has a licence")
+        parts.append("no license" if missing else "has a license")
     rejects = take("in_rejects")
     if rejects is not None:
         parts.append("in rejects/" if rejects else "outside rejects/")
@@ -233,7 +233,7 @@ def describe_filter(spec: dict, label_names: dict[str, str] | None = None,
             parts.append("with the labels given")
         else:
             words = [f'"{label_names.get(i, "a deleted label")}"' for i in listed]
-            parts.append("labelled " + " or ".join(words) if words else "labelled")
+            parts.append("labeled " + " or ".join(words) if words else "labeled")
     detected = take("detection_label_exact")
     if detected is not None:
         parts.append(f'detected "{detected}"' if named else "with the detection class given")

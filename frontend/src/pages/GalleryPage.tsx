@@ -36,6 +36,7 @@ import MoveSubfolderModal from "../components/gallery/MoveSubfolderModal";
 import ContextMenu, { type ContextMenuAction } from "../components/common/ContextMenu";
 import SelectionToolbar from "../components/gallery/SelectionToolbar";
 import VideoStrip from "../components/gallery/VideoStrip";
+import PageGuide from "../components/common/PageGuide";
 import { videosApi } from "../api/videos";
 import { useSelectionStore } from "../store/selectionStore";
 import { MAX_ATTACHED, useChatStore } from "../store/chatStore";
@@ -288,7 +289,7 @@ export default function GalleryPage() {
   // engaged label filter is no longer visible as a lit chip, so the trigger has
   // to say what it is narrowing to.
   const labelFilterSummary = useMemo(() => {
-    if (labelMissing) return <span>Unlabelled</span>;
+    if (labelMissing) return <span>Unlabeled</span>;
     if (labelFilter.length === 0) return <span style={{ color: "var(--fg-mute)" }}>Label</span>;
     const first = labelsById.get(labelFilter[0]);
     return (
@@ -1602,7 +1603,7 @@ export default function GalleryPage() {
     return `License: ${LICENSE_OPTIONS.find((l) => l.id === licenseFilter)?.label ?? licenseFilter}`;
   };
   const labelsChip = (): string => {
-    if (labelMissing) return "Unlabelled";
+    if (labelMissing) return "Unlabeled";
     const names = labelFilter.map((id) => labelsById.get(id)?.name ?? "?");
     return `Label: ${names.join(", ")}${labelFilter.length > 1 && labelMatch === "all" ? " (all)" : ""}`;
   };
@@ -2082,6 +2083,7 @@ export default function GalleryPage() {
             )}
             <span className="badge dot info">{dataset?.captioned_count ?? 0} captioned</span>
             {flaggedCount > 0 && <span className="badge dot warn">{flaggedCount} uncaptioned</span>}
+            <PageGuide page="gallery" />
           </div>
         </div>
       </div>

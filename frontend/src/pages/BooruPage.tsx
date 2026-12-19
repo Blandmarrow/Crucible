@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import toast from "react-hot-toast";
 import { booruApi } from "../api/booru";
+import PageGuide from "../components/common/PageGuide";
 import { apiErrorDetail } from "../utils/apiError";
 import { copyText } from "../utils/clipboard";
 
@@ -48,6 +49,9 @@ export default function BooruPage() {
         <div>
           <h1>Booru tags</h1>
           <p>Look up tag names and post counts from image boards.</p>
+        </div>
+        <div className="phactions">
+          <PageGuide page="booru" />
         </div>
       </div>
 

@@ -42,7 +42,7 @@ test('analyst chat: a look-for card runs, then opens its matches', async ({ page
     const card = reply.getByTestId('action-card')
     await expect(card).toContainText('Look for "red" in 3 images')
     await expect(card.getByTestId('action-note').first()).toContainText('Does this image show: "red"?')
-    await expect(card.getByTestId('action-snapshot-plan')).toHaveText('No snapshot: it changes no image.')
+    await expect(card.getByTestId('action-snapshot-plan')).toHaveText('No snapshot needed (does not modify images).')
 
     await card.getByRole('button', { name: 'Confirm' }).click()
     await expect(card).toHaveAttribute('data-status', 'done', { timeout: 30_000 })

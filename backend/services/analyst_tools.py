@@ -659,11 +659,11 @@ async def _get_image(db: AsyncSession, ds: Dataset, args: GetImageArgs, ctx: Too
         items.append(ContextItem("sources", prov["source_name"], prefix="Source: "))
     lic = licenses.normalize_license(prov.get("license") or "")
     if not lic:
-        items.append(ContextItem("numbers", "No licence recorded.", own=True))
+        items.append(ContextItem("numbers", "No license recorded.", own=True))
     elif lic in licenses.LICENSE_IDS:
-        items.append(ContextItem("numbers", f"Licence: {licenses.license_label(lic)} ({lic}).", own=True))
+        items.append(ContextItem("numbers", f"License: {licenses.license_label(lic)} ({lic}).", own=True))
     else:
-        items.append(ContextItem("sources", lic.removeprefix(licenses.OTHER_PREFIX), prefix="Custom licence: "))
+        items.append(ContextItem("sources", lic.removeprefix(licenses.OTHER_PREFIX), prefix="Custom license: "))
 
     meta = img.generation_metadata if isinstance(img.generation_metadata, dict) else {}
     if meta:

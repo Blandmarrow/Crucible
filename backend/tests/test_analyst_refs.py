@@ -149,7 +149,7 @@ def test_the_tools_number_what_they_show(tmp_path):
 
 def test_describe_filter_says_what_it_opens():
     assert describe_filter({}) == "all images"
-    assert describe_filter({"captioned": False, "license_missing": True}) == "uncaptioned · no licence"
+    assert describe_filter({"captioned": False, "license_missing": True}) == "uncaptioned · no license"
     assert describe_filter({"score_field": "blur_score", "max_score_lt": 0.25}) == "blur score under 0.25"
     assert describe_filter({"score_is_null": True}) == "no aesthetic score"
     # As the filter builder reads them: a threshold beside score_is_null is ignored.

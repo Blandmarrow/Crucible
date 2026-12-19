@@ -341,7 +341,7 @@ def _build_findings(
                 title="Captions that may not match their images",
                 count=int(counts.caption_mismatch),
                 filter_spec=FilterSpec(caption_match="no"),
-                fix=_fix("captioning", "Recaption or edit them"))
+                fix=_fix("captioning", "Re-caption or edit them"))
         if counts.captions_unchecked:
             add(id="captions_unchecked", severity="info",
                 title="Captions not checked against their images",
@@ -402,7 +402,7 @@ def _build_findings(
             filter_spec=FilterSpec(score_field="blur_score", score_is_null=True),
             fix=_fix("quality", "Score them"))
     if counts.stale:
-        add(id="stale_scores", severity="warn", title="Scores older than the pixels",
+        add(id="stale_scores", severity="warn", title="Stale scores",
             count=int(counts.stale),
             filter_spec=FilterSpec(scores_stale=True),
             fix=_fix("quality", "Re-score them"))
@@ -413,15 +413,15 @@ def _build_findings(
             filter_spec=FilterSpec(score_field="style_similarity_score", max_score_lt=style_fence),
             fix=_fix("quality", "Review on Score images"))
 
-    # Licence
+    # License
     no_license = int(counts.unlicensed)
     if no_license:
-        add(id="no_license", severity="info", title="Images with no licence recorded",
+        add(id="no_license", severity="info", title="Images with no license recorded",
             count=no_license,
             filter_spec=FilterSpec(license_missing=True),
             # The dataset's default is the one-step fix: the count reads the
-            # inherited default. Per-image licences are set from the gallery.
-            fix=_fix("datasets", "Set a default licence"))
+            # inherited default. Per-image licenses are set from the gallery.
+            fix=_fix("datasets", "Set a default license"))
 
     # Tags and caption style
     tag_like = captions["tag_like"]

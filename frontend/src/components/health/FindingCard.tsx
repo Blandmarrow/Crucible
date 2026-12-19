@@ -2,6 +2,12 @@ import { useId } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import type { Finding } from "../../api/health";
 import { SEVERITY_CLASS, SEVERITY_LABEL } from "./severity";
+import { useCopyMode } from "../../utils/copyReview";
+
+const BEFORE_FINDING_TITLE: Record<string, string> = {
+  stale_scores: "Scores older than the pixels",
+  no_license: "Images with no licence recorded",
+};
 
 const UNIT_LABEL: Record<Finding["unit"], [string, string]> = {
   images: ["image", "images"],
@@ -29,11 +35,13 @@ export default function FindingCard({ finding: f, onShow, onOpenGallery, onFix, 
   /** Present: the card folds, and this opens or closes it. */
   onToggle?: () => void;
 }) {
+  const copyMode = useCopyMode();
+  const displayTitle = copyMode === "before" ? (BEFORE_FINDING_TITLE[f.id] ?? f.title) : f.title;
   const bodyId = useId();
   if (onToggle) {
     return (
       <FoldingCard
-        f={f} bodyId={bodyId} expanded={expanded} onToggle={onToggle}
+        f={displayTitle === f.title ? f : { ...f, title: displayTitle }} bodyId={bodyId} expanded={expanded} onToggle={onToggle}
         onShow={onShow} onOpenGallery={onOpenGallery} onFix={onFix} onDismiss={onDismiss} testId={testId}
       />
     );
@@ -48,7 +56,7 @@ export default function FindingCard({ finding: f, onShow, onOpenGallery, onFix, 
     >
       <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
         <span className={`badge dot ${SEVERITY_CLASS[f.severity]}`}>{SEVERITY_LABEL[f.severity]}</span>
-        <strong style={{ fontSize: compact ? 13 : 13.5 }}>{f.title}</strong>
+        <strong style={{ fontSize: compact ? 13 : 13.5 }}>{displayTitle}</strong>
         {f.total > 0 && (
           <span className="mono" style={{ fontSize: 12, color: "var(--fg-mute)" }}>
             {f.count.toLocaleString()} of {f.total.toLocaleString()} {f.total === 1 ? one : many}

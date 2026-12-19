@@ -477,7 +477,7 @@ def test_get_image_sends_each_detail_under_its_own_category(tmp_path):
             assert "Prompt: PROMPTSENT_pos" in full and "Negative prompt: PROMPTSENT_neg" in full
             assert "written at run time" in full and "PROMPTSENT_Node" in full and "PROMPTSENT_ask" in full
             assert "generation metadata from an A1111-style tool" in full
-            assert "Source: PROVSENT_img" in full and "Custom licence: LICSENT" in full
+            assert "Source: PROVSENT_img" in full and "Custom license: LICSENT" in full
             assert "Not scored yet." in full and "has not been checked" in full
             # Never the raw metadata, a URL or an attribution.
             assert "URLSENT" not in full and "ATTRSENT" not in full
@@ -539,7 +539,7 @@ def test_the_new_filters_and_paging(tmp_path):
             # The chip names what the tool line does not.
             refs = (await env.client.get(f"{API}/chats/{await _chat(env, ds_id)}")).json()["refs"]
             words = {f["label"] for f in refs["filters"]}
-            assert 'labelled "LABSENT_label"' in words and 'detected "DETSENT_class"' in words
+            assert 'labeled "LABSENT_label"' in words and 'detected "DETSENT_class"' in words
             assert 'in "SUBSENT" and below' in words and "in the top-level folder" in words
 
             # Paging: five images, two per page in two strata, so three pages.

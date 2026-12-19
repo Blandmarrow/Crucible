@@ -7,6 +7,8 @@ import { datasetsApi } from "../../api/datasets";
 import { inpaintApi } from "../../api/inpaint";
 import { jobsApi } from "../../api/jobs";
 import { useJobStore } from "../../store/jobStore";
+import CopySwap from "../common/CopySwap";
+import HelpTip from "../common/HelpTip";
 import { invalidateDatasetContentScope } from "../../constants/queryKeys";
 import { apiErrorDetail } from "../../utils/apiError";
 
@@ -169,10 +171,25 @@ export default function InpaintForm({ datasetId, imageIds, selectionDatasetIds, 
   return (
     <div className="space-y-4">
       <p className="text-sm" style={{ color: "var(--fg-dim)" }}>
-        Paints the selected detections out of the image with LaMa inpainting. Run a
-        detection pass for <code>watermark</code> first — this consumes what that
-        found, and deletes those detections once the region is gone. The first run
-        downloads a 196 MB model.
+        <CopySwap
+          before={
+            <>
+              Paints the selected detections out of the image with LaMa inpainting. Run a
+              detection pass for <code>watermark</code> first — this consumes what that
+              found, and deletes those detections once the region is gone. The first run
+              downloads a 196 MB model.
+            </>
+          }
+          after={
+            <>
+              Removes selected detected regions using LaMa inpainting (downloads a 196 MB model on first use).
+              <HelpTip label="How watermark removal works" title="LaMa inpainting">
+                Run object detection (for example for watermark) first. Inpainting paints over the
+                selected detection masks and clears those detections afterward.
+              </HelpTip>
+            </>
+          }
+        />
       </p>
 
       {/* Detection labels */}

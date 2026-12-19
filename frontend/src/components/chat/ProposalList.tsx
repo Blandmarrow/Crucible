@@ -200,7 +200,7 @@ function ProposalRow({ chatId, datasetId, proposal: p, liveNotes, findings }: {
         {field === "license" && p.count_at_proposal !== null && p.status === "pending" && !stale && (
           <div style={{ fontSize: 11.5, color: "var(--warn)", marginTop: 3 }}>
             {p.count_at_proposal === 1 ? "1 image uses" : `${p.count_at_proposal.toLocaleString()} images use`} the
-            default licence (counted when suggested); this changes theirs too.
+            default license (counted when suggested); this changes theirs too.
           </div>
         )}
         {dismissal && !stale && (

@@ -25,7 +25,17 @@ import NewDatasetDialog from "../components/datasets/NewDatasetDialog";
 import CaptionImportDialog from "../components/datasets/CaptionImportDialog";
 import DuplicateDatasetDialog from "../components/datasets/DuplicateDatasetDialog";
 import NewCategoryDialog from "../components/datasets/NewCategoryDialog";
+import GettingStartedCard from "../components/datasets/GettingStartedCard";
+import PageGuide from "../components/common/PageGuide";
 import { formatSize } from "../components/datasets/format";
+import {
+  getOnboardingDoneSteps,
+  isOnboardingDismissed,
+  markOnboardingStep,
+  setOnboardingDismissed,
+  type OnboardingStepId,
+} from "../utils/onboarding";
+import { useCopyMode } from "../utils/copyReview";
 import { useJobStore } from "../store/jobStore";
 import { invalidateDatasetContentScope, DECLARED_CATEGORIES_QUERY_KEY } from "../constants/queryKeys";
 
@@ -124,6 +134,26 @@ export default function DatasetsPage() {
   const [renameCategoryValue, setRenameCategoryValue] = useState("");
   const [deletingCategory, setDeletingCategory] = useState<string | null>(null);
 
+  // ── First-run workflow checklist ──────────────────────────────────────────
+  const copyMode = useCopyMode();
+  const [onboardingDismissed, setOnboardingDismissedState] = useState<boolean>(() => isOnboardingDismissed());
+  const [onboardingReopened, setOnboardingReopened] = useState(false);
+  const [onboardingSteps, setOnboardingSteps] = useState<Set<OnboardingStepId>>(() => getOnboardingDoneSteps());
+
+  const handleDismissOnboarding = () => {
+    setOnboardingDismissed(true);
+    setOnboardingDismissedState(true);
+    setOnboardingReopened(false);
+  };
+  const handleReopenOnboarding = () => {
+    setOnboardingDismissed(false);
+    setOnboardingDismissedState(false);
+    setOnboardingReopened(true);
+  };
+  const handleToggleOnboardingStep = (step: OnboardingStepId) => {
+    setOnboardingSteps((prev) => markOnboardingStep(step, !prev.has(step)));
+  };
+
   // ── Empty categories (a category with no datasets has no other record) ──
   const { data: emptyCategories = [], isError: categoriesFailed } = useQuery({
     queryKey: DECLARED_CATEGORIES_QUERY_KEY,
@@ -134,8 +164,15 @@ export default function DatasetsPage() {
   });
   // Said out loud, or the page would look like they had been deleted.
   useEffect(() => {
-    if (categoriesFailed) toast.error("Couldn't load your empty categories. They aren't lost: reload to try again.", { id: "declared-categories" });
-  }, [categoriesFailed]);
+    if (categoriesFailed) {
+      toast.error(
+        copyMode === "before"
+          ? "Couldn't load your empty categories. They aren't lost: reload to try again."
+          : "Could not load empty categories. Reload to try again.",
+        { id: "declared-categories" },
+      );
+    }
+  }, [categoriesFailed, copyMode]);
 
   // ── New Category modal ────────────────────────────────────────────────────
   const [showCreateCategory, setShowCreateCategory] = useState(false);
@@ -1209,6 +1246,22 @@ export default function DatasetsPage() {
             </svg>
             New dataset
           </button>
+          <PageGuide
+            page="datasets"
+            footer={(close) => (
+              <button
+                type="button"
+                className="btn ghost sm"
+                onClick={() => {
+                  handleReopenOnboarding();
+                  close();
+                }}
+                style={{ width: "100%", justifyContent: "center" }}
+              >
+                Show getting started checklist
+              </button>
+            )}
+          />
         </div>
       </div>
 
@@ -1219,6 +1272,47 @@ export default function DatasetsPage() {
 
         <div style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: "0 28px 28px" }}>
           {isLoading && <p style={{ color: "var(--fg-mute)" }}>Loading…</p>}
+
+          {!isLoading &&
+            (onboardingReopened ||
+              (!onboardingDismissed && (datasets.length === 0 || datasets.every((d) => d.captioned_count === 0)))) && (
+              <GettingStartedCard
+                datasets={datasets}
+                manualDone={onboardingSteps}
+                onToggleStep={handleToggleOnboardingStep}
+                onDismiss={handleDismissOnboarding}
+                onImportFolder={() => {
+                  setImportInitialId(undefined);
+                  setImportOpen(true);
+                }}
+                onNewDataset={() => setShowCreate(true)}
+                onNavigateDataset={(id, section) => go(`/datasets/${id}/${section}`, { page: section, datasetId: id })}
+              />
+            )}
+
+          {!isLoading && datasets.length === 0 && onboardingDismissed && !onboardingReopened && copyMode === "after" && (
+            <div className="panel" style={{ padding: "28px 24px", textAlign: "center", maxWidth: 460, margin: "24px auto" }}>
+              <div style={{ fontWeight: 600, fontSize: 14, marginBottom: 6 }}>No datasets yet</div>
+              <p style={{ margin: "0 0 16px", fontSize: 12.5, color: "var(--fg-mute)" }}>
+                Import a folder of images or create an empty dataset to get started.
+              </p>
+              <div style={{ display: "flex", gap: 8, justifyContent: "center" }}>
+                <button
+                  type="button"
+                  className="btn primary"
+                  onClick={() => {
+                    setImportInitialId(undefined);
+                    setImportOpen(true);
+                  }}
+                >
+                  Import folder
+                </button>
+                <button type="button" className="btn" onClick={() => setShowCreate(true)}>
+                  New dataset
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Sections (Uncategorized first, via sectionKeys) or a flat grid */}
           {hasAnyCategory

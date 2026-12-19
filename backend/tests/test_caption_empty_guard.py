@@ -94,7 +94,7 @@ def test_empty_provider_reply_is_a_counted_failure_and_writes_no_sidecar(tmp_pat
             assert data["timed_out"] == 0
             assert data["failed"][0]["file"] == "a.png"
             assert data["failed"][0]["error"] == "provider returned an empty caption"
-            assert "came back empty" in data["failure_summary"]
+            assert "returned no caption text" in data["failure_summary"]
             # A provider is in play, so the actionable advice is included.
             assert "Max tokens" in data["failure_summary"]
 
@@ -177,18 +177,18 @@ def test_failure_headline_is_none_when_nothing_is_diagnosed():
 def test_failure_headline_one_sentence_per_tally():
     timed = _failure_headline(2, _Prov())
     assert timed is not None and "2 image(s) timed out" in timed
-    assert "came back empty" not in timed
+    assert "returned no caption text" not in timed
 
     empty = _failure_headline(0, _Prov(), empty=3, empty_provider=_Prov())
     assert empty == (
-        "3 image(s) came back empty — the model returned no caption text. "
+        "3 image(s) returned no caption text. "
         "Raise Max tokens in Settings → LLM Providers."
     )
 
     stripped = _failure_headline(0, _Prov(), stripped=1)
     assert stripped == (
-        "1 image(s) had their whole caption removed by post-processing "
-        "— turn off Strip thinking blocks or Strip refusals."
+        "1 image(s) had their entire caption removed by post-processing. "
+        "Try turning off Strip thinking blocks or Strip refusals."
     )
 
 
@@ -196,13 +196,13 @@ def test_failure_headline_joins_two_diagnoses():
     both = _failure_headline(1, _Prov(), empty=2)
     assert both is not None
     assert "1 image(s) timed out" in both
-    assert "2 image(s) came back empty" in both
+    assert "2 image(s) returned no caption text" in both
 
 
 def test_failure_headline_drops_max_tokens_advice_without_a_provider():
     # A local Florence-2/WD14 run has no Max tokens setting to raise.
     local = _failure_headline(0, None, empty=4)
-    assert local == "4 image(s) came back empty — the model returned no caption text."
+    assert local == "4 image(s) returned no caption text."
 
 
 def test_failure_headline_attributes_the_two_sentences_independently():
@@ -221,7 +221,7 @@ def test_failure_headline_attributes_the_two_sentences_independently():
     mixed = _failure_headline(1, None, empty=2, empty_provider=_Prov())
     assert mixed is not None
     assert "provider '?'" in mixed  # a local timeout has no provider to name
-    assert "2 image(s) came back empty" in mixed and "Max tokens" in mixed
+    assert "2 image(s) returned no caption text" in mixed and "Max tokens" in mixed
 
     # Local step emptied (WD14 threshold), remote step timed out: no Max-tokens advice.
     flipped = _failure_headline(1, _Prov(), empty=2)
@@ -232,7 +232,7 @@ def test_failure_headline_attributes_the_two_sentences_independently():
     # Two different remote providers: each sentence names its own.
     two = _failure_headline(1, _Other(), empty=1, empty_provider=_Prov())
     assert two is not None
-    assert "'openrouter' did not respond within its 60s" in two
+    assert "'openrouter' did not respond within 60s" in two
     assert "Max tokens" in two
 
 
@@ -250,7 +250,7 @@ def test_failure_headline_names_a_rate_limit_and_the_fix():
     both = _failure_headline(1, _Prov(), empty=2, rate_limited=1)
     assert both is not None
     assert "'?' for too many requests" in both and "1 image(s) timed out" in both
-    assert "2 image(s) came back empty" in both
+    assert "2 image(s) returned no caption text" in both
     assert _failure_headline(0, None, rate_limited=0) is None
 
 

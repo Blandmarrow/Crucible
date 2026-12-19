@@ -18,6 +18,9 @@ import ModelPicker from "../components/providers/ModelPicker";
 import Composer from "../components/chat/Composer";
 import { imagesReasonWords } from "../components/chat/imagesReason";
 import ContextDialog from "../components/chat/ContextDialog";
+import CopySwap from "../components/common/CopySwap";
+import PageGuide from "../components/common/PageGuide";
+import { useCopyMode } from "../utils/copyReview";
 import MessageList from "../components/chat/MessageList";
 import { useFindingActions } from "../components/health/useFindingActions";
 import { ChatRefsProvider, useChatRefIndex } from "../components/chat/chatRefIndex";
@@ -133,14 +136,19 @@ function EmptyState({ providers, onCreate, busy }: { providers: ProviderOut[]; o
     <div style={{ margin: "auto", maxWidth: 460, padding: 24, textAlign: "center", fontSize: 13, color: "var(--fg-mute)", display: "flex", flexDirection: "column", gap: 12, alignItems: "center" }}>
       <h1 style={{ fontSize: 16, color: "var(--fg)", margin: 0 }}>Ask the analyst</h1>
       <p style={{ margin: 0 }}>
-        Crucible finds the problems in this dataset; the analyst explains them and suggests what to
-        do, with your goal and notes in mind. It suggests, and never changes anything itself.
+        <CopySwap
+          before="Crucible finds the problems in this dataset; the analyst explains them and suggests what to do, with your goal and notes in mind. It suggests, and never changes anything itself."
+          after="Discuss health findings, your goal, and dataset notes with an AI analyst. Every suggested action requires your confirmation before running."
+        />
       </p>
-      {providers.length === 0 ? (
-        <p style={{ margin: 0, color: "var(--warn)" }}>Add an LLM provider in Settings → LLM Providers first.</p>
-      ) : (
-        <button className="btn primary" onClick={onCreate} disabled={busy}>Start a chat</button>
-      )}
+      <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+        {providers.length === 0 ? (
+          <p style={{ margin: 0, color: "var(--warn)" }}>Add an LLM provider in Settings → LLM Providers first.</p>
+        ) : (
+          <button className="btn primary" onClick={onCreate} disabled={busy}>Start a chat</button>
+        )}
+        <PageGuide page="chat" />
+      </div>
     </div>
   );
 }
@@ -153,6 +161,7 @@ function ChatView({ chat, datasetId, providers, onDeleted }: {
   providers: ProviderOut[];
   onDeleted: () => void;
 }) {
+  const copyMode = useCopyMode();
   const qc = useQueryClient();
   const stream = useChatStore((s) => s.streams[chat.id]);
   const { openInGallery, openFix } = useFindingActions(datasetId, { beside: true });
@@ -252,6 +261,7 @@ function ChatView({ chat, datasetId, providers, onDeleted }: {
     <>
       <header style={{ display: "flex", alignItems: "center", gap: 8, padding: "10px 24px", borderBottom: "1px solid var(--line)", flexWrap: "wrap" }}>
         <TitleField chat={chat} onCommit={(title) => update.mutate({ title })} />
+        <PageGuide page="chat" />
         <select
           className="select"
           aria-label="Provider"
@@ -347,7 +357,11 @@ function ChatView({ chat, datasetId, providers, onDeleted }: {
       {confirmDelete && (
         <ConfirmDialog
           title="Delete this chat?"
-          message="Its messages go for good. Notes it led to stay, and so does what it used of today's budget."
+          message={
+            copyMode === "before"
+              ? "Its messages go for good. Notes it led to stay, and so does what it used of today's budget."
+              : "Deletes all messages in this chat. Saved notes and today's token usage are kept."
+          }
           confirmLabel="Delete"
           danger
           onConfirm={() => { setConfirmDelete(false); remove.mutate(); }}

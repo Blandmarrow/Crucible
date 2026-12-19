@@ -33,6 +33,10 @@ import VisionCheck from "../components/providers/VisionCheck";
 import OtherModelsChecked from "../components/providers/OtherModelsChecked";
 import { LOGPROBS_VERDICT, VISION_VERDICT } from "../components/providers/probeVerdicts";
 import LabelsPanel from "../components/settings/LabelsPanel";
+import CopySwap from "../components/common/CopySwap";
+import HelpTip from "../components/common/HelpTip";
+import PageGuide from "../components/common/PageGuide";
+import { useCopyMode } from "../utils/copyReview";
 import AnalystPanel from "../components/settings/AnalystPanel";
 import SecretField from "../components/settings/SecretField";
 import SynonymsSetting from "../components/settings/SynonymsSetting";
@@ -67,6 +71,8 @@ interface ThresholdField {
   key: keyof Thresholds;
   label: string;
   description: string;
+  beforeDescription: string;
+  tip?: string;
   step: string;
   min: string;
   max?: string;
@@ -76,35 +82,45 @@ const FIELDS: ThresholdField[] = [
   {
     key: "blur_threshold",
     label: "Blur threshold",
-    description: "Laplacian variance — images below this value are flagged as blurry. Higher = stricter.",
+    description: "Flags images below this sharpness value as blurry. Higher = stricter.",
+    beforeDescription: "Laplacian variance — images below this value are flagged as blurry. Higher = stricter.",
+    tip: "Measured with Laplacian variance. Higher values flag slightly softer images as blurry.",
     step: "1",
     min: "0",
   },
   {
     key: "noise_threshold",
     label: "Noise threshold",
-    description: "Smooth-region std dev — images above this value are flagged as noisy. Lower = stricter.",
+    description: "Flags images above this grain level as noisy. Lower = stricter.",
+    beforeDescription: "Smooth-region std dev — images above this value are flagged as noisy. Lower = stricter.",
+    tip: "Measured from standard deviation in smooth regions of the image.",
     step: "0.1",
     min: "0",
   },
   {
     key: "uniformity_threshold",
     label: "Uniformity threshold",
-    description: "Grayscale std dev — images below this value are flagged as near-uniform. Higher = stricter.",
+    description: "Flags flat or near-blank images below this contrast value. Higher = stricter.",
+    beforeDescription: "Grayscale std dev — images below this value are flagged as near-uniform. Higher = stricter.",
+    tip: "Measured from grayscale standard deviation. Useful for catching blank frames or solid-color renders.",
     step: "0.1",
     min: "0",
   },
   {
     key: "duplicate_threshold",
     label: "Duplicate threshold",
-    description: "pHash Hamming distance — images within this distance are considered duplicates. Lower = stricter.",
+    description: "Groups images within this visual distance as duplicates. Lower = stricter.",
+    beforeDescription: "pHash Hamming distance — images within this distance are considered duplicates. Lower = stricter.",
+    tip: "Measured with perceptual hash (pHash) Hamming distance. Smaller values require closer matches.",
     step: "1",
     min: "1",
   },
   {
     key: "watermark_threshold",
     label: "Watermark threshold",
-    description: "CLIP zero-shot probability (0–1) — images at or above this score are flagged as watermarked. Lower = stricter.",
+    description: "Flags images at or above this confidence (0–1) as watermarked. Lower = stricter.",
+    beforeDescription: "CLIP zero-shot probability (0–1) — images at or above this score are flagged as watermarked. Lower = stricter.",
+    tip: "Scored using CLIP zero-shot classification.",
     step: "0.01",
     min: "0.01",
     max: "1",
@@ -112,7 +128,9 @@ const FIELDS: ThresholdField[] = [
   {
     key: "nsfw_threshold",
     label: "NSFW threshold",
-    description: "Marqo classifier probability (0–1) — images at or above this score are flagged as NSFW. Lower = stricter.",
+    description: "Flags images at or above this confidence (0–1) as NSFW. Lower = stricter.",
+    beforeDescription: "Marqo classifier probability (0–1) — images at or above this score are flagged as NSFW. Lower = stricter.",
+    tip: "Scored using the Marqo NSFW image classifier.",
     step: "0.01",
     min: "0.01",
     max: "1",
@@ -120,7 +138,8 @@ const FIELDS: ThresholdField[] = [
   {
     key: "gdino_threshold",
     label: "DINO box confidence",
-    description: "Grounding DINO minimum confidence (0–1) for a detected box to be passed to SAM2. Lower = more detections (noisier); higher = fewer but more precise boxes.",
+    description: "Minimum confidence (0–1) for a Grounding DINO box sent to SAM 2. Higher = fewer, tighter boxes.",
+    beforeDescription: "Grounding DINO minimum confidence (0–1) for a detected box to be passed to SAM2. Lower = more detections (noisier); higher = fewer but more precise boxes.",
     step: "0.01",
     min: "0.01",
     max: "1",
@@ -128,7 +147,8 @@ const FIELDS: ThresholdField[] = [
   {
     key: "sam3_threshold",
     label: "SAM 3 confidence",
-    description: "SAM 3 minimum confidence (0–1) for a segmented instance to be kept. Lower = more masks (noisier); higher = fewer but more precise masks.",
+    description: "Minimum confidence (0–1) to keep a SAM 3 mask. Higher = fewer, tighter masks.",
+    beforeDescription: "SAM 3 minimum confidence (0–1) for a segmented instance to be kept. Lower = more masks (noisier); higher = fewer but more precise masks.",
     step: "0.01",
     min: "0.01",
     max: "1",
@@ -467,25 +487,31 @@ export default function SettingsPage() {
     }
   }
 
+  const copyMode = useCopyMode();
   return (
     <div style={{ padding: "28px 32px", maxWidth: 980 }}>
-      <h1 style={{ fontSize: 18, fontWeight: 600, marginBottom: 4 }}>Settings</h1>
-      <p style={{ color: "var(--fg-mute)", fontSize: 13, marginBottom: 20 }}>
-        Global configuration for this Crucible instance.
-        {appVersion && (
-          <>
-            {" "}Crucible {appVersion} ·{" "}
-            <a
-              href={releaseNotesUrl(appVersion)}
-              target="_blank"
-              rel="noreferrer"
-              style={{ color: "var(--accent-text)" }}
-            >
-              Release notes
-            </a>
-          </>
-        )}
-      </p>
+      <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 12, marginBottom: 20 }}>
+        <div>
+          <h1 style={{ fontSize: 18, fontWeight: 600, marginBottom: 4 }}>Settings</h1>
+          <p style={{ color: "var(--fg-mute)", fontSize: 13, margin: 0 }}>
+            Global configuration for this Crucible instance.
+            {appVersion && (
+              <>
+                {" "}Crucible {appVersion} ·{" "}
+                <a
+                  href={releaseNotesUrl(appVersion)}
+                  target="_blank"
+                  rel="noreferrer"
+                  style={{ color: "var(--accent-text)" }}
+                >
+                  Release notes
+                </a>
+              </>
+            )}
+          </p>
+        </div>
+        <PageGuide page="settings" />
+      </div>
 
       <div className="tabs">
         <button className={`tab${activeTab === "gallery" ? " active" : ""}`} onClick={() => setActiveTab("gallery")}>Gallery</button>
@@ -628,24 +654,35 @@ export default function SettingsPage() {
               </div>
             </div>
             <div>
-              <label style={{ display: "flex", gap: 8, alignItems: "center", fontWeight: 500, fontSize: 13 }}>
-                <input
-                  type="checkbox"
-                  checked={form.llm_gpu_handoff}
-                  disabled={!thresholds || mutation.isPending}
-                  onChange={(e) => {
-                    const next = e.target.checked;
-                    setForm((prev) => ({ ...prev, llm_gpu_handoff: next }));
-                    mutation.mutate({ llm_gpu_handoff: next });
-                  }}
-                />
-                Unload a local Strata server while ComfyUI generates
-              </label>
+              <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                <label style={{ display: "flex", gap: 8, alignItems: "center", fontWeight: 500, fontSize: 13 }}>
+                  <input
+                    type="checkbox"
+                    checked={form.llm_gpu_handoff}
+                    disabled={!thresholds || mutation.isPending}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setForm((prev) => ({ ...prev, llm_gpu_handoff: next }));
+                      mutation.mutate({ llm_gpu_handoff: next });
+                    }}
+                  />
+                  <CopySwap
+                    before="Unload a local Strata server while ComfyUI generates"
+                    after="Unload local Strata server before ComfyUI generates"
+                  />
+                </label>
+                <HelpTip label="About Strata GPU handoff" title="Strata GPU handoff">
+                  Applies only if you run a local Strata LLM server on the same GPU as ComfyUI.
+                  Before each generation, Crucible asks Strata to free its VRAM; the next caption or
+                  prompt request reloads the model automatically (about a minute). Leave off if your
+                  GPU has room for both.
+                </HelpTip>
+              </div>
               <p style={{ fontSize: 12, color: "var(--fg-mute)", margin: "6px 0 0 24px" }}>
-                For a graphics card too small for both. Before every generation, a Strata LLM
-                server on this machine drops its model from the GPU; the next caption or prompt
-                request loads it again by itself, which takes about a minute. Leave it off when
-                your card has room for both.
+                <CopySwap
+                  before="For a graphics card too small for both. Before every generation, a Strata LLM server on this machine drops its model from the GPU; the next caption or prompt request loads it again by itself, which takes about a minute. Leave it off when your card has room for both."
+                  after="Frees GPU memory from a local Strata LLM server before ComfyUI runs. Leave off if your GPU fits both."
+                />
               </p>
             </div>
           </div>
@@ -730,9 +767,10 @@ export default function SettingsPage() {
             <div>
               <div style={{ fontWeight: 500, fontSize: 13, marginBottom: 6 }}>License badge on cards</div>
               <p style={{ fontSize: 12, color: "var(--fg-mute)", margin: "0 0 10px" }}>
-                Deliberately not one of the "Gallery defaults" below: this is a global display
-                setting that applies immediately to every open gallery, and the gallery toolbar's
-                reset button does not clear it.
+                <CopySwap
+                  before='Deliberately not one of the "Gallery defaults" below: this is a global display setting that applies immediately to every open gallery, and the gallery toolbar&apos;s reset button does not clear it.'
+                  after="Global display toggle. Applies right away to every open gallery."
+                />
               </p>
               <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12.5 }}>
                 <input
@@ -749,13 +787,19 @@ export default function SettingsPage() {
             </div>
 
             <div>
-              <div style={{ fontWeight: 500, fontSize: 13, marginBottom: 6 }}>Style match meter on cards</div>
+              <div style={{ fontWeight: 500, fontSize: 13, marginBottom: 6 }}>
+                Style match meter on cards
+                <HelpTip label="How the style match meter works" title="Style match meter">
+                  Shows each image's relative rank (percentile) within this dataset's style scores.
+                  Raw cosine scores depend on which embedding model was used, so a relative bar stays
+                  consistent across modes. Images without a style score show no bar.
+                </HelpTip>
+              </div>
               <p style={{ fontSize: 12, color: "var(--fg-mute)", margin: "0 0 10px" }}>
-                A thin bar under each thumbnail showing where that image's style-similarity score
-                falls within this dataset's own scores. The raw score is a cosine whose scale depends
-                on which embedding model produced it, so a percentile is the only reading that means
-                the same thing in every mode. Images with no style score show nothing, and switching
-                this off stops the gallery asking for the distribution at all.
+                <CopySwap
+                  before="A thin bar under each thumbnail showing where that image's style-similarity score falls within this dataset's own scores. The raw score is a cosine whose scale depends on which embedding model produced it, so a percentile is the only reading that means the same thing in every mode. Images with no style score show nothing, and switching this off stops the gallery asking for the distribution at all."
+                  after="Shows a thin bar under each thumbnail indicating its relative style-match rank within the dataset."
+                />
               </p>
               <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12.5 }} data-testid="style-meter-toggle">
                 <input
@@ -1003,9 +1047,9 @@ export default function SettingsPage() {
               <RadioGroup
                 name="theme"
                 options={[
-                  { value: "dark", label: "Dark", desc: "The default." },
-                  { value: "light", label: "Light", desc: "A low-glare grey, so the page does not compete with your images." },
-                  { value: "system", label: "Match system", desc: "Follows your computer's light or dark setting, and switches when it does." },
+                  { value: "dark", label: "Dark", desc: copyMode === "before" ? "The default." : "Default dark theme." },
+                  { value: "light", label: "Light", desc: copyMode === "before" ? "A low-glare grey, so the page does not compete with your images." : "Low-glare neutral gray for bright rooms." },
+                  { value: "system", label: "Match system", desc: copyMode === "before" ? "Follows your computer's light or dark setting, and switches when it does." : "Follows your operating system appearance." },
                 ]}
                 value={themePref}
                 onChange={(v) => {
@@ -1071,13 +1115,20 @@ export default function SettingsPage() {
               <>
                 {FIELDS.map((field) => (
                   <div key={field.key}>
-                    <div style={{ display: "flex", alignItems: "baseline", gap: 12, marginBottom: 4 }}>
-                      <label
-                        htmlFor={field.key}
-                        style={{ fontWeight: 500, fontSize: 13, minWidth: 180 }}
-                      >
-                        {field.label}
-                      </label>
+                    <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 4 }}>
+                      <div style={{ display: "inline-flex", alignItems: "center", minWidth: 180 }}>
+                        <label
+                          htmlFor={field.key}
+                          style={{ fontWeight: 500, fontSize: 13 }}
+                        >
+                          {field.label}
+                        </label>
+                        {field.tip && (
+                          <HelpTip label={`How ${field.key.replace("_threshold", "")} is measured`} title={field.label}>
+                            {field.tip}
+                          </HelpTip>
+                        )}
+                      </div>
                       <input
                         id={field.key}
                         className="input"
@@ -1098,7 +1149,7 @@ export default function SettingsPage() {
                       )}
                     </div>
                     <p style={{ fontSize: 12, color: "var(--fg-mute)", margin: 0, paddingLeft: 192 }}>
-                      {field.description}
+                      {copyMode === "before" ? field.beforeDescription : field.description}
                     </p>
                   </div>
                 ))}
@@ -1125,12 +1176,19 @@ export default function SettingsPage() {
                       }
                     />
                     <div>
-                      <div style={{ fontSize: 13 }}>Unload scoring models when a run finishes</div>
+                      <div style={{ fontSize: 13 }}>
+                        Unload scoring models when a run finishes
+                        <HelpTip label="About unloading scoring models" title="Unload scoring models">
+                          Frees VRAM used by aesthetic, DINOv2, and NSFW models as soon as a scoring
+                          job ends, cancels, or fails. Captioning and detection models stay loaded.
+                          Turn off if you re-score repeatedly and want to skip reload time.
+                        </HelpTip>
+                      </div>
                       <p style={{ fontSize: 12, color: "var(--fg-mute)", margin: "2px 0 0" }}>
-                        Free the VRAM held by the aesthetic, DINOv2 and NSFW models as soon as a
-                        scoring run ends, cancels or fails. Only the models that run loaded are
-                        freed — a captioning or detection model stays put. On by default; turn it
-                        off to re-score repeatedly without paying the reload.
+                        <CopySwap
+                          before="Free the VRAM held by the aesthetic, DINOv2 and NSFW models as soon as a scoring run ends, cancels or fails. Only the models that run loaded are freed — a captioning or detection model stays put. On by default; turn it off to re-score repeatedly without paying the reload."
+                          after="Frees GPU memory used by scoring models after each run. Turn off to avoid reloading between runs."
+                        />
                       </p>
                     </div>
                   </label>
@@ -1183,7 +1241,10 @@ export default function SettingsPage() {
                   />
                   {thresholds && thresholds.versioning_mode !== "off" && form.versioning_mode === "off" && (
                     <p style={{ fontSize: 12, color: "var(--warn)", marginTop: 10, marginBottom: 0 }}>
-                      Switching to Off preserves existing snapshots and the object store, but no new backups will be taken.
+                      <CopySwap
+                        before="Switching to Off preserves existing snapshots and the object store, but no new backups will be taken."
+                        after="Existing snapshots and backups are kept, but no new backups will be saved."
+                      />
                     </p>
                   )}
                 </div>
@@ -1340,7 +1401,12 @@ export default function SettingsPage() {
                   <div className="form-row" style={{ gap: 8 }}>
                     <div style={{ minWidth: 120 }}>
                       <label style={{ fontSize: 12.5 }}>Max image size</label>
-                      <p style={{ fontSize: 11, color: "var(--fg-mute)", margin: "2px 0 0" }}>Long edge the image is JPEG-encoded to before being sent. There is no upper limit — set whatever the provider accepts. Minimum 128.</p>
+                      <p style={{ fontSize: 11, color: "var(--fg-mute)", margin: "2px 0 0" }}>
+                        <CopySwap
+                          before="Long edge the image is JPEG-encoded to before being sent. There is no upper limit — set whatever the provider accepts. Minimum 128."
+                          after="Resizes the longest edge (JPEG) before sending. Min 128 px; no upper limit."
+                        />
+                      </p>
                     </div>
                     <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                       <NumberField
@@ -1363,7 +1429,12 @@ export default function SettingsPage() {
                   <div className="form-row" style={{ gap: 8 }}>
                     <div style={{ minWidth: 120 }}>
                       <label style={{ fontSize: 12.5 }}>Max tokens</label>
-                      <p style={{ fontSize: 11, color: "var(--fg-mute)", margin: "2px 0 0" }}>Increase for reasoning models (Gemma 4, QwQ, DeepSeek-R1) which use extra tokens for thinking. There is no upper limit — set whatever the model allows.</p>
+                      <p style={{ fontSize: 11, color: "var(--fg-mute)", margin: "2px 0 0" }}>
+                        <CopySwap
+                          before="Increase for reasoning models (Gemma 4, QwQ, DeepSeek-R1) which use extra tokens for thinking. There is no upper limit — set whatever the model allows."
+                          after="Max output tokens per reply. Raise for reasoning models that spend tokens on thinking."
+                        />
+                      </p>
                     </div>
                     <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                       <NumberField
@@ -1378,8 +1449,23 @@ export default function SettingsPage() {
                   </div>
                   <div className="form-row" style={{ gap: 8 }}>
                     <div style={{ minWidth: 120 }}>
-                      <label htmlFor="provider-context-tokens" style={{ fontSize: 12.5 }}>Context size</label>
-                      <p style={{ fontSize: 11, color: "var(--fg-mute)", margin: "2px 0 0" }}>How many tokens one request may hold, for the analyst chat's context meter. 0 asks the server, which works for llama.cpp, Strata and a loaded LM Studio model. Most remote APIs and Ollama say nothing, so type the model's size here. At least 512.</p>
+                      <div style={{ display: "inline-flex", alignItems: "center" }}>
+                        <label htmlFor="provider-context-tokens" style={{ fontSize: 12.5 }}>
+                          Context size
+                        </label>
+                        <HelpTip label="How context size detection works" title="Context size">
+                          Used by the Analyst chat's context meter. Setting 0 queries the server
+                          automatically (supported by llama.cpp and loaded LM Studio models). Most
+                          remote APIs and Ollama do not report this, so enter the model's context
+                          size manually (minimum 512).
+                        </HelpTip>
+                      </div>
+                      <p style={{ fontSize: 11, color: "var(--fg-mute)", margin: "2px 0 0" }}>
+                        <CopySwap
+                          before="How many tokens one request may hold, for the analyst chat's context meter. 0 asks the server, which works for llama.cpp, Strata and a loaded LM Studio model. Most remote APIs and Ollama say nothing, so type the model's size here. At least 512."
+                          after="Max request tokens for the analyst context meter. Use 0 to auto-detect, or enter a size (min 512)."
+                        />
+                      </p>
                     </div>
                     <div style={{ display: "grid", gap: 4 }}>
                       <NumberField
@@ -1404,8 +1490,20 @@ export default function SettingsPage() {
                   </div>
                   <div className="form-row" style={{ gap: 8 }}>
                     <div style={{ minWidth: 120 }}>
-                      <label style={{ fontSize: 12.5 }}>Timeout</label>
-                      <p style={{ fontSize: 11, color: "var(--fg-mute)", margin: "2px 0 0" }}>Seconds to wait for one response — one attempt, not a retried one. A slow local reasoning model on a large image can exceed the 300 s default. Also bounds <strong>Stop</strong>: stopping a captioning run sends no new request but waits out the requests in flight. 10–3600.</p>
+                      <div style={{ display: "inline-flex", alignItems: "center" }}>
+                        <label style={{ fontSize: 12.5 }}>Timeout</label>
+                        <HelpTip label="How provider timeout works" title="Request timeout">
+                          Applies to a single request with no automatic retry. Raise this if a slow
+                          local reasoning model needs more than 300 s on large images. Clicking Stop
+                          during captioning lets in-flight requests finish up to this timeout.
+                        </HelpTip>
+                      </div>
+                      <p style={{ fontSize: 11, color: "var(--fg-mute)", margin: "2px 0 0" }}>
+                        <CopySwap
+                          before={<>Seconds to wait for one response — one attempt, not a retried one. A slow local reasoning model on a large image can exceed the 300 s default. Also bounds <strong>Stop</strong>: stopping a captioning run sends no new request but waits out the requests in flight. 10–3600.</>}
+                          after="Max seconds to wait for a single response (10–3600)."
+                        />
+                      </p>
                     </div>
                     <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                       <NumberField
@@ -1422,7 +1520,12 @@ export default function SettingsPage() {
                   <div className="form-row" style={{ gap: 8 }}>
                     <div style={{ minWidth: 120 }}>
                       <label style={{ fontSize: 12.5 }}>Max concurrent requests</label>
-                      <p style={{ fontSize: 11, color: "var(--fg-mute)", margin: "2px 0 0" }}>How many images to send at once. Match your server's parallel slots; extra requests wait in its queue and that wait counts against Timeout. 1–16.</p>
+                      <p style={{ fontSize: 11, color: "var(--fg-mute)", margin: "2px 0 0" }}>
+                        <CopySwap
+                          before="How many images to send at once. Match your server's parallel slots; extra requests wait in its queue and that wait counts against Timeout. 1–16."
+                          after="Images sent in parallel (1–16). Match your server's parallel slots."
+                        />
+                      </p>
                     </div>
                     <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                       <NumberField
@@ -1443,7 +1546,10 @@ export default function SettingsPage() {
                         checked={providerForm.billed ?? providerUrlIsRemote(providerForm.base_url)}
                         onChange={(e) => setProviderForm((f) => ({ ...f, billed: e.target.checked }))}
                       />
-                      Billed — counts toward an automated run's paid-call cap
+                      <CopySwap
+                        before="Billed — counts toward an automated run's paid-call cap"
+                        after="Billed provider (applies paid-call caps and token budgets)"
+                      />
                     </label>
                   </div>
                   {/* Untouched (send_images undefined) is not sent: see handleSaveProvider. */}
@@ -1455,11 +1561,16 @@ export default function SettingsPage() {
                         checked={sendImagesShown()}
                         onChange={(e) => setProviderForm((f) => ({ ...f, send_images: e.target.checked }))}
                       />
-                      Send images — lets the caption check and the analyst chat send this provider your images
+                      <CopySwap
+                        before="Send images — lets the caption check and the analyst chat send this provider your images"
+                        after="Allow sending images in Analyst chat and Caption check"
+                      />
                     </label>
                     <span style={{ fontSize: 11.5, color: "var(--fg-dim)" }}>
-                      On by default for a server on this machine, off for a remote one. Captioning is not
-                      covered by it: it sends images to whichever provider you pick there.
+                      <CopySwap
+                        before="On by default for a server on this machine, off for a remote one. Captioning is not covered by it: it sends images to whichever provider you pick there."
+                        after="On by default for local servers, off for remote APIs. Does not affect batch Captioning."
+                      />
                     </span>
                   </div>
                   <div style={{ display: "flex", gap: 8, marginTop: 4 }}>

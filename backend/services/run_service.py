@@ -259,7 +259,7 @@ async def plan_run(db: AsyncSession, body: RunStartRequest) -> RunPlanReport:
         rewrite_ok, _ = await checks.run("rewrite", lambda: _preflight_rewrite(db, plan, recipe))
     if recipe.loop is not None:
         if bp is None:
-            checks.error("loop", "Repeating fills the plan's blueprint, and this plan has none")
+            checks.error("loop", "Repeating runs require a blueprint on this plan.")
         else:
             await checks.run("seeds", lambda: check_seeds(plan))
             await checks.run("paid_cap", lambda: _preflight_paid_cap(db, recipe))
@@ -269,7 +269,7 @@ async def plan_run(db: AsyncSession, body: RunStartRequest) -> RunPlanReport:
         try:
             await comfy_router.ComfyClient(comfy_url).ping()
         except Exception as e:
-            checks.error("comfyui_reachable", f"ComfyUI does not answer at {comfy_url} ({type(e).__name__}). Start it, or check the URL in Settings.")
+            checks.error("comfyui_reachable", f"ComfyUI did not respond at {comfy_url} ({type(e).__name__}). Start it or check the URL in Settings.")
 
     report = RunPlanReport(ok=True, checks=[], stages=_initial_stages(recipe), has_blueprint=bp is not None)
     folders: list[dict] = []
@@ -289,8 +289,8 @@ async def plan_run(db: AsyncSession, body: RunStartRequest) -> RunPlanReport:
         run_rewrites = set(recipe.rewrite.scenarios) if recipe.rewrite and "rewrite" in stages else set()
         waiting = sum(f["template_rows"] for f in folders if f["scenario"] in set(fill["rewrite_on"]) - run_rewrites)
         if waiting:
-            checks.warn("rewrite_waiting", f"{waiting} row{'s' if waiting != 1 else ''} will wait for a rewrite, so the run "
-                        "pauses at the fill. Run the rewrite on the ComfyUI page first, or tick their scenarios under Rewrite.")
+            checks.warn("rewrite_waiting", f"{waiting} row{'s' if waiting != 1 else ''} still need rewriting, so the run "
+                        "will pause after filling. Run Rewrite on the ComfyUI page first, or check those scenarios under Rewrite.")
         if run_rewrites and recipe.rewrite is not None:
             from backend.services.blueprint_rewrite import expected_calls
             counts = [f["template_rows"] for f in folders if f["scenario"] in run_rewrites]

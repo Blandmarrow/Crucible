@@ -3,6 +3,7 @@ import toast from "react-hot-toast";
 import { dictionaryBusy, useDictionaryActions, useDictionaryStatus } from "../../hooks/useDictionaryStatus";
 import { useUiPrefsStore } from "../../store/uiPrefsStore";
 import { apiErrorDetail } from "../../utils/apiError";
+import { useCopyText } from "../../utils/copyReview";
 
 const mb = (bytes: number | null) => `${((bytes ?? 0) / 1_048_576).toFixed(0)} MB`;
 
@@ -12,6 +13,7 @@ const mb = (bytes: number | null) => `${((bytes ?? 0) / 1_048_576).toFixed(0)} M
  * the server, so turning it on starts that install when it is missing.
  */
 export default function SynonymsSetting() {
+  const licenseWord = useCopyText("license", "licence");
   const enabled = useUiPrefsStore((s) => s.synonymsEnabled);
   const setEnabled = useUiPrefsStore((s) => s.setSynonymsEnabled);
   const { data: status } = useDictionaryStatus();
@@ -116,7 +118,7 @@ export default function SynonymsSetting() {
             <a href="https://en-word.net/" target="_blank" rel="noreferrer" style={{ color: "var(--accent-text)" }}>
               Open English WordNet 2025
             </a>{" "}
-            (CC BY 4.0), derived from Princeton WordNet. The licence and notices are kept beside the
+            (CC BY 4.0), derived from Princeton WordNet. The {licenseWord} and notices are kept beside the
             installed file, and in <code>THIRD_PARTY_NOTICES.md</code>.
           </p>
         </div>

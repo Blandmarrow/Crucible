@@ -11,6 +11,8 @@ import { jobsApi } from "../api/jobs";
 import { tagConsolidationApi, type AnalyzeResult, type TagCluster } from "../api/tagConsolidation";
 import { TAG_CONSOLIDATE_WORKFLOW_KEY } from "../constants/storage";
 import { loadPersisted, savePersisted } from "../utils/persistentState";
+import CopySwap from "../components/common/CopySwap";
+import PageGuide from "../components/common/PageGuide";
 
 interface EditCluster {
   id: number;
@@ -249,13 +251,17 @@ export default function TagConsolidatePage() {
 
   return (
     <div className="p-6 space-y-5 max-w-4xl">
-      <div>
-        <h2 className="text-lg font-medium">Consolidate Tags</h2>
-        <p className="text-sm text-fg-mute">
-          Reduce redundant and synonymous wording across captions. Works on comma-separated
-          segments — individual tags for booru-style captions, or whole phrases/sentences for
-          natural-language captions.
-        </p>
+      <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 12 }}>
+        <div>
+          <h2 className="text-lg font-medium">Consolidate Tags</h2>
+          <p className="text-sm text-fg-mute">
+            <CopySwap
+              before="Reduce redundant and synonymous wording across captions. Works on comma-separated segments — individual tags for booru-style captions, or whole phrases/sentences for natural-language captions."
+              after="Remove duplicate tags and merge similar wording across comma-separated captions or phrases."
+            />
+          </p>
+        </div>
+        <PageGuide page="consolidate" />
       </div>
 
       {subfolders.some((s) => s.path) && (
@@ -274,8 +280,20 @@ export default function TagConsolidatePage() {
       <div className="card p-4 space-y-2">
         <h3 className="font-medium">Quick cleanup</h3>
         <p className="text-sm text-fg-mute">
-          Remove redundant tags or repeated phrases within each caption — drops <span className="mono">tail</span> when{" "}
-          <span className="mono">long tail</span> is present, and collapses exact duplicates. Deterministic, no model.
+          <CopySwap
+            before={
+              <>
+                Remove redundant tags or repeated phrases within each caption — drops <span className="mono">tail</span> when{" "}
+                <span className="mono">long tail</span> is present, and collapses exact duplicates. Deterministic, no model.
+              </>
+            }
+            after={
+              <>
+                Drops redundant tags within each caption (such as <span className="mono">tail</span> when{" "}
+                <span className="mono">long tail</span> is present) and removes exact duplicates. No ML model required.
+              </>
+            }
+          />
         </p>
         <div className="flex items-center gap-3">
           <button className="btn-primary" onClick={runSubsume} disabled={subsuming || previewCount === 0}>
@@ -293,9 +311,22 @@ export default function TagConsolidatePage() {
       <div className="card p-4 space-y-3">
         <h3 className="font-medium">Find synonyms</h3>
         <p className="text-sm text-fg-mute">
-          Cluster semantically similar tags or phrases (e.g. <span className="mono">car</span> /{" "}
-          <span className="mono">automobile</span>) and merge each to one canonical form. The embedding
-          model handles natural-language captions too, not just booru tags.
+          <CopySwap
+            before={
+              <>
+                Cluster semantically similar tags or phrases (e.g. <span className="mono">car</span> /{" "}
+                <span className="mono">automobile</span>) and merge each to one canonical form. The embedding
+                model handles natural-language captions too, not just booru tags.
+              </>
+            }
+            after={
+              <>
+                Groups similar tags or phrases (such as <span className="mono">car</span> and{" "}
+                <span className="mono">automobile</span>) so you can merge them into one term. Works on
+                both tag lists and natural-language captions.
+              </>
+            }
+          />
         </p>
         <div className="form-row">
           <label className="label">Similarity threshold: {threshold.toFixed(2)}</label>

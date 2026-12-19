@@ -10,6 +10,8 @@ import {
 import { invalidateLabelScope } from "../../constants/queryKeys";
 import { useCheckChoice } from "../../hooks/useCheckChoice";
 import { useLabels } from "../../hooks/useLabels";
+import CopySwap from "../common/CopySwap";
+import { useCopyMode } from "../../utils/copyReview";
 import { usePaneNavigate } from "../../hooks/usePaneNavigate";
 import { useJobSSE } from "../../hooks/useSSE";
 import { useJobStore } from "../../store/jobStore";
@@ -135,9 +137,10 @@ export default function LookForDialog({ datasetId, selectedIds, filterParams, in
             <ScanSearch size={16} /> Look for…
           </h4>
           <p className="text-sm text-fg-dim" style={{ margin: 0 }}>
-            Asks a vision model whether each image shows what you describe. A trial on{" "}
-            {LOOK_FOR_TRIAL} images comes first, the likeliest where CLIP can order them, so you
-            can reword before the rest.
+            <CopySwap
+              before={`Asks a vision model whether each image shows what you describe. A trial on ${LOOK_FOR_TRIAL} images comes first, the likeliest where CLIP can order them, so you can reword before the rest.`}
+              after={`Ask a vision model whether each image matches your description. Runs a ${LOOK_FOR_TRIAL}-image trial first (prioritized with CLIP when available) so you can refine the wording before checking the rest.`}
+            />
           </p>
 
           <label className="block text-sm space-y-1">
@@ -293,7 +296,7 @@ function RunView({ datasetId, runId, jobId, setJobId, onReword, onBack, onClose 
       setJobId(data.job_id);
       qc.invalidateQueries({ queryKey: lookForKeys.all(datasetId) });
     },
-    onError: (err) => toast.error(apiErrorDetail(err, "The rest could not start.")),
+    onError: (err) => toast.error(apiErrorDetail(err, "Could not start the remaining images.")),
   });
   const remove = useMutation({
     mutationFn: () => lookForApi.remove(runId),
@@ -387,7 +390,9 @@ function RunView({ datasetId, runId, jobId, setJobId, onReword, onBack, onClose 
         <button className="btn-ghost btn-sm" onClick={onBack}>All runs</button>
         <button className="btn-secondary" onClick={() => onReword(run)} disabled={busy} data-testid="look-for-reword">Reword</button>
         {run.no > 0 && !busy && (
-          <button className="btn-secondary" onClick={() => open("no")}>Open the noes</button>
+          <button className="btn-secondary" onClick={() => open("no")}>
+            <CopySwap before="Open the noes" after="Open non-matches" />
+          </button>
         )}
         {run.yes > 0 && (
           <button className="btn-secondary" onClick={() => open("yes")} data-testid="look-for-open">Open in gallery</button>
@@ -414,17 +419,24 @@ function RunView({ datasetId, runId, jobId, setJobId, onReword, onBack, onClose 
 
 /** "Add as label" (ruling 15): a name, new or existing, put on the run's yeses. */
 function AddLabel({ datasetId, run }: { datasetId: string; run: LookForRun }) {
+  const copyMode = useCopyMode();
   const qc = useQueryClient();
   const { labels } = useLabels();
   const [name, setName] = useState(run.phrase.slice(0, 64));
   const label = useMutation({
     mutationFn: () => lookForApi.label(run.id, name.trim()),
     onSuccess: (data) => {
-      toast.success(`${data.created ? "Made the label" : "Labelled"} "${data.name}": ${plural(data.added, "image")} newly labelled`);
+      toast.success(
+        copyMode === "before"
+          ? `${data.created ? "Made the label" : "Labelled"} "${data.name}": ${plural(data.added, "image")} newly labelled`
+          : data.created
+            ? `Created label "${data.name}" and applied to ${plural(data.added, "image")}`
+            : `Applied label "${data.name}" to ${plural(data.added, "image")}`,
+      );
       invalidateLabelScope(qc);
       qc.invalidateQueries({ queryKey: ["images", datasetId] });
     },
-    onError: (err) => toast.error(apiErrorDetail(err, "The label could not be added.")),
+    onError: (err) => toast.error(apiErrorDetail(err, "Could not apply the label.")),
   });
   const listId = `look-for-labels-${run.id}`;
   return (

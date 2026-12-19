@@ -131,10 +131,10 @@ def test_comfyui_unreachable_is_an_error_and_the_start_refuses(tmp_path, monkeyp
             code, report = await _dry(env, ds["id"], plan_id, ["generate"])
             assert code == 200, report
             assert report["ok"] is False
-            assert "does not answer" in _errors(report)["comfyui_reachable"]["message"]
+            assert "did not respond" in _errors(report)["comfyui_reachable"]["message"]
             code, body = await _start(env, ds["id"], plan_id, ["generate"])
             assert code == 400, body
-            assert "does not answer" in body["detail"]
+            assert "did not respond" in body["detail"]
             assert await _count(env, Run) == 0
     run(go())
 

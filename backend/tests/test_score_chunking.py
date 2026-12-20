@@ -22,6 +22,7 @@ from backend.models.image import Image
 from backend.tests.conftest import (
     API,
     api_env,
+    needs_cv2,
     png_bytes,
     run,
     upload_image,
@@ -451,3 +452,67 @@ def test_progress_is_one_monotone_percent_with_per_check_counts(tmp_path, monkey
     # The bar does not restart per check; the counts do, and say which step.
     assert scored[0]["message"].startswith("Aesthetic scoring 1/5 · step 1 of 2")
     assert scored[-1]["message"] == "Technical scoring 5/5 · step 2 of 2"
+
+
+def test_technical_only_run_does_not_import_aesthetic_scorer_or_torch(tmp_path, monkeypatch):
+    """A technical-only scoring run must never import `aesthetic_scorer` or `torch`.
+
+    Mapping both to `None` in `sys.modules` makes Python raise `ModuleNotFoundError`
+    on any import attempt, catching regressions even on developer machines that have
+    PyTorch installed.
+    """
+    monkeypatch.setitem(sys.modules, "backend.ml.aesthetic_scorer", None)
+    monkeypatch.setitem(sys.modules, "torch", None)
+
+    technical_mod = types.ModuleType("backend.ml.technical_scorer")
+
+    async def score_images_technical(ids, paths, job_id=None, progress=None, **kw):
+        return [dict(_TECH) for _ in paths]
+
+    def find_duplicates_sync(phashes, duplicate_threshold=8):
+        return []
+
+    technical_mod.score_images_technical = score_images_technical
+    technical_mod.find_duplicates_sync = find_duplicates_sync
+    monkeypatch.setitem(sys.modules, "backend.ml.technical_scorer", technical_mod)
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("d")
+            imgs = await _images(env, ds["id"], 2)
+            out = await _score(env, dataset_id=ds["id"], run_aesthetic=False, run_technical=True)
+            job = await wait_for_job(env, out["job_id"], timeout=60)
+            assert job["status"] == "completed", job
+
+            rows = await _rows(env, imgs.values())
+            for img_id in imgs.values():
+                assert rows[img_id].blur_score == _TECH["blur_score"]
+                assert rows[img_id].aesthetic_score is None
+
+    run(scenario())
+
+
+@needs_cv2
+def test_technical_only_run_real_opencv_without_torch(tmp_path, monkeypatch):
+    """End-to-end technical scoring + duplicate scan using real OpenCV with torch blocked."""
+    monkeypatch.setitem(sys.modules, "backend.ml.aesthetic_scorer", None)
+    monkeypatch.setitem(sys.modules, "torch", None)
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("d")
+            raw = png_bytes(color=(120, 40, 200))
+            a = await upload_image(env, ds["id"], "a.png", raw)
+            b = await upload_image(env, ds["id"], "b.png", raw)
+            out = await _score(env, dataset_id=ds["id"], run_aesthetic=False, run_technical=True)
+            job = await wait_for_job(env, out["job_id"], timeout=60)
+            assert job["status"] == "completed", job
+
+            rows = await _rows(env, [a["id"], b["id"]])
+            for img_id in (a["id"], b["id"]):
+                assert rows[img_id].blur_score is not None
+                assert rows[img_id].luminance_score is not None
+                assert rows[img_id].aesthetic_score is None
+            assert any((rows[i].quality_flags or {}).get("is_duplicate") for i in (a["id"], b["id"]))
+
+    run(scenario())

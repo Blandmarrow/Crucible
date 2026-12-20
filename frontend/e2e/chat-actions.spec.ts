@@ -7,9 +7,10 @@ import { createDatasetViaApi, uploadViaApi } from './helpers'
 // versioning off, the card says why and Confirm stays off. See
 // docs/dev/analyst/action-card.md § The card.
 //
-// The score job itself needs torch, which the e2e runner does not have, so it may fail
-// here: the journey checks the card *reports* the job's end, whichever it is. The
-// scoring is covered in backend/tests/test_chat_actions.py with the job recorded.
+// Technical scoring runs CPU-only OpenCV without torch; the journey still accepts
+// either terminal state (`completed` or `failed`) so it focuses on the card
+// reporting the job's end rather than scorer availability. Scoring itself is
+// covered in backend/tests/test_chat_actions.py and e2e/quality.spec.ts.
 
 const LLM = `http://127.0.0.1:${process.env.E2E_LLM_PORT ?? '8197'}`
 

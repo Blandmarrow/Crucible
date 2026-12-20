@@ -33,12 +33,11 @@ in with M12's phase 0 (PR #178) and reached `main` with M12.
 Torch is the one
 dependency that will never arrive, so a test importing anything under `backend/ml/` past the
 pure-numpy modules carries `conftest.needs_torch` (the sibling of `needs_cv2`) — without it
-the module *errors* on the runner rather than skipping. A test of the job *machinery* that
-merely passes through such an import takes the `conftest.stub_aesthetic_scorer` fixture
-instead of skipping: a `quality_score` job imports `backend.ml.aesthetic_scorer` even for a
-technical-only check, so an automated run's Score stage failed nine run tests on CI, while a
-developer machine with torch passed. The stub's functions fail if called. A test that
-creates a real symlink
+the module *errors* on the runner rather than skipping. Technical-only `quality_score` jobs
+(including automated runs' Score stages) import their scorer lazily inside the check branch,
+so they run torch-free without stubbing `aesthetic_scorer`; `test_score_chunking.py` pins
+that by blocking both `backend.ml.aesthetic_scorer` and `torch` in `sys.modules`. A test
+that creates a real symlink
 likewise carries `conftest.needs_symlinks` (Windows refuses one without privilege, and
 `backend-tests-windows` runs the suite there).
 

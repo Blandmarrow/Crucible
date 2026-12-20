@@ -6,10 +6,9 @@ point is that a scoring run frees VRAM, and no CI runner has any. `model_manager
 is a module-level singleton, so `monkeypatch.setattr(model_manager, …)` reaches
 the copy `routers/quality.py` imported.
 
-The auto-unload case drives the real endpoint and the real job. It gets there by
-stubbing `backend.ml.aesthetic_scorer` in `sys.modules` — `_run` imports that
-module unconditionally at its top, and it imports torch at *its* top, so without
-the stub the job fails on the import line long before any of this is reached.
+The auto-unload case drives the real endpoint and the real job with
+`run_aesthetic=True`. It stubs `backend.ml.aesthetic_scorer` in `sys.modules` so
+the aesthetic branch runs without torch in CI.
 """
 import sys
 import types

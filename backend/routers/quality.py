@@ -339,12 +339,6 @@ async def start_score_job(
 
     async def _run(job_id: str) -> None:
         from backend.database import AsyncSessionLocal
-        from backend.ml.aesthetic_scorer import (
-            extract_clip_embeddings_batch,
-            score_images_batch,
-            score_images_watermark,
-        )
-        from backend.ml.technical_scorer import score_images_technical
         from backend.services.threshold_service import get_thresholds
         from backend.workers.progress import broadcaster
 
@@ -422,6 +416,7 @@ async def start_score_job(
                 # which would stop `_evict_lru` freeing this model while `dino`
                 # loads (GPT-032). Every lease is gone before the `finally` unloads.
                 if check.key == "aesthetic":
+                    from backend.ml.aesthetic_scorer import score_images_batch
                     if aesthetic_marker == "v2_5":
                         entry = await model_manager.load_aesthetic_v2_5(
                             job_id=job_id, loop=loop, dataset_id=body.dataset_id
@@ -437,6 +432,10 @@ async def start_score_job(
                         handle = entry.model  # the three-tenant {"clip","mlp","preprocess"} dict
                     lease = model_manager.lease(entry)
                 elif check.key in ("watermark", "embeddings"):
+                    from backend.ml.aesthetic_scorer import (
+                        extract_clip_embeddings_batch,
+                        score_images_watermark,
+                    )
                     entry = await model_manager.load_aesthetic(
                         job_id=job_id, loop=loop, dataset_id=body.dataset_id
                     )
@@ -460,6 +459,7 @@ async def start_score_job(
                     loaded_ids.add("nsfw")
                     lease = model_manager.lease(nsfw_entry)
                 else:  # technical: no model
+                    from backend.ml.technical_scorer import score_images_technical
                     lease = contextlib.nullcontext()
 
                 rows_done = 0  # this check's rows in finished chunks

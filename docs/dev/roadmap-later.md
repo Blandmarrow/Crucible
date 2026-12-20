@@ -32,27 +32,12 @@ and a third entry in the detail page's Compare menu (`docs/dev/gallery/compare.m
 landed on 2026-11-15 (PR #173); the user asked for detail-page entry points that day,
 after #130.
 
-## Technical-only scoring still needs torch
-
-A technical-only scoring run (`POST /quality/score` with only `run_technical`) still
-needs torch: the job imports `backend/ml/aesthetic_scorer.py` before checking which
-scorers were asked for, so it fails without torch even though the technical scorer is
-CPU-only OpenCV. Found when #130's Keep e2e failed on CI (PR #172), which now stages its
-duplicate group instead.
-
 ## No guard against fixed palette colours
 
 No check stops a new fixed Tailwind palette class (`text-gray-500`, `border-gray-700`…) or
 a hard-coded UI colour from coming back, and each one is wrong in light mode. A grep-based
 guard in CI would hold the line (`docs/dev/styling.md` § Two themes). Found in the
 light-mode change, 2026-11-14.
-
-## The accent tint generates no CSS
-
-`bg-accent/10`, the tint on a selected model row in `ImageDetailPage` and
-`SelectionToolbar` (ten uses), generates no CSS: Tailwind 3 cannot apply an opacity
-modifier to a colour defined as a bare `var()`. It was already the case on `main`; the fix
-is `color-mix` or an `<alpha-value>` colour definition. Found 2026-11-14.
 
 ## Duplicates across datasets
 
@@ -120,10 +105,9 @@ and that breaks when controls move, the work splits into two stages:
 
 ## Low-friction install (Pinokio script and portable release)
 
-Parked by the user on 2026-12-19 and queued as step 4 of the pre-advertising sequence
-(2026-12-20, paired with quick-win polish fixes: `Technical-only scoring still needs torch`
-and `The accent tint generates no CSS`) to remove the current setup barrier (Git, Python
-venv, CUDA PyTorch prompt, and Node 20.19+/22.12+).
+Parked by the user on 2026-12-19 and queued as step 4b of the pre-advertising sequence
+(2026-12-20) to remove the current setup barrier (Git, Python venv, CUDA PyTorch prompt,
+and Node 20.19+/22.12+).
 
 - **Pinokio script (`pinokio.json`):** Low barrier to publish (no core PR gate), gives
   one-click installs across Windows/macOS/Linux and directory discovery with no code-signing

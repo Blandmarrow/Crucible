@@ -1,3 +1,26 @@
+// Wraps a CSS custom-property colour so Tailwind v3 slash-opacity utilities
+// (e.g. `bg-accent/10`, `bg-accent/30`) emit `color-mix()` instead of being
+// silently dropped. Solid utilities (`bg-accent`, `text-fg`, …) keep bare
+// `var(--...)`, keeping tokens single-sourced in `index.css` across dark mode,
+// light mode, and `.on-media`.
+function tokenColor(varName) {
+  return ({ opacityVariable, opacityValue }) => {
+    if (opacityValue === undefined || opacityVariable !== undefined) {
+      return `var(${varName})`;
+    }
+    const raw = String(opacityValue).trim();
+    if (raw.endsWith("%")) {
+      return `color-mix(in srgb, var(${varName}) ${raw}, transparent)`;
+    }
+    const num = Number(raw);
+    const pct =
+      raw !== "" && Number.isFinite(num)
+        ? `${Math.round(Math.min(1, Math.max(0, num)) * 10000) / 100}%`
+        : `calc(${raw} * 100%)`;
+    return `color-mix(in srgb, var(${varName}) ${pct}, transparent)`;
+  };
+}
+
 /** @type {import('tailwindcss').Config} */
 export default {
   content: ["./index.html", "./src/**/*.{js,ts,jsx,tsx}"],
@@ -8,43 +31,43 @@ export default {
         mono: ["Geist Mono", "ui-monospace", "monospace"],
       },
       colors: {
-        bg: "var(--bg)",
+        bg: tokenColor("--bg"),
         surface: {
-          DEFAULT: "var(--surface-1)",
-          2: "var(--surface-2)",
-          3: "var(--surface-3)",
-          card: "var(--surface-2)",
-          hover: "var(--surface-3)",
+          DEFAULT: tokenColor("--surface-1"),
+          2: tokenColor("--surface-2"),
+          3: tokenColor("--surface-3"),
+          card: tokenColor("--surface-2"),
+          hover: tokenColor("--surface-3"),
         },
         line: {
-          DEFAULT: "var(--line)",
-          2: "var(--line-2)",
+          DEFAULT: tokenColor("--line"),
+          2: tokenColor("--line-2"),
         },
         fg: {
-          DEFAULT: "var(--fg)",
-          mute: "var(--fg-mute)",
-          dim: "var(--fg-dim)",
-          soft: "var(--fg-soft)",
-          strong: "var(--fg-strong)",
+          DEFAULT: tokenColor("--fg"),
+          mute: tokenColor("--fg-mute"),
+          dim: tokenColor("--fg-dim"),
+          soft: tokenColor("--fg-soft"),
+          strong: tokenColor("--fg-strong"),
         },
         accent: {
-          DEFAULT: "var(--accent)",
-          2: "var(--accent-2)",
-          deep: "var(--accent-deep)",
-          glow: "var(--accent-glow)",
-          hover: "var(--accent-2)",
+          DEFAULT: tokenColor("--accent"),
+          2: tokenColor("--accent-2"),
+          deep: tokenColor("--accent-deep"),
+          glow: tokenColor("--accent-glow"),
+          hover: tokenColor("--accent-2"),
           // Green as text (`text-accent-text`): --accent is a fill colour and is
           // too light to read as text in light mode.
-          text: "var(--accent-text)",
+          text: tokenColor("--accent-text"),
         },
-        "on-accent": "var(--on-accent)",
+        "on-accent": tokenColor("--on-accent"),
         // Replaces Tailwind's own orange scale, which nothing uses: the UI takes
         // its orange from this token so it follows the theme.
-        orange: "var(--orange)",
-        good: { DEFAULT: "var(--good)", bg: "var(--good-bg)" },
-        warn: { DEFAULT: "var(--warn)", bg: "var(--warn-bg)" },
-        bad: { DEFAULT: "var(--bad)", bg: "var(--bad-bg)" },
-        info: { DEFAULT: "var(--info)", bg: "var(--info-bg)" },
+        orange: tokenColor("--orange"),
+        good: { DEFAULT: tokenColor("--good"), bg: tokenColor("--good-bg") },
+        warn: { DEFAULT: tokenColor("--warn"), bg: tokenColor("--warn-bg") },
+        bad: { DEFAULT: tokenColor("--bad"), bg: tokenColor("--bad-bg") },
+        info: { DEFAULT: tokenColor("--info"), bg: tokenColor("--info-bg") },
       },
       borderRadius: {
         sm: "var(--r-sm)",

@@ -54,9 +54,9 @@ before 4b it did not, so a dataset with an analyst snapshot answered 500 for its
 version list.
 
 `frontend/e2e/chat-actions.spec.ts` drives the card against the fake LLM's `actions`
-reply: confirmed with versioning on, and refused with it off. The score job needs torch, which
-e2e lacks, so the journey accepts its ending `completed` or `failed` and checks only that
-the card reports it. `frontend/e2e/chat-caption-action.spec.ts` drives the caption card
+reply: confirmed with versioning on, and refused with it off. The journey accepts the score
+job ending `completed` or `failed` and checks that the card reports its outcome (technical
+scoring itself is verified in `frontend/e2e/quality.spec.ts`). `frontend/e2e/chat-caption-action.spec.ts` drives the caption card
 against the `caption-action` reply, and there the job runs for real, since its model is the
 same fake provider: the card starts on the saved model, the caption is written, and the
 snapshot's restore takes it away.

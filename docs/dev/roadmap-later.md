@@ -82,36 +82,6 @@ grid arrows + Space/Shift/Enter (the risky phase — clashes with detail arrows,
 sidebar/page shortcuts, and a `?` cheat-sheet modal; (4) Playwright keyboard E2E tests per
 stage.
 
-## Send a gallery filter to the analyst chat
-
-Proposed by the user on 2026-12-18, while chatting with the analyst. Images already reach
-the chat as attachments (**Ask the analyst**, or dragging cards onto a chat pane;
-`docs/dev/analyst/images.md` § Attachments), but a filter only travels the other way: the
-model hands out `[[filter:N]]` chips and the user has no way to send one
-(`docs/dev/analyst/refs.md`). A pasted gallery link was considered and set aside, since the
-model must see numbers, never ids or paths (refs.md's opening paragraph).
-
-The shape discussed: an **Ask the analyst** button on the gallery's filter row turns the
-current filter into a `FilterSpec`, numbers it with `analyst_refs.number_filter` and
-attaches it to the next message, as images are attached. The chip shows
-`describe_filter`'s words, so the user sees what was sent. Two things to settle first:
-
-- **The vocabularies differ.** `ImageFilterParams` takes 44 filters and `FilterSpec` 20.
-  File size, megapixels, aspect ratio, format, the score range and `score_filters`,
-  source video, the detection score, count and mask-coverage ranges, caption words, the
-  license list and the label match and missing options have no `FilterSpec` field. The
-  cheap start sends only the filters that fit and names the rest (or disables the button
-  until they are cleared); widening `FilterSpec` also needs `describe_filter`'s words,
-  `ToolFilter`'s bounds and tests for each field, and gives the model those filters too.
-  Content groups never reach the chat (decision 21, batch H's ruling 16), so a filter holding one
-  is refused.
-- **Privacy.** A subfolder name or search text goes to the model even in a chat with file
-  names withheld. The user chose to send it, as with typed text, but the chip or the
-  "What gets sent" preview should say so.
-
-A small extra raised at the same time: pasting an image link into the composer could turn
-it into an attachment chip, for copying from another pane.
-
 ## "Not this" in the look-for ranking
 
 Raised by the user on 2026-12-18. A look-for run's "not this" reaches only the question
@@ -182,31 +152,6 @@ venv, CUDA PyTorch prompt, and Node 20.19+/22.12+).
   Crucible has broader adoption) or a **Docker** image for Linux/macOS and studio setups.
   If a standalone `.exe` is ever desired, free signing options to look at are SignPath.io
   (for qualifying open-source projects) or a free Microsoft Store MSIX package.
-
-## Analyst expansion (filters, content groups, versioning, and context)
-
-Agreed on 2026-12-20 as step 1 of the pre-advertising sequence (ahead of the scale pass so
-newly exposed queries are benchmarked too). Four parts to confirm and design before coding:
-
-- **All gallery filters:** Widen `FilterSpec` (`backend/schemas/health.py`), `ToolFilter`
-  (`backend/services/analyst_tools.py`), and `describe_filter` to cover the remaining
-  `ImageFilterParams` fields (file size, megapixels, aspect ratio, format, `min_score` /
-  `max_score`, `score_filters`, `label_match`, `label_missing`, detection score / count /
-  mask coverage, `license_filter`, caption word count, and `source_video_id`). This also
-  unblocks **Send a gallery filter to the analyst chat** above. Keep tool schemas flat and
-  re-run `scripts/analyst_trials.py` to confirm small local models (e.g. Gemma 4 12B) do not
-  regress.
-- **Content groups in the analyst:** Revisit decision 21 batch H's ruling 16 and decision 22
-  with a superseding entry in `docs/dev/decisions.md` (deciding Custom-only vs. both Auto
-  and Custom, and the privacy category for Custom names/phrases). Label group outputs
-  clearly as CLIP-estimated (approximate, not ground truth) with staleness counts.
-- **Versioning snapshots:** Add a short base-context summary line in `build_context` (on/off,
-  active branch, snapshot count, latest snapshot age), include branch info in
-  `list_snapshots`, and support live-vs-latest diffing in `compare_snapshot`.
-- **Other context gaps to confirm with the user:** Full embedding/style/caption-check
-  coverage counts, score spread (percentiles/min/median beyond means), gallery-started
-  look-for runs (not only chat-started ones), unextracted dataset videos, active quality
-  thresholds, and duplicate group inspection.
 
 ## Scale and performance pass 2 (post-M9 features)
 

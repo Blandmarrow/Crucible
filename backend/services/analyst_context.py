@@ -47,7 +47,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.licenses import LICENSE_IDS, license_label
-from backend.models import Chat, ChatAction, ChatMessage, Dataset, Image, OpenAIProvider
+from backend.models import Chat, ChatAction, ChatMessage, Dataset, Image, OpenAIProvider, StyleSimilarityRun
 from backend.models.notes import AppNoteItem, DatasetNoteItem
 from backend.models.versioning import DatasetBranch, DatasetVersion
 from backend.schemas.chat import (
@@ -603,6 +603,52 @@ def _n_word(count: int, singular: str, plural: str | None = None) -> str:
     return f"{count} {singular if count == 1 else (plural or singular + 's')}"
 
 
+async def _other_look_for_count(db: AsyncSession, chat: Chat) -> int:
+    """Count Look-for runs on this dataset not started by this chat (gallery-started or
+    from another chat), as a pure count so the model knows `breakdown(by="look_for")`
+    has runs to show."""
+    from backend.models import LookForRun
+
+    this_chat = (
+        select(LookForRun.id)
+        .join(ChatAction, ChatAction.id == LookForRun.chat_action_id)
+        .join(ChatMessage, ChatMessage.id == ChatAction.message_id)
+        .where(
+            ChatMessage.chat_id == chat.id,
+            LookForRun.dataset_id == chat.dataset_id,
+            ChatAction.action == "look_for",
+            func.json_extract(ChatAction.result, "$.look_for_run_id") == LookForRun.id,
+        )
+    )
+    return int(await db.scalar(
+        select(func.count(LookForRun.id)).where(
+            LookForRun.dataset_id == chat.dataset_id,
+            ~LookForRun.id.in_(this_chat),
+        )
+    ) or 0)
+
+
+def _thresholds_line(thresholds) -> str:
+    """Active quality flag thresholds, rendered as one compact `numbers` line."""
+    return (
+        f"Quality thresholds: blur < {_fmt(thresholds.blur_threshold)}, "
+        f"noise > {_fmt(thresholds.noise_threshold)}, "
+        f"uniformity < {_fmt(thresholds.uniformity_threshold)}, "
+        f"duplicate < {_fmt(thresholds.duplicate_threshold)} bits, "
+        f"watermark >= {_fmt(thresholds.watermark_threshold)}, "
+        f"nsfw >= {_fmt(thresholds.nsfw_threshold)}."
+    )
+
+
+def _style_run_label(run: StyleSimilarityRun | None) -> str | None:
+    if run is None:
+        return None
+    label = run.embedding_type or "clip"
+    if run.dino_layer is not None:
+        label += f" L{run.dino_layer}"
+    return label
+
+
 async def _versioning_summary(db: AsyncSession, ds: Dataset, mode: str) -> tuple[str, str | None]:
     """`(numbers_line, active_branch_name)` for the base context.
     The branch count, snapshot count and latest date go under `numbers` in `## Counts`;
@@ -644,14 +690,12 @@ async def _versioning_summary(db: AsyncSession, ds: Dataset, mode: str) -> tuple
 def _numbers_section(
     ds: Dataset, report: HealthReport, stats: dict, extras: str | None = None,
     look_for: list[str] | None = None, versioning_line: str | None = None,
+    thresholds_line: str | None = None, style_run_label: str | None = None,
 ) -> _Section:
     lines: list[str] = []
     total = int(stats.get("image_count") or 0)
     lines.append("## Counts")
-    lines.append(f"Images: {total}, captioned {int(stats.get('captioned_count') or 0)}.")
-    # Batch B3: what else there is to break down, as counts only (`analyst_breakdown`).
-    if extras:
-        lines.append(extras)
+    # Steady settings before job-volatile counts (prompt-cache stability).
     target = ds.target_resolution or health_service.DEFAULT_TARGET_SHORT_SIDE
     lines.append(
         f"Target resolution: {target}px short side"
@@ -663,8 +707,14 @@ def _numbers_section(
         + ("" if ds.caption_token_limit else " (the default, CLIP's; the dataset sets none)") + "."
     )
     lines.append(f"Default licence: {_default_license(ds.license)}.")
+    if thresholds_line:
+        lines.append(thresholds_line)
     if versioning_line:
         lines.append(versioning_line)
+    lines.append(f"Images: {total}, captioned {int(stats.get('captioned_count') or 0)}.")
+    # Batch B3: what else there is to break down, as counts only (`analyst_breakdown`).
+    if extras:
+        lines.append(extras)
     if stats.get("avg_width") and stats.get("avg_height"):
         lines.append(f"Average size: {round(stats['avg_width'])}×{round(stats['avg_height'])}px.")
     for label, key in (
@@ -681,10 +731,20 @@ def _numbers_section(
     if line:
         lines.append(line)
     cov = stats.get("score_coverage") or {}
+    cc = stats.get("caption_check_counts") or {}
     if total:
+        style_note = f" ({style_run_label})" if style_run_label else ""
         lines.append(
-            f"Scored: aesthetic {int(cov.get('aesthetic') or 0)} of {total}, "
-            f"technical {int(cov.get('technical') or 0)} of {total}."
+            f"Coverage: aesthetic {int(cov.get('aesthetic') or 0)}/{total}, "
+            f"technical {int(cov.get('technical') or 0)}/{total}, "
+            f"watermark {int(cov.get('watermark') or 0)}/{total}, "
+            f"nsfw {int(cov.get('nsfw') or 0)}/{total}, "
+            f"style {int(cov.get('style') or 0)}/{total}{style_note}; "
+            f"embeddings: CLIP {int(cov.get('embeddings') or 0)}/{total}, "
+            f"DINO {int(cov.get('dino') or 0)}/{total}, "
+            f"DINO layers {int(cov.get('dino_layers') or 0)}/{total}; "
+            f"caption check: {int(cc.get('yes') or 0)} yes, {int(cc.get('no') or 0)} no, "
+            f"{int(cc.get('stale') or 0)} stale, {int(cc.get('unchecked') or 0)} unchecked."
         )
 
     lines += ["", "## Findings"]
@@ -1231,9 +1291,22 @@ async def build_context(
         lf_lines = await _look_for_lines(
             db, chat, assign_numbers, peeked=peeked_filters, ahead=peek_ahead,
         )
+        extras = await summary_line(db, ds)
+        other_lf = await _other_look_for_count(db, chat)
+        if other_lf:
+            cue = f"{_n_word(other_lf, 'look-for run')} outside this chat"
+            extras = f"{extras[:-1]}, {cue}." if extras and extras.endswith(".") else (
+                f"{extras}, {cue}." if extras else f"Also here: {cue}."
+            )
+        style_run = await db.scalar(
+            select(StyleSimilarityRun).where(StyleSimilarityRun.dataset_id == ds.id)
+        )
         parts.sections.append(_numbers_section(
-            ds, report, stats, await summary_line(db, ds), lf_lines,
-            versioning_line=versioning_line))
+            ds, report, stats, extras, lf_lines,
+            versioning_line=versioning_line,
+            thresholds_line=_thresholds_line(thresholds),
+            style_run_label=_style_run_label(style_run),
+        ))
         # Last of all: it is there on the send after a change and gone on the next, so
         # anywhere earlier it would move everything behind it both times.
         delta = _delta_text(prev_reply, summary, image_count)

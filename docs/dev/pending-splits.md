@@ -100,6 +100,22 @@ deletes its entry below and adds a paragraph to the top of that record.
   refers to "a provider slot (below)" and "a budget (409, below)", which become cross-file.
   § Tests lists the budget and limiter tests in one bullet list: split it by file.
 
+## docs/dev/analyst/tool-registry.md
+
+- **Moves:** the per-tool notes and `analyst_breakdown.py` detail (`breakdown`'s eleven
+  views, `generated`, `summary_line`, plus `source_stats` and `ToolFilter` / `sample_captions`
+  notes — about 1,900 words of § The registry)
+- **New file:** docs/dev/analyst/tool-catalog.md (or docs/dev/analyst/breakdown.md for
+  `analyst_breakdown.py` + `summary_line`), with a row in `docs/dev/analyst.md`'s routing
+  table (the analyst family is hubbed, so no CLAUDE.md row)
+- **Why here:** 3,763 words on 2026-12-20 after Analyst expansion Parts A–C widened
+  `ToolFilter` and grew `breakdown` from 7 to 11 views. What stays is the mechanism
+  (`ContextItem`, `ImageItem`, `render_tool_result`, the `TOOLS` registry contract,
+  `Adding a tool`, and the summary table); what moves is per-tool and per-view detail.
+- **Watch for:** `docs/dev/analyst.md` routes `analyst_tools.py` and `analyst_breakdown.py`
+  here; `docs/dev/analyst/chat.md`, `refs.md`, `content-groups.md`, and `tool-loop.md`
+  reference `tool-registry.md`.
+
 ## docs/dev/roadmap.md
 
 - **Moves:** older § Landed entries (the 2026-10 through 2026-12-17 milestones, releases,

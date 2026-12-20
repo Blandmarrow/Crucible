@@ -1127,13 +1127,15 @@ BREAKDOWN_MAX = 50
 class BreakdownArgs(_Args):
     # `Literal` over a tuple is the same as listing its values: one list, three uses.
     by: Literal[_VIEWS]  # type: ignore[valid-type]
-    limit: int = Field(default=20, ge=1, le=BREAKDOWN_MAX)
+    limit: int | None = Field(default=None, ge=1, le=BREAKDOWN_MAX)
 
 
 async def _breakdown(db: AsyncSession, ds: Dataset, args: BreakdownArgs, ctx: ToolCtx) -> Outcome:
     from backend.services import analyst_breakdown
 
-    return Outcome(await analyst_breakdown.breakdown(db, ds, args.by, args.limit, chat_id=ctx.chat_id))
+    default_limit = analyst_breakdown.DUPLICATE_GROUPS_DEFAULT if args.by == "duplicates" else 20
+    limit = args.limit if args.limit is not None else default_limit
+    return Outcome(await analyst_breakdown.breakdown(db, ds, args.by, limit, chat_id=ctx.chat_id))
 
 
 # --- The registry ------------------------------------------------------------------
@@ -1322,15 +1324,19 @@ TOOLS: dict[str, Tool] = {t.name: t for t in (
     # Needs numbers only, as get_image: each name goes out under its own category.
     Tool(
         name="breakdown",
-        description="Image counts by one thing: subfolder, label, detection_class (detected objects), edits "
-                    "(cropped, resized, upscaled...), captioned_by (the captioning model), video_frames (frames "
-                    "per source video), generated (images that show signs of being AI-generated), or content "
-                    "(CLIP-estimated content groups, approximate, not ground truth, with [[filter:N]] links). "
-                    "Names found here can be used in a filter, except content groups, which use their "
-                    "[[filter:N]] number with filter_number.",
+        description="Image counts and summaries by one thing: subfolder, label, detection_class (detected objects), "
+                    "edits (cropped, resized, upscaled...), captioned_by (the captioning model), video_frames "
+                    "(frames per source video, including unextracted videos), generated (images showing signs of "
+                    "being AI-generated), content (CLIP-estimated content groups, approximate, not ground truth, "
+                    "with [[filter:N]] links), look_for (recent look-for runs with [[filter:N]] links), scores "
+                    "(min/p10/median/p90/max spread per score), or duplicates (duplicate groups with [[image:N]] "
+                    "links). Names found here can be used in a filter, except content groups and look-for runs "
+                    "(use their [[filter:N]] number with filter_number) and duplicates (use [[image:N]] with "
+                    "view_images or get_image).",
         parameters=_object({
-            "by": {"type": "string", "enum": list(_VIEWS), "description": "What to count by."},
-            "limit": {**_LIMIT, "maximum": BREAKDOWN_MAX, "description": "How many groups to list (default 20)."},
+            "by": {"type": "string", "enum": list(_VIEWS), "description": "What to count or summarize by."},
+            "limit": {**_LIMIT, "maximum": BREAKDOWN_MAX,
+                      "description": "How many groups or entries to list (default 20; duplicates default 10, max 20)."},
         }, ("by",)),
         args=BreakdownArgs, needs=frozenset({"numbers"}), handler=_breakdown,
     ),

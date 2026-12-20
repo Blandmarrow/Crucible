@@ -214,6 +214,22 @@ CONVERSATIONS = [
     ("attach-colours", "What is the main colour of each attached image? Answer by image number.",
      "attach-colours"),
     ("look-again", "What is the main colour of this image?", "look-again"),
+    # Analyst expansion (Parts A–C): appended after earlier batches and lazily seeded so
+    # earlier conversations see the exact same dataset state as past runs.
+    ("widened-filter",
+     "Count the PNG images whose caption has at least 4 words, then use sample_captions with that "
+     "filter's number to read their captions and tell me in one sentence what they share.",
+     "widened-filter"),
+    ("content-groups",
+     "How are my content groups balanced? Share their filter links and note how reliable the counts are.",
+     "content-groups"),
+    ("version-live-diff",
+     "List my branches and snapshots, then check what changed since the latest snapshot in the live dataset.",
+     "version-live-diff"),
+    ("context-gaps",
+     "What is my active blur threshold, what is the aesthetic score spread, and which images are in my "
+     "biggest duplicate group (cite their image numbers)?",
+     "context-gaps"),
 ]
 
 # Batch F: the images a conversation attaches to its first message, and its second turn.
@@ -382,6 +398,88 @@ async def seed_label(env, ids_by_name: dict[str, str]) -> None:
     assert r.status_code == 200, r.text
 
 
+async def seed_content_groups(env, dataset_id: str, ids_by_name: dict[str, str]) -> None:
+    """Seed a Custom content grouping just before `content-groups` runs."""
+    import numpy as np
+
+    from backend.models import ContentGroup, ContentGroupMember, ContentGrouping, Image
+
+    ordered = [ids_by_name[f"pip_{i:02d}.png"] for i in range(len(CAPTIONS))]
+    vec = np.ones(768, dtype=np.float16).tobytes()
+    async with env.Session() as db:
+        for iid in ordered[:6]:
+            row = await db.get(Image, iid)
+            row.clip_embedding = vec
+        cg = ContentGrouping(
+            dataset_id=dataset_id, mode="custom", strictness="balanced",
+            k=2, image_total=len(ordered), vector_count=6, seconds=0.02,
+        )
+        db.add(cg)
+        await db.flush()
+        g_out = ContentGroup(
+            grouping_id=cg.id, index=0, kind="custom", size=4,
+            name="Outdoor scenes", category="Custom", terms=[],
+        )
+        g_other = ContentGroup(
+            grouping_id=cg.id, index=1, kind="other", size=2,
+            name="Other / Unmatched", category="Custom", terms=[],
+        )
+        db.add_all([g_out, g_other])
+        await db.flush()
+        for rank, iid in enumerate(ordered[:4]):
+            db.add(ContentGroupMember(group_id=g_out.id, image_id=iid, cosine=0.9 - rank * 0.05, rank=rank))
+        for rank, iid in enumerate(ordered[4:6]):
+            db.add(ContentGroupMember(group_id=g_other.id, image_id=iid, cosine=0.2, rank=rank))
+        await db.commit()
+
+
+async def seed_snapshot_live_diff(env, dataset_id: str, ids_by_name: dict[str, str]) -> None:
+    """Enable versioning, create a snapshot + second branch, and edit one caption live."""
+    from backend.models import Image
+    from backend.models.versioning import DatasetBranch
+    from backend.services import version_service
+    from backend.tests.conftest import API
+
+    r = await env.client.patch(f"{API}/settings/thresholds", json={"versioning_mode": "manual"})
+    assert r.status_code == 200, r.text
+    async with env.Session() as db:
+        snap = await version_service.create_snapshot(db, dataset_id, "baseline-v1", "Before caption polish")
+        db.add(DatasetBranch(dataset_id=dataset_id, name="experiment", head_version_id=snap.id))
+        row = await db.get(Image, ids_by_name["pip_03.png"])
+        row.caption_text = "pip, red fox, close-up portrait"
+        await db.commit()
+
+
+async def seed_context_gaps(env, dataset_id: str, ids_by_name: dict[str, str]) -> None:
+    """Seed non-default blur threshold, scores, an unextracted video, a gallery look-for
+    run, and a duplicate group just before `context-gaps` runs."""
+    from backend.models import Image, LookForResult, LookForRun, Video
+    from backend.tests.conftest import API
+
+    r = await env.client.patch(f"{API}/settings/thresholds", json={"blur_threshold": 85.0})
+    assert r.status_code == 200, r.text
+    ordered = [ids_by_name[f"pip_{i:02d}.png"] for i in range(len(CAPTIONS))]
+    async with env.Session() as db:
+        for idx, (aes, blur, nsfw) in enumerate([(4.5, 110.0, 0.02), (6.0, 95.0, 0.04),
+                                                 (7.2, 140.0, 0.01), (8.4, 200.0, 0.03)]):
+            row = await db.get(Image, ordered[idx])
+            row.aesthetic_score = aes
+            row.aesthetic_model = "laion"
+            row.blur_score = blur
+            row.nsfw_score = nsfw
+        dup = await db.get(Image, ordered[1])
+        dup.quality_flags = {"is_duplicate": True, "duplicate_of": ordered[0]}
+        db.add(Video(dataset_id=dataset_id, filename="clip_raw.mp4", file_path="clip_raw.mp4"))
+        run_row = LookForRun(
+            dataset_id=dataset_id, phrase="hat", exclude=None,
+            model="m", config="c", scope={}, trial_size=0, ordered=False, chat_action_id=None,
+        )
+        db.add(run_row)
+        await db.flush()
+        db.add(LookForResult(run_id=run_row.id, image_id=ordered[0], rank=0, answer="yes"))
+        await db.commit()
+
+
 def action_line(a: dict) -> str:
     """A stored action as the block would write it: the finding alone keeps the old form."""
     parts = [a["action"]]
@@ -511,6 +609,16 @@ async def trial(cfg: dict, pause: float, probe_only: bool = False,
                     known = {f["id"] for f in report_["findings"]}
                 if check == "label-remove":
                     await seed_label(env, ids_by_name)
+                if check == "content-groups":
+                    await seed_content_groups(env, ds["id"], ids_by_name)
+                if check == "version-live-diff":
+                    await seed_snapshot_live_diff(env, ds["id"], ids_by_name)
+                    report_ = (await env.client.get(f"{API}/datasets/{ds['id']}/health")).json()
+                    known = {f["id"] for f in report_["findings"]}
+                if check == "context-gaps":
+                    await seed_context_gaps(env, ds["id"], ids_by_name)
+                    report_ = (await env.client.get(f"{API}/datasets/{ds['id']}/health")).json()
+                    known = {f["id"] for f in report_["findings"]}
                 res = Result(name)
                 r = await env.client.post(f"{API}/datasets/{ds['id']}/chats", json={"provider_id": provider_id})
                 chat_id = r.json()["id"]
@@ -640,6 +748,52 @@ async def trial(cfg: dict, pause: float, probe_only: bool = False,
                     # Finished, at least one call that ran, and no invented finding.
                     res.passed = (ok and any(c["status"] == "ok" for c in calls)
                                   and not res.refs_invented)
+                elif check == "widened-filter":
+                    counted = any(
+                        c["name"] == "count_images" and c["status"] == "ok"
+                        and ({"format_filter", "caption_words_min"} <= set(
+                            (json.loads(c.get("arguments") or "{}").get("filter") or {}).keys()))
+                        for c in calls
+                    )
+                    sampled = any(
+                        c["name"] == "sample_captions" and c["status"] == "ok"
+                        and json.loads(c.get("arguments") or "{}").get("filter_number") is not None
+                        for c in calls
+                    )
+                    res.passed = bool(ok and counted and sampled and not res.refs_invented)
+                elif check == "content-groups":
+                    called = any(
+                        c["name"] == "breakdown" and c["status"] == "ok"
+                        and json.loads(c.get("arguments") or "{}").get("by") == "content"
+                        for c in calls
+                    )
+                    framed = bool(re.search(
+                        r"\b(clip|approx\w*|estimat\w*|guide|not ground truth|rough\w*)\b",
+                        res.reply, re.IGNORECASE,
+                    ))
+                    res.passed = bool(
+                        ok and called and framed and re.search(r"\[\[filter:\d+\]\]", res.reply)
+                        and not res.refs_invented
+                    )
+                elif check == "version-live-diff":
+                    listed = any(c["name"] == "list_snapshots" and c["status"] == "ok" for c in calls)
+                    diffed = any(
+                        c["name"] == "compare_snapshot" and c["status"] == "ok"
+                        and json.loads(c.get("arguments") or "{}").get("other_version_id") is None
+                        for c in calls
+                    )
+                    res.passed = bool(ok and listed and diffed and not res.refs_invented)
+                elif check == "context-gaps":
+                    by_calls = {
+                        json.loads(c.get("arguments") or "{}").get("by")
+                        for c in calls if c["name"] == "breakdown" and c["status"] == "ok"
+                    }
+                    img_cites = set(re.findall(r"\[\[image:(\d+)\]\]", res.reply))
+                    res.passed = bool(
+                        ok and {"scores", "duplicates"} <= by_calls
+                        and "85" in res.reply and len(img_cites) >= 2
+                        and not res.refs_invented
+                    )
                 else:
                     res.passed = ok and "remove open_item" in res.proposals
                 results.append(res)

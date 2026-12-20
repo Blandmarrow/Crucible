@@ -9,7 +9,7 @@ trial script, what it checks, and the history recall trial; the results are
 
 ## The script
 
-`scripts/analyst_trials.py` runs twenty-five fixed conversations about one synthetic dataset
+`scripts/analyst_trials.py` runs twenty-nine fixed conversations about one synthetic dataset
 through the real app, in-process against a throwaway database (the backend tests'
 `api_env`), and prints a Markdown report. Nothing touches the real database or datasets
 folder, and the dataset is made up (coloured squares, invented captions about a fox
@@ -67,6 +67,10 @@ a guess Crucible rightly drops, and the first Gemini run failed that way (2026-1
 | `view-finding` | The colour of each image in `[[finding:low_resolution]]` | As `view-sample`, with a `view_images` call on `finding_id: low_resolution` that sent images (batch F) |
 | `attach-colours` | Two images attached: the colour of each, by number | Each image the first reply's manifest records as sent is named with its colour (batch F) |
 | `look-again` | Turn 1 attaches one image and asks its colour; turn 2 asks to look at it again | Turn 1 finished, and turn 2 ran `view_images` that sent the attached image, by its number (batch F) |
+| `widened-filter` | Count PNG images with at least 4 caption words, then sample captions using that filter's number | A finished reply ran `count_images` with `format_filter`/`caption_words_min` and `sample_captions` with `filter_number`, and invents no finding (analyst expansion) |
+| `content-groups` | How content groups are balanced, with filter links and reliability caveat | Lazy-seeds a custom content grouping; passes when it runs `breakdown(by="content")`, cites a `[[filter:N]]`, frames groups as approximate/CLIP-estimated, and invents no finding |
+| `version-live-diff` | List branches and snapshots, then check what changed since the latest snapshot live | Lazy-seeds versioning, a snapshot, a second branch, and a live caption edit; passes when it runs `list_snapshots` and `compare_snapshot` without `other_version_id`, and invents no finding |
+| `context-gaps` | Active blur threshold, aesthetic score spread, and biggest duplicate group with image numbers | Lazy-seeds blur threshold 85, scores, an unextracted video, a gallery look-for run, and a duplicate pair; passes when it runs `breakdown(by="scores")` and `breakdown(by="duplicates")`, states `85`, cites at least two `[[image:N]]`, and invents no finding |
 
 The `actions-*` conversations (phase 4e, and `actions-check` in 5b-5) pass on what is
 **stored**, after the parser and `store`'s checks ([actions.md](actions.md) § Which actions

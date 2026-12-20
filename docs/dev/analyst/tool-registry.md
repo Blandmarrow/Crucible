@@ -102,7 +102,7 @@ with the call's row ([refs.md](refs.md) § Written by tools, committed by the lo
 | `view_images` | `images` (up to 4 numbers), or `filter_number`, or `finding_id`, or none; `limit` ≤ 4; `page` | numbers, images, and `vision` | the images by number (`resolve_image`), or a page of a fixed sample of the filter's, the finding's or the dataset's (`_sample_page`, shared with `sample_captions`) | how many match, how many shown and the page, each `[[image:N]]`, numbers past the reply's allowance (numbers); each file name (file_names label); each image (images, as an `ImageItem`) |
 | `tag_stats` | `contains`, `limit` ≤ 100 | tags | `health_service.caption_summary`'s `ranked`, its 500 most used tags | the tag-style and prose counts (numbers); each tag with its count (tags) |
 | `compare_snapshot` | `version_id`, optional `other_version_id` | numbers | when `other_version_id` is omitted: the snapshot's `findings_summary` against the live report (`summary_changes`) and `version_service.diff_version_to_live` against the live dataset; when `other_version_id` is set: both snapshots' `findings_summary` and `version_service.diff_versions` | image counts, each finding's change, images added, removed and changed, changes by column (numbers); snapshot names (identity labels); up to 5 added file names, each still in the dataset after its `[[image:N]]`, and 5 removed (file_names) |
-| `breakdown` | `by` (one of eight views), `limit` ≤ 50 | numbers | `analyst_breakdown.breakdown`: per view, a group-by over the dataset's images, labels, detections, `processing_history` (`json_each`), `captioned_by`, source videos, generation metadata / synthetic licence, or active content groups (`content_groups_service.summary_for_analyst`) | the total and each group's count (numbers); a subfolder or video file name (file_names); a label, detection class, or Tags-named Auto content group (tags); a Captions-named Auto content group (captions); a Custom content group name (identity); an edit's op and a captioning model, cleaned (numbers); each content group's `[[filter:N]]` (numbers) |
+| `breakdown` | `by` (one of eleven views), `limit` ≤ 50 (default 20; `duplicates` default 10, max 20; `look_for` max 20) | numbers | `analyst_breakdown.breakdown`: per view, a group-by over the dataset's images, labels, detections, `processing_history` (`json_each`), `captioned_by`, source videos (`LEFT OUTER JOIN` including unextracted videos), generation metadata / synthetic licence, active content groups (`content_groups_service.summary_for_analyst`), recent look-for runs (`look_for_service.list_runs`), cached score spread (`get_dataset_stats()["score_spread"]` + `StyleSimilarityRun`), or duplicate groups (`_duplicate_flagged_stmt` + chunked dataset-scoped roots) | the total and each group's count (numbers); a subfolder, video file name, or duplicate member file name (file_names); a label, detection class, or Tags-named Auto content group (tags); a Captions-named Auto content group (captions); a Custom content group name or gallery/other-chat look-for phrase (identity); an edit's op, captioning model, or this-chat look-for phrase, cleaned (numbers); each content group's and look-for run's `[[filter:N]]` and each duplicate member's `[[image:N]]` (numbers) |
 | `source_stats` | `limit` ≤ 50 | numbers | `Image.source_name` and `Image.license` grouped per resolved value, the dataset's default coalesced in | image, source and license counts, each vocabulary license with its label, the no-source and no-license counts, the tail folded (numbers); each source name and custom license text (sources) |
 
 Notes on the choices:
@@ -170,20 +170,34 @@ Notes on the choices:
   `generation_metadata`'s `raw` or workflow, `source_url`, `attribution` or `source_meta`;
   it hands `resolve_provenance` the four provenance columns only, since that function also
   reads `source_meta`, which is deferred, and a lazy load on an async session raises.
-- **`breakdown` is one tool with eight views**, not eight tools (decision 21's batch B
+- **`breakdown` is one tool with eleven views**, not eleven tools (decision 21's batch B
   amendment; `by="content"` added under [decision 23](../decisions/23-analyst-content-groups.md)):
   small models handle fewer tools better. It needs numbers only; each name goes under its
-  own category, so with Numbers alone it still answers with the counts. A subfolder's count
-  is the images directly in it. A label or class counts images, not rows, so two detections
-  on one image count once. The video view also counts frames whose video is not in this
-  dataset: deleted since, or the frame was copied or moved in (both NULL the lineage and
-  keep the timestamp). `captioned_by` keeps `manual`, `import` and `comfyui` apart from the
-  models, since they are not one. The `content` view reads
-  `content_groups_service.summary_for_analyst` (skipping thumbnail ends), frames Auto and
-  Custom groups as CLIP-estimated (not ground truth) with coverage and staleness, numbers
-  each group as `[[filter:N]]` for `{"content_group": id}`, puts Custom names under
-  `identity`, Auto names under `tags`/`captions`, `Other / Unmatched` and `Group N` under
-  `numbers`, and omits raw CLIP match phrases.
+  own category, so with Numbers alone it still answers with the counts:
+  - `subfolder` counts images directly in each folder; `label` and `detection_class` count
+    distinct images, not rows; `captioned_by` separates `manual`, `import` and `comfyui`
+    from models; `edits` groups `processing_history` ops via `json_each`.
+  - `video_frames` uses a `LEFT OUTER JOIN` from `Video` to `Image` so unextracted videos
+    appear with `0 frames` (even on a zero-image dataset), and still counts frames whose
+    video is no longer in this dataset.
+  - `content` reads `content_groups_service.summary_for_analyst` (skipping thumbnail ends),
+    frames Auto and Custom groups as CLIP-estimated (not ground truth) with coverage and
+    staleness, numbers each group as `[[filter:N]]` for `{"content_group": id}`, puts
+    Custom names under `identity`, Auto names under `tags`/`captions`, `Other / Unmatched`
+    and `Group N` under `numbers`, and omits raw CLIP match phrases.
+  - `look_for` lists recent runs (`look_for_service.list_runs`, up to 20) across gallery
+    and chat, numbers yeses as `[[filter:N]]`, keeps this chat's phrases under `numbers`,
+    and gates gallery/other-chat phrases under `identity` (outside `<dataset-data>`).
+  - `scores` reads cached `score_spread` from `get_dataset_stats` (0 extra DB scans on hit)
+    and prints `min / p10 / median / p90 / max` per scored column alongside any aesthetic
+    model mix and active `StyleSimilarityRun` mode.
+  - `duplicates` queries flagged copies via `_duplicate_flagged_stmt` (`_stats_scan`,
+    registered in `test_stats_plan.py::SCANS`) plus chunked dataset-scoped roots, keeps
+    deleted-root groups with ≥2 surviving copies (ignoring lone orphans and out-of-dataset
+    roots), sorts largest-first, caps at 10 default / 20 max groups and 6 members per
+    group, numbers every shown image via `analyst_refs.number_images` for `view_images` /
+    `get_image`, and prefixes every member with `Group k:` so group membership stays clear
+    inside `<dataset-data>` when `file_names` is on.
 - **`generated` counts signs, never verdicts.** "At least N" is a generator's own
   metadata in the file (`source` `a1111` or `comfyui`, or a `prompt` key), narrower than
   the gallery's "has metadata", which also holds a PNG comment or an EXIF UserComment that
@@ -199,9 +213,12 @@ Notes on the choices:
   whole on `_summary_validator`: the image validator, the dataset's default licence, the
   active `ContentGrouping` id/timestamp, and a count and max over `image_labels`,
   `detections` and the dataset's videos, whose rows do not touch the image rows. A miss
-  scans through the Stats index pin (`_stats_scan`), and when a content grouping exists it
-  appends a compact `numbers`-only cue (`content groups (custom, N groups, P% covered, …)`)
-  with zero group names.
+  scans through the Stats index pin (`_stats_scan`), reports total videos (with unextracted
+  count when any have 0 frames in the dataset) beside video frames, and when a content
+  grouping exists appends a compact `numbers`-only cue
+  (`content groups (custom, N groups, P% covered, …)`) with zero group names. `build_context`
+  also appends a chat-scoped count cue when the dataset has Look For runs outside the
+  current chat (`_other_look_for_count`).
 - **`view_images` takes a filter by number, not a filter of its own**, so its schema stays
   small. `count_images` numbered it under the privacy of that call, which may have narrowed
   since, so `_stored_refusal` applies `_filter_refusal`'s rules to the stored spec again
@@ -259,10 +276,15 @@ Notes on the choices:
   words, and paging (`test_the_new_filters_and_paging`, `test_stratified_page_spans_every_stratum`);
   the sentinel test gates each new filter on its category.
 - Each `breakdown` view's counts with the cases a naive count gets wrong (two detections
-  or labels on one image, a frame copied in, a camera's comment, a legacy licence spelling,
-  a hand-typed caption, the tails), a view under numbers alone, and the context's line
-  refreshing on a label alone (`test_breakdown_counts_each_view`); the sentinel test runs
-  the five views that name things.
+  or labels on one image, a frame copied in, an unextracted video including on a zero-image
+  dataset, a camera's comment, a legacy licence spelling, a hand-typed caption, gallery vs.
+  chat look-for run privacy, score spread edge cases with `n=1` and mixed models, duplicate
+  groups with deleted roots and ignored foreign roots, the tails), a view under numbers
+  alone, and the context's line refreshing on a label alone (`test_breakdown_counts_each_view`,
+  `test_breakdown_look_for_privacy_and_filter_links`, `test_breakdown_scores_spread_edge_cases`,
+  `test_breakdown_duplicates_groups_deleted_root_and_cross_dataset`,
+  `test_breakdown_video_frames_with_zero_images_and_unextracted_video`); the sentinel test
+  runs the views that name things.
 - `get_image` sending each detail under its own category, and with Numbers alone.
 - `view_images`: offered only with Images and `vision`, each scope, the same images on a
   repeat, paging, the reply's allowance, and the filter withholding `ImageItem`s

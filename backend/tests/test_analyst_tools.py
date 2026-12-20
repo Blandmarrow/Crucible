@@ -15,6 +15,8 @@ from sqlalchemy import select
 from backend.config import settings
 from backend.models import (
     Chat,
+    ChatAction,
+    ChatMessage,
     ContentGroup,
     ContentGroupMember,
     ContentGrouping,
@@ -23,6 +25,9 @@ from backend.models import (
     Image,
     ImageLabel,
     Label,
+    LookForResult,
+    LookForRun,
+    StyleSimilarityRun,
     Video,
 )
 from backend.models.versioning import DatasetBranch
@@ -50,7 +55,8 @@ NEVER = ("URLSENT", "ATTRSENT", "PHRASESENT")
 SENTINELS = (("identsent", "identity"), ("notesent", "notes"), ("capsent", "captions"),
              ("filesent", "file_names"), ("subsent", "file_names"), ("provsent", "sources"),
              ("licsent", "sources"), ("labsent", "tags"), ("detsent", "tags"), ("promptsent", "prompts"),
-             ("vidsent", "file_names"), ("cgidentsent", "identity"), ("branchsent", "identity"))
+             ("vidsent", "file_names"), ("cgidentsent", "identity"), ("branchsent", "identity"),
+             ("glfsent", "identity"))
 
 
 def _privacy(on: set[str]) -> dict[str, bool]:
@@ -89,13 +95,22 @@ async def _seed(env) -> tuple[str, str, str, str]:
     async with env.Session() as db:
         label = Label(name="LABSENT_label")
         video = Video(dataset_id=ds["id"], filename="VIDSENT_clip.mp4", file_path="VIDSENT_clip.mp4")
-        db.add_all([label, video])
+        video_unext = Video(dataset_id=ds["id"], filename="VIDSENT_unextracted.mp4", file_path="VIDSENT_unextracted.mp4")
+        db.add_all([label, video, video_unext])
         await db.flush()
-        for img in (await db.execute(select(Image).where(Image.dataset_id == ds["id"]))).scalars():
+        seeded_imgs = list((await db.execute(
+            select(Image).where(Image.dataset_id == ds["id"]).order_by(Image.filename)
+        )).scalars())
+        for img in seeded_imgs:
             img.caption_text = captions[img.filename]
             img.source_name = "PROVSENT_img"
             img.source_url = "https://example.com/URLSENT_img"
             img.attribution = "ATTRSENT_img"
+            if img.filename == names[0]:
+                img.aesthetic_score = 7.5
+                img.aesthetic_model = "laion"
+            if img.filename == names[1]:
+                img.quality_flags = {"is_duplicate": True, "duplicate_of": seeded_imgs[0].id}
             if img.filename == names[3]:
                 img.generation_metadata = {"source": "a1111", "prompt": "PROMPTSENT_pos",
                                            "negative_prompt": "PROMPTSENT_neg", "raw": "URLSENT_raw",
@@ -140,6 +155,14 @@ async def _seed(env) -> tuple[str, str, str, str]:
             db.add(ContentGroupMember(group_id=g_custom.id, image_id=img.id, cosine=0.9 - rank * 0.1, rank=rank))
         for rank, img in enumerate(imgs[3:]):
             db.add(ContentGroupMember(group_id=g_other.id, image_id=img.id, cosine=0.1 + rank * 0.05, rank=rank))
+        # Seed a gallery-started LookForRun with an identity sentinel phrase/exclude.
+        glf = LookForRun(
+            dataset_id=ds["id"], phrase="GLFSENT_phrase", exclude="GLFSENT_excl",
+            model="m", config="cfg", scope={}, trial_size=0, ordered=False, chat_action_id=None,
+        )
+        db.add(glf)
+        await db.flush()
+        db.add(LookForResult(run_id=glf.id, image_id=imgs[0].id, rank=0, answer="yes"))
         await db.commit()
     report = (await env.client.get(f"{API}/datasets/{ds['id']}/health")).json()
     filtered = next(f["id"] for f in report["findings"] if f["filter_spec"])
@@ -175,13 +198,16 @@ def _calls(first: str, second: str, filtered: str) -> list[tuple[str, dict]]:
         ("count_images", {"filter": {"detection_label": "DETSENT"}}),
         ("count_images", {"filter": {"licenses": ["other:LICSENT"]}}),
         ("sample_captions", {"limit": 2, "page": 2}),
-        # Batch B3's views + Part B's content view.
+        # Batch B3's views + Part B's content view + Part C's look_for, scores, duplicates views.
         ("breakdown", {"by": "subfolder"}),
         ("breakdown", {"by": "label"}),
         ("breakdown", {"by": "detection_class"}),
         ("breakdown", {"by": "video_frames"}),
         ("breakdown", {"by": "generated"}),
         ("breakdown", {"by": "content"}),
+        ("breakdown", {"by": "look_for"}),
+        ("breakdown", {"by": "scores"}),
+        ("breakdown", {"by": "duplicates"}),
         # Batch F3: run with Images on and every image gate open (`_gated`).
         ("view_images", {}),
         ("view_images", {"images": [4]}),
@@ -373,7 +399,8 @@ def test_no_tool_sends_a_disabled_category(tmp_path):
             for sentinel in ("identsent_snap", "identsent_desc", "notesent_dismiss", "capsent",
                              "filesent_new.png", "tagsent_once", "provsent_img", "provsent_source", "licsent",
                              "subsent", "labsent_label", "detsent_class", "promptsent_pos", "promptsent_neg",
-                             "vidsent_clip.mp4", "cgidentsent_portraits", "branchsent_exp"):
+                             "vidsent_clip.mp4", "vidsent_unextracted.mp4", "cgidentsent_portraits",
+                             "branchsent_exp", "glfsent_phrase", "glfsent_excl"):
                 assert sentinel in seen_all_on, sentinel
 
     run(scenario())
@@ -692,7 +719,9 @@ def test_breakdown_counts_each_view(tmp_path):
             assert "Captioned by: florence-2-large (1 image)" in cap and "Captioned by: manual" not in cap
             vid = (await view("video_frames")).text
             assert "Frames taken from videos: 2, from 1 video here, and 1 whose video is not in this dataset" in vid
+            assert "1 video here with 0 extracted frames." in vid
             assert "Video: VIDSENT_clip.mp4 (1 frame)" in vid
+            assert "Video: VIDSENT_unextracted.mp4 (0 frames)" in vid
             gen = (await view("generated")).text
             # filesent_3's A1111 block and filesent_0's " Synthetic"; the comment is no sign.
             assert "Images that show they were generated: at least 2." in gen
@@ -711,7 +740,7 @@ def test_breakdown_counts_each_view(tmp_path):
                     return await summary_line(db, await db.get(Dataset, ds_id))
             assert await line() == (
                 "Also here: 1 subfolder, 2 labels in use, 1 image with detections, "
-                "2 video frames, at least 2 generated images, "
+                "2 videos (1 unextracted), 2 video frames, at least 2 generated images, "
                 "content groups (custom, 2 groups, 0% covered, 5 changed since)."
             )
             async with env.Session() as db:
@@ -1111,5 +1140,240 @@ def test_list_snapshots_branches_and_compare_snapshot_live_vs_two_snapshots(tmp_
             bad = await _run(env, ds_id, "compare_snapshot",
                              {"version_id": first, "other_version_id": "nope"}, ALL_ON)
             assert bad.error and "No snapshot of this dataset" in bad.text
+
+    run(scenario())
+
+
+# --- Part C: look_for, scores, duplicates, and unextracted video breakdowns ---------------
+
+
+def test_breakdown_look_for_privacy_and_filter_links(tmp_path):
+    """`breakdown(by="look_for")` lists recent runs (gallery, this chat, another chat),
+    gives `[[filter:N]]` links for yeses, keeps this chat's phrases under `numbers`, and
+    gates gallery/other-chat phrases behind `identity` (outside `<dataset-data>`)."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("lf_ds")
+            img_a = await upload_image(env, ds["id"], name="a.png", data=png_bytes((10, 20, 30)))
+            img_b = await upload_image(env, ds["id"], name="b.png", data=png_bytes((40, 50, 60)))
+
+            # Before any runs exist.
+            empty = await _run(env, ds["id"], "breakdown", {"by": "look_for"}, ALL_ON)
+            assert not empty.error and "No look-for runs on this dataset yet." in empty.text
+
+            chat_id = await _chat(env, ds["id"])
+            async with env.Session() as db:
+                img_row = await db.get(Image, img_a["id"])
+                img_row.caption_text = "a fox wearing a red hat"
+                other_chat = Chat(dataset_id=ds["id"])
+                db.add(other_chat)
+                await db.flush()
+                m_this = ChatMessage(chat_id=chat_id, seq=0, role="assistant", content="ok")
+                m_other = ChatMessage(chat_id=other_chat.id, seq=0, role="assistant", content="ok")
+                db.add_all([m_this, m_other])
+                await db.flush()
+
+                run_gal = LookForRun(
+                    dataset_id=ds["id"], phrase="GAL_PHRASE", exclude="GAL_EXCL",
+                    model="m", config="c", scope={}, trial_size=0, ordered=False, chat_action_id=None,
+                )
+                run_this = LookForRun(
+                    dataset_id=ds["id"], phrase="THIS_PHRASE", exclude=None,
+                    model="m", config="c", scope={}, trial_size=0, ordered=False,
+                )
+                run_other = LookForRun(
+                    dataset_id=ds["id"], phrase="OTHER_PHRASE", exclude=None,
+                    model="m", config="c", scope={}, trial_size=0, ordered=False,
+                )
+                db.add_all([run_gal, run_this, run_other])
+                await db.flush()
+
+                act_this = ChatAction(
+                    message_id=m_this.id, seq=0, action="look_for", scope_kind="all",
+                    arg="THIS_PHRASE", status="completed", result={"look_for_run_id": run_this.id},
+                )
+                act_other = ChatAction(
+                    message_id=m_other.id, seq=0, action="look_for", scope_kind="all",
+                    arg="OTHER_PHRASE", status="completed", result={"look_for_run_id": run_other.id},
+                )
+                db.add_all([act_this, act_other])
+                await db.flush()
+                run_this.chat_action_id = act_this.id
+                run_other.chat_action_id = act_other.id
+
+                db.add_all([
+                    LookForResult(run_id=run_gal.id, image_id=img_a["id"], rank=0, answer="yes"),
+                    LookForResult(run_id=run_gal.id, image_id=img_b["id"], rank=1, answer=None),
+                    LookForResult(run_id=run_this.id, image_id=img_a["id"], rank=0, answer="yes"),
+                    LookForResult(run_id=run_other.id, image_id=img_b["id"], rank=0, answer="no"),
+                ])
+                await db.commit()
+
+            # All on: all three phrases shown outside <dataset-data>, with sources and [[filter:N]].
+            full = await _run(env, ds["id"], "breakdown", {"by": "look_for"}, ALL_ON)
+            assert not full.error and DATA_OPEN not in full.text
+            assert "3 look-for runs on this dataset; showing the newest 3" in full.text
+            assert '"GAL_PHRASE" (not "GAL_EXCL"): 1 yes, 0 no of 2, 1 unasked (gallery,' in full.text
+            assert '"THIS_PHRASE": 1 yes, 0 no of 1 (this chat,' in full.text
+            assert '"OTHER_PHRASE": 0 yes, 1 no of 1 (another chat,' in full.text
+
+            # Identity off + numbers on: THIS_PHRASE stays, GAL_PHRASE/GAL_EXCL/OTHER_PHRASE hidden!
+            num_only = await _run(env, ds["id"], "breakdown", {"by": "look_for"}, _privacy({"numbers"}))
+            assert not num_only.error
+            assert "THIS_PHRASE" in num_only.text
+            assert "GAL_PHRASE" not in num_only.text and "GAL_EXCL" not in num_only.text
+            assert "OTHER_PHRASE" not in num_only.text
+            assert "(gallery," in num_only.text and "(another chat," in num_only.text
+
+            # [[filter:N]] on gallery run works with sample_captions(filter_number=N).
+            gal_fnum = int(re.search(r"GAL_PHRASE.*?\[\[filter:(\d+)\]\]", full.text).group(1))
+            sc = await _run(env, ds["id"], "sample_captions", {"filter_number": gal_fnum}, ALL_ON)
+            assert not sc.error and f"1 images match [[filter:{gal_fnum}]]" in sc.text
+            assert "red hat" in sc.text
+
+    run(scenario())
+
+
+def test_breakdown_scores_spread_edge_cases(tmp_path):
+    """`breakdown(by="scores")` handles unscored datasets, `n=1`, multi-image nearest-rank
+    spread (including `nsfw_score`), aesthetic model mix, and `StyleSimilarityRun` mode."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("sc_ds")
+            ids = [
+                (await upload_image(env, ds["id"], name=f"s{i}.png", data=png_bytes((i * 40, 10, 10))))["id"]
+                for i in range(5)
+            ]
+
+            # 1) Unscored dataset.
+            empty = await _run(env, ds["id"], "breakdown", {"by": "scores"}, _privacy({"numbers"}))
+            assert not empty.error and "No images have been scored yet." in empty.text
+
+            # 2) Single scored image (n=1).
+            async with env.Session() as db:
+                row0 = await db.get(Image, ids[0])
+                row0.aesthetic_score = 6.25
+                row0.aesthetic_model = "laion"
+                await db.commit()
+            one = await _run(env, ds["id"], "breakdown", {"by": "scores"}, _privacy({"numbers"}))
+            assert not one.error
+            assert "Aesthetic models: laion (1)." in one.text
+            assert "Aesthetic (n=1): min 6.25, p10 6.25, median 6.25, p90 6.25, max 6.25" in one.text
+
+            # 3) Multiple scored images with mixed aesthetic models, nsfw_score, and StyleSimilarityRun.
+            async with env.Session() as db:
+                aes_vals = [2.0, 4.0, 6.0, 8.0, 10.0]
+                nsfw_vals = [0.05, 0.1, 0.2, 0.4, 0.9]
+                for idx, iid in enumerate(ids):
+                    row = await db.get(Image, iid)
+                    row.aesthetic_score = aes_vals[idx]
+                    row.aesthetic_model = "laion" if idx < 2 else "v2_5"
+                    row.nsfw_score = nsfw_vals[idx]
+                    row.style_similarity_score = 0.5 + idx * 0.1
+                db.add(StyleSimilarityRun(
+                    dataset_id=ds["id"], embedding_type="combined", dino_layer=7,
+                    clip_weight=0.3, dino_weight=0.7,
+                    reference_count=2, scored_count=5, skipped_count=0, scoped_image_count=5,
+                ))
+                await db.commit()
+
+            many = await _run(env, ds["id"], "breakdown", {"by": "scores"}, _privacy({"numbers"}))
+            assert not many.error and many.categories == ["numbers"]
+            assert "Aesthetic models: laion (2), v2_5 (3) (mixed scales — not directly comparable)." in many.text
+            assert "Style similarity mode: combined, DINO layer 7, blend 0.30/0.70." in many.text
+            assert "Aesthetic (n=5): min 2, p10 2, median 6, p90 10, max 10" in many.text
+            assert "NSFW (n=5): min 0.05, p10 0.05, median 0.2, p90 0.9, max 0.9" in many.text
+            assert "Style similarity (n=5): min 0.5, p10 0.5, median 0.7, p90 0.9, max 0.9" in many.text
+
+    run(scenario())
+
+
+def test_breakdown_duplicates_groups_deleted_root_and_cross_dataset(tmp_path):
+    """`breakdown(by="duplicates")` orders groups largest-first, handles deleted-root groups
+    with >=2 surviving copies, ignores out-of-dataset roots, numbers shown images for
+    `get_image`/`view_images`, and keeps group labels clear with `file_names` on or off."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("dup_ds")
+            other_ds = await env.create_dataset("other_dup_ds")
+            foreign_root = await upload_image(env, other_ds["id"], name="FOREIGN_ROOT.png", data=png_bytes((1, 2, 3)))
+
+            # Normal group of 3 (root + 2 copies), deleted-root group of 2 surviving copies,
+            # and a lone copy pointing at a foreign root in another dataset (must be ignored).
+            imgs = [
+                await upload_image(env, ds["id"], name=f"d{i}.png", data=png_bytes((i * 30, 20, 40)))
+                for i in range(6)
+            ]
+            async with env.Session() as db:
+                # Group A: d0 (root) + d1, d2 (copies) -> 3 images
+                for idx in (1, 2):
+                    r = await db.get(Image, imgs[idx]["id"])
+                    r.quality_flags = {"is_duplicate": True, "duplicate_of": imgs[0]["id"]}
+                # Group B: deleted root "gone-root" + d3, d4 (2 surviving copies)
+                for idx in (3, 4):
+                    r = await db.get(Image, imgs[idx]["id"])
+                    r.quality_flags = {"is_duplicate": True, "duplicate_of": "gone-root"}
+                # Orphan pointing at foreign dataset's image -> lone copy, foreign root must NOT appear
+                r5 = await db.get(Image, imgs[5]["id"])
+                r5.quality_flags = {"is_duplicate": True, "duplicate_of": foreign_root["id"]}
+                await db.commit()
+
+            # With file_names ON: both groups shown largest-first, foreign root absent, Group prefix intact inside data block.
+            on_out = await _run(env, ds["id"], "breakdown", {"by": "duplicates"}, ALL_ON)
+            assert not on_out.error
+            assert "2 duplicate groups (5 images total, 4 flagged copies); showing the largest 2." in on_out.text
+            assert "Group 1: 3 images." in on_out.text
+            assert "Group 2: 2 images (original root deleted)." in on_out.text
+            assert "FOREIGN_ROOT" not in on_out.text and "d5.png" not in on_out.text
+            data_part = on_out.text.split(DATA_OPEN, 1)[1].split(DATA_CLOSE, 1)[0]
+            assert "Group 1: d0.png: [[image:" in data_part and "(root)" in data_part
+            assert "Group 2: d3.png: [[image:" in data_part and "(duplicate)" in data_part
+
+            # Numbered images work directly in get_image and view_images!
+            nums = [int(m) for m in re.findall(r"\[\[image:(\d+)\]\]", on_out.text)]
+            assert len(nums) == 5
+            gi = await _run(env, ds["id"], "get_image", {"image": nums[0]}, ALL_ON)
+            assert not gi.error and "d0.png" in gi.text
+            vi = await _run(env, ds["id"], "view_images", {"images": nums[:2]},
+                            {**ALL_ON, "images": True}, vision=True)
+            assert not vi.error and len(vi.images) == 2
+
+            # With file_names OFF: no filenames leak, Group prefixes and [[image:N]] stay intact.
+            off_out = await _run(env, ds["id"], "breakdown", {"by": "duplicates"}, _privacy({"numbers"}))
+            assert not off_out.error and DATA_OPEN not in off_out.text
+            assert "d0.png" not in off_out.text and "d3.png" not in off_out.text
+            assert f"Group 1: [[image:{nums[0]}]] (root)" in off_out.text
+            assert f"Group 2: [[image:{nums[3]}]] (duplicate)" in off_out.text
+
+            # Limit=1 caps to the largest group and reports the remaining group.
+            capped = await _run(env, ds["id"], "breakdown", {"by": "duplicates", "limit": 1}, _privacy({"numbers"}))
+            assert not capped.error and "showing the largest 1." in capped.text
+            assert "1 more duplicate groups covering 2 images." in capped.text
+
+    run(scenario())
+
+
+def test_breakdown_video_frames_with_zero_images_and_unextracted_video(tmp_path):
+    """A dataset with zero images and an unextracted video still reports the unextracted
+    video in `summary_line` and `breakdown(by="video_frames")`."""
+    from backend.services.analyst_breakdown import summary_line
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("vid_only")
+            async with env.Session() as db:
+                db.add(Video(dataset_id=ds["id"], filename="unextracted_clip.mp4", file_path="unextracted_clip.mp4"))
+                await db.commit()
+                sl = await summary_line(db, await db.get(Dataset, ds["id"]))
+            assert sl == "Also here: 1 video (1 unextracted)."
+            out = await _run(env, ds["id"], "breakdown", {"by": "video_frames"}, ALL_ON)
+            assert not out.error
+            assert "1 video here with 0 extracted frames." in out.text
+            assert "Video: unextracted_clip.mp4 (0 frames)" in out.text
+
+            # With file_names off, filename is withheld while count still shows.
+            bare = await _run(env, ds["id"], "breakdown", {"by": "video_frames"}, _privacy({"numbers"}))
+            assert not bare.error and "1 video here with 0 extracted frames." in bare.text
+            assert "unextracted_clip.mp4" not in bare.text
 
     run(scenario())

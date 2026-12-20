@@ -13,7 +13,7 @@ import itertools
 import pytest
 from sqlalchemy import select
 
-from backend.models import Chat, ChatMessage, Image, OpenAIProvider
+from backend.models import Chat, ChatMessage, Image, LookForRun, OpenAIProvider, StyleSimilarityRun, Video
 from backend.schemas.chat import PRIVACY_CATEGORIES, ContextMessage
 from backend.schemas.health import Finding, FindingFix
 from backend.services import analyst_context, health_service
@@ -36,8 +36,8 @@ TOGGLES = ("numbers", "identity", "notes", "tags", "captions", "file_names", "so
 # Images is left out of the loop: in batch F1 it puts nothing in the context (see
 # test_images_changes_no_context_text), and in a set saved without it it follows Captions.
 ALL_ON = {c: True for c in PRIVACY_CATEGORIES}
-# Sentinels in columns build_context never reads: they must never appear.
-NEVER = ("PROVSENT", "SUBSENT", "LICSENT")
+# Sentinels in columns build_context never reads (or never exposes by name): they must never appear.
+NEVER = ("PROVSENT", "SUBSENT", "LICSENT", "VIDSENT", "LFSENT")
 
 
 async def _seed(env) -> tuple[dict, str]:
@@ -61,10 +61,20 @@ async def _seed(env) -> tuple[dict, str]:
         names[3]: "TAGSENT, " + ", ".join(f"TAGSENT_once{i:02d}" for i in range(22)),
     }
     async with env.Session() as db:
-        for img in (await db.execute(select(Image).where(Image.dataset_id == ds["id"]))).scalars():
+        imgs = list((await db.execute(
+            select(Image).where(Image.dataset_id == ds["id"]).order_by(Image.filename)
+        )).scalars())
+        for idx, img in enumerate(imgs):
             img.caption_text = captions[img.filename]
             img.source_name = "PROVSENT_img"
             img.attribution = "PROVSENT_img_by"
+            if idx == 1:
+                img.quality_flags = {"is_duplicate": True, "duplicate_of": imgs[0].id}
+        db.add(Video(dataset_id=ds["id"], filename="VIDSENT_unextracted.mp4", file_path="VIDSENT_unextracted.mp4"))
+        db.add(LookForRun(
+            dataset_id=ds["id"], phrase="LFSENT_phrase", exclude="LFSENT_excl",
+            model="m", config="cfg", scope={}, trial_size=0, ordered=False, chat_action_id=None,
+        ))
         await db.commit()
 
     notes = f"{API}/datasets/{ds['id']}/notes"
@@ -721,5 +731,78 @@ def test_context_versioning_summary_and_active_branch_privacy(tmp_path):
             assert "Active branch:" not in num_only
             assert "BRANCHSENT" not in num_only
             assert "CGSECRET_NAME" not in num_only
+
+    run(scenario())
+
+
+def test_context_thresholds_coverage_unextracted_videos_and_gallery_look_for(tmp_path):
+    """Base context reports active quality thresholds (steady block), full score/embedding/
+    caption-check coverage with style mode, unextracted video counts, and a count cue for
+    look-for runs outside this chat — all under `numbers`, with zero leaked names/phrases."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds, chat_id = await _seed(env)
+            r = await env.client.patch(f"{API}/settings/thresholds", json={
+                "blur_threshold": 85.0,
+                "noise_threshold": 18.5,
+                "uniformity_threshold": 9.0,
+                "duplicate_threshold": 6.0,
+                "watermark_threshold": 0.75,
+                "nsfw_threshold": 0.4,
+            })
+            assert r.status_code == 200, r.text
+
+            async with env.Session() as db:
+                imgs = list((await db.execute(
+                    select(Image).where(Image.dataset_id == ds["id"]).order_by(Image.filename)
+                )).scalars())
+                # Populate coverage across scores, embeddings, and caption checks.
+                imgs[0].aesthetic_score = 7.2
+                imgs[0].aesthetic_model = "laion"
+                imgs[0].blur_score = 120.0
+                imgs[0].watermark_score = 0.1
+                imgs[0].nsfw_score = 0.05
+                imgs[0].style_similarity_score = 0.88
+                imgs[0].clip_embedding = b"\x00" * 16
+                imgs[0].dino_embedding = b"\x00" * 16
+                imgs[0].dino_layer_embeddings = b"\x00" * 16
+                imgs[0].caption_match_verdict = "yes"
+                imgs[0].caption_match_hash = imgs[0].caption_hash
+
+                imgs[1].caption_match_verdict = "no"
+                imgs[1].caption_match_hash = imgs[1].caption_hash
+
+                imgs[2].caption_match_verdict = "yes"
+                imgs[2].caption_match_hash = "stale-hash"
+
+                # imgs[3] remains unchecked.
+                db.add(StyleSimilarityRun(
+                    dataset_id=ds["id"], embedding_type="dino", dino_layer=8,
+                    reference_count=1, scored_count=1, skipped_count=3, scoped_image_count=4,
+                ))
+                await db.commit()
+
+            built = await _build(env, chat_id, {c: (c == "numbers") for c in PRIVACY_CATEGORIES})
+            text = built.messages[0].content
+
+            # Non-default quality thresholds in steady block before Images:.
+            thresh_line = (
+                "Quality thresholds: blur < 85, noise > 18.5, uniformity < 9, "
+                "duplicate < 6 bits, watermark >= 0.75, nsfw >= 0.4."
+            )
+            assert thresh_line in text
+            assert text.index(thresh_line) < text.index("Images: 4, captioned 4.")
+
+            # Full coverage line with style mode and caption check breakdown.
+            assert (
+                "Coverage: aesthetic 1/4, technical 1/4, watermark 1/4, nsfw 1/4, style 1/4 (dino L8); "
+                "embeddings: CLIP 1/4, DINO 1/4, DINO layers 1/4; "
+                "caption check: 1 yes, 1 no, 1 stale, 1 unchecked."
+            ) in text
+
+            # Unextracted video count and gallery look-for count cue in Also here, with zero names/phrases.
+            assert "1 video (1 unextracted)" in text
+            assert "1 look-for run outside this chat" in text
+            assert "VIDSENT" not in text and "LFSENT" not in text
 
     run(scenario())

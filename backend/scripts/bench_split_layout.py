@@ -155,7 +155,7 @@ def _stats_label(sql: str) -> str:
         return "validator"
     if "json_extract" in s:
         return "flag sums"
-    if "clip_embedding IS NOT NULL" in s:
+    if "clip_embedding" in s:
         return "embedding count"
     if "GROUP BY images.aesthetic_model" in s:
         return "aesthetic_model group"
@@ -218,7 +218,7 @@ async def capture_statements(db_path: Path, datasets_dir: Path, n: int) -> list[
                     sub = case.get("subfolder")
                     for sql, params in images:
                         label = _stats_label(sql)
-                        joins = {"image_embeddings": "JOIN"} if label == "embedding count" else None
+                        joins = {"image_embeddings": "LEFT JOIN"} if label == "embedding count" else None
                         if sub is None:
                             add("stats", label, sql, params, joins)
                         else:

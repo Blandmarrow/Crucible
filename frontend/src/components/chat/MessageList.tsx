@@ -2,10 +2,10 @@ import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { stripBlocks, type ChatMessage } from "../../api/chats";
 import type { NoteItem } from "../../api/notes";
 import type { Finding, FilterSpec } from "../../api/health";
-import type { ChatStream } from "../../store/chatStore";
+import type { AttachedFilter, ChatStream } from "../../store/chatStore";
 import FindingCard from "../health/FindingCard";
 import { imagesApi } from "../../api/images";
-import { ImageRefChip } from "./chatRefs";
+import { FilterRefChip, ImageRefChip } from "./chatRefs";
 import { useChatRefs } from "./chatRefIndex";
 import ChatMarkdown from "./ChatMarkdown";
 import ActionList from "./ActionList";
@@ -36,6 +36,8 @@ interface Row {
   live: boolean;
   /** Image ids of a user row not stored yet. */
   images?: string[];
+  /** Attached gallery filter of a user row not stored yet. */
+  filter?: AttachedFilter | null;
 }
 
 /** The stored messages with the live reply laid over them. The stream's copy wins for
@@ -44,7 +46,10 @@ function mergeRows(messages: ChatMessage[], stream: ChatStream | undefined): Row
   const rows: Row[] = messages.map((m) => ({ key: `m${m.id}`, role: m.role, content: m.content, message: m, live: false }));
   if (!stream) return rows;
   if (stream.userText !== null && !(stream.userMessageId && messages.some((m) => m.id === stream.userMessageId))) {
-    rows.push({ key: "live-user", role: "user", content: stream.userText, message: null, live: false, images: stream.userImages });
+    rows.push({
+      key: "live-user", role: "user", content: stream.userText, message: null, live: false,
+      images: stream.userImages, filter: stream.userFilter,
+    });
   }
   const i = stream.messageId === null ? -1 : rows.findIndex((r) => r.message?.id === stream.messageId);
   // A resume knows its row before its `start` brings the text: keep the stored text
@@ -104,6 +109,7 @@ export default function MessageList({ chatId, datasetId, messages, stream, findi
           <div key={r.key} className="chat-msg user" data-testid="chat-user-message">
             {r.content}
             <UserImages numbers={r.message?.attachments ?? null} ids={r.images ?? null} datasetId={datasetId} />
+            <UserFilter filterNumber={r.message?.attached_filter ?? null} pending={r.filter ?? null} datasetId={datasetId} />
           </div>
         ) : (
           <Reply
@@ -147,6 +153,31 @@ function UserImages({ numbers, ids, datasetId }: { numbers: number[] | null; ids
         {ids.map((id) => (
           <img key={id} src={imagesApi.thumbnailUrl(id)} alt="" style={{ width: 40, height: 40, objectFit: "cover", borderRadius: 4 }} />
         ))}
+      </div>
+    );
+  }
+  return null;
+}
+
+/** The gallery filter sent with a user message: a FilterRefChip once stored, or a plain
+ *  badge while the optimistic user row is waiting for the stored copy. */
+function UserFilter({ filterNumber, pending, datasetId }: {
+  filterNumber: number | null; pending: AttachedFilter | null; datasetId: string;
+}) {
+  const refs = useChatRefs();
+  if (filterNumber != null) {
+    const ref = refs?.filters.get(filterNumber);
+    if (!ref) return null;
+    return (
+      <div data-testid="chat-user-attached-filter" style={{ marginTop: 6 }}>
+        <FilterRefChip filter={ref} datasetId={datasetId} />
+      </div>
+    );
+  }
+  if (pending) {
+    return (
+      <div data-testid="chat-user-attached-filter" style={{ marginTop: 6 }}>
+        <span className="badge info">Filter: {pending.label}</span>
       </div>
     );
   }

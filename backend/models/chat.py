@@ -97,6 +97,9 @@ class ChatMessage(Base):
     # order attached (batch F2). Numbers, not ids, and no foreign key, so a restored image
     # keeps its number. See docs/dev/analyst/images.md § Attachments.
     attachments: Mapped[list | None] = mapped_column(JSON(none_as_null=True), nullable=True)
+    # On a user row: the chat's filter number (`chat_refs`, kind="filter") for a gallery
+    # filter attached to the message. Number, not spec, so `chat_refs` resolves it once.
+    attached_filter: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False

@@ -18,14 +18,85 @@ import json
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend import licenses
 from backend.models import ChatRef, Image
 from backend.services.analyst_context import base_name
 
 
+def canonicalize_filter(spec: dict) -> dict:
+    """Normalize a `FilterSpec` dump so semantically identical filters share one key and
+    one `[[filter:N]]` number."""
+    out: dict = {}
+    for k, v in spec.items():
+        if v is None:
+            continue
+        if k in ("source_video_id", "search", "detection_label", "quality_flag", "score_field") and not str(v).strip():
+            continue
+        if k == "format_filter":
+            fmt = str(v).strip().upper()
+            if fmt == "JPG":
+                fmt = "JPEG"
+            if fmt:
+                out[k] = fmt
+            continue
+        if k in ("score_is_null", "detection_score_null") and v is False:
+            continue
+        if k == "label_filter":
+            try:
+                items = sorted({str(x) for x in json.loads(v) if isinstance(x, str) and x.strip()})
+            except (TypeError, ValueError):
+                items = []
+            if items:
+                out[k] = json.dumps(items, separators=(",", ":"))
+            continue
+        if k == "license_filter":
+            try:
+                items = sorted({
+                    norm for x in json.loads(v)
+                    if isinstance(x, str) and (norm := licenses.normalize_license(x))
+                })
+            except (TypeError, ValueError):
+                items = []
+            if items:
+                out[k] = json.dumps(items, separators=(",", ":"))
+            continue
+        if k == "score_filters":
+            try:
+                raw = json.loads(v)
+                norm = []
+                for entry in raw:
+                    if not isinstance(entry, dict) or not entry.get("field"):
+                        continue
+                    lo, hi = entry.get("min"), entry.get("max")
+                    if lo is None and hi is None:
+                        continue
+                    item: dict = {"field": str(entry["field"])}
+                    if lo is not None:
+                        item["min"] = float(lo)
+                    if hi is not None:
+                        item["max"] = float(hi)
+                    norm.append(item)
+                norm.sort(key=lambda e: (e["field"], e.get("min") is None, e.get("min") or 0.0,
+                                         e.get("max") is None, e.get("max") or 0.0))
+            except (TypeError, ValueError):
+                norm = []
+            if norm:
+                out[k] = json.dumps(norm, sort_keys=True, separators=(",", ":"))
+            continue
+        out[k] = v
+    # `label_match="any"` is the default and only applies when `label_filter` is set.
+    if out.get("label_match") == "any" or "label_filter" not in out:
+        out.pop("label_match", None)
+    # `look_for_answer="yes"` is the default when `look_for_run` is set.
+    if out.get("look_for_answer") == "yes" or "look_for_run" not in out:
+        out.pop("look_for_answer", None)
+    return out
+
+
 def filter_key(spec: dict) -> str:
-    """A filter's identity: its set keys as canonical JSON, so the same filter written in
-    another order gets the same number."""
-    return json.dumps(spec, sort_keys=True, separators=(",", ":"))
+    """A filter's identity: its canonicalized set keys as JSON, so the same filter written
+    in another order gets the same number."""
+    return json.dumps(canonicalize_filter(spec), sort_keys=True, separators=(",", ":"))
 
 
 async def _next(db: AsyncSession, chat_id: str, kind: str) -> int:
@@ -82,13 +153,14 @@ async def peek_numbers(db: AsyncSession, chat_id: str, image_ids: list[str]) -> 
 async def number_filter(db: AsyncSession, chat_id: str, spec: dict) -> int:
     """The filter's number in this chat, giving it one if it has none. `spec` is a
     `FilterSpec` dump without unset keys."""
-    key = filter_key(spec)
+    canon = canonicalize_filter(spec)
+    key = filter_key(canon)
     n = await db.scalar(select(ChatRef.n).where(
         ChatRef.chat_id == chat_id, ChatRef.kind == "filter", ChatRef.key == key))
     if n is not None:
         return int(n)
     n = await _next(db, chat_id, "filter")
-    db.add(ChatRef(chat_id=chat_id, kind="filter", n=n, key=key, filter_spec=spec))
+    db.add(ChatRef(chat_id=chat_id, kind="filter", n=n, key=key, filter_spec=canon))
     await db.flush()
     return n
 
@@ -164,15 +236,63 @@ def _score_name(field: str | None) -> str:
     return (field or "aesthetic_score").removesuffix("_score").replace("_", " ")
 
 
-def describe_filter(spec: dict, label_names: dict[str, str] | None = None,
-                    run_phrases: dict[str, str] | None = None) -> str:
+def _bytes_label(n: int) -> str:
+    if n >= 1_048_576:
+        mb = n / 1_048_576
+        return f"{mb:.1f} MB" if mb % 1 else f"{int(mb)} MB"
+    if n >= 1024:
+        kb = n / 1024
+        return f"{kb:.1f} KB" if kb % 1 else f"{int(kb)} KB"
+    return f"{n} B"
+
+
+def _range_words(label: str, lo, hi, *, hi_exclusive: bool = False, unit: str = "", fmt=None) -> str | None:
+    if lo is None and hi is None:
+        return None
+    f = fmt or (lambda v: f"{v:g}")
+    u = f" {unit}" if unit else ""
+    hi_op = "<" if hi_exclusive else "≤"
+    if lo is not None and hi is not None:
+        return f"{label} {f(lo)}–{f(hi)}{u}" if not hi_exclusive else f"{label} ≥ {f(lo)} and < {f(hi)}{u}"
+    if lo is not None:
+        return f"{label} ≥ {f(lo)}{u}"
+    return f"{label} {hi_op} {f(hi)}{u}"
+
+
+def _license_words(raw: str, named: bool) -> str:
+    try:
+        items = [str(x) for x in json.loads(raw) if isinstance(x, str) and x.strip()]
+    except (TypeError, ValueError):
+        return "specific licenses"
+    if not items:
+        return "specific licenses"
+    words = []
+    for raw_lic in items:
+        lic = licenses.normalize_license(raw_lic) or raw_lic
+        if lic in licenses.LICENSES:
+            words.append(licenses.LICENSES[lic].label)
+        elif named:
+            words.append(lic.removeprefix("other:") if lic.startswith("other:") else lic)
+        else:
+            words.append("a custom license")
+    return "license " + " or ".join(words)
+
+
+def describe_filter(
+    spec: dict,
+    label_names: dict[str, str] | None = None,
+    run_phrases: dict[str, str] | None = None,
+    video_names: dict[str, str] | None = None,
+    content_groups: dict[str, tuple[int, str, str | None]] | None = None,
+) -> str:
     """Crucible's own words for a filter, for the tool result and the chip: "captioned ·
     short side under 768 px". Written from the spec, never by the model, so a chip says
     what it opens. A key this does not know is shown as itself rather than dropped.
 
-    With `label_names` (label id -> name) the words name the subfolder, labels and
-    detection class, for the chip the user reads. Without, they do not: the tool result's
-    words go out as numbers, and those names are file names and tags."""
+    With `label_names` (label id -> name) the words name the subfolder, labels, detection
+    class, custom licenses, source video and content group, for the chip the user reads.
+    Without, they do not: the tool result's words go out as numbers, and those names belong
+    to privacy-gated categories."""
     parts: list[str] = []
     rest = dict(spec)
     named = label_names is not None
@@ -191,23 +311,62 @@ def describe_filter(spec: dict, label_names: dict[str, str] | None = None,
         parts.append(f"captions of {lo}+ tokens")
     if hi is not None:
         parts.append(f"captions under {hi} tokens")
+    wlo, whi = take("caption_words_min"), take("caption_words_max")
+    if wlo is not None:
+        parts.append(f"captions of {wlo}+ words")
+    if whi is not None:
+        parts.append(f"captions under {whi} words")
     side = take("short_side_max")
     if side is not None:
         parts.append(f"short side under {side} px")
+    if sz := _range_words("file size", take("file_size_min"), take("file_size_max"), fmt=_bytes_label):
+        parts.append(sz)
+    if mp := _range_words("megapixels", take("mp_min"), take("mp_max"), hi_exclusive=True, unit="MP"):
+        parts.append(mp)
+    if ar := _range_words("aspect ratio", take("ar_min"), take("ar_max"), hi_exclusive=True):
+        parts.append(ar)
+    fmt_filter = take("format_filter")
+    if fmt_filter is not None:
+        parts.append(f"format {str(fmt_filter).upper()}")
     flag = take("quality_flag")
     if flag is not None:
         parts.append(f"flagged {flag}")
     # As the filter builder reads them: `score_is_null` counts only when true, and then
-    # `max_score_lt` is ignored.
+    # `min_score`, `max_score` and `max_score_lt` are ignored.
     field = take("score_field")
-    is_null, below = take("score_is_null"), take("max_score_lt")
+    is_null = take("score_is_null")
+    s_min, s_max, below = take("min_score"), take("max_score"), take("max_score_lt")
     if is_null is True:
         parts.append(f"no {_score_name(field)} score")
-    elif below is not None:
-        parts.append(f"{_score_name(field)} score under {below:g}")
+    else:
+        if s_min is not None and s_max is not None:
+            parts.append(f"{_score_name(field)} score {s_min:g}–{s_max:g}")
+        elif s_min is not None and below is not None:
+            parts.append(f"{_score_name(field)} score ≥ {s_min:g} and < {below:g}")
+        else:
+            if s_min is not None:
+                parts.append(f"{_score_name(field)} score ≥ {s_min:g}")
+            if s_max is not None:
+                parts.append(f"{_score_name(field)} score ≤ {s_max:g}")
+            if below is not None:
+                parts.append(f"{_score_name(field)} score under {below:g}")
+    sf_raw = take("score_filters")
+    if sf_raw is not None:
+        try:
+            for entry in json.loads(sf_raw):
+                if not isinstance(entry, dict) or not entry.get("field"):
+                    continue
+                if text := _range_words(f"{_score_name(entry['field'])} score",
+                                        entry.get("min"), entry.get("max")):
+                    parts.append(text)
+        except (TypeError, ValueError):
+            parts.append("score filters")
     stale = take("scores_stale")
     if stale is not None:
         parts.append("scores out of date" if stale else "scores up to date")
+    lic_filter = take("license_filter")
+    if lic_filter is not None:
+        parts.append(_license_words(lic_filter, named))
     missing = take("license_missing")
     if missing is not None:
         parts.append("no license" if missing else "has a license")
@@ -223,32 +382,344 @@ def describe_filter(spec: dict, label_names: dict[str, str] | None = None,
             parts.append("in the subfolder given")
         else:
             parts.append(f'in "{folder}" and below' if folder else "in the top-level folder")
+    vid = take("source_video_id")
+    if vid:
+        if not named:
+            parts.append("frames from the video given")
+        else:
+            vname = (video_names or {}).get(str(vid))
+            parts.append(f'frames from "{vname}"' if vname else "frames from a deleted video")
     ids = take("label_filter")
+    lmatch = take("label_match")
+    lmiss = take("label_missing")
     if ids is not None:
         try:
             listed = [str(i) for i in json.loads(ids)]
         except (TypeError, ValueError):
             listed = []
         if not named:
-            parts.append("with the labels given")
+            parts.append("with all the labels given" if lmatch == "all" else "with the labels given")
         else:
             words = [f'"{label_names.get(i, "a deleted label")}"' for i in listed]
-            parts.append("labeled " + " or ".join(words) if words else "labeled")
+            joiner = " and " if lmatch == "all" else " or "
+            parts.append("labeled " + joiner.join(words) if words else "labeled")
+    if lmiss is not None:
+        parts.append("no labels" if lmiss else "has labels")
+    det_sub = take("detection_label")
+    if det_sub is not None:
+        parts.append(f'detection containing "{det_sub}"' if named else "with matching detection")
     detected = take("detection_label_exact")
     if detected is not None:
         parts.append(f'detected "{detected}"' if named else "with the detection class given")
+    d_null = take("detection_score_null")
+    d_min, d_max = take("detection_score_min"), take("detection_score_max")
+    if d_null is True:
+        parts.append("detection without confidence score")
+    elif ds_text := _range_words("detection confidence", d_min, d_max, hi_exclusive=True):
+        parts.append(ds_text)
+    if dc_text := _range_words("detection count", take("detection_count_min"), take("detection_count_max")):
+        parts.append(dc_text)
+    if mc_text := _range_words("mask coverage", take("mask_coverage_min"), take("mask_coverage_max"),
+                               hi_exclusive=True, fmt=lambda v: f"{v * 100:g}%"):
+        parts.append(mc_text)
     # A look-for run (batch G): the phrase is on the run, not the spec, so the words name
     # the run's answer only; the page's chip and G2c's context say which run.
     run = take("look_for_run")
     answer = take("look_for_answer")
     if run is not None:
-        # The chip names the phrase, from the run (`run_phrases`, the page's words); the
-        # tool result does not need it, since the context lists each run with its number.
         phrase = (run_phrases or {}).get(run) if named else None
         what = f'looking for "{phrase}"' if phrase else "a look-for run"
         parts.append(f"answered no by {what}" if answer == "no" else f"found by {what}")
+    cg_id = take("content_group")
+    cg_typ = take("content_typical")
+    if cg_id is not None:
+        prefix = "most typical 25% of " if cg_typ == "most" else ("least typical 25% of " if cg_typ == "least" else "")
+        if not named:
+            parts.append(f"{prefix}a content group" if prefix else "in a content group")
+        else:
+            info = (content_groups or {}).get(str(cg_id))
+            if info is None:
+                parts.append(f"{prefix}a replaced content group")
+            else:
+                idx, _kind, gname = info
+                label = f'"{gname}"' if gname else f"Group {idx + 1}"
+                parts.append(f"{prefix}content group {label}")
     parts += [f"{k}: {v}" for k, v in sorted(rest.items())]
     return " · ".join(parts) or "all images"
+
+
+async def _lookup_filter_names(
+    db: AsyncSession, dataset_id: str, specs: list[dict],
+) -> tuple[dict[str, str], dict[str, str], dict[str, str], dict[str, tuple[int, str, str | None]]]:
+    """Batch-load human-readable names referenced by `specs` (labels, look-for runs,
+    videos, content groups) within `dataset_id`."""
+    label_ids: set[str] = set()
+    run_ids: set[str] = set()
+    video_ids: set[str] = set()
+    group_ids: set[str] = set()
+    for spec in specs:
+        if spec.get("label_filter"):
+            try:
+                label_ids.update(str(i) for i in json.loads(spec["label_filter"]))
+            except (TypeError, ValueError):
+                pass
+        if spec.get("look_for_run"):
+            run_ids.add(str(spec["look_for_run"]))
+        if spec.get("source_video_id"):
+            video_ids.add(str(spec["source_video_id"]))
+        if spec.get("content_group"):
+            group_ids.add(str(spec["content_group"]))
+    label_names: dict[str, str] = {}
+    if label_ids:
+        from backend.models import Label
+
+        label_names = dict((await db.execute(select(Label.id, Label.name).where(Label.id.in_(label_ids)))).all())
+    run_phrases: dict[str, str] = {}
+    if run_ids:
+        from backend.models import LookForRun
+
+        run_phrases = dict((await db.execute(
+            select(LookForRun.id, LookForRun.phrase).where(
+                LookForRun.id.in_(run_ids), LookForRun.dataset_id == dataset_id))).all())
+    video_names: dict[str, str] = {}
+    if video_ids:
+        from backend.models import Video
+
+        video_names = {
+            vid: base_name(fn or "") for vid, fn in (await db.execute(
+                select(Video.id, Video.filename).where(
+                    Video.id.in_(video_ids), Video.dataset_id == dataset_id))).all()
+        }
+    content_groups: dict[str, tuple[int, str, str | None]] = {}
+    if group_ids:
+        from backend.models.content_groups import ContentGroup, ContentGrouping
+
+        rows = (await db.execute(
+            select(ContentGroup.id, ContentGroup.index, ContentGroup.kind, ContentGroup.name)
+            .join(ContentGrouping, ContentGrouping.id == ContentGroup.grouping_id)
+            .where(ContentGroup.id.in_(group_ids), ContentGrouping.dataset_id == dataset_id)
+        )).all()
+        content_groups = {gid: (idx, kind, name) for gid, idx, kind, name in rows}
+    return label_names, run_phrases, video_names, content_groups
+
+
+async def describe_filter_for_db(db: AsyncSession, dataset_id: str, spec: dict) -> str:
+    """Resolve names in `spec` from the DB and return Crucible's full human description."""
+    label_names, run_phrases, video_names, content_groups = await _lookup_filter_names(db, dataset_id, [spec])
+    return describe_filter(spec, label_names, run_phrases, video_names, content_groups)
+
+
+async def _run_belongs_to_chat(db: AsyncSession, chat_id: str, dataset_id: str, run_id: str) -> bool:
+    """True only when `run_id` was started by an action of `chat_id` (same ownership check
+    as `analyst_context._look_for_lines`, guarding against reused integer action ids)."""
+    from backend.models import ChatAction, ChatMessage, LookForRun
+
+    hit = await db.scalar(
+        select(LookForRun.id)
+        .join(ChatAction, ChatAction.id == LookForRun.chat_action_id)
+        .join(ChatMessage, ChatMessage.id == ChatAction.message_id)
+        .where(
+            LookForRun.id == run_id,
+            LookForRun.dataset_id == dataset_id,
+            ChatMessage.chat_id == chat_id,
+            ChatAction.action == "look_for",
+            func.json_extract(ChatAction.result, "$.look_for_run_id") == LookForRun.id,
+        )
+    )
+    return hit is not None
+
+
+async def describe_filter_for_privacy(
+    db: AsyncSession, chat_id: str, dataset_id: str, spec: dict, privacy: dict[str, bool],
+) -> str:
+    """Describe `spec` for earlier history turns, redacting any category currently OFF in
+    `privacy` so tightening privacy or switching to a billed provider never leaks
+    DB-resolved names or dataset text from an earlier attached filter."""
+    label_names, run_phrases, video_names, content_groups = await _lookup_filter_names(db, dataset_id, [spec])
+    # Redact individual fields whose category is off before passing to describe_filter.
+    safe_spec = dict(spec)
+    search_redacted = False
+    if safe_spec.get("search") is not None and not (privacy.get("file_names") and privacy.get("captions")):
+        safe_spec.pop("search", None)
+        search_redacted = True
+    subfolder_redacted = False
+    if safe_spec.get("subfolder") is not None and not privacy.get("file_names"):
+        safe_spec.pop("subfolder", None)
+        subfolder_redacted = True
+    video_redacted = False
+    if safe_spec.get("source_video_id") and not privacy.get("file_names"):
+        safe_spec.pop("source_video_id", None)
+        video_redacted = True
+    tags_redacted: list[str] = []
+    if not privacy.get("tags"):
+        if safe_spec.pop("label_filter", None) is not None:
+            lmatch = safe_spec.pop("label_match", None)
+            tags_redacted.append("with all the labels given" if lmatch == "all" else "with the labels given")
+        if safe_spec.pop("detection_label", None) is not None:
+            tags_redacted.append("with matching detection")
+        if safe_spec.pop("detection_label_exact", None) is not None:
+            tags_redacted.append("with the detection class given")
+    if safe_spec.get("license_filter") and not privacy.get("sources"):
+        # Replace custom licenses with a redacted marker while keeping built-in vocabulary ids.
+        try:
+            items = json.loads(safe_spec["license_filter"])
+            kept = []
+            had_custom = False
+            for x in items:
+                norm = licenses.normalize_license(x) or x
+                if norm in licenses.LICENSE_IDS:
+                    kept.append(norm)
+                else:
+                    had_custom = True
+            if had_custom:
+                safe_spec.pop("license_filter", None)
+                words = [licenses.LICENSES[k].label for k in kept] + ["a custom license"]
+                tags_redacted.append("license " + " or ".join(words))
+        except (TypeError, ValueError):
+            safe_spec.pop("license_filter", None)
+    if safe_spec.get("look_for_run"):
+        rid = str(safe_spec["look_for_run"])
+        if not privacy.get("identity") and not await _run_belongs_to_chat(db, chat_id, dataset_id, rid):
+            run_phrases = {}
+    if safe_spec.get("content_group"):
+        gid = str(safe_spec["content_group"])
+        info = content_groups.get(gid)
+        if info is not None:
+            idx, kind, gname = info
+            if kind == "custom" and not privacy.get("identity"):
+                content_groups = {gid: (idx, kind, None)}
+            elif kind == "auto" and gname:
+                from backend.models.content_groups import ContentGroup
+
+                cat = await db.scalar(select(ContentGroup.category).where(ContentGroup.id == gid))
+                needed = "tags" if cat == "Tags" else "captions"
+                if not privacy.get(needed):
+                    content_groups = {gid: (idx, kind, None)}
+    desc = describe_filter(safe_spec, label_names, run_phrases, video_names, content_groups)
+    extra: list[str] = []
+    if search_redacted:
+        extra.append("matching a search query")
+    if subfolder_redacted:
+        extra.append("in the subfolder given")
+    if video_redacted:
+        extra.append("frames from the video given")
+    extra.extend(tags_redacted)
+    if not extra:
+        return desc
+    return " · ".join(extra) if desc == "all images" else desc + " · " + " · ".join(extra)
+
+
+async def attached_filter_categories(
+    db: AsyncSession, chat_id: str, dataset_id: str, spec: dict,
+) -> set[str]:
+    """Every privacy category whose data appears in an explicitly attached gallery filter
+    (including `numbers` for the live match count). Shared by `attached_filter_warnings`
+    and `ContextManifest` so history withholding tracks everything a pending filter sent."""
+    cats: set[str] = {"numbers"}
+    if spec.get("search") is not None:
+        cats.update(("file_names", "captions"))
+    if spec.get("subfolder") is not None:
+        cats.add("file_names")
+    if spec.get("source_video_id"):
+        cats.add("file_names")
+    if spec.get("label_filter") is not None or spec.get("detection_label") is not None \
+            or spec.get("detection_label_exact") is not None:
+        cats.add("tags")
+    if spec.get("license_filter"):
+        try:
+            items = json.loads(spec["license_filter"])
+            if any(isinstance(x, str) and (licenses.normalize_license(x) or x) not in licenses.LICENSE_IDS
+                   for x in items):
+                cats.add("sources")
+        except (TypeError, ValueError):
+            pass
+    if spec.get("content_group"):
+        from backend.models.content_groups import ContentGroup, ContentGrouping
+
+        row = (await db.execute(
+            select(ContentGroup.kind, ContentGroup.category, ContentGroup.name)
+            .join(ContentGrouping, ContentGrouping.id == ContentGroup.grouping_id)
+            .where(ContentGroup.id == str(spec["content_group"]), ContentGrouping.dataset_id == dataset_id)
+        )).first()
+        if row is not None:
+            kind, category, name = row
+            if kind == "custom":
+                cats.add("identity")
+            elif kind == "auto" and name:
+                cats.add("tags" if category == "Tags" else "captions")
+    if spec.get("look_for_run"):
+        rid = str(spec["look_for_run"])
+        if not await _run_belongs_to_chat(db, chat_id, dataset_id, rid):
+            cats.add("identity")
+    return cats
+
+
+async def attached_filter_warnings(
+    db: AsyncSession, chat_id: str, dataset_id: str, spec: dict, privacy: dict[str, bool],
+) -> list[str]:
+    """Disabled privacy categories whose words or counts appear in an explicitly attached
+    gallery filter. Shown as a warning on the composer chip and in 'What gets sent'."""
+    cats = await attached_filter_categories(db, chat_id, dataset_id, spec)
+    return sorted(c for c in cats if not privacy.get(c))
+
+
+async def check_attachable_filter(
+    db: AsyncSession, dataset_id: str, spec, *, strict: bool = True,
+) -> tuple[dict | None, bool]:
+    """Validate and canonicalize a `FilterSpec` attached to a chat message. Returns
+    `(canonical_dict | None, dropped)`. Empty filters return `(None, False)`. When a
+    referenced dataset-scoped record (video, look-for run, content group) no longer exists
+    in `dataset_id`, raises 422 if `strict` else returns `(None, True)`."""
+    from fastapi import HTTPException
+
+    from backend.schemas.health import SCORE_FIELDS
+    from backend.utils import ALLOWED_FLAG_KEYS
+
+    if spec is None:
+        return None, False
+    raw = spec.model_dump(exclude_none=True) if hasattr(spec, "model_dump") else dict(spec)
+    canon = canonicalize_filter(raw)
+    if not canon:
+        return None, False
+    if canon.get("quality_flag") is not None and canon["quality_flag"] not in ALLOWED_FLAG_KEYS:
+        if strict:
+            raise HTTPException(422, f"Unknown quality flag: {canon['quality_flag']}")
+        return None, True
+    if canon.get("score_field") is not None and canon["score_field"] not in SCORE_FIELDS:
+        if strict:
+            raise HTTPException(422, f"Unknown score field: {canon['score_field']}")
+        return None, True
+    if canon.get("source_video_id"):
+        from backend.models import Video
+
+        vid = await db.scalar(select(Video.id).where(
+            Video.id == str(canon["source_video_id"]), Video.dataset_id == dataset_id))
+        if vid is None:
+            if strict:
+                raise HTTPException(422, "The attached filter refers to a video that is no longer in this dataset.")
+            return None, True
+    if canon.get("look_for_run"):
+        from backend.models import LookForRun
+
+        rid = await db.scalar(select(LookForRun.id).where(
+            LookForRun.id == str(canon["look_for_run"]), LookForRun.dataset_id == dataset_id))
+        if rid is None:
+            if strict:
+                raise HTTPException(422, "The attached filter refers to a look-for run that is no longer in this dataset.")
+            return None, True
+    if canon.get("content_group"):
+        from backend.models.content_groups import ContentGroup, ContentGrouping
+
+        gid = await db.scalar(
+            select(ContentGroup.id)
+            .join(ContentGrouping, ContentGrouping.id == ContentGroup.grouping_id)
+            .where(ContentGroup.id == str(canon["content_group"]), ContentGrouping.dataset_id == dataset_id)
+        )
+        if gid is None:
+            if strict:
+                raise HTTPException(422, "The attached filter's content group was replaced by a regroup.")
+            return None, True
+    return canon, False
 
 
 # --- For the page ------------------------------------------------------------------------
@@ -268,26 +739,11 @@ async def chat_refs(db: AsyncSession, chat_id: str, dataset_id: str) -> dict:
                 select(Image.id, Image.filename).where(Image.id.in_(image_keys), Image.dataset_id == dataset_id)
             )).all()
         }
-    label_ids: set[str] = set()
-    for r in rows:
-        if r.kind == "filter" and (r.filter_spec or {}).get("label_filter"):
-            try:
-                label_ids.update(str(i) for i in json.loads(r.filter_spec["label_filter"]))
-            except (TypeError, ValueError):
-                pass
-    label_names: dict[str, str] = {}
-    if label_ids:
-        from backend.models import Label
-
-        label_names = dict((await db.execute(select(Label.id, Label.name).where(Label.id.in_(label_ids)))).all())
-    run_ids = {str(r.filter_spec["look_for_run"]) for r in rows
-               if r.kind == "filter" and (r.filter_spec or {}).get("look_for_run")}
-    run_phrases: dict[str, str] = {}
-    if run_ids:
-        from backend.models import LookForRun
-
-        run_phrases = dict((await db.execute(
-            select(LookForRun.id, LookForRun.phrase).where(LookForRun.id.in_(run_ids)))).all())
+    filter_specs = [r.filter_spec or {} for r in rows if r.kind == "filter"]
+    label_names, run_phrases, video_names, content_groups = (
+        await _lookup_filter_names(db, dataset_id, filter_specs)
+        if filter_specs else ({}, {}, {}, {})
+    )
     images, filters = [], []
     for r in rows:
         if r.kind == "image":
@@ -295,5 +751,12 @@ async def chat_refs(db: AsyncSession, chat_id: str, dataset_id: str) -> dict:
             images.append({"n": r.n, "image_id": r.key if known else None, "file_name": names.get(r.key)})
         elif r.kind == "filter":
             spec = r.filter_spec or {}
-            filters.append({"n": r.n, "spec": spec, "label": describe_filter(spec, label_names, run_phrases)})
+            cg_id = spec.get("content_group")
+            replaced = bool(cg_id and str(cg_id) not in content_groups)
+            filters.append({
+                "n": r.n,
+                "spec": spec,
+                "label": describe_filter(spec, label_names, run_phrases, video_names, content_groups),
+                "replaced": replaced,
+            })
     return {"images": images, "filters": filters}

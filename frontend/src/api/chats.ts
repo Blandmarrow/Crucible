@@ -238,6 +238,8 @@ export interface ChatMessage {
   content: string;
   /** The chat's image numbers attached to a user message, or null when none. */
   attachments?: number[] | null;
+  /** The chat's filter number attached to a user message, or null when none. */
+  attached_filter?: number | null;
   status: MessageStatus;
   error_kind: string | null;
   error_detail: string | null;
@@ -269,11 +271,12 @@ export interface ImageRef {
 }
 
 /** A filter number the chat gave out: the spec the gallery opens, and Crucible's own
- *  words for it. */
+ *  words for it. `replaced` is true when it names a content group replaced by a regroup. */
 export interface FilterRef {
   n: number;
   spec: FilterSpec;
   label: string;
+  replaced?: boolean;
 }
 
 export interface ChatRefs {
@@ -336,6 +339,11 @@ export interface ContextPreview {
   /** Attached ids left out because they are no longer images of the chat's dataset
    *  (deleted or moved since they were attached); the page takes them out of the draft. */
   dropped_images: string[];
+  /** True when the attached gallery filter referred to a deleted video/run or replaced
+   *  content group; the page clears it from the draft. */
+  dropped_filter?: boolean;
+  /** Disabled privacy categories whose words appear in the attached gallery filter. */
+  filter_privacy_warnings?: PrivacyCategory[];
 }
 
 export type ImagesReason = "no_provider" | "privacy" | "send_images" | "unchecked" | "failed";
@@ -360,8 +368,12 @@ export const chatsApi = {
   get: (chatId: string) => client.get<ChatDetail>(`/chats/${chatId}`).then((r) => r.data),
   update: (chatId: string, body: ChatUpdate) => client.patch<Chat>(`/chats/${chatId}`, body).then((r) => r.data),
   remove: (chatId: string) => client.delete(`/chats/${chatId}`),
-  preview: (chatId: string, draft: string, imageIds: string[], signal?: AbortSignal) =>
-    client.post<ContextPreview>(`/chats/${chatId}/preview-context`, { draft, image_ids: imageIds }, { signal }).then((r) => r.data),
+  preview: (chatId: string, draft: string, imageIds: string[], filterSpec?: FilterSpec | null, signal?: AbortSignal) =>
+    client.post<ContextPreview>(
+      `/chats/${chatId}/preview-context`,
+      { draft, image_ids: imageIds, ...(filterSpec ? { filter_spec: filterSpec } : {}) },
+      { signal },
+    ).then((r) => r.data),
   actOnProposal: (chatId: string, proposalId: number, action: "accept" | "reject" | "undo") =>
     client.post<Proposal>(`/chats/${chatId}/proposals/${proposalId}/${action}`).then((r) => r.data),
   actionPreview: (chatId: string, actionId: number) =>

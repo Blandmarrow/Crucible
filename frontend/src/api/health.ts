@@ -1,35 +1,12 @@
 import client from "./client";
-import type { ImageListParams } from "./images";
+import type { ImageFilterParams } from "./images";
 
 export type Severity = "error" | "warn" | "info";
 
-/** The images a finding is about: a closed subset of `ImageListParams`, sent to
- *  `GET /images/` as it is. Mirrors `backend/schemas/health.py::FilterSpec`. */
-export type FilterSpec = Partial<
-  Pick<
-    ImageListParams,
-    | "captioned"
-    | "search"
-    | "caption_tokens_min"
-    | "caption_tokens_max"
-    | "short_side_max"
-    | "quality_flag"
-    | "score_field"
-    | "score_is_null"
-    | "max_score_lt"
-    | "scores_stale"
-    | "license_missing"
-    | "in_rejects"
-    | "caption_match"
-    | "subfolder"
-    | "label_filter"
-    | "detection_label_exact"
-    | "look_for_run"
-    | "look_for_answer"
-    | "content_group"
-    | "content_typical"
-  >
->;
+/** The images a finding, tool or attached gallery filter is about: all 44 filter fields
+ *  of `ImageFilterParams`, sent to `GET /images/` as it is. Mirrors
+ *  `backend/schemas/health.py::FilterSpec`. */
+export type FilterSpec = Partial<Omit<ImageFilterParams, "dataset_id">>;
 
 export interface Dismissal {
   note_id: string;

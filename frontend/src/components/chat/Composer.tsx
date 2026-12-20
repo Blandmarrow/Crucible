@@ -1,13 +1,13 @@
 import { useId, useState } from "react";
-import type { Budget, ContextFit } from "../../api/chats";
+import { PRIVACY_LABELS, type Budget, type ContextFit, type PrivacyCategory } from "../../api/chats";
 import { imagesApi } from "../../api/images";
-import { MAX_ATTACHED } from "../../store/chatStore";
+import { MAX_ATTACHED, type AttachedFilter } from "../../store/chatStore";
 import ContextMeter from "./ContextMeter";
 
 /** The message box: Enter sends, Shift+Enter starts a new line. While a reply is
  *  being written, Send becomes Stop. Under it, the context meter, then the budget for a
  *  billed provider. The meter only warns: Send stays on whatever it says. */
-export default function Composer({ draft, onDraft, onSend, onStop, writing, stopping, canStop, canSend, blockedReason, budget, estimate, context, attached = [], onDetach, imagesNote = null }: {
+export default function Composer({ draft, onDraft, onSend, onStop, writing, stopping, canStop, canSend, blockedReason, budget, estimate, context, attached = [], onDetach, imagesNote = null, attachedFilter = null, onDetachFilter, filterPrivacyWarnings = [] }: {
   draft: string;
   onDraft: (v: string) => void;
   /** Resolves true when the message was accepted, so the box can clear. */
@@ -29,6 +29,11 @@ export default function Composer({ draft, onDraft, onSend, onStop, writing, stop
   onDetach?: (id: string) => void;
   /** Why the attached images would go as numbers only; null when they will be seen. */
   imagesNote?: string | null;
+  /** Gallery filter waiting to go with the next message. */
+  attachedFilter?: AttachedFilter | null;
+  onDetachFilter?: () => void;
+  /** Disabled privacy categories whose words appear in the attached gallery filter. */
+  filterPrivacyWarnings?: PrivacyCategory[];
 }) {
   const id = useId();
   const [sending, setSending] = useState(false);
@@ -70,6 +75,31 @@ export default function Composer({ draft, onDraft, onSend, onStop, writing, stop
       {attached.length > 0 && imagesNote && (
         <div data-testid="chat-attachments-note" style={{ fontSize: 11.5, color: "var(--fg-mute)" }}>
           Sent as numbers only: {imagesNote}
+        </div>
+      )}
+      {attachedFilter && (
+        <div data-testid="chat-attached-filter" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+          <span className="badge info" style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+            Filter: {attachedFilter.label}
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label="Remove attached filter"
+              onClick={() => onDetachFilter?.()}
+              style={{ width: 16, height: 16, fontSize: 13 }}
+            >
+              ×
+            </button>
+          </span>
+          {filterPrivacyWarnings.length > 0 && (
+            <span
+              data-testid="chat-filter-privacy-warning"
+              style={{ fontSize: 11.5, color: "var(--warn)" }}
+              title="This filter's description is sent with your message even though these privacy toggles are off"
+            >
+              Includes {filterPrivacyWarnings.map((c) => PRIVACY_LABELS[c]?.label ?? c).join(", ")} (off in this chat)
+            </span>
+          )}
         </div>
       )}
       <label htmlFor={id} className="sr-only">Message</label>

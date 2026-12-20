@@ -184,6 +184,20 @@ export default function ContextDialog({ chat, preview, loading, busy, provider, 
         </div>
       )}
 
+      {preview && (preview.filter_privacy_warnings?.length ?? 0) > 0 && (
+        <p
+          data-testid="context-filter-privacy-warning"
+          style={{ fontSize: 12, color: "var(--warn)", margin: "0 0 8px" }}
+        >
+          Your attached gallery filter names{" "}
+          <strong>
+            {preview.filter_privacy_warnings!.map((c) => PRIVACY_LABELS[c]?.label ?? c).join(", ")}
+          </strong>
+          , which is currently off in this chat. Its description is sent with your message like typed text;
+          remove the filter chip in the composer if you do not want to share it.
+        </p>
+      )}
+
       {preview && (
         <p style={{ fontSize: 12, color: "var(--fg-mute)", margin: "0 0 8px" }}>
           About {preview.manifest.estimated_tokens.toLocaleString()} tokens ({preview.manifest.total_chars.toLocaleString()} characters).

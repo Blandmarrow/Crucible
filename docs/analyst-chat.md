@@ -67,6 +67,15 @@ If any condition is off, the message box explains why. The analyst still receive
 
 When image access is enabled and the model has also passed **Check tool support**, the analyst can fetch images on its own—either by image number, a sample from a finding or filter, or a sample of the whole dataset. It views up to **4 images per lookup** and **8 per reply**, for that reply only. The tool call header above the reply lists which images it viewed; click any thumbnail to open it.
 
+## Attaching a gallery filter
+
+You can also send your current Gallery filter to the chat instead of attaching individual images:
+
+- Set any filters in the Gallery and click **Ask the analyst** on the filter row. The filter attaches as a removable chip above the message box and opens the chat beside the Gallery.
+- When you send your message, Crucible numbers the filter (like `[[filter:1]]`), includes its description and live match count in your message, and shows a clickable link chip inside your message bubble that reopens that exact filter in the Gallery.
+- If the filter mentions text from a privacy category currently turned off in this chat (for example, a subfolder name when **File names** is off), both the chip and **What gets sent** warn you before sending. Remove the chip if you do not want to share it.
+- If a content group referenced by an older filter chip was later replaced by a regroup, the chip marks itself as replaced instead of opening an unfiltered gallery.
+
 ## Suggested notes and actions
 
 Replies can attach cards proposing note edits, a new goal, target resolution, caption token limit, default license, finding dismissal, or dataset action. Nothing changes until you click **Accept** or **Confirm** → [Analyst Suggestions](analyst-suggestions.md).

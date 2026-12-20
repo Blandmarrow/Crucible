@@ -128,6 +128,9 @@ def _calls(first: str, filtered: str) -> list[tuple[str, dict]]:
         ("count_images", {"filter": {"subfolder": "SUBSENT"}}),
         ("count_images", {"filter": {"labels": ["labsent_LABEL"]}}),
         ("sample_captions", {"filter": {"detection_class": "DETSENT_class"}}),
+        # Part A widened filters gated on tags and sources.
+        ("count_images", {"filter": {"detection_label": "DETSENT"}}),
+        ("count_images", {"filter": {"licenses": ["other:LICSENT"]}}),
         ("sample_captions", {"limit": 2, "page": 2}),
         # Batch B3's views that name things.
         ("breakdown", {"by": "subfolder"}),
@@ -190,14 +193,16 @@ def test_each_schema_names_its_models_fields():
             n for n, f in tool.args.model_fields.items() if f.is_required()}, tool.name
         text = json.dumps(tool.parameters)
         assert "anyOf" not in text and '"null"' not in text, tool.name
-    # The model names labels and a detection class in words; `resolve_filter` makes them
-    # the builder's `label_filter` ids and `detection_label_exact`. A look-for run's keys
-    # are not offered at all: the model names a run by its filter number (batch G). Content
-    # groups are not offered either: they never reach the chat (batch H's ruling 16).
+    # The model names labels, a detection class and licenses in words; `resolve_filter`
+    # turns them into `label_filter`, `detection_label_exact` and `license_filter`. Nested
+    # `score_filters` and UUID-keyed filters (`source_video_id`, `look_for_*`, `content_*`)
+    # stay off `ToolFilter` — models use `[[filter:N]]` for those.
     assert set(TOOLS["sample_captions"].parameters["properties"]["filter"]["properties"]) == (
-        set(FilterSpec.model_fields) - {"label_filter", "detection_label_exact", "look_for_run", "look_for_answer",
-                                        "content_group", "content_typical"}
-        | {"labels", "detection_class"})
+        set(FilterSpec.model_fields) - {
+            "label_filter", "detection_label_exact", "license_filter", "score_filters",
+            "source_video_id", "look_for_run", "look_for_answer", "content_group", "content_typical",
+        }
+        | {"labels", "detection_class", "licenses"})
     # The filter's allowed values are the router's, which validates them.
     from backend.routers.images import _ALLOWED_SCORE_FIELDS
 
@@ -295,8 +300,10 @@ def test_no_tool_sends_a_disabled_category(tmp_path):
                         assert out.error and "does not share both" in text, (name, sorted(on))
                     elif "subfolder" in flt and "file_names" not in on:
                         assert out.error and "subfolder needs file names" in text, (name, sorted(on))
-                    elif {"labels", "detection_class"} & set(flt) and "tags" not in on:
+                    elif {"labels", "detection_class", "detection_label"} & set(flt) and "tags" not in on:
                         assert out.error and "need tags" in text, (name, sorted(on))
+                    elif "licenses" in flt and "sources" not in on:
+                        assert out.error and "need sources" in text, (name, sorted(on))
                     elif "file_name" in args and "file_names" not in on:
                         assert out.error and "file names" in text, (name, on)
                     else:
@@ -426,7 +433,7 @@ def test_bad_calls_get_errors_not_exceptions(tmp_path):
                 ("get_finding", {"finding_id": "nope"}, "No finding has the id"),
                 ("list_snapshots", {"limit": 0}, "limit"),
                 ("list_snapshots", {"limit": 5, "extra": 1}, "extra"),
-                ("sample_captions", {"finding_id": "low_resolution", "filter": {"captioned": True}}, "not both"),
+                ("sample_captions", {"finding_id": "low_resolution", "filter": {"captioned": True}}, "at most one"),
                 ("sample_captions", {"filter": {"quality_flag": "not_a_flag"}}, "refused"),
                 ("sample_captions", {"filter": {"made_up": 1}}, "made_up"),
                 ("compare_snapshot", {"version_id": "nope"}, "No snapshot of this dataset"),
@@ -776,5 +783,71 @@ def test_an_action_called_as_a_tool_is_told_how_to_write_it(tmp_path):
                 # Without the numbers, no action is offered: the plain answer.
                 out = await run_tool(db, dataset, "look_for", "{}", _privacy({"captions"}), chat_id="c")
                 assert "There is no tool called 'look_for'" in out.text
+
+    run(scenario())
+
+
+def test_widened_tool_filters_and_sample_captions_filter_number(tmp_path):
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds_id, _first, _f = await _seed(env)
+
+            # Format filter normalizes jpg -> JPEG; flat bounds work on count_images.
+            out = await _run(env, ds_id, "count_images", {"filter": {"format_filter": "png", "file_size_min": 0}}, ALL_ON)
+            assert not out.error and "5 images match" in out.text, out.text
+            out = await _run(env, ds_id, "count_images", {"filter": {"caption_words_min": 1, "label_missing": True}}, ALL_ON)
+            assert not out.error and "images match" in out.text, out.text
+            out = await _run(env, ds_id, "count_images", {"filter": {"detection_label": "DETSENT"}}, ALL_ON)
+            assert not out.error and "1 images match" in out.text, out.text
+            # detection_label requires tags privacy.
+            out = await _run(env, ds_id, "count_images", {"filter": {"detection_label": "DETSENT"}}, _privacy({"numbers"}))
+            assert out.error and "need tags" in out.text
+
+            # Vocabulary licenses need only numbers; custom other: licenses need sources.
+            out = await _run(env, ds_id, "count_images", {"filter": {"licenses": ["CC-BY-4.0"]}}, _privacy({"numbers"}))
+            assert not out.error, out.text
+            out = await _run(env, ds_id, "count_images", {"filter": {"licenses": ["other:LICSENT"]}}, _privacy({"numbers"}))
+            assert out.error and "need sources" in out.text
+            out = await _run(env, ds_id, "count_images", {"filter": {"licenses": ["other:LICSENT"]}},
+                             _privacy({"numbers", "sources"}))
+            assert not out.error and "5 images match" in out.text and "a custom license" in out.text
+            assert "LICSENT" not in out.text
+
+            # sample_captions(filter_number=N) reads captions from a numbered filter and obeys _stored_refusal.
+            chat_id = await _chat(env, ds_id)
+            async with env.Session() as db:
+                ds = await db.get(Dataset, ds_id)
+                k = await analyst_refs.number_filter(db, chat_id, {"captioned": True})
+                k_src = await analyst_refs.number_filter(db, chat_id, {"license_filter": '["other:LICSENT"]'})
+                await db.commit()
+                out = await run_tool(db, ds, "sample_captions", json.dumps({"filter_number": k, "limit": 2}),
+                                     ALL_ON, chat_id=chat_id)
+                assert not out.error and f"match [[filter:{k}]]" in out.text and "2 sampled" in out.text
+                # Missing filter number errors cleanly.
+                out = await run_tool(db, ds, "sample_captions", json.dumps({"filter_number": 999}),
+                                     ALL_ON, chat_id=chat_id)
+                assert out.error and "no filter 999" in out.text
+                # Stored custom-license filter is refused when sources is off.
+                out = await run_tool(db, ds, "sample_captions", json.dumps({"filter_number": k_src}),
+                                     _privacy({"numbers", "captions"}), chat_id=chat_id)
+                assert out.error and "needs sources" in out.text
+
+            # Disallowed / conflicting / invalid ToolFilter keys are rejected cleanly.
+            for bad in (
+                {"score_filters": '[{"field":"aesthetic_score","min":1}]'},
+                {"license_filter": '["CC-BY-4.0"]'},
+                {"source_video_id": "v1"},
+                {"detection_score_null": False},
+                {"detection_score_null": True, "detection_score_min": 0.5},
+                {"label_missing": True, "labels": ["LABSENT_label"]},
+                {"label_match": "all"},
+                {"quality_flag": ""},
+                {"score_field": ""},
+                {"format_filter": "   "},
+                {"licenses": ["other:"]},
+                {"licenses": ["   "]},
+            ):
+                out = await _run(env, ds_id, "count_images", {"filter": bad}, ALL_ON)
+                assert out.error, (bad, out.text)
 
     run(scenario())

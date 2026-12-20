@@ -33,8 +33,8 @@ A model that passes **Check tool support** can look up details on demand while a
 The analyst can look up:
 
 - Full details for a single finding, including dismissed findings.
-- Captions behind a finding or filter (20 at a time, paginated).
-- Exact image counts for a filter.
+- Captions behind a finding, a numbered filter from the chat, or a filter the model specifies (20 at a time, paginated).
+- Exact image counts for a filter—covering resolution, file size, megapixels, aspect ratio, format, score ranges, quality flags, caption length (tokens or words), labels (any, all, or unlabeled), detections (class, confidence, count, mask coverage), licenses, subfolders, rejects, and caption check status.
 - Full metadata for one image: dimensions, caption, scores, quality flags, edits, labels, detections, source, license, and generation prompts.
 - Tag counts, or tags matching a search term.
 - Counts grouped by subfolder, label, detected object, in-place edit, captioning model, or source video, plus images showing signs of AI generation (generator metadata or a synthetic license—a lower bound, since metadata is often stripped).
@@ -45,7 +45,7 @@ The analyst can look up:
 How tool lookups behave:
 
 - **Transparency**: Every lookup appears above the reply (for example, `Read captions for low_resolution`). Click it to inspect the exact data returned.
-- **Privacy rules**: The **What gets sent** toggles govern lookups too, and the dialog lists available lookups under **Enabled tools**. With **Captions** off, captions cannot be read. Text searches need both **Captions** and **File names**. Looking up an image by name or filtering by subfolder needs **File names**; filtering by label or detection needs **Tags**. Single-image lookups omit disabled fields and report what was withheld. With **Sources** off, source lookups still count built-in licenses but omit source names and custom license text.
+- **Privacy rules**: The **What gets sent** toggles govern lookups too, and the dialog lists available lookups under **Enabled tools**. With **Captions** off, captions cannot be read. Text searches need both **Captions** and **File names**. Looking up an image by name or filtering by subfolder needs **File names**; filtering by label or detection needs **Tags**; filtering by a custom license needs **Sources** (built-in licenses need only **Numbers**). Single-image lookups omit disabled fields and report what was withheld. With **Sources** off, source lookups still count built-in licenses but omit source names and custom license text. When you attach a gallery filter yourself, its description is sent with your message like typed text, with a warning in the composer and **What gets sent** if it names a disabled category.
 - **Limits**: Each reply can run up to 4 lookup steps (a few calls per step), and every step counts toward token budgets.
 - **Compatibility**: Models that have not passed **Check tool support** chat without tools. Models such as Gemini 2.5 Flash, Qwen 3.8 27B, and Qwen 4 35B-A3B pass the check.
 

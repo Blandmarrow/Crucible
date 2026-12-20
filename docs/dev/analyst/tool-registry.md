@@ -96,7 +96,7 @@ with the call's row ([refs.md](refs.md) § Written by tools, committed by the lo
 |---|---|---|---|---|
 | `list_snapshots` | `limit` ≤ 20 | numbers | `DatasetVersion` rows, the branch head (`health_service._baseline`) | id, date, image count, source, pinned, latest on the branch, findings recorded (numbers); name (identity label); description (identity) |
 | `get_finding` | `finding_id` | numbers | `health_service.find`, dismissed findings included | the finding's line and its count at the latest snapshot (numbers); the dismissal's date and count (numbers) and reason (notes); the tags in `tag_everywhere` and `tags_once` (tags) |
-| `sample_captions` | `finding_id`, or `filter` (a `ToolFilter`), or neither; `limit` ≤ 20; `page` | captions | the finding's `filter_spec` or the filter, through `_apply_image_filters`; a page of a stratified pick by caption length (`stratified_page`), seeded on the dataset and the filter | how many match, how many were picked and the page (numbers); each caption (captions) after its `[[image:N]]`, with its base file name (file_names label) |
+| `sample_captions` | `finding_id`, `filter_number`, or `filter` (a `ToolFilter`), or none; `limit` ≤ 20; `page` | captions | the finding's `filter_spec`, the chat's numbered filter (checked by `_stored_refusal`), or the filter, through `_apply_image_filters`; a page of a stratified pick by caption length (`stratified_page`), seeded on the dataset and the filter | how many match, how many were picked and the page (numbers); each caption (captions) after its `[[image:N]]`, with its base file name (file_names label) |
 | `count_images` | `filter` | numbers | the filter through `_apply_image_filters`, as `sample_captions` | the count and `[[filter:N]]` (numbers); `describe_filter`'s words, cleaned, since a `search` is the model's text (numbers) |
 | `get_image` | `image` (a number), or `file_name` (exact) | numbers | the image; its labels, detections by class, source video, resolved provenance | `[[image:N]]`, size, format, caption facts, the ten scores and `scores_stale`, quality flags, a duplicate's root by number, edits by op, the video time and shot, a licence from the vocabulary (numbers); `captioned_by`, cleaned (numbers); the file name, subfolder and video file name (file_names); the caption (captions); labels and detection classes (tags); source name and custom licence (sources); the prompt and negative prompt from `generation_metadata` (prompts) |
 | `view_images` | `images` (up to 4 numbers), or `filter_number`, or `finding_id`, or none; `limit` ≤ 4; `page` | numbers, images, and `vision` | the images by number (`resolve_image`), or a page of a fixed sample of the filter's, the finding's or the dataset's (`_sample_page`, shared with `sample_captions`) | how many match, how many shown and the page, each `[[image:N]]`, numbers past the reply's allowance (numbers); each file name (file_names label); each image (images, as an `ImageItem`) |
@@ -109,22 +109,28 @@ Notes on the choices:
 
 - **`list_snapshots` comes first and takes one optional `limit`** (default 10, at most 20),
   so the `{}` that the e2e suite's `[[fake:tool]]` sends to the first tool offered is valid.
-- **The model's filter is a `ToolFilter`, not a `FilterSpec`** (batch B2). It names
-  labels in words (`labels`, any case) and a detection class as `detection_class`, and
-  `resolve_filter` turns them into the builder's `label_filter` ids and
-  `detection_label_exact`; the raw keys are refused, so a model never sends an id. It
-  refuses four more keys: `look_for_run` and `look_for_answer`, since a run's answers go by
-  the filter number the chat gives them ([look-for.md](look-for.md)), and `content_group`
-  and `content_typical`, since content groups never reach the chat (batch H's ruling 16). Names
-  match by `casefold()` in Python, not SQLite's `lower()`, which folds ASCII only ("Ödland"
-  never matched itself), and a name that two labels share once folded keeps both. An
-  unknown name is answered, not refused, with the close names as `tags` items, so the
-  reply's manifest records the tags it was shown. A subfolder is normalized as stored
-  folders are (`utils._subfolder_parts`: separators, blanks, `.`) and refused with `..`. **The gate** (`_filter_refusal`) runs first: a subfolder needs file
-  names and a label or class needs tags, for the reason `search` needs both, below.
-  `count_images`'s line of words leaves those names out (`describe_filter` without
-  `label_names`), so a numbers line never carries a tag or a file name; the chip names
-  them ([refs.md](refs.md) § The filter's words).
+- **The model's filter is a flat `ToolFilter`, not the full 44-field `FilterSpec`**.
+  It exposes all simple flat gallery filters (`min_score`, `max_score`, `file_size_*`,
+  `mp_*`, `ar_*`, `format_filter`, `caption_words_*`, `detection_label`,
+  `detection_score_*`, `detection_count_*`, `mask_coverage_*`, `label_match`,
+  `label_missing`), plus word-named `labels`, `detection_class`, and `licenses` that
+  `resolve_filter` turns into `label_filter`, `detection_label_exact`, and
+  `license_filter`. It refuses the raw keys, nested `score_filters`, `source_video_id`,
+  `look_for_run`/`look_for_answer`, and `content_group`/`content_typical` — models use
+  `[[filter:N]]` (e.g. via `sample_captions(filter_number=N)` or
+  `view_images(filter_number=N)`) for those. Names match by `casefold()` in Python, not
+  SQLite's `lower()`, which folds ASCII only ("Ödland" never matched itself), and a name
+  that two labels share once folded keeps both. An unknown name is answered, not refused,
+  with the close names as `tags` items, so the reply's manifest records the tags it was
+  shown. A subfolder is normalized as stored folders are (`utils._subfolder_parts`:
+  separators, blanks, `.`) and refused with `..`; `format_filter` uppercases and maps
+  `"JPG"` → `"JPEG"`. **The gate** (`_filter_refusal` / `_stored_refusal`) runs first:
+  subfolder and `source_video_id` need `file_names`, labels and detection filters need
+  `tags`, custom `other:` licenses need `sources` (built-in `LICENSE_IDS` need only
+  `numbers`), and `search` needs both `file_names` and `captions`. `count_images`'s line of
+  words leaves those names out (`describe_filter` without `label_names`), so a numbers line
+  never carries a tag, custom license or file name; the chip names them
+  ([refs.md](refs.md) § The filter's words).
 - **`sample_captions` pages** (`stratified_page`). Each caption-length stratum is
   shuffled once, seeded on the dataset, the filter and the stratum, and page p takes the
   p-th of each: pages never repeat an image, every page still spans short and long
@@ -229,7 +235,7 @@ Notes on the choices:
 - **The sentinel test**: a dataset with a sentinel in every category (a snapshot's name
   and description, a dismissal reason, captions, tags, file names, a subfolder, source
   names and a custom license, a label, a detection class and generation prompts), and
-  twenty-nine tool calls under all 256 combinations of toggles. A tool needing an off category
+  thirty-one tool calls under all 256 combinations of toggles. A tool needing an off category
   is not offered and refuses to run. One that runs sends no disabled category's sentinel,
   no absolute path, and none of the source URL, attribution or raw metadata sentinels, and
   its `categories` are all on. With everything on, every sentinel arrives somewhere.

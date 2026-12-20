@@ -76,3 +76,39 @@ test('detail page: the button attaches the image to the chat beside', async ({ p
     await request.delete(`/api/v1/providers/${providerId}`)
   }
 })
+
+test('gallery: attach the active gallery filter to chat, preview, send, and round-trip', async ({ page, request }) => {
+  const { ds, providerId, chatId } = await setup(request, 2)
+  try {
+    await page.goto(`/datasets/${ds.id}/gallery`)
+    await page.getByLabel('Captions').selectOption('false')
+    await expect(page.getByTestId('ask-analyst-filter')).toBeVisible()
+    await page.getByTestId('ask-analyst-filter').click()
+
+    const panes = page.getByTestId('pane-leaf')
+    await expect(panes).toHaveCount(2)
+    const chat = panes.nth(1)
+    await expect(chat.getByTestId('chat-attached-filter')).toBeVisible()
+    await expect(chat.getByTestId('chat-attached-filter')).toContainText('Uncaptioned')
+
+    await chat.getByRole('button', { name: 'What gets sent' }).click()
+    const dialog = page.getByRole('dialog', { name: 'What gets sent' })
+    await expect(dialog.getByTestId('context-preview')).toContainText('Attached filter: [[filter:1]]')
+    await dialog.getByRole('button', { name: 'Close' }).click()
+
+    await chat.getByLabel('Message').fill('Why are these uncaptioned?')
+    await chat.getByRole('button', { name: 'Send' }).click()
+    await expect(chat.getByTestId('chat-attached-filter')).toHaveCount(0)
+    await expect(chat.getByTestId('chat-user-attached-filter')).toBeVisible()
+
+    await expect.poll(async () => {
+      const detail = await (await request.get(`/api/v1/chats/${chatId}`)).json()
+      const user = detail.messages.find((m: { role: string }) => m.role === 'user')
+      return user?.attached_filter ?? null
+    }, { timeout: 30_000 }).toBe(1)
+
+    await expect(chat.getByTestId('chat-user-attached-filter').getByTestId('filter-ref-1')).toBeVisible()
+  } finally {
+    await request.delete(`/api/v1/providers/${providerId}`)
+  }
+})

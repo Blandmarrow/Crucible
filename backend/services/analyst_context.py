@@ -263,6 +263,8 @@ class ContextBuild:
     # Every image gate open at the send (`analyst_images.image_gate`): `view_images` is
     # offered, and the reply's tools run under this, as they run under `privacy`.
     images_ok: bool = False
+    # Disabled privacy categories whose words appear in an attached gallery filter.
+    filter_privacy_warnings: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -536,13 +538,17 @@ def _default_license(value: str | None) -> str:
 LOOK_FOR_RUNS_SHOWN = 10
 
 
-async def _look_for_lines(db: AsyncSession, chat: Chat, assign: bool = True) -> list[str]:
+async def _look_for_lines(
+    db: AsyncSession, chat: Chat, assign: bool = True, *,
+    peeked: dict[str, int] | None = None, ahead: int = 0,
+) -> list[str]:
     """The look-for runs this chat's actions started (batch G2c), newest first, each with
     its counts and its yeses as a filter number the chat gives out here, so `add_label` or
     a tool can name them. Numbered in the build, as a tool numbers a filter: the send
     commits it with the reply; the preview (`assign` False) peeks at the number the send
-    would give instead, and writes nothing. The phrase and "not this" came from this chat,
-    but are cleaned like any text Crucible did not write.
+    would give instead, and writes nothing. `peeked` carries any filter already peeked
+    ahead of `_look_for_lines` (an attached `draft_filter`, which `_begin` numbers before
+    `build_context` runs) so preview order and deduplication match send exactly.
 
     A run is this chat's when the action that started it is a `look_for` row of this chat
     whose result names the run: `chat_action_id` has no foreign key and outlives a deleted
@@ -563,7 +569,7 @@ async def _look_for_lines(db: AsyncSession, chat: Chat, assign: bool = True) -> 
         .limit(LOOK_FOR_RUNS_SHOWN)
     )).scalars().all()
     lines = []
-    ahead = 0
+    seen = dict(peeked) if peeked else {}
     for run in runs:
         out = await run_out(db, run)
         what = f'"{_clean(run.phrase, 64)}"'
@@ -580,8 +586,13 @@ async def _look_for_lines(db: AsyncSession, chat: Chat, assign: bool = True) -> 
             if assign:
                 n = await analyst_refs.number_filter(db, chat.id, spec)
             else:
-                n, new = await analyst_refs.peek_filter(db, chat.id, spec, ahead)
-                ahead += new
+                key = analyst_refs.filter_key(spec)
+                if key in seen:
+                    n = seen[key]
+                else:
+                    n, new = await analyst_refs.peek_filter(db, chat.id, spec, ahead)
+                    seen[key] = n
+                    ahead += new
             line += f" Its yeses: [[filter:{n}]]."
         lines.append(line)
     return lines
@@ -1047,12 +1058,68 @@ async def _attachments(
     return lines, pixels, draft_line
 
 
+async def _filter_attachments(
+    db: AsyncSession, chat: Chat, rows: list[ChatMessage], draft_filter: dict | None,
+    privacy: dict[str, bool], *, draft_n: int | None = None,
+) -> tuple[dict[int, str], str, list[str], set[str]]:
+    """What attached gallery filters add to user messages: `[[filter:N]]`, Crucible's
+    description of the filter, and for pending/draft attachments the live matching count.
+    Pending and draft filters carry their full description like user-typed text (with
+    `warnings` flagging disabled categories and `exposed_cats` recorded on the manifest so
+    `_history` withholds later replies if privacy tightens). Earlier turns redact disabled
+    categories via `describe_filter_for_privacy` so tightening privacy or switching to a
+    billed provider never leaks DB-resolved dataset text."""
+    from backend.routers.images import _apply_image_filters
+    from backend.schemas.image import ImageFilterParams
+    from backend.services import analyst_refs
+
+    with_filter = [m for m in rows if m.role == "user" and m.attached_filter is not None]
+    if not with_filter and not draft_filter:
+        return {}, "", [], set()
+    replies = [m for m in rows if m.role == "assistant" and m.content.strip()
+               and m.status in ("complete", "partial", "cancelled")]
+    answered = max((m.seq for m in replies), default=-1)
+
+    async def _count(spec: dict) -> int:
+        params = ImageFilterParams(dataset_id=chat.dataset_id, **spec)
+        return int(await db.scalar(_apply_image_filters(select(func.count(Image.id)), params)) or 0)
+
+    lines: dict[int, str] = {}
+    exposed_cats: set[str] = set()
+    for m in with_filter:
+        n = int(m.attached_filter)
+        spec = await analyst_refs.resolve_filter(db, chat.id, n)
+        if spec is None:
+            continue
+        if m.seq > answered:
+            desc = _clean(await analyst_refs.describe_filter_for_db(db, chat.dataset_id, spec), 300)
+            cnt = await _count(spec)
+            lines[m.id] = f"Attached filter: [[filter:{n}]] ({desc}; {cnt} matching images)."
+            exposed_cats |= await analyst_refs.attached_filter_categories(db, chat.id, chat.dataset_id, spec)
+        else:
+            desc = _clean(await analyst_refs.describe_filter_for_privacy(
+                db, chat.id, chat.dataset_id, spec, privacy), 300)
+            lines[m.id] = f"Attached filter earlier: [[filter:{n}]] ({desc})."
+
+    draft_line = ""
+    warnings: list[str] = []
+    if draft_filter:
+        n = draft_n if draft_n is not None else (await analyst_refs.peek_filter(db, chat.id, draft_filter))[0]
+        desc = _clean(await analyst_refs.describe_filter_for_db(db, chat.dataset_id, draft_filter), 300)
+        cnt = await _count(draft_filter)
+        draft_line = f"Attached filter: [[filter:{n}]] ({desc}; {cnt} matching images)."
+        draft_cats = await analyst_refs.attached_filter_categories(db, chat.id, chat.dataset_id, draft_filter)
+        exposed_cats |= draft_cats
+        warnings = sorted(c for c in draft_cats if not privacy.get(c))
+    return lines, draft_line, warnings, exposed_cats
+
+
 # --- The one entry point -------------------------------------------------------------
 
 
 async def build_context(
     db: AsyncSession, chat: Chat, *, draft: str = "", window: int | None = None,
-    draft_images: list[str] = (), assign_numbers: bool = True,
+    draft_images: list[str] = (), draft_filter: dict | None = None, assign_numbers: bool = True,
 ) -> ContextBuild:
     """The messages the next send for `chat` would use, and the manifest of what they
     carry. `draft` is a message not yet stored (the preview's), with `draft_images` the
@@ -1091,13 +1158,28 @@ async def build_context(
     if privacy["notes"]:
         section, note_numbers = await _notes_section(db, ds)
         parts.sections.append(section)
+    # On a real send, `chat_runner._begin` numbers an attached filter *before*
+    # `build_context` runs `_look_for_lines`. Peek `draft_filter` first here too so
+    # preview numbers match send order and deduplicate identically.
+    draft_filter_n: int | None = None
+    peeked_filters: dict[str, int] = {}
+    peek_ahead = 0
+    if draft_filter and not assign_numbers:
+        from backend.services import analyst_refs
+
+        draft_filter_n, is_new = await analyst_refs.peek_filter(db, chat.id, draft_filter)
+        peeked_filters[analyst_refs.filter_key(draft_filter)] = draft_filter_n
+        peek_ahead = int(is_new)
+
     if privacy["numbers"]:
         # Late: `analyst_breakdown` builds its items from this module.
         from backend.services.analyst_breakdown import summary_line
 
+        lf_lines = await _look_for_lines(
+            db, chat, assign_numbers, peeked=peeked_filters, ahead=peek_ahead,
+        )
         parts.sections.append(_numbers_section(
-            ds, report, stats, await summary_line(db, ds),
-            await _look_for_lines(db, chat, assign_numbers)))
+            ds, report, stats, await summary_line(db, ds), lf_lines))
         # Last of all: it is there on the send after a change and gone on the next, so
         # anywhere earlier it would move everything behind it both times.
         delta = _delta_text(prev_reply, summary, image_count)
@@ -1150,6 +1232,13 @@ async def build_context(
     system = prompt + "\n\n# Context\n\n" + "\n\n".join(blocks)
 
     lines, pixels, draft_line = await _attachments(db, chat, gate, history_rows, draft_images, can_view=can_view)
+    filter_lines, draft_filter_line, filter_warnings, filter_cats = await _filter_attachments(
+        db, chat, history_rows, draft_filter, privacy, draft_n=draft_filter_n,
+    )
+    for mid, fline in filter_lines.items():
+        lines[mid] = f"{lines[mid]}\n{fline}" if mid in lines else fline
+    if draft_filter_line:
+        draft_line = f"{draft_line}\n{draft_filter_line}" if draft_line else draft_filter_line
     if provider is None:
         sizing = default_sizing()
         step_basis = sizing.history_chars
@@ -1209,6 +1298,11 @@ async def build_context(
         entry.items += s.items
     if pixels:
         categories["images"] = CategoryManifest(sent=True, items=len(pixels))
+    # Any category exposed by a pending/draft attached gallery filter is marked sent so
+    # `_sent_then` properly withholds the reply if privacy is tightened later.
+    for cat in filter_cats:
+        if cat in categories:
+            categories[cat].sent = True
     # The tool schemas travel with every request that offers them, so they count. An
     # image counts as `IMAGE_TOKENS`, not as characters.
     total_chars = sum(len(m.text()) for m in messages) + (len(json.dumps(tools)) if tools else 0)
@@ -1241,4 +1335,5 @@ async def build_context(
         tools=tools,
         sizing=sizing,
         images_ok=gate is None,
+        filter_privacy_warnings=filter_warnings,
     )

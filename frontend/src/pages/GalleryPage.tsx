@@ -1,7 +1,8 @@
 import { useState, useCallback, useEffect, useRef, useMemo, type CSSProperties, type ReactNode } from "react";
 import { ArrowRightFromLine, Copy, Edit2, Folder, FolderInput, MessageSquarePlus, Plus, Trash2 } from "lucide-react";
 import { usePaneDatasetId, usePaneGalleryFilter, usePaneGallerySourceVideo, usePaneGallerySubfolder } from "../hooks/usePaneDatasetId";
-import { decodeFilterLink, parseLabelIds, sanitizeFilterLink, type FilterLink } from "../utils/filterLink";
+import { useOpenChatBeside } from "../hooks/useOpenChatBeside";
+import { decodeFilterLink, parseLabelIds, parseLicenseIds, parseScoreFilters, sanitizeFilterLink, type FilterLink } from "../utils/filterLink";
 import { filterSpecParams, type FilterSpec } from "../api/health";
 import { useQuery, useMutation, useQueryClient, keepPreviousData } from "@tanstack/react-query";
 import toast from "react-hot-toast";
@@ -445,28 +446,46 @@ export default function GalleryPage() {
     const link = usableLink(linkedFilter);
     if (link) {
       const {
-        captioned, search: q, quality_flag, license_missing, subfolder, label_filter,
-        content_group, content_typical, ...rest
+        captioned, search: q, quality_flag, license_missing, license_filter, subfolder,
+        label_filter, label_match, label_missing, detection_label, score_filters,
+        source_video_id, content_group, content_typical, ...rest
       } = link.spec;
       const extra: FilterSpec = { ...rest };
-      // The licence select can say "missing" but not "has one".
+      // The licence select can say "missing" or a single license, not "has one" or multiple.
       if (license_missing === false) extra.license_missing = false;
+      const licIds = parseLicenseIds(license_filter);
+      if (licIds && licIds.length > 1) extra.license_filter = license_filter;
+      // The labels control can say "unlabeled", not "has at least one label".
+      if (label_missing === false) extra.label_missing = false;
+      const parsedScores = parseScoreFilters(score_filters);
       setCaptionedFilter(captioned ?? undefined);
       setSearchInput(q ?? "");
       setSearch(q ?? "");
       // `sanitizeFilterLink` admits only the select's own flags, so this always fits.
       setQualityFilter((quality_flag ?? "") as QualityFilter);
-      setLicenseFilter(license_missing === true ? MISSING_LICENSE : "");
+      setLicenseFilter(
+        license_missing === true ? MISSING_LICENSE
+        : licIds && licIds.length === 1 ? licIds[0]
+        : "",
+      );
       setLabelFilter(parseLabelIds(label_filter) ?? []);
-      setLabelMatch("any");
-      setLabelMissing(false);
-      setDetectionLabelInput("");
-      setDetectionLabel("");
-      setScoreFilters([]);
+      setLabelMatch(label_match ?? "any");
+      setLabelMissing(label_missing === true);
+      setDetectionLabelInput(detection_label ?? "");
+      setDetectionLabel(detection_label ?? "");
+      setScoreFilters(
+        parsedScores
+          ? parsedScores.map((f) => ({
+              field: f.field,
+              min: f.min !== undefined ? String(f.min) : "",
+              max: f.max !== undefined ? String(f.max) : "",
+            }))
+          : [],
+      );
       // Owned by the sidebar afterwards, like a `linkedSubfolder`; `appliedSubfolder` is left
       // alone so this never re-triggers that link.
       setActiveSubfolder(subfolder);
-      setFrameVideoId(undefined);
+      setFrameVideoId(source_video_id ?? undefined);
       setContentGroupId(content_group ?? "");
       setContentTypical(content_group && content_typical ? content_typical : "");
       setContentSort(content_group && content_typical === "least" ? "least" : "most");
@@ -893,10 +912,24 @@ export default function GalleryPage() {
     // Last, though its keys never overlap the controls' above (the apply block puts
     // those into their controls): a control's `undefined` must not erase a link key.
     ...(linkFilter ? filterSpecParams(linkFilter.spec) : {}),
-    // The one key both can hold (a link may carry `license_missing: false`): the
-    // License control, when it says "missing", must win over the chip's `false`.
-    ...(licenseFilter === MISSING_LICENSE ? { license_missing: true } : {}),
+    // Controls that cannot express `false` or multi-value lists must still override a chip
+    // when the user explicitly picks a value in the toolbar.
+    ...(licenseFilter === MISSING_LICENSE
+      ? { license_missing: true, license_filter: undefined }
+      : licenseFilter
+        ? { license_filter: JSON.stringify([licenseFilter]), license_missing: undefined }
+        : {}),
+    ...(labelMissing ? { label_missing: true } : {}),
   }), [datasetId, captionedFilter, search, qualityFilter, scoreFiltersParam, activeSubfolder, detectionLabel, licenseFilter, labelFilter, labelMatch, labelMissing, frameVideoId, contentGroupId, contentTypical, linkFilter]);
+
+  const openChatBeside = useOpenChatBeside();
+  const attachFilterToChat = useChatStore((s) => s.attachFilter);
+  const activeGalleryFilterSpec = useMemo<FilterSpec>(() => {
+    const rest: Record<string, unknown> = { ...filterParams };
+    delete rest.dataset_id;
+    return filterSpecParams(rest as FilterSpec);
+  }, [filterParams]);
+  const hasActiveFilterForAnalyst = Object.keys(activeGalleryFilterSpec).length > 0;
 
   const imagesQueryKey = useMemo(
     () => ["images", datasetId, page, pageSize, effectiveSort, effectiveOrder, captionedFilter, qualityFilter, search, scoreFiltersParam, activeSubfolder, detectionLabel, licenseFilter, labelFilter, labelMatch, labelMissing, frameVideoId, contentGroupId, contentTypical, linkFilter],
@@ -2250,6 +2283,40 @@ export default function GalleryPage() {
               style={{ whiteSpace: "nowrap" }}
             >
               Clear all
+            </button>
+          )}
+
+          {hasActiveFilterForAnalyst && datasetId && (
+            <button
+              className="btn ghost sm"
+              data-testid="ask-analyst-filter"
+              title="Attach the current gallery filter to the analyst chat"
+              onClick={() => {
+                const bits: string[] = [];
+                if (captionedFilter === true) bits.push("Captioned");
+                else if (captionedFilter === false) bits.push("Uncaptioned");
+                if (search) bits.push(`Search: "${search}"`);
+                if (activeSubfolder !== undefined) bits.push(activeSubfolder ? `Folder: ${activeSubfolder}` : "Top-level folder");
+                for (const k of FILTER_KEYS) {
+                  if (filterDefs[k].active) {
+                    for (const c of filterDefs[k].chips) bits.push(c.label);
+                  }
+                }
+                if (contentGroupId && contentTypical) {
+                  bits.push(
+                    contentTypical === "most"
+                      ? (activeContentGroup?.kind === "other" ? "Clearest 25%" : "Most typical 25%")
+                      : (activeContentGroup?.kind === "other" ? "Borderline 25%" : "Least typical 25%"),
+                  );
+                }
+                if (linkFilter) bits.push(linkFilter.label);
+                const label = bits.join(" · ") || "Gallery filter";
+                attachFilterToChat(datasetId, activeGalleryFilterSpec, label);
+                openChatBeside(datasetId);
+              }}
+              style={{ whiteSpace: "nowrap" }}
+            >
+              <MessageSquarePlus size={13} /> Ask the analyst
             </button>
           )}
         </div>

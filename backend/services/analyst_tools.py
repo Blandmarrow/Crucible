@@ -39,7 +39,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend import licenses
 from backend.models import Dataset, Image
 from backend.models.versioning import DatasetVersion
-from backend.schemas.health import FilterSpec
+from backend.schemas.health import SCORE_FIELDS, FilterSpec
 from backend.services import analyst_refs, health_service, version_service
 from backend.services.analyst_breakdown import VIEWS as _VIEWS
 from backend.services.analyst_images import VIEW_PER_CALL, VIEW_PER_REPLY
@@ -194,58 +194,119 @@ async def _get_finding(db: AsyncSession, ds: Dataset, args: GetFindingArgs, ctx:
 # --- sample_captions ---------------------------------------------------------------
 
 
-# The score columns a filter may name: `routers/images.py::_ALLOWED_SCORE_FIELDS`, kept
-# here so the schema can list them without importing the router at load.
-# `test_analyst_tools.py` checks the two sets match.
-SCORE_FIELDS = (
-    "aesthetic_score", "blur_score", "noise_score", "uniformity_score", "watermark_score",
-    "color_score", "saturation_score", "luminance_score", "style_similarity_score",
-)
 _BIG = 100_000
-
-
+_MAX_FILE_BYTES = 10**12
 LABELS_MAX = 20
+IMAGE_NUMBER_MAX = 1_000_000
+
+
+def _normalize_license_entry(raw: str) -> str:
+    """Normalize a license string the model wrote: canonical vocabulary id when it matches
+    (case/alias-insensitively), else the stripped string as given."""
+    s = raw.strip()
+    norm = licenses.normalize_license(s)
+    return norm if norm else s
+
+
+def _has_custom_license(raw_filter: str | None) -> bool:
+    if not raw_filter:
+        return False
+    try:
+        items = json.loads(raw_filter)
+    except (TypeError, ValueError):
+        return True
+    return any(isinstance(x, str) and (licenses.normalize_license(x) or x) not in licenses.LICENSE_IDS for x in items)
 
 
 class ToolFilter(FilterSpec):
-    """A `FilterSpec` as a model may send it: every number bounded and every string
-    capped, so a wild value is an error for the model, never an overflow in SQLite.
+    """A `FilterSpec` as a model may send it: flat, bounded numbers and capped strings, so
+    a wild value is an error for the model, never an overflow in SQLite.
 
-    Labels go by name (`labels`) and a detection class as `detection_class`, the words a
-    model has; `resolve_filter` turns them into `label_filter`'s ids and
-    `detection_label_exact`, which the model may not send itself."""
+    Labels go by name (`labels`), a detection class as `detection_class`, and licenses as
+    `licenses`; `resolve_filter` turns them into `label_filter`, `detection_label_exact`
+    and `license_filter`. Nested `score_filters` and UUID-keyed filters (`source_video_id`,
+    `look_for_run`, `content_group`) stay off `ToolFilter` — models use `[[filter:N]]`."""
     search: str | None = Field(default=None, min_length=1, max_length=200)
     # 500, the gallery link's own cap (`filterLink.ts`), so every stored filter opens.
     subfolder: str | None = Field(default=None, max_length=500)
     labels: list[Annotated[str, Field(min_length=1, max_length=64)]] | None = Field(
         default=None, min_length=1, max_length=LABELS_MAX)
     detection_class: str | None = Field(default=None, min_length=1, max_length=256)
+    licenses: list[Annotated[str, Field(min_length=1, max_length=120)]] | None = Field(
+        default=None, min_length=1, max_length=LABELS_MAX)
     caption_tokens_min: int | None = Field(default=None, ge=0, le=_BIG)
     caption_tokens_max: int | None = Field(default=None, ge=1, le=_BIG)
+    caption_words_min: int | None = Field(default=None, ge=0, le=_BIG)
+    caption_words_max: int | None = Field(default=None, ge=1, le=_BIG)
     short_side_max: int | None = Field(default=None, ge=1, le=_BIG)
-    quality_flag: str | None = Field(default=None, max_length=64)
-    score_field: str | None = Field(default=None, max_length=64)
+    file_size_min: int | None = Field(default=None, ge=0, le=_MAX_FILE_BYTES)
+    file_size_max: int | None = Field(default=None, ge=0, le=_MAX_FILE_BYTES)
+    mp_min: float | None = Field(default=None, ge=0, le=10_000, allow_inf_nan=False)
+    mp_max: float | None = Field(default=None, ge=0, le=10_000, allow_inf_nan=False)
+    ar_min: float | None = Field(default=None, gt=0, le=1_000, allow_inf_nan=False)
+    ar_max: float | None = Field(default=None, gt=0, le=1_000, allow_inf_nan=False)
+    format_filter: str | None = Field(default=None, min_length=1, max_length=16)
+    quality_flag: str | None = Field(default=None, min_length=1, max_length=64)
+    score_field: str | None = Field(default=None, min_length=1, max_length=64)
+    min_score: float | None = Field(default=None, ge=-_BIG, le=_BIG, allow_inf_nan=False)
+    max_score: float | None = Field(default=None, ge=-_BIG, le=_BIG, allow_inf_nan=False)
     max_score_lt: float | None = Field(default=None, ge=-_BIG, le=_BIG, allow_inf_nan=False)
+    detection_label: str | None = Field(default=None, min_length=1, max_length=256)
+    detection_score_min: float | None = Field(default=None, ge=0, le=1, allow_inf_nan=False)
+    detection_score_max: float | None = Field(default=None, ge=0, le=1, allow_inf_nan=False)
+    mask_coverage_min: float | None = Field(default=None, ge=0, le=1, allow_inf_nan=False)
+    mask_coverage_max: float | None = Field(default=None, ge=0, le=1, allow_inf_nan=False)
+    detection_count_min: int | None = Field(default=None, ge=0, le=10_000)
+    detection_count_max: int | None = Field(default=None, ge=0, le=10_000)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_disallowed_keys(cls, data):
+        if isinstance(data, dict):
+            if data.get("content_group") is not None or data.get("content_typical") is not None:
+                raise ValueError("content groups are not offered directly in ToolFilter; use a filter number")
+            if data.get("look_for_run") is not None or data.get("look_for_answer") is not None:
+                raise ValueError("a look-for run's images are named by their filter number")
+        return data
 
     @model_validator(mode="after")
     def _score_rules(self):
         # The filter builder acts on `score_is_null` only when true, and then ignores
-        # `max_score_lt`; refused here so the count, the gallery and `describe_filter`'s
-        # words all mean the same images.
+        # min/max bounds; refused here so count, gallery and `describe_filter` agree.
         if self.score_is_null is False:
             raise ValueError("score_is_null takes only true; leave it out for scored and unscored images alike")
-        if self.score_is_null and self.max_score_lt is not None:
-            raise ValueError("give score_is_null or max_score_lt, not both")
+        if self.score_is_null and (self.min_score is not None or self.max_score is not None
+                                   or self.max_score_lt is not None):
+            raise ValueError("give score_is_null or score bounds, not both")
+        if self.detection_score_null is False:
+            raise ValueError("detection_score_null takes only true")
+        if self.detection_score_null and (self.detection_score_min is not None
+                                          or self.detection_score_max is not None):
+            raise ValueError("give detection_score_null or detection score bounds, not both")
+        if self.label_missing is True and self.labels is not None:
+            raise ValueError("label_missing=true cannot be combined with labels")
+        if self.label_match is not None and self.labels is None:
+            raise ValueError("label_match requires labels")
+        if self.format_filter is not None and not self.format_filter.strip():
+            raise ValueError("format_filter cannot be blank")
+        if self.licenses is not None:
+            if any(not licenses.normalize_license(x) for x in self.licenses):
+                raise ValueError("licenses must contain non-empty valid license values")
         if self.label_filter is not None or self.detection_label_exact is not None:
             raise ValueError("name labels with labels and a detection class with detection_class")
+        if self.license_filter is not None:
+            raise ValueError("name licenses with licenses")
+        if self.score_filters is not None:
+            raise ValueError("use score_field with min_score/max_score/max_score_lt instead of score_filters")
+        if self.source_video_id is not None:
+            raise ValueError("source_video_id is not accepted directly; use a filter number")
         # A run's answers are named by the filter number the chat gives them, never by
         # the run's id (batch G).
         if self.look_for_run is not None or self.look_for_answer is not None:
             raise ValueError("a look-for run's images are named by their filter number")
-        # Content groups never reach the chat (batch H's ruling 16): a loose group would
-        # read as a fact there.
+        # Content groups are named by filter number, never by raw group id.
         if self.content_group is not None or self.content_typical is not None:
-            raise ValueError("content groups are not offered to the chat")
+            raise ValueError("content groups are not offered directly in ToolFilter; use a filter number")
         return self
 
 
@@ -255,13 +316,14 @@ PAGES_MAX = 1_000
 class SampleCaptionsArgs(_Args):
     finding_id: str | None = Field(default=None, min_length=1, max_length=64)
     filter: ToolFilter | None = None
+    filter_number: int | None = Field(default=None, ge=1, le=IMAGE_NUMBER_MAX)
     limit: int = Field(default=SAMPLE_MAX, ge=1, le=SAMPLE_MAX)
     page: int = Field(default=1, ge=1, le=PAGES_MAX)
 
     @model_validator(mode="after")
     def _one_scope(self):
-        if self.finding_id is not None and self.filter is not None:
-            raise ValueError("give finding_id or filter, not both")
+        if sum(x is not None for x in (self.finding_id, self.filter, self.filter_number)) > 1:
+            raise ValueError("give at most one of finding_id, filter, or filter_number")
         return self
 
 
@@ -280,8 +342,13 @@ def _filter_refusal(spec: ToolFilter | None, privacy: dict) -> str | None:
     # A subfolder is part of a file's path; label and class names are tags.
     if spec.subfolder is not None and not privacy.get("file_names"):
         return "subfolder needs file names, which this chat does not share. Use the other filters."
-    if (spec.labels is not None or spec.detection_class is not None) and not privacy.get("tags"):
-        return "labels and detection_class need tags, which this chat does not share. Use the other filters."
+    if (spec.labels is not None or spec.detection_class is not None or spec.detection_label is not None) \
+            and not privacy.get("tags"):
+        return ("labels, detection_class and detection_label need tags, which this chat does not share. "
+                "Use the other filters.")
+    if spec.licenses is not None and not privacy.get("sources"):
+        if any(_normalize_license_entry(x) not in licenses.LICENSE_IDS for x in spec.licenses):
+            return "custom licenses need sources, which this chat does not share. Use vocabulary license ids or other filters."
     return None
 
 
@@ -294,13 +361,16 @@ def _stored_refusal(stored: dict, privacy: dict) -> str | None:
     if stored.get("search") is not None and not (privacy.get("file_names") and privacy.get("captions")):
         return ("That filter searches captions and file names, and this chat no longer shares both. "
                 "Count a filter without search, and use its number.")
-    if stored.get("subfolder") is not None and not privacy.get("file_names"):
-        return ("That filter picks a subfolder, which needs file names, and this chat no longer shares them. "
-                "Count a filter without one, and use its number.")
-    if (stored.get("label_filter") is not None or stored.get("detection_label_exact") is not None) \
-            and not privacy.get("tags"):
-        return ("That filter picks labels or a detection class, which need tags, and this chat no longer "
-                "shares them. Count a filter without them, and use its number.")
+    if (stored.get("subfolder") is not None or stored.get("source_video_id")) and not privacy.get("file_names"):
+        return ("That filter picks a subfolder or source video, which needs file names, and this chat "
+                "does not share them. Count a filter without them, and use its number.")
+    if (stored.get("label_filter") is not None or stored.get("detection_label_exact") is not None
+            or stored.get("detection_label") is not None) and not privacy.get("tags"):
+        return ("That filter picks labels or a detection class, which need tags, and this chat does not "
+                "share them. Count a filter without them, and use its number.")
+    if _has_custom_license(stored.get("license_filter")) and not privacy.get("sources"):
+        return ("That filter picks a custom license, which needs sources, and this chat does not share them. "
+                "Count a filter without it, and use its number.")
     return None
 
 
@@ -308,21 +378,26 @@ async def resolve_filter(
     db: AsyncSession, spec: ToolFilter | None,
 ) -> tuple[FilterSpec | None, Outcome | None]:
     """The model's filter as a `FilterSpec` the filter builder takes: label names to ids,
-    the detection class to `detection_label_exact`, the subfolder normalized as stored
-    folders are (`utils._subfolder_parts`). Returns (spec, None), or (None, the outcome to
-    answer with instead). Call after `_filter_refusal`, so the categories an answer
-    carries are ones the chat shares. An unknown label is answered with items rather
-    than an error, so that a name it suggests counts as a tag the reply has seen."""
+    the detection class to `detection_label_exact`, licenses to canonical `license_filter`,
+    format normalized, and the subfolder normalized as stored folders are
+    (`utils._subfolder_parts`). Returns (spec, None), or (None, the outcome to answer
+    with instead). Call after `_filter_refusal`, so the categories an answer carries are
+    ones the chat shares."""
     from backend.models import Label
 
     if spec is None:
         return None, None
-    values = spec.model_dump(exclude_none=True, exclude={"labels", "detection_class"})
+    values = spec.model_dump(exclude_none=True, exclude={"labels", "detection_class", "licenses"})
     if spec.subfolder is not None:
         parts = _subfolder_parts(spec.subfolder)
         if ".." in parts:
             return None, _fail("The filter was refused: subfolder must not contain '..'.")
         values["subfolder"] = "/".join(parts)
+    if spec.format_filter is not None:
+        fmt = spec.format_filter.strip().upper()
+        if fmt == "JPG":
+            fmt = "JPEG"
+        values["format_filter"] = fmt
     if spec.labels is not None:
         # Matched in Python: SQLite's lower() folds ASCII only, so "Ödland" would never
         # match itself, and its unique index lets "Éclair" and "éclair" both exist; a
@@ -349,9 +424,16 @@ async def resolve_filter(
                 items.append(ContextItem("numbers", "Close names, which a filter may use:", own=True))
                 items += [ContextItem("tags", name) for name in near]
             return None, Outcome(items)
-        values["label_filter"] = json.dumps(sorted(ids))
+        values["label_filter"] = json.dumps(sorted(ids), separators=(",", ":"))
+    if values.get("label_match") == "any":
+        values.pop("label_match", None)
     if spec.detection_class is not None:
         values["detection_label_exact"] = spec.detection_class
+    if spec.licenses is not None:
+        cleaned = sorted({_normalize_license_entry(x) for x in spec.licenses if x.strip()})
+        if not cleaned:
+            return None, _fail("The filter was refused: licenses cannot be blank.")
+        values["license_filter"] = json.dumps(cleaned, separators=(",", ":"))
     return FilterSpec(**values), None
 
 
@@ -456,6 +538,15 @@ async def _sample_captions(db: AsyncSession, ds: Dataset, args: SampleCaptionsAr
         spec, scope, instead = await _finding_spec(db, ds, args.finding_id)
         if instead is not None:
             return instead
+    elif args.filter_number is not None:
+        stored = await analyst_refs.resolve_filter(db, ctx.chat_id, args.filter_number)
+        if stored is None:
+            return _fail(f"This chat has no filter {args.filter_number}. Use a [[filter:N]] number from this chat.")
+        refusal = _stored_refusal(stored, ctx.privacy)
+        if refusal:
+            return _fail(refusal)
+        spec = FilterSpec(**stored)
+        scope = f"[[filter:{args.filter_number}]]"
     elif spec is not None:
         scope = "the filter given"
         refusal = _filter_refusal(spec, ctx.privacy)
@@ -521,7 +612,6 @@ async def _count_images(db: AsyncSession, ds: Dataset, args: CountImagesArgs, ct
 
 # --- get_image -----------------------------------------------------------------------
 
-IMAGE_NUMBER_MAX = 1_000_000
 # Every score column, `nsfw_score` included (a filter cannot name it; a reader can).
 _SCORE_COLUMNS = (
     "aesthetic_score", "nsfw_score", "blur_score", "noise_score", "uniformity_score", "watermark_score",
@@ -979,26 +1069,71 @@ _FILTER_SCHEMA = _object({
                            "description": "Captions at least this many tokens long."},
     "caption_tokens_max": {"type": "integer", "minimum": 1, "maximum": _BIG,
                            "description": "Captions fewer than this many tokens long."},
+    "caption_words_min": {"type": "integer", "minimum": 0, "maximum": _BIG,
+                          "description": "Captions with at least this many words."},
+    "caption_words_max": {"type": "integer", "minimum": 1, "maximum": _BIG,
+                          "description": "Captions with fewer than this many words."},
     "short_side_max": {"type": "integer", "minimum": 1, "maximum": _BIG,
                        "description": "Images whose short side is below this many pixels."},
+    "file_size_min": {"type": "integer", "minimum": 0, "maximum": _MAX_FILE_BYTES,
+                      "description": "Minimum file size in bytes (inclusive)."},
+    "file_size_max": {"type": "integer", "minimum": 0, "maximum": _MAX_FILE_BYTES,
+                      "description": "Maximum file size in bytes (inclusive)."},
+    "mp_min": {"type": "number", "minimum": 0, "maximum": 10_000,
+               "description": "Minimum megapixels (inclusive)."},
+    "mp_max": {"type": "number", "minimum": 0, "maximum": 10_000,
+               "description": "Maximum megapixels (exclusive)."},
+    "ar_min": {"type": "number", "exclusiveMinimum": 0, "maximum": 1_000,
+               "description": "Minimum width/height aspect ratio (inclusive)."},
+    "ar_max": {"type": "number", "exclusiveMinimum": 0, "maximum": 1_000,
+               "description": "Maximum width/height aspect ratio (exclusive)."},
+    "format_filter": {"type": "string", "maxLength": 16,
+                      "description": "Image format, e.g. PNG, JPEG, WEBP."},
     "quality_flag": {"type": "string", "enum": sorted(ALLOWED_FLAG_KEYS),
                      "description": "Images with this quality flag set."},
     "score_field": {"type": "string", "enum": list(SCORE_FIELDS),
-                    "description": "The score that max_score_lt or score_is_null applies to (default aesthetic_score)."},
+                    "description": "Score column for min_score, max_score, max_score_lt or score_is_null (default aesthetic_score)."},
     "score_is_null": {"type": "boolean", "description": "true: images not yet scored on score_field."},
+    "min_score": {"type": "number", "minimum": -_BIG, "maximum": _BIG,
+                  "description": "Images whose score_field is at least this (inclusive)."},
+    "max_score": {"type": "number", "minimum": -_BIG, "maximum": _BIG,
+                  "description": "Images whose score_field is at most this (inclusive)."},
     "max_score_lt": {"type": "number", "minimum": -_BIG, "maximum": _BIG,
-                     "description": "Images whose score_field is below this."},
+                     "description": "Images whose score_field is below this (exclusive)."},
     "scores_stale": {"type": "boolean", "description": "true: images whose scores predate an edit."},
-    "license_missing": {"type": "boolean", "description": "true: images with no licence."},
+    "licenses": {"type": "array", "items": {"type": "string", "maxLength": 120}, "minItems": 1,
+                 "maxItems": LABELS_MAX,
+                 "description": "Effective license ids (e.g. CC-BY-4.0, owned, synthetic, or other:...)."},
+    "license_missing": {"type": "boolean", "description": "true: images with no licence; false: has one."},
     "in_rejects": {"type": "boolean",
                    "description": "true: only images filed under rejects/; false: leave them out."},
     "subfolder": {"type": "string", "maxLength": 500,
                   "description": "Images in this subfolder and every folder below it, exact case; \"\" is the "
                                  "top-level folder only."},
     "labels": {"type": "array", "items": {"type": "string", "maxLength": 64}, "minItems": 1,
-               "maxItems": LABELS_MAX, "description": "Images carrying any of these labels, by name."},
+               "maxItems": LABELS_MAX, "description": "Images carrying these labels, by name."},
+    "label_match": {"type": "string", "enum": ["any", "all"],
+                    "description": "With labels: match any (default) or all of them."},
+    "label_missing": {"type": "boolean",
+                      "description": "true: unlabeled images; false: images with at least one label."},
     "detection_class": {"type": "string", "maxLength": 256,
                         "description": "Images with a detection of exactly this class."},
+    "detection_label": {"type": "string", "maxLength": 256,
+                        "description": "Images with a detection class containing this text (case-insensitive)."},
+    "detection_score_min": {"type": "number", "minimum": 0, "maximum": 1,
+                            "description": "Minimum detection confidence score (0-1, inclusive)."},
+    "detection_score_max": {"type": "number", "minimum": 0, "maximum": 1,
+                            "description": "Maximum detection confidence score (0-1, exclusive)."},
+    "detection_score_null": {"type": "boolean",
+                             "description": "true: detections with no confidence score."},
+    "detection_count_min": {"type": "integer", "minimum": 0, "maximum": 10_000,
+                            "description": "Minimum number of detections on the image (inclusive)."},
+    "detection_count_max": {"type": "integer", "minimum": 0, "maximum": 10_000,
+                            "description": "Maximum number of detections on the image (inclusive)."},
+    "mask_coverage_min": {"type": "number", "minimum": 0, "maximum": 1,
+                          "description": "Minimum total mask area coverage (0-1, inclusive)."},
+    "mask_coverage_max": {"type": "number", "minimum": 0, "maximum": 1,
+                          "description": "Maximum total mask area coverage (0-1, exclusive)."},
     "caption_match": {"type": "string", "enum": list(CAPTION_MATCH_VALUES),
                       "description": "The caption check: no = a vision model said the caption does "
                                      "not match the image; unchecked = never checked; stale = the "
@@ -1027,10 +1162,13 @@ TOOLS: dict[str, Tool] = {t.name: t for t in (
     Tool(
         name="sample_captions",
         description="Read the captions of up to 20 images, spread across caption lengths: the images a finding "
-                    "is about (finding_id), the images a filter selects, or, with neither, the whole dataset.",
+                    "is about (finding_id), a numbered filter from this chat (filter_number), a filter you "
+                    "specify (filter), or, with none, the whole dataset.",
         parameters=_object({
             "finding_id": {"type": "string", "description": "A finding's id, as in [[finding:id]]."},
             "filter": _FILTER_SCHEMA,
+            "filter_number": {"type": "integer", "minimum": 1, "maximum": IMAGE_NUMBER_MAX,
+                              "description": "A filter's number, as in [[filter:N]] from this chat."},
             "limit": {**_LIMIT, "maximum": SAMPLE_MAX, "description": "How many (default 20)."},
             "page": {**_LIMIT, "maximum": PAGES_MAX,
                      "description": "Which page (default 1). The same call always gives the same images; a "

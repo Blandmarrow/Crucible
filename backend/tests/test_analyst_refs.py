@@ -142,7 +142,7 @@ def test_the_tools_number_what_they_show(tmp_path):
             assert {i["file_name"] for i in refs["images"]} == {"img_0.png", "img_1.png", "img_2.png"}
             assert refs["filters"] == [{
                 "n": 1, "spec": {"captioned": True, "short_side_max": 768},
-                "label": "captioned · short side under 768 px"}]
+                "label": "captioned · short side under 768 px", "replaced": False}]
 
     run(scenario())
 
@@ -158,3 +158,93 @@ def test_describe_filter_says_what_it_opens():
         "outside rejects/ · caption needs a check")
     # A key it does not know is shown as itself, never dropped.
     assert describe_filter({"made_up": 3}) == "made_up: 3"
+    # Widened fields: inclusive/exclusive bounds, label_match=all, custom license redaction, video, content group.
+    assert describe_filter({"file_size_min": 1024, "file_size_max": 2_097_152}) == "file size 1 KB–2 MB"
+    assert describe_filter({"mp_min": 1.0, "mp_max": 4.0}) == "megapixels ≥ 1 and < 4 MP"
+    assert describe_filter({"format_filter": "png", "label_missing": True}) == "format PNG · no labels"
+    assert describe_filter({"label_filter": '["a","b"]', "label_match": "all"}, {"a": "Cat", "b": "Night"}) == (
+        'labeled "Cat" and "Night"')
+    assert describe_filter({"license_filter": '["CC-BY-4.0","other:secret"]'}) == (
+        "license CC BY 4.0 or a custom license")
+    assert describe_filter({"license_filter": '["other:secret"]'}, {}) == "license secret"
+    assert describe_filter({"source_video_id": "v1"}, {}, video_names={"v1": "clip.mp4"}) == 'frames from "clip.mp4"'
+    assert describe_filter({"content_group": "g1", "content_typical": "most"}, {},
+                           content_groups={"g1": (0, "custom", "Portraits")}) == (
+        'most typical 25% of content group "Portraits"')
+    assert describe_filter({"content_group": "g_gone"}, {}, content_groups={}) == "a replaced content group"
+
+
+def test_attached_gallery_filter_preview_and_send(tmp_path, fake_llm):
+    """Attaching a gallery filter peeks its number on preview (writing no ChatRef rows),
+    reports privacy warnings for disabled categories, stores `attached_filter` on send,
+    and renders both pending and historical attachment lines."""
+    from backend.models import ChatRef, OpenAIProvider
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds_id, chat_id, _ids = await _setup(env)
+            async with env.Session() as db:
+                p = OpenAIProvider(name="local", base_url="http://localhost:9/v1", default_model="fake-1")
+                db.add(p)
+                await db.flush()
+                chat = await db.get(Chat, chat_id)
+                chat.provider_id = p.id
+                chat.model = "fake-1"
+                # Turn off file_names to exercise filter_privacy_warnings.
+                chat.privacy = {
+                    "numbers": True, "identity": True, "notes": True, "tags": True,
+                    "captions": True, "file_names": False, "sources": True, "prompts": True, "images": False,
+                }
+                await db.commit()
+
+            # Preview peeks [[filter:1]], writes 0 ChatRef rows, and flags file_names warning.
+            spec = {"subfolder": "portraits", "captioned": False}
+            r = await env.client.post(f"{API}/chats/{chat_id}/preview-context",
+                                      json={"draft": "Look at these", "filter_spec": spec})
+            assert r.status_code == 200, r.text
+            body = r.json()
+            assert body["dropped_filter"] is False
+            assert body["filter_privacy_warnings"] == ["file_names"]
+            user_msg = body["messages"][-1]["content"]
+            assert "Attached filter: [[filter:1]]" in user_msg
+            assert 'in "portraits" and below' in user_msg
+            async with env.Session() as db:
+                assert (await db.execute(select(ChatRef).where(ChatRef.chat_id == chat_id))).scalars().all() == []
+
+            # Preview drops a filter pointing at a missing/replaced content group without failing.
+            r = await env.client.post(f"{API}/chats/{chat_id}/preview-context",
+                                      json={"draft": "hi", "filter_spec": {"content_group": "missing-group"}})
+            assert r.status_code == 200 and r.json()["dropped_filter"] is True
+
+            # Send rejects a replaced content group with 422.
+            r = await env.client.post(f"{API}/chats/{chat_id}/messages",
+                                      json={"content": "hi", "filter_spec": {"content_group": "missing-group"}})
+            assert r.status_code == 422
+
+            # Send with valid filter stores attached_filter and numbers it once.
+            r = await env.client.post(f"{API}/chats/{chat_id}/messages",
+                                      json={"content": "Check these", "filter_spec": spec})
+            assert r.status_code == 200, r.text
+            detail = (await env.client.get(f"{API}/chats/{chat_id}")).json()
+            user_rows = [m for m in detail["messages"] if m["role"] == "user"]
+            assert len(user_rows) == 1 and user_rows[0]["attached_filter"] == 1
+            assert len(detail["refs"]["filters"]) == 1
+            assert detail["refs"]["filters"][0]["n"] == 1
+            assert detail["refs"]["filters"][0]["replaced"] is False
+
+            # Subsequent preview shows the earlier attachment line in history — and redacts
+            # disabled categories (file_names is off, so "portraits" is withheld in history!).
+            r = await env.client.post(f"{API}/chats/{chat_id}/preview-context", json={"draft": "Next question"})
+            assert r.status_code == 200
+            history_user = next(m["content"] for m in r.json()["messages"] if m["role"] == "user")
+            assert "Attached filter earlier: [[filter:1]]" in history_user
+            assert "portraits" not in history_user
+            assert "in the subfolder given" in history_user
+
+            # Reject invalid "other:" license and unbounded mp_min cleanly (422, never 400/500).
+            for bad_spec in ({"license_filter": '["other:"]'}, {"mp_min": 1e20}):
+                r = await env.client.post(f"{API}/chats/{chat_id}/preview-context",
+                                          json={"draft": "hi", "filter_spec": bad_spec})
+                assert r.status_code == 422, (bad_spec, r.status_code, r.text)
+
+    run(scenario())

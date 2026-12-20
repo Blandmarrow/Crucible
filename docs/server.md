@@ -2,18 +2,18 @@
 
 This page covers starting the Crucible server, changing its ports, restarting or shutting down from the app, and automatic startup database backups. For job progress in the top bar, the **Logs** page, and the rest of the workspace shell, see [Workspace](workspace.md).
 
-Available from: `manage start` in a terminal (or **Start** in `Crucible.bat`), and the restart/shutdown buttons at the right of the top bar.
+Available from: `manage start` in a terminal, double-clicking `Crucible.bat` on Windows (which opens the Crucible Launcher window), and the restart/shutdown buttons at the right of the top bar.
 
 ## Starting up
 
-Running `manage start` (`.\manage.ps1 start`, `./manage.sh start`, or **Start** in `Crucible.bat`) opens `http://localhost:8000` immediately while the server starts. Until the server responds, the tab displays an animated Crucible mark over "Starting Crucible…" and loads the app automatically as soon as it is ready. A first launch — or the first launch after an update — also builds the frontend and loads PyTorch, so taking a couple of minutes is normal; after one minute the page explains this and offers a manual **Reload now** button.
+Running `manage start` (`.\manage.ps1 start`, `./manage.sh start`, or clicking **Start Crucible** in the `Crucible.bat` Windows launcher) opens `http://localhost:8000` immediately while the server starts. Until the server responds, the tab displays an animated Crucible mark over "Starting Crucible…" and loads the app automatically as soon as it is ready. A first launch — or the first launch after an update — also builds the frontend (on Git installs) and loads PyTorch, so taking a couple of minutes is normal; after one minute the page explains this and offers a manual **Reload now** button.
 
 Only `start` opens the browser; `dev` leaves your browser untouched. Key startup options and behaviors:
 
 - **Headless / no browser** — set `CRUCIBLE_NO_BROWSER=1` (`CRUCIBLE_NO_BROWSER=1 ./manage.sh start`, or `$env:CRUCIBLE_NO_BROWSER=1` before `.\manage.ps1 start` on Windows) to skip opening a browser tab and placeholder page.
 - **Port already in use** — if another process (often an earlier Crucible instance) already holds port `8000`, the placeholder steps aside and no browser opens, so you see the server's own "address already in use" error.
 - **Use `localhost:8000`, not `0.0.0.0:8000`** — when LAN access is enabled, uvicorn prints `http://0.0.0.0:8000` in the terminal. Because `0.0.0.0` is a bind address and browsers treat it as a non-secure origin, Crucible automatically redirects `0.0.0.0` visits to `localhost` with the same port, path, and query.
-- **LAN access is off by default** — Crucible binds to localhost until you opt in with `start --lan` (`.\manage.ps1 start -Lan` on Windows) or `CRUCIBLE_HOST=0.0.0.0` in `.env`. The launcher prints the LAN URL and reminds you that Crucible has no login. See [Access from other devices](../README.md#access-from-other-devices-lan) for hostnames and security trade-offs.
+- **LAN access is off by default** — Crucible binds to localhost until you opt in with `start --lan` (`.\manage.ps1 start -Lan` or the **Allow LAN access** checkbox in `Crucible.bat` on Windows) or `CRUCIBLE_HOST=0.0.0.0` in `.env`. The launcher prints the LAN URL and reminds you that Crucible has no login. See [Access from other devices](../README.md#access-from-other-devices-lan) for hostnames and security trade-offs.
 - **Browsing over a LAN IP** — a LAN address (for example, `http://192.168.1.5:8000`) is also a non-secure origin and is not redirected. Crucible works normally there, using an automatic fallback for clipboard copy buttons.
 
 ## Changing the ports
@@ -38,7 +38,7 @@ Two buttons at the right of the top bar ask for confirmation before acting, and 
 
 Restart and shutdown behavior depends on how you launched Crucible:
 
-- **`manage start` (`manage.ps1 start`, `./manage.sh start`, `Crucible.bat`)** — runs the server inside a relaunch loop, so **Restart** brings the server back automatically and **Shut down** exits cleanly.
+- **`manage start` (`manage.ps1 start`, `./manage.sh start`, `Crucible.bat`)** — runs the server inside a relaunch loop, so **Restart** brings the server back automatically and **Shut down** exits cleanly. The Windows launcher window also provides **Restart server** and **Stop server** buttons (which call `/api/v1/restart` and `/api/v1/shutdown`), and closing the window while running asks before stopping the server cleanly.
 - **`manage dev`** — **Restart** reloads the backend via the dev reloader, and **Shut down** stops the backend only (the Vite dev server stays open until you press `Ctrl+C`). On Windows, `manage.ps1 dev` runs the backend in a minimized window titled **Crucible backend :8000** (or your custom port); pressing `Ctrl+C` in the main window closes both.
 - **Manual `uvicorn`** — if you started `uvicorn` manually, **Restart** stops the server and you must launch it again yourself.
 

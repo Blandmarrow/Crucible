@@ -54,15 +54,29 @@ Nothing else needs to be installed up front. Two kinds of features connect to an
 
 ## Installation
 
+### Option 1: Windows Portable Zip (easiest — no Git, Python, or Node.js required)
+
+1. Download **`Crucible-vX.Y.Z-windows-portable.zip`** from the [Releases](https://github.com/Blandmarrow/Crucible/releases/latest) page.
+2. Extract the folder anywhere on your PC (for example, `C:\Crucible`).
+3. Double-click **`Crucible.bat`**. The Crucible Launcher window opens.
+4. Review the checkboxes (Crucible core packages, GPU PyTorch, optional SAM 2 and SAM 3) and click **Install selected**. Nothing downloads until you agree.
+5. Once setup finishes, click **Start Crucible**.
+
+The portable folder bundles standalone Python 3.12 and the pre-built UI. To update later, open `Crucible.bat` and click **Update** — it checks GitHub Releases, verifies the download's SHA-256 checksum, and updates app files while leaving your datasets, database, `.env`, models, and `venv` untouched.
+
+### Option 2: Git install (Windows, Linux, macOS)
+
 ```bash
 git clone https://github.com/Blandmarrow/Crucible
 ```
 
-**Windows** — double-click `Crucible.bat` and choose **Setup**, or run directly:
+**Windows** — double-click **`Crucible.bat`** to use the graphical launcher (Setup, Start, Update, LAN toggle, Port, and live activity log), or run in PowerShell:
 
 ```powershell
 .\manage.ps1 setup
 ```
+
+*(Passing arguments like `Crucible.bat start` or `Crucible.bat --cli` runs `manage.ps1` directly in the console.)*
 
 **Linux / macOS**:
 
@@ -203,7 +217,7 @@ All three can also be set from **Settings → API Keys** once the app is running
 
 ## Usage
 
-**Windows** — double-click `Crucible.bat` and choose **Start**, or run:
+**Windows** — double-click **`Crucible.bat`** to open the Crucible Launcher window (Start, Stop, Restart, Update, Setup / Components, **Allow LAN access**, **Port**, version & update badge, and a collapsible activity log), or run from PowerShell:
 
 | Command | Effect |
 |---|---|

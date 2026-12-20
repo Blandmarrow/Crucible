@@ -1,34 +1,20 @@
 @echo off
 title Crucible
 
-echo.
-echo  ===  Crucible  ===
-echo.
-echo   1)  Setup    -  First-time install ^(creates venv, installs deps, builds frontend^)
-echo   2)  Start    -  Launch the app at http://localhost:8000
-echo   3)  Update   -  Pull latest changes and rebuild
-echo.
-set /p choice=  Enter choice [1-3]:
+REM If arguments are passed (e.g. "Crucible.bat start" or "Crucible.bat --cli"),
+REM run manage.ps1 directly in this console so scripted/CLI usage keeps working.
+if not "%~1"=="" goto cli
 
-if "%choice%"=="1" goto setup
-if "%choice%"=="2" goto start
-if "%choice%"=="3" goto update
-echo.
-echo  Invalid choice.
-pause
-exit /b 1
+REM Double-click: open the native Windows WPF launcher with no lingering CMD box.
+start "" powershell.exe -STA -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "%~dp0scripts\launcher.ps1"
+exit /b 0
 
-:setup
-powershell -ExecutionPolicy Bypass -NoProfile -File "%~dp0manage.ps1" setup
-pause
-exit /b
-
-:start
-powershell -ExecutionPolicy Bypass -NoProfile -File "%~dp0manage.ps1" start
+:cli
+if /I "%~1"=="--cli" (
+    powershell -ExecutionPolicy Bypass -NoProfile -File "%~dp0manage.ps1"
+    if %ERRORLEVEL% neq 0 pause
+    exit /b %ERRORLEVEL%
+)
+powershell -ExecutionPolicy Bypass -NoProfile -File "%~dp0manage.ps1" %*
 if %ERRORLEVEL% neq 0 pause
 exit /b %ERRORLEVEL%
-
-:update
-powershell -ExecutionPolicy Bypass -NoProfile -File "%~dp0manage.ps1" update
-pause
-exit /b

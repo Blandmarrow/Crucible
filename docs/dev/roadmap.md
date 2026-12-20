@@ -41,9 +41,12 @@ restates its stages.
      technical-only scoring runs without `torch`, plus `tokenColor()` in
      `tailwind.config.js` so `bg-accent/10`, `bg-accent/30`, and all CSS-variable token
      opacity utilities emit `color-mix()` CSS).
-   - Next up: Step 4b (**Easy install**: Pinokio script / portable Windows zip), then
-     Step 5 (**Cross-dataset duplicates**, #9, optional before launch or first post-launch
-     feature).
+   - Step 4b (**Windows GUI launcher & portable zip**) built on
+     `feat/windows-launcher-and-portable-zip` (shared PowerShell WPF launcher via
+     `Crucible.bat`, portable-mode `manage.ps1` + SHA-256 updater, automated
+     `release-portable.yml` builder); Pinokio parked in `roadmap-later.md`.
+   - Next up: Step 5 (**Cross-dataset duplicates**, #9, optional before launch or first
+     post-launch feature).
 2. **Split `docs/dev/gallery/drag-drop.md` or `docs/dev/analyst/sending.md` first** when
    next appending to either (`pending-splits.md`).
 3. **M7's Stage 3 stays open in Now**: dense features for prompt-free subject masks
@@ -217,9 +220,9 @@ Each line links the record that holds the full text.
 - Interactive guided walkthrough and optional tiny bundled sample dataset (follow-up after
   PR #281 and PR #282), parked by the user on 2026-12-19
   ([details](roadmap-later.md#in-app-onboarding-guide-and-per-feature-walkthroughs)).
-- Low-friction install (Pinokio script, portable release without Node.js or Git, and
-  Stability Matrix later); step 4b of the pre-advertising sequence
-  ([details](roadmap-later.md#low-friction-install-pinokio-script-and-portable-release)).
+- Additional low-friction install channels (Pinokio script, Stability Matrix, Docker);
+  Windows portable `.zip` and WPF GUI launcher built in Step 4b
+  ([details](roadmap-later.md#low-friction-install-pinokio-script-and-additional-channels)).
 
 ## Landed
 

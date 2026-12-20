@@ -259,13 +259,13 @@ async def by_objects(db: AsyncSession, image_id: str, dataset_id: str, limit: in
     ))).scalar() or 0
     by_image: dict[str, set[str]] = {}
     for chunk in chunked(labels):
-        res = await db.execute(_scan(
+        # Leave unpinned so SQLite can drive from `ix_detections_label` for selective labels.
+        res = await db.execute(
             select(Detection.image_id, Detection.label)
-            .select_from(Image)
-            .join(Detection, Detection.image_id == Image.id)
+            .join(Image, Image.id == Detection.image_id)
             .where(*filters, Detection.label.in_(chunk))
             .distinct()
-        ))
+        )
         for r in res.all():
             by_image.setdefault(r.image_id, set()).add(r.label)
     df: dict[str, int] = {}

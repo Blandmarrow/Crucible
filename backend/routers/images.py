@@ -438,21 +438,15 @@ def _apply_image_filters(q, f: ImageFilterParams):
     if f.caption_tokens_min is not None or f.caption_tokens_max is not None:
         # Token counts are persisted in Image.caption_token_count (kept in sync by the
         # caption_text listener), so filtering is plain SQL — min inclusive, max exclusive,
-        # empty caption = 0. Avoid wrapping the column in `coalesce()` when `min > 0` so
-        # SQLite can use `ix_images_dataset_caption_tokens` directly.
+        # empty caption = 0. Keep `coalesce()` so SQLite does not abandon the gallery's
+        # `ORDER BY` index (e.g. `ix_images_dataset_created_at`) for a range scan on
+        # `ix_images_dataset_caption_tokens` + full `TEMP B-TREE` sort (measured 43 ms vs
+        # 3.6 ms at 100k in Scale pass 2).
+        tc_expr = func.coalesce(Image.caption_token_count, 0)
         if f.caption_tokens_min is not None:
-            if f.caption_tokens_min > 0:
-                q = q.where(Image.caption_token_count >= f.caption_tokens_min)
-            else:
-                q = q.where(func.coalesce(Image.caption_token_count, 0) >= f.caption_tokens_min)
+            q = q.where(tc_expr >= f.caption_tokens_min)
         if f.caption_tokens_max is not None:
-            if f.caption_tokens_max > 0:
-                q = q.where(or_(
-                    Image.caption_token_count.is_(None),
-                    Image.caption_token_count < f.caption_tokens_max,
-                ))
-            else:
-                q = q.where(func.coalesce(Image.caption_token_count, 0) < f.caption_tokens_max)
+            q = q.where(tc_expr < f.caption_tokens_max)
 
     # License filter operates on the *effective* value — an image with NULL
     # license carries its dataset's default, so the filter must join and

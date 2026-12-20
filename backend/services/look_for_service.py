@@ -100,12 +100,13 @@ def order_rows(rows: list[tuple[str, bytes | None]], text_vec: np.ndarray | None
             else:
                 rest.append((image_id, None))
         dim = VECTOR_BYTES // 2
-        step = 8192
+        step = 2048
         for start in range(0, len(vec_ids), step):
             end = min(start + step, len(vec_ids))
             mat = np.frombuffer(b"".join(vec_blobs[start:end]), dtype=np.float16).reshape(end - start, dim)
             scores = mat.astype(np.float32) @ text_vec
             ranked.extend(zip(vec_ids[start:end], scores.tolist()))
+            vec_blobs[start:end] = [b""] * (end - start)
     ranked.sort(key=lambda r: (-r[1], r[0]))
     rest.sort(key=lambda r: _shuffle_key(seed, r[0]))
     return ranked + rest
@@ -453,27 +454,47 @@ async def runs_out(
     if not runs:
         return []
     run_ids = [r.id for r in runs]
-    # All runs in `list_runs` / `_look_for_lines` share a dataset, but grouping by
-    # (run_id, dataset_id) handles mixed lists cleanly too.
     dataset_ids = {r.dataset_id for r in runs}
-    count_rows = (await db.execute(
-        select(
-            LookForResult.run_id,
-            Image.dataset_id,
-            func.count(),
-            func.coalesce(func.sum(case((LookForResult.answer == "yes", 1), else_=0)), 0),
-            func.coalesce(func.sum(case((LookForResult.answer == "no", 1), else_=0)), 0),
-            func.coalesce(func.sum(case((LookForResult.answer == "failed", 1), else_=0)), 0),
-        )
-        .select_from(LookForResult)
-        .join(Image, Image.id == LookForResult.image_id)
-        .where(LookForResult.run_id.in_(run_ids), Image.dataset_id.in_(dataset_ids))
-        .group_by(LookForResult.run_id, Image.dataset_id)
-    )).all()
-    counts_map = {
-        (rid, ds_id): (int(tot), int(yes), int(no), int(failed))
-        for rid, ds_id, tot, yes, no, failed in count_rows
-    }
+    if len(dataset_ids) == 1:
+        # Single-dataset fast path (every caller today): GROUP BY `run_id` alone streams
+        # directly off `ix_look_for_results_run_rank` with zero `TEMP B-TREE`.
+        only_ds = next(iter(dataset_ids))
+        count_rows = (await db.execute(
+            select(
+                LookForResult.run_id,
+                func.count(),
+                func.coalesce(func.sum(case((LookForResult.answer == "yes", 1), else_=0)), 0),
+                func.coalesce(func.sum(case((LookForResult.answer == "no", 1), else_=0)), 0),
+                func.coalesce(func.sum(case((LookForResult.answer == "failed", 1), else_=0)), 0),
+            )
+            .select_from(LookForResult)
+            .join(Image, Image.id == LookForResult.image_id)
+            .where(LookForResult.run_id.in_(run_ids), Image.dataset_id == only_ds)
+            .group_by(LookForResult.run_id)
+        )).all()
+        counts_map = {
+            (rid, only_ds): (int(tot), int(yes), int(no), int(failed))
+            for rid, tot, yes, no, failed in count_rows
+        }
+    else:
+        count_rows = (await db.execute(
+            select(
+                LookForResult.run_id,
+                Image.dataset_id,
+                func.count(),
+                func.coalesce(func.sum(case((LookForResult.answer == "yes", 1), else_=0)), 0),
+                func.coalesce(func.sum(case((LookForResult.answer == "no", 1), else_=0)), 0),
+                func.coalesce(func.sum(case((LookForResult.answer == "failed", 1), else_=0)), 0),
+            )
+            .select_from(LookForResult)
+            .join(Image, Image.id == LookForResult.image_id)
+            .where(LookForResult.run_id.in_(run_ids), Image.dataset_id.in_(dataset_ids))
+            .group_by(LookForResult.run_id, Image.dataset_id)
+        )).all()
+        counts_map = {
+            (rid, ds_id): (int(tot), int(yes), int(no), int(failed))
+            for rid, ds_id, tot, yes, no, failed in count_rows
+        }
     running_ids = await _in_flight_run_ids(db, run_ids)
 
     out: list[LookForRunOut] = []

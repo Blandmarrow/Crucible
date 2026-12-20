@@ -2,9 +2,7 @@ import { test, expect } from '@playwright/test'
 import { createDatasetViaApi, pngBuffer, uploadViaApi } from './helpers'
 
 // The Quality page's GPU-free surface: its panels, the subfolder scope select,
-// and the duplicates query. "Run scoring" is never clicked — the scorers import
-// cv2/torch, which CI does not have, so a click here would fail the job body
-// rather than the page.
+// the duplicates query, and technical-only scoring (OpenCV, no torch).
 test('quality page renders its panels and scopes to a subfolder', async ({ page, request }) => {
   const ds = await createDatasetViaApi(request, `e2e-quality-${Date.now()}`)
   await uploadViaApi(request, ds.id, 'root.png')
@@ -120,4 +118,78 @@ test("score what's missing sends only_unscored and reports nothing left", async 
   await expect(page.getByText('Nothing left to score')).toBeVisible()
   expect(body).toMatchObject({ dataset_id: ds.id, only_unscored: true })
   expect(body).not.toHaveProperty('only_mismatched')
+})
+
+// Technical-only scoring runs OpenCV on CPU and must not import torch or
+// aesthetic_scorer. CI installs opencv-python-headless without torch, so this
+// exercises the real backend job end to end.
+test('technical-only scoring completes without torch and records technical scores', async ({ page, request }) => {
+  const ds = await createDatasetViaApi(request, `e2e-quality-tech-${Date.now()}`)
+  await uploadViaApi(request, ds.id, 'sample.png')
+
+  await page.goto(`/datasets/${ds.id}/quality`)
+  const scorer = (label: string) =>
+    page.locator('label').filter({ hasText: label }).getByRole('checkbox')
+  await scorer('Aesthetic score').uncheck()
+  await expect(scorer('Technical · OpenCV')).toBeChecked()
+
+  const scoreRes = page.waitForResponse(
+    (res) => res.url().includes('/api/v1/quality/score') && res.request().method() === 'POST',
+  )
+  await page.getByRole('button', { name: 'Run scoring' }).click()
+  const posted = await scoreRes
+  expect(posted.status()).toBe(200)
+  const { job_id: jobId } = await posted.json()
+  expect(jobId).toBeTruthy()
+
+  // Poll the real job row until terminal, then verify scores landed on the image.
+  await expect
+    .poll(
+      async () => {
+        const r = await request.get(`/api/v1/jobs/${jobId}`)
+        expect(r.status()).toBe(200)
+        return (await r.json()).status
+      },
+      { timeout: 30_000 },
+    )
+    .toBe('completed')
+
+  const listRes = await request.get('/api/v1/images/', { params: { dataset_id: ds.id } })
+  expect(listRes.status()).toBe(200)
+  const items = await listRes.json()
+  expect(items).toHaveLength(1)
+  expect(typeof items[0].blur_score).toBe('number')
+  expect(typeof items[0].luminance_score).toBe('number')
+  expect(items[0].aesthetic_score).toBeNull()
+})
+
+// CSS-variable colour tokens with Tailwind slash-opacity modifiers (bg-accent/10,
+// bg-accent/30) must emit real CSS via color-mix() rather than silently dropping.
+test('accent opacity utilities render visible backgrounds on selected rows and references', async ({ page, request }) => {
+  const ds = await createDatasetViaApi(request, `e2e-accent-tint-${Date.now()}`)
+  await uploadViaApi(request, ds.id, 'ref.png')
+  const listRes = await request.get('/api/v1/images/', { params: { dataset_id: ds.id } })
+  expect(listRes.status()).toBe(200)
+  const items = await listRes.json()
+  const imgId: string = items[0].id
+
+  // 1. StyleReferencePicker's bg-accent/30 overlay on a selected dataset reference.
+  await page.goto(`/datasets/${ds.id}/quality`)
+  await page.getByRole('button', { name: 'Expand style similarity' }).click()
+  const refBtn = page.getByRole('button', { name: 'ref.png' })
+  await expect(refBtn).toBeVisible()
+  await refBtn.click()
+  const overlay = refBtn.locator('div.bg-accent\\/30')
+  await expect(overlay).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+  await expect(overlay).not.toHaveCSS('background-color', 'rgb(16, 185, 129)')
+
+  // 2. ImageDetailPage's bg-accent/10 tint on the selected AI caption model row.
+  // Auto-retrying `toHaveCSS` avoids racing the row's 150 ms `transition-colors`.
+  await page.goto(`/datasets/${ds.id}/image/${imgId}`)
+  await page.getByRole('button', { name: /Generate with AI/ }).click()
+  const modelRow = page.getByRole('button', { name: /Florence-2-large/ })
+  await modelRow.click()
+  await expect(modelRow).toHaveAttribute('aria-pressed', 'true')
+  await expect(modelRow).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+  await expect(modelRow).not.toHaveCSS('background-color', 'rgb(16, 185, 129)')
 })

@@ -32,22 +32,18 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-20, Keyboard navigation #16 implemented)
+## Next session (updated 2026-12-20, Step 4 quick-win fixes implemented)
 
 1. **Continue the pre-advertising sequence (agreed 2026-12-20):**
-   - Step 1 (**Analyst expansion**, Parts A–C) merged to `main` in PR #283 (plus PR #284 for
-     tested-models docs).
-   - Step 2 (**Scale & performance pass 2**) merged to `main` in PR #285.
-   - Step 3 (**Keyboard navigation**, #16) is implemented on `feat/keyboard-navigation`
-     (global `--focus-ring` & `:focus-visible`, shared guards in `utils/keyboard.ts`,
-     `PaneContainer` keyboard focus tracking, 12 remaining bare modals migrated, 27
-     clickable elements made keyboard-reachable, File Browser & Gallery roving-tabindex
-     navigation, `g` page chords + `Backquote` (`§` / `` ` ``) split-pane cycling + `?`
-     shortcuts modal, `frontend/e2e/keyboard-nav.spec.ts`, and `docs/keyboard-shortcuts.md`
-     / `docs/dev/keyboard.md`); ready to merge.
-   - Next up: (4) **Easy install** (Pinokio / portable zip) + quick-win fixes
-     (technical-only scoring without torch, `bg-accent/10`), then (5) **Cross-dataset
-     duplicates** (#9, optional before launch or first post-launch feature).
+   - Steps 1–3 merged to `main`: **Analyst expansion** (PR #283, PR #284), **Scale &
+     performance pass 2** (PR #285), and **Keyboard navigation** (#16, PR #286).
+   - Step 4a (**Quick-win fixes**) landed (lazy `aesthetic_scorer` imports so
+     technical-only scoring runs without `torch`, plus `tokenColor()` in
+     `tailwind.config.js` so `bg-accent/10`, `bg-accent/30`, and all CSS-variable token
+     opacity utilities emit `color-mix()` CSS).
+   - Next up: Step 4b (**Easy install**: Pinokio script / portable Windows zip), then
+     Step 5 (**Cross-dataset duplicates**, #9, optional before launch or first post-launch
+     feature).
 2. **Split `docs/dev/gallery/drag-drop.md` or `docs/dev/analyst/sending.md` first** when
    next appending to either (`pending-splits.md`).
 3. **M7's Stage 3 stays open in Now**: dense features for prompt-free subject masks
@@ -208,12 +204,8 @@ Each line links the record that holds the full text.
 - An **Add to compare** tray, for "Compare with…" on the ComfyUI page and a third entry in
   the detail page's Compare menu
   ([details](roadmap-later.md#an-add-to-compare-tray)).
-- A technical-only scoring run still needs torch
-  ([details](roadmap-later.md#technical-only-scoring-still-needs-torch)).
 - No check stops a fixed Tailwind palette class or hard-coded colour from coming back
   ([details](roadmap-later.md#no-guard-against-fixed-palette-colours)).
-- `bg-accent/10`, the selected model row's tint, generates no CSS
-  ([details](roadmap-later.md#the-accent-tint-generates-no-css)).
 - Duplicates across datasets (issue #9), parked 2026-11-14; step 5 of the pre-advertising
   sequence (optional before launch or first post-launch feature)
   ([details](roadmap-later.md#duplicates-across-datasets)).
@@ -226,8 +218,8 @@ Each line links the record that holds the full text.
   PR #281 and PR #282), parked by the user on 2026-12-19
   ([details](roadmap-later.md#in-app-onboarding-guide-and-per-feature-walkthroughs)).
 - Low-friction install (Pinokio script, portable release without Node.js or Git, and
-  Stability Matrix later); step 4 of the pre-advertising sequence with quick-win polish
-  fixes ([details](roadmap-later.md#low-friction-install-pinokio-script-and-portable-release)).
+  Stability Matrix later); step 4b of the pre-advertising sequence
+  ([details](roadmap-later.md#low-friction-install-pinokio-script-and-portable-release)).
 
 ## Landed
 

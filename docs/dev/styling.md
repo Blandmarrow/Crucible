@@ -4,7 +4,7 @@ This file covers the frontend's visual layer plus the shared dialog layer: CSS c
 
 ### Design tokens and component classes
 
-Tailwind CSS v3 with two themes, dark (the default) and light (§ Two themes below). Color tokens are CSS custom properties defined in `index.css` (`:root { --bg, --surface-1/2/3, --accent, --line, --fg, --warn, --bad, --info }`) and aliased in `tailwind.config.js` so they can be used as Tailwind classes. Geist/Geist Mono fonts are loaded via Google Fonts in `index.html`. Reusable component classes are defined in `frontend/src/index.css` under `@layer components`:
+Tailwind CSS v3 with two themes, dark (the default) and light (§ Two themes below). Color tokens are CSS custom properties defined in `index.css` (`:root { --bg, --surface-1/2/3, --accent, --line, --fg, --warn, --bad, --info }`) and aliased in `tailwind.config.js` through `tokenColor()` so both solid classes (`bg-accent`, `text-fg`, … → bare `var(--...)`) and slash-opacity classes (`bg-accent/10`, `bg-accent/30`, … → `color-mix(in srgb, var(--...) N%, transparent)`) emit real CSS across both themes without duplicating tokens into `--*-rgb` triplets (Tailwind v3 silently drops `/N` modifiers on bare `var(--...)` strings). Geist/Geist Mono fonts are loaded via Google Fonts in `index.html`. Reusable component classes are defined in `frontend/src/index.css` under `@layer components`:
 
 | Class | Purpose |
 |---|---|

@@ -234,10 +234,10 @@ test('a pane can label its image, and delete it', async ({ page, request }) => {
 })
 
 test('a duplicate group opened from the Quality page keeps one and deletes the rest', async ({ page, request }) => {
-  // The group is staged, not scanned: a scoring run imports torch (the aesthetic
-  // scorer is imported whatever the boxes say), and CI's e2e has none. The
-  // Quality page's group list and the duplicate flags on Compare's rows are
-  // answered as a Technical scan would write them; the resolve itself is real.
+  // The group is staged directly rather than running a full Technical scan so
+  // this spec stays focused on Compare's duplicate resolution flow; the Quality
+  // page's group list and duplicate flags are answered as a Technical scan
+  // would write them, and the resolve itself is real.
   const { ds } = await seedThree(request, 'compare-dups')
   const rows: { id: string; filename: string; updated_at: string }[] =
     await (await request.get('/api/v1/images/', { params: { dataset_id: ds.id, limit: '10' } })).json()

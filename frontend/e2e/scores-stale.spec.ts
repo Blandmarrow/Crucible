@@ -10,13 +10,8 @@ import { createDatasetViaApi, uploadViaApi } from './helpers'
 // gallery badge, the detail chip and the export warning ("edited in place after
 // being scored") were all appearing on rows with no scores and no flags.
 //
-// **The positive case — an edit on a *scored* image — is deliberately absent,
-// and cannot be restored here.** No HTTP surface can write a score: there is no
-// `PATCH /images/{id}` and no score field on any input schema, so only the
-// copy/restore paths ever carry pre-existing scores; and `POST /quality/score`
-// imports the aesthetic scorer at job start, which needs torch, which the e2e
-// runner does not have. Both halves of the positive journey live in
-// `backend/tests/test_scores_stale.py`, driven with stubbed scorers.
+// Both halves of the positive journey (an edit on a *scored* image, plus
+// clearing on re-score) live in `backend/tests/test_scores_stale.py`.
 //
 // The in-place rewrite is driven with a batch resize, the one such path with no
 // ML dependency at all — its crop/LUT/upscale/re-extract siblings need torch or

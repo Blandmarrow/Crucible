@@ -26,6 +26,8 @@ Thumbs.db
 .restart
 backend/_dev_reload_trigger.py
 .splash-ready
+.update-staging/
+dist/
 *.egg-info/
 .pytest_cache/
 alembic/__pycache__/

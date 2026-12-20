@@ -103,19 +103,26 @@ and that breaks when controls move, the work splits into two stages:
   guided walkthrough built on top of it, so new users can try the full flow before importing
   their own images.
 
-## Low-friction install (Pinokio script and portable release)
+## Low-friction install (Pinokio script and additional channels)
 
-Parked by the user on 2026-12-19 and queued as step 4b of the pre-advertising sequence
-(2026-12-20) to remove the current setup barrier (Git, Python venv, CUDA PyTorch prompt,
-and Node 20.19+/22.12+).
+Parked by the user on 2026-12-19; the **portable Windows `.zip`** and shared Windows WPF
+GUI launcher (`Crucible.bat` → `scripts/launcher.ps1`, `scripts/build_portable.py`,
+`.github/workflows/release-portable.yml`) were split out and built as Step 4b on
+2026-12-20, while Pinokio and other channels stay parked here:
 
-- **Pinokio script (`pinokio.json`):** Low barrier to publish (no core PR gate), gives
-  one-click installs across Windows/macOS/Linux and directory discovery with no code-signing
-  cost.
-- **Portable GitHub release archive (`.zip`/`.7z`):** Bundles portable Python and the
-  pre-built `frontend/dist` assets so Windows users can unzip and run `Crucible.bat`
-  without installing Node.js or Git, and without paying for a code-signed `.exe` installer
-  to avoid Windows SmartScreen warnings.
+- **Pinokio script (parked 2026-12-20, researched):** Gives one-click installs across
+  Windows, macOS, and Linux using a tiny separate wrapper GitHub repo (e.g.
+  `Blandmarrow/crucible-pinokio`) holding `pinokio.js`, `install.js`, `torch.js`,
+  `start.js`, `update.js`, and `icon.png` that clones `Blandmarrow/Crucible` into `app/`.
+  Three sharing tiers: (1) direct URL install via Pinokio's *Download from URL* (no
+  Pinokio account needed); (2) community listing on the `pinokio.co` Registry (free
+  account, repo stays owned by us); (3) official *Verified / Featured* Discover badge
+  (requires verification via `@cocktailpeanut`, joining the `pinokiofactory` GitHub org,
+  and transferring/freezing only the small wrapper repo there — never the main Crucible
+  repo). Policies to note: Pinokio's `Bluefairy` guard enforces a ~72-hour minimum release
+  age on `npm`/`uv`/`bun` packages, scripts must stay inside their app folder, and
+  `CRUCIBLE_ALLOWED_HOSTS` should be checked if Pinokio proxies through a custom local
+  hostname.
 - **Later options:** A **Stability Matrix** package PR (curated C# repo, good fit once
   Crucible has broader adoption) or a **Docker** image for Linux/macOS and studio setups.
   If a standalone `.exe` is ever desired, free signing options to look at are SignPath.io

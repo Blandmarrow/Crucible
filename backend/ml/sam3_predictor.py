@@ -350,9 +350,35 @@ def _disable_pin_memory_off_cuda() -> None:
     logger.info("SAM3: CUDA unavailable — Tensor.pin_memory patched to no-op")
 
 
+def _ensure_torch_jit_script() -> None:
+    """Provide a no-op torch.jit.script on PyTorch >=2.16 where it was removed.
+
+    Upstream sam3 still decorates helpers in sam3/model/box_ops.py with
+    @torch.jit.script (and calls torch.jit.script on transforms). Returning the
+    target unchanged runs those functions eagerly in Python. Leaves torch.jit
+    untouched on PyTorch versions that still ship torch.jit.script.
+    """
+    import torch
+
+    if hasattr(torch.jit, "script"):
+        return
+
+    def _passthrough(obj=None, *args, **kwargs):
+        if obj is None:
+            return lambda fn: fn
+        return obj
+
+    torch.jit.script = _passthrough  # type: ignore[attr-defined]
+    logger.info(
+        "SAM3: torch.jit.script absent (PyTorch %s) — shimmed to eager pass-through",
+        torch.__version__,
+    )
+
+
 def _load_sam3_sync(job_id=None, loop=None, dataset_id=None):
     """Build the SAM3 image model, load the safetensors checkpoint, wrap in Sam3Processor."""
     from safetensors.torch import load_file
+    _ensure_torch_jit_script()
     try:
         from sam3.model_builder import build_sam3_image_model
         from sam3.model.sam3_image_processor import Sam3Processor

@@ -1,7 +1,18 @@
 # Third-party notices
 
-Crucible's own licence is in `LICENSE`. This file credits third-party data the app can
-download and use.
+Crucible's own licence is in `LICENSE`. This file credits third-party software and data
+redistributed with Crucible releases or downloaded by the app.
+
+## Bundled Python runtime (Windows portable zip)
+
+The Windows portable release (`Crucible-vX.Y.Z-windows-portable.zip`) bundles a
+standalone CPython 3.12 runtime under `python/`, built by
+[astral-sh/python-build-standalone](https://github.com/astral-sh/python-build-standalone).
+
+- **CPython** is copyright (c) Python Software Foundation and licensed under the
+  [Python Software Foundation License Version 2](https://docs.python.org/3/license.html).
+- The full CPython licence and third-party library notices are included inside the
+  portable zip at `python/LICENSE.txt`.
 
 ## Open English WordNet (synonym suggestions)
 

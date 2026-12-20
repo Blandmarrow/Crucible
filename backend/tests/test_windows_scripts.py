@@ -1,0 +1,451 @@
+"""Structural guards for Windows PowerShell & batch launcher scripts.
+
+Windows PowerShell 5.1 reads UTF-8 `.ps1` files without a BOM as Windows-1252,
+so non-ASCII punctuation (em dashes, curly quotes, ellipses) silently corrupts
+string literals (docs/dev/environment-setup.md). This test runs on every
+platform (including Linux CI) to block non-ASCII bytes before merge, and on
+Windows also runs PowerShell's AST parser over both `.ps1` files.
+"""
+from __future__ import annotations
+
+import re
+import socket
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent.parent
+WINDOWS_SCRIPTS = (
+    ROOT / "manage.ps1",
+    ROOT / "scripts" / "launcher.ps1",
+    ROOT / "Crucible.bat",
+)
+
+
+@pytest.mark.parametrize("script_path", WINDOWS_SCRIPTS, ids=lambda p: p.name)
+def test_windows_script_is_pure_ascii(script_path: Path) -> None:
+    data = script_path.read_bytes()
+    # A leading UTF-8 BOM is safe for PowerShell 5.1; enforce pure 7-bit ASCII
+    # on the file body so no non-ASCII byte can break Windows-1252 parsing.
+    if data.startswith(b"\xef\xbb\xbf"):
+        data = data[3:]
+    bad = [
+        (idx, b)
+        for idx, b in enumerate(data)
+        if b > 0x7F
+    ]
+    if bad:
+        first_offset = bad[0][0]
+        line_no = data[:first_offset].count(b"\n") + 1
+        pytest.fail(
+            f"{script_path.relative_to(ROOT)} contains {len(bad)} non-ASCII byte(s) "
+            f"(first at line {line_no}); Windows PowerShell 5.1 misreads UTF-8 without BOM."
+        )
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows PowerShell AST parse check")
+@pytest.mark.parametrize("ps_file", [ROOT / "manage.ps1", ROOT / "scripts" / "launcher.ps1"], ids=lambda p: p.name)
+def test_powershell_scripts_parse_cleanly(ps_file: Path) -> None:
+    escaped = str(ps_file).replace("'", "''")
+    cmd = (
+        "$t=$null; $e=$null; "
+        f"[void][System.Management.Automation.Language.Parser]::ParseFile('{escaped}', [ref]$t, [ref]$e); "
+        "if ($e.Count) { $e | ForEach-Object { Write-Error ($_.Extent.StartLineNumber.ToString() + ': ' + $_.Message) }; exit 1 }"
+    )
+    res = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-Command", cmd],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert res.returncode == 0, f"PowerShell parse error in {ps_file.name}:\n{res.stderr}\n{res.stdout}"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows WPF launcher headless self-test")
+def test_launcher_selftest_loads_xaml() -> None:
+    res = subprocess.run(
+        [
+            "powershell.exe",
+            "-STA",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            str(ROOT / "scripts" / "launcher.ps1"),
+            "-SelfTest",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert res.returncode == 0, f"launcher.ps1 -SelfTest failed:\n{res.stderr}\n{res.stdout}"
+    assert "SELF_TEST_OK" in res.stdout
+
+
+def _extract_launcher_csharp() -> str:
+    text = (ROOT / "scripts" / "launcher.ps1").read_text(encoding="ascii")
+    m = re.search(r'Add-Type\s+-TypeDefinition\s+@"\r?\n(.*?)\r?\n"@', text, re.S)
+    assert m is not None, "Could not locate C# Add-Type block in scripts/launcher.ps1"
+    return m.group(1)
+
+
+def test_launcher_has_no_powershell_task_run_delegates() -> None:
+    """PowerShell 5.1 scriptblocks cast to [Action] inside Task::Run fail silently
+    on ThreadPool threads ('There is no Runspace available to run scripts in this
+    thread'). Background work must live inside the C# CrucibleLauncher types."""
+    text = (ROOT / "scripts" / "launcher.ps1").read_text(encoding="ascii")
+    # Strip the embedded C# Add-Type block so we only scan PowerShell code.
+    ps_only = re.sub(r'Add-Type\s+-TypeDefinition\s+@"\r?\n.*?\r?\n"@', "", text, flags=re.S)
+    assert "Task]::Run" not in ps_only, (
+        "scripts/launcher.ps1 calls [Task]::Run from PowerShell; move background work "
+        "into C# CrucibleLauncher so PowerShell 5.1 ThreadPool threads never throw."
+    )
+
+
+def _pick_free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows C# ProcessRunner stop/restart test")
+def test_launcher_process_runner_stop_and_restart(tmp_path: Path) -> None:
+    cs_file = tmp_path / "runner.cs"
+    cs_file.write_text(_extract_launcher_csharp(), encoding="ascii")
+
+    # Fake backend replicating backend/main.py's Windows shutdown/restart behavior:
+    # touches sentinel and terminates itself immediately via os.kill(pid, SIGTERM),
+    # which drops the TCP socket before the HTTP 204 flushes on Windows.
+    fake_server = tmp_path / "fake_server.py"
+    fake_server.write_text(
+        "import os, signal, sys, threading\n"
+        "from http.server import BaseHTTPRequestHandler, HTTPServer\n"
+        "from pathlib import Path\n"
+        "port = int(sys.argv[1])\n"
+        "root = Path(sys.argv[2])\n"
+        "class H(BaseHTTPRequestHandler):\n"
+        "    def do_POST(self):\n"
+        "        if self.path == '/api/v1/shutdown':\n"
+        "            (root / '.shutdown').write_text('1')\n"
+        "            os.kill(os.getpid(), signal.SIGTERM)\n"
+        "        elif self.path == '/api/v1/restart':\n"
+        "            (root / '.restart').write_text('1')\n"
+        "            os.kill(os.getpid(), signal.SIGTERM)\n"
+        "        else:\n"
+        "            self.send_response(404); self.end_headers()\n"
+        "    def log_message(self, *a): pass\n"
+        "srv = HTTPServer(('127.0.0.1', port), H)\n"
+        "print('READY', flush=True)\n"
+        "srv.serve_forever()\n",
+        encoding="utf-8",
+    )
+
+    # Wrapper replicating manage.ps1's restart loop + .shutdown clean-exit check.
+    wrapper = tmp_path / "wrapper.ps1"
+    wrapper.write_text(
+        "param([string]$Py, [string]$Server, [int]$Port, [string]$Root)\n"
+        "while ($true) {\n"
+        "    & $Py $Server $Port $Root\n"
+        "    if (Test-Path \"$Root\\.restart\") {\n"
+        "        Remove-Item \"$Root\\.restart\" -Force\n"
+        "        Write-Output 'RESTARTED'\n"
+        "    } else {\n"
+        "        break\n"
+        "    }\n"
+        "}\n"
+        "if (Test-Path \"$Root\\.shutdown\") {\n"
+        "    Remove-Item \"$Root\\.shutdown\" -Force\n"
+        "    exit 0\n"
+        "}\n"
+        "exit 1\n",
+        encoding="ascii",
+    )
+
+    port_live = _pick_free_port()
+    port_dead = _pick_free_port()
+
+    driver = tmp_path / "driver.ps1"
+    driver.write_text(
+        f"$cs = Get-Content -LiteralPath '{cs_file}' -Raw\n"
+        "Add-Type -TypeDefinition $cs\n"
+        "$r = New-Object CrucibleLauncher.ProcessRunner\n"
+        "\n"
+        "# 1. Start fake server under wrapper, trigger RequestRestartAsync, then StopServerAsync\n"
+        f"$wArgs = \"-NoProfile -ExecutionPolicy Bypass -File `\"{wrapper}`\" `\"{sys.executable}`\" `\"{fake_server}`\" {port_live} `\"{tmp_path}`\"\"\n"
+        f"$r.Start('powershell.exe', $wArgs, '{tmp_path}', $null)\n"
+        "$lines = New-Object System.Collections.Generic.List[string]\n"
+        "$deadline = (Get-Date).AddSeconds(10)\n"
+        "$readyCount = 0\n"
+        "while ($readyCount -lt 1 -and (Get-Date) -lt $deadline) {\n"
+        "    $l = $null\n"
+        "    while ($r.Lines.TryDequeue([ref]$l)) { $lines.Add($l); if ($l -eq 'READY') { $readyCount++ } }\n"
+        "    Start-Sleep -Milliseconds 50\n"
+        "}\n"
+        "if ($readyCount -lt 1) { $r.KillTree(); throw 'Server did not become READY' }\n"
+        "\n"
+        f"$r.RequestRestartAsync('http://127.0.0.1:{port_live}/api/v1/restart', 3000)\n"
+        "$deadline = (Get-Date).AddSeconds(10)\n"
+        "while ($readyCount -lt 2 -and (Get-Date) -lt $deadline) {\n"
+        "    $l = $null\n"
+        "    while ($r.Lines.TryDequeue([ref]$l)) { $lines.Add($l); if ($l -eq 'READY') { $readyCount++ } }\n"
+        "    Start-Sleep -Milliseconds 50\n"
+        "}\n"
+        "if ($readyCount -lt 2) { $r.KillTree(); throw \"Restart did not respawn server. Lines: $($lines -join '; ')\" }\n"
+        "if (($lines | Where-Object { $_ -match 'Restart request failed' }).Count -gt 0) {\n"
+        "    $r.KillTree(); throw \"False restart failure logged: $($lines -join '; ')\"\n"
+        "}\n"
+        "\n"
+        "$t0 = Get-Date\n"
+        f"$r.StopServerAsync('http://127.0.0.1:{port_live}/api/v1/shutdown', 3000, 15000)\n"
+        "$deadline = (Get-Date).AddSeconds(6)\n"
+        "while ($r.IsRunning -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 50 }\n"
+        "$stopMs = ((Get-Date) - $t0).TotalMilliseconds\n"
+        "if ($r.IsRunning) { $r.KillTree(); throw 'StopServerAsync did not stop running server' }\n"
+        "if ($r.ExitCode -ne 0) { throw \"Expected clean ExitCode 0, got $($r.ExitCode)\" }\n"
+        "\n"
+        "# 2. StopServerAsync falls back to KillTree when nothing listens on the port\n"
+        f"$r.Start('{sys.executable}', '-c \"import time; time.sleep(60)\"', '{tmp_path}', $null)\n"
+        "Start-Sleep -Milliseconds 200\n"
+        f"$r.StopServerAsync('http://127.0.0.1:{port_dead}/api/v1/shutdown', 1500, 5000)\n"
+        "$deadline = (Get-Date).AddSeconds(6)\n"
+        "while ($r.IsRunning -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 50 }\n"
+        "if ($r.IsRunning) { $r.KillTree(); throw 'StopServerAsync fallback did not kill non-HTTP child' }\n"
+        "\n"
+        "# 3. RequestRestartAsync logs failure when port is unreachable\n"
+        "$l = $null; while ($r.Lines.TryDequeue([ref]$l)) { }\n"
+        f"$r.RequestRestartAsync('http://127.0.0.1:{port_dead}/api/v1/restart', 1500)\n"
+        "$gotFail = $false\n"
+        "$deadline = (Get-Date).AddSeconds(5)\n"
+        "while (-not $gotFail -and (Get-Date) -lt $deadline) {\n"
+        "    $l = $null\n"
+        "    while ($r.Lines.TryDequeue([ref]$l)) { if ($l -match 'Restart request failed') { $gotFail = $true } }\n"
+        "    Start-Sleep -Milliseconds 50\n"
+        "}\n"
+        "if (-not $gotFail) { throw 'Expected Restart request failed on closed port' }\n"
+        "Write-Output \"RUNNER_TEST_OK stop_ms=$([int]$stopMs)\"\n",
+        encoding="ascii",
+    )
+
+    res = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(driver)],
+        capture_output=True,
+        text=True,
+        timeout=45,
+    )
+    assert res.returncode == 0, f"ProcessRunner test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "RUNNER_TEST_OK" in res.stdout
+    assert not (tmp_path / ".shutdown").exists()
+    assert not (tmp_path / ".restart").exists()
+
+
+def _strip_csharp_and_comments(ps_text: str) -> str:
+    ps_only = re.sub(r'Add-Type\s+-TypeDefinition\s+@"\r?\n.*?\r?\n"@', "", ps_text, flags=re.S)
+    return "\n".join(
+        line for line in ps_only.splitlines() if not line.lstrip().startswith("#")
+    )
+
+
+@pytest.mark.parametrize("ps_file", [ROOT / "manage.ps1", ROOT / "scripts" / "launcher.ps1"], ids=lambda p: p.name)
+def test_powershell_scripts_have_no_bare_if_in_parens(ps_file: Path) -> None:
+    """In PowerShell, `(if (...))` in argument position runs `if` as a command name
+    and throws CommandNotFoundException at runtime even though Parser::ParseFile passes.
+    Always assign to a variable first or use `$(if (...))`."""
+    ps_only = _strip_csharp_and_comments(ps_file.read_text(encoding="ascii"))
+    hits = [
+        (idx + 1, line.strip())
+        for idx, line in enumerate(ps_only.splitlines())
+        if re.search(r"(?<!\$)\(\s*if\s*\(", line)
+    ]
+    assert not hits, f"Bare `(if (` found in {ps_file.name}: {hits}"
+
+
+def test_launcher_port_parsing_avoids_unchecked_int_cast() -> None:
+    """Casting `[int]$raw` on 10+ digits throws Int32 overflow inside WPF handlers."""
+    ps_only = _strip_csharp_and_comments((ROOT / "scripts" / "launcher.ps1").read_text(encoding="ascii"))
+    assert "[int]$raw" not in ps_only
+    assert "[int]$pStr" not in ps_only
+    assert "[int]::TryParse" in ps_only
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows cmd.exe batch behavior test")
+def test_crucible_bat_cli_preserves_exit_code(tmp_path: Path) -> None:
+    bat_copy = tmp_path / "Crucible.bat"
+    bat_copy.write_text((ROOT / "Crucible.bat").read_text(encoding="ascii"), encoding="ascii")
+    (tmp_path / "manage.ps1").write_text("exit 7\n", encoding="ascii")
+
+    res = subprocess.run(
+        ["cmd.exe", "/c", str(bat_copy), "--cli"],
+        input="\r\n",
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert res.returncode == 7, f"Expected exit code 7 from --cli, got {res.returncode}\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows C# health probe test")
+def test_launcher_health_probe_checks_start_time(tmp_path: Path) -> None:
+    cs_file = tmp_path / "runner.cs"
+    cs_file.write_text(_extract_launcher_csharp(), encoding="ascii")
+
+    port_live = _pick_free_port()
+    port_dead = _pick_free_port()
+
+    fake_health = tmp_path / "fake_health.py"
+    fake_health.write_text(
+        "import json, sys\n"
+        "from http.server import BaseHTTPRequestHandler, HTTPServer\n"
+        "port = int(sys.argv[1])\n"
+        "class H(BaseHTTPRequestHandler):\n"
+        "    def do_GET(self):\n"
+        "        if self.path == '/api/v1/health':\n"
+        "            body = json.dumps({'status': 'ok', 'start_time': 123456.78}).encode()\n"
+        "            self.send_response(200)\n"
+        "            self.send_header('Content-Type', 'application/json')\n"
+        "            self.send_header('Content-Length', str(len(body)))\n"
+        "            self.end_headers()\n"
+        "            self.wfile.write(body)\n"
+        "        else:\n"
+        "            self.send_response(404); self.end_headers()\n"
+        "    def log_message(self, *a): pass\n"
+        "srv = HTTPServer(('127.0.0.1', port), H)\n"
+        "print('HEALTH_READY', flush=True)\n"
+        "srv.serve_forever()\n",
+        encoding="utf-8",
+    )
+
+    proc = subprocess.Popen(
+        [sys.executable, str(fake_health), str(port_live)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert proc.stdout is not None
+        assert proc.stdout.readline().strip() == "HEALTH_READY"
+        driver = tmp_path / "health_driver.ps1"
+        driver.write_text(
+            f"$cs = Get-Content -LiteralPath '{cs_file}' -Raw\n"
+            "Add-Type -TypeDefinition $cs\n"
+            f"$dead = [CrucibleLauncher.ProbeState]::CheckHealthStartTime('http://127.0.0.1:{port_dead}/api/v1/health', 600)\n"
+            "if ($null -ne $dead) { throw \"Expected null on dead port, got $dead\" }\n"
+            f"$live = [CrucibleLauncher.ProbeState]::CheckHealthStartTime('http://127.0.0.1:{port_live}/api/v1/health', 1000)\n"
+            "if ($live -ne '123456.78') { throw \"Expected start_time 123456.78, got $live\" }\n"
+            "Write-Output 'HEALTH_PROBE_OK'\n",
+            encoding="ascii",
+        )
+        res = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(driver)],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert res.returncode == 0, f"Health probe test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+        assert "HEALTH_PROBE_OK" in res.stdout
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows portable updater safety tests")
+def test_portable_updater_refuses_live_server_and_recovers_rollback(tmp_path: Path) -> None:
+    import os
+    import shutil
+
+    # Build a minimal portable install tree in tmp_path
+    shutil.copy2(ROOT / "manage.ps1", tmp_path / "manage.ps1")
+    (tmp_path / "scripts").mkdir()
+    shutil.copy2(ROOT / "scripts" / "bind_host.py", tmp_path / "scripts" / "bind_host.py")
+    (tmp_path / "python").mkdir()
+    # Copy real python stub marker (only Test-Path is needed for Test-IsPortable,
+    # and we let bind_host.py fall back or run via sys.executable on PATH).
+    (tmp_path / "python" / "python.exe").write_bytes(b"")
+    (tmp_path / ".portable").write_text('{"mode":"portable"}', encoding="ascii")
+    (tmp_path / "backend").mkdir()
+    (tmp_path / "backend" / "version.py").write_text('__version__ = "0.0.1"\n', encoding="ascii")
+
+    # Simulate an interrupted swap rollback sitting in .update-staging/rollback
+    rb_backend = tmp_path / ".update-staging" / "rollback" / "backend"
+    rb_backend.mkdir(parents=True)
+    (rb_backend / "version.py").write_text('__version__ = "1.2.3"\n', encoding="ascii")
+
+    # Prepare a local zip with a deliberately mismatched .sha256 so update stops
+    # safely right after rollback recovery without needing network access.
+    bad_zip = tmp_path / "bad.zip"
+    bad_zip.write_bytes(b"not-a-zip")
+    (tmp_path / "bad.zip.sha256").write_text("0" * 64 + "  bad.zip\n", encoding="ascii")
+
+    port = _pick_free_port()
+    fake_health = tmp_path / "fake_health.py"
+    fake_health.write_text(
+        "import json, sys\n"
+        "from http.server import BaseHTTPRequestHandler, HTTPServer\n"
+        "port = int(sys.argv[1])\n"
+        "class H(BaseHTTPRequestHandler):\n"
+        "    def do_GET(self):\n"
+        "        body = json.dumps({'status': 'ok', 'start_time': 1.0}).encode()\n"
+        "        self.send_response(200)\n"
+        "        self.send_header('Content-Type', 'application/json')\n"
+        "        self.send_header('Content-Length', str(len(body)))\n"
+        "        self.end_headers()\n"
+        "        self.wfile.write(body)\n"
+        "    def log_message(self, *a): pass\n"
+        "srv = HTTPServer(('127.0.0.1', port), H)\n"
+        "print('READY', flush=True)\n"
+        "srv.serve_forever()\n",
+        encoding="utf-8",
+    )
+
+    env = os.environ.copy()
+    env["CRUCIBLE_GUI_MODE"] = "1"
+    env["CRUCIBLE_PORT"] = str(port)
+    env["CRUCIBLE_HOST"] = "127.0.0.1"
+    env["CRUCIBLE_UPDATE_ZIP"] = str(bad_zip)
+    # Put sys.executable's dir on PATH so bind_host.py can run if needed
+    env["PATH"] = str(Path(sys.executable).parent) + os.pathsep + env.get("PATH", "")
+
+    # 1. With a server answering on CRUCIBLE_PORT, update must refuse BEFORE touching staging.
+    proc = subprocess.Popen(
+        [sys.executable, str(fake_health), str(port)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert proc.stdout is not None
+        assert proc.stdout.readline().strip() == "READY"
+        res_live = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(tmp_path / "manage.ps1"), "update"],
+            cwd=str(tmp_path),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert res_live.returncode != 0
+        assert "currently running" in res_live.stdout
+        assert (rb_backend / "version.py").exists(), "Refused update must not touch .update-staging"
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+    # 2. Once stopped, update must restore the leftover rollback before clearing staging.
+    res_recover = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(tmp_path / "manage.ps1"), "update"],
+        cwd=str(tmp_path),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert res_recover.returncode != 0  # fails on bad.zip SHA-256 mismatch
+    assert "restoring backed-up app files" in res_recover.stdout
+    assert '1.2.3' in (tmp_path / "backend" / "version.py").read_text(encoding="ascii")

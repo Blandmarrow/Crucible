@@ -42,6 +42,552 @@ if ($script:LanRequested -and $Command -and $Command -ne "start" -and $Command -
 # and 22.0-22.11 install fine and then fail the build.
 $script:NodeRequirement = "20.19+ or 22.12+"
 
+function Test-IsPortable {
+    return ((Test-Path "$ROOT\.portable") -and (Test-Path "$ROOT\python\python.exe"))
+}
+
+function Test-HasPrebuiltFrontend {
+    return ((Test-IsPortable) -and (Test-Path "$ROOT\frontend\dist\index.html") -and (-not (Test-Path "$ROOT\frontend\src")))
+}
+
+function Get-PreferredPython {
+    $venvPy = "$ROOT\venv\Scripts\python.exe"
+    if ((Test-Path $venvPy) -and (Test-VenvHealthy)) { return $venvPy }
+    $portablePy = "$ROOT\python\python.exe"
+    if (Test-Path $portablePy) { return $portablePy }
+    return "python"
+}
+
+function Test-VenvHealthy {
+    # Validate existing venv before reusing (PM-019: drop ErrorActionPreference
+    # around the redirected native probe, and catch missing python.exe).
+    if (-not (Test-Path "$ROOT\venv\Scripts\python.exe")) { return $false }
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    $code = 1
+    try {
+        $venvVer = & "$ROOT\venv\Scripts\python.exe" --version 2>&1
+        $code = $LASTEXITCODE
+    } catch {
+        $venvVer = $null
+        $code = 1
+    } finally {
+        $ErrorActionPreference = $prevEap
+        $global:LASTEXITCODE = 0
+    }
+    if ($code -eq 0 -and "$venvVer" -match "Python (\d+)\.(\d+)") {
+        $vMaj = [int]$Matches[1]; $vMin = [int]$Matches[2]
+        return (($vMaj -gt 3 -or ($vMaj -eq 3 -and $vMin -ge 12)) -and ("$venvVer" -notmatch "(a|b|rc)\d+"))
+    }
+    return $false
+}
+
+function Read-Consent {
+    # Centralised user consent for install/update steps.
+    # In GUI mode (CRUCIBLE_GUI_MODE=1), scripts\launcher.ps1 has already
+    # collected explicit checkbox selections and passes them via CRUCIBLE_OPT_*.
+    # In CLI mode, prompts interactively with Read-Host unless stdin is redirected.
+    param(
+        [string]$Prompt,
+        [string]$GuiEnvVar,
+        [bool]$DefaultYes = $true
+    )
+    if ($env:CRUCIBLE_GUI_MODE -eq "1") {
+        $val = [System.Environment]::GetEnvironmentVariable($GuiEnvVar)
+        if ($val -eq "1") { return $true }
+        if ($val -eq "0") { return $false }
+        return $DefaultYes
+    }
+    if ([System.Console]::IsInputRedirected) { return $DefaultYes }
+    $reply = Read-Host $Prompt
+    if ($reply -eq "") { return $DefaultYes }
+    return ($reply -match "^[Yy]")
+}
+
+function Get-LocalVersion {
+    $verFile = "$ROOT\backend\version.py"
+    if (-not (Test-Path $verFile)) { return "0.0.0" }
+    $content = Get-Content -LiteralPath $verFile -Raw
+    if ($content -match '__version__\s*=\s*"([^"]+)"') {
+        return $Matches[1].Trim()
+    }
+    return "0.0.0"
+}
+
+function Compare-SemVer {
+    param([string]$Left, [string]$Right)
+    $lParts = ($Left.TrimStart("v", "V") -split "\.") | ForEach-Object { if ($_ -match "^\d+") { [int]$Matches[0] } else { 0 } }
+    $rParts = ($Right.TrimStart("v", "V") -split "\.") | ForEach-Object { if ($_ -match "^\d+") { [int]$Matches[0] } else { 0 } }
+    for ($i = 0; $i -lt 3; $i++) {
+        $lv = if ($i -lt $lParts.Count) { $lParts[$i] } else { 0 }
+        $rv = if ($i -lt $rParts.Count) { $rParts[$i] } else { 0 }
+        if ($lv -lt $rv) { return -1 }
+        if ($lv -gt $rv) { return 1 }
+    }
+    return 0
+}
+
+function Get-SamPipSpec {
+    # Portable installs (and any machine without git) install SAM2/SAM3 from
+    # GitHub's direct zip archive URL so git.exe is never required.
+    param([string]$Repo)
+    if ((Test-IsPortable) -or (-not (Get-Command git -ErrorAction SilentlyContinue))) {
+        return "https://github.com/$Repo/archive/refs/heads/main.zip"
+    }
+    return "git+https://github.com/$Repo.git"
+}
+
+function Install-Sam2Package {
+    $spec = Get-SamPipSpec -Repo "facebookresearch/sam2"
+    $hadBuildVar = Test-Path Env:SAM2_BUILD_CUDA
+    $prevBuildVar = $env:SAM2_BUILD_CUDA
+    # Skip compiling SAM2's optional CUDA C++ extension when no compiler/nvcc is
+    # installed (the typical non-developer Windows machine).
+    if (-not $hadBuildVar -and (-not (Get-Command nvcc -ErrorAction SilentlyContinue) -or -not (Get-Command cl -ErrorAction SilentlyContinue))) {
+        $env:SAM2_BUILD_CUDA = "0"
+    }
+    try {
+        & "$ROOT\venv\Scripts\pip.exe" install $spec pycocotools --quiet
+        return ($LASTEXITCODE -eq 0)
+    } finally {
+        if ($hadBuildVar) {
+            $env:SAM2_BUILD_CUDA = $prevBuildVar
+        } else {
+            Remove-Item Env:SAM2_BUILD_CUDA -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+function Install-Sam3Package {
+    # --no-deps: sam3 pins numpy<2 and ftfy==6.1.1, which conflict with
+    # requirements.txt; its real runtime deps are installed explicitly.
+    $spec = Get-SamPipSpec -Repo "facebookresearch/sam3"
+    & "$ROOT\venv\Scripts\pip.exe" install $spec --no-deps --quiet
+    if ($LASTEXITCODE -eq 0) {
+        & "$ROOT\venv\Scripts\pip.exe" install iopath ftfy pycocotools "setuptools<81" --quiet
+    }
+    return ($LASTEXITCODE -eq 0)
+}
+
+function Expand-ZipSafely {
+    # Zip-Slip-safe extractor using .NET ZipFile (PS5.1's Expand-Archive 1.0.1.0
+    # does not reliably reject '..' or rooted entry paths during extraction).
+    param(
+        [string]$ZipPath,
+        [string]$DestinationPath
+    )
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    if (-not (Test-Path $DestinationPath)) {
+        New-Item -ItemType Directory -Path $DestinationPath -Force | Out-Null
+    }
+    $destFull = [System.IO.Path]::GetFullPath($DestinationPath).TrimEnd("\", "/")
+    $destPrefix = $destFull + [System.IO.Path]::DirectorySeparatorChar
+
+    $zip = [System.IO.Compression.ZipFile]::OpenRead($ZipPath)
+    try {
+        foreach ($entry in $zip.Entries) {
+            $rawName = $entry.FullName
+            if (-not $rawName) { continue }
+            $normName = $rawName.Replace("/", "\")
+            if ([System.IO.Path]::IsPathRooted($normName) -or $normName.StartsWith("\") -or $normName -match "^[A-Za-z]:") {
+                throw "Unsafe rooted entry in archive: $rawName"
+            }
+            $segments = $normName -split "\\"
+            if ($segments -contains "..") {
+                throw "Unsafe path traversal entry in archive: $rawName"
+            }
+            $targetPath = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($destFull, $normName))
+            if (-not $targetPath.StartsWith($destPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+                throw "Archive entry escapes destination: $rawName"
+            }
+            if ($rawName.EndsWith("/") -or $rawName.EndsWith("\")) {
+                if (-not (Test-Path $targetPath)) {
+                    New-Item -ItemType Directory -Path $targetPath -Force | Out-Null
+                }
+            } else {
+                $parentDir = [System.IO.Path]::GetDirectoryName($targetPath)
+                if ($parentDir -and -not (Test-Path $parentDir)) {
+                    New-Item -ItemType Directory -Path $parentDir -Force | Out-Null
+                }
+                [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $targetPath, $true)
+            }
+        }
+    } finally {
+        $zip.Dispose()
+    }
+}
+
+$script:PortableReplaceDirs = @("backend", "frontend\dist", "scripts", "docs", "extras")
+$script:PortableReplaceFiles = @(
+    "frontend\public\favicon.svg",
+    "Crucible.bat",
+    "manage.ps1",
+    "README.md",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md",
+    ".env.example",
+    ".portable"
+)
+
+function Test-CrucibleServerRunning {
+    # Probe /api/v1/health on the configured host/port before modifying app files
+    # or packages. Python does not hold file locks on backend/*.py on Windows, so
+    # an OS rename check alone will not stop an update against a live server.
+    $probeHost = "127.0.0.1"
+    $probePort = 8000
+    $resolved = $false
+    if (Test-Path "$ROOT\scripts\bind_host.py") {
+        $out = @(Invoke-BindHostScript -ExtraArgs @("--describe") | ForEach-Object { ([string]$_).Trim() })
+        if ($out.Count -ge 4 -and $out[1] -and $out[3]) {
+            $browse = $out[1]
+            $probeHost = if ($browse -eq "localhost") { "127.0.0.1" } else { $browse }
+            $pNum = 0
+            if ([int]::TryParse($out[3], [ref]$pNum) -and $pNum -ge 1 -and $pNum -le 65535) {
+                $probePort = $pNum
+                $resolved = $true
+            }
+        }
+    }
+    if (-not $resolved) {
+        if ($env:CRUCIBLE_HOST) {
+            $hTrim = $env:CRUCIBLE_HOST.Trim()
+            if ($hTrim -and $hTrim -ne "0.0.0.0" -and $hTrim -ne "::" -and $hTrim -ne "localhost") {
+                $probeHost = $hTrim
+            }
+        }
+        if ($env:CRUCIBLE_PORT) {
+            $pNum = 0
+            if ([int]::TryParse($env:CRUCIBLE_PORT.Trim(), [ref]$pNum) -and $pNum -ge 1 -and $pNum -le 65535) {
+                $probePort = $pNum
+            }
+        }
+    }
+    $urlHost = if ($probeHost -match ":" -and -not $probeHost.StartsWith("[")) { "[$probeHost]" } else { $probeHost }
+    $baseUrl = "http://${urlHost}:$probePort"
+    try {
+        $req = [System.Net.HttpWebRequest]::Create("$baseUrl/api/v1/health")
+        $req.Method = "GET"
+        $req.Proxy = $null
+        $req.KeepAlive = $false
+        $req.Timeout = 1500
+        $req.ReadWriteTimeout = 1500
+        $resp = $req.GetResponse()
+        try {
+            if ([int]$resp.StatusCode -eq 200) {
+                $reader = New-Object System.IO.StreamReader($resp.GetResponseStream(), [System.Text.Encoding]::UTF8)
+                try {
+                    $body = $reader.ReadToEnd()
+                    if ($body -like '*"status"*' -and $body -like '*"ok"*') {
+                        return $baseUrl
+                    }
+                } finally {
+                    $reader.Dispose()
+                }
+            }
+        } finally {
+            $resp.Close()
+        }
+    } catch { }
+    return $null
+}
+
+function Restore-InterruptedPortableUpdate {
+    param([string]$StagingDir)
+    $rollbackDir = Join-Path $StagingDir "rollback"
+    if (-not (Test-Path -LiteralPath $rollbackDir)) { return }
+    $entries = @()
+    foreach ($rel in ($script:PortableReplaceDirs + $script:PortableReplaceFiles)) {
+        $bakPath = Join-Path $rollbackDir $rel
+        if (Test-Path -LiteralPath $bakPath) {
+            $entries += $rel
+        }
+    }
+    if ($entries.Count -eq 0) { return }
+    Write-Host "  Detected an interrupted previous update - restoring backed-up app files first..." -ForegroundColor Yellow
+    foreach ($rel in $entries) {
+        $bakPath = Join-Path $rollbackDir $rel
+        $dstPath = Join-Path $ROOT $rel
+        if (Test-Path -LiteralPath $dstPath) {
+            Remove-Item -LiteralPath $dstPath -Recurse -Force
+        }
+        $dstParent = Split-Path -Parent $dstPath
+        if ($dstParent -and -not (Test-Path -LiteralPath $dstParent)) {
+            New-Item -ItemType Directory -Path $dstParent -Force | Out-Null
+        }
+        Move-Item -LiteralPath $bakPath -Destination $dstPath -Force
+    }
+    Write-Host "  Previous version restored from interrupted update." -ForegroundColor Green
+}
+
+function Update-PortableRelease {
+    # Downloads the latest Crucible-vX.Y.Z-windows-portable.zip from GitHub
+    # Releases (or a local zip via CRUCIBLE_UPDATE_ZIP for offline testing),
+    # verifies its SHA-256 checksum, extracts safely, and atomically swaps ONLY
+    # an explicit allowlist of app-owned files with rollback on failure so user
+    # data (data/, dataset_manager.db*, backups/, .env, models/, models_cache/,
+    # venv/, python/) is never modified.
+    if ($env:CRUCIBLE_SELF_UPDATED -eq "1") {
+        Write-Host "  App files already updated before script handoff - continuing." -ForegroundColor DarkGray
+        return
+    }
+
+    $stagingDir = "$ROOT\.update-staging"
+    Restore-InterruptedPortableUpdate -StagingDir $stagingDir
+    $localVer = Get-LocalVersion
+    if (Test-Path $stagingDir) { Remove-Item -Recurse -Force $stagingDir }
+    New-Item -ItemType Directory -Path $stagingDir -Force | Out-Null
+
+    $prevProgress = $ProgressPreference
+    try {
+        $zipPath = $null
+        $expectedHash = $null
+        $requireChecksum = $true
+
+        if ($env:CRUCIBLE_UPDATE_ZIP -and (Test-Path $env:CRUCIBLE_UPDATE_ZIP)) {
+            Write-Host "  Using local update archive: $($env:CRUCIBLE_UPDATE_ZIP)" -ForegroundColor DarkGray
+            $zipPath = $env:CRUCIBLE_UPDATE_ZIP
+            $shaFile = "$zipPath.sha256"
+            if (Test-Path $shaFile) {
+                $shaText = (Get-Content -LiteralPath $shaFile -Raw).Trim()
+                if ($shaText -match "\b([0-9a-fA-F]{64})\b") {
+                    $expectedHash = $Matches[1].ToLowerInvariant()
+                } else {
+                    Write-Host "ERROR: Local SHA-256 file is malformed: $shaFile" -ForegroundColor Red
+                    exit 1
+                }
+            } else {
+                $requireChecksum = $false
+                Write-Host "  WARNING: No local .sha256 sidecar found - skipping checksum check." -ForegroundColor Yellow
+            }
+        } else {
+            Write-Host "  Checking GitHub Releases (current: v$localVer)..." -ForegroundColor DarkGray
+            $headers = @{ "User-Agent" = "Crucible-Launcher"; "Accept" = "application/vnd.github+json" }
+            try {
+                [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+                $release = Invoke-RestMethod -Uri "https://api.github.com/repos/Blandmarrow/Crucible/releases/latest" `
+                    -Headers $headers -TimeoutSec 20 -ErrorAction Stop
+            } catch {
+                Write-Host "ERROR: Could not check GitHub Releases: $($_.Exception.Message)" -ForegroundColor Red
+                exit 1
+            }
+
+            $latestTag = "$($release.tag_name)".Trim()
+            if (-not $latestTag) {
+                Write-Host "ERROR: GitHub Releases returned no tag name." -ForegroundColor Red
+                exit 1
+            }
+            if ((Compare-SemVer $localVer $latestTag) -ge 0 -and $env:CRUCIBLE_FORCE_UPDATE -ne "1") {
+                Write-Host "  Already on the latest release (v$localVer)." -ForegroundColor Green
+                return
+            }
+
+            $zipAsset = $release.assets | Where-Object { $_.name -match "^Crucible-.*-windows-portable\.zip$" } | Select-Object -First 1
+            if (-not $zipAsset) {
+                Write-Host "ERROR: Release $latestTag does not include a Windows portable zip asset yet." -ForegroundColor Red
+                Write-Host "  Wait a couple of minutes for the release build to finish, then try again." -ForegroundColor Yellow
+                exit 1
+            }
+
+            $shaAsset = $release.assets | Where-Object { $_.name -eq "$($zipAsset.name).sha256" } | Select-Object -First 1
+            if (-not $shaAsset) {
+                Write-Host "ERROR: Release $latestTag is missing its SHA-256 checksum file ($($zipAsset.name).sha256)." -ForegroundColor Red
+                Write-Host "  Refusing to install an unverified archive. Wait a moment and retry." -ForegroundColor Yellow
+                exit 1
+            }
+
+            # Suppress PS5.1 progress bar or Invoke-WebRequest slows downloads dramatically.
+            $ProgressPreference = "SilentlyContinue"
+            $shaPath = Join-Path $stagingDir $shaAsset.name
+            Invoke-WebRequest -Uri $shaAsset.browser_download_url -OutFile $shaPath -Headers $headers -UseBasicParsing -ErrorAction Stop
+            $shaText = (Get-Content -LiteralPath $shaPath -Raw).Trim()
+            if ($shaText -match "\b([0-9a-fA-F]{64})\b") {
+                $expectedHash = $Matches[1].ToLowerInvariant()
+            } else {
+                Write-Host "ERROR: Release SHA-256 file is malformed. Aborting update." -ForegroundColor Red
+                exit 1
+            }
+
+            $zipPath = Join-Path $stagingDir $zipAsset.name
+            Write-Host "  Downloading $($zipAsset.name)..." -ForegroundColor Yellow
+            Invoke-WebRequest -Uri $zipAsset.browser_download_url -OutFile $zipPath -Headers $headers -UseBasicParsing -ErrorAction Stop
+            $ProgressPreference = $prevProgress
+        }
+
+        if ($requireChecksum -or $expectedHash) {
+            if (-not $expectedHash) {
+                Write-Host "ERROR: Missing expected SHA-256 checksum. Aborting update." -ForegroundColor Red
+                exit 1
+            }
+            Write-Host "  Verifying SHA-256 checksum..." -ForegroundColor DarkGray
+            $actualHash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actualHash -ne $expectedHash) {
+                Write-Host "ERROR: Downloaded archive failed SHA-256 verification." -ForegroundColor Red
+                Write-Host "  Expected: $expectedHash" -ForegroundColor Red
+                Write-Host "  Actual:   $actualHash" -ForegroundColor Red
+                exit 1
+            }
+            Write-Host "  Checksum verified." -ForegroundColor Green
+        }
+
+        $extractDir = Join-Path $stagingDir "extracted"
+        Write-Host "  Extracting archive..." -ForegroundColor Yellow
+        Expand-ZipSafely -ZipPath $zipPath -DestinationPath $extractDir
+
+        # Handle archives nested under a single top-level Crucible/ directory.
+        $srcRoot = $extractDir
+        if (Test-Path (Join-Path $extractDir "Crucible\backend\version.py")) {
+            $srcRoot = Join-Path $extractDir "Crucible"
+        }
+        if (-not (Test-Path (Join-Path $srcRoot "backend\version.py"))) {
+            Write-Host "ERROR: Archive does not look like a valid Crucible portable package." -ForegroundColor Red
+            exit 1
+        }
+
+        # Preserve local bundled python metadata in .portable since python/ is not replaced.
+        $oldPortablePath = Join-Path $ROOT ".portable"
+        $oldPortableMeta = $null
+        if (Test-Path $oldPortablePath) {
+            try { $oldPortableMeta = Get-Content -LiteralPath $oldPortablePath -Raw | ConvertFrom-Json } catch { $oldPortableMeta = $null }
+        }
+
+        $selfHashBefore = (Get-FileHash -LiteralPath $PSCommandPath -Algorithm SHA256).Hash
+
+        # Rollback swap: move existing targets into rollback/ first, then install
+        # new files, restoring on any error. Note that a running Python server
+        # holds no file locks on backend/*.py, so Test-CrucibleServerRunning in
+        # Cmd-Update is what blocks updates while the server is live; moving aside
+        # first still catches other locked handles (editors, open DLLs) cleanly.
+        $rollbackDir = Join-Path $stagingDir "rollback"
+        New-Item -ItemType Directory -Path $rollbackDir -Force | Out-Null
+
+        $replaceDirs = $script:PortableReplaceDirs
+        $replaceFiles = $script:PortableReplaceFiles
+
+        # Skip rewriting Crucible.bat when identical so 'Crucible.bat update'
+        # does not rewrite the batch file cmd.exe is currently executing.
+        $skipBat = $false
+        $srcBat = Join-Path $srcRoot "Crucible.bat"
+        $dstBat = Join-Path $ROOT "Crucible.bat"
+        if ((Test-Path -LiteralPath $srcBat) -and (Test-Path -LiteralPath $dstBat)) {
+            $srcBatHash = (Get-FileHash -LiteralPath $srcBat -Algorithm SHA256).Hash
+            $dstBatHash = (Get-FileHash -LiteralPath $dstBat -Algorithm SHA256).Hash
+            if ($srcBatHash -eq $dstBatHash) { $skipBat = $true }
+        }
+
+        $movedTargets = New-Object System.Collections.ArrayList
+        $installedTargets = New-Object System.Collections.ArrayList
+
+        Write-Host "  Swapping app files (do not cancel)..." -ForegroundColor Yellow
+        try {
+            # Phase 1: move existing targets aside into rollback/
+            foreach ($rel in ($replaceDirs + $replaceFiles)) {
+                if ($skipBat -and $rel -eq "Crucible.bat") { continue }
+                $srcPath = Join-Path $srcRoot $rel
+                if (-not (Test-Path $srcPath)) { continue }
+                $dstPath = Join-Path $ROOT $rel
+                if (Test-Path $dstPath) {
+                    $bakPath = Join-Path $rollbackDir $rel
+                    $bakParent = Split-Path -Parent $bakPath
+                    if ($bakParent -and -not (Test-Path $bakParent)) {
+                        New-Item -ItemType Directory -Path $bakParent -Force | Out-Null
+                    }
+                    Move-Item -LiteralPath $dstPath -Destination $bakPath -Force
+                    [void]$movedTargets.Add($rel)
+                }
+            }
+
+            # Phase 2: copy new app directories & files into place
+            # Record each target BEFORE Copy-Item so a mid-copy failure still
+            # removes the partial target during rollback.
+            foreach ($relDir in $replaceDirs) {
+                $srcDir = Join-Path $srcRoot $relDir
+                if (-not (Test-Path $srcDir)) { continue }
+                $dstDir = Join-Path $ROOT $relDir
+                $dstParent = Split-Path -Parent $dstDir
+                if ($dstParent -and -not (Test-Path $dstParent)) {
+                    New-Item -ItemType Directory -Path $dstParent -Force | Out-Null
+                }
+                [void]$installedTargets.Add($relDir)
+                Copy-Item -LiteralPath $srcDir -Destination $dstDir -Recurse -Force
+            }
+
+            foreach ($relFile in $replaceFiles) {
+                if ($skipBat -and $relFile -eq "Crucible.bat") { continue }
+                $srcFile = Join-Path $srcRoot $relFile
+                if (-not (Test-Path $srcFile)) { continue }
+                $dstFile = Join-Path $ROOT $relFile
+                $dstParent = Split-Path -Parent $dstFile
+                if ($dstParent -and -not (Test-Path $dstParent)) {
+                    New-Item -ItemType Directory -Path $dstParent -Force | Out-Null
+                }
+                [void]$installedTargets.Add($relFile)
+                Copy-Item -LiteralPath $srcFile -Destination $dstFile -Force
+            }
+
+            # Keep .portable's python_version/python_tag aligned with local python/
+            if ($oldPortableMeta -and (Test-Path $oldPortablePath)) {
+                try {
+                    $newMeta = Get-Content -LiteralPath $oldPortablePath -Raw | ConvertFrom-Json
+                    if ($oldPortableMeta.python_version) { $newMeta.python_version = $oldPortableMeta.python_version }
+                    if ($oldPortableMeta.python_tag) { $newMeta.python_tag = $oldPortableMeta.python_tag }
+                    ($newMeta | ConvertTo-Json -Depth 4) | Set-Content -LiteralPath $oldPortablePath -Encoding ASCII
+                } catch { }
+            }
+            Write-Host "  File swap complete." -ForegroundColor DarkGray
+        } catch {
+            Write-Host "ERROR: Failed while swapping app files ($($_.Exception.Message)). Rolling back..." -ForegroundColor Red
+            foreach ($rel in $installedTargets) {
+                $dstPath = Join-Path $ROOT $rel
+                if (Test-Path -LiteralPath $dstPath) {
+                    Remove-Item -LiteralPath $dstPath -Recurse -Force -ErrorAction SilentlyContinue
+                }
+            }
+            foreach ($rel in $movedTargets) {
+                $bakPath = Join-Path $rollbackDir $rel
+                $dstPath = Join-Path $ROOT $rel
+                if (Test-Path -LiteralPath $bakPath) {
+                    if (Test-Path -LiteralPath $dstPath) {
+                        Remove-Item -LiteralPath $dstPath -Recurse -Force -ErrorAction SilentlyContinue
+                    }
+                    $dstParent = Split-Path -Parent $dstPath
+                    if ($dstParent -and -not (Test-Path $dstParent)) {
+                        New-Item -ItemType Directory -Path $dstParent -Force | Out-Null
+                    }
+                    Move-Item -LiteralPath $bakPath -Destination $dstPath -Force -ErrorAction SilentlyContinue
+                }
+            }
+            Write-Host "  Previous version restored. Make sure Crucible is stopped and retry." -ForegroundColor Yellow
+            exit 1
+        }
+
+        $newVer = Get-LocalVersion
+        Write-Host "  Updated app files: v$localVer -> v$newVer" -ForegroundColor Green
+
+        $selfHashAfter = (Get-FileHash -LiteralPath $PSCommandPath -Algorithm SHA256).Hash
+        if ($selfHashBefore -ne $selfHashAfter) {
+            Write-Host "  manage.ps1 was updated - restarting with the new version..." -ForegroundColor Yellow
+            if (Test-Path $stagingDir) { Remove-Item -Recurse -Force $stagingDir -ErrorAction SilentlyContinue }
+            $psHost = (Get-Process -Id $PID).Path
+            if (-not $psHost) { $psHost = "powershell" }
+            $hadSelf = Test-Path Env:CRUCIBLE_SELF_UPDATED
+            $prevSelf = $env:CRUCIBLE_SELF_UPDATED
+            $env:CRUCIBLE_SELF_UPDATED = "1"
+            try {
+                & $psHost -ExecutionPolicy Bypass -NoProfile -File $PSCommandPath update
+                $handoffCode = $LASTEXITCODE
+            } finally {
+                if ($hadSelf) { $env:CRUCIBLE_SELF_UPDATED = $prevSelf } else { Remove-Item Env:CRUCIBLE_SELF_UPDATED -ErrorAction SilentlyContinue }
+            }
+            exit $handoffCode
+        }
+    } finally {
+        $ProgressPreference = $prevProgress
+        if (Test-Path $stagingDir) {
+            Remove-Item -Recurse -Force $stagingDir -ErrorAction SilentlyContinue
+        }
+    }
+}
+
 function Test-NodeVersion {
     param([string]$Version)
     if ($Version -notmatch "^v?(\d+)\.(\d+)") { return $false }
@@ -70,23 +616,40 @@ function Install-Deps {
     Write-Host "[1/2] Checking Python..." -ForegroundColor Yellow
     $pythonOk = $false
 
-    foreach ($cmd in @("python", "python3", "py")) {
-        if (-not (Get-Command $cmd -ErrorAction SilentlyContinue)) { continue }
-        try { $ver = & $cmd --version 2>&1 } catch { continue }
+    $portablePy = "$ROOT\python\python.exe"
+    if (Test-Path $portablePy) {
+        $prevEap = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        try { $ver = & $portablePy --version 2>&1 } catch { $ver = $null } finally { $ErrorActionPreference = $prevEap }
         if ($LASTEXITCODE -eq 0 -and "$ver" -match "Python (\d+)\.(\d+)") {
             $maj = [int]$Matches[1]; $min = [int]$Matches[2]
-            if ($maj -gt 3 -or ($maj -eq 3 -and $min -ge 12)) {
-                if ("$ver" -match "(a|b|rc)\d+") {
-                    # Pre-release versions have no wheels for scipy/torch/numpy yet
-                    Write-Host "  Found $ver - pre-release Python is not supported; use a stable 3.12+ release." -ForegroundColor Yellow
+            if (($maj -gt 3 -or ($maj -eq 3 -and $min -ge 12)) -and ("$ver" -notmatch "(a|b|rc)\d+")) {
+                Write-Host "  Found bundled portable Python: $ver" -ForegroundColor Green
+                $script:PythonExe = $portablePy
+                $pythonOk = $true
+            }
+        }
+    }
+
+    if (-not $pythonOk) {
+        foreach ($cmd in @("python", "python3", "py")) {
+            if (-not (Get-Command $cmd -ErrorAction SilentlyContinue)) { continue }
+            try { $ver = & $cmd --version 2>&1 } catch { continue }
+            if ($LASTEXITCODE -eq 0 -and "$ver" -match "Python (\d+)\.(\d+)") {
+                $maj = [int]$Matches[1]; $min = [int]$Matches[2]
+                if ($maj -gt 3 -or ($maj -eq 3 -and $min -ge 12)) {
+                    if ("$ver" -match "(a|b|rc)\d+") {
+                        # Pre-release versions have no wheels for scipy/torch/numpy yet
+                        Write-Host "  Found $ver - pre-release Python is not supported; use a stable 3.12+ release." -ForegroundColor Yellow
+                    } else {
+                        Write-Host "  Found: $ver" -ForegroundColor Green
+                        $script:PythonExe = $cmd
+                        $pythonOk = $true
+                        break
+                    }
                 } else {
-                    Write-Host "  Found: $ver" -ForegroundColor Green
-                    $script:PythonExe = $cmd
-                    $pythonOk = $true
-                    break
+                    Write-Host "  Found $ver - 3.12+ is required." -ForegroundColor Yellow
                 }
-            } else {
-                Write-Host "  Found $ver - 3.12+ is required." -ForegroundColor Yellow
             }
         }
     }
@@ -95,10 +658,7 @@ function Install-Deps {
         if (Get-Command winget -ErrorAction SilentlyContinue) {
             Write-Host "  Python 3.12+ is required but not found." -ForegroundColor Yellow
             Write-Host "  Source: https://www.python.org/ (via winget - Python 3.12)" -ForegroundColor DarkGray
-            if ([System.Console]::IsInputRedirected) { $reply = "" } else {
-                $reply = Read-Host "  Install Python 3.12? [Y/n]"
-            }
-            if ($reply -ne "" -and $reply -notmatch "^[Yy]") {
+            if (-not (Read-Consent -Prompt "  Install Python 3.12? [Y/n]" -GuiEnvVar "CRUCIBLE_OPT_PREREQS")) {
                 Write-Host "  Install Python 3.12+ manually from: https://www.python.org/downloads/" -ForegroundColor Cyan
                 exit 1
             }
@@ -155,11 +715,22 @@ function Install-Deps {
 
     # --- Node.js ---
     Write-Host "[2/2] Checking Node.js..." -ForegroundColor Yellow
+    if (Test-HasPrebuiltFrontend) {
+        Write-Host "  Pre-built frontend included (portable) - Node.js not required." -ForegroundColor Green
+        return
+    }
     $nodeOk = $false
 
     if (Get-Command node -ErrorAction SilentlyContinue) {
-        $nodeVer = node --version 2>&1
-        if ($LASTEXITCODE -eq 0 -and "$nodeVer" -match "v\d+\.\d+") {
+        $prevEap = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        try {
+            $nodeVer = & node --version 2>&1
+            $nodeCode = $LASTEXITCODE
+        } finally {
+            $ErrorActionPreference = $prevEap
+        }
+        if ($nodeCode -eq 0 -and "$nodeVer" -match "v\d+\.\d+") {
             if (Test-NodeVersion ("$nodeVer".Trim())) {
                 Write-Host "  Found: Node $nodeVer" -ForegroundColor Green
                 $nodeOk = $true
@@ -173,10 +744,7 @@ function Install-Deps {
         if (Get-Command winget -ErrorAction SilentlyContinue) {
             Write-Host "  Node.js $($script:NodeRequirement) is required but not found." -ForegroundColor Yellow
             Write-Host "  Source: https://nodejs.org/ (via winget - Node.js LTS)" -ForegroundColor DarkGray
-            if ([System.Console]::IsInputRedirected) { $reply = "" } else {
-                $reply = Read-Host "  Install Node.js LTS? [Y/n]"
-            }
-            if ($reply -ne "" -and $reply -notmatch "^[Yy]") {
+            if (-not (Read-Consent -Prompt "  Install Node.js LTS? [Y/n]" -GuiEnvVar "CRUCIBLE_OPT_PREREQS")) {
                 Write-Host "  Install Node.js $($script:NodeRequirement) manually from: https://nodejs.org/" -ForegroundColor Cyan
                 exit 1
             }
@@ -184,10 +752,17 @@ function Install-Deps {
             winget install --id OpenJS.NodeJS.LTS --scope user --silent --accept-package-agreements --accept-source-agreements
             if ($LASTEXITCODE -eq 0) {
                 $env:PATH = [System.Environment]::GetEnvironmentVariable("PATH", "User") + ";" + [System.Environment]::GetEnvironmentVariable("PATH", "Machine")
-                $nodeVer = & node --version 2>&1
-                if ($LASTEXITCODE -eq 0 -and (Test-NodeVersion ("$nodeVer".Trim()))) {
+                $prevEap = $ErrorActionPreference
+                $ErrorActionPreference = "Continue"
+                try {
+                    $nodeVer = & node --version 2>&1
+                    $nodeCode = $LASTEXITCODE
+                } finally {
+                    $ErrorActionPreference = $prevEap
+                }
+                if ($nodeCode -eq 0 -and (Test-NodeVersion ("$nodeVer".Trim()))) {
                     Write-Host "  Installed: Node $nodeVer" -ForegroundColor Green
-                } elseif ($LASTEXITCODE -eq 0) {
+                } elseif ($nodeCode -eq 0) {
                     # winget succeeded, but an older node.exe earlier on PATH still wins.
                     Write-Host "ERROR: Node.js LTS was installed, but $nodeVer is still first on PATH." -ForegroundColor Red
                     Write-Host "  Remove or upgrade that Node.js to $($script:NodeRequirement), then re-run setup." -ForegroundColor Cyan
@@ -289,6 +864,10 @@ function Warn-IfCpuOnlyTorch {
 }
 
 function Install-TorchIfNeeded {
+    if ($env:CRUCIBLE_GUI_MODE -eq "1" -and $env:CRUCIBLE_OPT_CUDA -eq "0") {
+        Write-Host "  GPU PyTorch not selected - skipping CUDA wheel install." -ForegroundColor DarkGray
+        return
+    }
     # If a CUDA-capable torch is already reachable (e.g. via --system-site-packages
     # from a prior CUDA install) there is nothing to do.
     $hasCuda = $null
@@ -339,10 +918,7 @@ function Install-TorchIfNeeded {
             Write-Host "  the system CUDA toolkit, and an existing CUDA install does not provide" -ForegroundColor Yellow
             Write-Host "  it. Answering N leaves all ML features running on CPU (very slow)." -ForegroundColor Yellow
             Write-Host "  Source: $indexUrl (~2.5 GB)" -ForegroundColor DarkGray
-            if ([System.Console]::IsInputRedirected) { $reply = "" } else {
-                $reply = Read-Host "  Install GPU-accelerated PyTorch ($tag)? [Y/n]"
-            }
-            if ($reply -ne "" -and $reply -notmatch "^[Yy]") {
+            if (-not (Read-Consent -Prompt "  Install GPU-accelerated PyTorch ($tag)? [Y/n]" -GuiEnvVar "CRUCIBLE_OPT_CUDA")) {
                 Write-Host "  Skipping GPU PyTorch - CPU-only will be installed via requirements.txt." -ForegroundColor DarkGray
                 return
             }
@@ -369,7 +945,7 @@ function Install-TorchIfNeeded {
             $ErrorActionPreference = "Continue"
             try {
                 & "$ROOT\venv\Scripts\pip.exe" uninstall -y torch torchvision --quiet
-                & "$ROOT\venv\Scripts\pip.exe" install "torch>=2.7" torchvision --index-url $indexUrl --quiet
+                & "$ROOT\venv\Scripts\pip.exe" install "torch>=2.7,<2.16" torchvision --index-url $indexUrl --quiet
             } finally {
                 $ErrorActionPreference = $prevEap
             }
@@ -385,7 +961,7 @@ function Install-TorchIfNeeded {
             } else {
                 Write-Host "  WARNING: PyTorch is still CPU-only - ML features will be very slow." -ForegroundColor Yellow
                 Write-Host "  Retry manually: .\venv\Scripts\pip.exe uninstall -y torch torchvision" -ForegroundColor DarkGray
-                Write-Host "                  .\venv\Scripts\pip.exe install torch torchvision --index-url $indexUrl" -ForegroundColor DarkGray
+                Write-Host "                  .\venv\Scripts\pip.exe install `"torch>=2.7,<2.16`" torchvision --index-url $indexUrl" -ForegroundColor DarkGray
             }
         } else {
             Write-Host "  CUDA $maj.$min is older than 12.6 - GPU-accelerated PyTorch is not available." -ForegroundColor Yellow
@@ -493,8 +1069,7 @@ function Invoke-BindHostScript {
     # stdout lines. Preference dropped as elsewhere (PM-019): a redirected native
     # stderr line must not become a terminating NativeCommandError.
     param([string[]]$ExtraArgs)
-    $py = "$ROOT\venv\Scripts\python.exe"
-    if (-not (Test-Path $py)) { $py = "python" }
+    $py = Get-PreferredPython
     $bindArgs = @("$ROOT\scripts\bind_host.py")
     if ($script:LanRequested) { $bindArgs += "--lan" }
     if ($ExtraArgs) { $bindArgs += $ExtraArgs }
@@ -503,6 +1078,9 @@ function Invoke-BindHostScript {
     try {
         $out = @(& $py @bindArgs 2>$null | Where-Object { $_ -is [string] })
         $code = $LASTEXITCODE
+    } catch {
+        $out = @()
+        $code = 1
     } finally {
         $ErrorActionPreference = $prevEap
     }
@@ -517,8 +1095,7 @@ function Resolve-BindHost {
     if ($out.Count -lt 5 -or -not $out[0] -or -not $out[1] -or -not $out[2] -or -not $out[3] -or -not $out[4]) {
         Write-Host "ERROR: could not resolve the bind address or ports (scripts\bind_host.py failed)." -ForegroundColor Red
         # Run it again with stderr visible: a bad CRUCIBLE_PORT is explained there.
-        $py = "$ROOT\venv\Scripts\python.exe"
-        if (-not (Test-Path $py)) { $py = "python" }
+        $py = Get-PreferredPython
         $prevEap = $ErrorActionPreference
         $ErrorActionPreference = "Continue"
         try { & $py "$ROOT\scripts\bind_host.py" --describe 2>&1 | ForEach-Object { Write-Host "  $_" -ForegroundColor Red } } finally { $ErrorActionPreference = $prevEap }
@@ -562,8 +1139,7 @@ function Start-Splash {
     $splash = "$ROOT\scripts\splash_server.py"
     if (-not (Test-Path $splash)) { return }
 
-    $py = "$ROOT\venv\Scripts\python.exe"
-    if (-not (Test-Path $py)) { $py = "python" }
+    $py = Get-PreferredPython
 
     # Clear first: a sentinel left by a crash would read as "ready" instantly.
     $ready = "$ROOT\.splash-ready"
@@ -634,44 +1210,29 @@ function Cmd-Setup {
     Install-Deps
 
     Write-Host "[3/7] Creating Python virtual environment..." -ForegroundColor Yellow
+    $isPortable = Test-IsPortable
+    $venvArgs = if ($isPortable) { @("-m", "venv", "$ROOT\venv") } else { @("-m", "venv", "--system-site-packages", "$ROOT\venv") }
+    $venvNote = if ($isPortable) { "isolated portable venv" } else { "inherits system ML packages" }
     if (Test-Path "$ROOT\venv") {
-        # Validate existing venv before reusing - recreate if Python is wrong version or pre-release.
-        # Preference dropped for the probe (PM-019): a venv whose interpreter is broken
-        # rather than merely outdated - a relocated repo, a partly-deleted Scripts\ - fails
-        # this call on stderr, and under the file-scope "Stop" that abort would pre-empt the
-        # recreate branch below that exists to repair exactly that venv. A null $venvVer
-        # matches no version and lands on the same branch, which is the right answer.
-        $prevEap = $ErrorActionPreference
-        $ErrorActionPreference = "Continue"
-        # The catch is load-bearing: a MISSING python.exe (a venv built on Linux, with
-        # bin\ instead of Scripts\) raises CommandNotFoundException, which "Continue" does
-        # not soften inside a try - without a catch it aborts setup instead of recreating.
-        try {
-            $venvVer = & "$ROOT\venv\Scripts\python.exe" --version 2>&1
-        } catch {
-            $venvVer = $null
-        } finally {
-            $ErrorActionPreference = $prevEap
-        }
-        $venvOk = $false
-        if ("$venvVer" -match "Python (\d+)\.(\d+)") {
-            $vMaj = [int]$Matches[1]; $vMin = [int]$Matches[2]
-            $venvOk = ($vMaj -gt 3 -or ($vMaj -eq 3 -and $vMin -ge 12)) -and
-                      ("$venvVer" -notmatch "(a|b|rc)\d+")
-        }
-        if ($venvOk) {
+        if (Test-VenvHealthy) {
             Write-Host "  venv already exists, skipping creation." -ForegroundColor DarkGray
         } else {
-            # $venvVer is null (or stderr text) when the interpreter is missing or broken.
-            if ("$venvVer" -match "Python \d+\.\d+") { $venvDesc = "uses $venvVer" } else { $venvDesc = "has no runnable interpreter" }
-            Write-Host "  Existing venv $venvDesc - recreating with stable Python 3.12+..." -ForegroundColor Yellow
+            Write-Host "  Existing venv is outdated or broken - recreating with stable Python 3.12+..." -ForegroundColor Yellow
             Remove-Item -Recurse -Force "$ROOT\venv"
-            & $script:PythonExe -m venv --system-site-packages "$ROOT\venv"
-            Write-Host "  venv created at $ROOT\venv (inherits system ML packages)" -ForegroundColor Green
+            & $script:PythonExe @venvArgs
+            if ($LASTEXITCODE -ne 0) {
+                Write-Host "ERROR: Failed to create Python virtual environment." -ForegroundColor Red
+                exit 1
+            }
+            Write-Host "  venv created at $ROOT\venv ($venvNote)" -ForegroundColor Green
         }
     } else {
-        & $script:PythonExe -m venv --system-site-packages "$ROOT\venv"
-        Write-Host "  venv created at $ROOT\venv (inherits system ML packages)" -ForegroundColor Green
+        & $script:PythonExe @venvArgs
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "ERROR: Failed to create Python virtual environment." -ForegroundColor Red
+            exit 1
+        }
+        Write-Host "  venv created at $ROOT\venv ($venvNote)" -ForegroundColor Green
     }
 
     Write-Host "[4/7] Installing Python dependencies..." -ForegroundColor Yellow
@@ -679,15 +1240,12 @@ function Cmd-Setup {
     # Pre-install a CUDA-enabled PyTorch before the rest of requirements so that
     # packages like open_clip_torch link against the GPU build, not the CPU fallback.
     Install-TorchIfNeeded
-    if (-not [System.Console]::IsInputRedirected) {
+    if (-not [System.Console]::IsInputRedirected -and $env:CRUCIBLE_GUI_MODE -ne "1") {
         Write-Host "  Source: https://pypi.org/" -ForegroundColor DarkGray
         Write-Host "  Packages:" -ForegroundColor DarkGray
         Get-Content "$ROOT\backend\requirements.txt" | Where-Object { $_ -notmatch "^\s*#" -and $_.Trim() -ne "" } | ForEach-Object { Write-Host "    $_" -ForegroundColor DarkGray }
     }
-    if ([System.Console]::IsInputRedirected) { $reply = "" } else {
-        $reply = Read-Host "  Install Python backend dependencies from requirements.txt? [Y/n]"
-    }
-    if ($reply -ne "" -and $reply -notmatch "^[Yy]") {
+    if (-not (Read-Consent -Prompt "  Install Python backend dependencies from requirements.txt? [Y/n]" -GuiEnvVar "CRUCIBLE_OPT_CORE")) {
         Write-Host "  Skipping Python dependencies." -ForegroundColor DarkGray
     } else {
         & "$ROOT\venv\Scripts\pip.exe" install -r "$ROOT\backend\requirements.txt"
@@ -699,62 +1257,53 @@ function Cmd-Setup {
     }
 
     Write-Host "[5/7] Installing SAM2 (Segment Anything Model 2)..." -ForegroundColor Yellow
-    if ([System.Console]::IsInputRedirected) { $reply = "" } else {
-        $reply = Read-Host "  Download and install SAM2 from GitHub (~50 MB)? [Y/n]"
-    }
-    if ($reply -ne "" -and $reply -notmatch "^[Yy]") {
+    if (-not (Read-Consent -Prompt "  Download and install SAM2 from GitHub (~50 MB)? [Y/n]" -GuiEnvVar "CRUCIBLE_OPT_SAM2")) {
         Write-Host "  Skipping SAM2. Segmentation features will not be available." -ForegroundColor DarkGray
     } else {
-        & "$ROOT\venv\Scripts\pip.exe" install "git+https://github.com/facebookresearch/sam2.git" pycocotools --quiet
-        if ($LASTEXITCODE -eq 0) {
+        if (Install-Sam2Package) {
             Write-Host "  SAM2 installed." -ForegroundColor Green
         } else {
             Write-Host "  WARNING: SAM2 install failed. Segmentation features will be unavailable." -ForegroundColor Yellow
-            Write-Host "  To retry: .\venv\Scripts\pip.exe install git+https://github.com/facebookresearch/sam2.git pycocotools" -ForegroundColor DarkGray
+            Write-Host "  To retry: .\venv\Scripts\pip.exe install https://github.com/facebookresearch/sam2/archive/refs/heads/main.zip pycocotools" -ForegroundColor DarkGray
         }
     }
 
     Write-Host "[6/7] Installing SAM3 (Segment Anything Model 3)..." -ForegroundColor Yellow
-    if ([System.Console]::IsInputRedirected) { $reply = "" } else {
-        $reply = Read-Host "  Download and install SAM3 from GitHub (~50 MB)? [Y/n]"
-    }
-    if ($reply -ne "" -and $reply -notmatch "^[Yy]") {
+    if (-not (Read-Consent -Prompt "  Download and install SAM3 from GitHub (~50 MB)? [Y/n]" -GuiEnvVar "CRUCIBLE_OPT_SAM3")) {
         Write-Host "  Skipping SAM3. SAM 3 text-prompt segmentation will not be available." -ForegroundColor DarkGray
     } else {
-        # --no-deps: sam3 pins numpy<2 and ftfy==6.1.1, which conflict with
-        # requirements.txt; its real runtime deps are installed explicitly.
-        & "$ROOT\venv\Scripts\pip.exe" install "git+https://github.com/facebookresearch/sam3.git" --no-deps --quiet
-        if ($LASTEXITCODE -eq 0) {
-            & "$ROOT\venv\Scripts\pip.exe" install iopath ftfy pycocotools "setuptools<81" --quiet
-        }
-        $sam3Ok = ($LASTEXITCODE -eq 0)
+        $sam3Ok = Install-Sam3Package
         if ($sam3Ok) { Install-TritonWindows }
         if ($sam3Ok) {
             Write-Host "  SAM3 installed." -ForegroundColor Green
         } else {
             Write-Host "  WARNING: SAM3 install failed. SAM 3 text-prompt segmentation will be unavailable." -ForegroundColor Yellow
-            Write-Host "  To retry: .\venv\Scripts\pip.exe install git+https://github.com/facebookresearch/sam3.git --no-deps; .\venv\Scripts\pip.exe install iopath ftfy pycocotools 'setuptools<81' triton-windows" -ForegroundColor DarkGray
+            Write-Host "  To retry: .\venv\Scripts\pip.exe install https://github.com/facebookresearch/sam3/archive/refs/heads/main.zip --no-deps; .\venv\Scripts\pip.exe install iopath ftfy pycocotools 'setuptools<81' triton-windows" -ForegroundColor DarkGray
         }
     }
     Write-Host "  NOTE: SAM3 also needs the checkpoint: download sam3.safetensors from https://huggingface.co/1038lab/sam3 into models\sam3\" -ForegroundColor DarkGray
 
     Write-Host "[7/7] Installing frontend dependencies and building..." -ForegroundColor Yellow
-    Push-Location "$ROOT\frontend"
-    npm install
-    if ($LASTEXITCODE -ne 0) {
-        Write-Host "ERROR: npm install failed." -ForegroundColor Red
+    if (Test-HasPrebuiltFrontend) {
+        Write-Host "  Pre-built frontend included (portable) - skipping npm build." -ForegroundColor Green
+    } else {
+        Push-Location "$ROOT\frontend"
+        npm install
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "ERROR: npm install failed." -ForegroundColor Red
+            Pop-Location
+            exit 1
+        }
+        npm run build
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "ERROR: npm run build failed." -ForegroundColor Red
+            Pop-Location
+            exit 1
+        }
         Pop-Location
-        exit 1
+        Reset-Lockfile -Quiet
+        Write-Host "  Frontend built." -ForegroundColor Green
     }
-    npm run build
-    if ($LASTEXITCODE -ne 0) {
-        Write-Host "ERROR: npm run build failed." -ForegroundColor Red
-        Pop-Location
-        exit 1
-    }
-    Pop-Location
-    Reset-Lockfile -Quiet
-    Write-Host "  Frontend built." -ForegroundColor Green
 
     if (-not (Test-Path "$ROOT\.env")) {
         Copy-Item "$ROOT\.env.example" "$ROOT\.env"
@@ -771,8 +1320,12 @@ function Cmd-Setup {
 }
 
 function Cmd-Start {
-    if (-not (Test-Path "$ROOT\venv\Scripts\Activate.ps1")) {
-        Write-Host "Virtual environment not found. Running setup first..." -ForegroundColor Yellow
+    if (-not (Test-Path "$ROOT\venv\Scripts\Activate.ps1") -or -not (Test-VenvHealthy)) {
+        if ($env:CRUCIBLE_GUI_MODE -eq "1") {
+            Write-Host "ERROR: Virtual environment is missing or broken (the folder may have been moved). Run Setup first." -ForegroundColor Red
+            exit 1
+        }
+        Write-Host "Virtual environment not found or broken. Running setup first..." -ForegroundColor Yellow
         Cmd-Setup
     }
 
@@ -786,18 +1339,20 @@ function Cmd-Start {
     try {
         Run-Migrations
 
-        # Rebuild frontend only if source files are newer than the last build
-        $distIndex = "$ROOT\frontend\dist\index.html"
-        $needsBuild = -not (Test-Path $distIndex)
+        if (-not (Test-HasPrebuiltFrontend)) {
+            # Rebuild frontend only if source files are newer than the last build
+            $distIndex = "$ROOT\frontend\dist\index.html"
+            $needsBuild = -not (Test-Path $distIndex)
 
-        if (-not $needsBuild) {
-            $distTime = (Get-Item $distIndex).LastWriteTime
-            $changed = Get-ChildItem "$ROOT\frontend" -Recurse -File |
-                Where-Object { $_.FullName -notmatch '\\(node_modules|dist)\\' -and $_.LastWriteTime -gt $distTime }
-            if ($changed) { $needsBuild = $true }
+            if (-not $needsBuild) {
+                $distTime = (Get-Item $distIndex).LastWriteTime
+                $changed = Get-ChildItem "$ROOT\frontend" -Recurse -File |
+                    Where-Object { $_.FullName -notmatch '\\(node_modules|dist)\\' -and $_.LastWriteTime -gt $distTime }
+                if ($changed) { $needsBuild = $true }
+            }
+
+            if ($needsBuild) { Build-Frontend }
         }
-
-        if ($needsBuild) { Build-Frontend }
     } finally {
         # Hand the port over. Has to happen before uvicorn binds, on every way out
         # of the block above - Run-Migrations exits the script on failure. The
@@ -818,8 +1373,10 @@ function Cmd-Start {
     if (Test-Path "$ROOT\.restart") { Remove-Item "$ROOT\.restart" -Force }
     if (Test-Path "$ROOT\.shutdown") { Remove-Item "$ROOT\.shutdown" -Force }
 
+    $uvicornExit = 0
     :restart_loop while ($true) {
         python -m uvicorn backend.main:app --host $script:BindHost --port $script:Port
+        $uvicornExit = $LASTEXITCODE
         if (Test-Path "$ROOT\.restart") {
             Remove-Item "$ROOT\.restart" -Force
             Write-Host ""
@@ -834,6 +1391,9 @@ function Cmd-Start {
         Remove-Item "$ROOT\.shutdown" -Force
         exit 0
     }
+    if ($uvicornExit -ne 0) {
+        exit $uvicornExit
+    }
 }
 
 function Cmd-Update {
@@ -841,8 +1401,19 @@ function Cmd-Update {
     Write-Host "=== Crucible - Update ===" -ForegroundColor Cyan
     Write-Host ""
 
-    Write-Host "[1/6] Pulling latest changes..." -ForegroundColor Yellow
-    if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
+    if ($env:CRUCIBLE_SELF_UPDATED -ne "1") {
+        $runningUrl = Test-CrucibleServerRunning
+        if ($runningUrl) {
+            Write-Host "ERROR: Crucible is currently running at $runningUrl." -ForegroundColor Red
+            Write-Host "  Stop the server before updating, then try again." -ForegroundColor Yellow
+            exit 1
+        }
+    }
+
+    Write-Host "[1/6] Updating app files..." -ForegroundColor Yellow
+    if (Test-IsPortable) {
+        Update-PortableRelease
+    } elseif (-not (Get-Command git -ErrorAction SilentlyContinue)) {
         Write-Host "  git not found - skipping pull. Update the files manually if needed." -ForegroundColor DarkGray
     } else {
         # Clear npm's lockfile churn first, or the pull aborts on it.
@@ -869,19 +1440,30 @@ function Cmd-Update {
                 Write-Host "  manage.ps1 changed again - continuing with the current version." -ForegroundColor DarkGray
             } else {
                 Write-Host "  manage.ps1 was updated - restarting with the new version..." -ForegroundColor Yellow
+                $hadSelf = Test-Path Env:CRUCIBLE_SELF_UPDATED
+                $prevSelf = $env:CRUCIBLE_SELF_UPDATED
                 $env:CRUCIBLE_SELF_UPDATED = "1"
                 # Re-invoke through the host that is actually running this script
                 # (powershell.exe or pwsh.exe) instead of assuming either one.
                 $psHost = (Get-Process -Id $PID).Path
                 if (-not $psHost) { $psHost = "powershell" }
-                & $psHost -ExecutionPolicy Bypass -NoProfile -File $PSCommandPath update
-                exit $LASTEXITCODE
+                try {
+                    & $psHost -ExecutionPolicy Bypass -NoProfile -File $PSCommandPath update
+                    $handoffCode = $LASTEXITCODE
+                } finally {
+                    if ($hadSelf) { $env:CRUCIBLE_SELF_UPDATED = $prevSelf } else { Remove-Item Env:CRUCIBLE_SELF_UPDATED -ErrorAction SilentlyContinue }
+                }
+                exit $handoffCode
             }
         }
     }
 
-    if (-not (Test-Path "$ROOT\venv\Scripts\Activate.ps1")) {
-        Write-Host "Virtual environment not found. Running setup first..." -ForegroundColor Yellow
+    if (-not (Test-Path "$ROOT\venv\Scripts\Activate.ps1") -or -not (Test-VenvHealthy)) {
+        if ($env:CRUCIBLE_GUI_MODE -eq "1") {
+            Write-Host "ERROR: Virtual environment is missing or broken (the folder may have been moved). Run Setup first." -ForegroundColor Red
+            exit 1
+        }
+        Write-Host "Virtual environment not found or broken. Running setup first..." -ForegroundColor Yellow
         Cmd-Setup
         Write-Host ""
         Write-Host "=== Update complete (full setup was run) ===" -ForegroundColor Green
@@ -925,17 +1507,23 @@ function Cmd-Update {
     }
 
     Write-Host "[2/6] Updating Python dependencies..." -ForegroundColor Yellow
-    & "$ROOT\venv\Scripts\pip.exe" install --upgrade pip --quiet
-    Install-TorchIfNeeded
-    if (-not [System.Console]::IsInputRedirected) {
+    $needAnyPip = ($env:CRUCIBLE_GUI_MODE -ne "1") -or
+                  ($env:CRUCIBLE_OPT_CORE -eq "1") -or
+                  ($env:CRUCIBLE_OPT_CUDA -eq "1") -or
+                  ($env:CRUCIBLE_OPT_SAM2 -eq "1") -or
+                  ($env:CRUCIBLE_OPT_SAM3 -eq "1")
+    if ($needAnyPip) {
+        & "$ROOT\venv\Scripts\pip.exe" install --upgrade pip --quiet
+        Install-TorchIfNeeded
+    } else {
+        Write-Host "  Skipping pip upgrade (no package updates selected)." -ForegroundColor DarkGray
+    }
+    if (-not [System.Console]::IsInputRedirected -and $env:CRUCIBLE_GUI_MODE -ne "1") {
         Write-Host "  Source: https://pypi.org/" -ForegroundColor DarkGray
         Write-Host "  Packages:" -ForegroundColor DarkGray
         Get-Content "$ROOT\backend\requirements.txt" | Where-Object { $_ -notmatch "^\s*#" -and $_.Trim() -ne "" } | ForEach-Object { Write-Host "    $_" -ForegroundColor DarkGray }
     }
-    if ([System.Console]::IsInputRedirected) { $reply = "" } else {
-        $reply = Read-Host "  Update Python backend dependencies from requirements.txt? [Y/n]"
-    }
-    if ($reply -ne "" -and $reply -notmatch "^[Yy]") {
+    if (-not (Read-Consent -Prompt "  Update Python backend dependencies from requirements.txt? [Y/n]" -GuiEnvVar "CRUCIBLE_OPT_CORE")) {
         Write-Host "  Skipping Python dependencies." -ForegroundColor DarkGray
     } else {
         & "$ROOT\venv\Scripts\pip.exe" install -r "$ROOT\backend\requirements.txt"
@@ -947,14 +1535,10 @@ function Cmd-Update {
     }
 
     Write-Host "[3/6] Installing/updating SAM2..." -ForegroundColor Yellow
-    if ([System.Console]::IsInputRedirected) { $reply = "" } else {
-        $reply = Read-Host "  Install or update SAM2 from GitHub? [Y/n]"
-    }
-    if ($reply -ne "" -and $reply -notmatch "^[Yy]") {
+    if (-not (Read-Consent -Prompt "  Install or update SAM2 from GitHub? [Y/n]" -GuiEnvVar "CRUCIBLE_OPT_SAM2")) {
         Write-Host "  Skipping SAM2." -ForegroundColor DarkGray
     } else {
-        & "$ROOT\venv\Scripts\pip.exe" install "git+https://github.com/facebookresearch/sam2.git" pycocotools --quiet
-        if ($LASTEXITCODE -eq 0) {
+        if (Install-Sam2Package) {
             Write-Host "  SAM2 up to date." -ForegroundColor Green
         } else {
             Write-Host "  WARNING: SAM2 install failed." -ForegroundColor Yellow
@@ -962,19 +1546,10 @@ function Cmd-Update {
     }
 
     Write-Host "[4/6] Installing/updating SAM3..." -ForegroundColor Yellow
-    if ([System.Console]::IsInputRedirected) { $reply = "" } else {
-        $reply = Read-Host "  Install or update SAM3 from GitHub? [Y/n]"
-    }
-    if ($reply -ne "" -and $reply -notmatch "^[Yy]") {
+    if (-not (Read-Consent -Prompt "  Install or update SAM3 from GitHub? [Y/n]" -GuiEnvVar "CRUCIBLE_OPT_SAM3")) {
         Write-Host "  Skipping SAM3." -ForegroundColor DarkGray
     } else {
-        # --no-deps: sam3 pins numpy<2 and ftfy==6.1.1, which conflict with
-        # requirements.txt; its real runtime deps are installed explicitly.
-        & "$ROOT\venv\Scripts\pip.exe" install "git+https://github.com/facebookresearch/sam3.git" --no-deps --quiet
-        if ($LASTEXITCODE -eq 0) {
-            & "$ROOT\venv\Scripts\pip.exe" install iopath ftfy pycocotools "setuptools<81" --quiet
-        }
-        $sam3Ok = ($LASTEXITCODE -eq 0)
+        $sam3Ok = Install-Sam3Package
         if ($sam3Ok) { Install-TritonWindows }
         if ($sam3Ok) {
             Write-Host "  SAM3 up to date." -ForegroundColor Green
@@ -985,23 +1560,31 @@ function Cmd-Update {
     Write-Host "  NOTE: SAM3 also needs the checkpoint: download sam3.safetensors from https://huggingface.co/1038lab/sam3 into models\sam3\" -ForegroundColor DarkGray
 
     Write-Host "[5/6] Updating frontend dependencies..." -ForegroundColor Yellow
-    Assert-NodeVersion
-    Push-Location "$ROOT\frontend"
-    npm install
-    if ($LASTEXITCODE -ne 0) {
-        Write-Host "ERROR: npm install failed." -ForegroundColor Red
+    if (Test-HasPrebuiltFrontend) {
+        Write-Host "  Pre-built frontend included (portable) - skipping npm install." -ForegroundColor Green
+    } else {
+        Assert-NodeVersion
+        Push-Location "$ROOT\frontend"
+        npm install
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "ERROR: npm install failed." -ForegroundColor Red
+            Pop-Location
+            exit 1
+        }
         Pop-Location
-        exit 1
+        # node_modules is already installed; drop any lockfile churn npm just made so
+        # the tree is clean for the next pull. This is the prevention - the reset
+        # before the pull above only rescues a machine that is already dirty.
+        Reset-Lockfile -Quiet
+        Write-Host "  Done." -ForegroundColor Green
     }
-    Pop-Location
-    # node_modules is already installed; drop any lockfile churn npm just made so
-    # the tree is clean for the next pull. This is the prevention - the reset
-    # before the pull above only rescues a machine that is already dirty.
-    Reset-Lockfile -Quiet
-    Write-Host "  Done." -ForegroundColor Green
 
     Write-Host "[6/6] Building frontend..." -ForegroundColor Yellow
-    Build-Frontend
+    if (Test-HasPrebuiltFrontend) {
+        Write-Host "  Pre-built frontend included (portable) - skipping build." -ForegroundColor Green
+    } else {
+        Build-Frontend
+    }
 
     Warn-IfCpuOnlyTorch
     Write-Host ""
@@ -1037,7 +1620,7 @@ function Cmd-Dev {
     # process on a real console that has Ctrl+C enabled: inside a job it never arrived,
     # so every reload (a saved .py, or Restart) hung the backend. It cannot share this
     # console either, since that event reaches every process on the console, Vite
-    # included (docs/dev/http-edge.md § Dev mode). No restart loop: under --reload,
+    # included (docs/dev/http-edge.md, Dev mode). No restart loop: under --reload,
     # Restart goes through the reloader, not .restart. -NoExit keeps a startup error
     # readable after uvicorn exits.
     $py = "$ROOT\venv\Scripts\python.exe" -replace "'", "''"

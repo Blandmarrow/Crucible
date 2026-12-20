@@ -4,7 +4,7 @@ This file covers the job queue and what surrounds it: the CI workflows, the SSE 
 
 ### CI workflows
 
-**The CI jobs.** Six workflows, all on pull requests: `backend-tests.yml` runs the pytest suite
+**The CI jobs.** Six workflows run on pull requests: `backend-tests.yml` runs the pytest suite
 and the `migration-drift` job (`docs/dev/database.md` § Migration drift check); `backend-lint.yml` runs `ruff check backend` as its own
 status check, kept separate so `backend-tests.yml`'s carefully curated dependency list stays
 intact; `frontend-build.yml` runs `npm run build` then `npm run typecheck:e2e` (both blocking)
@@ -14,7 +14,11 @@ whose webServer is the Node launcher `frontend/e2e/serve.mjs` (Node rather than 
 also starts on Windows); `check-docs.yml` runs `scripts/check_docs.py --self-test` and then
 `scripts/check_docs.py` on every PR, unfiltered, where only its FAIL checks block (broken
 links and anchors, missing inline-code paths, the `@docs/` footgun, a stale link label); and `check-mark.yml` runs `scripts/check_mark.py`, the brand-mark drift
-check (`docs/dev/styling.md`), only when a file it compares changes.
+check (`docs/dev/styling.md`), only when a file it compares changes. A seventh workflow,
+`release-portable.yml` (the only workflow triggered by a published GitHub Release — plus
+`workflow_dispatch` dry runs — and the only one with `permissions: contents: write`), builds
+and verifies the Windows portable zip via `scripts/build_portable.py` and uploads the archive
+and its `.sha256` checksum to the release.
 
 **The Windows job.** `backend-tests.yml` also runs the same suite on `windows-latest` as
 `backend-tests-windows` — the platform most users run, and the one whose filesystem rules

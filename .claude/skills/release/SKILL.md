@@ -118,12 +118,15 @@ git show "$sha":backend/version.py | grep __version__   # must say X.Y.Z
 gh release create vX.Y.Z --target "$sha" --title "Crucible X.Y.Z" --notes-file <scratchpad>/release-notes-vX.Y.Z.md
 ```
 
+Publishing the release automatically triggers `.github/workflows/release-portable.yml`, which builds and attaches `Crucible-vX.Y.Z-windows-portable.zip` and its `.sha256` checksum (~1–2 min).
+
 ## 9. Verify and report
 
 The bump's CI on `main` first, since nothing waited for it in step 7:
 
 ```bash
 gh run list --branch main --commit "$sha" --json workflowName,status,conclusion
+gh run list --workflow release-portable.yml --limit 2
 ```
 
 A blocking check that failed there is reported at the top, with the release already out;

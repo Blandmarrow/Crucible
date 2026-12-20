@@ -70,6 +70,6 @@ Press `→` or `↓` on an unfocused gallery (or `Tab` into the grid) to place f
 
 ## Image Detail, Video Detail, and Compare
 
-- **Image Detail** — `←` / `→` for previous or next image, `Space` to toggle selection, `Delete` to delete (with confirmation), `Esc` to exit draw-box or SAM point mode, plus any single-key `[a–z, 0–9]` label hotkeys you bind in [Labels](labels.md).
-- **Video Detail** — `←` / `→` for previous or next video (paused while the video player itself is focused so arrow scrubbing works), `Delete` to delete.
-- **Compare** — With a comparison pane focused: `+` / `-` to zoom, `0` to fit, arrow keys to pan (or move the A/B swipe divider), and hold `Space` in A/B Flip mode to show image B ([Compare](compare.md)).
+- **Image Detail** — `←` / `→` for previous or next image, `Backspace` to go back to the Gallery, `Space` to toggle selection, `Delete` to delete (with confirmation), `Esc` to exit draw-box or SAM point mode, plus any single-key `[a–z, 0–9]` label hotkeys you bind in [Labels](labels.md).
+- **Video Detail** — `←` / `→` for previous or next video (paused while the video player itself is focused so arrow scrubbing works), `Backspace` to go back, `Delete` to delete.
+- **Compare** — `Backspace` to go back. With a comparison pane focused: `+` / `-` to zoom, `0` to fit, arrow keys to pan (or move the A/B swipe divider), and hold `Space` in A/B Flip mode to show image B ([Compare](compare.md)).

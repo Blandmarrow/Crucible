@@ -812,12 +812,17 @@ export default function ImageDetailPage() {
         toggle(imageId, datasetId ?? "");
         return;
       }
+      if (e.key === "Backspace" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        paneBack({ page: "gallery", datasetId: datasetId ?? "" });
+        return;
+      }
       if (e.key === "ArrowLeft" && prevId) goTo(prevId);
       if (e.key === "ArrowRight" && nextId) goTo(nextId);
     };
     window.addEventListener("keydown", handleKey);
     return () => window.removeEventListener("keydown", handleKey);
-  }, [prevId, nextId, goTo, showDeleteConfirm, showDetectModal, formModalOpen, toggle, imageId, paneCtx, activePaneId, drawMode, refineTarget, pendingBox, enterMode]);
+  }, [prevId, nextId, goTo, paneBack, datasetId, showDeleteConfirm, showDetectModal, formModalOpen, toggle, imageId, paneCtx, activePaneId, drawMode, refineTarget, pendingBox, enterMode]);
 
   // Delete opens the confirm. Guarded on the active pane like the arrow keys
   // above: `splitPane` clones the current view, so without it one keypress opens
@@ -1824,7 +1829,7 @@ export default function ImageDetailPage() {
             The filename takes the spare width, basis 0, so it truncates first and
             the buttons wrap only when they alone no longer fit. */}
         <div className="p-3 border-b border-line flex flex-wrap items-center gap-x-3 gap-y-2">
-          <button className="btn-ghost btn-sm flex items-center gap-1.5" onClick={() => paneBack({ page: "gallery", datasetId: datasetId ?? "" })}>
+          <button className="btn-ghost btn-sm flex items-center gap-1.5" title="Back (Backspace)" onClick={() => paneBack({ page: "gallery", datasetId: datasetId ?? "" })}>
             <ArrowLeft size={14} /> Back
           </button>
 

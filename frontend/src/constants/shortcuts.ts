@@ -116,6 +116,7 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
     note: "Single-key label hotkeys ([a–z, 0–9]) can be configured in Settings → Labels.",
     items: [
       { keys: ["←", "→"], join: "/", description: "Previous or next image / video" },
+      { keys: ["Backspace"], description: "Go back to Gallery / previous view" },
       { keys: ["Space"], description: "Toggle selection on the open image" },
       { keys: ["Delete"], description: "Delete open image or video (with confirmation)" },
       { keys: ["Esc"], description: "Exit draw-box / SAM point annotation mode" },
@@ -124,6 +125,7 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
   {
     title: "Compare View",
     items: [
+      { keys: ["Backspace"], description: "Go back to Gallery / previous view" },
       { keys: ["+", "-"], join: "/", description: "Zoom in or out (with a pane focused)" },
       { keys: ["0"], description: "Fit image to pane" },
       { keys: ["←", "→", "↑", "↓"], join: "/", description: "Pan zoomed image (or slide A/B divider)" },

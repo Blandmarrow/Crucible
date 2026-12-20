@@ -150,9 +150,13 @@ test('Gallery grid supports roving arrows, Space, Shift+Arrow range, Ctrl+A, and
   await page.keyboard.press('Control+a')
   await expect(page.getByText('4 selected')).toBeVisible()
 
-  // Enter opens the focused tile in ImageDetailPage.
+  // Enter opens the focused tile in ImageDetailPage; wait for the lazy page to mount,
+  // then verify Backspace returns to Gallery.
   await page.keyboard.press('Enter')
   await expect(page).toHaveURL(new RegExp(`/datasets/${ds.id}/image/`))
+  await expect(page.getByTitle('Back (Backspace)')).toBeVisible()
+  await page.keyboard.press('Backspace')
+  await expect(page).toHaveURL(new RegExp(`/datasets/${ds.id}/gallery`))
 })
 
 test('Split-pane Backquote cycles panes, focus activates panes, and arrows stay isolated', async ({ page, request }) => {

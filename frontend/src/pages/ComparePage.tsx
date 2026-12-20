@@ -5,6 +5,8 @@ import { ArrowLeft, Minus, Plus } from "lucide-react";
 import { useNavigate } from "react-router";
 import { usePaneContext } from "../contexts/PaneContext";
 import type { PaneView } from "../contexts/PaneContext";
+import { usePaneStore } from "../store/paneStore";
+import { hasOpenModal, isInOverlay, isTextEntryTarget } from "../utils/keyboard";
 import { imagesApi, keptImagesMessage } from "../api/images";
 import { qualityApi } from "../api/quality";
 import type { CompareImage } from "../types";
@@ -86,6 +88,7 @@ export default function ComparePage() {
   const { go } = usePaneNavigate();
   const navigate = useNavigate();
   const paneCtx = usePaneContext();
+  const activePaneId = usePaneStore((s) => s.activePaneId);
   const openBeside = useOpenBeside();
   const qc = useQueryClient();
 
@@ -370,14 +373,27 @@ export default function ComparePage() {
   const backInHistory = !paneCtx && historyIdx > 0;
   const backLabel = backInHistory ? "the previous page"
     : !backDs ? "Datasets" : from === "dups" ? "Score images" : "the gallery";
-  const goBack = () => {
+  const goBack = useCallback(() => {
     const url = !backDs ? "/datasets" : `/datasets/${backDs}/${from === "dups" ? "quality" : "gallery"}`;
     const view: PaneView = !backDs ? { page: "datasets" }
       : { page: from === "dups" ? "quality" : "gallery", datasetId: backDs };
     const idx = (window.history.state as { idx?: number } | null)?.idx ?? 0;
     if (!paneCtx && idx > 0) navigate(-1);
     else go(url, view, { replace: true });
-  };
+  }, [backDs, from, paneCtx, navigate, go]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.key !== "Backspace") return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (paneCtx && paneCtx.paneId !== activePaneId) return;
+      if (isTextEntryTarget(e) || hasOpenModal() || isInOverlay(e)) return;
+      e.preventDefault();
+      goBack();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [goBack, paneCtx, activePaneId]);
 
   const datasetNames = [...new Set(items.map((r) => r.dataset_name))];
   const subtitle =
@@ -473,7 +489,7 @@ export default function ComparePage() {
     <div className="cmp-root">
       <div className="cmp-bar">
         <div className="cmp-title">
-          <button type="button" className="btn sm ghost" onClick={goBack} title={`Back to ${backLabel}`}>
+          <button type="button" className="btn sm ghost" onClick={goBack} title={`Back to ${backLabel} (Backspace)`}>
             <ArrowLeft size={13} /> Back
           </button>
           <h1>Compare</h1>

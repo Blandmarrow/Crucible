@@ -135,6 +135,7 @@ export default function ContentGroupsModal({
 
   const finishGrouping = (next: ContentSummary) => {
     qc.setQueryData(contentGroupKeys.summary(datasetId), next);
+    qc.setQueryData(contentGroupKeys.summaryLite(datasetId), next);
     // Drop cached customConfig instead of only marking stale while unmounting so the next
     // modal open never briefly renders a pre-save copy.
     qc.removeQueries({ queryKey: contentGroupKeys.customConfig(datasetId) });

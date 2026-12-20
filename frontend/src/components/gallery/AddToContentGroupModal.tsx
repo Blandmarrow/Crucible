@@ -177,6 +177,7 @@ export default function AddToContentGroupModal({
       }),
     onSuccess: (summary, vars) => {
       qc.setQueryData(contentGroupKeys.summary(datasetId), summary);
+      qc.setQueryData(contentGroupKeys.summaryLite(datasetId), summary);
       // Drop cached customConfig instead of only marking stale while unmounting so the
       // next modal open always fetches fresh groups.
       qc.removeQueries({ queryKey: contentGroupKeys.customConfig(datasetId) });

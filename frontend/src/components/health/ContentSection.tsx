@@ -50,6 +50,7 @@ export default function ContentSection({ datasetId }: { datasetId: string }) {
         : contentGroupsApi.regroup(datasetId),
     onSuccess: (summary) => {
       qc.setQueryData(key, summary);
+      qc.setQueryData(contentGroupKeys.summaryLite(datasetId), summary);
       // Invalidate gallery queries so the 30 s staleTime never keeps replaced groups' tiles live.
       qc.invalidateQueries({ queryKey: ["images", datasetId] });
     },

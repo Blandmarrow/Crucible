@@ -390,3 +390,10 @@ Each line links the record that holds the full text.
   [roadmap-archive/splits-executed.md](roadmap-archive/splits-executed.md), its splits
   before 2026-11-14 in
   [roadmap-archive/splits-executed-2026-11.md](roadmap-archive/splits-executed-2026-11.md).
+- **v1.7.0** (2026-12-20): Windows Portable Zip and WPF desktop launcher (`Crucible.bat`,
+  PR #288); user-chosen custom content groups (PR #280); full keyboard navigation, `g`
+  chords, and `?` shortcuts modal (PR #286); Analyst expansion with gallery filter
+  attachment, all 44 filters, content groups, and live snapshot diffs (PR #283);
+  per-dataset caption token limit (PR #277); in-app `? Guide` popovers and onboarding
+  checklist (PR #281); local chat history limit in tokens (PR #275); scale and performance
+  pass 2 (PR #285); and UI/scoring/Analyst fixes (PRs #276, #278, #279, #287).

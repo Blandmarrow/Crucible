@@ -1,4 +1,4 @@
-import { useEffect, Suspense } from "react";
+import { useCallback, useEffect, useState, Suspense } from "react";
 import { BrowserRouter, Routes, Route, Navigate, useLocation, useNavigate } from "react-router";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "react-hot-toast";
@@ -31,7 +31,9 @@ import PaneContainer from "./components/pane/PaneContainer";
 import ErrorBoundary from "./components/common/ErrorBoundary";
 import ErrorConsole from "./components/common/ErrorConsole";
 import LegacyConflictsDialog from "./components/common/LegacyConflictsDialog";
+import KeyboardShortcutsModal from "./components/common/KeyboardShortcutsModal";
 import FileDropGuard from "./components/common/FileDropGuard";
+import { useGlobalShortcuts } from "./hooks/useGlobalShortcuts";
 import { setFirstPaneNavigator, usePaneStore } from "./store/paneStore";
 import { routeToView, viewToPath } from "./utils/paneRoute";
 import { useChatStore } from "./store/chatStore";
@@ -147,28 +149,41 @@ function MainContent() {
   );
 }
 
+function AppShell() {
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const toggleShortcuts = useCallback(() => setShortcutsOpen((v) => !v), []);
+  useGlobalShortcuts(toggleShortcuts);
+
+  return (
+    <>
+      <RouteSyncer />
+      <FirstPaneUrl />
+      <FileDropGuard />
+      <div style={{ "--sidebar-w": "240px", display: "grid", gridTemplateColumns: "var(--sidebar-w) 1fr", height: "100vh", overflow: "hidden" } as any}>
+        <Sidebar />
+        <div style={{ display: "flex", flexDirection: "column", minWidth: 0, minHeight: 0, overflow: "hidden" }}>
+          <TopBar onOpenShortcuts={() => setShortcutsOpen(true)} />
+          <MainContent />
+        </div>
+      </div>
+      {shortcutsOpen && <KeyboardShortcutsModal onClose={() => setShortcutsOpen(false)} />}
+      <ErrorConsole />
+      <LegacyConflictsDialog />
+      <Toaster
+        position="bottom-right"
+        toastOptions={{
+          style: { background: "var(--surface-2)", color: "var(--fg)", border: "1px solid var(--line-2)" },
+        }}
+      />
+    </>
+  );
+}
+
 export default function App() {
   return (
     <QueryClientProvider client={queryClient}>
       <BrowserRouter>
-        <RouteSyncer />
-        <FirstPaneUrl />
-        <FileDropGuard />
-        <div style={{ "--sidebar-w": "240px", display: "grid", gridTemplateColumns: "var(--sidebar-w) 1fr", height: "100vh", overflow: "hidden" } as any}>
-          <Sidebar />
-          <div style={{ display: "flex", flexDirection: "column", minWidth: 0, minHeight: 0, overflow: "hidden" }}>
-            <TopBar />
-            <MainContent />
-          </div>
-        </div>
-        <ErrorConsole />
-        <LegacyConflictsDialog />
-        <Toaster
-          position="bottom-right"
-          toastOptions={{
-            style: { background: "var(--surface-2)", color: "var(--fg)", border: "1px solid var(--line-2)" },
-          }}
-        />
+        <AppShell />
       </BrowserRouter>
     </QueryClientProvider>
   );

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import toast from "react-hot-toast";
 import type { Dataset } from "../../types";
@@ -32,11 +32,25 @@ export default function ImportFolderModal({ datasets, initialDatasetId, onClose 
   const [provenance, setProvenance] = useState<DatasetProvenance>(EMPTY_PROVENANCE);
   const [dirPickerOpen, setDirPickerOpen] = useState(false);
   const [showSubfolders, setShowSubfolders] = useState(false);
+  const subfolderTriggerRef = useRef<HTMLButtonElement>(null);
 
   const target = datasets.find((d) => d.id === targetId) ?? null;
 
+  const handleDismiss = useCallback(() => {
+    if (showSubfolders && !preserveStructure) {
+      setShowSubfolders(false);
+      subfolderTriggerRef.current?.focus();
+      return;
+    }
+    onClose();
+  }, [showSubfolders, preserveStructure, onClose]);
+
   // closeOnBackdrop: this modal already closed on an overlay click.
-  const { overlayProps, panelProps } = useModalBehavior({ onClose, label: "Import from folder", closeOnBackdrop: true });
+  const { overlayProps, panelProps } = useModalBehavior({
+    onClose: handleDismiss,
+    label: "Import from folder",
+    closeOnBackdrop: true,
+  });
 
   // Existing logical subfolders of the target dataset, for the subfolder "Browse" picker.
   const { data: subfolders = [] } = useQuery({
@@ -69,7 +83,11 @@ export default function ImportFolderModal({ datasets, initialDatasetId, onClose 
   return (
     <>
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" {...overlayProps}>
-      <div className="card p-5" style={{ width: 460, maxWidth: "92vw", maxHeight: "90vh", overflowY: "auto" }} {...panelProps}>
+      <div
+        className="card p-5"
+        style={{ width: 460, maxWidth: "92vw", maxHeight: "90vh", overflowY: "auto" }}
+        {...panelProps}
+      >
         <h3 style={{ fontSize: 15, fontWeight: 600, marginBottom: 14 }}>Import from folder</h3>
         <div style={{ marginBottom: 14 }}>
           <label className="label">Dataset</label>
@@ -109,7 +127,16 @@ export default function ImportFolderModal({ datasets, initialDatasetId, onClose 
                 disabled={preserveStructure}
                 style={{ flex: 1, opacity: preserveStructure ? 0.5 : 1 }}
               />
-              <button className="btn" disabled={preserveStructure} onClick={() => setShowSubfolders((v) => !v)}>Browse…</button>
+              <button
+                ref={subfolderTriggerRef}
+                type="button"
+                className="btn"
+                disabled={preserveStructure}
+                aria-expanded={showSubfolders && !preserveStructure}
+                onClick={() => setShowSubfolders((v) => !v)}
+              >
+                Browse…
+              </button>
               {showSubfolders && !preserveStructure && (
                 <>
                   <div onClick={() => setShowSubfolders(false)} style={{ position: "fixed", inset: 0, zIndex: 1 }} />
@@ -120,7 +147,11 @@ export default function ImportFolderModal({ datasets, initialDatasetId, onClose 
                   }}>
                     <button
                       type="button"
-                      onClick={() => { setSubfolder(""); setShowSubfolders(false); }}
+                      onClick={() => {
+                        setSubfolder("");
+                        setShowSubfolders(false);
+                        subfolderTriggerRef.current?.focus();
+                      }}
                       style={{ display: "block", width: "100%", textAlign: "left", padding: "7px 12px", background: "transparent", border: "none", borderBottom: "1px solid var(--line)", color: "var(--fg-mute)", cursor: "pointer", fontSize: 13, fontStyle: "italic" }}
                     >
                       (root)
@@ -132,7 +163,11 @@ export default function ImportFolderModal({ datasets, initialDatasetId, onClose 
                         <button
                           key={p}
                           type="button"
-                          onClick={() => { setSubfolder(p); setShowSubfolders(false); }}
+                          onClick={() => {
+                            setSubfolder(p);
+                            setShowSubfolders(false);
+                            subfolderTriggerRef.current?.focus();
+                          }}
                           style={{ display: "flex", alignItems: "center", gap: 8, width: "100%", textAlign: "left", padding: "7px 12px", background: "transparent", border: "none", borderBottom: "1px solid var(--line)", color: "var(--fg)", cursor: "pointer", fontSize: 13 }}
                           onMouseEnter={(e) => (e.currentTarget.style.background = "var(--surface-3)")}
                           onMouseLeave={(e) => (e.currentTarget.style.background = "transparent")}
@@ -152,7 +187,13 @@ export default function ImportFolderModal({ datasets, initialDatasetId, onClose 
               type="checkbox"
               className="checkbox"
               checked={preserveStructure}
-              onChange={(e) => { setPreserveStructure(e.target.checked); if (e.target.checked) setSubfolder(""); }}
+              onChange={(e) => {
+                setPreserveStructure(e.target.checked);
+                if (e.target.checked) {
+                  setSubfolder("");
+                  setShowSubfolders(false);
+                }
+              }}
             />
             <span style={{ fontSize: 13 }}>Preserve source folder structure</span>
           </label>

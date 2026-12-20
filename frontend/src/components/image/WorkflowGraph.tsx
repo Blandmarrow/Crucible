@@ -15,6 +15,7 @@ import {
   type WfNode,
 } from "../../utils/comfyWorkflow";
 import type { GenerationMetadata } from "../../types";
+import { isSelfActivationKey } from "../../utils/keyboard";
 
 /**
  * A read-only picture of a ComfyUI UI-format workflow, in plain SVG.
@@ -57,7 +58,7 @@ const NodeLayer = memo(function NodeLayer({
   wf: ParsedWorkflow;
   hl: PromptHighlight | null;
   selected: string | null;
-  onSelect: (id: string) => void;
+  onSelect: (id: string, viaKeyboard?: boolean) => void;
 }) {
   return (
     <>
@@ -70,17 +71,29 @@ const NodeLayer = memo(function NodeLayer({
         const bodyH = n.collapsed ? 0 : n.h;
         const w = n.collapsed ? Math.min(n.w, DEFAULT_W * 0.7) : n.w;
         const slotRows = n.collapsed ? 0 : Math.max(n.inputs.length, n.outputs.length);
+        const nodeLabel = `${n.title} (${n.type}) #${n.id}${off ? ` - ${off}` : ""}`;
         return (
           <g
             key={n.id}
             data-testid="workflow-node"
             data-node-id={n.id}
             data-node-type={n.type}
+            role="button"
+            tabIndex={0}
+            aria-label={nodeLabel}
+            aria-pressed={isSel}
             opacity={off ? 0.4 : 1}
             style={{ cursor: "pointer" }}
             onClick={(e) => { e.stopPropagation(); onSelect(n.id); }}
+            onKeyDown={(e) => {
+              if (isSelfActivationKey(e)) {
+                e.preventDefault();
+                e.stopPropagation();
+                onSelect(n.id, true);
+              }
+            }}
           >
-            <title>{`${n.title} (${n.type}) #${n.id}${off ? ` - ${off}` : ""}`}</title>
+            <title>{nodeLabel}</title>
             <rect
               x={n.x}
               y={n.y - TITLE_H}
@@ -301,8 +314,8 @@ export default function WorkflowGraph({
     window.addEventListener("pointercancel", onUp);
   };
 
-  const onSelect = useCallback((id: string) => {
-    if (moved.current) return; // the click that ends a drag is not a selection
+  const onSelect = useCallback((id: string, viaKeyboard = false) => {
+    if (!viaKeyboard && moved.current) return; // the click that ends a drag is not a selection
     setSelected(id);
   }, []);
 
@@ -346,7 +359,7 @@ export default function WorkflowGraph({
         ref={svgRef}
         width="100%"
         height="100%"
-        role="img"
+        role="group"
         aria-label="Workflow node graph"
         style={{ display: "block", background: "var(--bg)", cursor: "grab", touchAction: "none", userSelect: "none" }}
         onPointerDown={onPointerDown}

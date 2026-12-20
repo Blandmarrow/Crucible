@@ -20,6 +20,7 @@ import { formatDuration } from "../utils/duration";
 import { browserPlaybackHint, playbackErrorMessage } from "../utils/videoPlayback";
 import { apiErrorDetail, isNotFound } from "../utils/apiError";
 import { safeExternalUrl } from "../utils/url";
+import { hasOpenModal, isInOverlay, isTextEntryTarget } from "../utils/keyboard";
 import type { Video } from "../types";
 
 function formatSize(bytes: number | null) {
@@ -134,20 +135,22 @@ export default function VideoDetailPage() {
   // keyboard scrubbing on the very element the page exists for.
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
       if (paneCtx && paneCtx.paneId !== activePaneId) return;
-      if (showDeleteConfirm || showExtract || reextractSubfolder !== null) return;
-      const target = e.target as HTMLElement;
-      if (
-        target.tagName === "INPUT" || target.tagName === "TEXTAREA" ||
-        target.tagName === "SELECT" || target.tagName === "VIDEO" || target.isContentEditable
-      ) return;
+      if (showDeleteConfirm || showExtract || reextractSubfolder !== null || hasOpenModal() || isInOverlay(e)) return;
+      if (e.key === "Backspace" && !e.repeat && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && !renameMode && !isTextEntryTarget(e)) {
+        e.preventDefault();
+        paneBack({ page: "gallery", datasetId: datasetId ?? "" });
+        return;
+      }
+      if (isTextEntryTarget(e, { includeVideo: true })) return;
       if (e.key === "ArrowLeft" && prevId) goTo(prevId);
       if (e.key === "ArrowRight" && nextId) goTo(nextId);
     };
     window.addEventListener("keydown", handleKey);
     return () => window.removeEventListener("keydown", handleKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [prevId, nextId, showDeleteConfirm, showExtract, reextractSubfolder, paneCtx, activePaneId, datasetId]);
+  }, [prevId, nextId, showDeleteConfirm, showExtract, reextractSubfolder, renameMode, paneCtx, activePaneId, datasetId]);
 
   // Delete opens the confirm — the same binding VideoStrip and SelectionToolbar
   // carry, so the key means one thing everywhere. Unlike the arrows above it is
@@ -156,13 +159,9 @@ export default function VideoDetailPage() {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "Delete") return;
       if (paneCtx && paneCtx.paneId !== activePaneId) return;
-      if (showDeleteConfirm || showExtract || reextractSubfolder !== null || renameMode) return;
+      if (showDeleteConfirm || showExtract || reextractSubfolder !== null || renameMode || hasOpenModal() || isInOverlay(e)) return;
       if (imageSelectionCount > 0) return;
-      const target = e.target as HTMLElement;
-      if (
-        target.tagName === "INPUT" || target.tagName === "TEXTAREA" ||
-        target.tagName === "SELECT" || target.isContentEditable
-      ) return;
+      if (isTextEntryTarget(e)) return;
       e.preventDefault();
       setShowDeleteConfirm(true);
     };
@@ -234,7 +233,7 @@ export default function VideoDetailPage() {
       {/* Left: player */}
       <div className="flex-1 flex flex-col min-w-0">
         <div className="p-3 border-b border-line flex items-center gap-3">
-          <button className="btn-ghost btn-sm flex items-center gap-1.5" onClick={() => paneBack({ page: "gallery", datasetId: datasetId ?? "" })}>
+          <button className="btn-ghost btn-sm flex items-center gap-1.5" title="Back (Backspace)" onClick={() => paneBack({ page: "gallery", datasetId: datasetId ?? "" })}>
             <ArrowLeft size={14} /> Back
           </button>
 
@@ -285,7 +284,7 @@ export default function VideoDetailPage() {
                     }),
                   )
                 }
-                style={{ maxWidth: "100%", maxHeight: "100%", outline: "none" }}
+                style={{ maxWidth: "100%", maxHeight: "100%" }}
               />
             )}
             {playbackError && <UnplayableOverlay message={playbackError} />}

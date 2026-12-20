@@ -2,6 +2,7 @@ import type { ModelInfo, OllamaModel, Wd14ModelInfo } from "../../types";
 import type { ProviderOut } from "../../api/providers";
 import ModelPicker from "../providers/ModelPicker";
 import { captionBackend } from "../../constants/captionModels";
+import { isSelfActivationKey } from "../../utils/keyboard";
 
 /**
  * The note under a model picker, or nothing. Two predicates, deliberately distinct
@@ -59,11 +60,16 @@ export default function StepModelPicker({
   const renderProvider = (p: ProviderOut) => {
     const baseId = `openai_compat:${p.id}`;
     const isSelected = selectedModel.startsWith(baseId);
+    const selectProvider = () => { setSelectedModel(baseId); setProviderModelInput(p.default_model); };
     return (
       <div key={p.id} style={{ display: "flex", flexDirection: "column", gap: 4 }}>
         <div
           className={`model-row${isSelected ? " sel" : ""}`}
-          onClick={() => { setSelectedModel(baseId); setProviderModelInput(p.default_model); }}
+          role="button"
+          aria-pressed={isSelected}
+          tabIndex={0}
+          onClick={selectProvider}
+          onKeyDown={(e) => { if (isSelfActivationKey(e)) { e.preventDefault(); selectProvider(); } }}
         >
           <div className="ind" />
           <div style={{ flex: 1, minWidth: 0 }}>
@@ -90,36 +96,52 @@ export default function StepModelPicker({
     <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
       {label && <div style={{ ...GROUP_LABEL, padding: "0 0 2px", marginTop: 0 }}>{label}</div>}
 
-      {localModels.map((m) => (
-        <div
-          key={m.id}
-          className={`model-row${selectedModel === m.id ? " sel" : ""}`}
-          onClick={() => { setSelectedModel(m.id); setProviderModelInput(""); }}
-        >
-          <div className="ind" />
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <div className="mr-name">{m.name}</div>
-            <div className="mr-desc">{m.description}</div>
+      {localModels.map((m) => {
+        const isSelected = selectedModel === m.id;
+        const select = () => { setSelectedModel(m.id); setProviderModelInput(""); };
+        return (
+          <div
+            key={m.id}
+            className={`model-row${isSelected ? " sel" : ""}`}
+            role="button"
+            aria-pressed={isSelected}
+            tabIndex={0}
+            onClick={select}
+            onKeyDown={(e) => { if (isSelfActivationKey(e)) { e.preventDefault(); select(); } }}
+          >
+            <div className="ind" />
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div className="mr-name">{m.name}</div>
+              <div className="mr-desc">{m.description}</div>
+            </div>
+            <span className="mr-vram">{m.vram_mb ? `${(m.vram_mb / 1024).toFixed(1)} GB` : "—"}</span>
           </div>
-          <span className="mr-vram">{m.vram_mb ? `${(m.vram_mb / 1024).toFixed(1)} GB` : "—"}</span>
-        </div>
-      ))}
+        );
+      })}
 
       <div style={GROUP_LABEL}>Tagger</div>
-      {wd14Models.map((m) => (
-        <div
-          key={m.id}
-          className={`model-row${selectedModel === m.id ? " sel" : ""}`}
-          onClick={() => { setSelectedModel(m.id); setProviderModelInput(""); }}
-        >
-          <div className="ind" />
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <div className="mr-name">{m.name}</div>
-            <div className="mr-desc">{m.description}</div>
+      {wd14Models.map((m) => {
+        const isSelected = selectedModel === m.id;
+        const select = () => { setSelectedModel(m.id); setProviderModelInput(""); };
+        return (
+          <div
+            key={m.id}
+            className={`model-row${isSelected ? " sel" : ""}`}
+            role="button"
+            aria-pressed={isSelected}
+            tabIndex={0}
+            onClick={select}
+            onKeyDown={(e) => { if (isSelfActivationKey(e)) { e.preventDefault(); select(); } }}
+          >
+            <div className="ind" />
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div className="mr-name">{m.name}</div>
+              <div className="mr-desc">{m.description}</div>
+            </div>
+            <span className="mr-vram">{(m.ram_mb / 1024).toFixed(1)} GB</span>
           </div>
-          <span className="mr-vram">{(m.ram_mb / 1024).toFixed(1)} GB</span>
-        </div>
-      ))}
+        );
+      })}
 
       <div style={GROUP_LABEL}>Local Providers</div>
       <div style={{ display: "flex", gap: 8 }}>

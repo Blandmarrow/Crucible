@@ -28,3 +28,7 @@ Several dataset-managed paths are protected:
 ## Importing folders
 
 Import any folder of images directly into an existing dataset from a folder's right-click context menu without leaving the File Browser. Check **Include videos** in the import dialog to bring video files in as well.
+
+## Keyboard navigation
+
+Focus the file list and use `↑`/`↓` (`Home`/`End`) to move through entries while previewing images and videos live, `Enter` to open a folder, `Backspace` to go up, `F2` to rename, `Delete` to delete, and `Shift+F10` for the context menu. Press `?` for all [Keyboard Shortcuts](keyboard-shortcuts.md).

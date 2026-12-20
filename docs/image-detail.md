@@ -8,7 +8,7 @@ Available from: clicking any thumbnail in the **Gallery**.
 
 ### Navigation and selection
 
-- **Keyboard stepping** — Press `←` and `→` to step through images *within the subfolder and filters you came from*, continuing seamlessly across page boundaries.
+- **Keyboard stepping** — Press `←` and `→` to step through images *within the subfolder and filters you came from*, continuing seamlessly across page boundaries. Press `Backspace` to go back to the Gallery ([Keyboard Shortcuts](keyboard-shortcuts.md)).
 - **Live job tracking** — While ComfyUI generation, folder import, rescan, frame extraction, or version restore adds images, `←` and `→` reach new images without leaving the page. The counter between the arrows adds a dimmer total (*12 / 100 · 347*) showing all matching images as the run grows (omitted when it equals the second number).
 - **Selecting and deleting** — Press `Space` or click **Select** (checkbox icon in the toolbar) to toggle the image in the active selection. Press `Delete` to open the delete confirmation.
 - **Label hotkeys** — When label hotkeys are enabled, pressing a label's single-character hotkey (`a`–`z` or `0`–`9`) toggles that label directly on the open image ([Labels](labels.md)).

@@ -66,22 +66,6 @@ and the report writes none (CLAUDE.md § Key invariants, PM-022); any resolution
 (delete/move) refreshes stats, prunes per-dataset duplicate flags, and checks `dataset_busy`
 per touched dataset (PM-029).
 
-## Keyboard navigation
-
-Keyboard navigation (issue #16), taken out of M11 and parked by the user on 2026-11-14
-after a scope estimate for the whole app; queued as step 3 of the pre-advertising sequence
-(2026-12-20). Today there is almost no focus ring (one `:focus-visible` rule), about 46+
-clickable `div`s across 13+ files that Tab cannot reach (plus newer M12 and content-group
-controls; gallery cards hold buttons, so they need `tabIndex` and a role, not `<button>`),
-and about 15 window `keydown` listeners whose text-field guards are spelled four ways (one
-helper exists, `frontend/src/utils/keyboard.ts`). Staged rollout: (1) consistent
-`:focus-visible` ring, shared text-input guard, and active-pane routing; (2) Tab-reachable
-clickable cards, rows, chips, and modals; (3) File Browser arrows/Enter/Backspace, Gallery
-grid arrows + Space/Shift/Enter (the risky phase — clashes with detail arrows, crop nudge,
-`VideoStrip`, and `ComfyPage`'s capture listener, all needing the active-pane check),
-sidebar/page shortcuts, and a `?` cheat-sheet modal; (4) Playwright keyboard E2E tests per
-stage.
-
 ## "Not this" in the look-for ranking
 
 Raised by the user on 2026-12-18. A look-for run's "not this" reaches only the question

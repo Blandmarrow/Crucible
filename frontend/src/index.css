@@ -25,6 +25,7 @@
        against --bg, but recedes behind --accent so the C can emerge from it. */
     --accent-dim: #0f6e4e;
     --accent-glow: rgba(16,185,129,.15);
+    --focus-ring: var(--accent);
 
     --warn: #d29a3a;
     --warn-bg: #2a1f0c;
@@ -85,6 +86,7 @@
     --accent-glow: rgba(16,185,129,.28);
     --accent-text: #03664a;
     --accent-text-2: #024a36;
+    --focus-ring: var(--accent-text);
 
     --warn: #7d4c09;
     --warn-bg: #eadcc0;
@@ -122,6 +124,23 @@
   ::-webkit-scrollbar-thumb { background: var(--line-2); border-radius: 3px; }
 
   input[type="radio"] { accent-color: var(--accent); }
+
+  /* Global keyboard focus ring across both themes. Uses :where() so higher-layer
+     component rules (.input:focus, .select:focus) win cleanly without double rings. */
+  :where(
+    a, button, input, select, textarea, summary, video,
+    [tabindex], [role="button"], [role="checkbox"], [role="radio"],
+    [role="option"], [role="tab"], [role="slider"]
+  ):focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+  }
+  /* Dialog panels and pane wrappers take programmatic focus (-1) as trap/routing
+     anchors rather than user-operable controls. */
+  [role="dialog"][tabindex="-1"]:focus-visible,
+  [data-testid="pane-leaf"][tabindex="-1"]:focus-visible {
+    outline: none;
+  }
 }
 
 /* ─────────── Components ─────────── */
@@ -323,7 +342,7 @@
   .chip.on { border-color: var(--accent); color: var(--accent-text); background: var(--accent-glow); }
   .chip .chip-sub { opacity: .7; font-size: 11px; }
   .chip-load { padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; display: inline-flex; gap: 6px; align-items: baseline; }
-  .chip:focus-visible, .chip-load:focus-visible, .chip-x:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .chip:focus-visible, .chip-load:focus-visible, .chip-x:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
   .chip-x { padding: 0 2px; border: 0; background: none; color: inherit; opacity: .55; cursor: pointer; font: inherit; line-height: 1; }
   .chip-x:hover { opacity: 1; color: var(--bad); }
 
@@ -335,7 +354,7 @@
   }
   .fold-title { margin: 0; font: inherit; }
   .fold-h .fold-name { font-size: 13px; font-weight: 600; flex-shrink: 0; }
-  .fold-h:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: var(--r-lg); }
+  .fold-h:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; border-radius: var(--r-lg); }
   .fold-h .fold-chev { width: 10px; color: var(--fg-dim); flex-shrink: 0; transition: transform .15s; }
   .fold-h[aria-expanded="true"] .fold-chev { transform: rotate(90deg); }
   .fold-h .fold-sum {
@@ -830,7 +849,7 @@
     background: repeating-conic-gradient(var(--surface-2) 0 25%, var(--surface-1) 0 50%) 0 0 / 16px 16px;
   }
   .cmp-vp[data-dragging] { cursor: grabbing; }
-  .cmp-vp:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .cmp-vp:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
   /* Placed by useViewportPane; Tailwind's preflight would otherwise cap it at the pane width. */
   .cmp-full {
     position: absolute; left: 0; top: 0; max-width: none; height: auto;
@@ -851,7 +870,7 @@
     background: rgba(10, 12, 14, .74); color: var(--fg); cursor: pointer;
   }
   .cmp-corner-btn:hover { background: rgba(10, 12, 14, .92); }
-  .cmp-corner-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .cmp-corner-btn:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
   .cmp-strip { display: flex; flex-direction: column; gap: 3px; padding: 6px 8px; border-top: 1px solid var(--line); font-size: 11.5px; min-width: 0; }
   .cmp-name { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .cmp-facts { display: flex; flex-wrap: wrap; gap: 2px 10px; color: var(--fg-mute); font-variant-numeric: tabular-nums; }
@@ -880,7 +899,7 @@
   }
   .cmp-seg button:last-child { border-right: 0; }
   .cmp-seg button[aria-pressed="true"] { background: var(--accent-deep); color: var(--fg); }
-  .cmp-seg button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .cmp-seg button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
   .cmp-pick { max-width: 220px; height: 24px; font-size: 12px; }
 
   /* A/B: one frame, B drawn over A. */
@@ -895,7 +914,7 @@
     border-radius: 50%; border: 0; padding: 0; background: #fff; color: #111; cursor: ew-resize; touch-action: none;
     display: grid; place-items: center; font: 600 13px/1 "Geist Mono", monospace; box-shadow: 0 2px 10px rgba(0, 0, 0, .45);
   }
-  .cmp-ab-handle:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .cmp-ab-handle:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
   .cmp-ab-label {
     position: absolute; top: 6px; pointer-events: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
     font: 600 11px/1 "Geist Mono", monospace; color: var(--fg); background: rgba(0, 0, 0, .62); padding: 4px 6px; border-radius: 4px;
@@ -911,7 +930,7 @@
   }
   .cmp-cell[aria-pressed="true"] { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-glow); }
   .cmp-cell:disabled { cursor: not-allowed; opacity: .6; }
-  .cmp-cell:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .cmp-cell:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
   .cmp-cell-img {
     position: relative; aspect-ratio: 4 / 3; max-width: 100%;
     background: repeating-conic-gradient(var(--surface-2) 0 25%, var(--surface-1) 0 50%) 0 0 / 16px 16px;
@@ -987,4 +1006,15 @@
   @keyframes chat-blink { 50% { opacity: 0; } }
   @media (prefers-reduced-motion: reduce) { .chat-cursor { animation: none; } }
   @media (max-width: 720px) { .chat-list { width: 160px; } .chat-messages, .chat-composer { padding-left: 14px; padding-right: 14px; } }
+
+  /* ── Keyboard focus helpers & keycap pills ── */
+  .focus-inset:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+  .kbd {
+    display: inline-flex; align-items: center; justify-content: center;
+    min-width: 20px; height: 20px; padding: 0 5px;
+    font: 500 11px/1 "Geist Mono", ui-monospace, monospace;
+    color: var(--fg); background: var(--surface-2);
+    border: 1px solid var(--line-2); border-bottom-width: 2px;
+    border-radius: var(--r-sm); white-space: nowrap;
+  }
 }

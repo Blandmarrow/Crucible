@@ -10,6 +10,7 @@ import { imagesApi } from "../../api/images";
 import { usePaneNavigate } from "../../hooks/usePaneNavigate";
 import { compareFolders } from "./folderTree";
 import ContextMenu, { type ContextMenuAction } from "../common/ContextMenu";
+import ModalShell from "../common/ModalShell";
 import DndRow from "./DndRow";
 import { DROP_RING, dragId, dropId } from "./dnd";
 
@@ -653,52 +654,52 @@ export default function ComfyRowsTable({
 
       {/* Bulk column edit */}
       {bulkPin && (
-        <div
-          style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,.55)", zIndex: 100, display: "flex", alignItems: "center", justifyContent: "center" }}
-          onClick={() => setBulkPin(null)}
+        <ModalShell
+          label={`Set “${bulkPin.alias}” on all rows`}
+          onClose={() => setBulkPin(null)}
+          closeOnBackdrop
+          className="panel"
+          style={{ width: 440, maxWidth: "92vw" }}
         >
-          <div className="panel" style={{ width: 440, maxWidth: "92vw" }} onClick={(e) => e.stopPropagation()}>
-            <div className="panel-h"><h3>Set “{bulkPin.alias}” on all rows</h3></div>
-            <div className="panel-b">
-              <p style={{ fontSize: 12, color: "var(--fg-mute)", margin: "0 0 8px" }}>
-                Applies to all {totalRows} row{totalRows !== 1 ? "s" : ""} of the plan, whatever the filter shows, for{" "}
-                <span className="mono">#{bulkPin.node_id} {plan.workflow_json[bulkPin.node_id]?.class_type ?? "?"} · {bulkPin.input}</span>.
-                Completed and failed rows whose value changes reset to pending. Blank cells currently
-                fall back to: <span className="mono">{fallbackLabel(plan, bulkPin) || "—"}</span>
-              </p>
-              <input
-                className="input" autoFocus
-                type={numericAlias.get(bulkPin.alias) ? "number" : "text"}
-                style={{ width: "100%", fontSize: 12 }}
-                placeholder={fallbackLabel(plan, bulkPin)}
-                value={bulkValue}
-                onChange={(e) => setBulkValue(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && bulkValue.trim() !== "") applyBulk(false);
-                  if (e.key === "Escape") setBulkPin(null);
-                }}
-              />
-              <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 12 }}>
-                <button className="btn ghost" onClick={() => setBulkPin(null)}>Cancel</button>
-                <button
-                  className="btn ghost"
-                  disabled={setAllMutation.isPending}
-                  title="Remove the per-row override everywhere; the run default / template applies again"
-                  onClick={() => applyBulk(true)}
-                >
-                  Clear all (use default)
-                </button>
-                <button
-                  className="btn primary"
-                  disabled={bulkValue.trim() === "" || setAllMutation.isPending}
-                  onClick={() => applyBulk(false)}
-                >
-                  Apply to all
-                </button>
-              </div>
+          <div className="panel-h"><h3>Set “{bulkPin.alias}” on all rows</h3></div>
+          <div className="panel-b">
+            <p style={{ fontSize: 12, color: "var(--fg-mute)", margin: "0 0 8px" }}>
+              Applies to all {totalRows} row{totalRows !== 1 ? "s" : ""} of the plan, whatever the filter shows, for{" "}
+              <span className="mono">#{bulkPin.node_id} {plan.workflow_json[bulkPin.node_id]?.class_type ?? "?"} · {bulkPin.input}</span>.
+              Completed and failed rows whose value changes reset to pending. Blank cells currently
+              fall back to: <span className="mono">{fallbackLabel(plan, bulkPin) || "—"}</span>
+            </p>
+            <input
+              className="input" autoFocus
+              type={numericAlias.get(bulkPin.alias) ? "number" : "text"}
+              style={{ width: "100%", fontSize: 12 }}
+              placeholder={fallbackLabel(plan, bulkPin)}
+              value={bulkValue}
+              onChange={(e) => setBulkValue(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && bulkValue.trim() !== "") applyBulk(false);
+              }}
+            />
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 12 }}>
+              <button className="btn ghost" onClick={() => setBulkPin(null)}>Cancel</button>
+              <button
+                className="btn ghost"
+                disabled={setAllMutation.isPending}
+                title="Remove the per-row override everywhere; the run default / template applies again"
+                onClick={() => applyBulk(true)}
+              >
+                Clear all (use default)
+              </button>
+              <button
+                className="btn primary"
+                disabled={bulkValue.trim() === "" || setAllMutation.isPending}
+                onClick={() => applyBulk(false)}
+              >
+                Apply to all
+              </button>
             </div>
           </div>
-        </div>
+        </ModalShell>
       )}
     </div>
   );

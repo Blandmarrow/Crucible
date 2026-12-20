@@ -92,8 +92,8 @@ for their arrow keys, and now for `ImageDetailPage`'s Delete too. The `paneCtx &
 short-circuit is load-bearing: outside split-pane mode (the default) `paneCtx` is `null`,
 and an unconditional compare would kill the binding entirely. `VideoStrip` reads
 `usePaneContext()` and `usePaneStore((s) => s.activePaneId)` itself rather than taking a
-prop, since `GalleryPage` consumes neither. `SelectionToolbar`'s own Delete binding is
-knowingly **unguarded** — pre-existing, and untouched by this.
+prop, since `GalleryPage` consumes neither. `SelectionToolbar`'s own Delete binding now
+shares the same active-pane guard (`docs/dev/keyboard.md`).
 
 `frontend/e2e/video-delete.spec.ts` pins the button, the precedence rule, and the split-view
 case (select in one gallery pane, activate the other, assert zero dialogs; activate back,
@@ -102,9 +102,8 @@ container.
 
 **The card is a `<div role="button" tabIndex={0}>`, not a `<button>`.** A checkbox is an
 interactive control and cannot legally nest inside a button, so Enter/Space are
-re-implemented by hand. This is **not** `ImageCard`'s shape — that is a bare `<div>` with no
-`role`, no `tabIndex` and an unlabelled checkbox wrapper. `VideoStrip` invented a more
-accessible one, which is fine, but do not cite the grid as its precedent. It also carries an
+re-implemented by hand. (`ImageCard` uses `role="group"` with roving `tabIndex` instead,
+because tiles with generation metadata nest a `<button>` inside.) It also carries an
 explicit `aria-label={video.filename}`: with `role="button"` the name comes from contents, so
 without it the card computes as *"Select clip.mp4 0:02 clip.mp4"*. The checkbox reuses
 `GalleryCheckbox` at `uiPrefsStore.galleryCheckboxSize` so the strip and the grid read as

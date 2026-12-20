@@ -48,6 +48,7 @@ import { selectedWord, type WordSpan } from "../utils/captionWords";
 import { keepScroll } from "../utils/keepScroll";
 import StyleMatchPanel from "../components/image/StyleMatchPanel";
 import ConfirmDialog from "../components/common/ConfirmDialog";
+import ModalShell from "../components/common/ModalShell";
 import ModelPicker from "../components/providers/ModelPicker";
 import { STYLE_LABELS, modelType } from "../constants/captionStyles";
 import { buildFixPrompt, captionBackend, captionModelIds, takesPrompt } from "../constants/captionModels";
@@ -64,7 +65,7 @@ import NumberField from "../components/common/NumberField";
 import { invalidateDetectionQueries } from "../utils/detectionQueries";
 import type { CaptionData, Detection, ImageDetail } from "../types";
 import { injectNavId, navIdsParams, navPageParams, readNavContext, removeNavId, serverPageContext, writeNavContext, type GalleryNavContext } from "../utils/galleryNav";
-import { isTextEntryTarget } from "../utils/keyboard";
+import { hasOpenModal, isInOverlay, isSelfActivationKey, isTextEntryTarget } from "../utils/keyboard";
 import { useAssignImageLabels, useLabels } from "../hooks/useLabels";
 import { useTokenCount } from "../utils/tokenCount";
 import { imagesCountKey, invalidateDatasetContentScope, similarCaptionsScope } from "../constants/queryKeys";
@@ -350,6 +351,9 @@ export default function ImageDetailPage() {
   const [showCropDetect, setShowCropDetect] = useState(false);
   const [showInpaint, setShowInpaint] = useState(false);
   const [showReextract, setShowReextract] = useState(false);
+  // Set by CropToDetectionForm / InpaintForm while watching a running job so
+  // Escape respects the same cancel lock as their disabled Cancel button.
+  const [jobFormRunning, setJobFormRunning] = useState(false);
   const [detectModel, setDetectModel] = useState("florence2_large");
   const [detectTask, setDetectTask] = useState("<OD>");
   const [detectPrompt, setDetectPrompt] = useState("");
@@ -787,7 +791,7 @@ export default function ImageDetailPage() {
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
       if (paneCtx && paneCtx.paneId !== activePaneId) return;
-      if (showDeleteConfirm || formModalOpen) return;
+      if (showDeleteConfirm || showDetectModal || formModalOpen || hasOpenModal() || isInOverlay(e)) return;
       const inTextField = isTextEntryTarget(e);
       // Escape exits annotation modes — but not while typing in a text field.
       // The draw-box label input has its own Escape handler (clears the pending
@@ -797,22 +801,28 @@ export default function ImageDetailPage() {
         enterMode(null);
         return;
       }
-      if (inTextField) return;
-      if (e.key === " " && imageId && !showDetectModal) {
+      if (inTextField || e.defaultPrevented) return;
+      if (e.key === " " && imageId) {
+        // Never hijack Space when focus is on a button, link, or custom interactive control.
+        const target = e.target as HTMLElement | null;
+        if (target?.closest?.('button, a, summary, [role="button"], [role="radio"], [role="checkbox"], [role="option"], [role="tab"]')) {
+          return;
+        }
         e.preventDefault();
         toggle(imageId, datasetId ?? "");
         return;
       }
-      // An arrow key something on the page already used is not a page turn: the
-      // crop box nudges itself with the arrows and calls preventDefault, but does
-      // not stop the event reaching this window listener.
-      if (e.defaultPrevented) return;
+      if (e.key === "Backspace" && !e.repeat && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && !renameMode) {
+        e.preventDefault();
+        paneBack({ page: "gallery", datasetId: datasetId ?? "" });
+        return;
+      }
       if (e.key === "ArrowLeft" && prevId) goTo(prevId);
       if (e.key === "ArrowRight" && nextId) goTo(nextId);
     };
     window.addEventListener("keydown", handleKey);
     return () => window.removeEventListener("keydown", handleKey);
-  }, [prevId, nextId, goTo, showDeleteConfirm, showDetectModal, formModalOpen, toggle, imageId, paneCtx, activePaneId, drawMode, refineTarget, pendingBox, enterMode]);
+  }, [prevId, nextId, goTo, paneBack, datasetId, showDeleteConfirm, showDetectModal, formModalOpen, renameMode, toggle, imageId, paneCtx, activePaneId, drawMode, refineTarget, pendingBox, enterMode]);
 
   // Delete opens the confirm. Guarded on the active pane like the arrow keys
   // above: `splitPane` clones the current view, so without it one keypress opens
@@ -822,10 +832,10 @@ export default function ImageDetailPage() {
   useEffect(() => {
     const anyModalOpen = showDetectModal || showDeleteConfirm || formModalOpen;
     function onKeyDown(e: KeyboardEvent) {
-      if (e.key !== "Delete") return;
+      if (e.defaultPrevented || e.key !== "Delete") return;
       if (paneCtx && paneCtx.paneId !== activePaneId) return;
-      if (isTextEntryTarget(e)) return;
-      if (anyModalOpen) return;
+      if (isTextEntryTarget(e) || isInOverlay(e)) return;
+      if (anyModalOpen || hasOpenModal()) return;
       e.preventDefault();
       setShowDeleteConfirm(true);
     }
@@ -863,8 +873,9 @@ export default function ImageDetailPage() {
     if (!labelHotkeysEnabled || !imageId) return;
     const anyModalOpen = showDetectModal || showDeleteConfirm || formModalOpen;
     function onKeyDown(e: KeyboardEvent) {
+      if (e.defaultPrevented) return;
       if (paneCtx && paneCtx.paneId !== activePaneId) return;
-      if (anyModalOpen) return;
+      if (anyModalOpen || hasOpenModal() || isInOverlay(e)) return;
       if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
       // The one guard the two effects above do not need and this one does: a
       // held key would otherwise fire dozens of assigns.
@@ -900,8 +911,13 @@ export default function ImageDetailPage() {
       );
       toast(`${attached ? "−" : "+"} ${label.name}`);
     }
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    // Registered on `document` (bubble) so it runs after React element handlers
+    // and before `useGlobalShortcuts`'s `window` bubble listener — allowing a
+    // label hotkey bound to `g` to call `e.preventDefault()` before the `g`
+    // navigation chord arms, while `useGlobalShortcuts`'s capture listener still
+    // resolves the second key of an already-armed chord first.
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
   }, [
     labelHotkeysEnabled, imageId, byHotkey, labelToggle, qc,
     showDetectModal, showDeleteConfirm, formModalOpen, paneCtx, activePaneId,
@@ -1818,7 +1834,7 @@ export default function ImageDetailPage() {
             The filename takes the spare width, basis 0, so it truncates first and
             the buttons wrap only when they alone no longer fit. */}
         <div className="p-3 border-b border-line flex flex-wrap items-center gap-x-3 gap-y-2">
-          <button className="btn-ghost btn-sm flex items-center gap-1.5" onClick={() => paneBack({ page: "gallery", datasetId: datasetId ?? "" })}>
+          <button className="btn-ghost btn-sm flex items-center gap-1.5" title="Back (Backspace)" onClick={() => paneBack({ page: "gallery", datasetId: datasetId ?? "" })}>
             <ArrowLeft size={14} /> Back
           </button>
 
@@ -2283,7 +2299,7 @@ export default function ImageDetailPage() {
                 minHeight={8}
                 style={{
                   maxHeight: cropMaxH,
-                  "--rc-focus-color": "var(--accent)",
+                  "--rc-focus-color": "var(--focus-ring)",
                 } as React.CSSProperties}
               >
                 <img
@@ -2863,51 +2879,75 @@ export default function ImageDetailPage() {
                 <div className="space-y-1.5">
                   <label className="label">Model</label>
                   {!modelsData && <p className="text-xs text-fg-dim">Loading models…</p>}
-                  {localModels.map(m => (
-                    <div
-                      key={m.id}
-                      title={m.description}
-                      className={`flex items-center gap-2 p-2 rounded border cursor-pointer text-xs transition-colors ${
-                        aiModel === m.id ? "border-accent bg-accent/10" : "border-line-2 hover:border-fg-dim"
-                      }`}
-                      onClick={() => { setAiModel(m.id); setAiStyle("detailed"); setAiProviderModel(""); }}
-                    >
-                      <div className="flex-1 font-medium">{m.name}</div>
-                      <span className="text-fg-dim">{m.vram_mb / 1024}GB</span>
-                      {m.loaded && <span className="badge-green">Loaded</span>}
-                    </div>
-                  ))}
+                  {localModels.map(m => {
+                    const isSelected = aiModel === m.id;
+                    const select = () => { setAiModel(m.id); setAiStyle("detailed"); setAiProviderModel(""); };
+                    return (
+                      <div
+                        key={m.id}
+                        role="button"
+                        aria-pressed={isSelected}
+                        tabIndex={0}
+                        title={m.description}
+                        className={`flex items-center gap-2 p-2 rounded border cursor-pointer text-xs transition-colors ${
+                          isSelected ? "border-accent bg-accent/10" : "border-line-2 hover:border-fg-dim"
+                        }`}
+                        onClick={select}
+                        onKeyDown={(e) => { if (isSelfActivationKey(e)) { e.preventDefault(); select(); } }}
+                      >
+                        <div className="flex-1 font-medium">{m.name}</div>
+                        <span className="text-fg-dim">{m.vram_mb / 1024}GB</span>
+                        {m.loaded && <span className="badge-green">Loaded</span>}
+                      </div>
+                    );
+                  })}
                   {ollamaModels.length > 0 && (
                     <>
                       <p className="text-xs text-fg-dim pt-1">Ollama</p>
-                      {ollamaModels.map(m => (
-                        <div
-                          key={m.id}
-                          className={`flex items-center gap-2 p-2 rounded border cursor-pointer text-xs transition-colors ${
-                            aiModel === m.id ? "border-accent bg-accent/10" : "border-line-2 hover:border-fg-dim"
-                          }`}
-                          onClick={() => { setAiModel(m.id); setAiStyle("detailed"); setAiProviderModel(""); }}
-                        >
-                          <div className="flex-1 font-medium">{m.name}</div>
-                        </div>
-                      ))}
+                      {ollamaModels.map(m => {
+                        const isSelected = aiModel === m.id;
+                        const select = () => { setAiModel(m.id); setAiStyle("detailed"); setAiProviderModel(""); };
+                        return (
+                          <div
+                            key={m.id}
+                            role="button"
+                            aria-pressed={isSelected}
+                            tabIndex={0}
+                            className={`flex items-center gap-2 p-2 rounded border cursor-pointer text-xs transition-colors ${
+                              isSelected ? "border-accent bg-accent/10" : "border-line-2 hover:border-fg-dim"
+                            }`}
+                            onClick={select}
+                            onKeyDown={(e) => { if (isSelfActivationKey(e)) { e.preventDefault(); select(); } }}
+                          >
+                            <div className="flex-1 font-medium">{m.name}</div>
+                          </div>
+                        );
+                      })}
                     </>
                   )}
                   {wd14Models.length > 0 && (
                     <>
                       <p className="text-xs text-fg-dim pt-1">Tagger</p>
-                      {wd14Models.map(m => (
-                        <div
-                          key={m.id}
-                          title={m.description}
-                          className={`flex items-center gap-2 p-2 rounded border cursor-pointer text-xs transition-colors ${
-                            aiModel === m.id ? "border-accent bg-accent/10" : "border-line-2 hover:border-fg-dim"
-                          }`}
-                          onClick={() => { setAiModel(m.id); setAiStyle("detailed"); setAiProviderModel(""); }}
-                        >
-                          <div className="flex-1 font-medium">{m.name}</div>
-                        </div>
-                      ))}
+                      {wd14Models.map(m => {
+                        const isSelected = aiModel === m.id;
+                        const select = () => { setAiModel(m.id); setAiStyle("detailed"); setAiProviderModel(""); };
+                        return (
+                          <div
+                            key={m.id}
+                            role="button"
+                            aria-pressed={isSelected}
+                            tabIndex={0}
+                            title={m.description}
+                            className={`flex items-center gap-2 p-2 rounded border cursor-pointer text-xs transition-colors ${
+                              isSelected ? "border-accent bg-accent/10" : "border-line-2 hover:border-fg-dim"
+                            }`}
+                            onClick={select}
+                            onKeyDown={(e) => { if (isSelfActivationKey(e)) { e.preventDefault(); select(); } }}
+                          >
+                            <div className="flex-1 font-medium">{m.name}</div>
+                          </div>
+                        );
+                      })}
                     </>
                   )}
                   {providers.filter(p => !p.is_remote).length > 0 && (
@@ -2916,13 +2956,18 @@ export default function ImageDetailPage() {
                       {providers.filter(p => !p.is_remote).map(p => {
                         const baseId = `openai_compat:${p.id}`;
                         const isSelected = aiModel.startsWith(baseId);
+                        const select = () => { setAiModel(baseId); setAiProviderModel(p.default_model); };
                         return (
                           <div key={p.id}>
                             <div
+                              role="button"
+                              aria-pressed={isSelected}
+                              tabIndex={0}
                               className={`flex items-center gap-2 p-2 rounded border cursor-pointer text-xs transition-colors ${
                                 isSelected ? "border-accent bg-accent/10" : "border-line-2 hover:border-fg-dim"
                               }`}
-                              onClick={() => { setAiModel(baseId); setAiProviderModel(p.default_model); }}
+                              onClick={select}
+                              onKeyDown={(e) => { if (isSelfActivationKey(e)) { e.preventDefault(); select(); } }}
                             >
                               <div className="flex-1 font-medium">{p.name}</div>
                               <span className="text-fg-dim truncate max-w-[100px]">{p.base_url}</span>
@@ -2949,13 +2994,18 @@ export default function ImageDetailPage() {
                       {providers.filter(p => p.is_remote).map(p => {
                         const baseId = `openai_compat:${p.id}`;
                         const isSelected = aiModel.startsWith(baseId);
+                        const select = () => { setAiModel(baseId); setAiProviderModel(p.default_model); };
                         return (
                           <div key={p.id}>
                             <div
+                              role="button"
+                              aria-pressed={isSelected}
+                              tabIndex={0}
                               className={`flex items-center gap-2 p-2 rounded border cursor-pointer text-xs transition-colors ${
                                 isSelected ? "border-accent bg-accent/10" : "border-line-2 hover:border-fg-dim"
                               }`}
-                              onClick={() => { setAiModel(baseId); setAiProviderModel(p.default_model); }}
+                              onClick={select}
+                              onKeyDown={(e) => { if (isSelfActivationKey(e)) { e.preventDefault(); select(); } }}
                             >
                               <div className="flex-1 font-medium">{p.name}</div>
                               <span className="text-fg-dim truncate max-w-[100px]">{p.base_url}</span>
@@ -3166,11 +3216,16 @@ export default function ImageDetailPage() {
 
       {/* Detection modal */}
       {showDetectModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60">
-          <div className="card p-5 w-full max-w-sm space-y-4">
-            <h4 className="font-medium flex items-center gap-2">
-              <ScanSearch size={16} /> Run Detection
-            </h4>
+        <ModalShell
+          label="Run Detection"
+          onClose={() => setShowDetectModal(false)}
+          closeOnBackdrop={false}
+          overlayClassName="fixed inset-0 z-50 flex items-center justify-center bg-black/60"
+          className="card p-5 w-full max-w-sm space-y-4"
+        >
+          <h4 className="font-medium flex items-center gap-2">
+            <ScanSearch size={16} /> Run Detection
+          </h4>
 
             <div>
               <label className="label">Model</label>
@@ -3328,64 +3383,73 @@ export default function ImageDetailPage() {
                 <ScanSearch size={14} /> Run Detection
               </button>
             </div>
-          </div>
-        </div>
+        </ModalShell>
       )}
 
       {/* Crop-to-detection modal */}
       {showCropDetect && datasetId && imageId && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60">
-          <div className="card p-5 w-full max-w-md space-y-1 max-h-[80vh] overflow-y-auto">
-            <h4 className="font-medium flex items-center gap-2 mb-1">
-              <Crop size={15} /> Crop to Detection
-            </h4>
-            <CropToDetectionForm
-              datasetId={datasetId}
-              imageIds={[imageId]}
-              availableLabels={Object.entries(
-                (image?.detections ?? []).reduce((acc, d) => {
-                  acc[d.label] = (acc[d.label] ?? 0) + 1;
-                  return acc;
-                }, {} as Record<string, number>)
-              )
-                .sort((a, b) => b[1] - a[1])
-                .map(([label, count]) => ({ label, count }))}
-              onSuccess={() => {
-                qc.invalidateQueries({ queryKey: ["image", imageId] });
-                setShowCropDetect(false);
-              }}
-              onCancel={() => setShowCropDetect(false)}
-            />
-          </div>
-        </div>
+        <ModalShell
+          label="Crop to Detection"
+          onClose={() => { if (!jobFormRunning) setShowCropDetect(false); }}
+          closeOnBackdrop={false}
+          overlayClassName="fixed inset-0 z-50 flex items-center justify-center bg-black/60"
+          className="card p-5 w-full max-w-md space-y-1 max-h-[80vh] overflow-y-auto"
+        >
+          <h4 className="font-medium flex items-center gap-2 mb-1">
+            <Crop size={15} /> Crop to Detection
+          </h4>
+          <CropToDetectionForm
+            onRunningChange={setJobFormRunning}
+            datasetId={datasetId}
+            imageIds={[imageId]}
+            availableLabels={Object.entries(
+              (image?.detections ?? []).reduce((acc, d) => {
+                acc[d.label] = (acc[d.label] ?? 0) + 1;
+                return acc;
+              }, {} as Record<string, number>)
+            )
+              .sort((a, b) => b[1] - a[1])
+              .map(([label, count]) => ({ label, count }))}
+            onSuccess={() => {
+              qc.invalidateQueries({ queryKey: ["image", imageId] });
+              setShowCropDetect(false);
+            }}
+            onCancel={() => setShowCropDetect(false)}
+          />
+        </ModalShell>
       )}
 
       {/* Remove-watermark (inpaint) modal */}
       {showInpaint && datasetId && imageId && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60">
-          <div className="card p-5 w-full max-w-md space-y-1 max-h-[80vh] overflow-y-auto">
-            <h4 className="font-medium flex items-center gap-2 mb-1">
-              <Eraser size={15} /> Remove Watermark
-            </h4>
-            <InpaintForm
-              datasetId={datasetId}
-              imageIds={[imageId]}
-              availableLabels={Object.entries(
-                (image?.detections ?? []).reduce((acc, d) => {
-                  acc[d.label] = (acc[d.label] ?? 0) + 1;
-                  return acc;
-                }, {} as Record<string, number>)
-              )
-                .sort((a, b) => b[1] - a[1])
-                .map(([label, count]) => ({ label, count }))}
-              onSuccess={() => {
-                qc.invalidateQueries({ queryKey: ["image", imageId] });
-                setShowInpaint(false);
-              }}
-              onCancel={() => setShowInpaint(false)}
-            />
-          </div>
-        </div>
+        <ModalShell
+          label="Remove Watermark"
+          onClose={() => { if (!jobFormRunning) setShowInpaint(false); }}
+          closeOnBackdrop={false}
+          overlayClassName="fixed inset-0 z-50 flex items-center justify-center bg-black/60"
+          className="card p-5 w-full max-w-md space-y-1 max-h-[80vh] overflow-y-auto"
+        >
+          <h4 className="font-medium flex items-center gap-2 mb-1">
+            <Eraser size={15} /> Remove Watermark
+          </h4>
+          <InpaintForm
+            onRunningChange={setJobFormRunning}
+            datasetId={datasetId}
+            imageIds={[imageId]}
+            availableLabels={Object.entries(
+              (image?.detections ?? []).reduce((acc, d) => {
+                acc[d.label] = (acc[d.label] ?? 0) + 1;
+                return acc;
+              }, {} as Record<string, number>)
+            )
+              .sort((a, b) => b[1] - a[1])
+              .map(([label, count]) => ({ label, count }))}
+            onSuccess={() => {
+              qc.invalidateQueries({ queryKey: ["image", imageId] });
+              setShowInpaint(false);
+            }}
+            onCancel={() => setShowInpaint(false)}
+          />
+        </ModalShell>
       )}
 
       {/* Re-extract at full res modal */}

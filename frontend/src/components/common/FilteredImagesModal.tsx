@@ -6,6 +6,8 @@ import toast from "react-hot-toast";
 import { imagesApi, type ImageListParams } from "../../api/images";
 import { invalidateDatasetContentScope } from "../../constants/queryKeys";
 import { apiErrorDetail } from "../../utils/apiError";
+import { useModalBehavior } from "../../hooks/useModalBehavior";
+import { isTextEntryTarget } from "../../utils/keyboard";
 
 // ─── ImageLightbox ────────────────────────────────────────────────────────────
 function ImageLightbox({
@@ -34,13 +36,26 @@ function ImageLightbox({
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (e.key === "Escape") { if (confirmDelete) setConfirmDelete(false); else onClose(); }
-      if (e.key === "ArrowLeft"  && index > 0)               prev();
-      if (e.key === "ArrowRight" && index < images.length - 1) next();
+      if (e.defaultPrevented || confirmDelete) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (isTextEntryTarget(e)) return;
+      if (e.key === "ArrowLeft"  && index > 0)               { e.preventDefault(); prev(); }
+      if (e.key === "ArrowRight" && index < images.length - 1) { e.preventDefault(); next(); }
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [index, images.length, onClose, prev, next, confirmDelete]);
+  }, [index, images.length, prev, next, confirmDelete]);
+
+  const handleDismiss = useCallback(() => {
+    if (confirmDelete) setConfirmDelete(false);
+    else onClose();
+  }, [confirmDelete, onClose]);
+
+  const { overlayProps, panelProps } = useModalBehavior({
+    onClose: handleDismiss,
+    label: img.filename,
+    closeOnBackdrop: true,
+  });
 
   const handleDelete = async () => {
     setDeleting(true);
@@ -60,11 +75,11 @@ function ImageLightbox({
   return (
     <div
       style={{ position: "fixed", inset: 0, zIndex: 60, display: "flex", alignItems: "center", justifyContent: "center", background: "rgba(0,0,0,.85)" }}
-      onClick={onClose}
+      {...overlayProps}
     >
       <div
         style={{ background: "var(--surface-1)", borderRadius: "var(--r-xl)", maxWidth: 900, width: "100%", margin: "0 16px", display: "flex", flexDirection: "column", maxHeight: "90vh", border: "1px solid var(--line-2)", boxShadow: "var(--shadow-lg)", overflow: "hidden" }}
-        onClick={(e) => e.stopPropagation()}
+        {...panelProps}
       >
         {/* Header */}
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "12px 16px", borderBottom: "1px solid var(--line)", gap: 12, flexShrink: 0 }}>
@@ -88,18 +103,18 @@ function ImageLightbox({
             ) : (
               <button onClick={() => setConfirmDelete(true)} className="btn sm danger">Delete</button>
             )}
-            <button onClick={onClose} className="icon-btn" style={{ fontSize: 18 }}>×</button>
+            <button onClick={onClose} className="icon-btn" aria-label="Close preview" style={{ fontSize: 18 }}>×</button>
           </div>
         </div>
 
         {/* Image */}
         <div style={{ position: "relative", display: "flex", alignItems: "center", justifyContent: "center", background: "rgba(0,0,0,.4)", flex: 1, overflow: "hidden", minHeight: 0 }}>
           {index > 0 && (
-            <button onClick={prev} style={{ position: "absolute", left: 8, zIndex: 10, width: 36, height: 36, borderRadius: "50%", background: "rgba(0,0,0,.6)", color: "#fff", fontSize: 20, border: "none", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center" }}>‹</button>
+            <button onClick={prev} aria-label="Previous image" style={{ position: "absolute", left: 8, zIndex: 10, width: 36, height: 36, borderRadius: "50%", background: "rgba(0,0,0,.6)", color: "#fff", fontSize: 20, border: "none", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center" }}>‹</button>
           )}
           <img key={img.id} src={imagesApi.fileUrl(img.id)} alt={img.filename} style={{ objectFit: "contain", maxHeight: "60vh", maxWidth: "100%" }} />
           {index < images.length - 1 && (
-            <button onClick={next} style={{ position: "absolute", right: 8, zIndex: 10, width: 36, height: 36, borderRadius: "50%", background: "rgba(0,0,0,.6)", color: "#fff", fontSize: 20, border: "none", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center" }}>›</button>
+            <button onClick={next} aria-label="Next image" style={{ position: "absolute", right: 8, zIndex: 10, width: 36, height: 36, borderRadius: "50%", background: "rgba(0,0,0,.6)", color: "#fff", fontSize: 20, border: "none", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center" }}>›</button>
           )}
         </div>
 
@@ -154,15 +169,16 @@ export default function FilteredImagesModal({
     queryFn: () => imagesApi.list({ dataset_id: datasetId, limit: 200, ...params, ...(subfolder !== undefined ? { subfolder } : {}) }),
   });
 
-  useEffect(() => {
-    const handler = (e: KeyboardEvent) => {
-      // The lightbox handles Escape while it is open; one press closes one layer.
-      if (e.key !== "Escape" || previewIdx !== null) return;
-      if (confirmDeleteId) setConfirmDeleteId(null); else onClose();
-    };
-    window.addEventListener("keydown", handler);
-    return () => window.removeEventListener("keydown", handler);
-  }, [onClose, confirmDeleteId, previewIdx]);
+  const handleDismiss = useCallback(() => {
+    if (confirmDeleteId) setConfirmDeleteId(null);
+    else onClose();
+  }, [confirmDeleteId, onClose]);
+
+  const { overlayProps, panelProps } = useModalBehavior({
+    onClose: handleDismiss,
+    label: title,
+    closeOnBackdrop: true,
+  });
 
   const handleDelete = async (imageId: string) => {
     try {
@@ -189,8 +205,14 @@ export default function FilteredImagesModal({
 
   return (
     <>
-      <div style={{ position: "fixed", inset: 0, zIndex: 50, display: "flex", alignItems: "center", justifyContent: "center", background: "rgba(0,0,0,.7)" }} onClick={onClose}>
-        <div style={{ background: "var(--surface-1)", borderRadius: "var(--r-xl)", width: "100%", maxWidth: 900, maxHeight: "85vh", display: "flex", flexDirection: "column", margin: "0 16px", border: "1px solid var(--line-2)", boxShadow: "var(--shadow-lg)" }} onClick={(e) => e.stopPropagation()}>
+      <div
+        style={{ position: "fixed", inset: 0, zIndex: 50, display: "flex", alignItems: "center", justifyContent: "center", background: "rgba(0,0,0,.7)" }}
+        {...overlayProps}
+      >
+        <div
+          style={{ background: "var(--surface-1)", borderRadius: "var(--r-xl)", width: "100%", maxWidth: 900, maxHeight: "85vh", display: "flex", flexDirection: "column", margin: "0 16px", border: "1px solid var(--line-2)", boxShadow: "var(--shadow-lg)" }}
+          {...panelProps}
+        >
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "14px 20px", borderBottom: "1px solid var(--line)", flexShrink: 0 }}>
             <div>
               <h3 style={{ margin: 0, fontSize: 14, fontWeight: 600 }}>{title}</h3>
@@ -201,7 +223,7 @@ export default function FilteredImagesModal({
                 </p>
               )}
             </div>
-            <button onClick={onClose} className="icon-btn" style={{ fontSize: 18 }}>×</button>
+            <button onClick={onClose} className="icon-btn" aria-label="Close" style={{ fontSize: 18 }}>×</button>
           </div>
 
           <div style={{ overflowY: "auto", padding: 16 }}>
@@ -234,6 +256,7 @@ export default function FilteredImagesModal({
                         style={{ position: "absolute", top: 4, right: 4, width: 18, height: 18, borderRadius: "50%", background: "rgba(0,0,0,.7)", color: "#fff", fontSize: 12, border: "none", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", opacity: 0, transition: "opacity .15s", zIndex: 10 }}
                         className="delete-btn"
                         title="Delete image"
+                        aria-label={`Delete ${img.filename}`}
                       >×</button>
                     )}
                   </div>

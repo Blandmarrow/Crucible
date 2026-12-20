@@ -7,6 +7,8 @@ import { loadPersisted } from "../utils/persistentState";
 import { useDebouncedPersist } from "../hooks/useDebouncedPersist";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { usePaneNavigate } from "../hooks/usePaneNavigate";
+import { usePaneContext } from "../contexts/PaneContext";
+import { usePaneStore } from "../store/paneStore";
 import toast from "react-hot-toast";
 import { datasetsApi } from "../api/datasets";
 import SharedLicenseBadge from "../components/common/LicenseBadge";
@@ -37,6 +39,7 @@ import {
 } from "../utils/onboarding";
 import { useJobStore } from "../store/jobStore";
 import { invalidateDatasetContentScope, DECLARED_CATEGORIES_QUERY_KEY } from "../constants/queryKeys";
+import { handleToolbarArrowKeys, hasOpenModal, isInOverlay, isSelfActivationKey, isTextEntryTarget } from "../utils/keyboard";
 
 /**
  * Dataset-level license badge — the default that images inherit when their own
@@ -103,6 +106,8 @@ const DATASETS_UI_DEFAULTS: DatasetsUiConfig = {
 
 export default function DatasetsPage() {
   const { go } = usePaneNavigate();
+  const paneCtx = usePaneContext();
+  const activePaneId = usePaneStore((s) => s.activePaneId);
   const qc = useQueryClient();
 
   // ── Search & Sort ────────────────────────────────────────────────────────
@@ -543,8 +548,19 @@ export default function DatasetsPage() {
   const datasetElementProps = (ds: Dataset): DatasetElementProps => ({
     "data-dataset-id": ds.id,
     draggable: hasAnyCategory,
+    tabIndex: 0,
+    // `role="group"` (not "button"): a button role marks descendants presentational
+    // in ARIA, which would hide the card's `<h3>` heading and 6 nested action buttons.
+    role: "group",
+    "aria-label": `Open dataset ${ds.name}`,
     // Pane-aware navigation: must stay go(), not useNavigate — see docs/dev/panes-routing.md
     onClick: () => go(`/datasets/${ds.id}/gallery`, { page: "gallery", datasetId: ds.id }),
+    onKeyDown: (e) => {
+      if (isSelfActivationKey(e)) {
+        e.preventDefault();
+        go(`/datasets/${ds.id}/gallery`, { page: "gallery", datasetId: ds.id });
+      }
+    },
     onDragStart: (e) => {
       setDraggingDatasetId(ds.id);
       e.dataTransfer.setData("dataset-id", ds.id);
@@ -566,6 +582,14 @@ export default function DatasetsPage() {
           ? { position: "absolute", top: 10, right: 10, display: "flex", gap: 4, opacity: 0, transition: "opacity .15s", zIndex: 2 }
           : { display: "flex", gap: 2, opacity: 0, transition: "opacity .15s", flexShrink: 0, marginLeft: 4 }}
         onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) =>
+          handleToolbarArrowKeys(e, {
+            onEscape: () => {
+              const card = (e.currentTarget as HTMLElement).closest<HTMLElement>("[data-dataset-id]");
+              card?.focus();
+            },
+          })
+        }
       >
         <button
           className="icon-btn"
@@ -893,7 +917,16 @@ export default function DatasetsPage() {
           {/* Left: folder icon + name/input + badge + chevron — all clickable for toggle */}
           <div
             style={{ display: "flex", alignItems: "center", gap: 8, cursor: isRenaming ? "default" : "pointer", userSelect: "none", flex: 1, minWidth: 0 }}
+            tabIndex={isRenaming ? undefined : 0}
+            role={isRenaming ? undefined : "button"}
+            aria-expanded={isRenaming ? undefined : !collapsed}
             onClick={() => { if (!isRenaming) toggleCategory(cat); }}
+            onKeyDown={(e) => {
+              if (!isRenaming && isSelfActivationKey(e)) {
+                e.preventDefault();
+                toggleCategory(cat);
+              }
+            }}
           >
             <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke={muted ? "var(--fg-mute)" : "var(--fg-dim)"} strokeWidth="1.4" style={{ flexShrink: 0 }}>
               <path d="M2.5 3.5h4l1.5 2h5.5v7h-11v-9z"/>
@@ -938,6 +971,7 @@ export default function DatasetsPage() {
               className="ds-cat-actions"
               style={{ display: "flex", gap: 4, flexShrink: 0, opacity: isRenaming ? 1 : 0, transition: "opacity .15s" }}
               onClick={(e) => e.stopPropagation()}
+              onKeyDown={(e) => handleToolbarArrowKeys(e)}
             >
               {isRenaming ? (
                 <>
@@ -1142,9 +1176,90 @@ export default function DatasetsPage() {
   const showRail = hasAnyCategory && sectionKeys.length >= 2;
   const allCollapsed = sectionKeys.length > 0 && sectionKeys.every((k) => collapsedCategories.has(k));
 
+  // Idle-focus arrow entry: pressing ArrowRight or ArrowDown with nothing specific
+  // focused moves focus onto the first dataset card/row (mirrors GalleryPage).
+  useEffect(() => {
+    const onWindowKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+      if (paneCtx && paneCtx.paneId !== activePaneId) return;
+      if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+      if (e.key !== "ArrowRight" && e.key !== "ArrowDown") return;
+      if (isTextEntryTarget(e) || hasOpenModal() || isInOverlay(e)) return;
+      const active = document.activeElement as HTMLElement | null;
+      const isIdle =
+        !active ||
+        active === document.body ||
+        active.getAttribute("data-testid") === "pane-leaf";
+      if (!isIdle) return;
+      const first = pageRef.current?.querySelector<HTMLElement>("[data-dataset-id]");
+      if (!first) return;
+      e.preventDefault();
+      first.focus();
+      first.scrollIntoView({ block: "nearest" });
+    };
+    window.addEventListener("keydown", onWindowKeyDown);
+    return () => window.removeEventListener("keydown", onWindowKeyDown);
+  }, [paneCtx, activePaneId]);
+
+  const handlePageKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (isTextEntryTarget(e) || hasOpenModal() || isInOverlay(e)) return;
+    const target = e.target as HTMLElement | null;
+    if (!target || !pageRef.current) return;
+
+    // Category rail arrow navigation
+    if (target.classList.contains("ds-rail-row")) {
+      if (e.key !== "ArrowDown" && e.key !== "ArrowUp" && e.key !== "Home" && e.key !== "End") return;
+      const rows = Array.from(pageRef.current.querySelectorAll<HTMLElement>(".ds-rail-row"));
+      const idx = rows.indexOf(target);
+      if (idx === -1) return;
+      e.preventDefault();
+      const nextIdx =
+        e.key === "ArrowDown" ? Math.min(rows.length - 1, idx + 1)
+        : e.key === "ArrowUp" ? Math.max(0, idx - 1)
+        : e.key === "Home" ? 0
+        : rows.length - 1;
+      rows[nextIdx]?.focus();
+      rows[nextIdx]?.scrollIntoView({ block: "nearest" });
+      return;
+    }
+
+    // Dataset card/row grid & list arrow navigation
+    if (!target.hasAttribute("data-dataset-id")) return;
+    if (
+      e.key !== "ArrowRight" && e.key !== "ArrowLeft" &&
+      e.key !== "ArrowDown" && e.key !== "ArrowUp" &&
+      e.key !== "Home" && e.key !== "End"
+    ) return;
+
+    const cards = Array.from(pageRef.current.querySelectorAll<HTMLElement>("[data-dataset-id]"));
+    const idx = cards.indexOf(target);
+    if (idx === -1) return;
+
+    let nextIdx = idx;
+    if (e.key === "ArrowRight") nextIdx = Math.min(cards.length - 1, idx + 1);
+    else if (e.key === "ArrowLeft") nextIdx = Math.max(0, idx - 1);
+    else if (e.key === "Home") nextIdx = 0;
+    else if (e.key === "End") nextIdx = cards.length - 1;
+    else {
+      const parent = target.parentElement;
+      const parentStyle = parent ? getComputedStyle(parent) : null;
+      const step = parentStyle?.display === "grid"
+        ? Math.max(1, parentStyle.gridTemplateColumns.split(" ").filter(Boolean).length)
+        : 1;
+      nextIdx = e.key === "ArrowDown"
+        ? Math.min(cards.length - 1, idx + step)
+        : Math.max(0, idx - step);
+    }
+
+    e.preventDefault();
+    cards[nextIdx]?.focus();
+    cards[nextIdx]?.scrollIntoView({ block: "nearest" });
+  };
+
   // ─────────────────────────────────────────────────────────────────────────
   return (
-    <div ref={pageRef} style={{ display: "flex", flexDirection: "column", height: "100%", minHeight: 0 }}>
+    <div ref={pageRef} onKeyDown={handlePageKeyDown} style={{ display: "flex", flexDirection: "column", height: "100%", minHeight: 0 }}>
       {/* Page header */}
       <div className="page-h" style={{ padding: "24px 28px 0", marginBottom: 16, flexShrink: 0 }}>
         <div>
@@ -1155,7 +1270,7 @@ export default function DatasetsPage() {
         </div>
         {/* Wraps rather than overflowing: this toolbar is wide and the page also
             renders inside narrow split-view panes. */}
-        <div className="phactions" style={{ flexWrap: "wrap", justifyContent: "flex-end" }}>
+        <div className="phactions" onKeyDown={(e) => handleToolbarArrowKeys(e)} style={{ flexWrap: "wrap", justifyContent: "flex-end" }}>
           <div className="search-wrap">
             <svg className="search-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
               <circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5l3 3"/>
@@ -1326,10 +1441,14 @@ export default function DatasetsPage() {
       {/* Hover reveals for card/row actions, category actions, and rail rows.
           Kept local (not index.css) alongside the inline-style convention on this page. */}
       <style>{`
-        .ds-card-wrapper:hover .ds-row-actions { opacity: 1 !important; }
-        .ds-list-row:hover .ds-row-actions { opacity: 1 !important; }
-        .ds-list-row:hover { border-color: var(--line-2) !important; }
-        .ds-cat-header:hover .ds-cat-actions { opacity: 1 !important; }
+        .ds-card-wrapper:hover .ds-row-actions,
+        .ds-card-wrapper:focus-within .ds-row-actions { opacity: 1 !important; }
+        .ds-list-row:hover .ds-row-actions,
+        .ds-list-row:focus-within .ds-row-actions { opacity: 1 !important; }
+        .ds-list-row:hover,
+        .ds-list-row:focus-within { border-color: var(--line-2) !important; }
+        .ds-cat-header:hover .ds-cat-actions,
+        .ds-cat-header:focus-within .ds-cat-actions { opacity: 1 !important; }
         .ds-rail-row:hover { background: var(--surface-2); }
         .ds-rail-row:hover .ds-rail-count { color: var(--fg); }
       `}</style>

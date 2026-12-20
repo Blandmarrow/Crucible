@@ -16,7 +16,8 @@ import { invalidateDetectionQueries } from "../../utils/detectionQueries";
 import { showImportSummaryToast } from "../../utils/importToast";
 import { invalidateDatasetContentScope } from "../../constants/queryKeys";
 import { createThrottledInvalidator } from "../../utils/throttledInvalidate";
-import { Columns2, RefreshCw } from "lucide-react";
+import { Columns2, Keyboard, RefreshCw } from "lucide-react";
+import { handleToolbarArrowKeys } from "../../utils/keyboard";
 
 // Jobs that import/produce images incrementally — refresh the gallery each time
 // the done-count advances, not only on completion (#39, ComfyUI queue).
@@ -107,7 +108,7 @@ function Breadcrumbs() {
   return <div className="crumbs"><span className="here">Crucible</span></div>;
 }
 
-export default function TopBar() {
+export default function TopBar({ onOpenShortcuts }: { onOpenShortcuts?: () => void }) {
   useAllJobsSSE();
   const qc = useQueryClient();
   const jobs = useJobStore((s) => s.activeJobs);
@@ -584,11 +585,14 @@ export default function TopBar() {
 
   return (
     <>
-      <header style={{
-        height: 49, display: "flex", alignItems: "center", gap: 16,
-        padding: "0 20px", borderBottom: "1px solid var(--line)",
-        background: "var(--surface-1)", flexShrink: 0,
-      }}>
+      <header
+        onKeyDown={(e) => handleToolbarArrowKeys(e)}
+        style={{
+          height: 49, display: "flex", alignItems: "center", gap: 16,
+          padding: "0 20px", borderBottom: "1px solid var(--line)",
+          background: "var(--surface-1)", flexShrink: 0,
+        }}
+      >
         <Breadcrumbs />
         <div style={{ flex: 1 }} />
 
@@ -716,6 +720,19 @@ export default function TopBar() {
           <span style={{ fontSize: 12, color: "var(--fg-dim)" }}>
             {shuttingDown ? "Shutting down…" : restarting ? "Restarting…" : "Ready"}
           </span>
+        )}
+
+        {/* Keyboard shortcuts cheat sheet */}
+        {onOpenShortcuts && (
+          <button
+            className="icon-btn"
+            title="Keyboard shortcuts (?)"
+            aria-label="Keyboard shortcuts"
+            type="button"
+            onClick={onOpenShortcuts}
+          >
+            <Keyboard size={15} />
+          </button>
         )}
 
         {/* Split view toggle */}

@@ -44,7 +44,7 @@ export const PAGE_GUIDES: Record<PageGuideKey, PageGuideContent> = {
     points: [
       "Use the filter bar to narrow by caption status, quality flags, scores, labels, or content groups.",
       "Select images to open the bottom action bar for batch captioning, scoring, labeling, cropping, or moving.",
-      "Click any image to open its detail view for full-size inspection, caption edits, and cropping.",
+      "Click any image to open its detail view, or browse with arrow keys, Space to select, Shift+Arrows for ranges, and Enter to open (press ? for all shortcuts).",
     ],
   },
   captioning: {
@@ -178,6 +178,7 @@ export const PAGE_GUIDES: Record<PageGuideKey, PageGuideContent> = {
     points: [
       "Select files or folders and click Import to copy them into a new or existing dataset.",
       "You can also rename, move, create folders, or delete files directly on disk.",
+      "Use arrow keys to move and preview media, Enter to open a folder, Backspace to go up, and F2 to rename (press ? for all shortcuts).",
     ],
   },
   booru: {

@@ -58,6 +58,12 @@ export function firstLeafId(tree: PaneTree): string {
   return firstLeafId(tree.children[0]);
 }
 
+/** Every leaf pane id in reading order (left-to-right, top-to-bottom). */
+export function listLeafIds(tree: PaneTree): string[] {
+  if (tree.type === "leaf") return [tree.id];
+  return [...listLeafIds(tree.children[0]), ...listLeafIds(tree.children[1])];
+}
+
 function splitNode(tree: PaneTree, targetId: string, direction: "horizontal" | "vertical"): PaneTree {
   if (tree.type === "leaf") {
     if (tree.id !== targetId) return tree;
@@ -199,7 +205,7 @@ export const usePaneStore = create<PaneStore>((set, get) => ({
     if (routed) firstPaneNavigator?.(view, !!opts?.replace);
   },
 
-  setActivePaneId: (id) => set({ activePaneId: id }),
+  setActivePaneId: (id) => set((s) => (s.activePaneId === id ? s : { activePaneId: id })),
 
   updateSizes: (splitId, sizes) =>
     set((s) => ({ layout: updateSplitSizes(s.layout, splitId, sizes) })),

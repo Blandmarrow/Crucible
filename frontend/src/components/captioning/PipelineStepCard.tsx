@@ -43,21 +43,48 @@ export default function PipelineStepCard({
 
   return (
     <div className="panel" style={{ background: "var(--surface-2)" }}>
-      <div
-        className="panel-h"
-        style={{ cursor: "pointer", padding: "10px 14px" }}
-        onClick={() => setExpanded((v) => !v)}
-      >
-        <h3>Step {stepNumber}</h3>
-        <div style={{ flex: 1 }} />
-        {step.model && <span className="badge solid mono" style={{ fontSize: 10.5 }}>{step.model.split(":")[0]}</span>}
-        <svg
-          width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.6"
-          style={{ flexShrink: 0, opacity: 0.5, transform: expanded ? "rotate(180deg)" : "none", transition: "transform .15s" }}
-        >
-          <path d="M2 3.5l3 3 3-3"/>
-        </svg>
-        <button className="icon-btn" style={{ color: "var(--bad)" }} onClick={(e) => { e.stopPropagation(); onRemove(); }} title="Remove step">×</button>
+      <div className="panel-h" style={{ padding: "10px 14px" }}>
+        <h3 style={{ flex: 1, minWidth: 0, display: "flex" }}>
+          <button
+            type="button"
+            aria-expanded={expanded}
+            onClick={() => setExpanded((v) => !v)}
+            style={{
+              flex: 1,
+              minWidth: 0,
+              display: "flex",
+              alignItems: "center",
+              gap: 12,
+              background: "none",
+              border: 0,
+              padding: 0,
+              color: "inherit",
+              font: "inherit",
+              letterSpacing: "inherit",
+              textAlign: "left",
+              cursor: "pointer",
+            }}
+          >
+            <span>Step {stepNumber}</span>
+            <span style={{ flex: 1 }} />
+            {step.model && <span className="badge solid mono" style={{ fontSize: 10.5 }}>{step.model.split(":")[0]}</span>}
+            <svg
+              width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.6"
+              style={{ flexShrink: 0, opacity: 0.5, transform: expanded ? "rotate(180deg)" : "none", transition: "transform .15s" }}
+              aria-hidden="true"
+            >
+              <path d="M2 3.5l3 3 3-3"/>
+            </svg>
+          </button>
+        </h3>
+        <button
+          type="button"
+          className="icon-btn"
+          style={{ color: "var(--bad)" }}
+          onClick={onRemove}
+          title="Remove step"
+          aria-label="Remove step"
+        >×</button>
       </div>
       {expanded && (
         <div style={{ padding: "4px 18px" }}>

@@ -293,5 +293,6 @@ Start at the [feature index](docs/features.md), or jump straight to a topic:
 | Settings | [docs/settings.md](docs/settings.md) |
 | LLM Providers and Analyst Settings | [docs/llm-providers.md](docs/llm-providers.md) |
 | Workspace — guides, dialogs, jobs, hardware meters, split view, logs, booru lookup | [docs/workspace.md](docs/workspace.md) |
+| Keyboard Shortcuts — navigation chords, gallery & file browser keys, split panes | [docs/keyboard-shortcuts.md](docs/keyboard-shortcuts.md) |
 | Server — starting, restarting, shutting down, database backups | [docs/server.md](docs/server.md) |
 | File Browser | [docs/file-browser.md](docs/file-browser.md) |

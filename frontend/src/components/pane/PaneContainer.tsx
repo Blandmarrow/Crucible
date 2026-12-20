@@ -18,14 +18,18 @@ export default function PaneContainer({ node, isOnly = false }: Props) {
         <div
           // A pane has no accessible name of its own — its content supplies one
           // — so this is how an e2e spec addresses "the other pane" to make it
-          // active. The click handler below is what the active-pane key guards
-          // (VideoStrip, ImageDetailPage) are read against.
+          // active. Both click and focus-capture activate the pane so tabbing
+          // across panes updates activePaneId without needing a click.
           data-testid="pane-leaf"
+          data-pane-id={node.id}
           // Which pane the key guards answer to, readable by a spec without
           // pressing keys to find out.
           data-active={node.id === activePaneId ? "true" : undefined}
+          tabIndex={-1}
           style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}
           onClick={() => setActivePaneId(node.id)}
+          onMouseDownCapture={() => setActivePaneId(node.id)}
+          onFocusCapture={() => setActivePaneId(node.id)}
         >
           <PaneHeader paneId={node.id} view={node.view} isOnly={!!isOnly} />
           <div style={{ flex: 1, overflow: "hidden", position: "relative", display: "flex", flexDirection: "column" }}>

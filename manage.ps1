@@ -52,7 +52,7 @@ function Test-HasPrebuiltFrontend {
 
 function Get-PreferredPython {
     $venvPy = "$ROOT\venv\Scripts\python.exe"
-    if (Test-Path $venvPy) { return $venvPy }
+    if ((Test-Path $venvPy) -and (Test-VenvHealthy)) { return $venvPy }
     $portablePy = "$ROOT\python\python.exe"
     if (Test-Path $portablePy) { return $portablePy }
     return "python"
@@ -217,6 +217,108 @@ function Expand-ZipSafely {
     }
 }
 
+$script:PortableReplaceDirs = @("backend", "frontend\dist", "scripts", "docs", "extras")
+$script:PortableReplaceFiles = @(
+    "frontend\public\favicon.svg",
+    "Crucible.bat",
+    "manage.ps1",
+    "README.md",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md",
+    ".env.example",
+    ".portable"
+)
+
+function Test-CrucibleServerRunning {
+    # Probe /api/v1/health on the configured host/port before modifying app files
+    # or packages. Python does not hold file locks on backend/*.py on Windows, so
+    # an OS rename check alone will not stop an update against a live server.
+    $probeHost = "127.0.0.1"
+    $probePort = 8000
+    $resolved = $false
+    if (Test-Path "$ROOT\scripts\bind_host.py") {
+        $out = @(Invoke-BindHostScript -ExtraArgs @("--describe") | ForEach-Object { ([string]$_).Trim() })
+        if ($out.Count -ge 4 -and $out[1] -and $out[3]) {
+            $browse = $out[1]
+            $probeHost = if ($browse -eq "localhost") { "127.0.0.1" } else { $browse }
+            $pNum = 0
+            if ([int]::TryParse($out[3], [ref]$pNum) -and $pNum -ge 1 -and $pNum -le 65535) {
+                $probePort = $pNum
+                $resolved = $true
+            }
+        }
+    }
+    if (-not $resolved) {
+        if ($env:CRUCIBLE_HOST) {
+            $hTrim = $env:CRUCIBLE_HOST.Trim()
+            if ($hTrim -and $hTrim -ne "0.0.0.0" -and $hTrim -ne "::" -and $hTrim -ne "localhost") {
+                $probeHost = $hTrim
+            }
+        }
+        if ($env:CRUCIBLE_PORT) {
+            $pNum = 0
+            if ([int]::TryParse($env:CRUCIBLE_PORT.Trim(), [ref]$pNum) -and $pNum -ge 1 -and $pNum -le 65535) {
+                $probePort = $pNum
+            }
+        }
+    }
+    $urlHost = if ($probeHost -match ":" -and -not $probeHost.StartsWith("[")) { "[$probeHost]" } else { $probeHost }
+    $baseUrl = "http://${urlHost}:$probePort"
+    try {
+        $req = [System.Net.HttpWebRequest]::Create("$baseUrl/api/v1/health")
+        $req.Method = "GET"
+        $req.Proxy = $null
+        $req.KeepAlive = $false
+        $req.Timeout = 1500
+        $req.ReadWriteTimeout = 1500
+        $resp = $req.GetResponse()
+        try {
+            if ([int]$resp.StatusCode -eq 200) {
+                $reader = New-Object System.IO.StreamReader($resp.GetResponseStream(), [System.Text.Encoding]::UTF8)
+                try {
+                    $body = $reader.ReadToEnd()
+                    if ($body -like '*"status"*' -and $body -like '*"ok"*') {
+                        return $baseUrl
+                    }
+                } finally {
+                    $reader.Dispose()
+                }
+            }
+        } finally {
+            $resp.Close()
+        }
+    } catch { }
+    return $null
+}
+
+function Restore-InterruptedPortableUpdate {
+    param([string]$StagingDir)
+    $rollbackDir = Join-Path $StagingDir "rollback"
+    if (-not (Test-Path -LiteralPath $rollbackDir)) { return }
+    $entries = @()
+    foreach ($rel in ($script:PortableReplaceDirs + $script:PortableReplaceFiles)) {
+        $bakPath = Join-Path $rollbackDir $rel
+        if (Test-Path -LiteralPath $bakPath) {
+            $entries += $rel
+        }
+    }
+    if ($entries.Count -eq 0) { return }
+    Write-Host "  Detected an interrupted previous update - restoring backed-up app files first..." -ForegroundColor Yellow
+    foreach ($rel in $entries) {
+        $bakPath = Join-Path $rollbackDir $rel
+        $dstPath = Join-Path $ROOT $rel
+        if (Test-Path -LiteralPath $dstPath) {
+            Remove-Item -LiteralPath $dstPath -Recurse -Force
+        }
+        $dstParent = Split-Path -Parent $dstPath
+        if ($dstParent -and -not (Test-Path -LiteralPath $dstParent)) {
+            New-Item -ItemType Directory -Path $dstParent -Force | Out-Null
+        }
+        Move-Item -LiteralPath $bakPath -Destination $dstPath -Force
+    }
+    Write-Host "  Previous version restored from interrupted update." -ForegroundColor Green
+}
+
 function Update-PortableRelease {
     # Downloads the latest Crucible-vX.Y.Z-windows-portable.zip from GitHub
     # Releases (or a local zip via CRUCIBLE_UPDATE_ZIP for offline testing),
@@ -229,8 +331,9 @@ function Update-PortableRelease {
         return
     }
 
-    $localVer = Get-LocalVersion
     $stagingDir = "$ROOT\.update-staging"
+    Restore-InterruptedPortableUpdate -StagingDir $stagingDir
+    $localVer = Get-LocalVersion
     if (Test-Path $stagingDir) { Remove-Item -Recurse -Force $stagingDir }
     New-Item -ItemType Directory -Path $stagingDir -Force | Out-Null
 
@@ -349,30 +452,36 @@ function Update-PortableRelease {
 
         $selfHashBefore = (Get-FileHash -LiteralPath $PSCommandPath -Algorithm SHA256).Hash
 
-        # Atomic rollback swap (PM-021): move existing targets into rollback/
-        # first (same-volume rename fails immediately on locked handles without
-        # deleting files), then install new files, restoring on any error.
+        # Rollback swap: move existing targets into rollback/ first, then install
+        # new files, restoring on any error. Note that a running Python server
+        # holds no file locks on backend/*.py, so Test-CrucibleServerRunning in
+        # Cmd-Update is what blocks updates while the server is live; moving aside
+        # first still catches other locked handles (editors, open DLLs) cleanly.
         $rollbackDir = Join-Path $stagingDir "rollback"
         New-Item -ItemType Directory -Path $rollbackDir -Force | Out-Null
 
-        $replaceDirs = @("backend", "frontend\dist", "scripts", "docs", "extras")
-        $replaceFiles = @(
-            "frontend\public\favicon.svg",
-            "Crucible.bat",
-            "manage.ps1",
-            "README.md",
-            "LICENSE",
-            "THIRD_PARTY_NOTICES.md",
-            ".env.example",
-            ".portable"
-        )
+        $replaceDirs = $script:PortableReplaceDirs
+        $replaceFiles = $script:PortableReplaceFiles
+
+        # Skip rewriting Crucible.bat when identical so 'Crucible.bat update'
+        # does not rewrite the batch file cmd.exe is currently executing.
+        $skipBat = $false
+        $srcBat = Join-Path $srcRoot "Crucible.bat"
+        $dstBat = Join-Path $ROOT "Crucible.bat"
+        if ((Test-Path -LiteralPath $srcBat) -and (Test-Path -LiteralPath $dstBat)) {
+            $srcBatHash = (Get-FileHash -LiteralPath $srcBat -Algorithm SHA256).Hash
+            $dstBatHash = (Get-FileHash -LiteralPath $dstBat -Algorithm SHA256).Hash
+            if ($srcBatHash -eq $dstBatHash) { $skipBat = $true }
+        }
 
         $movedTargets = New-Object System.Collections.ArrayList
         $installedTargets = New-Object System.Collections.ArrayList
 
+        Write-Host "  Swapping app files (do not cancel)..." -ForegroundColor Yellow
         try {
             # Phase 1: move existing targets aside into rollback/
             foreach ($rel in ($replaceDirs + $replaceFiles)) {
+                if ($skipBat -and $rel -eq "Crucible.bat") { continue }
                 $srcPath = Join-Path $srcRoot $rel
                 if (-not (Test-Path $srcPath)) { continue }
                 $dstPath = Join-Path $ROOT $rel
@@ -403,6 +512,7 @@ function Update-PortableRelease {
             }
 
             foreach ($relFile in $replaceFiles) {
+                if ($skipBat -and $relFile -eq "Crucible.bat") { continue }
                 $srcFile = Join-Path $srcRoot $relFile
                 if (-not (Test-Path $srcFile)) { continue }
                 $dstFile = Join-Path $ROOT $relFile
@@ -423,6 +533,7 @@ function Update-PortableRelease {
                     ($newMeta | ConvertTo-Json -Depth 4) | Set-Content -LiteralPath $oldPortablePath -Encoding ASCII
                 } catch { }
             }
+            Write-Host "  File swap complete." -ForegroundColor DarkGray
         } catch {
             Write-Host "ERROR: Failed while swapping app files ($($_.Exception.Message)). Rolling back..." -ForegroundColor Red
             foreach ($rel in $installedTargets) {
@@ -834,7 +945,7 @@ function Install-TorchIfNeeded {
             $ErrorActionPreference = "Continue"
             try {
                 & "$ROOT\venv\Scripts\pip.exe" uninstall -y torch torchvision --quiet
-                & "$ROOT\venv\Scripts\pip.exe" install "torch>=2.7" torchvision --index-url $indexUrl --quiet
+                & "$ROOT\venv\Scripts\pip.exe" install "torch>=2.7,<2.16" torchvision --index-url $indexUrl --quiet
             } finally {
                 $ErrorActionPreference = $prevEap
             }
@@ -850,7 +961,7 @@ function Install-TorchIfNeeded {
             } else {
                 Write-Host "  WARNING: PyTorch is still CPU-only - ML features will be very slow." -ForegroundColor Yellow
                 Write-Host "  Retry manually: .\venv\Scripts\pip.exe uninstall -y torch torchvision" -ForegroundColor DarkGray
-                Write-Host "                  .\venv\Scripts\pip.exe install torch torchvision --index-url $indexUrl" -ForegroundColor DarkGray
+                Write-Host "                  .\venv\Scripts\pip.exe install `"torch>=2.7,<2.16`" torchvision --index-url $indexUrl" -ForegroundColor DarkGray
             }
         } else {
             Write-Host "  CUDA $maj.$min is older than 12.6 - GPU-accelerated PyTorch is not available." -ForegroundColor Yellow
@@ -967,6 +1078,9 @@ function Invoke-BindHostScript {
     try {
         $out = @(& $py @bindArgs 2>$null | Where-Object { $_ -is [string] })
         $code = $LASTEXITCODE
+    } catch {
+        $out = @()
+        $code = 1
     } finally {
         $ErrorActionPreference = $prevEap
     }
@@ -1259,8 +1373,10 @@ function Cmd-Start {
     if (Test-Path "$ROOT\.restart") { Remove-Item "$ROOT\.restart" -Force }
     if (Test-Path "$ROOT\.shutdown") { Remove-Item "$ROOT\.shutdown" -Force }
 
+    $uvicornExit = 0
     :restart_loop while ($true) {
         python -m uvicorn backend.main:app --host $script:BindHost --port $script:Port
+        $uvicornExit = $LASTEXITCODE
         if (Test-Path "$ROOT\.restart") {
             Remove-Item "$ROOT\.restart" -Force
             Write-Host ""
@@ -1275,12 +1391,24 @@ function Cmd-Start {
         Remove-Item "$ROOT\.shutdown" -Force
         exit 0
     }
+    if ($uvicornExit -ne 0) {
+        exit $uvicornExit
+    }
 }
 
 function Cmd-Update {
     Write-Host ""
     Write-Host "=== Crucible - Update ===" -ForegroundColor Cyan
     Write-Host ""
+
+    if ($env:CRUCIBLE_SELF_UPDATED -ne "1") {
+        $runningUrl = Test-CrucibleServerRunning
+        if ($runningUrl) {
+            Write-Host "ERROR: Crucible is currently running at $runningUrl." -ForegroundColor Red
+            Write-Host "  Stop the server before updating, then try again." -ForegroundColor Yellow
+            exit 1
+        }
+    }
 
     Write-Host "[1/6] Updating app files..." -ForegroundColor Yellow
     if (Test-IsPortable) {

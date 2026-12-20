@@ -42,7 +42,7 @@ restates its stages.
      `tailwind.config.js` so `bg-accent/10`, `bg-accent/30`, and all CSS-variable token
      opacity utilities emit `color-mix()` CSS).
    - Step 4b (**Windows GUI launcher & portable zip**) built on
-     `feat/windows-launcher-and-portable-zip` (shared PowerShell WPF launcher via
+     `feat/windows-launcher-and-portable-zip` (PR #288: shared PowerShell WPF launcher via
      `Crucible.bat`, portable-mode `manage.ps1` + SHA-256 updater, automated
      `release-portable.yml` builder); Pinokio parked in `roadmap-later.md`.
    - Next up: Step 5 (**Cross-dataset duplicates**, #9, optional before launch or first

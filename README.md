@@ -62,7 +62,7 @@ Nothing else needs to be installed up front. Two kinds of features connect to an
 4. Review the checkboxes (Crucible core packages, GPU PyTorch, optional SAM 2 and SAM 3) and click **Install selected**. Nothing downloads until you agree.
 5. Once setup finishes, click **Start Crucible**.
 
-The portable folder bundles standalone Python 3.12 and the pre-built UI. To update later, open `Crucible.bat` and click **Update** — it checks GitHub Releases, verifies the download's SHA-256 checksum, and updates app files while leaving your datasets, database, `.env`, models, and `venv` untouched.
+The portable folder bundles standalone Python 3.12 and the pre-built UI. To update later, open `Crucible.bat` and click **Update** — it checks GitHub Releases, verifies the download's SHA-256 checksum, and updates app files while leaving your datasets, database, `.env`, models, and `venv` untouched. If you move the folder to a new path after Setup, Python's `venv/pyvenv.cfg` keeps the old absolute path and stops working; `manage.ps1` detects this automatically and asks you to run Setup again.
 
 ### Option 2: Git install (Windows, Linux, macOS)
 

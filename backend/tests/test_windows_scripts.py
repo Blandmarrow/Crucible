@@ -238,3 +238,214 @@ def test_launcher_process_runner_stop_and_restart(tmp_path: Path) -> None:
     assert "RUNNER_TEST_OK" in res.stdout
     assert not (tmp_path / ".shutdown").exists()
     assert not (tmp_path / ".restart").exists()
+
+
+def _strip_csharp_and_comments(ps_text: str) -> str:
+    ps_only = re.sub(r'Add-Type\s+-TypeDefinition\s+@"\r?\n.*?\r?\n"@', "", ps_text, flags=re.S)
+    return "\n".join(
+        line for line in ps_only.splitlines() if not line.lstrip().startswith("#")
+    )
+
+
+@pytest.mark.parametrize("ps_file", [ROOT / "manage.ps1", ROOT / "scripts" / "launcher.ps1"], ids=lambda p: p.name)
+def test_powershell_scripts_have_no_bare_if_in_parens(ps_file: Path) -> None:
+    """In PowerShell, `(if (...))` in argument position runs `if` as a command name
+    and throws CommandNotFoundException at runtime even though Parser::ParseFile passes.
+    Always assign to a variable first or use `$(if (...))`."""
+    ps_only = _strip_csharp_and_comments(ps_file.read_text(encoding="ascii"))
+    hits = [
+        (idx + 1, line.strip())
+        for idx, line in enumerate(ps_only.splitlines())
+        if re.search(r"(?<!\$)\(\s*if\s*\(", line)
+    ]
+    assert not hits, f"Bare `(if (` found in {ps_file.name}: {hits}"
+
+
+def test_launcher_port_parsing_avoids_unchecked_int_cast() -> None:
+    """Casting `[int]$raw` on 10+ digits throws Int32 overflow inside WPF handlers."""
+    ps_only = _strip_csharp_and_comments((ROOT / "scripts" / "launcher.ps1").read_text(encoding="ascii"))
+    assert "[int]$raw" not in ps_only
+    assert "[int]$pStr" not in ps_only
+    assert "[int]::TryParse" in ps_only
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows cmd.exe batch behavior test")
+def test_crucible_bat_cli_preserves_exit_code(tmp_path: Path) -> None:
+    bat_copy = tmp_path / "Crucible.bat"
+    bat_copy.write_text((ROOT / "Crucible.bat").read_text(encoding="ascii"), encoding="ascii")
+    (tmp_path / "manage.ps1").write_text("exit 7\n", encoding="ascii")
+
+    res = subprocess.run(
+        ["cmd.exe", "/c", str(bat_copy), "--cli"],
+        input="\r\n",
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert res.returncode == 7, f"Expected exit code 7 from --cli, got {res.returncode}\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows C# health probe test")
+def test_launcher_health_probe_checks_start_time(tmp_path: Path) -> None:
+    cs_file = tmp_path / "runner.cs"
+    cs_file.write_text(_extract_launcher_csharp(), encoding="ascii")
+
+    port_live = _pick_free_port()
+    port_dead = _pick_free_port()
+
+    fake_health = tmp_path / "fake_health.py"
+    fake_health.write_text(
+        "import json, sys\n"
+        "from http.server import BaseHTTPRequestHandler, HTTPServer\n"
+        "port = int(sys.argv[1])\n"
+        "class H(BaseHTTPRequestHandler):\n"
+        "    def do_GET(self):\n"
+        "        if self.path == '/api/v1/health':\n"
+        "            body = json.dumps({'status': 'ok', 'start_time': 123456.78}).encode()\n"
+        "            self.send_response(200)\n"
+        "            self.send_header('Content-Type', 'application/json')\n"
+        "            self.send_header('Content-Length', str(len(body)))\n"
+        "            self.end_headers()\n"
+        "            self.wfile.write(body)\n"
+        "        else:\n"
+        "            self.send_response(404); self.end_headers()\n"
+        "    def log_message(self, *a): pass\n"
+        "srv = HTTPServer(('127.0.0.1', port), H)\n"
+        "print('HEALTH_READY', flush=True)\n"
+        "srv.serve_forever()\n",
+        encoding="utf-8",
+    )
+
+    proc = subprocess.Popen(
+        [sys.executable, str(fake_health), str(port_live)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert proc.stdout is not None
+        assert proc.stdout.readline().strip() == "HEALTH_READY"
+        driver = tmp_path / "health_driver.ps1"
+        driver.write_text(
+            f"$cs = Get-Content -LiteralPath '{cs_file}' -Raw\n"
+            "Add-Type -TypeDefinition $cs\n"
+            f"$dead = [CrucibleLauncher.ProbeState]::CheckHealthStartTime('http://127.0.0.1:{port_dead}/api/v1/health', 600)\n"
+            "if ($null -ne $dead) { throw \"Expected null on dead port, got $dead\" }\n"
+            f"$live = [CrucibleLauncher.ProbeState]::CheckHealthStartTime('http://127.0.0.1:{port_live}/api/v1/health', 1000)\n"
+            "if ($live -ne '123456.78') { throw \"Expected start_time 123456.78, got $live\" }\n"
+            "Write-Output 'HEALTH_PROBE_OK'\n",
+            encoding="ascii",
+        )
+        res = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(driver)],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert res.returncode == 0, f"Health probe test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+        assert "HEALTH_PROBE_OK" in res.stdout
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows portable updater safety tests")
+def test_portable_updater_refuses_live_server_and_recovers_rollback(tmp_path: Path) -> None:
+    import os
+    import shutil
+
+    # Build a minimal portable install tree in tmp_path
+    shutil.copy2(ROOT / "manage.ps1", tmp_path / "manage.ps1")
+    (tmp_path / "scripts").mkdir()
+    shutil.copy2(ROOT / "scripts" / "bind_host.py", tmp_path / "scripts" / "bind_host.py")
+    (tmp_path / "python").mkdir()
+    # Copy real python stub marker (only Test-Path is needed for Test-IsPortable,
+    # and we let bind_host.py fall back or run via sys.executable on PATH).
+    (tmp_path / "python" / "python.exe").write_bytes(b"")
+    (tmp_path / ".portable").write_text('{"mode":"portable"}', encoding="ascii")
+    (tmp_path / "backend").mkdir()
+    (tmp_path / "backend" / "version.py").write_text('__version__ = "0.0.1"\n', encoding="ascii")
+
+    # Simulate an interrupted swap rollback sitting in .update-staging/rollback
+    rb_backend = tmp_path / ".update-staging" / "rollback" / "backend"
+    rb_backend.mkdir(parents=True)
+    (rb_backend / "version.py").write_text('__version__ = "1.2.3"\n', encoding="ascii")
+
+    # Prepare a local zip with a deliberately mismatched .sha256 so update stops
+    # safely right after rollback recovery without needing network access.
+    bad_zip = tmp_path / "bad.zip"
+    bad_zip.write_bytes(b"not-a-zip")
+    (tmp_path / "bad.zip.sha256").write_text("0" * 64 + "  bad.zip\n", encoding="ascii")
+
+    port = _pick_free_port()
+    fake_health = tmp_path / "fake_health.py"
+    fake_health.write_text(
+        "import json, sys\n"
+        "from http.server import BaseHTTPRequestHandler, HTTPServer\n"
+        "port = int(sys.argv[1])\n"
+        "class H(BaseHTTPRequestHandler):\n"
+        "    def do_GET(self):\n"
+        "        body = json.dumps({'status': 'ok', 'start_time': 1.0}).encode()\n"
+        "        self.send_response(200)\n"
+        "        self.send_header('Content-Type', 'application/json')\n"
+        "        self.send_header('Content-Length', str(len(body)))\n"
+        "        self.end_headers()\n"
+        "        self.wfile.write(body)\n"
+        "    def log_message(self, *a): pass\n"
+        "srv = HTTPServer(('127.0.0.1', port), H)\n"
+        "print('READY', flush=True)\n"
+        "srv.serve_forever()\n",
+        encoding="utf-8",
+    )
+
+    env = os.environ.copy()
+    env["CRUCIBLE_GUI_MODE"] = "1"
+    env["CRUCIBLE_PORT"] = str(port)
+    env["CRUCIBLE_HOST"] = "127.0.0.1"
+    env["CRUCIBLE_UPDATE_ZIP"] = str(bad_zip)
+    # Put sys.executable's dir on PATH so bind_host.py can run if needed
+    env["PATH"] = str(Path(sys.executable).parent) + os.pathsep + env.get("PATH", "")
+
+    # 1. With a server answering on CRUCIBLE_PORT, update must refuse BEFORE touching staging.
+    proc = subprocess.Popen(
+        [sys.executable, str(fake_health), str(port)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert proc.stdout is not None
+        assert proc.stdout.readline().strip() == "READY"
+        res_live = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(tmp_path / "manage.ps1"), "update"],
+            cwd=str(tmp_path),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert res_live.returncode != 0
+        assert "currently running" in res_live.stdout
+        assert (rb_backend / "version.py").exists(), "Refused update must not touch .update-staging"
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+    # 2. Once stopped, update must restore the leftover rollback before clearing staging.
+    res_recover = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(tmp_path / "manage.ps1"), "update"],
+        cwd=str(tmp_path),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert res_recover.returncode != 0  # fails on bad.zip SHA-256 mismatch
+    assert "restoring backed-up app files" in res_recover.stdout
+    assert '1.2.3' in (tmp_path / "backend" / "version.py").read_text(encoding="ascii")

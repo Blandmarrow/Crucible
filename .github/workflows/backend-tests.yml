@@ -106,9 +106,10 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
-      # manage.ps1 and scripts/launcher.ps1 have no other parse check anywhere:
-      # Linux CI has no PowerShell. Parse both under both hosts users launch
-      # them with — Windows PowerShell 5.1 (what Crucible.bat starts) and PowerShell 7.
+      # Linux CI has no PowerShell. backend/tests/test_windows_scripts.py also
+      # runs the Windows PowerShell 5.1 parse check on Windows, while these two
+      # steps check both Windows PowerShell 5.1 (what Crucible.bat starts) and
+      # PowerShell 7 (pwsh) before installing Python dependencies.
       - name: Parse-check PowerShell launchers (Windows PowerShell 5.1)
         shell: powershell
         run: |

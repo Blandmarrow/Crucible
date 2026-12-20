@@ -25,7 +25,7 @@ CRUCIBLE_PORT=8100
 CRUCIBLE_VITE_PORT=5200
 ```
 
-Both must be integers from `1` to `65535` (blank means default). Invalid values stop the launcher with an error instead of falling back silently. Both `start` and `dev` apply the custom ports everywhere — backend, browser tab, startup placeholder, printed LAN addresses, and Vite's `/api` proxy. In `dev`, Vite refuses to start if its port is already in use rather than picking another port.
+Both must be integers from `1` to `65535` (blank means default). Invalid values stop the launcher with an error instead of falling back silently. On Windows, the `Crucible.bat` launcher's **Port** box passes `CRUCIBLE_PORT` in the child environment, so any port you type there overrides `.env` for that run. Both `start` and `dev` apply the custom ports everywhere — backend, browser tab, startup placeholder, printed LAN addresses, and Vite's `/api` proxy. In `dev`, Vite refuses to start if its port is already in use rather than picking another port.
 
 **Running two installs on one machine:** give each copy its own folder, `.env`, and port pair (for example, defaults for production and `CRUCIBLE_PORT=8100` / `CRUCIBLE_VITE_PORT=5200` for dev, opened at `http://localhost:5200`). Browser-stored settings are scoped per address and port, so the two installs stay isolated.
 

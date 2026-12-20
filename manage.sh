@@ -501,7 +501,7 @@ _install_torch_if_needed() {
                 # torchvision goes too: a +cpu torchvision against a CUDA torch
                 # fails at runtime.
                 "$ROOT/venv/bin/pip" uninstall -y torch torchvision --quiet 2>/dev/null || true
-                "$ROOT/venv/bin/pip" install "torch>=2.7" torchvision --index-url "$index_url" --quiet || true
+                "$ROOT/venv/bin/pip" install "torch>=2.7,<2.16" torchvision --index-url "$index_url" --quiet || true
                 # Verify against the interpreter, not pip's exit code: pip exits 0
                 # in several cases where no usable CUDA build ended up installed.
                 if "$ROOT/venv/bin/python" -c "import torch; assert torch.cuda.is_available()" 2>/dev/null; then
@@ -509,7 +509,7 @@ _install_torch_if_needed() {
                 else
                     echo "  WARNING: PyTorch is still CPU-only — ML features will be very slow."
                     echo "  Retry: ./venv/bin/pip uninstall -y torch torchvision"
-                    echo "         ./venv/bin/pip install torch torchvision --index-url $index_url"
+                    echo "         ./venv/bin/pip install 'torch>=2.7,<2.16' torchvision --index-url $index_url"
                 fi
                 return
             else
@@ -567,13 +567,13 @@ _install_torch_if_needed() {
         echo "  Installing PyTorch ($rocm_tag) from PyTorch wheel index..."
         # Same already-satisfied no-op as the CUDA branch above - uninstall first.
         "$ROOT/venv/bin/pip" uninstall -y torch torchvision --quiet 2>/dev/null || true
-        "$ROOT/venv/bin/pip" install "torch>=2.7" torchvision --index-url "$index_url" --quiet || true
+        "$ROOT/venv/bin/pip" install "torch>=2.7,<2.16" torchvision --index-url "$index_url" --quiet || true
         if "$ROOT/venv/bin/python" -c "import torch; assert torch.cuda.is_available()" 2>/dev/null; then
             echo "  ROCm-enabled PyTorch ($rocm_tag) installed."
         else
             echo "  WARNING: PyTorch is still CPU-only — ML features will be very slow."
             echo "  Retry: ./venv/bin/pip uninstall -y torch torchvision"
-            echo "         ./venv/bin/pip install torch torchvision --index-url $index_url"
+            echo "         ./venv/bin/pip install 'torch>=2.7,<2.16' torchvision --index-url $index_url"
         fi
         return
     fi

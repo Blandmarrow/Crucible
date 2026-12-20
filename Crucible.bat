@@ -10,11 +10,12 @@ start "" powershell.exe -STA -NoProfile -ExecutionPolicy Bypass -WindowStyle Hid
 exit /b 0
 
 :cli
-if /I "%~1"=="--cli" (
-    powershell -ExecutionPolicy Bypass -NoProfile -File "%~dp0manage.ps1"
-    if %ERRORLEVEL% neq 0 pause
-    exit /b %ERRORLEVEL%
-)
+if /I "%~1"=="--cli" goto cli_menu
 powershell -ExecutionPolicy Bypass -NoProfile -File "%~dp0manage.ps1" %*
+if %ERRORLEVEL% neq 0 pause
+exit /b %ERRORLEVEL%
+
+:cli_menu
+powershell -ExecutionPolicy Bypass -NoProfile -File "%~dp0manage.ps1"
 if %ERRORLEVEL% neq 0 pause
 exit /b %ERRORLEVEL%

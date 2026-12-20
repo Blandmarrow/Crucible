@@ -56,10 +56,12 @@ namespace CrucibleLauncher {
         private Process _proc;
         private readonly object _procLock = new object();
         private long _generation = 0;
+        private int _healthPollBusy = 0;
         public readonly ConcurrentQueue<string> Lines = new ConcurrentQueue<string>();
         public volatile bool IsRunning = false;
         public volatile int ExitCode = 0;
         public volatile int ProcessId = 0;
+        public volatile string HealthStartTime = "";
         public string ActiveAction = "";
 
         public void Start(string fileName, string arguments, string workingDir, IDictionary<string, string> envVars) {
@@ -99,6 +101,7 @@ namespace CrucibleLauncher {
             lock (_procLock) { _proc = proc; }
             IsRunning = true;
             ExitCode = 0;
+            HealthStartTime = "";
             try {
                 proc.Start();
                 ProcessId = proc.Id;
@@ -206,6 +209,21 @@ namespace CrucibleLauncher {
                 }
             });
         }
+
+        public void PollHealthOnceAsync(string healthUrl, int timeoutMs) {
+            if (Interlocked.CompareExchange(ref _healthPollBusy, 1, 0) != 0) return;
+            long gen = Interlocked.Read(ref _generation);
+            Task.Run(() => {
+                try {
+                    string st = ProbeState.CheckHealthStartTime(healthUrl, timeoutMs);
+                    if (!string.IsNullOrEmpty(st) && Interlocked.Read(ref _generation) == gen) {
+                        HealthStartTime = st;
+                    }
+                } finally {
+                    Interlocked.Exchange(ref _healthPollBusy, 0);
+                }
+            });
+        }
     }
 
     public class ProbeState {
@@ -310,6 +328,28 @@ namespace CrucibleLauncher {
 
         public static bool PostLocal(string url, int timeoutMs) {
             return PostLocalDetailed(url, timeoutMs) == LocalPostResult.Ok;
+        }
+
+        public static string CheckHealthStartTime(string healthUrl, int timeoutMs) {
+            try {
+                var req = (HttpWebRequest)WebRequest.Create(healthUrl);
+                req.Method = "GET";
+                req.Proxy = null;
+                req.KeepAlive = false;
+                req.Timeout = timeoutMs;
+                req.ReadWriteTimeout = timeoutMs;
+                using (var resp = (HttpWebResponse)req.GetResponse()) {
+                    if ((int)resp.StatusCode != 200) return null;
+                    using (var reader = new StreamReader(resp.GetResponseStream(), Encoding.UTF8)) {
+                        string body = reader.ReadToEnd();
+                        if (!body.Contains("\"status\"") || !body.Contains("\"ok\"")) return null;
+                        var m = Regex.Match(body, "\"start_time\"\\s*:\\s*([0-9.]+)");
+                        return m.Success ? m.Groups[1].Value : "ok";
+                    }
+                }
+            } catch {
+                return null;
+            }
         }
     }
 }
@@ -474,7 +514,8 @@ function Get-BindHostInfo {
     }
     $h = Read-EnvOrDotEnvValue -Key "CRUCIBLE_HOST" -DefaultValue "127.0.0.1"
     $pStr = Read-EnvOrDotEnvValue -Key "CRUCIBLE_PORT" -DefaultValue "8000"
-    $pNum = if ($pStr -match "^\d+$" -and [int]$pStr -ge 1 -and [int]$pStr -le 65535) { [int]$pStr } else { 8000 }
+    $parsedPort = 0
+    $pNum = if ($pStr -match "^\d+$" -and [int]::TryParse($pStr, [ref]$parsedPort) -and $parsedPort -ge 1 -and $parsedPort -le 65535) { $parsedPort } else { 8000 }
     $isLoop = ($h -eq "127.0.0.1" -or $h -eq "localhost" -or $h -eq "::1")
     $browse = if ($isLoop -or $h -eq "0.0.0.0" -or $h -eq "::") { "localhost" } else { $h }
     return @{
@@ -492,14 +533,17 @@ function Format-HostUrl {
 }
 
 function Get-LanUrls {
-    param([int]$Port)
+    param([int]$Port, [switch]$UseLanFlag)
     $py = "$ROOT\venv\Scripts\python.exe"
     if (-not (Test-Path $py)) { $py = "$ROOT\python\python.exe" }
     if (-not (Test-Path $py)) { $py = "python" }
+    $bindArgs = @("$ROOT\scripts\bind_host.py")
+    if ($UseLanFlag) { $bindArgs += "--lan" }
+    $bindArgs += @("--urls", "$Port")
     $prevEap = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
     try {
-        $out = @(& $py "$ROOT\scripts\bind_host.py" --lan --urls "$Port" 2>$null | Where-Object { $_ -is [string] -and $_.Trim() -ne "" })
+        $out = @(& $py @bindArgs 2>$null | Where-Object { $_ -is [string] -and $_.Trim() -ne "" })
     } catch {
         $out = @()
     } finally {
@@ -915,7 +959,7 @@ function Get-LanUrls {
                             </CheckBox>
                             <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Center">
                                 <TextBlock Text="Port" FontSize="12" Foreground="#9aa6a3" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                                <TextBox x:Name="PortTextBox" Text="8000" Width="66" Padding="6,4"
+                                <TextBox x:Name="PortTextBox" Text="8000" Width="66" MaxLength="5" Padding="6,4"
                                          HorizontalContentAlignment="Center"
                                          Background="#07090b" Foreground="#e6edec" BorderBrush="#28333b" BorderThickness="1"
                                          CaretBrush="#10b981" FontFamily="Consolas" FontSize="12"/>
@@ -1151,6 +1195,11 @@ $script:WasRunning     = $false
 $script:Stopping       = $false
 $script:CloseAfterStop = $false
 $script:ServerOnline   = $false
+$script:LastStartTime  = ""
+$script:RestartPrevStartTime = ""
+$script:HealthPollTick = 0
+$script:SwapInProgress = $false
+$script:LastTickError  = ""
 $script:GpuApplied     = $false
 $script:ReleaseApplied = $false
 $script:UpdateAvailable = $false
@@ -1294,12 +1343,10 @@ function Show-View([string]$Name) {
 
 function Get-ValidatedPort {
     $raw = $PortTextBox.Text.Trim()
-    if ($raw -match "^\d+$") {
-        $n = [int]$raw
-        if ($n -ge 1 -and $n -le 65535) {
-            $script:ActivePort = $n
-            return $n
-        }
+    $n = 0
+    if ($raw -match "^\d+$" -and [int]::TryParse($raw, [ref]$n) -and $n -ge 1 -and $n -le 65535) {
+        $script:ActivePort = $n
+        return $n
     }
     [System.Windows.MessageBox]::Show("Port must be a whole number from 1 to 65535.", "Invalid Port", "OK", "Warning") | Out-Null
     return $null
@@ -1313,7 +1360,8 @@ function Start-ManageTask {
         [string]$Title,
         [string]$Subtitle,
         [string]$Pill,
-        [bool]$IsServer = $false
+        [bool]$IsServer = $false,
+        [bool]$UseLanFlag = $false
     )
     if ($script:Runner.IsRunning) { return }
 
@@ -1344,7 +1392,7 @@ function Start-ManageTask {
         $BtnCancelTask.Visibility = "Collapsed"
         $RunningHintText.Text = "Keep this window open while using Crucible. Closing it stops the server cleanly."
         if ($ChkLan.IsChecked) {
-            $lanUrls = @(Get-LanUrls -Port $script:ActivePort)
+            $lanUrls = @(Get-LanUrls -Port $script:ActivePort -UseLanFlag:$UseLanFlag)
             if ($lanUrls.Count -gt 0) {
                 $RunningLanText.Text = "LAN: " + ($lanUrls -join ", ")
                 $RunningLanText.Visibility = "Visible"
@@ -1365,6 +1413,10 @@ function Start-ManageTask {
     $script:Stopping = $false
     $script:CloseAfterStop = $false
     $script:ServerOnline = $false
+    $script:LastStartTime = ""
+    $script:RestartPrevStartTime = ""
+    $script:HealthPollTick = 0
+    $script:SwapInProgress = $false
     $BtnOpenBrowser.IsEnabled = $true
     $BtnStop.IsEnabled = $true
     $BtnRestart.IsEnabled = $true
@@ -1380,7 +1432,8 @@ function Start-ManageTask {
     } catch {
         $script:WasRunning = $false
         Append-Log "[error] Failed to start manage.ps1: $($_.Exception.Message)"
-        Show-View (if ($script:HasVenv) { "ready" } else { "setup" })
+        $nextView = if ($script:HasVenv) { "ready" } else { "setup" }
+        Show-View $nextView
     }
 }
 
@@ -1430,8 +1483,9 @@ $ChkLan.Add_Unchecked({
 })
 $PortTextBox.Add_TextChanged({
     $raw = $PortTextBox.Text.Trim()
-    if ($raw -match "^\d+$" -and [int]$raw -ge 1 -and [int]$raw -le 65535) {
-        $script:ActivePort = [int]$raw
+    $n = 0
+    if ($raw -match "^\d+$" -and [int]::TryParse($raw, [ref]$n) -and $n -ge 1 -and $n -le 65535) {
+        $script:ActivePort = $n
         $previewHost = if ($ChkLan.IsChecked) { $script:BrowseHost } else { "localhost" }
         $ReadyUrlText.Text = Format-HostUrl -HostName $previewHost -Port $script:ActivePort
     }
@@ -1465,10 +1519,8 @@ $BtnDoInstall.Add_Click({
 $BtnStart.Add_Click({
     $port = Get-ValidatedPort
     if ($null -eq $port) { return }
-    $script:Stopping = $false
-    $BtnStop.IsEnabled = $true
-    $BtnRestart.IsEnabled = $true
     $extra = @{ "CRUCIBLE_PORT" = "$port" }
+    $useLanFlag = $false
     if ($ChkLan.IsChecked) {
         # Respect a custom non-loopback CRUCIBLE_HOST from .env if set; else -Lan -> 0.0.0.0.
         if ($script:BindMode -eq "lan" -and $script:BindHost -ne "0.0.0.0") {
@@ -1476,6 +1528,7 @@ $BtnStart.Add_Click({
             $script:ActiveBrowseHost = $script:BrowseHost
         } else {
             $argsStr = "start -Lan"
+            $useLanFlag = $true
             $script:ActiveBrowseHost = "localhost"
         }
     } else {
@@ -1484,10 +1537,26 @@ $BtnStart.Add_Click({
         $extra["CRUCIBLE_HOST"] = "127.0.0.1"
         $script:ActiveBrowseHost = "localhost"
     }
+
+    $apiHost = if ($script:ActiveBrowseHost -eq "localhost") { "127.0.0.1" } else { $script:ActiveBrowseHost }
+    $healthUrl = (Format-HostUrl -HostName $apiHost -Port $port) + "/api/v1/health"
+    if ([CrucibleLauncher.ProbeState]::CheckHealthStartTime($healthUrl, 600)) {
+        [System.Windows.MessageBox]::Show(
+            "Crucible is already running on port $port. Stop the existing server or choose another port.",
+            "Port Already In Use",
+            "OK",
+            "Warning"
+        ) | Out-Null
+        return
+    }
+
+    $script:Stopping = $false
+    $BtnStop.IsEnabled = $true
+    $BtnRestart.IsEnabled = $true
     $browseUrl = Format-HostUrl -HostName $script:ActiveBrowseHost -Port $port
     Start-ManageTask -Action "start" -ArgsString $argsStr -ExtraEnv $extra `
         -Title "Starting Crucible..." -Subtitle $browseUrl `
-        -Pill "Starting" -IsServer $true
+        -Pill "Starting" -IsServer $true -UseLanFlag $useLanFlag
 })
 
 $BtnOpenBrowser.Add_Click({
@@ -1497,6 +1566,10 @@ $BtnOpenBrowser.Add_Click({
 
 $BtnRestart.Add_Click({
     if (-not $script:Runner.IsRunning -or $script:Stopping) { return }
+    $script:RestartPrevStartTime = $script:LastStartTime
+    $script:ServerOnline = $false
+    $script:Runner.HealthStartTime = ""
+    $script:HealthPollTick = 0
     $BtnRestart.IsEnabled = $false
     $RunningTitle.Text = "Restarting Crucible..."
     $RunningPill.Text = "Restarting"
@@ -1509,7 +1582,7 @@ $BtnRestart.Add_Click({
 $BtnStop.Add_Click({ Stop-CrucibleServer })
 
 $BtnCancelTask.Add_Click({
-    if (-not $script:Runner.IsRunning -or $script:Stopping) { return }
+    if (-not $script:Runner.IsRunning -or $script:Stopping -or $script:SwapInProgress) { return }
     $ans = [System.Windows.MessageBox]::Show("Cancel the current operation?", "Crucible", "YesNo", "Question")
     if ($ans -eq "Yes") {
         $script:Stopping = $true
@@ -1527,6 +1600,10 @@ $BtnDoUpdate.Add_Click({
         "CRUCIBLE_OPT_CUDA" = "0"
         "CRUCIBLE_OPT_SAM2" = if ($ChkUpdSam2.IsChecked) { "1" } else { "0" }
         "CRUCIBLE_OPT_SAM3" = if ($ChkUpdSam3.IsChecked) { "1" } else { "0" }
+        "CRUCIBLE_PORT"     = "$($script:ActivePort)"
+    }
+    if (-not $ChkLan.IsChecked) {
+        $extra["CRUCIBLE_HOST"] = "127.0.0.1"
     }
     Start-ManageTask -Action "update" -ArgsString "update" -ExtraEnv $extra `
         -Title "Updating Crucible..." -Subtitle "Updating app files and selected packages" `
@@ -1536,6 +1613,17 @@ $BtnDoUpdate.Add_Click({
 $window.Add_Closing({
     param($sender, $e)
     if (-not $script:Runner.IsRunning) { return }
+
+    if ($script:SwapInProgress) {
+        [System.Windows.MessageBox]::Show(
+            "Crucible is replacing app files right now. Please wait a moment for the file swap to finish before closing.",
+            "Update In Progress",
+            "OK",
+            "Warning"
+        ) | Out-Null
+        $e.Cancel = $true
+        return
+    }
 
     if ($script:CloseAfterStop) {
         $forceAns = [System.Windows.MessageBox]::Show("Still stopping Crucible. Force close immediately?", "Crucible", "YesNo", "Warning")
@@ -1591,140 +1679,186 @@ $window.Add_Closing({
 $timer = New-Object System.Windows.Threading.DispatcherTimer
 $timer.Interval = [TimeSpan]::FromMilliseconds(120)
 $timer.Add_Tick({
-    # 1. Drain queued stdout/stderr lines in a single UI batch
-    $line = $null
-    $batch = New-Object System.Collections.Generic.List[string]
-    while ($batch.Count -lt 80 -and $script:Runner.Lines.TryDequeue([ref]$line)) {
-        $batch.Add($line)
-        if ($script:Runner.ActiveAction -eq "start") {
-            if ($line -match "Application startup complete") {
-                $script:ServerOnline = $true
-                if (-not $script:Stopping) {
-                    $RunningTitle.Text = "Crucible is running"
-                    $RunningPill.Text = "Online"
-                    $BtnRestart.IsEnabled = $true
+    try {
+        # 1. Drain queued stdout/stderr lines in a single UI batch
+        $line = $null
+        $batch = New-Object System.Collections.Generic.List[string]
+        while ($batch.Count -lt 80 -and $script:Runner.Lines.TryDequeue([ref]$line)) {
+            $batch.Add($line)
+            if ($script:Runner.ActiveAction -eq "start") {
+                if ($line -match "Restart request failed") {
+                    if (-not $script:Stopping) {
+                        $BtnRestart.IsEnabled = $true
+                        $script:RestartPrevStartTime = ""
+                        if ($script:LastStartTime) {
+                            $script:ServerOnline = $true
+                            $RunningTitle.Text = "Crucible is running"
+                            $RunningPill.Text = "Online"
+                        } else {
+                            $RunningTitle.Text = "Starting Crucible..."
+                            $RunningPill.Text = "Starting"
+                        }
+                    }
                 }
-            } elseif ($line -match "Restart request failed") {
-                if (-not $script:Stopping) {
-                    $BtnRestart.IsEnabled = $true
-                    if ($script:ServerOnline) {
-                        $RunningTitle.Text = "Crucible is running"
-                        $RunningPill.Text = "Online"
-                    } else {
-                        $RunningTitle.Text = "Starting Crucible..."
-                        $RunningPill.Text = "Starting"
+            } elseif ($script:Runner.ActiveAction -eq "update") {
+                if ($line -match "Swapping app files") {
+                    $script:SwapInProgress = $true
+                    $BtnCancelTask.IsEnabled = $false
+                    $RunningHintText.Text = "Swapping app files - do not close or cancel until complete."
+                } elseif ($line -match "File swap complete|Previous version restored") {
+                    $script:SwapInProgress = $false
+                    if (-not $script:Stopping) {
+                        $BtnCancelTask.IsEnabled = $true
+                        $RunningHintText.Text = "This may take a few minutes depending on download speed. See the activity log below for progress."
                     }
                 }
             }
         }
-    }
-    if ($batch.Count -gt 0) {
-        Append-LogBatch $batch.ToArray()
-        if ($CopyLogBtn.Content -eq "Copied") { $CopyLogBtn.Content = "Copy log" }
-    }
-
-    # 2. Apply async GPU probe result once (without clobbering user's checkbox click)
-    if (-not $script:GpuApplied -and $script:Probes.GpuDone) {
-        $script:GpuApplied = $true
-        if ($script:Probes.HasNvidia -and $script:Probes.CudaSupported) {
-            $gpuLabel = if ($script:Probes.GpuName) { "$($script:Probes.GpuName) (CUDA $($script:Probes.CudaVersion))" } else { "NVIDIA GPU (CUDA $($script:Probes.CudaVersion))" }
-            $CudaDescText.Text = "Detected: $gpuLabel. Uncheck to use slower CPU-only PyTorch (~200 MB)."
-            $ReadyGpuBadge.Text = "CUDA $($script:Probes.CudaVersion)"
-            $ChkCuda.IsEnabled = $true
-            if (-not $script:UserTouchedCuda) { $ChkCuda.IsChecked = $true }
-        } elseif ($script:Probes.HasNvidia) {
-            $CudaDescText.Text = "NVIDIA driver reports CUDA $($script:Probes.CudaVersion) (12.6+ required). Update your driver for GPU support; CPU-only will be used."
-            $CudaBadgeText.Text = "Driver too old"
-            $CudaSizeText.Text = "~200 MB"
-            $ReadyGpuBadge.Text = "CPU"
-            $ChkCuda.IsChecked = $false
-            $ChkCuda.IsEnabled = $false
-        } else {
-            $CudaDescText.Text = "No NVIDIA GPU detected. CPU-only PyTorch (~200 MB) will be installed via core packages."
-            $CudaBadgeText.Text = "CPU only"
-            $CudaSizeText.Text = "~200 MB"
-            $ReadyGpuBadge.Text = "CPU"
-            $ChkCuda.IsChecked = $false
-            $ChkCuda.IsEnabled = $false
+        if ($batch.Count -gt 0) {
+            Append-LogBatch $batch.ToArray()
+            if ($CopyLogBtn.Content -eq "Copied") { $CopyLogBtn.Content = "Copy log" }
         }
-        Update-SetupSizeEstimate
-    }
 
-    # 3. Apply async GitHub release probe result once (preserve user checkboxes)
-    if (-not $script:ReleaseApplied -and $script:Probes.ReleaseDone) {
-        $script:ReleaseApplied = $true
-        if ($script:Probes.LatestTag) {
-            $script:LatestTag = $script:Probes.LatestTag
-            $script:ReleaseUrl = $script:Probes.ReleaseUrl
-            if ((Compare-SemVer $script:LocalVersion $script:LatestTag) -lt 0) {
-                $script:UpdateAvailable = $true
-                $HeaderUpdateBadge.Content = "$($script:LatestTag) available"
-                if ($script:CurrentView -eq "ready") {
-                    $HeaderUpdateBadge.Visibility = "Visible"
-                    $ReadyUpdateDot.Visibility = "Visible"
+        # 1b. Poll /api/v1/health asynchronously to decide Online (never trust log lines)
+        if ($script:Runner.IsRunning -and $script:Runner.ActiveAction -eq "start" -and -not $script:Stopping -and -not $script:ServerOnline) {
+            $st = $script:Runner.HealthStartTime
+            if ($st) {
+                if (-not $script:RestartPrevStartTime -or $st -ne $script:RestartPrevStartTime) {
+                    $script:ServerOnline = $true
+                    $script:LastStartTime = $st
+                    $script:RestartPrevStartTime = ""
+                    $RunningTitle.Text = "Crucible is running"
+                    $RunningPill.Text = "Online"
+                    $BtnRestart.IsEnabled = $true
+                } else {
+                    # Still seeing the dying pre-restart process; keep polling for the new one.
+                    $script:Runner.HealthStartTime = ""
                 }
-                if ($script:CurrentView -eq "update") {
-                    Refresh-UpdateScreen -HeaderOnly:$script:UserTouchedUpdate
+            }
+            if (-not $script:ServerOnline) {
+                $script:HealthPollTick++
+                if (($script:HealthPollTick % 4) -eq 1) {
+                    $apiHost = if ($script:ActiveBrowseHost -eq "localhost") { "127.0.0.1" } else { $script:ActiveBrowseHost }
+                    $healthUrl = (Format-HostUrl -HostName $apiHost -Port $script:ActivePort) + "/api/v1/health"
+                    $script:Runner.PollHealthOnceAsync($healthUrl, 500)
                 }
             }
         }
-    }
 
-    # 4. Handle child process exit
-    if ($script:WasRunning -and -not $script:Runner.IsRunning) {
-        # Drain any trailing lines before switching views
-        $tail = New-Object System.Collections.Generic.List[string]
-        while ($script:Runner.Lines.TryDequeue([ref]$line)) {
-            $tail.Add($line)
-        }
-        if ($tail.Count -gt 0) { Append-LogBatch $tail.ToArray() }
-        $script:WasRunning = $false
-        $script:Stopping = $false
-        $script:ServerOnline = $false
-        $code = $script:Runner.ExitCode
-        $act = $script:Runner.ActiveAction
-        $BtnOpenBrowser.IsEnabled = $true
-        $BtnStop.IsEnabled = $true
-        $BtnRestart.IsEnabled = $true
-        $BtnCancelTask.IsEnabled = $true
-
-        if ($script:CloseAfterStop) {
-            $script:CloseAfterStop = $false
-            $window.Close()
-            return
-        }
-
-        $script:HasVenv = Test-VenvPresent
-        $script:LocalVersion = Get-LocalVersion
-        $VersionBadgeText.Text = "v$($script:LocalVersion)"
-        if ($script:LatestTag -and (Compare-SemVer $script:LocalVersion $script:LatestTag) -ge 0) {
-            $script:UpdateAvailable = $false
-            $HeaderUpdateBadge.Visibility = "Collapsed"
-            $ReadyUpdateDot.Visibility = "Collapsed"
+        # 2. Apply async GPU probe result once (without clobbering user's checkbox click)
+        if (-not $script:GpuApplied -and $script:Probes.GpuDone) {
+            $script:GpuApplied = $true
+            if ($script:Probes.HasNvidia -and $script:Probes.CudaSupported) {
+                $gpuLabel = if ($script:Probes.GpuName) { "$($script:Probes.GpuName) (CUDA $($script:Probes.CudaVersion))" } else { "NVIDIA GPU (CUDA $($script:Probes.CudaVersion))" }
+                $CudaDescText.Text = "Detected: $gpuLabel. Uncheck to use slower CPU-only PyTorch (~200 MB)."
+                $ReadyGpuBadge.Text = "CUDA $($script:Probes.CudaVersion)"
+                $ChkCuda.IsEnabled = $true
+                if (-not $script:UserTouchedCuda) { $ChkCuda.IsChecked = $true }
+            } elseif ($script:Probes.HasNvidia) {
+                $CudaDescText.Text = "NVIDIA driver reports CUDA $($script:Probes.CudaVersion) (12.6+ required). Update your driver for GPU support; CPU-only will be used."
+                $CudaBadgeText.Text = "Driver too old"
+                $CudaSizeText.Text = "~200 MB"
+                $ReadyGpuBadge.Text = "CPU"
+                $ChkCuda.IsChecked = $false
+                $ChkCuda.IsEnabled = $false
+            } else {
+                $CudaDescText.Text = "No NVIDIA GPU detected. CPU-only PyTorch (~200 MB) will be installed via core packages."
+                $CudaBadgeText.Text = "CPU only"
+                $CudaSizeText.Text = "~200 MB"
+                $ReadyGpuBadge.Text = "CPU"
+                $ChkCuda.IsChecked = $false
+                $ChkCuda.IsEnabled = $false
+            }
+            Update-SetupSizeEstimate
         }
 
-        if ($act -eq "setup") {
-            if ($code -eq 0 -and $script:HasVenv) {
-                Append-Log "[launcher] Setup complete!"
-                Show-View "ready"
-            } else {
-                Append-Log "[launcher] Setup exited with code $code. Check the log above."
-                Show-View "setup"
+        # 3. Apply async GitHub release probe result once (preserve user checkboxes)
+        if (-not $script:ReleaseApplied -and $script:Probes.ReleaseDone) {
+            $script:ReleaseApplied = $true
+            if ($script:Probes.LatestTag) {
+                $script:LatestTag = $script:Probes.LatestTag
+                $script:ReleaseUrl = $script:Probes.ReleaseUrl
+                if ((Compare-SemVer $script:LocalVersion $script:LatestTag) -lt 0) {
+                    $script:UpdateAvailable = $true
+                    $HeaderUpdateBadge.Content = "$($script:LatestTag) available"
+                    if ($script:CurrentView -eq "ready") {
+                        $HeaderUpdateBadge.Visibility = "Visible"
+                        $ReadyUpdateDot.Visibility = "Visible"
+                    }
+                    if ($script:CurrentView -eq "update") {
+                        Refresh-UpdateScreen -HeaderOnly:$script:UserTouchedUpdate
+                    }
+                }
             }
-        } elseif ($act -eq "update") {
-            if ($code -eq 0) {
-                Append-Log "[launcher] Update complete! Installed version: v$($script:LocalVersion)"
-            } else {
-                Append-Log "[launcher] Update exited with code $code. Check the log above."
+        }
+
+        # 4. Handle child process exit
+        if ($script:WasRunning -and -not $script:Runner.IsRunning) {
+            # Drain any trailing lines before switching views
+            $tail = New-Object System.Collections.Generic.List[string]
+            while ($script:Runner.Lines.TryDequeue([ref]$line)) {
+                $tail.Add($line)
             }
-            Show-View (if ($script:HasVenv) { "ready" } else { "setup" })
-        } elseif ($act -eq "start") {
-            if ($code -eq 0) {
-                Append-Log "[launcher] Server stopped cleanly."
-            } else {
-                Append-Log "[launcher] Server exited with code $code."
+            if ($tail.Count -gt 0) { Append-LogBatch $tail.ToArray() }
+            $script:WasRunning = $false
+            $script:Stopping = $false
+            $script:ServerOnline = $false
+            $script:LastStartTime = ""
+            $script:RestartPrevStartTime = ""
+            $script:SwapInProgress = $false
+            $code = $script:Runner.ExitCode
+            $act = $script:Runner.ActiveAction
+            $BtnOpenBrowser.IsEnabled = $true
+            $BtnStop.IsEnabled = $true
+            $BtnRestart.IsEnabled = $true
+            $BtnCancelTask.IsEnabled = $true
+
+            if ($script:CloseAfterStop) {
+                $script:CloseAfterStop = $false
+                $window.Close()
+                return
             }
-            Show-View (if ($script:HasVenv) { "ready" } else { "setup" })
+
+            $script:HasVenv = Test-VenvPresent
+            $script:LocalVersion = Get-LocalVersion
+            $VersionBadgeText.Text = "v$($script:LocalVersion)"
+            if ($script:LatestTag -and (Compare-SemVer $script:LocalVersion $script:LatestTag) -ge 0) {
+                $script:UpdateAvailable = $false
+                $HeaderUpdateBadge.Visibility = "Collapsed"
+                $ReadyUpdateDot.Visibility = "Collapsed"
+            }
+
+            if ($act -eq "setup") {
+                if ($code -eq 0 -and $script:HasVenv) {
+                    Append-Log "[launcher] Setup complete!"
+                    Show-View "ready"
+                } else {
+                    Append-Log "[launcher] Setup exited with code $code. Check the log above."
+                    Show-View "setup"
+                }
+            } elseif ($act -eq "update") {
+                if ($code -eq 0) {
+                    Append-Log "[launcher] Update complete! Installed version: v$($script:LocalVersion)"
+                } else {
+                    Append-Log "[launcher] Update exited with code $code. Check the log above."
+                }
+                $nextView = if ($script:HasVenv) { "ready" } else { "setup" }
+                Show-View $nextView
+            } elseif ($act -eq "start") {
+                if ($code -eq 0) {
+                    Append-Log "[launcher] Server stopped cleanly."
+                } else {
+                    Append-Log "[launcher] Server exited with code $code."
+                }
+                $nextView = if ($script:HasVenv) { "ready" } else { "setup" }
+                Show-View $nextView
+            }
+        }
+    } catch {
+        $errMsg = $_.Exception.Message
+        if ($errMsg -ne $script:LastTickError) {
+            $script:LastTickError = $errMsg
+            try { Append-Log "[launcher][error] Timer tick failed: $errMsg" } catch { }
         }
     }
 })

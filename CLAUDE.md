@@ -117,8 +117,9 @@ Which gate runs where — the one place this list lives:
 - **scenedetect and ffmpeg in e2e**, deliberately absent so the `capabilities: false`
   branches are exercised (`docs/dev/video/tests.md`).
 - **Windows filesystem rules** — the open-file locks of PM-021, symlink privilege — reach
-  only the Windows job, which runs after a merge rather than on the PR; `manage.ps1` is
-  parse-checked, never run.
+  only the Windows job, which runs after a merge rather than on the PR; `manage.ps1` and
+  `scripts/launcher.ps1` are parse-checked (`-SelfTest` loads XAML), while interactive
+  launcher handlers and the portable updater's live file swap reach no gate.
 - **A real ComfyUI, the booru lookup, Restart and Shutdown**, which `qa-smoke` and e2e leave
   out. e2e runs ComfyUI journeys against a fake one (`docs/dev/comfyui/run.md` § Testing the
   run), so a change in what real ComfyUI sends still reaches no gate.
@@ -219,7 +220,7 @@ substantial edit.
 | `docs/dev/styling.md` | Working on Tailwind/CSS, a colour token, light mode, the brand mark or a modal dialog — the two themes and `data-theme`, `--accent-text`/`--on-accent`, `--focus-ring`, `useModalBehavior` and `ModalShell` | ~2750 |
 | `docs/dev/keyboard.md` | Keyboard shortcuts, focus rings, active-pane focus, roving tabindex, `utils/keyboard.ts`, `useGlobalShortcuts`, `?` modal | ~850 |
 | `docs/dev/menus-popovers.md` | Working on the right-click menu or an anchored popover/dropdown — `ContextMenu`, `usePopover`, `MenuButton`, `LabelPicker`, `HelpTip`, `PageGuide`, the disabled-item focus rule, why `placement` is not a style choice | ~1900 |
-| `docs/dev/backend-infrastructure.md` | Working on `main.py`'s lifespan, the job queue, SSE, job cancellation, retrying a stopped job or a CI workflow — `JobQueue.stop()`'s bounded grace-then-cancel shutdown, the broadcaster's never-dropped terminal events, the Windows CI job, the run hook `_after_terminal`, `job_retry.py`'s handler registry | ~2950 |
+| `docs/dev/backend-infrastructure.md` | Working on `main.py`'s lifespan, the job queue, SSE, job cancellation, retrying a stopped job or a CI workflow — `JobQueue.stop()`'s bounded grace-then-cancel shutdown, the broadcaster's never-dropped terminal events, the Windows CI job, the run hook `_after_terminal`, `job_retry.py`'s handler registry | ~3100 |
 | `docs/dev/http-edge.md` | Working on middleware, `request_guard.py`, the SPA catch-all, an app-level exception handler (the `FileInUseError`/`ModelInUseError` 409s, the 422 redaction), or the shutdown/restart/health endpoints and restart loop — `CRUCIBLE_ALLOWED_HOSTS`, why there is no CORS, the restart poll's missing deadline, Restart and Shutdown under `manage dev`'s `--reload` | ~2300 |
 | `docs/dev/backend-tests.md` | Writing or fixing a backend test, adding a test/CI dependency, or faking an LLM provider (`fake_llm.py`, its `[[fake:…]]` markers, the `fake_llm` fixture) — which harness a test drives, what `backend/requirements-ci.txt` installs, the `needs_torch`/`needs_cv2`/`needs_symlinks` gates, the autouse fixture that keeps LLM-server calls off the network, `api_env` foreign keys, coverage and its `.coveragerc`, ruff and the migration drift check | ~1450 |
 | `docs/dev/database.md` | Working on a model or Alembic migration, an index or FK `ondelete`, deferred columns, `check_migrations.py`, or the startup DB backup — the drift check's `ACCEPTED_DRIFT` and `db_maintenance` rotation, the stripped folder-path migration, index hints (`indexed_by`) and why `ix_images_dataset_id` must stay | ~2400 |

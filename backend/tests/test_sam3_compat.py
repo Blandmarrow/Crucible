@@ -63,7 +63,7 @@ def test_load_sam3_sync_shims_before_importing_sam3(monkeypatch) -> None:
 
     class _ImportProbe:
         def find_spec(self, fullname, path, target=None):
-            if fullname == "sam3.model_builder":
+            if fullname in ("sam3", "sam3.model_builder"):
                 seen_script_during_import.append(hasattr(fake_torch.jit, "script"))
                 raise RuntimeError("stop-after-import-check")
             return None

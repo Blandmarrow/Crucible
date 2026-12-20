@@ -23,10 +23,57 @@ test('DatasetsPage cards are keyboard-reachable, reveal actions on focus, and op
   const outlineStyle = await editBtn.evaluate((el) => getComputedStyle(el).outlineStyle)
   expect(outlineStyle).not.toBe('none')
 
+  // ArrowRight steps across the dataset card's action buttons; Escape returns to the card.
+  await page.keyboard.press('ArrowRight')
+  await expect(card.getByTitle('Duplicate')).toBeFocused()
+  await page.keyboard.press('ArrowLeft')
+  await expect(editBtn).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(card).toBeFocused()
+
+  // TopBar buttons also support ArrowRight/ArrowLeft.
+  const shortcutsBtn = page.getByRole('button', { name: 'Keyboard shortcuts' })
+  await shortcutsBtn.focus()
+  await page.keyboard.press('ArrowRight')
+  await expect(page.getByRole('button', { name: 'Enter split view' })).toBeFocused()
+  await page.keyboard.press('ArrowLeft')
+  await expect(shortcutsBtn).toBeFocused()
+
   // Return focus to the card and press Enter to open its gallery.
   await card.focus()
   await page.keyboard.press('Enter')
   await expect(page).toHaveURL(new RegExp(`/datasets/${ds.id}/gallery`))
+})
+
+test('Sidebar and DatasetsPage support arrow-key navigation', async ({ page, request }) => {
+  const stamp = Date.now()
+  const ds1 = await createDatasetViaApi(request, `e2e-kb-nav-a-${stamp}`)
+  const ds2 = await createDatasetViaApi(request, `e2e-kb-nav-b-${stamp}`)
+  await page.goto('/datasets')
+
+  const cards = page.locator('[data-dataset-id]')
+  await expect(page.getByTestId(`dataset-card-${ds1.id}`)).toBeVisible()
+  await expect(page.getByTestId(`dataset-card-${ds2.id}`)).toBeVisible()
+
+  // ArrowRight from idle body focus moves onto the first dataset card; ArrowRight steps
+  // to the second card.
+  await page.keyboard.press('ArrowRight')
+  await expect(cards.nth(0)).toBeFocused()
+  await page.keyboard.press('ArrowRight')
+  await expect(cards.nth(1)).toBeFocused()
+  await page.keyboard.press('ArrowLeft')
+  await expect(cards.nth(0)).toBeFocused()
+
+  // Sidebar arrow keys step through nav links and Enter navigates.
+  const nav = page.getByRole('navigation', { name: 'Primary navigation' })
+  const datasetsLink = nav.getByRole('link', { name: 'Datasets' })
+  await datasetsLink.focus()
+  await page.keyboard.press('ArrowDown')
+  await expect(nav.getByRole('link', { name: 'Booru Browser' })).toBeFocused()
+  await page.keyboard.press('ArrowDown')
+  await expect(nav.getByRole('link', { name: 'File Browser' })).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(page).toHaveURL(/\/file-browser/)
 })
 
 test('newly migrated modals trap focus, close on Escape, and block background arrows', async ({ page, request }) => {

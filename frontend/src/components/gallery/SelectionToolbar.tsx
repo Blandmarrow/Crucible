@@ -16,7 +16,7 @@ import ReextractFramesModal from "../video/ReextractFramesModal";
 import { useSelectionStore } from "../../store/selectionStore";
 import { usePaneContext } from "../../contexts/PaneContext";
 import { usePaneStore } from "../../store/paneStore";
-import { hasOpenModal, isInOverlay, isSelfActivationKey, isTextEntryTarget } from "../../utils/keyboard";
+import { handleToolbarArrowKeys, hasOpenModal, isInOverlay, isSelfActivationKey, isTextEntryTarget } from "../../utils/keyboard";
 import { useJobStore } from "../../store/jobStore";
 import { apiErrorDetail } from "../../utils/apiError";
 import { imagesApi, keptImagesMessage, type ProvenanceEdit } from "../../api/images";
@@ -811,6 +811,7 @@ export default function SelectionToolbar({ datasetId, subfolders = [], onContent
         style={{ position: "relative", flexShrink: 0, background: "var(--surface-1)", borderTop: "1px solid var(--line-2)" }}
         role="region"
         aria-label="Selection actions"
+        onKeyDown={(e) => handleToolbarArrowKeys(e)}
       >
         {/* The count, Delete and × never shrink, and the middle box never gets narrower
             than More; in a narrow pane the dataset badges are what give way. */}

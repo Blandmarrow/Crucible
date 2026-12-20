@@ -16,7 +16,7 @@ import ContextMenu, { type ContextMenuAction } from "../components/common/Contex
 import GenerationMetadata from "../components/image/GenerationMetadata";
 import PageGuide from "../components/common/PageGuide";
 import { useModalBehavior } from "../hooks/useModalBehavior";
-import { hasOpenModal, isTextEntryTarget } from "../utils/keyboard";
+import { handleToolbarArrowKeys, hasOpenModal, isTextEntryTarget } from "../utils/keyboard";
 import type { Dataset, GenerationMetadata as GenMeta } from "../types";
 
 function formatSize(bytes: number | null) {
@@ -535,10 +535,13 @@ export default function FileBrowserPage() {
       <div style={{ flex: 1, display: "flex", flexDirection: "column", minWidth: 0, overflow: "hidden" }}>
 
         {/* Toolbar */}
-        <div style={{
-          display: "flex", alignItems: "center", gap: 8, padding: "8px 12px",
-          borderBottom: "1px solid var(--line)", background: "var(--surface-1)", flexShrink: 0,
-        }}>
+        <div
+          onKeyDown={(e) => handleToolbarArrowKeys(e)}
+          style={{
+            display: "flex", alignItems: "center", gap: 8, padding: "8px 12px",
+            borderBottom: "1px solid var(--line)", background: "var(--surface-1)", flexShrink: 0,
+          }}
+        >
           <button className="icon-btn" onClick={goUp} title="Go up" disabled={!currentPath}>
             <ArrowUp size={14} />
           </button>

@@ -326,8 +326,13 @@ function ImageCardInner({
           )}
           {image.has_generation_metadata && onShowGenMeta && (
             <button
+              type="button"
               className="icon-btn"
               title="View generation info"
+              aria-label="View generation info"
+              // Only the active roving-tabindex tile keeps its metadata button in
+              // Tab order; otherwise Tab hops across every tile's metadata icon.
+              tabIndex={isFocusedTile === false ? -1 : undefined}
               style={{ width: 18, height: 18, flexShrink: 0, color: "var(--accent-text)" }}
               onClick={(e) => { e.stopPropagation(); onShowGenMeta(image); }}
             >

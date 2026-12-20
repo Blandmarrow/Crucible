@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { SplitSquareHorizontal, SplitSquareVertical, X, Layers } from "lucide-react";
+import { handleToolbarArrowKeys } from "../../utils/keyboard";
 import { datasetsApi } from "../../api/datasets";
 import { usePaneStore } from "../../store/paneStore";
 import type { PageType, PaneView } from "../../contexts/PaneContext";
@@ -109,31 +110,36 @@ export default function PaneHeader({ paneId, view, isOnly }: Props) {
       <div style={{ flex: 1 }} />
 
       {/* Split controls */}
-      <button
-        className="icon-btn"
-        title="Split horizontal (side by side)"
-        style={{ width: 22, height: 22 }}
-        onClick={() => splitPane(paneId, "horizontal")}
+      <div
+        onKeyDown={(e) => handleToolbarArrowKeys(e)}
+        style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
       >
-        <SplitSquareHorizontal size={12} />
-      </button>
-      <button
-        className="icon-btn"
-        title="Split vertical (top / bottom)"
-        style={{ width: 22, height: 22 }}
-        onClick={() => splitPane(paneId, "vertical")}
-      >
-        <SplitSquareVertical size={12} />
-      </button>
-      <button
-        className="icon-btn"
-        title="Close pane"
-        style={{ width: 22, height: 22 }}
-        disabled={isOnly}
-        onClick={() => closePane(paneId)}
-      >
-        <X size={12} />
-      </button>
+        <button
+          className="icon-btn"
+          title="Split horizontal (side by side)"
+          style={{ width: 22, height: 22 }}
+          onClick={() => splitPane(paneId, "horizontal")}
+        >
+          <SplitSquareHorizontal size={12} />
+        </button>
+        <button
+          className="icon-btn"
+          title="Split vertical (top / bottom)"
+          style={{ width: 22, height: 22 }}
+          onClick={() => splitPane(paneId, "vertical")}
+        >
+          <SplitSquareVertical size={12} />
+        </button>
+        <button
+          className="icon-btn"
+          title="Close pane"
+          style={{ width: 22, height: 22 }}
+          disabled={isOnly}
+          onClick={() => closePane(paneId)}
+        >
+          <X size={12} />
+        </button>
+      </div>
     </div>
   );
 }

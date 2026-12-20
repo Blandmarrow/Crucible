@@ -2092,6 +2092,7 @@ export default function GalleryPage() {
               activationConstraint, the same contract the image cards rely on. */}
           <button
             ref={setActivatorNodeRef}
+            data-subfolder-nav="true"
             {...listeners}
             {...attributes}
             // Opening the folder is done here as well as in the activeSubfolder effect:
@@ -2620,6 +2621,22 @@ export default function GalleryPage() {
           {({ setNodeRef }) => (
           <div
             ref={setNodeRef}
+            onKeyDown={(e) => {
+              if (e.ctrlKey || e.metaKey || e.altKey || isTextEntryTarget(e)) return;
+              if (e.key !== "ArrowDown" && e.key !== "ArrowUp" && e.key !== "Home" && e.key !== "End") return;
+              const items = Array.from(e.currentTarget.querySelectorAll<HTMLElement>('[data-subfolder-nav="true"]'));
+              const active = document.activeElement as HTMLElement | null;
+              const idx = active ? items.indexOf(active) : -1;
+              if (idx === -1) return;
+              e.preventDefault();
+              const nextIdx =
+                e.key === "ArrowDown" ? Math.min(items.length - 1, idx + 1)
+                : e.key === "ArrowUp" ? Math.max(0, idx - 1)
+                : e.key === "Home" ? 0
+                : items.length - 1;
+              items[nextIdx]?.focus();
+              items[nextIdx]?.scrollIntoView({ block: "nearest" });
+            }}
             style={{
               width: 180, flexShrink: 0, borderRight: "1px solid var(--line)",
               overflowY: "auto", padding: "10px 6px",
@@ -2668,6 +2685,7 @@ export default function GalleryPage() {
             )}
             {/* "All" entry */}
             <button
+              data-subfolder-nav="true"
               onClick={() => { setActiveSubfolder(undefined); resetPage(); }}
               style={{
                 display: "flex", alignItems: "center", justifyContent: "space-between",

@@ -26,6 +26,10 @@ hand-rolling tag checks:
   `e.target === e.currentTarget`, so keyboard activation on a clickable container with nested
   controls (`DatasetsPage` cards, `GalleryPage` tiles) never fires when the user activates an inner
   button.
+- `handleToolbarArrowKeys(e, { wrap?, onEscape? })` — moves focus across visible, enabled buttons
+  and links in horizontal button strips (`TopBar`, `DatasetsPage` `.ds-row-actions`/`.ds-cat-actions`/`.phactions`,
+  `SelectionToolbar`, `FileBrowserPage` toolbar, `PaneHeader` split buttons) with `ArrowLeft`/`ArrowRight`/`Home`/`End`,
+  ignoring text inputs, `inert` measurement clones, and nested menus/dialogs.
 
 ## Focus rings & active-pane focus tracking
 
@@ -63,6 +67,13 @@ hand-rolling tag checks:
     leaves gallery selection intact.
   - A pane-guarded `window` listener lets `ArrowRight`/`ArrowDown` jump into the grid when focus is
     idle on `document.body` or `[data-testid="pane-leaf"]`.
+  - The subfolder sidebar handles `ArrowUp`/`ArrowDown`/`Home`/`End` across `[data-subfolder-nav="true"]` buttons.
+- **`DatasetsPage` & `Sidebar`**:
+  - `DatasetsPage` handles `ArrowLeft`/`ArrowRight`/`ArrowUp`/`ArrowDown`/`Home`/`End` across
+    `[data-dataset-id]` cards/rows (computing live grid columns in grid view, ±1 in list view) plus
+    the same idle-focus `ArrowRight`/`ArrowDown` entry fallback, and `ArrowUp`/`ArrowDown` across
+    the category rail (`.ds-rail-row`).
+  - `Sidebar.tsx` handles `ArrowUp`/`ArrowDown`/`Home`/`End` (wrapping) across `nav a[href]` links.
 - **`FileBrowserPage`**:
   - Rows (`role="option"`, `data-testid="fs-row"`) use roving `tabIndex` inside the `role="listbox"`
     container. `ArrowUp`/`ArrowDown`/`Home`/`End` move focus and live-preview media files without

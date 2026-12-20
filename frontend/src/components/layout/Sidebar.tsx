@@ -10,6 +10,7 @@ import { releaseNotesUrl, useAppVersion } from "../../hooks/useAppVersion";
 import { useErrorConsoleStore } from "../../store/errorConsoleStore";
 import { PanelRight } from "lucide-react";
 import { useOpenChatBeside } from "../../hooks/useOpenChatBeside";
+import { isTextEntryTarget } from "../../utils/keyboard";
 
 /* ── SVG icons matching the design spec ── */
 const IcoDatasets = () => (
@@ -299,7 +300,40 @@ export default function Sidebar() {
       </div>
 
       {/* Nav */}
-      <nav style={{ padding: "10px 8px 10px 10px", display: "flex", flexDirection: "column", gap: 1, flex: 1, overflowY: "auto" }}>
+      <nav
+        aria-label="Primary navigation"
+        onKeyDown={(e) => {
+          if (e.ctrlKey || e.metaKey || e.altKey || isTextEntryTarget(e)) return;
+          if (e.key === "ArrowRight") {
+            const pane = document.querySelector<HTMLElement>('[data-testid="pane-leaf"][data-active="true"]');
+            const root = pane ?? document.querySelector<HTMLElement>("main");
+            const firstTarget = root?.querySelector<HTMLElement>(
+              '[data-dataset-id], [data-testid="gallery-tile"][tabindex="0"], [data-testid="fs-row"][tabindex="0"], a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), [tabindex="0"]',
+            );
+            if (firstTarget) {
+              e.preventDefault();
+              firstTarget.focus();
+              firstTarget.scrollIntoView({ block: "nearest" });
+            }
+            return;
+          }
+          if (e.key !== "ArrowDown" && e.key !== "ArrowUp" && e.key !== "Home" && e.key !== "End") return;
+          const links = Array.from(e.currentTarget.querySelectorAll<HTMLElement>("a[href]"));
+          if (links.length === 0) return;
+          const active = document.activeElement as HTMLElement | null;
+          const idx = active ? links.indexOf(active) : -1;
+          if (idx === -1) return;
+          e.preventDefault();
+          let nextIdx = idx;
+          if (e.key === "ArrowDown") nextIdx = (idx + 1) % links.length;
+          else if (e.key === "ArrowUp") nextIdx = (idx - 1 + links.length) % links.length;
+          else if (e.key === "Home") nextIdx = 0;
+          else if (e.key === "End") nextIdx = links.length - 1;
+          links[nextIdx]?.focus();
+          links[nextIdx]?.scrollIntoView({ block: "nearest" });
+        }}
+        style={{ padding: "10px 8px 10px 10px", display: "flex", flexDirection: "column", gap: 1, flex: 1, overflowY: "auto" }}
+      >
         <NavItem to="/datasets" icon={<IcoDatasets />} label="Datasets" />
         <NavItem to="/booru" icon={<IcoBooru />} label="Booru Browser" />
         <NavItem to="/file-browser" icon={<IcoFileBrowser />} label="File Browser" />

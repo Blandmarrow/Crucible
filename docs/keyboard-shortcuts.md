@@ -12,6 +12,9 @@ All shortcuts pause automatically while you are typing in a text field or intera
 | `` ` `` or `§` *(key above `Tab`)* | Switch focus to the next split pane |
 | `Shift` + `` ` `` / `§` | Switch focus to the previous split pane |
 | `Esc` | Close the topmost dialog, popover, or context menu |
+| `↑` / `↓` (`Home` / `End`) | Move through the Sidebar menu (`→` jumps into the page), Datasets category rail, or Gallery subfolders (`Enter` opens) |
+| `←` / `→` (`Home` / `End`) | Move across TopBar buttons, dataset card action buttons (`Esc` returns to card), selection bar, and toolbars |
+| `←` `→` `↑` `↓` | Move across Datasets cards or list rows (`Enter` opens) |
 | `Tab` / `Shift+Tab` | Move focus forward or backward through controls |
 
 In Split View, tabbing into another pane automatically makes it the active pane so page shortcuts (`←`/`→`, `Space`, `Delete`) target only the pane you are working in.

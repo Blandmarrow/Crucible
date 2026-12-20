@@ -17,6 +17,7 @@ import { showImportSummaryToast } from "../../utils/importToast";
 import { invalidateDatasetContentScope } from "../../constants/queryKeys";
 import { createThrottledInvalidator } from "../../utils/throttledInvalidate";
 import { Columns2, Keyboard, RefreshCw } from "lucide-react";
+import { handleToolbarArrowKeys } from "../../utils/keyboard";
 
 // Jobs that import/produce images incrementally — refresh the gallery each time
 // the done-count advances, not only on completion (#39, ComfyUI queue).
@@ -584,11 +585,14 @@ export default function TopBar({ onOpenShortcuts }: { onOpenShortcuts?: () => vo
 
   return (
     <>
-      <header style={{
-        height: 49, display: "flex", alignItems: "center", gap: 16,
-        padding: "0 20px", borderBottom: "1px solid var(--line)",
-        background: "var(--surface-1)", flexShrink: 0,
-      }}>
+      <header
+        onKeyDown={(e) => handleToolbarArrowKeys(e)}
+        style={{
+          height: 49, display: "flex", alignItems: "center", gap: 16,
+          padding: "0 20px", borderBottom: "1px solid var(--line)",
+          background: "var(--surface-1)", flexShrink: 0,
+        }}
+      >
         <Breadcrumbs />
         <div style={{ flex: 1 }} />
 

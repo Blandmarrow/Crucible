@@ -1270,7 +1270,7 @@ TOOLS: dict[str, Tool] = {t.name: t for t in (
         name="get_image",
         description="Everything about one image: size, caption, scores, quality flags, edits, labels, "
                     "detections, source and licence, and generation prompts. Name it by its number from "
-                    "another tool's result, as in [[image:N]], or by its exact file name.",
+                    "this chat, as in [[image:N]], or by its exact file name.",
         parameters=_object({
             "image": {"type": "integer", "minimum": 1, "maximum": IMAGE_NUMBER_MAX,
                       "description": "The image's number, as in [[image:N]]."},
@@ -1293,7 +1293,7 @@ TOOLS: dict[str, Tool] = {t.name: t for t in (
                        "minItems": 1, "maxItems": VIEW_PER_CALL,
                        "description": "Image numbers, as in [[image:N]]."},
             "filter_number": {"type": "integer", "minimum": 1, "maximum": IMAGE_NUMBER_MAX,
-                              "description": "A filter's number, as in [[filter:N]] from count_images."},
+                              "description": "A filter's number, as in [[filter:N]] from this chat."},
             "finding_id": {"type": "string", "maxLength": 64, "description": "A finding's id, as in [[finding:id]]."},
             "limit": {**_LIMIT, "maximum": VIEW_PER_CALL,
                       "description": f"How many in a sample (default {VIEW_PER_CALL})."},

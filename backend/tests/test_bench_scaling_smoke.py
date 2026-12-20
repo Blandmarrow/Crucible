@@ -135,6 +135,28 @@ def test_compare_handles_a_sweep_of_several_sizes(capsys):
     assert "N=300 (schema alembic, cold False): no matching run" in out
 
 
+def test_pass2_groups_run_and_capture_plans(tmp_path):
+    """Post-M9 Pass 2 groups (filters, content_groups, analyst) run end to end without
+    torch/GPU, every case returns 200, and every captured SELECT has a query plan."""
+    args = _args(
+        tmp_path, "--schema", "create_all", "--sweep", "120",
+        "--only", "filters,content_groups,analyst",
+    )
+    report = run(bench.run(args))
+    (result,) = report["runs"]
+    cases = result["cases"]
+
+    groups_seen = {c["group"] for c in cases.values()}
+    assert groups_seen == {"filters", "content_groups", "analyst"}
+    for name, case in cases.items():
+        assert case["status"] == 200, name
+        assert case["py_peak_mb"] is not None, name
+        assert case["statements"], name
+        for stmt in case["statements"]:
+            if stmt["sql"].lstrip().upper().startswith(("SELECT", "WITH")):
+                assert stmt["plan"], (name, stmt["sql"])
+
+
 def test_the_apps_own_database_is_refused():
     real = bench._real_db_path()
     assert real is not None

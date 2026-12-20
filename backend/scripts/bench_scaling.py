@@ -95,10 +95,20 @@ ALEMBIC_INI = BACKEND_DIR / "alembic.ini"
 
 # Bump when the seeded data changes shape, so `--reuse-db` reseeds instead of measuring
 # rows the current code would not have written.
-SEED_VERSION = 2
+SEED_VERSION = 3
 
 DATASET_ID = "be7c0000-0000-4000-8000-000000000001"
 NEIGHBOUR_ID = "be7c0000-0000-4000-8000-000000000002"
+CHAT_ID = "be7c0000-0000-4000-8000-000000000101"
+BRANCH_ID = "be7c0000-0000-4000-8000-000000000201"
+VERSION_ID = "be7c0000-0000-4000-8000-000000000202"
+GROUPING_ID = "be7c0000-0000-4000-8000-000000000301"
+LOOK_FOR_RUN_YES_ID = "be7c0000-0000-4000-8000-000000000401"
+LOOK_FOR_RUN_ZERO_ID = "be7c0000-0000-4000-8000-000000000402"
+LOOK_FOR_RUN_SMALL_ID = "be7c0000-0000-4000-8000-000000000403"
+LABEL_IDS = [f"be7c0000-0000-4000-8000-00000001{i:04d}" for i in range(30)]
+GROUP_IDS = [f"be7c0000-0000-4000-8000-00000002{i:04d}" for i in range(12)]
+SMALL_GROUP_ID = GROUP_IDS[-1]
 
 PROFILES = {
     # generation_metadata bytes per row. 55 KB is the dev DB's ComfyUI dataset
@@ -131,6 +141,7 @@ INDEXED_SORTS = frozenset({
 })
 
 ENDPOINT_GROUPS = ("gallery", "counts", "stats", "lookups")
+PASS2_GROUPS = ("filters", "content_groups", "analyst")
 LEGACY_GROUPS = ("dedup", "similarity", "thumb")
 DEFAULT_ONLY = ",".join(ENDPOINT_GROUPS)
 
@@ -367,6 +378,8 @@ class RowFactory:
         maker = _comfy_metadata if profile == "comfy" else _photo_metadata
         self.gen_meta = [maker(self.rng, self.p["gen_meta_bytes"]) for _ in range(16)]
         self.captions = [_caption(self.rng) for _ in range(64)]
+        from backend.utils import caption_hash
+        self.caption_hashes = [caption_hash(c) for c in self.captions]
         self.small = set(self.rng.sample(range(n), min(SMALL_SUBFOLDER_ROWS, n)))
         self.bases: list[int] = []
         self.base_time = datetime(2024, 1, 1)
@@ -400,10 +413,29 @@ class RowFactory:
         folder = self.root / "images" / sub if sub else self.root / "images"
         created = self.base_time + timedelta(seconds=7 * i)
         caption = self.captions[i % len(self.captions)] if captioned else ""
+        c_hash = self.caption_hashes[i % len(self.caption_hashes)] if captioned else None
         k = i % BLOB_POOL
 
         def score(scale: float) -> float | None:
             return round(rng.random() * scale, 4) if scored else None
+
+        cm_verdict = None
+        cm_hash = None
+        cm_logodds = None
+        cm_model = None
+        cm_at = None
+        if captioned:
+            r_cm = rng.random()
+            if r_cm < 0.70:
+                cm_verdict = "yes"
+                cm_logodds = round(rng.uniform(0.5, 4.0), 3)
+            elif r_cm < 0.80:
+                cm_verdict = "no"
+                cm_logodds = round(rng.uniform(-4.0, -0.5), 3)
+            if cm_verdict is not None:
+                cm_hash = "0000000000000000" if rng.random() < 0.05 else c_hash
+                cm_model = "bench-vlm (thinking off, 1024px)"
+                cm_at = created + timedelta(hours=1)
 
         return {
             "id": str(uuid.UUID(int=rng.getrandbits(128), version=4)),
@@ -454,20 +486,27 @@ class RowFactory:
             "source_video_id": None,
             "source_timestamp_ms": None,
             "source_shot_index": None,
-            "scores_stale": False,
+            "scores_stale": scored and (rng.random() < 0.05),
             "sort_order": None,
-            # Core insert bypasses the tiktoken listener, so the count is set here.
+            # Core insert bypasses the tiktoken listener, so the count and hash are set here.
             "caption_text": caption,
             "caption_token_count": len(caption.split()) + caption.count(",") if captioned else 0,
+            "caption_hash": c_hash,
             "caption_style": "tags" if captioned else "",
             "captioned_by": "bench" if captioned else "",
             "captioned_at": created if captioned else None,
+            "caption_match_logodds": cm_logodds,
+            "caption_match_verdict": cm_verdict,
+            "caption_match_model": cm_model,
+            "caption_match_hash": cm_hash,
+            "caption_match_at": cm_at,
         }
 
 
 def estimate_bytes(n: int, profile: str) -> int:
     blobs = (2 * EMBED_DIM + DINO_LAYERS * EMBED_DIM) * 2
-    per_row = ROW_OVERHEAD_BYTES + SCORED_FRACTION * blobs + PROFILES[profile]["gen_meta_bytes"]
+    # Snapshot mirror duplicates generation_metadata and scalar columns on version_image_states.
+    per_row = ROW_OVERHEAD_BYTES * 2 + SCORED_FRACTION * blobs + PROFILES[profile]["gen_meta_bytes"] * 2
     return int(n * per_row)
 
 
@@ -525,16 +564,21 @@ def seed_db(db_path: Path, args, n: int, datasets_dir: Path) -> None:
 
     factory = RowFactory(args.profile, datasets_dir, n, args.dup_prob)
     batch = 2_000 if args.profile == "comfy" else 5_000
+    main_meta: list[tuple[str, bool, bool]] = []
     for ds_id, count, offset in ((DATASET_ID, n, 0), (NEIGHBOUR_ID, args.neighbour_rows, n)):
         done = 0
         while done < count:
             m = min(batch, count - done)
             rows = [factory.row(offset + done + j, ds_id) for j in range(m)]
+            if ds_id == DATASET_ID:
+                main_meta.extend((r["id"], r["clip_embedding"] is not None, bool(r["caption_text"])) for r in rows)
             with eng.begin() as c:
                 c.execute(insert(Image), rows)
             done += m
             if done % (batch * 10) == 0 or done == count:
                 print(f"    seeded {done:,}/{count:,} ({'main' if ds_id == DATASET_ID else 'neighbour'})", flush=True)
+
+    _seed_post_m9(eng, n, main_meta)
 
     with eng.begin() as c:
         c.exec_driver_sql("CREATE TABLE IF NOT EXISTS bench_meta (key TEXT PRIMARY KEY, value TEXT)")
@@ -544,6 +588,226 @@ def seed_db(db_path: Path, args, n: int, datasets_dir: Path) -> None:
     with eng.connect() as c:
         c.exec_driver_sql("PRAGMA wal_checkpoint(TRUNCATE)")
     eng.dispose()
+
+
+def _seed_content_grouping_raw(con: sqlite3.Connection, n: int, scored_ids: list[str]) -> None:
+    """Seed the deterministic Auto content grouping (12 groups, ~5% scored left ungrouped)."""
+    now = datetime(2024, 6, 1).isoformat(sep=" ")
+    con.execute("DELETE FROM content_groupings WHERE dataset_id = ?", (DATASET_ID,))
+    if not scored_ids:
+        return
+    # Leave ~5% of scored images outside the grouping so Q5 (`added`) has real matches.
+    grouped_ids = scored_ids[: max(1, int(len(scored_ids) * 0.95))]
+    small_n = max(1, min(len(grouped_ids), max(10, len(grouped_ids) // 100)))
+    small_ids = grouped_ids[:small_n]
+    rest_ids = grouped_ids[small_n:]
+    num_main = len(GROUP_IDS) - 1
+    buckets: list[list[str]] = [[] for _ in GROUP_IDS]
+    for idx, img_id in enumerate(rest_ids):
+        buckets[idx % num_main].append(img_id)
+    buckets[-1] = small_ids
+
+    con.execute(
+        "INSERT INTO content_groupings (id, dataset_id, mode, strictness, k, image_total, vector_count, seconds, created_at) "
+        "VALUES (?, ?, 'auto', NULL, ?, ?, ?, 1.0, ?)",
+        (GROUPING_ID, DATASET_ID, len(GROUP_IDS), n, len(grouped_ids), now),
+    )
+    for g_idx, (gid, members) in enumerate(zip(GROUP_IDS, buckets)):
+        con.execute(
+            "INSERT INTO content_groups (id, grouping_id, \"index\", kind, size, name, category, terms, phrases, exclude_phrases, example_image_ids) "
+            "VALUES (?, ?, ?, 'auto', ?, ?, 'Tags', '[]', '[]', '[]', '[]')",
+            (gid, GROUPING_ID, g_idx, len(members), f"Group {g_idx + 1}"),
+        )
+        for start in range(0, len(members), 5_000):
+            chunk = members[start:start + 5_000]
+            con.executemany(
+                "INSERT INTO content_group_members (group_id, image_id, cosine, rank) VALUES (?, ?, ?, ?)",
+                [(gid, img_id, round(0.95 - (start + j) / max(1, len(members)) * 0.4, 4), start + j)
+                 for j, img_id in enumerate(chunk)],
+            )
+
+
+def _ensure_seeded_content_grouping(db_path: Path, n: int) -> None:
+    """Restore the deterministic grouping on `--reuse-db` if a prior run mutated it."""
+    with contextlib.closing(sqlite3.connect(db_path)) as con:
+        con.execute("PRAGMA foreign_keys=ON")
+        exists = con.execute(
+            "SELECT 1 FROM content_groupings WHERE id = ? AND dataset_id = ?", (GROUPING_ID, DATASET_ID)
+        ).fetchone()
+        if exists:
+            return
+        scored_ids = [
+            r[0] for r in con.execute(
+                "SELECT id FROM images WHERE dataset_id = ? AND clip_embedding IS NOT NULL ORDER BY rowid",
+                (DATASET_ID,),
+            )
+        ]
+        _seed_content_grouping_raw(con, n, scored_ids)
+        con.commit()
+
+
+def _seed_post_m9(eng, n: int, main_meta: list[tuple[str, bool, bool]]) -> None:
+    """Seed post-M9 tables & edit history so Pass 2 benchmarks hit realistic data."""
+    rng = random.Random(5678)
+    now = datetime(2024, 6, 1).isoformat(sep=" ")
+    all_ids = [m[0] for m in main_meta]
+    scored_ids = [m[0] for m in main_meta if m[1]]
+
+    # 1. processing_history on ~15% of rows via raw UPDATE (keeps the other 85% SQL NULL).
+    edit_a = json.dumps([{"op": "crop", "at": "2024-06-01T00:00:00"}])
+    edit_b = json.dumps([{"op": "upscale", "at": "2024-06-01T00:00:00"}, {"op": "lut", "at": "2024-06-02T00:00:00"}])
+    edit_rows = [(edit_a if i % 2 == 0 else edit_b, img_id) for i, img_id in enumerate(all_ids) if i % 7 == 0]
+
+    raw_con = eng.raw_connection()
+    try:
+        cur = raw_con.cursor()
+        for start in range(0, len(edit_rows), 5_000):
+            cur.executemany("UPDATE images SET processing_history = ? WHERE id = ?", edit_rows[start:start + 5_000])
+
+        # 2. Labels & image_labels (30 labels; 27..29 are rare for selective label_match="all").
+        cur.executemany(
+            "INSERT INTO labels (id, name, color, hotkey, sort_order, created_at) VALUES (?, ?, '#6b7280', NULL, ?, ?)",
+            [(lid, f"label_{i:02d}", i, now) for i, lid in enumerate(LABEL_IDS)],
+        )
+        label_pairs: list[tuple[str, str, str]] = []
+        common = LABEL_IDS[:27]
+        for idx, img_id in enumerate(all_ids):
+            if rng.random() < 0.60:
+                k_lbl = 1 if rng.random() < 0.65 else 2
+                for lid in rng.sample(common, k_lbl):
+                    label_pairs.append((img_id, lid, now))
+            # Selective rare labels: ~1% get 27, ~1% get 28, ~0.5% get all three (27, 28, 29).
+            if idx % 200 == 0:
+                label_pairs.extend([(img_id, LABEL_IDS[27], now), (img_id, LABEL_IDS[28], now), (img_id, LABEL_IDS[29], now)])
+            elif idx % 100 == 1:
+                label_pairs.append((img_id, LABEL_IDS[27], now))
+            elif idx % 100 == 2:
+                label_pairs.append((img_id, LABEL_IDS[28], now))
+        for start in range(0, len(label_pairs), 5_000):
+            cur.executemany(
+                "INSERT INTO image_labels (image_id, label_id, created_at) VALUES (?, ?, ?)",
+                label_pairs[start:start + 5_000],
+            )
+
+        # 3. Detections (~30% of images, 1-2 per image across 5 classes).
+        det_classes = ("person", "face", "text", "logo", "hand")
+        det_bbox = json.dumps([0.1, 0.1, 0.5, 0.5])
+        det_rows: list[tuple] = []
+        for idx, img_id in enumerate(all_ids):
+            if idx % 3 == 0:
+                det_rows.append((img_id, det_classes[idx % 5], det_bbox, 0.91, "florence2", "od", None, 0.16, now))
+                if idx % 6 == 0:
+                    det_rows.append((img_id, det_classes[(idx + 2) % 5], det_bbox, 0.84, "florence2", "od", None, 0.16, now))
+        for start in range(0, len(det_rows), 5_000):
+            cur.executemany(
+                "INSERT INTO detections (image_id, label, bbox, score, model, task, mask, mask_area, detected_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                det_rows[start:start + 5_000],
+            )
+
+        # 4. Content groups.
+        _seed_content_grouping_raw(raw_con, n, scored_ids)
+
+        # 5. Chat, message, actions & Look-for runs (including 1 run with 0 "yes" answers).
+        cur.execute(
+            "INSERT INTO chats (id, dataset_id, title, provider_id, model, privacy, created_at, updated_at) "
+            "VALUES (?, ?, 'Bench chat', NULL, '', NULL, ?, ?)",
+            (CHAT_ID, DATASET_ID, now, now),
+        )
+        cur.execute(
+            "INSERT INTO chat_messages (chat_id, seq, role, content, status, tokens_estimated, created_at, updated_at) "
+            "VALUES (?, 0, 'assistant', 'Initial check.', 'complete', 0, ?, ?)",
+            (CHAT_ID, now, now),
+        )
+        msg_id = cur.lastrowid
+        action_ids: list[int] = []
+        for seq, phrase in enumerate(("glowing eyes", "watermark text")):
+            cur.execute(
+                "INSERT INTO chat_actions (message_id, seq, action, scope_kind, arg, count_at_proposal, status, created_at, updated_at) "
+                "VALUES (?, ?, 'look_for', 'all', ?, ?, 'done', ?, ?)",
+                (msg_id, seq, phrase, n, now, now),
+            )
+            action_ids.append(cur.lastrowid)
+
+        run_specs = [
+            (LOOK_FOR_RUN_YES_ID, "glowing eyes", action_ids[0], all_ids, 20),
+            (LOOK_FOR_RUN_ZERO_ID, "watermark text", action_ids[1], all_ids, 0),
+            (LOOK_FOR_RUN_SMALL_ID, "sunglasses", None, all_ids[: min(len(all_ids), 2_000)], 20),
+        ]
+        for run_id, phrase, act_id, r_ids, yes_mod in run_specs:
+            cur.execute(
+                "INSERT INTO look_for_runs (id, dataset_id, phrase, exclude, provider_id, model, config, scope, trial_size, ordered, chat_action_id, last_job_id, created_at) "
+                "VALUES (?, ?, ?, NULL, NULL, 'bench-vlm', 'bench-vlm', '{}', 0, 1, ?, NULL, ?)",
+                (run_id, DATASET_ID, phrase, act_id, now),
+            )
+            for start in range(0, len(r_ids), 5_000):
+                chunk = r_ids[start:start + 5_000]
+                cur.executemany(
+                    "INSERT INTO look_for_results (run_id, image_id, rank, clip_score, answer, logodds, answered_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    [
+                        (
+                            run_id,
+                            img_id,
+                            start + j,
+                            round(0.4 - (start + j) / max(1, len(r_ids)) * 0.25, 4),
+                            "yes" if (yes_mod and (start + j) % yes_mod == 0) else "no",
+                            2.1 if (yes_mod and (start + j) % yes_mod == 0) else -2.1,
+                            now,
+                        )
+                        for j, img_id in enumerate(chunk)
+                    ],
+                )
+
+        # 50 completed background_jobs rows so _in_flight scans realistic history.
+        cur.executemany(
+            "INSERT INTO background_jobs (id, job_type, label, status, dataset_id, total_items, done_items, config, result_data, created_at) "
+            "VALUES (?, ?, 'Bench job', 'completed', ?, 100, 100, '{}', '{}', ?)",
+            [(f"be7c0000-0000-4000-8000-00000009{i:04d}", "look_for" if i % 5 == 0 else "quality_score", DATASET_ID, now)
+             for i in range(50)],
+        )
+
+        # 6. Branch, snapshot & version_image_states (mirrors images, with ~2% caption drift).
+        cur.execute(
+            "INSERT INTO dataset_branches (id, dataset_id, name, head_version_id, created_at) VALUES (?, ?, 'main', NULL, ?)",
+            (BRANCH_ID, DATASET_ID, now),
+        )
+        cur.execute(
+            "INSERT INTO dataset_versions (id, dataset_id, branch_id, parent_id, name, description, image_count, created_at, source, is_pinned, findings_summary) "
+            "VALUES (?, ?, ?, NULL, 'v1', '', ?, ?, 'manual', 0, '[]')",
+            (VERSION_ID, DATASET_ID, BRANCH_ID, n, now),
+        )
+        cur.execute("UPDATE dataset_branches SET head_version_id = ? WHERE id = ?", (VERSION_ID, BRANCH_ID))
+        cur.execute("UPDATE datasets SET current_branch_id = ? WHERE id = ?", (BRANCH_ID, DATASET_ID))
+        cur.execute(
+            "INSERT INTO version_image_states ("
+            "  version_id, image_id, filename, original_filename, subfolder, file_path, file_hash, "
+            "  width, height, file_size_bytes, format, caption_text, quality_flags, "
+            "  nsfw_score, aesthetic_score, aesthetic_model, blur_score, noise_score, uniformity_score, "
+            "  watermark_score, color_score, saturation_score, luminance_score, style_similarity_score, "
+            "  scores_stale, dino_layer_scores, generation_metadata, "
+            "  source_name, source_url, license, attribution, source_meta, processing_history, sort_order, "
+            "  source_video_id, source_timestamp_ms, source_shot_index, label_ids, detections, caption_match, is_present"
+            ") SELECT "
+            "  ?, id, filename, original_filename, subfolder, file_path, NULL, "
+            "  width, height, file_size_bytes, format, caption_text, quality_flags, "
+            "  nsfw_score, aesthetic_score, aesthetic_model, blur_score, noise_score, uniformity_score, "
+            "  watermark_score, color_score, saturation_score, luminance_score, style_similarity_score, "
+            "  scores_stale, dino_layer_scores, generation_metadata, "
+            "  source_name, source_url, license, attribution, source_meta, processing_history, sort_order, "
+            "  source_video_id, source_timestamp_ms, source_shot_index, '[]', '[]', '{}', 1 "
+            "FROM images WHERE dataset_id = ?",
+            (VERSION_ID, DATASET_ID),
+        )
+        # Mutate ~2% of snapshot captions so diff_version_to_live reports real changes.
+        cur.execute(
+            "UPDATE version_image_states SET caption_text = caption_text || ', edited' "
+            "WHERE version_id = ? AND (id % 50) = 0",
+            (VERSION_ID,),
+        )
+        raw_con.commit()
+    finally:
+        raw_con.close()
 
 
 def _db_files(db_path: Path) -> list[Path]:
@@ -560,6 +824,7 @@ def prepare_db(args, n: int, work_dir: Path) -> tuple[Path, Path, bool, float]:
     if args.reuse_db and read_meta(db_path) == _meta_for(args, n):
         if args.schema == "alembic":
             alembic_upgrade(db_path)  # picks up any migration merged since the seed
+        _ensure_seeded_content_grouping(db_path, n)
         print(f"    reusing {db_path.name}", flush=True)
         return db_path, datasets_dir, False, 0.0
 
@@ -746,6 +1011,253 @@ def build_cases(groups: set[str], n: int, ids: list[str], thumb_ids: list[str]) 
     return cases
 
 
+def sample_pass2_ids(db_path: Path) -> tuple[str | None, list[str]]:
+    """Pick one scored+captioned+detected image for similar-captions, and 100 scored
+    image ids for 20 custom content groups x 5 examples each."""
+    with contextlib.closing(sqlite3.connect(db_path)) as con:
+        row = con.execute(
+            "SELECT i.id FROM images i "
+            "WHERE i.dataset_id = ? AND i.clip_embedding IS NOT NULL AND i.caption_text != '' "
+            "  AND EXISTS (SELECT 1 FROM detections d WHERE d.image_id = i.id) "
+            "LIMIT 1",
+            (DATASET_ID,),
+        ).fetchone()
+        sim_id = row[0] if row else None
+        ex_ids = [
+            r[0] for r in con.execute(
+                "SELECT id FROM images WHERE dataset_id = ? AND clip_embedding IS NOT NULL LIMIT 100",
+                (DATASET_ID,),
+            )
+        ]
+    return sim_id, ex_ids
+
+
+def build_pass2_cases(groups: set[str], n: int, sim_image_id: str | None, example_ids: list[str]) -> list[dict]:
+    """Post-M9 scaling cases: newer gallery filters, Health/Analyst, and Content Groups.
+    Ordered so read-only groups run before content_groups' mutating regroup calls."""
+    cases: list[dict] = []
+    base = {"dataset_id": DATASET_ID}
+
+    if "filters" in groups:
+        common_lbls = json.dumps(LABEL_IDS[:3])
+        rare_lbls = json.dumps(LABEL_IDS[27:30])
+        filter_specs = [
+            ("filter label any (3) p1", "/api/v1/images/",
+             {**base, "label_filter": common_lbls, "label_match": "any", "page": 1, "limit": 100}),
+            ("count label any (3)", "/api/v1/images/count",
+             {**base, "label_filter": common_lbls, "label_match": "any"}),
+            ("filter label all (3 rare) p1", "/api/v1/images/",
+             {**base, "label_filter": rare_lbls, "label_match": "all", "page": 1, "limit": 100}),
+            ("count label all (3 rare)", "/api/v1/images/count",
+             {**base, "label_filter": rare_lbls, "label_match": "all"}),
+            ("count label_missing=true", "/api/v1/images/count",
+             {**base, "label_missing": "true"}),
+            ("filter caption_match=no p1", "/api/v1/images/",
+             {**base, "caption_match": "no", "page": 1, "limit": 100}),
+            ("count caption_match=no", "/api/v1/images/count",
+             {**base, "caption_match": "no"}),
+            ("count caption_match=stale", "/api/v1/images/count",
+             {**base, "caption_match": "stale"}),
+            ("count caption_match=needs_check", "/api/v1/images/count",
+             {**base, "caption_match": "needs_check"}),
+            ("sort caption_match_logodds desc p1", "/api/v1/images/",
+             {**base, "sort": "caption_match_logodds", "order": "desc", "page": 1, "limit": 100}),
+            ("filter content_group (small) p1", "/api/v1/images/",
+             {**base, "content_group": SMALL_GROUP_ID, "page": 1, "limit": 100}),
+            ("count content_group (small)", "/api/v1/images/count",
+             {**base, "content_group": SMALL_GROUP_ID}),
+            ("filter content_group + typical=most p1", "/api/v1/images/",
+             {**base, "content_group": SMALL_GROUP_ID, "content_typical": "most", "page": 1, "limit": 100}),
+            ("sort content_group_rank asc p1", "/api/v1/images/",
+             {**base, "content_group": SMALL_GROUP_ID, "sort": "content_group_rank", "order": "asc", "page": 1, "limit": 100}),
+            ("filter look_for_run (yes) p1", "/api/v1/images/",
+             {**base, "look_for_run": LOOK_FOR_RUN_YES_ID, "look_for_answer": "yes", "page": 1, "limit": 100}),
+            ("count look_for_run (yes)", "/api/v1/images/count",
+             {**base, "look_for_run": LOOK_FOR_RUN_YES_ID, "look_for_answer": "yes"}),
+            ("filter caption_tokens_min=20 p1", "/api/v1/images/",
+             {**base, "caption_tokens_min": 20, "page": 1, "limit": 100}),
+            ("count caption_tokens_min=20", "/api/v1/images/count",
+             {**base, "caption_tokens_min": 20}),
+            ("count scores_stale=true", "/api/v1/images/count",
+             {**base, "scores_stale": "true"}),
+            ("GET /labels/counts", "/api/v1/labels/counts", base),
+            ("GET /datasets/{id}/subfolders", f"/api/v1/datasets/{DATASET_ID}/subfolders", None),
+        ]
+        for name, path, params in filter_specs:
+            cases.append({"name": name, "group": "filters", "reqs": [(path, params)]})
+        if sim_image_id:
+            for mode in ("recent", "tags", "clip", "objects"):
+                cases.append({
+                    "name": f"similar-captions by={mode}",
+                    "group": "filters",
+                    "reqs": [(f"/api/v1/images/{sim_image_id}/similar-captions", {"by": mode})],
+                })
+
+    if "analyst" in groups:
+        for cache in ("cold", "warm"):
+            cases.append({
+                "name": f"health {cache}",
+                "group": "analyst",
+                "cache": cache,
+                "reqs": [(f"/api/v1/datasets/{DATASET_ID}/health", None)],
+            })
+            cases.append({
+                "name": f"preview-context {cache}",
+                "group": "analyst",
+                "cache": cache,
+                "reqs": [("POST", f"/api/v1/chats/{CHAT_ID}/preview-context", {"draft": "Check my dataset"})],
+            })
+        cases.append({
+            "name": "preview-context + attached filter",
+            "group": "analyst",
+            "cache": "warm",
+            "reqs": [(
+                "POST",
+                f"/api/v1/chats/{CHAT_ID}/preview-context",
+                {
+                    "draft": "Review these images",
+                    "filter_spec": {
+                        "content_group": SMALL_GROUP_ID,
+                        "label_filter": json.dumps(LABEL_IDS[27:29]),
+                        "label_match": "all",
+                    },
+                },
+            )],
+        })
+        cases.append({
+            "name": "GET /look-for/runs",
+            "group": "analyst",
+            "reqs": [("/api/v1/look-for/runs", base)],
+        })
+
+        for view in ("edits", "label", "detection_class", "captioned_by", "generated",
+                     "content", "look_for", "duplicates", "subfolder"):
+            def _make_breakdown(v: str):
+                async def _fn(Session) -> int:
+                    from backend.services import analyst_breakdown
+                    async with Session() as db:
+                        ds = await db.get(Dataset, DATASET_ID)
+                        items = await analyst_breakdown.breakdown(db, ds, v, 20, chat_id=CHAT_ID)
+                        return sum(len(it.text) for it in items)
+                return _fn
+            cases.append({"name": f"breakdown: {view}", "group": "analyst", "fn": _make_breakdown(view)})
+
+        async def _tool_sample_captions(Session) -> int:
+            from backend.schemas.chat import PRIVACY_CATEGORIES
+            from backend.services import analyst_tools
+            priv = {k: True for k in PRIVACY_CATEGORIES}
+            ctx = analyst_tools.ToolCtx(privacy=priv, chat_id=CHAT_ID)
+            args_m = analyst_tools.SampleCaptionsArgs(
+                filter=analyst_tools.ToolFilter(caption_match="no"), limit=20, page=1,
+            )
+            async with Session() as db:
+                ds = await db.get(Dataset, DATASET_ID)
+                out = await analyst_tools._sample_captions(db, ds, args_m, ctx)
+                return sum(len(it.text) for it in out.items)
+
+        async def _tool_count_images(Session) -> int:
+            from backend.schemas.chat import PRIVACY_CATEGORIES
+            from backend.services import analyst_tools
+            priv = {k: True for k in PRIVACY_CATEGORIES}
+            ctx = analyst_tools.ToolCtx(privacy=priv, chat_id=CHAT_ID)
+            args_m = analyst_tools.CountImagesArgs(
+                filter=analyst_tools.ToolFilter(caption_tokens_min=20, scores_stale=True),
+            )
+            async with Session() as db:
+                ds = await db.get(Dataset, DATASET_ID)
+                out = await analyst_tools._count_images(db, ds, args_m, ctx)
+                return sum(len(it.text) for it in out.items)
+
+        async def _tool_compare_snapshot(Session) -> int:
+            from backend.schemas.chat import PRIVACY_CATEGORIES
+            from backend.services import analyst_tools
+            priv = {k: True for k in PRIVACY_CATEGORIES}
+            ctx = analyst_tools.ToolCtx(privacy=priv, chat_id=CHAT_ID)
+            args_m = analyst_tools.CompareSnapshotArgs(version_id=VERSION_ID)
+            async with Session() as db:
+                ds = await db.get(Dataset, DATASET_ID)
+                out = await analyst_tools._compare_snapshot(db, ds, args_m, ctx)
+                return sum(len(it.text) for it in out.items)
+
+        async def _service_order_rows(Session) -> int:
+            from sqlalchemy import select
+            from backend.services import look_for_service
+            rng_np = np.random.default_rng(77)
+            tvec = rng_np.standard_normal(EMBED_DIM).astype(np.float32)
+            tvec /= np.linalg.norm(tvec)
+            async with Session() as db:
+                rows = (await db.execute(
+                    select(Image.id, Image.clip_embedding).where(Image.dataset_id == DATASET_ID)
+                )).all()
+            ordered = look_for_service.order_rows([(r[0], r[1]) for r in rows], tvec, "bench-seed")
+            return len(ordered) * 40
+
+        cases.append({"name": "tool: sample_captions (filtered)", "group": "analyst", "fn": _tool_sample_captions})
+        cases.append({"name": "tool: count_images (filtered)", "group": "analyst", "fn": _tool_count_images})
+        cases.append({"name": "tool: compare_snapshot (live diff)", "group": "analyst", "fn": _tool_compare_snapshot, "reps_override": 1})
+        cases.append({"name": "service: look_for order_rows", "group": "analyst", "fn": _service_order_rows, "reps_override": 2})
+
+    if "content_groups" in groups:
+        deep_off = min(5_000, max(0, int(n * 0.4)))
+        cases.append({"name": "GET /content-groups/", "group": "content_groups",
+                      "reqs": [("/api/v1/content-groups/", base)]})
+        cases.append({"name": "GET /content-groups/candidates p1", "group": "content_groups",
+                      "reqs": [("/api/v1/content-groups/candidates", {**base, "vectors_only": "true", "offset": 0, "limit": 48})]})
+        cases.append({"name": "GET /content-groups/candidates search", "group": "content_groups",
+                      "reqs": [("/api/v1/content-groups/candidates", {**base, "vectors_only": "true", "search": "portrait", "offset": 0, "limit": 48})]})
+        cases.append({"name": f"GET /content-groups/candidates offset={deep_off}", "group": "content_groups",
+                      "reqs": [("/api/v1/content-groups/candidates", {**base, "vectors_only": "true", "offset": deep_off, "limit": 48})]})
+
+        async def _svc_regroup_auto(Session) -> int:
+            from backend.services import content_groups_service
+            async with Session() as db:
+                out = await content_groups_service.regroup(db, DATASET_ID)
+                return len(out.model_dump_json())
+
+        async def _svc_regroup_custom(Session) -> int:
+            from backend.ml import clip_text
+            from backend.schemas.content_groups import ContentCustomRunRequest, CustomGroupSpec
+            from backend.services import content_groups_service, look_for_service
+
+            n_groups = 20
+            per_ex = max(1, min(5, len(example_ids) // n_groups)) if example_ids else 0
+            specs = [
+                CustomGroupSpec(
+                    name=f"Custom {i + 1}",
+                    phrases=[f"subject concept {i + 1}", f"scene style {i + 1}"],
+                    exclude_phrases=[f"avoid motif {i + 1}"] if i % 4 == 0 else [],
+                    example_image_ids=example_ids[i * per_ex:(i + 1) * per_ex] if per_ex else [],
+                )
+                for i in range(n_groups)
+            ]
+            body = ContentCustomRunRequest(dataset_id=DATASET_ID, groups=specs, strictness="loose")
+
+            async def _fake_encode(phrases: list[str]) -> np.ndarray:
+                rng_np = np.random.default_rng(42)
+                m = rng_np.standard_normal((len(phrases), EMBED_DIM)).astype(np.float32)
+                m /= np.linalg.norm(m, axis=1, keepdims=True)
+                return m
+
+            orig_avail = look_for_service.clip_available
+            orig_encode = clip_text.encode_texts
+            look_for_service.clip_available = lambda: True
+            clip_text.encode_texts = _fake_encode
+            try:
+                async with Session() as db:
+                    out = await content_groups_service.regroup_custom(db, body)
+                    return len(out.model_dump_json())
+            finally:
+                look_for_service.clip_available = orig_avail
+                clip_text.encode_texts = orig_encode
+
+        cases.append({"name": "service: content_groups regroup (auto)", "group": "content_groups",
+                      "fn": _svc_regroup_auto, "reps_override": 1})
+        cases.append({"name": "service: content_groups regroup_custom (20 groups)", "group": "content_groups",
+                      "fn": _svc_regroup_custom, "reps_override": 1})
+
+    return cases
+
+
 def sample_lookups(db_path: Path, n: int, k_ids: int, k_thumbs: int, datasets_dir: Path):
     """Ids to look up, and ids whose thumbnail gets a real 1 KB file to serve.
 
@@ -778,21 +1290,39 @@ def sample_lookups(db_path: Path, n: int, k_ids: int, k_thumbs: int, datasets_di
     return ids, thumb_ids
 
 
-async def _issue(client, case: dict, capture: Capture | None, before=None) -> tuple[int, int, float]:
-    """Send a case's requests; return (status, payload bytes, ms spent in requests).
+async def _issue(client, Session, case: dict, capture: Capture | None, before=None) -> tuple[int, int, float]:
+    """Send a case's requests (or run an in-process service callable); return (status, payload bytes, ms).
 
     Captures statements for the first request only. `before` is awaited ahead of every
     request and is not timed: a cold run evicts there, so each request of a batch
     starts cold, not just the first."""
+    if "fn" in case:
+        if before is not None:
+            await before()
+        if capture is not None:
+            capture.on = True
+        t0 = time.perf_counter()
+        try:
+            nbytes = await case["fn"](Session)
+        finally:
+            if capture is not None:
+                capture.on = False
+        return 200, int(nbytes or 0), (time.perf_counter() - t0) * 1000
+
     nbytes = 0
     elapsed = 0.0
-    for idx, (path, params) in enumerate(case["reqs"]):
+    for idx, req in enumerate(case["reqs"]):
         if before is not None:
             await before()
         if capture is not None:
             capture.on = idx == 0
         t0 = time.perf_counter()
-        r = await client.get(path, params=params)
+        if len(req) == 3 and req[0] == "POST":
+            _, path, payload = req
+            r = await client.post(path, json=payload)
+        else:
+            path, params = req
+            r = await client.get(path, params=params)
         elapsed += time.perf_counter() - t0
         if capture is not None:
             capture.on = False
@@ -828,20 +1358,21 @@ async def measure_cases(db_path: Path, datasets_dir: Path, cases: list[dict], ar
             for case in cases:
                 if case.get("cache") == "warm":
                     dataset_service._stats_cache.clear()
-                    await _issue(client, case, None)  # fill the cache; the poll is what is timed
+                    await _issue(client, Session, case, None)  # fill the cache; the poll is what is timed
                 times: list[float] = []
                 status, nbytes = 200, 0
                 capture.stmts = []
-                for rep in range(1 + args.reps):
+                total_runs = min(case["reps_override"], 1 + args.reps) if "reps_override" in case else (1 + args.reps)
+                for rep in range(total_runs):
                     await prepare(case)
                     status, nbytes, dt = await _issue(
-                        client, case, capture if rep == 0 else None, before
+                        client, Session, case, capture if rep == 0 else None, before
                     )
                     if status != 200:
                         break
                     times.append(dt)
-                res = {k: v for k, v in case.items() if k != "reqs"}
-                res["requests"] = len(case["reqs"])
+                res = {k: v for k, v in case.items() if k not in ("reqs", "fn", "reps_override")}
+                res["requests"] = 1 if "fn" in case else len(case["reqs"])
                 res["status"] = status
                 if status != 200:
                     print(f"    {case['name']}: HTTP {status} (route gone or changed?)", flush=True)
@@ -854,15 +1385,17 @@ async def measure_cases(db_path: Path, datasets_dir: Path, cases: list[dict], ar
                 if args.mem:
                     await prepare(case)
                     tracemalloc.start()
-                    await _issue(client, {**case, "reqs": case["reqs"][:1]}, None)
+                    mem_case = case if "fn" in case else {**case, "reqs": case["reqs"][:1]}
+                    await _issue(client, Session, mem_case, None)
                     res["py_peak_mb"] = round(tracemalloc.get_traced_memory()[1] / 2**20, 2)
                     tracemalloc.stop()
                 res["statements"] = replay(db_path, stmts, args.reps, evictions)
                 res["sql_ms"] = round(sum(s["replay_ms"] or 0 for s in res["statements"]), 3)
                 results[case["name"]] = res
                 if case["group"] != "gallery" or case.get("depth") == "deep":
+                    mem_note = f", py {res['py_peak_mb']:.1f} MB" if res.get("py_peak_mb") is not None else ""
                     print(f"    {case['name']}: best {res['best_ms']:.1f} ms "
-                          f"(first {res['first_ms']:.1f}, sql {res['sql_ms']:.1f})", flush=True)
+                          f"(first {res['first_ms']:.1f}, sql {res['sql_ms']:.1f}{mem_note})", flush=True)
     finally:
         await engine.dispose()
     tally = None
@@ -984,12 +1517,15 @@ async def run_size(args, n: int, work_dir: Path, groups: set[str]) -> dict:
     print(f"    blobs at columns {sorted(run['blob_columns_at'].values())} of {len(cols)}", flush=True)
 
     try:
-        endpoint_groups = groups & set(ENDPOINT_GROUPS)
+        endpoint_groups = groups & (set(ENDPOINT_GROUPS) | set(PASS2_GROUPS))
         if endpoint_groups:
             ids, thumb_ids = ([], [])
             if "lookups" in endpoint_groups:
                 ids, thumb_ids = sample_lookups(db_path, n, args.lookups, args.thumbs, datasets_dir)
             cases = build_cases(endpoint_groups, n, ids, thumb_ids)
+            if endpoint_groups & set(PASS2_GROUPS):
+                sim_id, ex_ids = sample_pass2_ids(db_path)
+                cases.extend(build_pass2_cases(endpoint_groups, n, sim_id, ex_ids))
             drop_analysis(db_path)  # a reused file must not carry an earlier --optimize
             run["cases"], run["evictions"] = await measure_cases(db_path, datasets_dir, cases, args)
             if args.optimize:
@@ -1029,7 +1565,7 @@ async def run_size(args, n: int, work_dir: Path, groups: set[str]) -> dict:
 
 async def run(args) -> dict:
     groups = {g.strip() for g in args.only.split(",") if g.strip()}
-    unknown = groups - set(ENDPOINT_GROUPS) - set(LEGACY_GROUPS)
+    unknown = groups - set(ENDPOINT_GROUPS) - set(PASS2_GROUPS) - set(LEGACY_GROUPS)
     if unknown:
         raise SystemExit(f"--only: unknown group(s) {sorted(unknown)}")
     work_dir = Path(args.work_dir).resolve()
@@ -1194,7 +1730,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--reuse-db", action="store_true",
                     help="reuse a matching seeded database (upgraded to head first); implies --keep-db")
     ap.add_argument("--only", default=DEFAULT_ONLY,
-                    help=f"comma-separated groups: {', '.join(ENDPOINT_GROUPS + LEGACY_GROUPS)} "
+                    help=f"comma-separated groups: {', '.join(ENDPOINT_GROUPS + PASS2_GROUPS + LEGACY_GROUPS)} "
                          f"(default {DEFAULT_ONLY})")
     ap.add_argument("--reps", type=int, default=3, help="timed repeats after the first call; best is reported")
     ap.add_argument("--lookups", type=int, default=2000, help="ids for the GET /images/{id} case")

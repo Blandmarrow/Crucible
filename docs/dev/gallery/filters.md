@@ -10,7 +10,7 @@ side only.
 
 **The toolbar is two flex groups, not one wrapping row**, so a growing filter side cannot
 displace the actions: a filter group (`flex: 0 1 auto`, `minWidth: 0`, `position: relative`)
-and an action group (`flex: 0 0 auto`: Select all, Renumber, **Add images**, led by a
+and an action group (`flex: 0 0 auto`: Look for…, Renumber, Select all, **Add images**, led by a
 **Subfolder** button that opens the create-subfolder input while the dataset has no
 subfolders, and so no subfolder sidebar). The row centres both groups as one cluster, and
 each centres its own wrapped lines. `minWidth: 0` lets the filters shrink instead of shoving

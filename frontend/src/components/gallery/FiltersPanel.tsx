@@ -53,19 +53,21 @@ export default function FiltersPanel({
       <button
         type="button"
         ref={triggerRef}
-        className="btn ghost sm"
+        className="btn"
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-controls={open ? panelId : undefined}
         onClick={() => setOpen((o) => !o)}
         style={{
-          whiteSpace: "nowrap",
-          border: activeCount > 0 ? "1px solid var(--accent)" : "1px solid var(--line-2)",
+          padding: "0 10px",
+          gap: 8,
+          fontWeight: 400,
+          borderColor: activeCount > 0 ? "var(--accent)" : undefined,
         }}
       >
         {activeCount > 0 ? `Filters · ${activeCount}` : "Filters"}
-        <svg width="9" height="9" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
-          <path d="M3 6l5 5 5-5" />
+        <svg width="10" height="6" viewBox="0 0 10 6" fill="none" stroke="var(--fg-mute)" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+          <path d="M1 1l4 4 4-4" />
         </svg>
       </button>
 

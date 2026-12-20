@@ -2319,11 +2319,6 @@ export default function GalleryPage() {
             <option value="false">Uncaptioned</option>
           </select>
 
-          {/* Pinned filters show their real control on the row, in the panel's order. */}
-          {FILTER_KEYS.filter(isOnRow).map((k) => (
-            <div key={k} style={{ display: "flex", alignItems: "center" }}>{renderFilterControl(k, "row")}</div>
-          ))}
-
           <FiltersPanel
             sections={filterSections}
             activeCount={activeFilterCount}
@@ -2332,6 +2327,11 @@ export default function GalleryPage() {
             onClearAll={clearAllFilters}
             onReset={handleResetFilters}
           />
+
+          {/* Pinned filters show their real control on the row, in the panel's order. */}
+          {FILTER_KEYS.filter(isOnRow).map((k) => (
+            <div key={k} style={{ display: "flex", alignItems: "center" }}>{renderFilterControl(k, "row")}</div>
+          ))}
 
           {/* Every engaged filter that is not on the row, one removable chip each. */}
           {FILTER_KEYS.filter((k) => filterDefs[k].active && !isOnRow(k)).flatMap((k) =>
@@ -2441,6 +2441,30 @@ export default function GalleryPage() {
             </button>
           )}
 
+          <button
+            className="btn ghost sm"
+            onClick={() => setShowLookFor(true)}
+            title="Ask a vision model which images show something you describe"
+            style={{ whiteSpace: "nowrap" }}
+            data-testid="look-for-btn"
+          >
+            Look for…
+          </button>
+
+          {isCustomOrder && (
+            <button
+              className="btn ghost sm"
+              onClick={() => setShowRenumberConfirm(true)}
+              title="Rename files sequentially in current custom order"
+              style={{ whiteSpace: "nowrap" }}
+            >
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6">
+                <path d="M3 4h2M3 8h4M3 12h6M9 2v4l2-2M13 10a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0zM13 10v4"/>
+              </svg>
+              Renumber
+            </button>
+          )}
+
           {/* "Select all" means every image the filters match — the dataset, or the
               subfolder if one is active — not the page that happens to be on screen.
               Page-only lives in the caret menu, because wanting exactly the visible
@@ -2515,30 +2539,6 @@ export default function GalleryPage() {
               </div>
             )}
           </div>
-
-          <button
-            className="btn ghost sm"
-            onClick={() => setShowLookFor(true)}
-            title="Ask a vision model which images show something you describe"
-            style={{ whiteSpace: "nowrap" }}
-            data-testid="look-for-btn"
-          >
-            Look for…
-          </button>
-
-          {isCustomOrder && (
-            <button
-              className="btn ghost sm"
-              onClick={() => setShowRenumberConfirm(true)}
-              title="Rename files sequentially in current custom order"
-              style={{ whiteSpace: "nowrap" }}
-            >
-              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6">
-                <path d="M3 4h2M3 8h4M3 12h6M9 2v4l2-2M13 10a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0zM13 10v4"/>
-              </svg>
-              Renumber
-            </button>
-          )}
 
           {/* The file input lives here, not in the panel: the panel unmounts when it
               closes, and a chooser must report back to a mounted input. Being here also

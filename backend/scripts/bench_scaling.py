@@ -1290,7 +1290,7 @@ def sample_lookups(db_path: Path, n: int, k_ids: int, k_thumbs: int, datasets_di
     return ids, thumb_ids
 
 
-async def _issue(client, Session, case: dict, capture: Capture | None, before=None) -> tuple[int, int, float]:
+async def _issue(client, case: dict, capture: Capture | None, before=None, *, session=None) -> tuple[int, int, float]:
     """Send a case's requests (or run an in-process service callable); return (status, payload bytes, ms).
 
     Captures statements for the first request only. `before` is awaited ahead of every
@@ -1303,7 +1303,7 @@ async def _issue(client, Session, case: dict, capture: Capture | None, before=No
             capture.on = True
         t0 = time.perf_counter()
         try:
-            nbytes = await case["fn"](Session)
+            nbytes = await case["fn"](session)
         finally:
             if capture is not None:
                 capture.on = False
@@ -1358,7 +1358,7 @@ async def measure_cases(db_path: Path, datasets_dir: Path, cases: list[dict], ar
             for case in cases:
                 if case.get("cache") == "warm":
                     dataset_service._stats_cache.clear()
-                    await _issue(client, Session, case, None)  # fill the cache; the poll is what is timed
+                    await _issue(client, case, None, session=Session)  # fill the cache; the poll is what is timed
                 times: list[float] = []
                 status, nbytes = 200, 0
                 capture.stmts = []
@@ -1366,7 +1366,7 @@ async def measure_cases(db_path: Path, datasets_dir: Path, cases: list[dict], ar
                 for rep in range(total_runs):
                     await prepare(case)
                     status, nbytes, dt = await _issue(
-                        client, Session, case, capture if rep == 0 else None, before
+                        client, case, capture if rep == 0 else None, before, session=Session
                     )
                     if status != 200:
                         break
@@ -1386,7 +1386,7 @@ async def measure_cases(db_path: Path, datasets_dir: Path, cases: list[dict], ar
                     await prepare(case)
                     tracemalloc.start()
                     mem_case = case if "fn" in case else {**case, "reqs": case["reqs"][:1]}
-                    await _issue(client, Session, mem_case, None)
+                    await _issue(client, mem_case, None, session=Session)
                     res["py_peak_mb"] = round(tracemalloc.get_traced_memory()[1] / 2**20, 2)
                     tracemalloc.stop()
                 res["statements"] = replay(db_path, stmts, args.reps, evictions)

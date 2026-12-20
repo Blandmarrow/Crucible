@@ -136,3 +136,41 @@ def test_diff_version_to_live_tracks_all_changes_and_handles_nulls(tmp_path):
             assert "file" not in ch  # live diff never re-hashes files on disk
 
     run(scenario())
+
+
+def test_diff_version_to_live_all_deleted_and_null_image_id(tmp_path):
+    """When all live images are deleted, every snapshot row reports removed; a legacy
+    snapshot row with `image_id=None` falls back to `file_path`."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            await env.client.patch(f"{API}/settings/thresholds", json={"versioning_mode": "manual"})
+            ds = await env.create_dataset("empty_live_ds")
+            img_a = await upload_image(env, ds["id"], name="a.png", data=png_bytes((10, 20, 30)))
+            img_b = await upload_image(env, ds["id"], name="b.png", data=png_bytes((40, 50, 60)))
+
+            async with env.Session() as db:
+                snap = await version_service.create_snapshot(db, ds["id"], "v1", "")
+                # Simulate a snapshot row with NULL image_id (legacy / deleted FK).
+                state_b = await db.scalar(
+                    select(VersionImageState).where(
+                        VersionImageState.version_id == snap.id,
+                        VersionImageState.image_id == img_b["id"],
+                    )
+                )
+                state_b.image_id = None
+                await db.commit()
+
+            for iid in (img_a["id"], img_b["id"]):
+                r = await env.client.delete(f"{API}/images/{iid}")
+                assert r.status_code in (200, 204), r.text
+
+            async with env.Session() as db:
+                diff = await version_service.diff_version_to_live(db, ds["id"], snap.id)
+
+            assert diff["summary"] == {"added": 0, "removed": 2, "modified": 0, "unchanged": 0}
+            removed_names = {r["filename"] for r in diff["removed"]}
+            assert removed_names == {"a.png", "b.png"}
+            row_b = next(r for r in diff["removed"] if r["filename"] == "b.png")
+            assert row_b["image_id"] is None
+
+    run(scenario())

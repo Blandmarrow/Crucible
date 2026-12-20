@@ -15,8 +15,7 @@ finding ids already follow. The tools that hand numbers out are
 - `backend/services/analyst_refs.py`: `canonicalize_filter`, `number_images`,
   `number_filter`, `peek_filter`, `resolve_image`, `resolve_filter`, `resolve_images`,
   `number_of`, `describe_filter`, `describe_filter_for_db`, `describe_filter_for_privacy`,
-  `attached_filter_categories`, `attached_filter_warnings`, `check_attachable_filter`,
-  and `chat_refs`.
+  `attached_filter_categories`, `check_attachable_filter`, and `chat_refs`.
 - `ChatDetail.refs` on `GET /chats/{id}` (`backend/routers/chats.py`), read by
   `frontend/src/components/chat/chatRefIndex.ts` (the index) and `chatRefs.tsx` (the chips).
 

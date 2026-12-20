@@ -1171,15 +1171,16 @@ async def _attachments(
 
 async def _filter_attachments(
     db: AsyncSession, chat: Chat, rows: list[ChatMessage], draft_filter: dict | None,
-    privacy: dict[str, bool], *, draft_n: int | None = None,
+    privacy: dict[str, bool], *, draft_n: int | None = None, is_live_send: bool = False,
 ) -> tuple[dict[int, str], str, list[str], set[str]]:
     """What attached gallery filters add to user messages: `[[filter:N]]`, Crucible's
-    description of the filter, and for pending/draft attachments the live matching count.
-    Pending and draft filters carry their full description like user-typed text (with
-    `warnings` flagging disabled categories and `exposed_cats` recorded on the manifest so
-    `_history` withholds later replies if privacy tightens). Earlier turns redact disabled
-    categories via `describe_filter_for_privacy` so tightening privacy or switching to a
-    billed provider never leaks DB-resolved dataset text."""
+    description of the filter, and for the current send / draft attachment the live
+    matching count. Only the current send's own attachment (or the preview's `draft_filter`)
+    carries its full description like user-typed text (with `warnings` flagging disabled
+    categories and `exposed_cats` recorded on the manifest so `_history` withholds later
+    replies if privacy tightens). Every earlier turn — including a prior failed turn —
+    redacts disabled categories via `describe_filter_for_privacy` so tightening privacy or
+    switching to a billed provider never leaks DB-resolved dataset text."""
     from backend.routers.images import _apply_image_filters
     from backend.schemas.image import ImageFilterParams
     from backend.services import analyst_refs
@@ -1187,9 +1188,8 @@ async def _filter_attachments(
     with_filter = [m for m in rows if m.role == "user" and m.attached_filter is not None]
     if not with_filter and not draft_filter:
         return {}, "", [], set()
-    replies = [m for m in rows if m.role == "assistant" and m.content.strip()
-               and m.status in ("complete", "partial", "cancelled")]
-    answered = max((m.seq for m in replies), default=-1)
+    finished = max((m.seq for m in rows if m.role == "assistant" and m.status != "streaming"), default=-1)
+    latest_user = max((m.seq for m in rows if m.role == "user"), default=-1)
 
     async def _count(spec: dict) -> int:
         params = ImageFilterParams(dataset_id=chat.dataset_id, **spec)
@@ -1202,7 +1202,7 @@ async def _filter_attachments(
         spec = await analyst_refs.resolve_filter(db, chat.id, n)
         if spec is None:
             continue
-        if m.seq > answered:
+        if is_live_send and m.seq == latest_user and m.seq > finished:
             desc = _clean(await analyst_refs.describe_filter_for_db(db, chat.dataset_id, spec), 300)
             cnt = await _count(spec)
             lines[m.id] = f"Attached filter: [[filter:{n}]] ({desc}; {cnt} matching images)."
@@ -1359,8 +1359,10 @@ async def build_context(
     system = prompt + "\n\n# Context\n\n" + "\n\n".join(blocks)
 
     lines, pixels, draft_line = await _attachments(db, chat, gate, history_rows, draft_images, can_view=can_view)
+    is_live_send = assign_numbers and not draft.strip() and draft_filter is None
     filter_lines, draft_filter_line, filter_warnings, filter_cats = await _filter_attachments(
         db, chat, history_rows, draft_filter, privacy, draft_n=draft_filter_n,
+        is_live_send=is_live_send,
     )
     for mid, fline in filter_lines.items():
         lines[mid] = f"{lines[mid]}\n{fline}" if mid in lines else fline

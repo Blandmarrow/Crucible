@@ -138,7 +138,9 @@ export default function ContextDialog({ chat, preview, loading, busy, provider, 
                   {PRIVACY_LABELS[c].label}
                   <span style={{ display: "block", fontSize: 11, color: "var(--fg-dim)" }}>
                     {PRIVACY_LABELS[c].help}
-                    {m?.sent ? ` · ${m.items.toLocaleString()} item${m.items === 1 ? "" : "s"}, ${m.chars.toLocaleString()} chars` : ""}
+                    {m?.sent && (m.items > 0 || m.chars > 0)
+                      ? ` · ${m.items.toLocaleString()} item${m.items === 1 ? "" : "s"}, ${m.chars.toLocaleString()} chars`
+                      : ""}
                   </span>
                   {c === "images" && preview && (
                     <span style={{ display: "block", fontSize: 11.5, color: "var(--fg-mute)", marginTop: 2 }} data-testid="context-images">

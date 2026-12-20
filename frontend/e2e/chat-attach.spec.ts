@@ -1,5 +1,5 @@
 import { test, expect, type APIRequestContext } from '@playwright/test'
-import { clickBarAction, createDatasetViaApi, uploadViaApi } from './helpers'
+import { clickBarAction, createDatasetViaApi, filtersButton, openFilters, uploadViaApi } from './helpers'
 
 // F2: images attached to an analyst chat message, from the gallery's selection bar and
 // the image detail page, against the fake LLM (backend/tests/fake_llm.py). The model
@@ -108,6 +108,88 @@ test('gallery: attach the active gallery filter to chat, preview, send, and roun
     }, { timeout: 30_000 }).toBe(1)
 
     await expect(chat.getByTestId('chat-user-attached-filter').getByTestId('filter-ref-1')).toBeVisible()
+  } finally {
+    await request.delete(`/api/v1/providers/${providerId}`)
+  }
+})
+
+test('gallery: attached filter privacy warning, clean ContextDialog, blank-search guard, and detach', async ({ page, request }) => {
+  const { ds, providerId, chatId } = await setup(request, 2)
+  try {
+    // Turn off file_names so attaching a search filter triggers the privacy warning.
+    const patch = await request.patch(`/api/v1/chats/${chatId}`, {
+      data: {
+        privacy: {
+          numbers: true, identity: true, notes: true, tags: true,
+          captions: true, file_names: false, sources: true, prompts: true, images: false,
+        },
+      },
+    })
+    expect(patch.status(), await patch.text()).toBe(200)
+
+    await page.goto(`/datasets/${ds.id}/gallery`)
+    const search = page.getByPlaceholder('Search filename or caption…')
+
+    // Whitespace-only search must not offer Ask the analyst.
+    await search.fill('   ')
+    await expect(page.getByTestId('ask-analyst-filter')).toHaveCount(0)
+
+    await search.fill('att0')
+    await expect(page.getByTestId('ask-analyst-filter')).toBeVisible()
+    await page.getByTestId('ask-analyst-filter').click()
+
+    const panes = page.getByTestId('pane-leaf')
+    await expect(panes).toHaveCount(2)
+    const chat = panes.nth(1)
+    await expect(chat.getByTestId('chat-attached-filter')).toBeVisible()
+    await expect(chat.getByTestId('chat-filter-privacy-warning')).toContainText('File names')
+
+    await chat.getByRole('button', { name: 'What gets sent' }).click()
+    const dialog = page.getByRole('dialog', { name: 'What gets sent' })
+    await expect(dialog.getByTestId('context-filter-privacy-warning')).toContainText('File names')
+    // Unchecked File names box must not render a misleading "0 items, 0 chars" suffix.
+    const fileNamesRow = dialog.locator('label', { hasText: 'File names' })
+    await expect(fileNamesRow).not.toContainText('0 items, 0 chars')
+    await dialog.getByRole('button', { name: 'Close' }).click()
+
+    // Detaching the chip removes it from the composer.
+    await chat.getByRole('button', { name: 'Remove attached filter' }).click()
+    await expect(chat.getByTestId('chat-attached-filter')).toHaveCount(0)
+  } finally {
+    await request.delete(`/api/v1/providers/${providerId}`)
+  }
+})
+
+test('gallery: clicking sent filter-ref chip round-trips widened filters back into Gallery', async ({ page, request }) => {
+  const { ds, providerId } = await setup(request, 2)
+  try {
+    await page.goto(`/datasets/${ds.id}/gallery`)
+    const panel = await openFilters(page)
+    await panel.getByRole('combobox', { name: 'Quality', exact: true }).selectOption('is_blurry')
+    await panel.getByPlaceholder('Objects: cat, dog…').fill('fox')
+    await expect(filtersButton(page)).toHaveText(/^Filters · 2$/)
+    await page.keyboard.press('Escape')
+
+    await expect(page.getByTestId('ask-analyst-filter')).toBeVisible()
+    await page.getByTestId('ask-analyst-filter').click()
+
+    const panes = page.getByTestId('pane-leaf')
+    await expect(panes).toHaveCount(2)
+    const gallery = panes.nth(0)
+    const chat = panes.nth(1)
+
+    await chat.getByLabel('Message').fill('Check these blurry foxes')
+    await chat.getByRole('button', { name: 'Send' }).click()
+    const refChip = chat.getByTestId('chat-user-attached-filter').getByTestId('filter-ref-1')
+    await expect(refChip).toBeVisible({ timeout: 30_000 })
+
+    // Clear filters in Gallery, then click the sent filter chip to verify round-trip restore.
+    await gallery.getByRole('button', { name: 'Clear all filters' }).click()
+    await expect(filtersButton(gallery)).toHaveText(/^Filters$/)
+
+    await refChip.click()
+    await expect(gallery.getByRole('button', { name: 'Remove filter: Flagged: blurry' })).toBeVisible()
+    await expect(gallery.getByRole('button', { name: 'Remove filter: Objects: fox' })).toBeVisible()
   } finally {
     await request.delete(`/api/v1/providers/${providerId}`)
   }

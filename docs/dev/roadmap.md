@@ -38,8 +38,9 @@ restates its stages.
    - Step 1 (**Analyst expansion**, Parts A–C) is implemented on `feat/analyst-filters-attach`
      (all 44 gallery filters + **Ask the analyst** filter attachment, Auto + Custom content
      groups in chat under [decision 23](decisions/23-analyst-content-groups.md), versioning
-     branches & live diff, and all 6 context/breakdown gaps). Run `scripts/analyst_trials.py`
-     against Gemma 4 12B when the GPU is free and the user gives the go-ahead, then merge.
+     branches & live diff, and all 6 context/breakdown gaps). The 4 new `scripts/analyst_trials.py`
+     cases passed 4/4 on Strata (`qwen3.8-flash-next-unsloth-ud-iq4_xs`; [trial-runs.md](analyst/trial-runs.md));
+     ready to merge (Gemma 4 12B can also be run later if desired).
    - Next up: (2) **Scale & performance pass 2** (`bench_scaling.py` for custom content
      groups, analyst queries, and post-M9 filters), (3) **Keyboard navigation** (#16),
      (4) **Easy install** (Pinokio / portable zip) + quick-win fixes (technical-only scoring

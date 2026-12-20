@@ -62,9 +62,9 @@ async def _findings(env, ds_id: str) -> dict[str, dict]:
 
 
 def test_filter_spec_fields_exist_on_image_filter_params():
-    """A FilterSpec is sent to `GET /images/` as is, so every field must be a real
-    filter there; an unknown one would be silently ignored and show every image."""
-    assert set(FilterSpec.model_fields) <= set(ImageFilterParams.model_fields)
+    """A FilterSpec is sent to `GET /images/` as is, and must stay in exact 1-to-1 parity
+    with `ImageFilterParams` (minus `dataset_id`) so new gallery filters never drift."""
+    assert set(FilterSpec.model_fields) == set(ImageFilterParams.model_fields) - {"dataset_id"}
 
 
 def test_missing_dataset_is_404(tmp_path):

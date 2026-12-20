@@ -341,6 +341,8 @@ def describe_filter(
     else:
         if s_min is not None and s_max is not None:
             parts.append(f"{_score_name(field)} score {s_min:g}–{s_max:g}")
+            if below is not None:
+                parts.append(f"{_score_name(field)} score under {below:g}")
         elif s_min is not None and below is not None:
             parts.append(f"{_score_name(field)} score ≥ {s_min:g} and < {below:g}")
         else:
@@ -613,8 +615,9 @@ async def attached_filter_categories(
     db: AsyncSession, chat_id: str, dataset_id: str, spec: dict,
 ) -> set[str]:
     """Every privacy category whose data appears in an explicitly attached gallery filter
-    (including `numbers` for the live match count). Shared by `attached_filter_warnings`
-    and `ContextManifest` so history withholding tracks everything a pending filter sent."""
+    (including `numbers` for the live match count). Used by `analyst_context` to compute
+    `filter_privacy_warnings` and mark `ContextManifest` so history withholding tracks
+    everything a pending filter sent."""
     cats: set[str] = {"numbers"}
     if spec.get("search") is not None:
         cats.update(("file_names", "captions"))
@@ -654,20 +657,13 @@ async def attached_filter_categories(
     return cats
 
 
-async def attached_filter_warnings(
-    db: AsyncSession, chat_id: str, dataset_id: str, spec: dict, privacy: dict[str, bool],
-) -> list[str]:
-    """Disabled privacy categories whose words or counts appear in an explicitly attached
-    gallery filter. Shown as a warning on the composer chip and in 'What gets sent'."""
-    cats = await attached_filter_categories(db, chat_id, dataset_id, spec)
-    return sorted(c for c in cats if not privacy.get(c))
-
-
 async def check_attachable_filter(
     db: AsyncSession, dataset_id: str, spec, *, strict: bool = True,
 ) -> tuple[dict | None, bool]:
     """Validate and canonicalize a `FilterSpec` attached to a chat message. Returns
-    `(canonical_dict | None, dropped)`. Empty filters return `(None, False)`. When a
+    `(canonical_dict | None, dropped)`. `None` returns `(None, False)`. A non-null spec
+    that canonicalizes to empty (e.g. a blank score-filter row or default-only keys) is
+    dropped on preview (`strict=False` -> `(None, True)`) and ignored on send. When a
     referenced dataset-scoped record (video, look-for run, content group) no longer exists
     in `dataset_id`, raises 422 if `strict` else returns `(None, True)`."""
     from fastapi import HTTPException
@@ -680,7 +676,7 @@ async def check_attachable_filter(
     raw = spec.model_dump(exclude_none=True) if hasattr(spec, "model_dump") else dict(spec)
     canon = canonicalize_filter(raw)
     if not canon:
-        return None, False
+        return None, (not strict and bool(raw))
     if canon.get("quality_flag") is not None and canon["quality_flag"] not in ALLOWED_FLAG_KEYS:
         if strict:
             raise HTTPException(422, f"Unknown quality flag: {canon['quality_flag']}")

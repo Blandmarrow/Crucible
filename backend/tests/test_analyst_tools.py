@@ -1377,3 +1377,179 @@ def test_breakdown_video_frames_with_zero_images_and_unextracted_video(tmp_path)
             assert "unextracted_clip.mp4" not in bare.text
 
     run(scenario())
+
+
+def test_widened_tool_filter_sqlite_execution(tmp_path):
+    """Exercises widened `ToolFilter` fields end-to-end against SQLite: score range,
+    file_size_max, mp_min/max, ar_min/max, caption_words_max, label_match=all,
+    label_missing=False, license_missing=False, detection score/count/mask coverage,
+    and format_filter='jpg' -> 'JPEG' normalization."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("wide_sql")
+            im1 = await upload_image(env, ds["id"], name="a.png", data=png_bytes((10, 20, 30)))
+            im2 = await upload_image(env, ds["id"], name="b.png", data=png_bytes((40, 50, 60)))
+
+            async with env.Session() as db:
+                lbl1 = Label(name="cat")
+                lbl2 = Label(name="outdoor")
+                db.add_all([lbl1, lbl2])
+                await db.flush()
+
+                r1 = await db.get(Image, im1["id"])
+                r1.width, r1.height = 2000, 1000  # 2.0 MP, AR 2.0
+                r1.file_size_bytes = 500_000
+                r1.format = "JPEG"
+                r1.caption_text = "cat outdoor"
+                r1.aesthetic_score = 7.5
+                r1.license = "CC-BY-4.0"
+                db.add_all([ImageLabel(image_id=r1.id, label_id=lbl1.id),
+                            ImageLabel(image_id=r1.id, label_id=lbl2.id)])
+                db.add_all([
+                    Detection(image_id=r1.id, label="cat", bbox=[0.1, 0.1, 0.5, 0.5],
+                              score=0.9, mask_area=0.4, model="m", task="t"),
+                    Detection(image_id=r1.id, label="tree", bbox=[0.5, 0.5, 0.9, 0.9],
+                              score=0.8, mask_area=0.2, model="m", task="t"),
+                ])
+
+                r2 = await db.get(Image, im2["id"])
+                r2.width, r2.height = 500, 500  # 0.25 MP, AR 1.0
+                r2.file_size_bytes = 5_000_000
+                r2.format = "PNG"
+                r2.caption_text = "one two three four five six"
+                r2.aesthetic_score = 3.0
+                r2.license = None
+                db.add(ImageLabel(image_id=r2.id, label_id=lbl1.id))
+                db.add(Detection(image_id=r2.id, label="dog", bbox=[0.1, 0.1, 0.2, 0.2],
+                                 score=None, mask_area=0.05, model="m", task="t"))
+                await db.commit()
+
+            cases = [
+                ({"score_field": "aesthetic_score", "min_score": 6.0, "max_score": 8.0}, 1),
+                ({"file_size_max": 1_000_000}, 1),
+                ({"mp_min": 1.0, "mp_max": 3.0, "ar_min": 1.5, "ar_max": 2.5}, 1),
+                ({"caption_words_max": 3}, 1),
+                ({"labels": ["cat", "outdoor"], "label_match": "all"}, 1),
+                ({"label_missing": False}, 2),
+                ({"license_missing": False}, 1),
+                ({"detection_score_min": 0.7, "detection_score_max": 0.95}, 1),
+                ({"detection_score_null": True}, 1),
+                ({"detection_count_min": 2, "detection_count_max": 3}, 1),
+                ({"mask_coverage_min": 0.3, "mask_coverage_max": 0.9}, 1),
+                ({"format_filter": "jpg"}, 1),
+            ]
+            for flt, expected in cases:
+                out = await _run(env, ds["id"], "count_images", {"filter": flt}, ALL_ON)
+                assert not out.error, (flt, out.error)
+                assert f"- {expected} images match [[filter:" in out.text, (flt, out.text)
+
+    run(scenario())
+
+
+def test_breakdown_and_version_edge_cases(tmp_path):
+    """Covers truncation, clamping, and boundary cases across `breakdown` (duplicates,
+    content, scores, look_for) and `list_snapshots` / `compare_snapshot`."""
+    from backend.services import version_service
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("edges_ds")
+            other_ds = await env.create_dataset("edges_other")
+
+            # 0-image dataset with a look-for run still works (running + total_runs > cap).
+            async with env.Session() as db:
+                for i in range(4):
+                    db.add(LookForRun(
+                        dataset_id=ds["id"], phrase=f"phrase_{i}", exclude=None,
+                        model="m", config="c", scope={}, trial_size=0, ordered=False,
+                    ))
+                await db.commit()
+            lf_trunc = await _run(env, ds["id"], "breakdown", {"by": "look_for", "limit": 2}, ALL_ON)
+            assert not lf_trunc.error
+            assert "4 look-for runs on this dataset; showing the newest 2 (newest first)." in lf_trunc.text
+            assert "2 older look-for runs not shown." in lf_trunc.text
+
+            # Upload 1 image -> 0 duplicates message.
+            first = await upload_image(env, ds["id"], name="img_00.png", data=png_bytes((1, 2, 3)))
+            no_dups = await _run(env, ds["id"], "breakdown", {"by": "duplicates"}, _privacy({"numbers"}))
+            assert not no_dups.error and "No duplicate groups found." in no_dups.text
+
+            # Seed 22 duplicate groups (22 roots + 22 copies) plus 7 extra copies on group 0 (9 members total)
+            # to test DUPLICATE_MEMBERS_SHOWN=6 and DUPLICATE_GROUPS_MAX=20 clamping.
+            async with env.Session() as db:
+                roots = [first["id"]]
+                for g in range(1, 22):
+                    r = Image(dataset_id=ds["id"], filename=f"root_{g:02d}.png",
+                              file_path=f"root_{g:02d}.png", width=64, height=64, format="PNG")
+                    db.add(r)
+                    await db.flush()
+                    roots.append(r.id)
+                for g, rid in enumerate(roots):
+                    copies = 8 if g == 0 else 1
+                    for c in range(copies):
+                        db.add(Image(
+                            dataset_id=ds["id"], filename=f"dup_{g:02d}_{c}.png",
+                            file_path=f"dup_{g:02d}_{c}.png", width=64, height=64, format="PNG",
+                            quality_flags={"is_duplicate": True, "duplicate_of": rid},
+                        ))
+                # Scores across 3 columns to test breakdown(by="scores", limit=1) truncation.
+                f_row = await db.get(Image, first["id"])
+                f_row.aesthetic_score = 7.0
+                f_row.blur_score = 120.0
+                f_row.nsfw_score = 0.05
+                # Content grouping with 3 groups + added/cleared staleness to test truncation & counters.
+                cg = ContentGrouping(dataset_id=ds["id"], mode="custom", strictness="balanced",
+                                     k=3, image_total=5, vector_count=5, seconds=0.05)
+                db.add(cg)
+                await db.flush()
+                for idx in range(3):
+                    grp = ContentGroup(grouping_id=cg.id, index=idx, kind="custom", size=1,
+                                       name=f"Grp{idx}", category="Custom", terms=[])
+                    db.add(grp)
+                    await db.flush()
+                    db.add(ContentGroupMember(group_id=grp.id, image_id=roots[idx], cosine=0.9, rank=0))
+                await db.commit()
+
+            dups = await _run(env, ds["id"], "breakdown", {"by": "duplicates", "limit": 50}, _privacy({"numbers"}))
+            assert not dups.error
+            assert "showing the largest 20." in dups.text
+            assert "Group 1: 9 images; listing first 6." in dups.text
+            assert "2 more duplicate groups covering 4 images." in dups.text
+
+            sc_trunc = await _run(env, ds["id"], "breakdown", {"by": "scores", "limit": 1}, _privacy({"numbers"}))
+            assert not sc_trunc.error and "2 more score columns not shown." in sc_trunc.text
+
+            cg_trunc = await _run(env, ds["id"], "breakdown", {"by": "content", "limit": 1}, ALL_ON)
+            assert not cg_trunc.error
+            assert "2 more content groups covering 2 images." in cg_trunc.text
+            assert "added" in cg_trunc.text or "changed since" in cg_trunc.text
+
+            # Versioning: second branch with its OWN distinct head + foreign other_version_id rejection.
+            await env.client.patch(f"{API}/settings/thresholds", json={"versioning_mode": "manual"})
+            await upload_image(env, other_ds["id"], name="o.png", data=png_bytes((9, 9, 9)))
+            async with env.Session() as db:
+                v1 = await version_service.create_snapshot(db, ds["id"], "v1", "")
+                v2 = await version_service.create_snapshot(db, ds["id"], "v2", "")
+                # Distinct head on non-active branch (`v1` != active `v2`).
+                db.add(DatasetBranch(dataset_id=ds["id"], name="alt-branch", head_version_id=v1.id))
+                v1.findings_summary = None
+                v2.findings_summary = None
+                other_v = await version_service.create_snapshot(db, other_ds["id"], "other-v1", "")
+                await db.commit()
+                v1_id, v2_id, other_v_id = v1.id, v2.id, other_v.id
+
+            snaps = await _run(env, ds["id"], "list_snapshots", {}, ALL_ON)
+            assert not snaps.error
+            assert "branch head" in snaps.text and "alt-branch" in snaps.text
+
+            # Comparing two snapshots whose findings_summary is None works cleanly.
+            cmp_ok = await _run(env, ds["id"], "compare_snapshot",
+                                {"version_id": v1_id, "other_version_id": v2_id}, ALL_ON)
+            assert not cmp_ok.error
+
+            # Comparing against a foreign dataset's snapshot is rejected.
+            cmp_bad = await _run(env, ds["id"], "compare_snapshot",
+                                 {"version_id": v1_id, "other_version_id": other_v_id}, ALL_ON)
+            assert cmp_bad.error
+
+    run(scenario())

@@ -927,6 +927,37 @@ export default function GalleryPage() {
   const activeGalleryFilterSpec = useMemo<FilterSpec>(() => {
     const rest: Record<string, unknown> = { ...filterParams };
     delete rest.dataset_id;
+    // Strip whitespace-only search/detection terms and incomplete or out-of-range score
+    // filter rows so "Ask the analyst" only attaches filters the backend accepts cleanly.
+    if (typeof rest.search === "string") {
+      const trimmed = rest.search.trim();
+      if (trimmed) rest.search = trimmed;
+      else delete rest.search;
+    }
+    if (typeof rest.detection_label === "string") {
+      const trimmed = rest.detection_label.trim();
+      if (trimmed) rest.detection_label = trimmed;
+      else delete rest.detection_label;
+    }
+    if (typeof rest.score_filters === "string") {
+      try {
+        const parsed = JSON.parse(rest.score_filters);
+        const valid = Array.isArray(parsed)
+          ? parsed.filter((item): item is { field: string; min?: number; max?: number } => {
+              if (!item || typeof item !== "object" || typeof item.field !== "string") return false;
+              const minOk = typeof item.min === "number" && Number.isFinite(item.min) && Math.abs(item.min) <= 100_000;
+              const maxOk = typeof item.max === "number" && Number.isFinite(item.max) && Math.abs(item.max) <= 100_000;
+              if (item.min !== undefined && !minOk) return false;
+              if (item.max !== undefined && !maxOk) return false;
+              return minOk || maxOk;
+            })
+          : [];
+        if (valid.length > 0) rest.score_filters = JSON.stringify(valid);
+        else delete rest.score_filters;
+      } catch {
+        delete rest.score_filters;
+      }
+    }
     return filterSpecParams(rest as FilterSpec);
   }, [filterParams]);
   const hasActiveFilterForAnalyst = Object.keys(activeGalleryFilterSpec).length > 0;

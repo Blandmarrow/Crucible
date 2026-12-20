@@ -806,3 +806,55 @@ def test_context_thresholds_coverage_unextracted_videos_and_gallery_look_for(tmp
             assert "VIDSENT" not in text and "LFSENT" not in text
 
     run(scenario())
+
+
+def test_context_versioning_off_and_empty_and_chat_owned_look_for_excluded(tmp_path):
+    """Covers `_versioning_summary` when mode is off with existing snapshots and when mode
+    is on with 0 snapshots, and verifies `_other_look_for_count` excludes runs owned by
+    the current chat while counting gallery runs."""
+    from backend.models import ChatAction, ChatMessage, LookForResult, LookForRun
+    from backend.services import version_service
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds, chat_id = await _seed(env)
+
+            # 1) Versioning ON with 0 snapshots.
+            await env.client.patch(f"{API}/settings/thresholds", json={"versioning_mode": "manual"})
+            on_empty = (await _build(env, chat_id, {c: (c == "numbers") for c in PRIVACY_CATEGORIES})).messages[0].content
+            assert "Versioning: on (manual mode; no snapshots yet)." in on_empty
+
+            # 2) Create a snapshot, then turn versioning OFF: existing snapshot is still reported.
+            async with env.Session() as db:
+                await version_service.create_snapshot(db, ds["id"], "before-off", "")
+                await db.commit()
+            await env.client.patch(f"{API}/settings/thresholds", json={"versioning_mode": "off"})
+            off_existing = (await _build(env, chat_id, {c: (c == "numbers") for c in PRIVACY_CATEGORIES})).messages[0].content
+            assert "Versioning: off (1 branch, 1 snapshot, latest " in off_existing
+
+            # 3) Add a chat-owned look-for run alongside the seeded gallery run:
+            #    "outside this chat" must still report 1 (not 2).
+            async with env.Session() as db:
+                img = (await db.execute(select(Image).where(Image.dataset_id == ds["id"]).limit(1))).scalar_one()
+                msg = ChatMessage(chat_id=chat_id, seq=99, role="assistant", content="done", status="complete")
+                db.add(msg)
+                await db.flush()
+                act = ChatAction(message_id=msg.id, seq=0, action="look_for", arg="fox", scope_kind="all", status="done")
+                db.add(act)
+                await db.flush()
+                own_run = LookForRun(
+                    dataset_id=ds["id"], phrase="fox", exclude=None, model="m", config="c",
+                    scope={}, trial_size=0, ordered=False, chat_action_id=act.id,
+                )
+                db.add(own_run)
+                await db.flush()
+                act.result = {"look_for_run_id": own_run.id}
+                db.add(LookForResult(run_id=own_run.id, image_id=img.id, rank=0, answer="yes"))
+                await db.commit()
+
+            text = (await _build(env, chat_id, {c: (c == "numbers") for c in PRIVACY_CATEGORIES})).messages[0].content
+            assert "1 look-for run outside this chat" in text
+            assert "2 look-for runs outside this chat" not in text
+            assert 'Look for "fox"' in text
+
+    run(scenario())

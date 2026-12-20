@@ -155,3 +155,12 @@ miss is Qwen writing the action as a tool call in its own syntax, inside its rep
 The hint rows ran the two conversations alone, since only the `look_for` line changed. The
 `view-*` misses predate this batch's lines: they failed on "before" too.
 
+### Analyst expansion (Parts A–C)
+
+2026-12-20, the four new conversations (`--only widened-filter,content-groups,version-live-diff,context-gaps`),
+Max tokens 16,000, tool probe (2.4 s) and vision check (2.8 s) passed:
+
+| Model | Passed | `widened-filter` | `content-groups` | `version-live-diff` | `context-gaps` | Notes |
+|---|---|---|---|---|---|---|
+| Qwen 3.8 Flash (`qwen3.8-flash-next-unsloth-ud-iq4_xs`, Strata) | 4 of 4 | pass (5.5 s) | pass (22.2 s) | pass (9.1 s) | pass (10.2 s) | 56 s total; zero invented refs; called every expected tool and kept the CLIP reliability caveat |
+

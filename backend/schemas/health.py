@@ -122,6 +122,7 @@ class FilterSpec(BaseModel):
                     if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float))
                                           or not math.isfinite(v) or not (-_BIG <= v <= _BIG)):
                         raise ValueError(f"score_filters {bound} must be a finite number")
+        license_ids: list[str] = []
         if self.license_filter is not None:
             try:
                 parsed = json.loads(self.license_filter)
@@ -131,6 +132,9 @@ class FilterSpec(BaseModel):
                 raise ValueError(f"license_filter must be a JSON array of at most {MAX_LICENSE_FILTERS} entries")
             if any(not isinstance(x, str) or not licenses.normalize_license(x) for x in parsed):
                 raise ValueError("license_filter must be a JSON array of non-empty valid licenses")
+            license_ids = parsed
+        if self.license_missing is True and license_ids:
+            raise ValueError("license_missing=true cannot be combined with license_filter")
         label_ids: list[str] = []
         if self.label_filter is not None:
             try:

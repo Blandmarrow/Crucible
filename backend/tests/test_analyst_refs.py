@@ -248,3 +248,325 @@ def test_attached_gallery_filter_preview_and_send(tmp_path, fake_llm):
                 assert r.status_code == 422, (bad_spec, r.status_code, r.text)
 
     run(scenario())
+
+
+def test_canonicalize_filter_dedupes_and_strips_defaults():
+    """Equivalent filters (reordered lists, default flags, jpg/JPEG case) canonicalize to
+    the same dict/key, and `describe_filter` preserves both `max_score` and `max_score_lt`."""
+    a = analyst_refs.canonicalize_filter({
+        "label_filter": '["b", "a", "a"]',
+        "label_match": "any",
+        "license_filter": '["MIT", "CC-BY-4.0"]',
+        "score_filters": json.dumps([
+            {"field": "blur_score", "min": 50},
+            {"field": "aesthetic_score", "max": 8},
+            {"field": "noise_score"},  # blank bounds stripped
+        ]),
+        "look_for_answer": "yes",
+        "score_is_null": False,
+        "detection_score_null": False,
+        "format_filter": "jpg",
+        "search": "fox",
+    })
+    b = analyst_refs.canonicalize_filter({
+        "label_filter": '["a", "b"]',
+        "license_filter": '["CC-BY-4.0", "MIT"]',
+        "score_filters": json.dumps([
+            {"field": "aesthetic_score", "max": 8},
+            {"field": "blur_score", "min": 50},
+        ]),
+        "format_filter": "JPEG",
+        "search": "fox",
+    })
+    assert a == b
+    assert analyst_refs.filter_key(a) == analyst_refs.filter_key(b)
+    assert "label_match" not in a and "look_for_answer" not in a
+    assert "score_is_null" not in a and "detection_score_null" not in a
+    assert a["format_filter"] == "JPEG"
+    # Blank score_filters alone canonicalizes to empty {}.
+    assert analyst_refs.canonicalize_filter({"score_filters": '[{"field":"aesthetic_score"}]'}) == {}
+    # `describe_filter` never drops `max_score_lt` when `min_score` and `max_score` are both set.
+    desc = describe_filter({"score_field": "blur_score", "min_score": 10, "max_score": 80, "max_score_lt": 75})
+    assert "10–80" in desc and "under 75" in desc
+
+
+def test_filter_spec_validation_rejects_bad_inputs():
+    """`FilterSpec` validates JSON lists, bounds, field names, and mutually exclusive pairs."""
+    import pytest
+    from pydantic import ValidationError
+
+    from backend.schemas.health import FilterSpec
+
+    bad_specs = [
+        {"score_filters": "not-json"},
+        {"score_filters": json.dumps([{"field": "aesthetic_score", "min": 1}] * 21)},
+        {"score_filters": json.dumps([{"field": "not_a_score", "min": 1}])},
+        {"score_filters": json.dumps([{"field": "aesthetic_score", "min": True}])},
+        {"score_filters": json.dumps([{"field": "aesthetic_score", "min": 1e9}])},
+        {"license_filter": json.dumps(["CC-BY-4.0"] * 51)},
+        {"label_filter": json.dumps([f"id{i}" for i in range(101)])},
+        {"label_missing": True, "label_filter": '["a"]'},
+        {"license_missing": True, "license_filter": '["CC-BY-4.0"]'},
+        {"look_for_answer": "no"},
+        {"content_typical": "most"},
+    ]
+    for spec in bad_specs:
+        with pytest.raises(ValidationError):
+            FilterSpec(**spec)
+
+
+def test_describe_filter_for_privacy_and_categories(tmp_path):
+    """`describe_filter_for_privacy` redacts every disabled privacy category while keeping
+    public vocabulary (built-in licenses, Auto group numbers, same-chat look-for phrases)."""
+    from backend.models import (
+        ChatAction,
+        ChatMessage,
+        ContentGroup,
+        ContentGrouping,
+        Label,
+        LookForRun,
+        Video,
+    )
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds_id, chat_id, _ids = await _setup(env)
+            async with env.Session() as db:
+                lbl_a = Label(name="SECRETLBL_A")
+                lbl_b = Label(name="SECRETLBL_B")
+                vid = Video(dataset_id=ds_id, filename="SECRETVID.mp4", file_path="SECRETVID.mp4")
+                db.add_all([lbl_a, lbl_b, vid])
+                await db.flush()
+
+                msg = ChatMessage(chat_id=chat_id, seq=0, role="assistant", content="ok", status="complete")
+                db.add(msg)
+                await db.flush()
+                act = ChatAction(message_id=msg.id, seq=0, action="look_for", arg="CHAT_PHRASE", scope_kind="all", status="done")
+                db.add(act)
+                await db.flush()
+                own_run = LookForRun(
+                    dataset_id=ds_id, phrase="CHAT_PHRASE", exclude=None, model="m", config="c",
+                    scope={}, trial_size=0, ordered=False, chat_action_id=act.id,
+                )
+                gal_run = LookForRun(
+                    dataset_id=ds_id, phrase="GAL_PHRASE", exclude=None, model="m", config="c",
+                    scope={}, trial_size=0, ordered=False, chat_action_id=None,
+                )
+                db.add_all([own_run, gal_run])
+                await db.flush()
+                act.result = {"look_for_run_id": own_run.id}
+
+                cg_custom = ContentGrouping(dataset_id=ds_id, mode="custom", k=2, image_total=3, vector_count=3, seconds=0.05)
+                db.add(cg_custom)
+                await db.flush()
+                g_cust = ContentGroup(grouping_id=cg_custom.id, index=0, kind="custom", size=2,
+                                      name="CUSTOM_CG_SECRET", category="Custom", terms=[])
+                g_other = ContentGroup(grouping_id=cg_custom.id, index=1, kind="other", size=1,
+                                       name="Other / Unmatched", category="Custom", terms=[])
+                g_auto = ContentGroup(grouping_id=cg_custom.id, index=2, kind="auto", size=2,
+                                      name="AUTO_TAG_SECRET", category="Tags", terms=["tag1"])
+                db.add_all([g_cust, g_other, g_auto])
+                await db.commit()
+
+                none_on = {c: False for c in PRIVACY_CATEGORIES}
+
+                # Search requires file_names + captions; redacted when either is off.
+                s_spec = {"search": "SECRET_SEARCH"}
+                assert {"numbers", "file_names", "captions"} <= await analyst_refs.attached_filter_categories(
+                    db, chat_id, ds_id, s_spec)
+                s_priv = await analyst_refs.describe_filter_for_privacy(db, chat_id, ds_id, s_spec, none_on)
+                assert "SECRET_SEARCH" not in s_priv and "matching a search query" in s_priv
+
+                # Video requires file_names.
+                v_spec = {"source_video_id": vid.id}
+                assert "file_names" in await analyst_refs.attached_filter_categories(db, chat_id, ds_id, v_spec)
+                v_priv = await analyst_refs.describe_filter_for_privacy(db, chat_id, ds_id, v_spec, none_on)
+                assert "SECRETVID" not in v_priv and "frames from the video given" in v_priv
+
+                # Labels (any/all) and detections require tags.
+                l_spec = {"label_filter": json.dumps([lbl_a.id, lbl_b.id]), "label_match": "all",
+                          "detection_label": "SECRET_DET", "detection_label_exact": True}
+                assert "tags" in await analyst_refs.attached_filter_categories(db, chat_id, ds_id, l_spec)
+                l_priv = await analyst_refs.describe_filter_for_privacy(db, chat_id, ds_id, l_spec, none_on)
+                assert "SECRETLBL" not in l_priv and "SECRET_DET" not in l_priv
+                assert "with all the labels given" in l_priv and "with matching detection" in l_priv
+
+                # Mixed built-in + custom license: built-in stays visible, custom redacted when sources off.
+                lic_spec = {"license_filter": json.dumps(["CC-BY-4.0", "other:SECRET_LIC"])}
+                assert "sources" in await analyst_refs.attached_filter_categories(db, chat_id, ds_id, lic_spec)
+                lic_priv = await analyst_refs.describe_filter_for_privacy(db, chat_id, ds_id, lic_spec, none_on)
+                assert "CC BY 4.0" in lic_priv and "a custom license" in lic_priv and "SECRET_LIC" not in lic_priv
+
+                # Look-for: same-chat run keeps its phrase; gallery run requires identity.
+                own_priv = await analyst_refs.describe_filter_for_privacy(
+                    db, chat_id, ds_id, {"look_for_run": own_run.id}, none_on)
+                assert "CHAT_PHRASE" in own_priv
+                assert "identity" not in await analyst_refs.attached_filter_categories(
+                    db, chat_id, ds_id, {"look_for_run": own_run.id})
+                gal_priv = await analyst_refs.describe_filter_for_privacy(
+                    db, chat_id, ds_id, {"look_for_run": gal_run.id}, none_on)
+                assert "GAL_PHRASE" not in gal_priv and "look-for" in gal_priv.lower()
+                assert "identity" in await analyst_refs.attached_filter_categories(
+                    db, chat_id, ds_id, {"look_for_run": gal_run.id})
+
+                # Content groups: custom -> identity, auto/Tags -> tags, other -> no extra category.
+                c_priv = await analyst_refs.describe_filter_for_privacy(
+                    db, chat_id, ds_id, {"content_group": g_cust.id}, none_on)
+                assert "CUSTOM_CG_SECRET" not in c_priv and "content group Group 1" in c_priv
+                assert "identity" in await analyst_refs.attached_filter_categories(
+                    db, chat_id, ds_id, {"content_group": g_cust.id})
+
+                a_priv = await analyst_refs.describe_filter_for_privacy(
+                    db, chat_id, ds_id, {"content_group": g_auto.id}, none_on)
+                assert "AUTO_TAG_SECRET" not in a_priv and "content group Group 3" in a_priv
+                assert "tags" in await analyst_refs.attached_filter_categories(
+                    db, chat_id, ds_id, {"content_group": g_auto.id})
+
+                o_cats = await analyst_refs.attached_filter_categories(
+                    db, chat_id, ds_id, {"content_group": g_other.id})
+                assert o_cats == {"numbers"}
+
+    run(scenario())
+
+
+def test_check_attachable_filter_and_replaced_ref_flag(tmp_path):
+    """`check_attachable_filter` drops deleted/foreign videos and look-for runs and empty
+    canonical specs on preview; `GET /chats/{id}` sets `FilterRefOut.replaced=True` after
+    a regroup deletes the old content group."""
+    from backend.models import ContentGroup, ContentGrouping, LookForRun, Video
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds_id, chat_id, _ids = await _setup(env)
+            other_ds = await env.create_dataset("foreign_refs")
+
+            async with env.Session() as db:
+                f_vid = Video(dataset_id=other_ds["id"], filename="f.mp4", file_path="f.mp4")
+                f_run = LookForRun(dataset_id=other_ds["id"], phrase="hat", exclude=None,
+                                   model="m", config="c", scope={}, trial_size=0, ordered=False)
+                cg = ContentGrouping(dataset_id=ds_id, mode="custom", k=1, image_total=3, vector_count=3, seconds=0.05)
+                db.add_all([f_vid, f_run, cg])
+                await db.flush()
+                grp = ContentGroup(grouping_id=cg.id, index=0, kind="custom", size=3,
+                                   name="OldGroup", category="Custom", terms=[])
+                db.add(grp)
+                await db.flush()
+                grp_id = grp.id
+                await analyst_refs.number_filter(db, chat_id, {"content_group": grp_id})
+                await db.commit()
+
+            # Before regroup: replaced is False.
+            refs = (await env.client.get(f"{API}/chats/{chat_id}")).json()["refs"]["filters"]
+            assert refs[0]["replaced"] is False
+
+            # Preview drops foreign video, foreign look-for run, and blank score_filters row.
+            for spec in (
+                {"source_video_id": f_vid.id},
+                {"look_for_run": f_run.id},
+                {"score_filters": '[{"field":"aesthetic_score"}]'},
+            ):
+                r = await env.client.post(f"{API}/chats/{chat_id}/preview-context",
+                                          json={"draft": "hi", "filter_spec": spec})
+                assert r.status_code == 200 and r.json()["dropped_filter"] is True, (spec, r.text)
+
+            # Delete the content group (simulating a regroup) -> FilterRefOut.replaced becomes True.
+            async with env.Session() as db:
+                await db.delete(await db.get(ContentGroup, grp_id))
+                await db.commit()
+            refs_after = (await env.client.get(f"{API}/chats/{chat_id}")).json()["refs"]["filters"]
+            assert refs_after[0]["replaced"] is True
+            assert refs_after[0]["label"] == "a replaced content group"
+
+    run(scenario())
+
+
+def test_attached_filter_failed_turn_privacy_withholding_and_peek_order(tmp_path, fake_llm):
+    """Covers three attached-filter invariants:
+    1) A failed earlier turn with an attached filter NEVER leaks unredacted names or counts
+       after privacy is tightened (regression for failed-turn resend bug).
+    2) Tightening a category exposed by a completed attached-filter turn withholds that reply
+       in history on the next turn.
+    3) Preview `peek_filter` coordinates `ahead` with `_look_for_lines` so preview and send
+       assign identical `[[filter:N]]` numbers (both distinct and matching)."""
+    from backend.models import ChatAction, ChatMessage, LookForResult, LookForRun, OpenAIProvider
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds_id, chat_id, ids = await _setup(env)
+            async with env.Session() as db:
+                p = OpenAIProvider(name="local", base_url="http://localhost:9/v1", default_model="fake-1")
+                db.add(p)
+                await db.flush()
+                chat = await db.get(Chat, chat_id)
+                chat.provider_id = p.id
+                chat.model = "fake-1"
+                chat.privacy = {**ALL_ON, "images": False}
+                # Seed a chat-owned look-for run so `_look_for_lines` will number a filter.
+                m0 = ChatMessage(chat_id=chat_id, seq=0, role="assistant", content="ran look-for", status="complete")
+                db.add(m0)
+                await db.flush()
+                act = ChatAction(message_id=m0.id, seq=0, action="look_for", arg="fox", scope_kind="all", status="done")
+                db.add(act)
+                await db.flush()
+                lf = LookForRun(dataset_id=ds_id, phrase="fox", exclude=None, model="m", config="c",
+                                scope={}, trial_size=0, ordered=False, chat_action_id=act.id)
+                db.add(lf)
+                await db.flush()
+                act.result = {"look_for_run_id": lf.id}
+                db.add(LookForResult(run_id=lf.id, image_id=ids[0], rank=0, answer="yes"))
+                await db.commit()
+                lf_id = lf.id
+
+            # 3) Preview with a distinct draft_filter: draft gets [[filter:1]], look-for gets [[filter:2]].
+            distinct_spec = {"subfolder": "CLIENT_SECRET"}
+            prev = (await env.client.post(f"{API}/chats/{chat_id}/preview-context",
+                                          json={"draft": "check", "filter_spec": distinct_spec})).json()
+            assert "Attached filter: [[filter:1]]" in prev["messages"][-1]["content"]
+            assert "Its yeses: [[filter:2]]." in prev["messages"][0]["content"]
+
+            # Preview with the SAME filter as the look-for run deduplicates both to [[filter:1]].
+            same_prev = (await env.client.post(f"{API}/chats/{chat_id}/preview-context",
+                                               json={"draft": "check", "filter_spec": {"look_for_run": lf_id}})).json()
+            assert "Attached filter: [[filter:1]]" in same_prev["messages"][-1]["content"]
+            assert "Its yeses: [[filter:1]]." in same_prev["messages"][0]["content"]
+
+            # Now turn off file_names and send `distinct_spec` — send must match preview's numbering
+            # (draft [[filter:1]], look-for [[filter:2]]) and mark file_names sent on the reply's manifest.
+            await env.client.patch(f"{API}/chats/{chat_id}", json={"privacy": {**ALL_ON, "file_names": False, "images": False}})
+            r = await env.client.post(f"{API}/chats/{chat_id}/messages",
+                                      json={"content": "Inspect subfolder", "filter_spec": distinct_spec})
+            assert r.status_code == 200, r.text
+            detail = (await env.client.get(f"{API}/chats/{chat_id}")).json()
+            user_m = [m for m in detail["messages"] if m["role"] == "user"][-1]
+            assert user_m["attached_filter"] == 1
+            lf_ref = next(f for f in detail["refs"]["filters"] if f["spec"].get("look_for_run") == lf_id)
+            assert lf_ref["n"] == 2
+
+            # 2) Because file_names is off now and the reply's manifest recorded file_names sent
+            #    (via the attached filter), the next preview withholds that answering reply!
+            next_prev = (await env.client.post(f"{API}/chats/{chat_id}/preview-context",
+                                               json={"draft": "follow up"})).json()
+            assert next_prev["manifest"]["history_withheld"] >= 1
+
+            # 1) Simulate a failed turn with an attached filter on a second chat, then turn off
+            #    file_names before previewing/sending the next turn -> must NOT leak folder name or count.
+            r_c2 = await env.client.post(f"{API}/datasets/{ds_id}/chats", json={"provider_id": p.id})
+            chat2_id = r_c2.json()["id"]
+            async with env.Session() as db:
+                fnum = await analyst_refs.number_filter(db, chat2_id, {"subfolder": "FAILED_SECRET"})
+                db.add(ChatMessage(chat_id=chat2_id, seq=0, role="user", content="first try",
+                                   status="complete", attached_filter=fnum))
+                db.add(ChatMessage(chat_id=chat2_id, seq=1, role="assistant", content="",
+                                   status="error", error_kind="provider"))
+                chat2 = await db.get(Chat, chat2_id)
+                chat2.privacy = {c: (c == "numbers") for c in PRIVACY_CATEGORIES}
+                await db.commit()
+
+            p2 = (await env.client.post(f"{API}/chats/{chat2_id}/preview-context",
+                                        json={"draft": "retry without filter"})).json()
+            joined = "\n".join(m["content"] for m in p2["messages"])
+            assert "FAILED_SECRET" not in joined
+            assert "Attached filter earlier: [[filter:1]] (in the subfolder given)." in joined
+            assert "matching images" not in joined
+
+    run(scenario())

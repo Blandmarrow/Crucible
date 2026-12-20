@@ -759,11 +759,12 @@ export default function GalleryPage() {
     setFrameVideoId(undefined);
   }
 
-  // Content groups summary for the first-class Content group filter (shares cache with
-  // Health's ContentSection). Bounds-checks any persisted or deep-linked group id.
+  // Lightweight content groups summary for the first-class Content group filter (skips
+  // per-group example/thumbnail queries on mount; shares invalidation prefix with Health).
+  // Bounds-checks any persisted or deep-linked group id.
   const { data: contentSummary, isSuccess: contentSummaryLoaded } = useQuery({
-    queryKey: contentGroupKeys.summary(datasetId ?? ""),
-    queryFn: () => contentGroupsApi.summary(datasetId!),
+    queryKey: contentGroupKeys.summaryLite(datasetId ?? ""),
+    queryFn: () => contentGroupsApi.summary(datasetId!, { includeExamples: false }),
     enabled: !!datasetId,
     staleTime: 30_000,
   });

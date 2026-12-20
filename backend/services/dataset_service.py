@@ -752,7 +752,8 @@ async def get_style_distribution(db: AsyncSession, dataset_id: str) -> dict:
         return cached
 
     total, scored = (await db.execute(
-        select(func.count(Image.id), func.count(Image.style_similarity_score))
+        select(func.count(), func.count(Image.style_similarity_score))
+        .select_from(Image)
         .where(Image.dataset_id == dataset_id)
     )).one()
 
@@ -921,7 +922,7 @@ async def list_subfolders(db: AsyncSession, dataset_id: str) -> list[dict]:
     declared: list[str] = ds.declared_subfolders if ds else []
 
     result = await db.execute(
-        select(Image.subfolder, func.count(Image.id).label("cnt"))
+        select(Image.subfolder, func.count().label("cnt"))
         .where(Image.dataset_id == dataset_id)
         .group_by(Image.subfolder)
         .order_by(Image.subfolder)

@@ -107,8 +107,13 @@ export const STRICTNESS_LABELS: Record<ContentStrictness, string> = {
 };
 
 export const contentGroupsApi = {
-  summary: (datasetId: string) =>
-    client.get<ContentSummary>("/content-groups/", { params: { dataset_id: datasetId } }).then((r) => r.data),
+  summary: (datasetId: string, opts?: { includeExamples?: boolean }) =>
+    client.get<ContentSummary>("/content-groups/", {
+      params: {
+        dataset_id: datasetId,
+        ...(opts?.includeExamples === false ? { include_examples: false } : {}),
+      },
+    }).then((r) => r.data),
   /** Auto-group in the request: a few seconds, longer on a large dataset. */
   regroup: (datasetId: string) =>
     client.post<ContentSummary>("/content-groups/", { dataset_id: datasetId }).then((r) => r.data),
@@ -134,5 +139,6 @@ export const contentGroupsApi = {
  *  invalidates `summary` and `customConfig` together. */
 export const contentGroupKeys = {
   summary: (datasetId: string) => ["content-groups", datasetId] as const,
+  summaryLite: (datasetId: string) => ["content-groups", datasetId, "lite"] as const,
   customConfig: (datasetId: string) => ["content-groups", datasetId, "custom"] as const,
 };

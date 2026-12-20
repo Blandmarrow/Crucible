@@ -56,10 +56,11 @@ export function LabelCheckList({
     if (autoFocus) searchRef.current?.focus();
   }, [autoFocus]);
 
-  const has = useMemo(
-    () => (id: string) => (Array.isArray(selected) ? selected.includes(id) : selected.has(id)),
+  const selectedSet = useMemo(
+    () => (selected instanceof Set ? selected : new Set(selected)),
     [selected],
   );
+  const has = (id: string) => selectedSet.has(id);
 
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();

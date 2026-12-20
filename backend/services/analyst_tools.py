@@ -547,7 +547,7 @@ async def _sample_page(
     if params is None:
         return _fail(spec_values)
     try:
-        n = int(await db.scalar(_apply_image_filters(select(func.count(Image.id)), params)) or 0)
+        n = int(await db.scalar(_apply_image_filters(select(func.count()).select_from(Image), params)) or 0)
         if not n:
             return Outcome([ContextItem("numbers", f"No images match {scope}.", own=True)])
         k = min(limit, n)
@@ -640,7 +640,7 @@ async def _count_images(db: AsyncSession, ds: Dataset, args: CountImagesArgs, ct
     if params is None:
         return _fail(spec_values)
     try:
-        n = int(await db.scalar(_apply_image_filters(select(func.count(Image.id)), params)) or 0)
+        n = int(await db.scalar(_apply_image_filters(select(func.count()).select_from(Image), params)) or 0)
     except HTTPException as exc:
         return _fail(f"The filter was refused: {exc.detail}")
     k = await analyst_refs.number_filter(db, ctx.chat_id, spec_values)

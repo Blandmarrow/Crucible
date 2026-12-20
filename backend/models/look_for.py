@@ -93,4 +93,7 @@ class LookForResult(Base):
         # The gallery filter's EXISTS looks a run's answers up by image.
         Index("ix_look_for_results_image", "image_id"),
         Index("ix_look_for_results_run_rank", "run_id", "rank"),
+        # Serves `sample_yes`, `matched_ids`, and selective `look_for_run` filters
+        # without scanning every non-matching row in the run (Scale pass 2).
+        Index("ix_look_for_results_run_answer_rank", "run_id", "answer", "rank"),
     )

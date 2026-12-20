@@ -20,9 +20,13 @@ router = APIRouter(prefix="/content-groups", tags=["content-groups"])
 
 
 @router.get("/", response_model=ContentSummaryOut)
-async def content_summary(dataset_id: str, db: AsyncSession = Depends(get_db)):
+async def content_summary(
+    dataset_id: str,
+    include_examples: bool = Query(True),
+    db: AsyncSession = Depends(get_db),
+):
     """The coverage, the dataset's grouping if it has one, what changed since, and its groups."""
-    return await content_groups_service.summary(db, dataset_id)
+    return await content_groups_service.summary(db, dataset_id, include_examples=include_examples)
 
 
 @router.post("/", response_model=ContentSummaryOut)

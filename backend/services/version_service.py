@@ -25,6 +25,7 @@ is_present semantics:
 import asyncio
 import copy
 import hashlib
+import json
 import logging
 import os
 import shutil
@@ -32,11 +33,10 @@ import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Literal
 from uuid import uuid4
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import Text, cast, delete, select, update
 from sqlalchemy.orm import undefer
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -1050,15 +1050,98 @@ _LIVE_DIFF_COLS = (
 )
 
 
-async def _diff_state_maps(
-    db: AsyncSession,
-    states_a: dict,
-    states_b: dict,
-    *,
+_DIFF_STREAM_PAGE = 2000
+
+# Columns read as raw SQLite JSON text during diffs so SQLAlchemy never parses tens of
+# thousands of unchanged JSON payloads (e.g. 55 KB ComfyUI `generation_metadata`) into
+# Python dicts. `_HEAVY_DIFF_FIELDS` are collapsed to 16-byte digests while streaming so
+# peak RAM stays O(chunk) rather than O(N * blob_size); any differing digest pair where
+# both sides are non-NULL is re-read and semantically compared via `json.loads`.
+_RAW_TEXT_DIFF_FIELDS = _HEAVY_DIFF_FIELDS | frozenset({
+    "quality_flags", "processing_history", "label_ids", "detections", "caption_match",
+})
+
+
+def _raw_diff_cols(cols: tuple) -> tuple:
+    return tuple(
+        cast(c, Text).label(c.key) if c.key in _RAW_TEXT_DIFF_FIELDS else c
+        for c in cols
+    )
+
+
+def _heavy_digest(raw: str | None) -> bytes | None:
+    if raw is None or raw == "null":
+        return None
+    return hashlib.blake2b(raw.encode("utf-8"), digest_size=16).digest()
+
+
+def _norm_raw_flags(raw: str | None) -> str:
+    if raw is None or raw in ("", "null", "{}"):
+        return ""
+    return raw
+
+
+def _norm_raw_nullable_json(raw: str | None) -> str | None:
+    if raw is None or raw == "null":
+        return None
+    return raw
+
+
+def _parse_json_val(val, default):
+    if val is None:
+        return default
+    if isinstance(val, str):
+        if val == "" or val == "null":
+            return default
+        return json.loads(val)
+    return val
+
+
+@dataclass(slots=True)
+class _DiffState:
+    image_id: str | None
+    file_path: str
+    is_present: bool
+    filename: str
+    subfolder: str
+    file_hash: str | None
+    caption_text: str
+    quality_flags: str
+    nsfw_score: float | None
+    aesthetic_score: float | None
+    aesthetic_model: str | None
+    blur_score: float | None
+    noise_score: float | None
+    uniformity_score: float | None
+    watermark_score: float | None
+    color_score: float | None
+    saturation_score: float | None
+    luminance_score: float | None
+    style_similarity_score: float | None
+    scores_stale: bool
+    dino_layer_scores: bytes | None
+    generation_metadata: bytes | None
+    source_name: str | None
+    source_url: str | None
+    license: str | None
+    attribution: str | None
+    source_meta: bytes | None
+    sort_order: int | None
+    processing_history: str | None
+    label_ids: str | list
+    detections: str | list | None
+    caption_match: str | dict | None
+
+
+def _compare_states_sync(
+    states_a: dict[str, _DiffState],
+    states_b: dict[str, _DiffState],
     compare_file_hash: bool,
-) -> dict:
-    """Shared comparison core for snapshot-vs-snapshot (`diff_versions`) and
-    snapshot-vs-live (`diff_version_to_live`) so the two can never drift."""
+) -> tuple[list[dict], list[dict], list[dict], int, list[tuple[str, str, _DiffState, _DiffState]]]:
+    """Pure-Python comparison core run on the default thread pool so large diffs never
+    block the asyncio event loop. Returns `(added, removed, modified, unchanged_count,
+    heavy_verify)` where `heavy_verify` lists `(key, field, sa, sb)` pairs whose non-NULL
+    raw JSON digests differed and need a semantic `json.loads` check."""
     keys_a = {k for k, v in states_a.items() if v.is_present}
     keys_b = {k for k, v in states_b.items() if v.is_present}
 
@@ -1066,62 +1149,102 @@ async def _diff_state_maps(
     removed_keys = keys_a - keys_b
     common_keys = keys_a & keys_b
 
-    added = []
-    for k in added_keys:
-        s = states_b[k]
-        added.append({
-            "image_id": s.image_id,
-            "filename": s.filename,
-            "subfolder": s.subfolder,
-            "caption": s.caption_text or "",
-        })
+    added = [
+        {
+            "image_id": states_b[k].image_id,
+            "filename": states_b[k].filename,
+            "subfolder": states_b[k].subfolder,
+            "caption": states_b[k].caption_text or "",
+        }
+        for k in added_keys
+    ]
+    removed = [
+        {
+            "image_id": states_a[k].image_id,
+            "filename": states_a[k].filename,
+            "subfolder": states_a[k].subfolder,
+            "caption": states_a[k].caption_text or "",
+        }
+        for k in removed_keys
+    ]
 
-    removed = []
-    for k in removed_keys:
-        s = states_a[k]
-        removed.append({
-            "image_id": s.image_id,
-            "filename": s.filename,
-            "subfolder": s.subfolder,
-            "caption": s.caption_text or "",
-        })
-
-    modified = []
+    modified_by_key: dict[str, dict] = {}
     unchanged_count = 0
+    heavy_verify: list[tuple[str, str, _DiffState, _DiffState]] = []
+
     for k in common_keys:
         sa = states_a[k]
         sb = states_b[k]
         changes: dict[str, dict] = {}
+        pending_heavy = False
 
         for field in _DIFF_COMPARE_FIELDS:
             va, vb = getattr(sa, field), getattr(sb, field)
-            # Normalize nullable text/flags to match `create_snapshot` / `restore_snapshot`
-            # so pre-migration NULLs vs ""/{} never produce false diffs.
+            if field in _HEAVY_DIFF_FIELDS:
+                if va != vb:
+                    if va is None or vb is None:
+                        changes[field] = {"changed": True}
+                    else:
+                        heavy_verify.append((k, field, sa, sb))
+                        pending_heavy = True
+                continue
             if field == "caption_text":
                 va, vb = va or "", vb or ""
-            elif field == "quality_flags":
-                va, vb = va or {}, vb or {}
-            if va != vb:
-                if field == "detections":
-                    # NULL is "not recorded", not "none" — no row for a side
-                    # that predates the column.
-                    if va is not None and vb is not None:
-                        changes[field] = _detections_change(va, vb)
-                    continue
-                if field == "caption_match":
-                    # NULL is "not recorded", as for detections.
-                    if va is not None and vb is not None:
-                        row = _caption_match_change(va, vb)
-                        if row is not None:
-                            changes[field] = row
-                    continue
-                # Heavy JSON columns (full ComfyUI workflow payloads, per-layer
-                # score dicts) are compared but never embedded — a compact marker
-                # keeps the diff response small.
-                if field in _HEAVY_DIFF_FIELDS:
-                    changes[field] = {"changed": True}
-                else:
+                if va != vb:
                     changes[field] = {"from": va, "to": vb}
+                continue
+            if field == "quality_flags":
+                if va != vb:
+                    pa = _parse_json_val(va, {})
+                    pb = _parse_json_val(vb, {})
+                    if pa != pb:
+                        changes[field] = {"from": pa, "to": pb}
+                continue
+            if field == "processing_history":
+                if va != vb:
+                    pa = _parse_json_val(va, None)
+                    pb = _parse_json_val(vb, None)
+                    if pa != pb:
+                        changes[field] = {"from": pa, "to": pb}
+                continue
+            if field == "label_ids":
+                if va == vb:
+                    continue
+                if va in (None, "", "[]", "null") and (vb in (None, "", "[]", "null") or vb == []):
+                    continue
+                pa = _parse_json_val(va, [])
+                pb = _parse_json_val(vb, [])
+                if pa != pb:
+                    changes[field] = {"from": pa, "to": pb}
+                continue
+            if field == "detections":
+                if va is None or vb is None:
+                    continue
+                if va == vb:
+                    continue
+                if va == "[]" and vb == []:
+                    continue
+                pa = _parse_json_val(va, [])
+                pb = _parse_json_val(vb, [])
+                if pa != pb:
+                    changes[field] = _detections_change(pa, pb)
+                continue
+            if field == "caption_match":
+                if va is None or vb is None:
+                    continue
+                if va == vb:
+                    continue
+                if va == "{}" and vb == {}:
+                    continue
+                pa = _parse_json_val(va, {})
+                pb = _parse_json_val(vb, {})
+                if pa != pb:
+                    row = _caption_match_change(pa, pb)
+                    if row is not None:
+                        changes[field] = row
+                continue
+            if va != vb:
+                changes[field] = {"from": va, "to": vb}
 
         if compare_file_hash:
             file_changed = (
@@ -1132,13 +1255,99 @@ async def _diff_state_maps(
             if file_changed:
                 changes["file"] = {"from": sa.file_hash, "to": sb.file_hash}
 
-        if changes:
-            modified.append({
+        if changes or pending_heavy:
+            modified_by_key[k] = {
                 "image_id": sb.image_id,
                 "filename": sb.filename,
                 "subfolder": sb.subfolder,
                 "changes": changes,
-            })
+            }
+        else:
+            unchanged_count += 1
+
+    return added, removed, list(modified_by_key.items()), unchanged_count, heavy_verify
+
+
+async def _fetch_heavy_raw(
+    db: AsyncSession,
+    keys: set[str],
+    *,
+    version_id: str | None,
+    dataset_id: str | None,
+) -> dict[str, tuple[str | None, str | None, str | None]]:
+    out: dict[str, tuple[str | None, str | None, str | None]] = {}
+    if not keys:
+        return out
+    if version_id is not None:
+        # Match by image_id or file_path (legacy rows without image_id).
+        for chunk in chunked(sorted(keys)):
+            rows = (await db.execute(
+                select(
+                    VersionImageState.image_id,
+                    VersionImageState.file_path,
+                    cast(VersionImageState.dino_layer_scores, Text),
+                    cast(VersionImageState.generation_metadata, Text),
+                    cast(VersionImageState.source_meta, Text),
+                ).where(
+                    VersionImageState.version_id == version_id,
+                    (VersionImageState.image_id.in_(chunk)) | (VersionImageState.file_path.in_(chunk)),
+                )
+            )).all()
+            for img_id, fpath, dls, gm, sm in rows:
+                out[img_id or fpath] = (dls, gm, sm)
+    else:
+        for chunk in chunked(sorted(keys)):
+            rows = (await db.execute(
+                select(
+                    Image.id,
+                    cast(Image.dino_layer_scores, Text),
+                    cast(Image.generation_metadata, Text),
+                    cast(Image.source_meta, Text),
+                ).where(Image.id.in_(chunk))
+            )).all()
+            for img_id, dls, gm, sm in rows:
+                out[img_id] = (dls, gm, sm)
+    return out
+
+
+_HEAVY_FIELD_IDX = {"dino_layer_scores": 0, "generation_metadata": 1, "source_meta": 2}
+
+
+async def _diff_state_maps(
+    db: AsyncSession,
+    states_a: dict[str, _DiffState],
+    states_b: dict[str, _DiffState],
+    *,
+    compare_file_hash: bool,
+    version_id_a: str | None = None,
+    version_id_b: str | None = None,
+    dataset_id_b: str | None = None,
+) -> dict:
+    """Shared comparison core for snapshot-vs-snapshot (`diff_versions`) and
+    snapshot-vs-live (`diff_version_to_live`) so the two can never drift."""
+    loop = asyncio.get_running_loop()
+    added, removed, mod_items, unchanged_count, heavy_verify = await loop.run_in_executor(
+        None, _compare_states_sync, states_a, states_b, compare_file_hash,
+    )
+    modified_by_key = dict(mod_items)
+
+    # Confirm any candidate heavy JSON digest mismatches semantically via json.loads so
+    # harmless key-order or whitespace differences never report a false change.
+    if heavy_verify:
+        cand_keys = {k for k, _, _, _ in heavy_verify}
+        raw_a = await _fetch_heavy_raw(db, cand_keys, version_id=version_id_a, dataset_id=None)
+        raw_b = await _fetch_heavy_raw(db, cand_keys, version_id=version_id_b, dataset_id=dataset_id_b)
+        for k, field, _, _ in heavy_verify:
+            idx = _HEAVY_FIELD_IDX[field]
+            ta = (raw_a.get(k) or (None, None, None))[idx]
+            tb = (raw_b.get(k) or (None, None, None))[idx]
+            if _parse_json_val(ta, None) != _parse_json_val(tb, None):
+                modified_by_key[k]["changes"][field] = {"changed": True}
+
+    modified = []
+    for entry in modified_by_key.values():
+        if entry["changes"]:
+            modified.append(entry)
         else:
             unchanged_count += 1
 
@@ -1176,11 +1385,50 @@ async def _diff_state_maps(
     }
 
 
-def _state_dict(rows: list) -> dict:
-    out: dict = {}
-    for s in rows:
-        key = s.image_id or s.file_path
-        out[key] = s
+async def _stream_version_states(db: AsyncSession, version_id: str) -> dict[str, _DiffState]:
+    """Stream `VersionImageState` rows in chunks, replacing heavy JSON blobs with 16-byte
+    digests immediately so large ComfyUI snapshots never hold gigabytes in RAM."""
+    out: dict[str, _DiffState] = {}
+    result = await db.stream(
+        select(*_raw_diff_cols(_DIFF_COLS)).where(VersionImageState.version_id == version_id)
+    )
+    async for part in result.partitions(_DIFF_STREAM_PAGE):
+        for s in part:
+            key = s.image_id or s.file_path
+            out[key] = _DiffState(
+                image_id=s.image_id,
+                file_path=s.file_path,
+                is_present=bool(s.is_present),
+                filename=s.filename,
+                subfolder=s.subfolder,
+                file_hash=s.file_hash,
+                caption_text=s.caption_text or "",
+                quality_flags=_norm_raw_flags(s.quality_flags),
+                nsfw_score=s.nsfw_score,
+                aesthetic_score=s.aesthetic_score,
+                aesthetic_model=s.aesthetic_model,
+                blur_score=s.blur_score,
+                noise_score=s.noise_score,
+                uniformity_score=s.uniformity_score,
+                watermark_score=s.watermark_score,
+                color_score=s.color_score,
+                saturation_score=s.saturation_score,
+                luminance_score=s.luminance_score,
+                style_similarity_score=s.style_similarity_score,
+                scores_stale=bool(s.scores_stale),
+                dino_layer_scores=_heavy_digest(s.dino_layer_scores),
+                generation_metadata=_heavy_digest(s.generation_metadata),
+                source_name=s.source_name,
+                source_url=s.source_url,
+                license=s.license,
+                attribution=s.attribution,
+                source_meta=_heavy_digest(s.source_meta),
+                sort_order=s.sort_order,
+                processing_history=_norm_raw_nullable_json(s.processing_history),
+                label_ids=s.label_ids if s.label_ids is not None else "[]",
+                detections=_norm_raw_nullable_json(s.detections),
+                caption_match=_norm_raw_nullable_json(s.caption_match),
+            )
     return out
 
 
@@ -1195,17 +1443,15 @@ async def diff_versions(
         if ver is None or ver.dataset_id != dataset_id:
             raise ValueError(f"Version {vid} not found")
 
-    result_a = await db.execute(
-        select(*_DIFF_COLS).where(VersionImageState.version_id == version_id_a)
-    )
-    result_b = await db.execute(
-        select(*_DIFF_COLS).where(VersionImageState.version_id == version_id_b)
-    )
+    states_a = await _stream_version_states(db, version_id_a)
+    states_b = await _stream_version_states(db, version_id_b)
     return await _diff_state_maps(
         db,
-        _state_dict(result_a.all()),
-        _state_dict(result_b.all()),
+        states_a,
+        states_b,
         compare_file_hash=True,
+        version_id_a=version_id_a,
+        version_id_b=version_id_b,
     )
 
 
@@ -1216,7 +1462,53 @@ def _live_diff_rows_stmt(dataset_id: str, subfolder: str | None = None):
     imports this module lazily too."""
     from backend.services.dataset_service import _stats_scan
 
-    return _stats_scan(select(*_LIVE_DIFF_COLS), dataset_id, subfolder)
+    return _stats_scan(select(*_raw_diff_cols(_LIVE_DIFF_COLS)), dataset_id, subfolder)
+
+
+async def _dataset_labels_by_image(db: AsyncSession, dataset_id: str) -> dict[str, list[str]]:
+    from backend.services.dataset_service import _stats_scan
+
+    out: dict[str, list[str]] = {}
+    stmt = _stats_scan(
+        select(ImageLabel.image_id, ImageLabel.label_id)
+        .select_from(Image)
+        .join(ImageLabel, ImageLabel.image_id == Image.id),
+        dataset_id, None,
+    )
+    result = await db.stream(stmt)
+    async for part in result.partitions(_DIFF_STREAM_PAGE):
+        for img_id, lbl_id in part:
+            out.setdefault(img_id, []).append(lbl_id)
+    for ids in out.values():
+        ids.sort()
+    return out
+
+
+async def _dataset_detections_by_image(db: AsyncSession, dataset_id: str) -> dict[str, list[dict]]:
+    from backend.services.dataset_service import _stats_scan
+    from backend.services.detection_service import serialize_detection
+
+    out: dict[str, list[dict]] = {}
+    stmt = _stats_scan(
+        select(
+            Detection.image_id, Detection.label, Detection.bbox, Detection.score,
+            Detection.model, Detection.task, Detection.mask, Detection.detected_at,
+        )
+        .select_from(Image)
+        .join(Detection, Detection.image_id == Image.id),
+        dataset_id, None,
+    )
+    result = await db.stream(stmt)
+    async for part in result.partitions(_DIFF_STREAM_PAGE):
+        for row in part:
+            out.setdefault(row.image_id, []).append(serialize_detection(row))
+    for dets in out.values():
+        dets.sort(key=lambda d: (
+            d["label"], d["model"], d["task"],
+            d["bbox"] or [], d["score"] if d["score"] is not None else -1.0,
+            d["mask"] or "", d["detected_at"] or "",
+        ))
+    return out
 
 
 async def diff_version_to_live(
@@ -1225,64 +1517,64 @@ async def diff_version_to_live(
     version_id: str,
 ) -> dict:
     """Compare a stored snapshot against the live dataset's database state without
-    hashing files on disk. Uses an explicit column select (`_LIVE_DIFF_COLS`, including
-    `Image.source_meta`, pinned via `_stats_scan`) so deferred embedding BLOBs are skipped
-    and `source_meta` never triggers an async lazy-load (`MissingGreenlet`)."""
+    hashing files on disk. Uses an explicit raw-text column select (`_LIVE_DIFF_COLS`,
+    including `Image.source_meta`, pinned via `_stats_scan`) streamed in chunks so
+    deferred embedding BLOBs are skipped, `source_meta` never triggers an async lazy-load
+    (`MissingGreenlet`), and large JSON payloads stay bounded in memory."""
     ver = await db.get(DatasetVersion, version_id)
     if ver is None or ver.dataset_id != dataset_id:
         raise ValueError(f"Version {version_id} not found")
 
-    snap_rows = (await db.execute(
-        select(*_DIFF_COLS).where(VersionImageState.version_id == version_id)
-    )).all()
-    live_rows = (await db.execute(_live_diff_rows_stmt(dataset_id, None))).all()
+    states_a = await _stream_version_states(db, version_id)
+    labels_by_id = await _dataset_labels_by_image(db, dataset_id)
+    detections_by_id = await _dataset_detections_by_image(db, dataset_id)
 
-    live_ids = [r.id for r in live_rows]
-    labels_by_id = await labels_by_image(db, live_ids)
-    detections_by_id = await detections_by_image(db, live_ids)
-
-    live_map: dict = {}
-    for r in live_rows:
-        live_map[r.id] = SimpleNamespace(
-            image_id=r.id,
-            file_path=r.file_path,
-            is_present=True,
-            filename=r.filename,
-            subfolder=r.subfolder,
-            file_hash=None,
-            caption_text=r.caption_text or "",
-            quality_flags=r.quality_flags or {},
-            nsfw_score=r.nsfw_score,
-            aesthetic_score=r.aesthetic_score,
-            aesthetic_model=r.aesthetic_model,
-            blur_score=r.blur_score,
-            noise_score=r.noise_score,
-            uniformity_score=r.uniformity_score,
-            watermark_score=r.watermark_score,
-            color_score=r.color_score,
-            saturation_score=r.saturation_score,
-            luminance_score=r.luminance_score,
-            style_similarity_score=r.style_similarity_score,
-            scores_stale=bool(r.scores_stale),
-            dino_layer_scores=r.dino_layer_scores,
-            generation_metadata=r.generation_metadata,
-            source_name=r.source_name,
-            source_url=r.source_url,
-            license=r.license,
-            attribution=r.attribution,
-            source_meta=r.source_meta,
-            sort_order=r.sort_order,
-            processing_history=r.processing_history,
-            label_ids=labels_by_id.get(r.id, []),
-            detections=detections_by_id.get(r.id, []),
-            caption_match=caption_match_mirror(r),
-        )
+    live_map: dict[str, _DiffState] = {}
+    result = await db.stream(_live_diff_rows_stmt(dataset_id, None))
+    async for part in result.partitions(_DIFF_STREAM_PAGE):
+        for r in part:
+            live_map[r.id] = _DiffState(
+                image_id=r.id,
+                file_path=r.file_path,
+                is_present=True,
+                filename=r.filename,
+                subfolder=r.subfolder,
+                file_hash=None,
+                caption_text=r.caption_text or "",
+                quality_flags=_norm_raw_flags(r.quality_flags),
+                nsfw_score=r.nsfw_score,
+                aesthetic_score=r.aesthetic_score,
+                aesthetic_model=r.aesthetic_model,
+                blur_score=r.blur_score,
+                noise_score=r.noise_score,
+                uniformity_score=r.uniformity_score,
+                watermark_score=r.watermark_score,
+                color_score=r.color_score,
+                saturation_score=r.saturation_score,
+                luminance_score=r.luminance_score,
+                style_similarity_score=r.style_similarity_score,
+                scores_stale=bool(r.scores_stale),
+                dino_layer_scores=_heavy_digest(r.dino_layer_scores),
+                generation_metadata=_heavy_digest(r.generation_metadata),
+                source_name=r.source_name,
+                source_url=r.source_url,
+                license=r.license,
+                attribution=r.attribution,
+                source_meta=_heavy_digest(r.source_meta),
+                sort_order=r.sort_order,
+                processing_history=_norm_raw_nullable_json(r.processing_history),
+                label_ids=labels_by_id.get(r.id, []),
+                detections=detections_by_id.get(r.id, []),
+                caption_match=caption_match_mirror(r),
+            )
 
     return await _diff_state_maps(
         db,
-        _state_dict(snap_rows),
+        states_a,
         live_map,
         compare_file_hash=False,
+        version_id_a=version_id,
+        dataset_id_b=dataset_id,
     )
 
 

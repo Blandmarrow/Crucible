@@ -254,10 +254,15 @@ def _apply_image_filters(q, f: ImageFilterParams):
     q = q.where(Image.dataset_id == f.dataset_id)
 
     if f.look_for_run is not None:
-        # A correlated EXISTS, never a join, like the label filter below.
-        q = q.where(look_for_service.answer_filter(f.look_for_run, f.look_for_answer or "yes"))
+        # Uncorrelated IN when dataset_id is known (drives from `ix_look_for_results_run_answer_rank`),
+        # never a join on the outer query, so `/images/count` counts each image once.
+        q = q.where(look_for_service.answer_filter(
+            f.look_for_run, f.look_for_answer or "yes", dataset_id=f.dataset_id,
+        ))
     if f.content_group is not None:
-        q = q.where(content_groups_service.group_filter(f.content_group, f.content_typical))
+        q = q.where(content_groups_service.group_filter(
+            f.content_group, f.content_typical, dataset_id=f.dataset_id,
+        ))
 
     if f.captioned is True:
         q = q.where(Image.caption_text != "")
@@ -433,12 +438,21 @@ def _apply_image_filters(q, f: ImageFilterParams):
     if f.caption_tokens_min is not None or f.caption_tokens_max is not None:
         # Token counts are persisted in Image.caption_token_count (kept in sync by the
         # caption_text listener), so filtering is plain SQL — min inclusive, max exclusive,
-        # empty caption = 0. No fetch cap, no in-Python BPE pass.
-        tc_expr = func.coalesce(Image.caption_token_count, 0)
+        # empty caption = 0. Avoid wrapping the column in `coalesce()` when `min > 0` so
+        # SQLite can use `ix_images_dataset_caption_tokens` directly.
         if f.caption_tokens_min is not None:
-            q = q.where(tc_expr >= f.caption_tokens_min)
+            if f.caption_tokens_min > 0:
+                q = q.where(Image.caption_token_count >= f.caption_tokens_min)
+            else:
+                q = q.where(func.coalesce(Image.caption_token_count, 0) >= f.caption_tokens_min)
         if f.caption_tokens_max is not None:
-            q = q.where(tc_expr < f.caption_tokens_max)
+            if f.caption_tokens_max > 0:
+                q = q.where(or_(
+                    Image.caption_token_count.is_(None),
+                    Image.caption_token_count < f.caption_tokens_max,
+                ))
+            else:
+                q = q.where(func.coalesce(Image.caption_token_count, 0) < f.caption_tokens_max)
 
     # License filter operates on the *effective* value — an image with NULL
     # license carries its dataset's default, so the filter must join and

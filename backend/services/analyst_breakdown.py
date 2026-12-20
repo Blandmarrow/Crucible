@@ -13,7 +13,7 @@ calling. See docs/dev/analyst/tool-registry.md.
 """
 from datetime import datetime
 
-from sqlalchemy import func, or_, select, text
+from sqlalchemy import and_, case, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.models import (
@@ -70,9 +70,12 @@ _SUMMARY_SLOT = "analyst_summary"
 # gallery's "has metadata" (`routers/images.py::_HAS_GENERATION_METADATA`): a PNG comment
 # or an EXIF UserComment is stored as `source: unknown`, and cameras and editors write
 # those, so it is no sign at all.
-_GENERATOR_METADATA = or_(
-    func.json_extract(Image.generation_metadata, "$.source").in_(("a1111", "comfyui")),
-    func.json_extract(Image.generation_metadata, "$.prompt").isnot(None),
+_GENERATOR_METADATA = and_(
+    Image.generation_metadata.isnot(None),
+    or_(
+        func.json_extract(Image.generation_metadata, "$.source").in_(("a1111", "comfyui")),
+        func.json_extract(Image.generation_metadata, "$.prompt").isnot(None),
+    ),
 )
 
 # `captioned_by` values that are not a model: a caption typed or edited by hand, read from
@@ -115,6 +118,11 @@ def _frame():
 
 
 async def _count(db: AsyncSession, ds: Dataset, *where) -> int:
+    if not where:
+        # Covering index scan (`count(*)` without touching table rows).
+        return int(await db.scalar(
+            select(func.count()).select_from(Image).where(Image.dataset_id == ds.id)
+        ) or 0)
     return int(await db.scalar(_stats_scan(select(func.count(Image.id)), ds.id, None).where(*where)) or 0)
 
 
@@ -140,7 +148,7 @@ async def breakdown(
         return items
 
     if by == "subfolder":
-        rows = (await db.execute(select(Image.subfolder, func.count(Image.id))
+        rows = (await db.execute(select(Image.subfolder, func.count())
                                  .where(in_ds).group_by(Image.subfolder))).all()
         folders = [(f, c) for f, c in rows if f]
         top = next((c for f, c in rows if not f), 0)
@@ -152,13 +160,20 @@ async def breakdown(
         return items + _tail(rest, "subfolders")
 
     if by == "label":
-        rows = (await db.execute(
+        rows = (await db.execute(_stats_scan(
             select(Label.name, func.count(func.distinct(ImageLabel.image_id)))
-            .join(ImageLabel, ImageLabel.label_id == Label.id).join(Image, Image.id == ImageLabel.image_id)
-            .where(in_ds).group_by(Label.id, Label.name))).all()
-        labelled = int(await db.scalar(
-            select(func.count(func.distinct(ImageLabel.image_id))).join(Image, Image.id == ImageLabel.image_id)
-            .where(in_ds)) or 0)
+            .select_from(Image)
+            .join(ImageLabel, ImageLabel.image_id == Image.id)
+            .join(Label, Label.id == ImageLabel.label_id)
+            .group_by(Label.id, Label.name),
+            ds.id, None,
+        ))).all()
+        labelled = int(await db.scalar(_stats_scan(
+            select(func.count(func.distinct(ImageLabel.image_id)))
+            .select_from(Image)
+            .join(ImageLabel, ImageLabel.image_id == Image.id),
+            ds.id, None,
+        )) or 0)
         shown, rest = _ranked(rows, limit)
         items.append(ContextItem("numbers", (
             f"{_n(len(rows), 'label')} in use. Images with at least one: {labelled}; with none: "
@@ -168,12 +183,19 @@ async def breakdown(
 
     if by == "detection_class":
         images = func.count(func.distinct(Detection.image_id))
-        rows = (await db.execute(
-            select(Detection.label, images).join(Image, Image.id == Detection.image_id)
-            .where(in_ds).group_by(Detection.label))).all()
-        detected = int(await db.scalar(
-            select(func.count(func.distinct(Detection.image_id))).join(Image, Image.id == Detection.image_id)
-            .where(in_ds)) or 0)
+        rows = (await db.execute(_stats_scan(
+            select(Detection.label, images)
+            .select_from(Image)
+            .join(Detection, Detection.image_id == Image.id)
+            .group_by(Detection.label),
+            ds.id, None,
+        ))).all()
+        detected = int(await db.scalar(_stats_scan(
+            select(func.count(func.distinct(Detection.image_id)))
+            .select_from(Image)
+            .join(Detection, Detection.image_id == Image.id),
+            ds.id, None,
+        )) or 0)
         shown, rest = _ranked(rows, limit)
         items.append(ContextItem("numbers", (
             f"{_n(len(rows), 'detection class', 'detection classes')}. Images with at least one detection: "
@@ -184,13 +206,18 @@ async def breakdown(
 
     if by == "edits":
         # `processing_history` is a JSON list of `{op, ..., at}` (`utils.record_in_place`).
+        # Pinned to `ix_images_dataset_id` (Decision 15) so SQLite reads rows in table order
+        # instead of random-I/O `ix_images_dataset_updated_at`, and guarded on `IS NOT NULL`
+        # so unedited rows skip `json_type`.
         rows = (await db.execute(text(
             "SELECT json_extract(e.value, '$.op') AS op, count(*) AS n, count(DISTINCT images.id) AS imgs "
-            "FROM images, json_each(images.processing_history) AS e "
-            "WHERE images.dataset_id = :ds AND json_type(images.processing_history) = 'array' "
+            "FROM images INDEXED BY ix_images_dataset_id, json_each(images.processing_history) AS e "
+            "WHERE images.dataset_id = :ds AND images.processing_history IS NOT NULL "
+            "AND json_type(images.processing_history) = 'array' "
             "GROUP BY op"), {"ds": ds.id})).all()
         edited = int(await db.scalar(text(
-            "SELECT count(*) FROM images WHERE dataset_id = :ds "
+            "SELECT count(*) FROM images INDEXED BY ix_images_dataset_id "
+            "WHERE dataset_id = :ds AND processing_history IS NOT NULL "
             "AND json_type(processing_history) = 'array' AND json_array_length(processing_history) > 0"),
             {"ds": ds.id}) or 0)
         items.append(ContextItem("numbers", (
@@ -205,8 +232,10 @@ async def breakdown(
 
     if by == "captioned_by":
         captioned = Image.caption_text != ""
-        rows = (await db.execute(select(Image.captioned_by, func.count(Image.id))
-                                 .where(in_ds, captioned).group_by(Image.captioned_by))).all()
+        rows = (await db.execute(_stats_scan(
+            select(Image.captioned_by, func.count(Image.id)).where(captioned).group_by(Image.captioned_by),
+            ds.id, None,
+        ))).all()
         models = [(m, c) for m, c in rows if m and m not in _NOT_MODELS]
         others = {m: c for m, c in rows if m in _NOT_MODELS}
         unknown = sum(c for m, c in rows if not m)
@@ -245,9 +274,18 @@ async def breakdown(
         return items + _tail(rest, "videos")
 
     if by == "generated":
-        meta = await _count(db, ds, _GENERATOR_METADATA)
-        stamped = await _count(db, ds, _synthetic(ds))
-        either = await _count(db, ds, or_(_GENERATOR_METADATA, _synthetic(ds)))
+        syn = _synthetic(ds)
+        # One pinned pass computes all three tallies instead of three separate scans
+        # over 55 KB ComfyUI `generation_metadata` payloads.
+        meta, stamped, either = (await db.execute(_stats_scan(
+            select(
+                func.coalesce(func.sum(case((_GENERATOR_METADATA, 1), else_=0)), 0),
+                func.coalesce(func.sum(case((syn, 1), else_=0)), 0),
+                func.coalesce(func.sum(case((or_(_GENERATOR_METADATA, syn), 1), else_=0)), 0),
+            ),
+            ds.id, None,
+        ))).one()
+        meta, stamped, either = int(meta), int(stamped), int(either)
         items += [
             ContextItem("numbers", (
                 f"Images that show they were generated: at least {either}. With a generator's metadata or "
@@ -353,7 +391,7 @@ async def breakdown(
             items.append(ContextItem("numbers", "No look-for runs on this dataset yet.", own=True))
             return items
 
-        runs = await look_for_service.list_runs(db, ds.id, limit=cap)
+        runs = await look_for_service.list_runs(db, ds.id, limit=cap, include_sample=False)
         run_ids = [r.id for r in runs]
         action_ids = dict((await db.execute(
             select(LookForRun.id, LookForRun.chat_action_id).where(LookForRun.id.in_(run_ids))
@@ -569,8 +607,12 @@ async def summary_line(db: AsyncSession, ds: Dataset) -> str | None:
     if cached is not None:
         return cached["line"]
 
-    folders = int(await db.scalar(_stats_scan(
-        select(func.count(func.distinct(Image.subfolder))), ds.id, None).where(Image.subfolder != "")) or 0)
+    # Covering index scan on `ix_images_dataset_subfolder` (not pinned to `ix_images_dataset_id`,
+    # which would have to visit every table row to read `subfolder`).
+    folders = int(await db.scalar(
+        select(func.count(func.distinct(Image.subfolder)))
+        .where(Image.dataset_id == ds.id, Image.subfolder != "")
+    ) or 0)
     labels = int(await db.scalar(_stats_scan(
         select(func.count(func.distinct(ImageLabel.label_id))).select_from(Image)
         .join(ImageLabel, ImageLabel.image_id == Image.id),

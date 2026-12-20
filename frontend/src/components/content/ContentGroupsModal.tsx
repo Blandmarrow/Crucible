@@ -540,6 +540,7 @@ export default function ContentGroupsModal({
                                   <img
                                     src={imagesApi.thumbnailUrl(eid)}
                                     alt=""
+                                    loading="lazy"
                                     style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
                                   />
                                 )}

@@ -88,12 +88,24 @@ def order_rows(rows: list[tuple[str, bytes | None]], text_vec: np.ndarray | None
     image is in the shuffle. Pure and CPU-bound: the caller runs it off the event loop."""
     ranked: list[tuple[str, float | None]] = []
     rest: list[tuple[str, float | None]] = []
-    for image_id, emb in rows:
-        if text_vec is not None and emb is not None and len(emb) == VECTOR_BYTES:
-            vec = np.frombuffer(emb, dtype=np.float16).astype(np.float32)
-            ranked.append((image_id, float(vec @ text_vec)))
-        else:
-            rest.append((image_id, None))
+    if text_vec is None:
+        rest = [(image_id, None) for image_id, _ in rows]
+    else:
+        vec_ids: list[str] = []
+        vec_blobs: list[bytes] = []
+        for image_id, emb in rows:
+            if emb is not None and len(emb) == VECTOR_BYTES:
+                vec_ids.append(image_id)
+                vec_blobs.append(emb)
+            else:
+                rest.append((image_id, None))
+        dim = VECTOR_BYTES // 2
+        step = 8192
+        for start in range(0, len(vec_ids), step):
+            end = min(start + step, len(vec_ids))
+            mat = np.frombuffer(b"".join(vec_blobs[start:end]), dtype=np.float16).reshape(end - start, dim)
+            scores = mat.astype(np.float32) @ text_vec
+            ranked.extend(zip(vec_ids[start:end], scores.tolist()))
     ranked.sort(key=lambda r: (-r[1], r[0]))
     rest.sort(key=lambda r: _shuffle_key(seed, r[0]))
     return ranked + rest
@@ -166,9 +178,13 @@ async def start_run(db: AsyncSession, body: LookForRequest, *, chat_action_id: i
     provider = await caption_check.check_eligible(db, body.provider_id, model)
 
     rows: list[tuple[str, bytes | None]] = []
+    from backend.database import indexed_by
+    from backend.services.dataset_service import STATS_SCAN_INDEX
     for chunk in _id_chunks(body):
-        rows.extend((await db.execute(
-            _scope_query(body, Image.id, Image.clip_embedding, ids=chunk))).tuples().all())
+        q = _scope_query(body, Image.id, Image.clip_embedding, ids=chunk)
+        if chunk is None:
+            q = indexed_by(q, Image, STATS_SCAN_INDEX)
+        rows.extend((await db.execute(q)).tuples().all())
     if not rows:
         return {"run_id": None, "job_id": None, "total": 0, "message": "There are no images to look at."}
 
@@ -415,9 +431,35 @@ async def _run_job(job_id: str, run_id: str, items: list[tuple[str, str]]) -> No
                            "keep their answers; Run the rest asks the others.")
 
 
-async def run_out(db: AsyncSession, run: LookForRun) -> LookForRunOut:
-    counts = (await db.execute(
+async def _in_flight_run_ids(db: AsyncSession, run_ids: list[str]) -> set[str]:
+    if not run_ids:
+        return set()
+    wanted = set(run_ids)
+    rows = (await db.execute(
+        select(func.json_extract(BackgroundJob.config, "$.look_for_run_id")).where(
+            BackgroundJob.job_type == JOB_TYPE,
+            BackgroundJob.status.in_(_ACTIVE),
+        )
+    )).scalars().all()
+    return {rid for rid in rows if rid in wanted}
+
+
+async def runs_out(
+    db: AsyncSession, runs: list[LookForRun], *, include_sample: bool = True,
+) -> list[LookForRunOut]:
+    """Build `LookForRunOut` for a batch of runs in one counts query and one active-job
+    query instead of N+1 per-run queries. `include_sample=False` skips `sample_yes_ids`
+    for callers (analyst context, `breakdown(by="look_for")`) that discard them."""
+    if not runs:
+        return []
+    run_ids = [r.id for r in runs]
+    # All runs in `list_runs` / `_look_for_lines` share a dataset, but grouping by
+    # (run_id, dataset_id) handles mixed lists cleanly too.
+    dataset_ids = {r.dataset_id for r in runs}
+    count_rows = (await db.execute(
         select(
+            LookForResult.run_id,
+            Image.dataset_id,
             func.count(),
             func.coalesce(func.sum(case((LookForResult.answer == "yes", 1), else_=0)), 0),
             func.coalesce(func.sum(case((LookForResult.answer == "no", 1), else_=0)), 0),
@@ -425,24 +467,40 @@ async def run_out(db: AsyncSession, run: LookForRun) -> LookForRunOut:
         )
         .select_from(LookForResult)
         .join(Image, Image.id == LookForResult.image_id)
-        .where(LookForResult.run_id == run.id, Image.dataset_id == run.dataset_id)
-    )).one()
-    total, yes, no, failed = (int(c) for c in counts)
-    sample = (await db.execute(
-        select(LookForResult.image_id)
-        .join(Image, Image.id == LookForResult.image_id)
-        .where(LookForResult.run_id == run.id, LookForResult.answer == "yes",
-               Image.dataset_id == run.dataset_id)
-        .order_by(LookForResult.rank).limit(SAMPLE_YES)
-    )).scalars().all()
-    return LookForRunOut(
-        id=run.id, dataset_id=run.dataset_id, phrase=run.phrase, exclude=run.exclude,
-        provider_id=run.provider_id, model=run.model, config=run.config,
-        scope_description=(run.scope or {}).get("description"), trial_size=run.trial_size,
-        ordered=run.ordered, created_at=run.created_at, total=total, yes=yes, no=no,
-        failed=failed, unasked=total - yes - no, last_job_id=run.last_job_id,
-        running=await _in_flight(db, run.id) is not None, sample_yes_ids=list(sample),
-    )
+        .where(LookForResult.run_id.in_(run_ids), Image.dataset_id.in_(dataset_ids))
+        .group_by(LookForResult.run_id, Image.dataset_id)
+    )).all()
+    counts_map = {
+        (rid, ds_id): (int(tot), int(yes), int(no), int(failed))
+        for rid, ds_id, tot, yes, no, failed in count_rows
+    }
+    running_ids = await _in_flight_run_ids(db, run_ids)
+
+    out: list[LookForRunOut] = []
+    for run in runs:
+        total, yes, no, failed = counts_map.get((run.id, run.dataset_id), (0, 0, 0, 0))
+        sample: list[str] = []
+        if include_sample and yes > 0:
+            sample = list((await db.execute(
+                select(LookForResult.image_id)
+                .join(Image, Image.id == LookForResult.image_id)
+                .where(LookForResult.run_id == run.id, LookForResult.answer == "yes",
+                       Image.dataset_id == run.dataset_id)
+                .order_by(LookForResult.rank).limit(SAMPLE_YES)
+            )).scalars().all())
+        out.append(LookForRunOut(
+            id=run.id, dataset_id=run.dataset_id, phrase=run.phrase, exclude=run.exclude,
+            provider_id=run.provider_id, model=run.model, config=run.config,
+            scope_description=(run.scope or {}).get("description"), trial_size=run.trial_size,
+            ordered=run.ordered, created_at=run.created_at, total=total, yes=yes, no=no,
+            failed=failed, unasked=total - yes - no, last_job_id=run.last_job_id,
+            running=run.id in running_ids, sample_yes_ids=sample,
+        ))
+    return out
+
+
+async def run_out(db: AsyncSession, run: LookForRun, *, include_sample: bool = True) -> LookForRunOut:
+    return (await runs_out(db, [run], include_sample=include_sample))[0]
 
 
 async def get_run(db: AsyncSession, run_id: str) -> LookForRun:
@@ -452,13 +510,15 @@ async def get_run(db: AsyncSession, run_id: str) -> LookForRun:
     return run
 
 
-async def list_runs(db: AsyncSession, dataset_id: str, limit: int = 20) -> list[LookForRunOut]:
+async def list_runs(
+    db: AsyncSession, dataset_id: str, limit: int = 20, *, include_sample: bool = True,
+) -> list[LookForRunOut]:
     await _require_dataset(db, dataset_id)
-    runs = (await db.execute(
+    runs = list((await db.execute(
         select(LookForRun).where(LookForRun.dataset_id == dataset_id)
         .order_by(LookForRun.created_at.desc()).limit(limit)
-    )).scalars().all()
-    return [await run_out(db, r) for r in runs]
+    )).scalars().all())
+    return await runs_out(db, runs, include_sample=include_sample)
 
 
 async def delete_run(db: AsyncSession, run_id: str) -> None:
@@ -501,9 +561,19 @@ async def label_matches(db: AsyncSession, run_id: str, name: str) -> LookForLabe
                            added=result.added, images=len(result.images))
 
 
-def answer_filter(run_id: str, answer: str):
-    """The gallery filter's clause: images the run answered `answer` (`yes` or `no`). A
-    correlated EXISTS, never a join, so `/images/count` counts each image once."""
+def answer_filter(run_id: str, answer: str, *, dataset_id: str | None = None):
+    """The gallery filter's clause: images the run answered `answer` (`yes` or `no`). Never
+    a join on the outer query, so `/images/count` counts each image once.
+
+    When `dataset_id` is known, emits an uncorrelated `Image.id IN (SELECT ...)` so SQLite
+    drives from `ix_look_for_results_run_answer_rank` instead of scanning the whole dataset."""
+    if dataset_id is not None:
+        return Image.id.in_(
+            select(LookForResult.image_id)
+            .join(LookForRun, LookForRun.id == LookForResult.run_id)
+            .where(LookForResult.run_id == run_id, LookForResult.answer == answer,
+                   LookForRun.dataset_id == dataset_id)
+        )
     return (
         select(LookForResult.image_id)
         .join(LookForRun, LookForRun.id == LookForResult.run_id)

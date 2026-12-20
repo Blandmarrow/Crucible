@@ -395,7 +395,7 @@ test('an extraction runs end to end and its frame appears with lineage', async (
   await expect(tiles).toHaveCount(summary.total)
 
   // And from a frame back to its source — the line only a frame renders.
-  await page.getByRole('button', { name: frames[0].filename }).first().click()
+  await page.getByRole('group', { name: frames[0].filename }).first().click()
   const lineage = page.getByText('From', { exact: true })
   await expect(lineage).toBeVisible()
   await expect(page.getByRole('button', { name: 'clip.mp4' }).first()).toBeVisible()
@@ -727,7 +727,7 @@ test('a rescan that adopts a clip shows the video strip without a reload', async
   await uploadViaApi(request, ds.id, 'still.png')
 
   await page.goto(`/datasets/${ds.id}/gallery`)
-  await expect(page.getByRole('button', { name: 'still.png' }).first()).toBeVisible()
+  await expect(page.getByRole('group', { name: 'still.png' }).first()).toBeVisible()
   // Nothing in videos/ yet, so the strip is absent.
   await expect(page.getByRole('button', { name: 'dropped.mp4' })).toHaveCount(0)
 

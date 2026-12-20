@@ -32,20 +32,21 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-20, Analyst expansion Parts A–C implemented)
+## Next session (updated 2026-12-20, Scale & performance pass 2 implemented)
 
 1. **Continue the pre-advertising sequence (agreed 2026-12-20):**
-   - Step 1 (**Analyst expansion**, Parts A–C) is implemented on `feat/analyst-filters-attach`
-     (all 44 gallery filters + **Ask the analyst** filter attachment, Auto + Custom content
-     groups in chat under [decision 23](decisions/23-analyst-content-groups.md), versioning
-     branches & live diff, and all 6 context/breakdown gaps). The 4 new `scripts/analyst_trials.py`
-     cases passed 4/4 on Strata (`qwen3.8-flash-next-unsloth-ud-iq4_xs`; [trial-runs.md](analyst/trial-runs.md));
-     ready to merge (Gemma 4 12B can also be run later if desired).
-   - Next up: (2) **Scale & performance pass 2** (`bench_scaling.py` for custom content
-     groups, analyst queries, and post-M9 filters), (3) **Keyboard navigation** (#16),
-     (4) **Easy install** (Pinokio / portable zip) + quick-win fixes (technical-only scoring
-     without torch, `bg-accent/10`), then (5) **Cross-dataset duplicates** (#9, optional
-     before launch or first post-launch feature).
+   - Step 1 (**Analyst expansion**, Parts A–C) merged to `main` in PR #283 (plus PR #284 for
+     tested-models docs).
+   - Step 2 (**Scale & performance pass 2**) is implemented on `perf/scale-pass-2`
+     (`bench_scaling.py` Pass 2 groups, migration `f4b8d2a9c1e6`, streaming digest live
+     diff, content groups / look-for / breakdown / `similar-captions` / selective filter
+     and frontend fixes, query-plan guards in `backend/tests/test_scale_pass2_plans.py`,
+     before/after addendum in `backend/scripts/scaling_bottlenecks_report.md`); ready to
+     merge.
+   - Next up: (3) **Keyboard navigation** (#16), (4) **Easy install** (Pinokio / portable
+     zip) + quick-win fixes (technical-only scoring without torch, `bg-accent/10`), then
+     (5) **Cross-dataset duplicates** (#9, optional before launch or first post-launch
+     feature).
 2. **Split `docs/dev/gallery/drag-drop.md` or `docs/dev/analyst/sending.md` first** when
    next appending to either (`pending-splits.md`).
 3. **M7's Stage 3 stays open in Now**: dense features for prompt-free subject masks
@@ -219,9 +220,6 @@ Each line links the record that holds the full text.
   ([details](roadmap-later.md#keyboard-navigation)).
 - Face similarity (issue #90), researched 2026-11-13 and parked by the user
   ([details](roadmap-later.md#face-similarity)).
-- Scale and performance pass 2: benchmark and tune post-M9 features (custom content groups,
-  analyst/health queries, newer filters); step 2 of the pre-advertising sequence (2026-12-20)
-  ([details](roadmap-later.md#scale-and-performance-pass-2-post-m9-features)).
 - Let look-for's "not this" lower an image's CLIP rank, not only shape the question; to
   measure before building, raised by the user on 2026-12-18
   ([details](roadmap-later.md#not-this-in-the-look-for-ranking)).

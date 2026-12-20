@@ -558,9 +558,9 @@ async def _look_for_lines(
     action (the G2c review)."""
     from backend.models import LookForRun
     from backend.services import analyst_refs
-    from backend.services.look_for_service import run_out
+    from backend.services.look_for_service import runs_out
 
-    runs = (await db.execute(
+    runs = list((await db.execute(
         select(LookForRun)
         .join(ChatAction, ChatAction.id == LookForRun.chat_action_id)
         .join(ChatMessage, ChatMessage.id == ChatAction.message_id)
@@ -569,11 +569,11 @@ async def _look_for_lines(
                func.json_extract(ChatAction.result, "$.look_for_run_id") == LookForRun.id)
         .order_by(LookForRun.created_at.desc())
         .limit(LOOK_FOR_RUNS_SHOWN)
-    )).scalars().all()
+    )).scalars().all())
+    outs = await runs_out(db, runs, include_sample=False)
     lines = []
     seen = dict(peeked) if peeked else {}
-    for run in runs:
-        out = await run_out(db, run)
+    for run, out in zip(runs, outs):
         what = f'"{_clean(run.phrase, 64)}"'
         if run.exclude:
             what += f', not counting "{_clean(run.exclude, 64)}"'
@@ -1194,7 +1194,7 @@ async def _filter_attachments(
 
     async def _count(spec: dict) -> int:
         params = ImageFilterParams(dataset_id=chat.dataset_id, **spec)
-        return int(await db.scalar(_apply_image_filters(select(func.count(Image.id)), params)) or 0)
+        return int(await db.scalar(_apply_image_filters(select(func.count()).select_from(Image), params)) or 0)
 
     lines: dict[int, str] = {}
     exposed_cats: set[str] = set()

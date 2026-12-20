@@ -29,11 +29,12 @@ def label_filter_clause(
 ) -> list:
     """Build the WHERE clauses for a label filter.
 
-    **Correlated EXISTS only, never a join.** `GET /images/count` runs the shared
-    filter builder over `select(func.count())` and `GET /images/` pages by the
-    ids it returns, so a join to `image_labels` would count a two-label image
-    twice and take two places on a page for it. Each EXISTS is index-backed on
-    `ix_image_labels_image_id`.
+    **Subqueries only, never a join.** `GET /images/count` runs the shared filter
+    builder over `select(func.count())` and `GET /images/` pages by the ids it
+    returns, so a join to `image_labels` would count a two-label image twice and
+    take two places on a page for it. `missing` uses correlated `EXISTS` on
+    `ix_image_labels_image_id`, while `label_ids` uses uncorrelated
+    `Image.id IN (SELECT ...)` on `ix_image_labels_label_id`.
 
     `match` is checked rather than falling through to "any", so a direct service
     call with a typo raises instead of quietly answering the wrong question. HTTP
@@ -52,17 +53,18 @@ def label_filter_clause(
 
     if label_ids:
         if match == "all":
-            # One EXISTS per id, rather than `GROUP BY ... HAVING COUNT(...)`,
-            # which would need a join and a grouping this shared builder must not
-            # introduce. Nobody selects fifty chips.
+            # One uncorrelated `Image.id IN (SELECT image_id FROM image_labels WHERE label_id = ?)`
+            # per id: never mutates the outer FROM clause (so `/count` still counts each image
+            # once), and lets SQLite drive from selective `ix_image_labels_label_id` entries
+            # instead of scanning the whole dataset.
             for lid in label_ids:
                 clauses.append(
-                    exists().where(ImageLabel.image_id == Image.id, ImageLabel.label_id == lid)
+                    Image.id.in_(select(ImageLabel.image_id).where(ImageLabel.label_id == lid))
                 )
         else:
             clauses.append(
-                exists().where(
-                    ImageLabel.image_id == Image.id, ImageLabel.label_id.in_(label_ids)
+                Image.id.in_(
+                    select(ImageLabel.image_id).where(ImageLabel.label_id.in_(label_ids))
                 )
             )
     return clauses

@@ -152,20 +152,3 @@ venv, CUDA PyTorch prompt, and Node 20.19+/22.12+).
   Crucible has broader adoption) or a **Docker** image for Linux/macOS and studio setups.
   If a standalone `.exe` is ever desired, free signing options to look at are SignPath.io
   (for qualifying open-source projects) or a free Microsoft Store MSIX package.
-
-## Scale and performance pass 2 (post-M9 features)
-
-Agreed on 2026-12-20 as step 2 of the pre-advertising sequence. `backend/scripts/bench_scaling.py`
-covers M9's endpoints up to 1M rows, but features shipped after M9 are unmeasured at scale.
-Measure first at 20k and 100k rows with query plans (`EXPLAIN QUERY PLAN`), then fix only
-real bottlenecks:
-
-- **Custom and Auto content groups:** `regroup_custom` (in-request memory, 20-group z-score
-  matrix, chunked member swap), `GET /content-groups/candidates`, `content_group` /
-  `content_typical` filters, and `sort=content_group_rank`'s correlated `rank_subquery`.
-- **Analyst and Health queries:** `health_service.caption_summary`, `analyst_breakdown`
-  (especially `edits` via `json_each(processing_history)`), `build_context` stratified
-  sampling, and any new analyst filter/context queries added in step 1.
-- **Newer gallery paths:** `label_filter` (especially `label_match="all"`), `caption_match`,
-  `look_for_run`, `/images/similar-captions`, and frontend responsiveness (`ExamplePickerPanel`,
-  large label/group filter lists).

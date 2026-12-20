@@ -139,15 +139,19 @@ async def list_labels(db: AsyncSession = Depends(get_db)):
 async def label_counts(dataset_id: str, db: AsyncSession = Depends(get_db)):
     """`{label_id: image count}` within one dataset — the gallery chip badges.
 
-    Scoped through `images.dataset_id`; `image_labels` deliberately carries no
-    `dataset_id` of its own (see the model docstring).
+    Scoped through `images.dataset_id` (pinned to `ix_images_dataset_id` via `_stats_scan`
+    so SQLite walks in table order rather than random-I/O `ix_images_dataset_updated_at`);
+    `image_labels` deliberately carries no `dataset_id` of its own (see the model docstring).
     """
-    rows = (await db.execute(
+    from backend.services.dataset_service import _stats_scan
+
+    rows = (await db.execute(_stats_scan(
         select(ImageLabel.label_id, func.count(ImageLabel.image_id))
-        .join(Image, Image.id == ImageLabel.image_id)
-        .where(Image.dataset_id == dataset_id)
-        .group_by(ImageLabel.label_id)
-    )).all()
+        .select_from(Image)
+        .join(ImageLabel, ImageLabel.image_id == Image.id)
+        .group_by(ImageLabel.label_id),
+        dataset_id, None,
+    ))).all()
     return {"counts": {label_id: count for label_id, count in rows}}
 
 

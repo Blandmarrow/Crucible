@@ -875,3 +875,90 @@ run made 61 evictions, none failed.
 - **A subfolder-scoped Stats call at 1M.** It was timed at 100k only (the section above).
 - 1M on the slower disk, 250k, several datasets in one file, and a ComfyUI-shaped file
   larger than 20k.
+
+## Addendum 2026-12-20 — Scale and performance pass 2 (post-M9 features)
+
+Measures features shipped after M9 (`bench_scaling.py`, `SEED_VERSION = 3`, new `--only`
+groups `filters`, `content_groups`, and `analyst`): custom and auto content groups, Health
+and Analyst context/breakdowns/tools/live-diff, look-for runs, `similar-captions`, and
+newer gallery filters.
+
+**Method:** Linux test machine (Python 3.12, SQLite 3.53.1, NVMe SSD), warm cache,
+`--schema alembic` (`e9a3c5f1b8d2` before → `f4b8d2a9c1e6` after), `--reuse-db --compare`
+on the exact same seeded files (Photo 20k & 100k + ComfyUI 20k), `--reps 2`, `tracemalloc`
+enabled.
+
+### Before → After highlights, ms (and Python peak MB where changed)
+
+| Case | Photo 20k | Photo 100k | ComfyUI 20k |
+|---|---|---|---|
+| `tool: compare_snapshot (live diff)` | 1,213 → **923** (171 → **91 MB**) | 6,388 → **4,604** (842 → **437 MB**) | 14,952 → **2,509** (6,453 → **281 MB**) |
+| Process peak RSS (whole run) | 637 → **467 MB** | 2,360 → **1,573 MB** | 13,055 → **1,580 MB** |
+| `breakdown: generated` | 87.3 → **45.2** | 424.2 → **219.7** | 1,616.7 → **1,047.2** |
+| `breakdown: content` | 63.3 → **24.8** | 371.8 → **106.1** | 65.1 → **25.3** |
+| `GET /content-groups/` | 58.2 → **25.1** | 344.7 → **105.5** | 60.4 → **26.5** |
+| `service: content_groups regroup_custom (20)` | 279.2 → **267.5** (109 → **84 MB**) | 1,536.9 → **919.2** (539 → **416 MB**) | 271.5 → **273.0** (109 → **84 MB**) |
+| `similar-captions by=recent` | 12.2 → **1.0** | 70.3 → **1.0** | 14.6 → **1.0** |
+| `similar-captions by=tags` | 98.1 → **83.5** (25 → **3.7 MB**) | 761.4 → **417.2** (139 → **12.0 MB**) | 105.4 → **83.1** (25 → **3.9 MB**) |
+| `similar-captions by=clip` | 67.2 → **69.8** | 321.6 → **279.3** | 71.4 → **59.7** |
+| `similar-captions by=objects` | 28.5 → **23.2** | 141.4 → **133.8** | 33.7 → **24.2** |
+| `GET /datasets/{id}/subfolders` | 8.9 → **1.2** | 41.3 → **3.9** | 8.7 → **1.3** |
+| `breakdown: subfolder` | 14.9 → **1.5** | 68.8 → **5.4** | 14.5 → **1.5** |
+| `breakdown: edits` | 38.1 → **21.7** | 213.5 → **106.8** | 55.6 → **40.6** |
+| `breakdown: captioned_by` | 18.0 → **7.9** | 99.9 → **39.4** | 19.9 → **10.6** |
+| `breakdown: detection_class` | 44.1 → **26.9** | 285.9 → **172.8** | 45.5 → **27.0** |
+| `breakdown: label` | 52.1 → **38.0** | 333.0 → **230.8** | 55.4 → **39.9** |
+| `breakdown: duplicates` | 13.7 → **8.0** | 63.4 → **37.4** | 14.9 → **9.6** |
+| `breakdown: look_for` | 39.5 → **30.3** | 205.4 → **169.0** | 41.8 → **34.1** |
+| `GET /look-for/runs` | 33.1 → **30.4** | 175.7 → **166.8** | 35.9 → **33.2** |
+| `count look_for_run (yes)` | 26.7 → **11.1** | 168.5 → **54.8** | 27.6 → **10.6** |
+| `count label any (3)` | 22.8 → **10.5** | 143.5 → **60.6** | 24.2 → **11.6** |
+| `count label all (3 rare)` | 18.4 → **8.9** | 110.7 → **50.7** | 18.7 → **9.1** |
+| `count content_group (small)` | 16.1 → **10.3** | 91.8 → **47.0** | 17.5 → **9.6** |
+| `sort content_group_rank asc p1` | 14.3 → **11.4** | 59.0 → **43.9** | 15.2 → **12.1** |
+| `GET /labels/counts` | 19.1 → **15.9** | 128.8 → **91.4** | 19.5 → **17.4** |
+| `tool: sample_captions (filtered)` | 50.0 → **43.7** | 288.0 → **196.3** | 142.3 → **121.5** |
+| `tool: count_images (filtered)` | 13.0 → **8.9** | 71.0 → **39.3** | 14.8 → **10.4** |
+| `preview-context + attached filter` | 28.0 → **20.9** | 122.5 → **80.9** | 27.8 → **19.3** |
+| `preview-context cold` | 794.5 → **744.3** | 4,046.4 → **3,664.1** | 1,836.8 → **1,737.7** |
+
+### What changed (and what was measured and left alone)
+
+- **Live snapshot diff (`version_service.py`):** Streaming `VersionImageState` and `Image`
+  with raw `Text` casts for JSON columns, collapsing `_HEAVY_DIFF_FIELDS`
+  (`generation_metadata`, `source_meta`, `dino_layer_scores`) to 16-byte `blake2b` digests
+  while streaming (with semantic `json.loads` re-verification only when non-NULL digests
+  differ), replacing `SimpleNamespace` with a slotted dataclass, offloading comparison to
+  the thread pool, and fetching dataset labels/detections in single pinned streams cut
+  ComfyUI 20k `compare_snapshot` from **15.0 s / 6.5 GB Python RAM (13 GB RSS)** to
+  **2.5 s / 281 MB (1.6 GB RSS)**.
+- **Three targeted indexes (migration `f4b8d2a9c1e6`):** `ix_images_dataset_captioned_at`
+  (`similar-captions by=recent`: 70 → 1 ms), `ix_look_for_results_run_answer_rank`
+  (`sample_yes` and selective look-for filters), and `ix_background_jobs_type_status`
+  (eliminates `SCAN background_jobs` in `_in_flight`).
+- **Content groups (`content_groups_service.py`):** Replaced `_grouping_stats`'s double
+  correlated `EXISTS` with a single `LEFT JOIN`, eliminated its 213 ms `NOT EXISTS` scan
+  via `added = with_vector - live_with_vector`, fixed a 68 ms full-dataset scan in
+  `_example_states` / `_refuse_foreign_examples` / `summary` (`WHERE id IN (...)` alone so
+  SQLite uses PK), skipped reading `caption_text` in `regroup_custom`, cleared decoded
+  blob chunks in-place, and added `include_examples=false` for `GalleryPage` mount.
+- **Analyst breakdowns, look-for, labels & covering counts:** Pinned unpinned scans
+  (`edits`, `label`, `detection_class`, `captioned_by`, `GET /labels/counts`), collapsed
+  `breakdown: generated` from 4 scans to 1, switched `COUNT(Image.id)` → `COUNT(*)` for
+  covering index scans (`list_subfolders`, `breakdown: subfolder`, `get_style_distribution`,
+  unfiltered `_count`), batched `look_for_service.runs_out` (skipping unused `sample_yes`
+  in context and breakdown), and converted selective `label_filter` / `content_group` /
+  `look_for_run` filters to uncorrelated `Image.id IN (SELECT ...)` when `dataset_id` is
+  set.
+- **`similar-captions` (`similar_captions_service.py`):** Replaced per-row `frozenset` +
+  80k-entry `scored` dict in `by_tags` with compact int bitmasks and a bounded top-K heap
+  (139 → 12 MB RAM, 761 → 417 ms), vectorized `_decode` in `by_clip`, and kept `by_objects`'s
+  label lookup unpinned so `ix_detections_label` stays usable.
+- **Measured and kept as-is:** `coalesce(caption_token_count, 0)` stays in
+  `_apply_image_filters` (removing it caused SQLite to abandon `ix_images_dataset_created_at`
+  and run a full `TEMP B-TREE` sort, regressing page 1 from 3.6 → 43 ms at 100k — now
+  guarded in `backend/tests/test_scale_pass2_plans.py`); `look_for_service.order_rows`
+  kept its zero-copy loop (chunk-joining blobs + BLAS was slower at 20k–100k);
+  `GET /content-groups/candidates` (31–52 ms at 100k) and `health warm` (7.4 ms at 100k)
+  were already fast; `health cold` (3.2 s at 100k) remains dominated by `_aggregate_dataset_stats`
+  (M9 Stage 4's parked full design).

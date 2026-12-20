@@ -186,6 +186,9 @@ class Image(Base):
         # newest `updated_at` both come off this index with no table row (M9
         # stage 11). It also serves the gallery's `updated_at` sort.
         Index("ix_images_dataset_updated_at", "dataset_id", "updated_at"),
+        # Serves `similar_captions_service.by_recent` (`ORDER BY captioned_at DESC LIMIT N`)
+        # without a full-dataset TEMP B-TREE sort (Scale pass 2).
+        Index("ix_images_dataset_captioned_at", "dataset_id", "captioned_at"),
         # Frame lineage in video order. Covers the filter-then-order shape
         # ("frames from video X", sorted by timeline — the dominant use). It
         # does not cover the unfiltered whole-dataset lineage sort, which an

@@ -94,12 +94,12 @@ def _shared_terms(text: str, kind: str, query_set: frozenset[str]) -> tuple[froz
     low = text.lower()
     if kind == "tags":
         low = low.replace("_", " ")
+        raw_parts = low.split(",")
         if "  " in low or "\t" in low or "\n" in low or "\r" in low:
-            parts = (" ".join(p.split()) for p in low.split(","))
+            shared = query_set.intersection(" ".join(p.split()) for p in raw_parts)
         else:
-            parts = map(str.strip, low.split(","))
-        parts = list(parts)
-        return query_set.intersection(parts), len(parts)
+            shared = query_set.intersection(map(str.strip, raw_parts))
+        return shared, len(raw_parts)
     words = _WORD_RE.findall(low)
     return query_set.intersection(words), len(words)
 
@@ -184,8 +184,13 @@ async def by_tags(db: AsyncSession, image_id: str, dataset_id: str, caption: str
     if not query_terms:
         return _result("tags", [], False, REASON_NO_TERMS if caption.strip() else REASON_NO_CAPTION)
     query_set = frozenset(query_terms)
+    term_bit = {t: 1 << i for i, t in enumerate(query_terms)}
     df = dict.fromkeys(query_terms, 0)
-    hits: dict[str, tuple[frozenset[str], int]] = {}  # id -> (shared terms, its term count)
+    # Compact parallel arrays (int bitmask instead of per-row frozenset + dict) keep RAM
+    # ~10x smaller when nearly every row on a tag dataset shares at least one tag.
+    hit_ids: list[str] = []
+    hit_masks: list[int] = []
+    hit_sizes: list[int] = []
     n = 0
     result = await db.stream(_scan(
         select(Image.id, Image.caption_text).where(*_candidate_filters(dataset_id, image_id))
@@ -195,20 +200,44 @@ async def by_tags(db: AsyncSession, image_id: str, dataset_id: str, caption: str
             n += 1
             shared, size = _shared_terms(row.caption_text, kind, query_set)
             if shared:
+                mask = 0
                 for t in shared:
                     df[t] += 1
-                hits[row.id] = (shared, size)
-    weight = {t: _idf(n, c) for t, c in df.items()}  # once per term, not once per hit
-    # Divided by the root of the candidate's length, so a 150-tag caption does not win
-    # on the tags it shares by chance alone (a cosine with binary idf-weighted terms).
-    scored = {
-        cid: (sum(weight[t] for t in shared) / math.sqrt(max(size, 1)), shared)
-        for cid, (shared, size) in hits.items()
-    }
-    items = await _hydrate(db, _rank(scored, limit))
+                    mask |= term_bit[t]
+                hit_ids.append(row.id)
+                hit_masks.append(mask)
+                hit_sizes.append(size)
+
+    weights = [_idf(n, df[t]) for t in query_terms]
+    mask_weight: dict[int, float] = {}
+    top: list[tuple[str, float, int]] = []
+    min_score = -1.0
+    prune_at = max(limit * 4, 64)
+    for cid, mask, size in zip(hit_ids, hit_masks, hit_sizes):
+        w = mask_weight.get(mask)
+        if w is None:
+            w = 0.0
+            m = mask
+            while m:
+                lsb = m & -m
+                w += weights[lsb.bit_length() - 1]
+                m ^= lsb
+            mask_weight[mask] = w
+        # Divided by the root of the candidate's length, so a 150-tag caption does not win
+        # on the tags it shares by chance alone (a cosine with binary idf-weighted terms).
+        score = w / math.sqrt(max(size, 1))
+        if len(top) < limit or score >= min_score:
+            top.append((cid, score, mask))
+            if len(top) >= prune_at:
+                top = heapq.nsmallest(limit, top, key=lambda x: (-x[1], x[0]))
+                min_score = top[-1][1]
+    top = heapq.nsmallest(limit, top, key=lambda x: (-x[1], x[0]))
+    winner_masks = {cid: mask for cid, _, mask in top}
+    items = await _hydrate(db, [(cid, score, []) for cid, score, _ in top])
     # The caption's own spelling, in its own order, worked out for the winners only.
     for item in items:
-        shared = scored[item["id"]][1]
+        mask = winner_masks[item["id"]]
+        shared = {query_terms[i] for i in range(len(query_terms)) if mask & (1 << i)}
         item["shared"] = [
             raw for term, raw in _terms_with_spelling(item["caption_text"], kind).items() if term in shared
         ]
@@ -222,13 +251,15 @@ async def by_objects(db: AsyncSession, image_id: str, dataset_id: str, limit: in
     if not labels:
         return _result("objects", [], False, REASON_NO_DETECTIONS)
     filters = _candidate_filters(dataset_id, image_id)
-    n = (await db.execute(
+    n = (await db.execute(_scan(
         select(func.count(func.distinct(Detection.image_id)))
-        .join(Image, Image.id == Detection.image_id)
+        .select_from(Image)
+        .join(Detection, Detection.image_id == Image.id)
         .where(*filters)
-    )).scalar() or 0
+    ))).scalar() or 0
     by_image: dict[str, set[str]] = {}
     for chunk in chunked(labels):
+        # Leave unpinned so SQLite can drive from `ix_detections_label` for selective labels.
         res = await db.execute(
             select(Detection.image_id, Detection.label)
             .join(Image, Image.id == Detection.image_id)
@@ -249,7 +280,7 @@ async def by_objects(db: AsyncSession, image_id: str, dataset_id: str, limit: in
 
 
 def _decode(blobs: list[bytes]) -> np.ndarray:
-    return np.stack([np.frombuffer(b, np.float16).astype(np.float32) for b in blobs])
+    return np.frombuffer(b"".join(blobs), dtype=np.float16).reshape(len(blobs), -1).astype(np.float32)
 
 
 def _top_cosine(query: np.ndarray, ids: list[str], blobs: list[bytes], keep: list[tuple[float, str]], limit: int):
@@ -286,13 +317,17 @@ async def by_clip(db: AsyncSession, image_id: str, dataset_id: str, limit: int) 
     return _result("clip", await _hydrate(db, ranked))
 
 
-async def by_recent(db: AsyncSession, image_id: str, dataset_id: str, limit: int) -> dict:
-    rows = (await db.execute(
+def _recent_ids_stmt(dataset_id: str, image_id: str, limit: int):
+    return (
         select(Image.id)
         .where(*_candidate_filters(dataset_id, image_id), Image.captioned_at.isnot(None))
         .order_by(Image.captioned_at.desc(), Image.id.desc())
         .limit(limit)
-    )).all()
+    )
+
+
+async def by_recent(db: AsyncSession, image_id: str, dataset_id: str, limit: int) -> dict:
+    rows = (await db.execute(_recent_ids_stmt(dataset_id, image_id, limit))).all()
     return _result("recent", await _hydrate(db, [(r.id, 0.0, []) for r in rows]))
 
 

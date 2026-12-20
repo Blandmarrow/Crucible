@@ -254,10 +254,15 @@ def _apply_image_filters(q, f: ImageFilterParams):
     q = q.where(Image.dataset_id == f.dataset_id)
 
     if f.look_for_run is not None:
-        # A correlated EXISTS, never a join, like the label filter below.
-        q = q.where(look_for_service.answer_filter(f.look_for_run, f.look_for_answer or "yes"))
+        # Uncorrelated IN when dataset_id is known (drives from `ix_look_for_results_run_answer_rank`),
+        # never a join on the outer query, so `/images/count` counts each image once.
+        q = q.where(look_for_service.answer_filter(
+            f.look_for_run, f.look_for_answer or "yes", dataset_id=f.dataset_id,
+        ))
     if f.content_group is not None:
-        q = q.where(content_groups_service.group_filter(f.content_group, f.content_typical))
+        q = q.where(content_groups_service.group_filter(
+            f.content_group, f.content_typical, dataset_id=f.dataset_id,
+        ))
 
     if f.captioned is True:
         q = q.where(Image.caption_text != "")
@@ -386,9 +391,9 @@ def _apply_image_filters(q, f: ImageFilterParams):
         if f.detection_count_max is not None:
             q = q.where(count_expr <= f.detection_count_max)
 
-    # Labels — the second facet alongside the subfolder tree. Correlated EXISTS
-    # only (built by `label_service.label_filter_clause`), never a join: `/count`
-    # runs this same builder over `select(func.count())`, so a join to
+    # Labels — the second facet alongside the subfolder tree. Subqueries only
+    # (IN / EXISTS, built by `label_service.label_filter_clause`), never a join:
+    # `/count` runs this same builder over `select(func.count())`, so a join to
     # `image_labels` would count a two-label image twice and duplicate its row in
     # `/images/`. The license block below stays the only one that mutates the
     # FROM clause, and stays last.
@@ -433,7 +438,10 @@ def _apply_image_filters(q, f: ImageFilterParams):
     if f.caption_tokens_min is not None or f.caption_tokens_max is not None:
         # Token counts are persisted in Image.caption_token_count (kept in sync by the
         # caption_text listener), so filtering is plain SQL — min inclusive, max exclusive,
-        # empty caption = 0. No fetch cap, no in-Python BPE pass.
+        # empty caption = 0. Keep `coalesce()` so SQLite does not abandon the gallery's
+        # `ORDER BY` index (e.g. `ix_images_dataset_created_at`) for a range scan on
+        # `ix_images_dataset_caption_tokens` + full `TEMP B-TREE` sort (measured 43 ms vs
+        # 3.6 ms at 100k in Scale pass 2).
         tc_expr = func.coalesce(Image.caption_token_count, 0)
         if f.caption_tokens_min is not None:
             q = q.where(tc_expr >= f.caption_tokens_min)

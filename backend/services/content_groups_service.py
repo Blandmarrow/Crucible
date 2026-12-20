@@ -12,8 +12,9 @@ custom groups over stored CLIP vectors, for both the Gallery filter and Health o
   vectors; Custom works from 1 vector upwards.
 - **The grouping pins its images**: `summary` reads the members still in the dataset and
   counts what changed since rather than regrouping.
-- **The filter** (`group_filter`) is a correlated EXISTS tied to the image's dataset, as
-  look-for's is, with the Typical quarters cut from the stored size and ranks.
+- **The filter** (`group_filter`) emits an uncorrelated `Image.id IN (SELECT ...)` when
+  `dataset_id` is passed (falling back to a correlated `EXISTS` otherwise), tied to the
+  image's dataset as look-for's is, with the Typical quarters cut from the stored size and ranks.
 - **Chat access (Decision 23)**: both Auto and Custom groupings are exposed to the analyst
   via `breakdown(by="content")`, a compact `numbers`-only base-context cue, and user-attached
   gallery filters (framed as CLIP-estimated, with Health findings still off). `ToolFilter`
@@ -98,15 +99,23 @@ async def _require_dataset(db: AsyncSession, dataset_id: str) -> None:
 
 
 def _decode_blobs(blobs: list[bytes]) -> np.ndarray:
-    x = np.empty((len(blobs), content_grouping.VECTOR_BYTES // 2), np.float32)
-    for i, b in enumerate(blobs):
-        x[i] = np.frombuffer(b, np.float16)
+    n = len(blobs)
+    dim = content_grouping.VECTOR_BYTES // 2
+    x = np.empty((n, dim), np.float32)
+    step = 4096
+    for start in range(0, n, step):
+        end = min(start + step, n)
+        raw = b"".join(blobs[start:end])
+        x[start:end] = np.frombuffer(raw, np.float16).reshape(end - start, dim)
+        # Drop references to decoded slices so peak RAM does not hold both raw blobs and float32.
+        blobs[start:end] = [b""] * (end - start)
+    blobs.clear()
     return x
 
 
 def _compute(ids: list[str], blobs: list[bytes], captions: list[str | None]) -> dict:
     """Decode, group and name: CPU-bound, run on the default pool. The vectors are decoded
-    into one preallocated array, so a large dataset holds one float32 copy, not two."""
+    into one preallocated array and `blobs` is cleared before k-means runs."""
     x = _decode_blobs(blobs)
     return content_grouping.group_by_count(ids, x, captions)
 
@@ -129,22 +138,44 @@ def _is_finite_blob(blob: bytes | None) -> bool:
     return bool(np.isfinite(np.frombuffer(blob, np.float16)).all())
 
 
-async def _read_vectors(db: AsyncSession, dataset_id: str) -> tuple[list[str], list[bytes], list[str | None], int]:
+async def _read_vectors(
+    db: AsyncSession, dataset_id: str, *, include_captions: bool = True,
+) -> tuple[list[str], list[bytes], list[str | None], int]:
     """The dataset's images with a usable, finite vector, ordered by id as the H1 harness
     read them (the seeded grouping depends on the order), and the image count. One pinned
-    streamed pass, sorted here: an `ORDER BY` would sort rows that carry the blobs."""
-    rows: list[tuple[str, bytes, str | None]] = []
+    streamed pass, sorted here: an `ORDER BY` would sort rows that carry the blobs.
+    `include_captions=False` skips reading `caption_text` past overflow blobs for custom runs."""
     total = 0
+    if include_captions:
+        rows: list[tuple[str, bytes, str | None]] = []
+        result = await db.stream(indexed_by(
+            select(Image.id, Image.clip_embedding, Image.caption_text).where(Image.dataset_id == dataset_id),
+            Image, STATS_SCAN_INDEX,
+        ))
+        async for part in result.partitions(PAGE_SIZE):
+            total += len(part)
+            rows.extend((r.id, r.clip_embedding, r.caption_text) for r in part
+                        if _is_finite_blob(r.clip_embedding))
+        rows.sort(key=lambda r: r[0])
+        ids = [r[0] for r in rows]
+        blobs = [r[1] for r in rows]
+        captions = [r[2] for r in rows]
+        del rows
+        return ids, blobs, captions, total
+
+    rows_nc: list[tuple[str, bytes]] = []
     result = await db.stream(indexed_by(
-        select(Image.id, Image.clip_embedding, Image.caption_text).where(Image.dataset_id == dataset_id),
+        select(Image.id, Image.clip_embedding).where(Image.dataset_id == dataset_id),
         Image, STATS_SCAN_INDEX,
     ))
     async for part in result.partitions(PAGE_SIZE):
         total += len(part)
-        rows.extend((r.id, r.clip_embedding, r.caption_text) for r in part
-                    if _is_finite_blob(r.clip_embedding))
-    rows.sort(key=lambda r: r[0])
-    return [r[0] for r in rows], [r[1] for r in rows], [r[2] for r in rows], total
+        rows_nc.extend((r.id, r.clip_embedding) for r in part if _is_finite_blob(r.clip_embedding))
+    rows_nc.sort(key=lambda r: r[0])
+    ids = [r[0] for r in rows_nc]
+    blobs = [r[1] for r in rows_nc]
+    del rows_nc
+    return ids, blobs, [], total
 
 
 async def _write_grouping(
@@ -231,11 +262,14 @@ async def _example_states(
     all_ids = list(dict.fromkeys(eid for g in groups for eid in g.example_image_ids))
     if not all_ids:
         return {}
+    # Query by PK `Image.id IN (...)` alone and filter `dataset_id` in Python: adding
+    # `dataset_id = ?` alongside `id IN (...)` makes SQLite's planner (without ANALYZE)
+    # scan the whole dataset via `ix_images_dataset_updated_at` instead of probing PKs.
     rows = (await db.execute(
-        select(Image.id, case((_HAS_VECTOR, 1), else_=0))
-        .where(Image.dataset_id == dataset_id, Image.id.in_(all_ids))
+        select(Image.id, Image.dataset_id, case((_HAS_VECTOR, 1), else_=0))
+        .where(Image.id.in_(all_ids))
     )).all()
-    found = {img_id: bool(has_vec) for img_id, has_vec in rows}
+    found = {img_id: bool(has_vec) for img_id, ds_id, has_vec in rows if ds_id == dataset_id}
     return {
         eid: ("ok" if found[eid] else "no_vector") if eid in found else "missing"
         for eid in all_ids
@@ -250,10 +284,10 @@ async def _refuse_foreign_examples(db: AsyncSession, dataset_id: str, groups: li
     all_ids = list(dict.fromkeys(eid for g in groups for eid in (g.get("example_image_ids") or [])))
     if not all_ids:
         return
-    foreign = (await db.execute(
-        select(func.count()).select_from(Image)
-        .where(Image.id.in_(all_ids), Image.dataset_id != dataset_id)
-    )).scalar_one()
+    rows = (await db.execute(
+        select(Image.dataset_id).where(Image.id.in_(all_ids))
+    )).scalars().all()
+    foreign = sum(1 for ds_id in rows if ds_id != dataset_id)
     if foreign:
         raise HTTPException(status_code=400, detail=(
             f"{foreign} example {'image belongs' if foreign == 1 else 'images belong'} to another "
@@ -372,7 +406,7 @@ async def regroup_custom(db: AsyncSession, body: ContentCustomRunRequest) -> Con
             await db.commit()
             saved_note = " Your group settings were saved."
 
-        ids, blobs, _, total = await _read_vectors(db, body.dataset_id)
+        ids, blobs, _, total = await _read_vectors(db, body.dataset_id, include_captions=False)
         if len(ids) < content_grouping.MIN_CUSTOM_VECTORS:
             raise HTTPException(status_code=409, detail=(
                 f"None of the {total} images have a CLIP vector yet. "
@@ -511,29 +545,27 @@ async def _grouping_stats(
         select(ContentGroup).where(ContentGroup.grouping_id == grouping.id).order_by(ContentGroup.index)
     )).scalars().all())
     group_ids = select(ContentGroup.id).where(ContentGroup.grouping_id == grouping.id)
-    # Driven from the members, each probing `images` by its key: a join from `images`
-    # plans as a walk over the dataset by an unpinned index, the read the Stats scans
-    # pin away (decision 15).
-    in_dataset = select(Image.id).where(Image.id == ContentGroupMember.image_id,
-                                        Image.dataset_id == dataset_id)
+    # LEFT JOIN enforces member-driven order in SQLite: walks `content_group_members` via
+    # `(group_id, image_id)` and probes `images` PK ONCE per member instead of two
+    # correlated EXISTS subqueries. Because every image in a grouping belongs to at most
+    # one group (disjoint partition), `added = with_vector - live_with_vector` without a
+    # separate `NOT EXISTS` dataset scan against `content_group_members` (which has no
+    # standalone `image_id` index).
     counted = (await db.execute(
-        select(ContentGroupMember.group_id,
-               func.sum(case((in_dataset.exists(), 1), else_=0)),
-               func.sum(case((in_dataset.where(_HAS_VECTOR).exists(), 1), else_=0)))
+        select(
+            ContentGroupMember.group_id,
+            func.count(Image.id),
+            func.coalesce(func.sum(case((and_(Image.id.is_not(None), _HAS_VECTOR), 1), else_=0)), 0),
+        )
+        .select_from(ContentGroupMember)
+        .outerjoin(Image, and_(Image.id == ContentGroupMember.image_id, Image.dataset_id == dataset_id))
         .where(ContentGroupMember.group_id.in_(group_ids))
         .group_by(ContentGroupMember.group_id)
     )).all()
     live_sizes = {gid: int(live or 0) for gid, live, _ in counted}
+    live_with_vector = sum(int(vec or 0) for _, _, vec in counted)
     cleared = sum(int(live or 0) - int(vec or 0) for _, live, vec in counted)
-    added = int((await db.execute(indexed_by(
-        select(func.count(Image.id)).where(
-            Image.dataset_id == dataset_id, _HAS_VECTOR,
-            ~select(ContentGroupMember.image_id)
-            .where(ContentGroupMember.image_id == Image.id, ContentGroupMember.group_id.in_(group_ids))
-            .exists(),
-        ),
-        Image, STATS_SCAN_INDEX,
-    ))).scalar_one())
+    added = max(0, int(with_vector) - live_with_vector)
     stored = sum(g.size for g in groups)
     live_total = sum(live_sizes.values())
     changed = {"added": added, "removed": stored - live_total, "cleared": cleared}
@@ -568,9 +600,10 @@ async def summary_for_analyst(db: AsyncSession, dataset_id: str) -> dict:
     }
 
 
-async def summary(db: AsyncSession, dataset_id: str) -> ContentSummaryOut:
+async def summary(db: AsyncSession, dataset_id: str, *, include_examples: bool = True) -> ContentSummaryOut:
     """The Content section's whole state: coverage, the grouping and what changed since,
-    and each group with its live size and the images at both of its ends."""
+    and each group with its live size and (when `include_examples=True`) the images at
+    both of its ends."""
     await _require_dataset(db, dataset_id)
     total, with_vector, grouping, groups, live_sizes, changed, live_total = await _grouping_stats(db, dataset_id)
     cfg = (await db.execute(
@@ -594,16 +627,20 @@ async def summary(db: AsyncSession, dataset_id: str) -> ContentSummaryOut:
 
     out.grouping = ContentGroupingOut.model_validate(grouping, from_attributes=True)
     out.changed = ContentChangedOut(**changed)
-    all_ex_ids = list(dict.fromkeys(eid for g in groups for eid in (g.example_image_ids or [])))
     live_ex_ids: set[str] = set()
-    if all_ex_ids:
-        live_ex_ids = set((await db.execute(
-            select(Image.id).where(Image.dataset_id == dataset_id, Image.id.in_(all_ex_ids))
-        )).scalars().all())
+    if include_examples:
+        all_ex_ids = list(dict.fromkeys(eid for g in groups for eid in (g.example_image_ids or [])))
+        if all_ex_ids:
+            # PK-only `IN (...)` lookup filtered by `dataset_id` in Python avoids a
+            # full-dataset scan via `ix_images_dataset_updated_at`.
+            ex_rows = (await db.execute(
+                select(Image.id, Image.dataset_id).where(Image.id.in_(all_ex_ids))
+            )).all()
+            live_ex_ids = {img_id for img_id, ds_id in ex_rows if ds_id == dataset_id}
     for g in groups:
         n = live_sizes.get(g.id, 0)
-        most = await _ends(db, g.id, dataset_id, farthest=False) if n > 0 else []
-        least = await _ends(db, g.id, dataset_id, farthest=True) if n > 0 else []
+        most = await _ends(db, g.id, dataset_id, farthest=False) if (include_examples and n > 0) else []
+        least = await _ends(db, g.id, dataset_id, farthest=True) if (include_examples and n > 0) else []
         out.groups.append(ContentGroupOut(
             id=g.id,
             index=g.index,
@@ -613,7 +650,7 @@ async def summary(db: AsyncSession, dataset_id: str) -> ContentSummaryOut:
             terms=[ContentTermOut(**t) for t in g.terms or []],
             phrases=list(g.phrases or []),
             exclude_phrases=list(g.exclude_phrases or []),
-            example_image_ids=[eid for eid in (g.example_image_ids or []) if eid in live_ex_ids],
+            example_image_ids=[eid for eid in (g.example_image_ids or []) if eid in live_ex_ids] if include_examples else [],
             size=g.size,
             live_size=n,
             share=round(n / live_total, 4) if live_total else 0.0,
@@ -634,11 +671,29 @@ async def get_group(db: AsyncSession, group_id: str) -> ContentGroupRefOut:
     return ContentGroupRefOut(id=row[0], dataset_id=row[1], index=row[2], kind=row[3] or "auto", name=row[4])
 
 
-def group_filter(group_id: str, typical: str | None = None):
+def group_filter(group_id: str, typical: str | None = None, *, dataset_id: str | None = None):
     """The gallery filter's clause: the images of one group, or with `typical` its quarter
     nearest the centre (`most`) or farthest from it (`least`), cut from the size and ranks
-    stored when grouped. A correlated EXISTS, never a join, so `/images/count` counts each
-    image once; a group a regroup replaced matches nothing."""
+    stored when grouped. Never a join on the outer query, so `/images/count` counts each
+    image once; a group a regroup replaced matches nothing.
+
+    When `dataset_id` is known, emits an uncorrelated `Image.id IN (SELECT ...)` so SQLite
+    drives from `content_group_members` (the group's own index) and probes `images` PK
+    rather than scanning the whole dataset."""
+    quarter = (ContentGroup.size + 3) // 4  # ceil(size / 4), at least 1
+    if dataset_id is not None:
+        q = (
+            select(ContentGroupMember.image_id)
+            .join(ContentGroup, ContentGroup.id == ContentGroupMember.group_id)
+            .join(ContentGrouping, ContentGrouping.id == ContentGroup.grouping_id)
+            .where(ContentGroupMember.group_id == group_id, ContentGrouping.dataset_id == dataset_id)
+        )
+        if typical == "most":
+            q = q.where(ContentGroupMember.rank < quarter)
+        elif typical == "least":
+            q = q.where(ContentGroupMember.rank >= ContentGroup.size - quarter)
+        return Image.id.in_(q)
+
     q = (
         select(ContentGroupMember.image_id)
         .join(ContentGroup, ContentGroup.id == ContentGroupMember.group_id)
@@ -648,7 +703,6 @@ def group_filter(group_id: str, typical: str | None = None):
                # dataset since keeps its member row, but not its place in the group.
                ContentGrouping.dataset_id == Image.dataset_id)
     )
-    quarter = (ContentGroup.size + 3) // 4  # ceil(size / 4), at least 1
     if typical == "most":
         q = q.where(ContentGroupMember.rank < quarter)
     elif typical == "least":

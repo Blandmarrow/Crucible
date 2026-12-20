@@ -733,6 +733,14 @@ async def _style_validator(db: AsyncSession, dataset_id: str) -> tuple:
     return (*await _image_validator(db, dataset_id, None), row)
 
 
+def _style_distribution_count_stmt(dataset_id: str):
+    return (
+        select(func.count(), func.count(Image.style_similarity_score))
+        .select_from(Image)
+        .where(Image.dataset_id == dataset_id)
+    )
+
+
 async def get_style_distribution(db: AsyncSession, dataset_id: str) -> dict:
     """`{scored, total, quantiles, quantile_step}` for one dataset's style scores.
 
@@ -751,10 +759,7 @@ async def get_style_distribution(db: AsyncSession, dataset_id: str) -> dict:
     if cached is not None:
         return cached
 
-    total, scored = (await db.execute(
-        select(func.count(Image.id), func.count(Image.style_similarity_score))
-        .where(Image.dataset_id == dataset_id)
-    )).one()
+    total, scored = (await db.execute(_style_distribution_count_stmt(dataset_id))).one()
 
     rows = (await db.execute(
         select(Image.style_similarity_score)
@@ -916,16 +921,20 @@ async def rename_dataset(
     return ds
 
 
-async def list_subfolders(db: AsyncSession, dataset_id: str) -> list[dict]:
-    ds = await db.get(Dataset, dataset_id)
-    declared: list[str] = ds.declared_subfolders if ds else []
-
-    result = await db.execute(
-        select(Image.subfolder, func.count(Image.id).label("cnt"))
+def _subfolders_count_stmt(dataset_id: str):
+    return (
+        select(Image.subfolder, func.count().label("cnt"))
         .where(Image.dataset_id == dataset_id)
         .group_by(Image.subfolder)
         .order_by(Image.subfolder)
     )
+
+
+async def list_subfolders(db: AsyncSession, dataset_id: str) -> list[dict]:
+    ds = await db.get(Dataset, dataset_id)
+    declared: list[str] = ds.declared_subfolders if ds else []
+
+    result = await db.execute(_subfolders_count_stmt(dataset_id))
     image_rows = {r.subfolder: r.cnt for r in result.all()}
 
     # Merge: start with image-derived, add any declared paths that have no images yet

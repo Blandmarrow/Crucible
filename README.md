@@ -40,43 +40,39 @@ Every feature has its own page. The [feature index](docs/features.md) lists them
 
 ## Prerequisites
 
-| Requirement | Version / Notes |
-|---|---|
-| Python | 3.12+ |
-| Node.js | 20.19+ or 22.12+ (the build tooling refuses 21.x and older 20.x/22.x releases) |
-| GPU (ML features) | NVIDIA CUDA 12.6+ · AMD ROCm 6.3+ (Linux only) · Apple Silicon |
+- **GPU (recommended for AI features):** NVIDIA (CUDA 12.6+), AMD ROCm 6.3+ (Linux only), or Apple Silicon. Most models need ~6 GB VRAM; JoyCaption needs ~17 GB. Technical scoring and duplicate detection run on CPU.
+- **Git installs only:** Python 3.12+ and Node.js 20.19+ or 22.12+ (Node 21.x and older 20.x/22.x releases are not supported). You do not need these for the Windows Portable Zip, and `setup` can install them for you if missing.
 
-Python and Node.js are installed by `setup` if missing — you are prompted before each download. GPU inference requires ~6 GB VRAM for most models; JoyCaption requires ~17 GB. The technical scorer and duplicate detector run on CPU only.
-
-Nothing else needs to be installed up front. Two kinds of features connect to an external program, and only if you use them: the ComfyUI generation page needs a running ComfyUI server (local or remote) reachable from your Crucible machine ([details](docs/comfyui.md)), and Analyst chat, Check captions, and Look for need an LLM provider such as LM Studio or a hosted API ([details](docs/llm-providers.md)).
+Nothing else is required up front. Two optional features connect to external apps if you use them: the ComfyUI generation page needs a running ComfyUI server ([details](docs/comfyui.md)), and Analyst chat, Check captions, and Look for need an LLM provider such as LM Studio or a hosted API ([details](docs/llm-providers.md)).
 
 ---
 
 ## Installation
 
-### Option 1: Windows Portable Zip (easiest — no Git, Python, or Node.js required)
+### Option 1: Windows Portable Zip (recommended on Windows)
+
+No Git, Python, or Node.js required.
 
 1. Download **`Crucible-vX.Y.Z-windows-portable.zip`** from the [Releases](https://github.com/Blandmarrow/Crucible/releases/latest) page.
 2. Extract the folder anywhere on your PC (for example, `C:\Crucible`).
-3. Double-click **`Crucible.bat`**. The Crucible Launcher window opens.
-4. Review the checkboxes (Crucible core packages, GPU PyTorch, optional SAM 2 and SAM 3) and click **Install selected**. Nothing downloads until you agree.
+3. Double-click **`Crucible.bat`** to open the Crucible Launcher.
+4. Choose the components you want (leave **PyTorch GPU support** checked if you have an NVIDIA GPU) and click **Install selected**. Nothing downloads until you confirm.
 5. Once setup finishes, click **Start Crucible**.
 
-The portable folder bundles standalone Python 3.12 and the pre-built UI. To update later, open `Crucible.bat` and click **Update** — it checks GitHub Releases, verifies the download's SHA-256 checksum, and updates app files while leaving your datasets, database, `.env`, models, and `venv` untouched. If you move the folder to a new path after Setup, Python's `venv/pyvenv.cfg` keeps the old absolute path and stops working; `manage.ps1` detects this automatically and asks you to run Setup again.
+To update later, open `Crucible.bat` and click **Update** — your datasets, settings, and downloaded models stay intact. If you move the Crucible folder somewhere else later, open `Crucible.bat` and run Setup again when prompted.
 
 ### Option 2: Git install (Windows, Linux, macOS)
 
 ```bash
 git clone https://github.com/Blandmarrow/Crucible
+cd Crucible
 ```
 
-**Windows** — double-click **`Crucible.bat`** to use the graphical launcher (Setup, Start, Update, LAN toggle, Port, and live activity log), or run in PowerShell:
+**Windows** — double-click **`Crucible.bat`** to use the launcher window, or run in PowerShell:
 
 ```powershell
 .\manage.ps1 setup
 ```
-
-*(Passing arguments like `Crucible.bat start` or `Crucible.bat --cli` runs `manage.ps1` directly in the console.)*
 
 **Linux / macOS**:
 
@@ -84,24 +80,29 @@ git clone https://github.com/Blandmarrow/Crucible
 chmod +x manage.sh && ./manage.sh setup
 ```
 
-Setup auto-detects your GPU and prompts before downloading the matching PyTorch wheel (~2.5 GB) — no manual pre-install needed.
+Setup detects your GPU and asks before downloading PyTorch (~2.5 GB).
 
-> **Answer Y to the GPU PyTorch prompt.** It installs the CUDA-enabled PyTorch build *into the venv*; it is not the system CUDA toolkit, and having CUDA already installed on your machine does not replace it. Declining leaves every ML feature running on CPU. To check afterward:
->
-> ```bash
-> python -c "import torch; print(torch.__version__, torch.cuda.is_available())"
-> ```
->
-> A `+cpu` version or `False` means you are on CPU — re-run setup or update and answer Y.
+> **NVIDIA GPUs — keep GPU PyTorch enabled.** Setup installs GPU support into Crucible's own environment; already having CUDA on your PC does not replace it. Declining leaves AI features running on CPU (you can re-run Setup anytime to enable it).
 
-During setup you are also prompted to install **SAM2** (Segment Anything Model 2, ~50 MB from GitHub) — required only for Grounded SAM 2.1 segmentation; all other features work without it.
+### Optional extras
 
-You are likewise prompted to install **SAM3** (Segment Anything Model 3, ~50 MB from GitHub) — required only for SAM 3 text-prompt segmentation. SAM 3 also needs its checkpoint downloaded manually: get `sam3.safetensors` (~3.4 GB) from [1038lab/sam3](https://huggingface.co/1038lab/sam3) and place it in `models/sam3/`. Only safetensors checkpoints are supported.
+These apply to both portable and Git installs:
 
-**Optional: ComfyUI bridge** — if you use the ComfyUI generation page, the **CrucibleBridge** extension lets *Sync from canvas* pull the workflow you currently have open instead of the last one you queued. It is a simple copy-a-folder install into ComfyUI's `custom_nodes/` and is completely optional — see [extras/ComfyUI-CrucibleBridge/README.md](extras/ComfyUI-CrucibleBridge/README.md).
+- **SAM 2 (object masking)** — offered during Setup (~50 MB). Only needed for Grounded SAM 2.1 masks and Crop to Subject; everything else works without it.
+- **SAM 3 (text-prompt masking)** — offered during Setup (~50–65 MB). Also needs its model file downloaded manually: get `sam3.safetensors` (~3.4 GB) from [1038lab/sam3](https://huggingface.co/1038lab/sam3) and place it in `models/sam3/` (only `.safetensors` files are supported).
+- **ComfyUI bridge** — if you use the ComfyUI generation page, the **CrucibleBridge** extension lets *Sync from canvas* pull the workflow you currently have open instead of the last one you queued. Copy its folder into ComfyUI's `custom_nodes/` — see [extras/ComfyUI-CrucibleBridge/README.md](extras/ComfyUI-CrucibleBridge/README.md).
+- **API keys** — only needed for PaliGemma-2 or Gelbooru (Safebooru works without a key). Set them in **Settings → API Keys** inside the app with no restart, or copy `.env.example` to `.env`:
+
+  ```env
+  HF_TOKEN=hf_...           # PaliGemma-2 (accept license at huggingface.co first)
+  GELBOORU_API_KEY=...      # Optional — Safebooru works without a key
+  GELBOORU_USER_ID=...
+  ```
+
+  Keys saved in Settings take precedence over `.env`; clearing them falls back to `.env`. See [docs/settings.md](docs/settings.md).
 
 <details>
-<summary><strong>Manual installation (if you prefer not to use the setup script)</strong></summary>
+<summary><strong>Manual installation (advanced — without the setup script)</strong></summary>
 
 **1. Create the Python virtual environment**
 
@@ -203,27 +204,17 @@ Database migrations run automatically the first time you start the app with `.\m
 
 </details>
 
-**Optional: API keys** — copy `.env.example` to `.env` if you need PaliGemma-2 or Gelbooru:
-
-```env
-HF_TOKEN=hf_...           # PaliGemma-2 (accept license at huggingface.co first)
-GELBOORU_API_KEY=...      # Optional — Safebooru works without a key
-GELBOORU_USER_ID=...
-```
-
-All three can also be set from **Settings → API Keys** once the app is running, with no restart. A key saved there takes precedence over the `.env` value; clearing it falls back to `.env`. See [docs/settings.md](docs/settings.md).
-
 ---
 
 ## Usage
 
-**Windows** — double-click **`Crucible.bat`** to open the Crucible Launcher window (Start, Stop, Restart, Update, Setup / Components, **Allow LAN access**, **Port**, version & update badge, and a collapsible activity log), or run from PowerShell:
+**Windows** — double-click **`Crucible.bat`** to start, stop, restart, or update Crucible from the launcher window (you can also change the port or enable LAN access there). If you prefer PowerShell, use `manage.ps1` (or pass commands directly to `Crucible.bat`, like `Crucible.bat start`):
 
 | Command | Effect |
 |---|---|
-| `.\manage.ps1 start` | Production server on :8000 (change with `CRUCIBLE_PORT`) |
-| `.\manage.ps1 dev` | Backend hot-reload + Vite dev server (:5173, change with `CRUCIBLE_VITE_PORT`) |
-| `.\manage.ps1 update` | Pull latest + rebuild |
+| `.\manage.ps1 start` | Start Crucible on `:8000` (change with `CRUCIBLE_PORT`) |
+| `.\manage.ps1 update` | Update to the latest version |
+| `.\manage.ps1 dev` | Developer mode: backend hot-reload + Vite on `:5173` (Git installs only) |
 
 **Linux / macOS** — same commands via `./manage.sh start`, `./manage.sh dev`, and `./manage.sh update`.
 

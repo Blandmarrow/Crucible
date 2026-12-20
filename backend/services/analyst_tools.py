@@ -38,7 +38,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend import licenses
 from backend.models import Dataset, Image
-from backend.models.versioning import DatasetVersion
+from backend.models.versioning import DatasetBranch, DatasetVersion
 from backend.schemas.health import SCORE_FIELDS, FilterSpec
 from backend.services import analyst_refs, health_service, version_service
 from backend.services.analyst_breakdown import VIEWS as _VIEWS
@@ -123,24 +123,68 @@ class ListSnapshotsArgs(_Args):
 
 
 async def _list_snapshots(db: AsyncSession, ds: Dataset, args: ListSnapshotsArgs, ctx: ToolCtx) -> Outcome:
+    branches = (await db.execute(
+        select(DatasetBranch).where(DatasetBranch.dataset_id == ds.id)
+        .order_by(DatasetBranch.created_at, DatasetBranch.id)
+    )).scalars().all()
+    branch_by_id = {b.id: b for b in branches}
+    head_ids = {b.head_version_id for b in branches if b.head_version_id}
+    active_branch = branch_by_id.get(ds.current_branch_id) if ds.current_branch_id else None
+
     total = int(await db.scalar(
         select(func.count(DatasetVersion.id)).where(DatasetVersion.dataset_id == ds.id)) or 0)
     if not total:
-        return Outcome([ContextItem("numbers", "No snapshots yet.", own=True)])
+        items = [ContextItem("numbers", "No snapshots yet.", own=True)]
+        if branches:
+            items.append(ContextItem(
+                "numbers", f"{len(branches)} branch{'es' if len(branches) != 1 else ''}:", own=True))
+            if active_branch is not None:
+                items.append(ContextItem("identity", active_branch.name, prefix="Active branch: "))
+            for b in branches:
+                b_facts = ["active"] if (active_branch is not None and b.id == active_branch.id) else []
+                b_facts.append("no snapshots yet")
+                items.append(ContextItem(
+                    "numbers", " · ".join(b_facts), own=True,
+                    label=b.name, label_category="identity", prefix="Branch: ",
+                ))
+        return Outcome(items)
+
     rows = (await db.execute(
         select(DatasetVersion).where(DatasetVersion.dataset_id == ds.id)
         .order_by(DatasetVersion.created_at.desc(), DatasetVersion.id).limit(args.limit)
     )).scalars().all()
     _head, head_id = await health_service._baseline(db, ds)
-    items = [ContextItem("numbers", f"{total} snapshots in all; the newest {len(rows)}, newest first.", own=True)]
+    across = f" across {len(branches)} branch{'es' if len(branches) != 1 else ''}" if branches else ""
+    items = [ContextItem("numbers", f"{total} snapshots in all{across}; the newest {len(rows)}, newest first.",
+                         own=True)]
+    if active_branch is not None:
+        items.append(ContextItem("identity", active_branch.name, prefix="Active branch: "))
+    for b in branches:
+        b_facts = []
+        if active_branch is not None and b.id == active_branch.id:
+            b_facts.append("active")
+        b_facts.append(f"head {b.head_version_id}" if b.head_version_id else "no snapshots yet")
+        items.append(ContextItem(
+            "numbers", " · ".join(b_facts), own=True,
+            label=b.name, label_category="identity", prefix="Branch: ",
+        ))
     for v in rows:
         facts = [f"id {v.id}", f"{v.created_at:%Y-%m-%d %H:%M}", f"{v.image_count} images", v.source]
         if v.is_pinned:
             facts.append("pinned")
         if v.id == head_id:
             facts.append("the latest on the current branch")
+        elif v.id in head_ids:
+            facts.append("branch head")
         facts.append("findings recorded" if v.findings_summary is not None else "no findings recorded")
-        items.append(ContextItem("numbers", " · ".join(facts), own=True, label=v.name or "",
+        b_name = branch_by_id[v.branch_id].name if v.branch_id in branch_by_id else ""
+        if v.name and b_name:
+            snap_label = f"{v.name[:138]} [branch: {b_name[:50]}]"
+        elif b_name:
+            snap_label = f"branch: {b_name[:180]}"
+        else:
+            snap_label = v.name or ""
+        items.append(ContextItem("numbers", " · ".join(facts), own=True, label=snap_label,
                                  label_category="identity"))
         if (v.description or "").strip():
             items.append(ContextItem("identity", v.description, prefix=f"description of {v.id}: "))
@@ -908,39 +952,12 @@ async def _tag_stats(db: AsyncSession, ds: Dataset, args: TagStatsArgs, ctx: Too
 
 class CompareSnapshotArgs(_Args):
     version_id: str = Field(min_length=1, max_length=36)
+    other_version_id: str | None = Field(default=None, min_length=1, max_length=36)
 
 
-async def _compare_snapshot(db: AsyncSession, ds: Dataset, args: CompareSnapshotArgs, ctx: ToolCtx) -> Outcome:
-    v = await db.get(DatasetVersion, args.version_id)
-    if v is None or v.dataset_id != ds.id:
-        return _fail(f"No snapshot of this dataset has the id {args.version_id!r}. Call list_snapshots for the ids.")
-    stats = await get_dataset_stats(db, ds.id)
-    now_images = int(stats.get("image_count") or 0)
-    items = [ContextItem(
-        "numbers", f"Snapshot {v.id} from {v.created_at:%Y-%m-%d %H:%M} had {v.image_count} images; now {now_images}.",
-        own=True, label=v.name or "", label_category="identity")]
-    if v.findings_summary is None:
-        items.append(ContextItem("numbers", "Its findings were not recorded, so they cannot be compared.", own=True))
-    else:
-        report = await health_service.get_health(db, ds.id, write_back=False)
-        changes = summary_changes(v.findings_summary, summary_of(report)) if report is not None else []
-        items.append(ContextItem(
-            "numbers", ("Findings since then: " + "; ".join(changes) + ".") if changes else "No finding changed since then.",
-            own=True))
-
-    head, head_id = await health_service._baseline(db, ds)
-    if head is None or head_id == v.id:
-        items.append(ContextItem("numbers", (
-            "It is the latest snapshot on the current branch: changes made since are not recorded image by image."
-            if head_id == v.id else "The current branch has no snapshot to compare it with image by image."),
-            own=True))
-        return Outcome(items)
-    diff = await version_service.diff_versions(db, ds.id, v.id, head_id)
-    s = diff["summary"]
-    items.append(ContextItem("numbers", (
-        f"Between it and the latest snapshot on the current branch ({head.created_at:%Y-%m-%d %H:%M}): "
-        f"{s['added']} images added, {s['removed']} removed, {s['modified']} changed, {s['unchanged']} unchanged."),
-        own=True, label=head.name or "", label_category="identity"))
+async def _append_diff_details(
+    db: AsyncSession, ds: Dataset, diff: dict, ctx: ToolCtx, items: list[ContextItem],
+) -> None:
     fields: dict[str, int] = {}
     for m in diff["modified"]:
         for col in m.get("changes") or {}:
@@ -964,6 +981,67 @@ async def _compare_snapshot(db: AsyncSession, ds: Dataset, args: CompareSnapshot
                                  prefix=f"added: [[image:{n}]] " if n else "added: "))
     for row in removed:
         items.append(ContextItem("file_names", base_name(row.get("filename") or ""), prefix="removed: "))
+
+
+async def _compare_snapshot(db: AsyncSession, ds: Dataset, args: CompareSnapshotArgs, ctx: ToolCtx) -> Outcome:
+    v = await db.get(DatasetVersion, args.version_id)
+    if v is None or v.dataset_id != ds.id:
+        return _fail(f"No snapshot of this dataset has the id {args.version_id!r}. Call list_snapshots for the ids.")
+
+    if args.other_version_id is not None:
+        other = await db.get(DatasetVersion, args.other_version_id)
+        if other is None or other.dataset_id != ds.id:
+            return _fail(
+                f"No snapshot of this dataset has the id {args.other_version_id!r}. Call list_snapshots for the ids.")
+        if other.id == v.id:
+            return Outcome([ContextItem(
+                "numbers", f"Snapshot {v.id} compared with itself: no changes.",
+                own=True, label=v.name or "", label_category="identity")])
+        items = [ContextItem(
+            "numbers",
+            f"Snapshot {v.id} ({v.created_at:%Y-%m-%d %H:%M}, {v.image_count} images) compared with "
+            f"snapshot {other.id} ({other.created_at:%Y-%m-%d %H:%M}, {other.image_count} images).",
+            own=True, label=v.name or "", label_category="identity")]
+        if v.findings_summary is None or other.findings_summary is None:
+            items.append(ContextItem(
+                "numbers", "Findings were not recorded on both snapshots, so findings cannot be compared.", own=True))
+        else:
+            changes = summary_changes(v.findings_summary, other.findings_summary)
+            items.append(ContextItem(
+                "numbers",
+                ("Findings between them: " + "; ".join(changes) + ".") if changes else "No finding changed between them.",
+                own=True))
+        diff = await version_service.diff_versions(db, ds.id, v.id, other.id)
+        s = diff["summary"]
+        items.append(ContextItem("numbers", (
+            f"Between snapshot {v.id} and snapshot {other.id} ({other.created_at:%Y-%m-%d %H:%M}): "
+            f"{s['added']} images added, {s['removed']} removed, {s['modified']} changed, {s['unchanged']} unchanged."),
+            own=True, label=other.name or "", label_category="identity"))
+        await _append_diff_details(db, ds, diff, ctx, items)
+        return Outcome(items)
+
+    stats = await get_dataset_stats(db, ds.id)
+    now_images = int(stats.get("image_count") or 0)
+    items = [ContextItem(
+        "numbers", f"Snapshot {v.id} from {v.created_at:%Y-%m-%d %H:%M} had {v.image_count} images; now {now_images}.",
+        own=True, label=v.name or "", label_category="identity")]
+    if v.findings_summary is None:
+        items.append(ContextItem("numbers", "Its findings were not recorded, so they cannot be compared.", own=True))
+    else:
+        report = await health_service.get_health(db, ds.id, write_back=False)
+        changes = summary_changes(v.findings_summary, summary_of(report)) if report is not None else []
+        items.append(ContextItem(
+            "numbers", ("Findings since then: " + "; ".join(changes) + ".") if changes else "No finding changed since then.",
+            own=True))
+
+    diff = await version_service.diff_version_to_live(db, ds.id, v.id)
+    s = diff["summary"]
+    items.append(ContextItem("numbers", (
+        f"Between snapshot {v.id} and the live dataset: "
+        f"{s['added']} images added, {s['removed']} removed, {s['modified']} changed, {s['unchanged']} unchanged. "
+        "Live diff compares database state (captions, scores, flags, labels, detections, edits) without re-hashing "
+        "files on disk."), own=True))
+    await _append_diff_details(db, ds, diff, ctx, items)
     return Outcome(items)
 
 
@@ -1055,7 +1133,7 @@ class BreakdownArgs(_Args):
 async def _breakdown(db: AsyncSession, ds: Dataset, args: BreakdownArgs, ctx: ToolCtx) -> Outcome:
     from backend.services import analyst_breakdown
 
-    return Outcome(await analyst_breakdown.breakdown(db, ds, args.by, args.limit))
+    return Outcome(await analyst_breakdown.breakdown(db, ds, args.by, args.limit, chat_id=ctx.chat_id))
 
 
 # --- The registry ------------------------------------------------------------------
@@ -1146,8 +1224,9 @@ TOOLS: dict[str, Tool] = {t.name: t for t in (
     # tool offered with `{}`) exercises a real tool.
     Tool(
         name="list_snapshots",
-        description="List this dataset's snapshots, newest first: id, date, image count, and whether its "
-                    "findings were recorded. Use an id with compare_snapshot.",
+        description="List this dataset's branches and snapshots, newest first: branches (which is active and each "
+                    "head), snapshot id, date, branch, image count, and whether its findings were recorded. "
+                    "Use an id with compare_snapshot.",
         parameters=_object({"limit": {**_LIMIT, "maximum": SNAPSHOTS_MAX, "description": "How many (default 10)."}}),
         args=ListSnapshotsArgs, needs=frozenset({"numbers"}), handler=_list_snapshots,
     ),
@@ -1231,10 +1310,13 @@ TOOLS: dict[str, Tool] = {t.name: t for t in (
     ),
     Tool(
         name="compare_snapshot",
-        description="What changed since a snapshot: each finding's count then and now, and the images added, "
-                    "removed or changed between it and the latest snapshot.",
-        parameters=_object({"version_id": {"type": "string", "description": "A snapshot id from list_snapshots."}},
-                           ("version_id",)),
+        description="What changed since a snapshot: by default compares the snapshot against the live dataset "
+                    "(findings and image-by-image database state). Pass other_version_id to compare two "
+                    "snapshots instead.",
+        parameters=_object({
+            "version_id": {"type": "string", "description": "A snapshot id from list_snapshots."},
+            "other_version_id": {"type": "string", "description": "Optional second snapshot id to compare against instead of the live dataset."},
+        }, ("version_id",)),
         args=CompareSnapshotArgs, needs=frozenset({"numbers"}), handler=_compare_snapshot,
     ),
     # Needs numbers only, as get_image: each name goes out under its own category.
@@ -1242,8 +1324,10 @@ TOOLS: dict[str, Tool] = {t.name: t for t in (
         name="breakdown",
         description="Image counts by one thing: subfolder, label, detection_class (detected objects), edits "
                     "(cropped, resized, upscaled...), captioned_by (the captioning model), video_frames (frames "
-                    "per source video), or generated (images that show signs of being AI-generated). Names "
-                    "found here can be used in a filter.",
+                    "per source video), generated (images that show signs of being AI-generated), or content "
+                    "(CLIP-estimated content groups, approximate, not ground truth, with [[filter:N]] links). "
+                    "Names found here can be used in a filter, except content groups, which use their "
+                    "[[filter:N]] number with filter_number.",
         parameters=_object({
             "by": {"type": "string", "enum": list(_VIEWS), "description": "What to count by."},
             "limit": {**_LIMIT, "maximum": BREAKDOWN_MAX, "description": "How many groups to list (default 20)."},

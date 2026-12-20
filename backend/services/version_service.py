@@ -32,6 +32,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Literal
 from uuid import uuid4
 
@@ -1013,33 +1014,51 @@ def _detections_change(va: list[dict], vb: list[dict]) -> dict:
     return {"from": frm, "to": to}
 
 
-async def diff_versions(
+_LIVE_DIFF_COLS = (
+    Image.id,
+    Image.file_path,
+    Image.filename,
+    Image.subfolder,
+    Image.caption_text,
+    Image.quality_flags,
+    Image.nsfw_score,
+    Image.aesthetic_score,
+    Image.aesthetic_model,
+    Image.blur_score,
+    Image.noise_score,
+    Image.uniformity_score,
+    Image.watermark_score,
+    Image.color_score,
+    Image.saturation_score,
+    Image.luminance_score,
+    Image.style_similarity_score,
+    Image.scores_stale,
+    Image.dino_layer_scores,
+    Image.generation_metadata,
+    Image.source_name,
+    Image.source_url,
+    Image.license,
+    Image.attribution,
+    Image.source_meta,
+    Image.sort_order,
+    Image.processing_history,
+    Image.caption_match_verdict,
+    Image.caption_match_logodds,
+    Image.caption_match_model,
+    Image.caption_match_hash,
+    Image.caption_match_at,
+)
+
+
+async def _diff_state_maps(
     db: AsyncSession,
-    dataset_id: str,
-    version_id_a: str,
-    version_id_b: str,
+    states_a: dict,
+    states_b: dict,
+    *,
+    compare_file_hash: bool,
 ) -> dict:
-    for vid in (version_id_a, version_id_b):
-        ver = await db.get(DatasetVersion, vid)
-        if ver is None or ver.dataset_id != dataset_id:
-            raise ValueError(f"Version {vid} not found")
-
-    def _state_dict(rows: list) -> dict:
-        out: dict = {}
-        for s in rows:
-            key = s.image_id or s.file_path
-            out[key] = s
-        return out
-
-    result_a = await db.execute(
-        select(*_DIFF_COLS).where(VersionImageState.version_id == version_id_a)
-    )
-    result_b = await db.execute(
-        select(*_DIFF_COLS).where(VersionImageState.version_id == version_id_b)
-    )
-    states_a = _state_dict(result_a.all())
-    states_b = _state_dict(result_b.all())
-
+    """Shared comparison core for snapshot-vs-snapshot (`diff_versions`) and
+    snapshot-vs-live (`diff_version_to_live`) so the two can never drift."""
     keys_a = {k for k, v in states_a.items() if v.is_present}
     keys_b = {k for k, v in states_b.items() if v.is_present}
 
@@ -1050,12 +1069,22 @@ async def diff_versions(
     added = []
     for k in added_keys:
         s = states_b[k]
-        added.append({"image_id": s.image_id, "filename": s.filename, "subfolder": s.subfolder, "caption": s.caption_text})
+        added.append({
+            "image_id": s.image_id,
+            "filename": s.filename,
+            "subfolder": s.subfolder,
+            "caption": s.caption_text or "",
+        })
 
     removed = []
     for k in removed_keys:
         s = states_a[k]
-        removed.append({"image_id": s.image_id, "filename": s.filename, "subfolder": s.subfolder, "caption": s.caption_text})
+        removed.append({
+            "image_id": s.image_id,
+            "filename": s.filename,
+            "subfolder": s.subfolder,
+            "caption": s.caption_text or "",
+        })
 
     modified = []
     unchanged_count = 0
@@ -1066,6 +1095,12 @@ async def diff_versions(
 
         for field in _DIFF_COMPARE_FIELDS:
             va, vb = getattr(sa, field), getattr(sb, field)
+            # Normalize nullable text/flags to match `create_snapshot` / `restore_snapshot`
+            # so pre-migration NULLs vs ""/{} never produce false diffs.
+            if field == "caption_text":
+                va, vb = va or "", vb or ""
+            elif field == "quality_flags":
+                va, vb = va or {}, vb or {}
             if va != vb:
                 if field == "detections":
                     # NULL is "not recorded", not "none" — no row for a side
@@ -1088,13 +1123,14 @@ async def diff_versions(
                 else:
                     changes[field] = {"from": va, "to": vb}
 
-        file_changed = (
-            sa.file_hash is not None
-            and sb.file_hash is not None
-            and sa.file_hash != sb.file_hash
-        )
-        if file_changed:
-            changes["file"] = {"from": sa.file_hash, "to": sb.file_hash}
+        if compare_file_hash:
+            file_changed = (
+                sa.file_hash is not None
+                and sb.file_hash is not None
+                and sa.file_hash != sb.file_hash
+            )
+            if file_changed:
+                changes["file"] = {"from": sa.file_hash, "to": sb.file_hash}
 
         if changes:
             modified.append({
@@ -1138,6 +1174,116 @@ async def diff_versions(
             "unchanged": unchanged_count,
         },
     }
+
+
+def _state_dict(rows: list) -> dict:
+    out: dict = {}
+    for s in rows:
+        key = s.image_id or s.file_path
+        out[key] = s
+    return out
+
+
+async def diff_versions(
+    db: AsyncSession,
+    dataset_id: str,
+    version_id_a: str,
+    version_id_b: str,
+) -> dict:
+    for vid in (version_id_a, version_id_b):
+        ver = await db.get(DatasetVersion, vid)
+        if ver is None or ver.dataset_id != dataset_id:
+            raise ValueError(f"Version {vid} not found")
+
+    result_a = await db.execute(
+        select(*_DIFF_COLS).where(VersionImageState.version_id == version_id_a)
+    )
+    result_b = await db.execute(
+        select(*_DIFF_COLS).where(VersionImageState.version_id == version_id_b)
+    )
+    return await _diff_state_maps(
+        db,
+        _state_dict(result_a.all()),
+        _state_dict(result_b.all()),
+        compare_file_hash=True,
+    )
+
+
+def _live_diff_rows_stmt(dataset_id: str, subfolder: str | None = None):
+    """Dataset-wide explicit column select for `diff_version_to_live`, pinned to
+    `ix_images_dataset_id` via `_stats_scan` (Decision 15) so wide table columns are read
+    in table order rather than random-I/O index order. Imported lazily: `dataset_service`
+    imports this module lazily too."""
+    from backend.services.dataset_service import _stats_scan
+
+    return _stats_scan(select(*_LIVE_DIFF_COLS), dataset_id, subfolder)
+
+
+async def diff_version_to_live(
+    db: AsyncSession,
+    dataset_id: str,
+    version_id: str,
+) -> dict:
+    """Compare a stored snapshot against the live dataset's database state without
+    hashing files on disk. Uses an explicit column select (`_LIVE_DIFF_COLS`, including
+    `Image.source_meta`, pinned via `_stats_scan`) so deferred embedding BLOBs are skipped
+    and `source_meta` never triggers an async lazy-load (`MissingGreenlet`)."""
+    ver = await db.get(DatasetVersion, version_id)
+    if ver is None or ver.dataset_id != dataset_id:
+        raise ValueError(f"Version {version_id} not found")
+
+    snap_rows = (await db.execute(
+        select(*_DIFF_COLS).where(VersionImageState.version_id == version_id)
+    )).all()
+    live_rows = (await db.execute(_live_diff_rows_stmt(dataset_id, None))).all()
+
+    live_ids = [r.id for r in live_rows]
+    labels_by_id = await labels_by_image(db, live_ids)
+    detections_by_id = await detections_by_image(db, live_ids)
+
+    live_map: dict = {}
+    for r in live_rows:
+        live_map[r.id] = SimpleNamespace(
+            image_id=r.id,
+            file_path=r.file_path,
+            is_present=True,
+            filename=r.filename,
+            subfolder=r.subfolder,
+            file_hash=None,
+            caption_text=r.caption_text or "",
+            quality_flags=r.quality_flags or {},
+            nsfw_score=r.nsfw_score,
+            aesthetic_score=r.aesthetic_score,
+            aesthetic_model=r.aesthetic_model,
+            blur_score=r.blur_score,
+            noise_score=r.noise_score,
+            uniformity_score=r.uniformity_score,
+            watermark_score=r.watermark_score,
+            color_score=r.color_score,
+            saturation_score=r.saturation_score,
+            luminance_score=r.luminance_score,
+            style_similarity_score=r.style_similarity_score,
+            scores_stale=bool(r.scores_stale),
+            dino_layer_scores=r.dino_layer_scores,
+            generation_metadata=r.generation_metadata,
+            source_name=r.source_name,
+            source_url=r.source_url,
+            license=r.license,
+            attribution=r.attribution,
+            source_meta=r.source_meta,
+            sort_order=r.sort_order,
+            processing_history=r.processing_history,
+            label_ids=labels_by_id.get(r.id, []),
+            detections=detections_by_id.get(r.id, []),
+            caption_match=caption_match_mirror(r),
+        )
+
+    return await _diff_state_maps(
+        db,
+        _state_dict(snap_rows),
+        live_map,
+        compare_file_hash=False,
+    )
 
 
 # ---------------------------------------------------------------------------

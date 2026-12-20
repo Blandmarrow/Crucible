@@ -94,15 +94,15 @@ with the call's row ([refs.md](refs.md) § Written by tools, committed by the lo
 
 | Tool | Arguments | Needs | Reads | Sends |
 |---|---|---|---|---|
-| `list_snapshots` | `limit` ≤ 20 | numbers | `DatasetVersion` rows, the branch head (`health_service._baseline`) | id, date, image count, source, pinned, latest on the branch, findings recorded (numbers); name (identity label); description (identity) |
+| `list_snapshots` | `limit` ≤ 20 | numbers | `DatasetBranch` and `DatasetVersion` rows, the branch head (`health_service._baseline`) | branch and snapshot counts, each branch's active flag and head id, each snapshot's id, date, image count, source, pinned, latest on current branch / branch head, findings recorded (numbers); active branch name, each branch's name, each snapshot's name and branch label (identity); description (identity) |
 | `get_finding` | `finding_id` | numbers | `health_service.find`, dismissed findings included | the finding's line and its count at the latest snapshot (numbers); the dismissal's date and count (numbers) and reason (notes); the tags in `tag_everywhere` and `tags_once` (tags) |
 | `sample_captions` | `finding_id`, `filter_number`, or `filter` (a `ToolFilter`), or none; `limit` ≤ 20; `page` | captions | the finding's `filter_spec`, the chat's numbered filter (checked by `_stored_refusal`), or the filter, through `_apply_image_filters`; a page of a stratified pick by caption length (`stratified_page`), seeded on the dataset and the filter | how many match, how many were picked and the page (numbers); each caption (captions) after its `[[image:N]]`, with its base file name (file_names label) |
 | `count_images` | `filter` | numbers | the filter through `_apply_image_filters`, as `sample_captions` | the count and `[[filter:N]]` (numbers); `describe_filter`'s words, cleaned, since a `search` is the model's text (numbers) |
 | `get_image` | `image` (a number), or `file_name` (exact) | numbers | the image; its labels, detections by class, source video, resolved provenance | `[[image:N]]`, size, format, caption facts, the ten scores and `scores_stale`, quality flags, a duplicate's root by number, edits by op, the video time and shot, a licence from the vocabulary (numbers); `captioned_by`, cleaned (numbers); the file name, subfolder and video file name (file_names); the caption (captions); labels and detection classes (tags); source name and custom licence (sources); the prompt and negative prompt from `generation_metadata` (prompts) |
 | `view_images` | `images` (up to 4 numbers), or `filter_number`, or `finding_id`, or none; `limit` ≤ 4; `page` | numbers, images, and `vision` | the images by number (`resolve_image`), or a page of a fixed sample of the filter's, the finding's or the dataset's (`_sample_page`, shared with `sample_captions`) | how many match, how many shown and the page, each `[[image:N]]`, numbers past the reply's allowance (numbers); each file name (file_names label); each image (images, as an `ImageItem`) |
 | `tag_stats` | `contains`, `limit` ≤ 100 | tags | `health_service.caption_summary`'s `ranked`, its 500 most used tags | the tag-style and prose counts (numbers); each tag with its count (tags) |
-| `compare_snapshot` | `version_id` | numbers | the snapshot's `findings_summary` against the live report (`summary_changes`); `version_service.diff_versions` between it and the branch head | image counts then and now, each finding's change, images added, removed and changed, changes by column (numbers); the snapshot names (identity labels); up to 5 added file names, each still in the dataset after its `[[image:N]]`, and 5 removed (file_names) |
-| `breakdown` | `by` (one of seven views), `limit` ≤ 50 | numbers | `analyst_breakdown.breakdown`: per view, a group-by over the dataset's images, labels, detections, `processing_history` (`json_each`), `captioned_by`, source videos, or generation metadata and the synthetic licence | the total and each group's count (numbers); a subfolder or video file name (file_names); a label or detection class (tags); an edit's op and a captioning model, cleaned (numbers) |
+| `compare_snapshot` | `version_id`, optional `other_version_id` | numbers | when `other_version_id` is omitted: the snapshot's `findings_summary` against the live report (`summary_changes`) and `version_service.diff_version_to_live` against the live dataset; when `other_version_id` is set: both snapshots' `findings_summary` and `version_service.diff_versions` | image counts, each finding's change, images added, removed and changed, changes by column (numbers); snapshot names (identity labels); up to 5 added file names, each still in the dataset after its `[[image:N]]`, and 5 removed (file_names) |
+| `breakdown` | `by` (one of eight views), `limit` ≤ 50 | numbers | `analyst_breakdown.breakdown`: per view, a group-by over the dataset's images, labels, detections, `processing_history` (`json_each`), `captioned_by`, source videos, generation metadata / synthetic licence, or active content groups (`content_groups_service.summary_for_analyst`) | the total and each group's count (numbers); a subfolder or video file name (file_names); a label, detection class, or Tags-named Auto content group (tags); a Captions-named Auto content group (captions); a Custom content group name (identity); an edit's op and a captioning model, cleaned (numbers); each content group's `[[filter:N]]` (numbers) |
 | `source_stats` | `limit` ≤ 50 | numbers | `Image.source_name` and `Image.license` grouped per resolved value, the dataset's default coalesced in | image, source and license counts, each vocabulary license with its label, the no-source and no-license counts, the tail folded (numbers); each source name and custom license text (sources) |
 
 Notes on the choices:
@@ -154,12 +154,12 @@ Notes on the choices:
   list of `TAG_STATS_MAX` (500) beside its `top` 30 for this. `caption_service.get_tag_stats`
   was not used: it splits prose captions on commas too, so its counts would disagree with
   the context's.
-- **`compare_snapshot` compares findings with now, but images only with the latest
-  snapshot**: there is no snapshot-against-the-live-dataset diff. When the snapshot is
-  the latest, it says changes since are not recorded image by image. `diff_versions`
-  reads every image state of both snapshots, which is fine for one call; 3d's cap on tool
-  rounds bounds how often a reply can ask. The example file names are sorted, since the
-  diff builds them from sets.
+- **`compare_snapshot` defaults to a live diff (`diff_version_to_live`)**, working for
+  both the latest snapshot and any older snapshot: it compares findings against the live
+  health report and image-by-image database state (captions, scores, flags, labels,
+  detections, edits) without re-hashing files on disk. Passing `other_version_id` compares
+  two snapshots via `diff_versions` instead. Both share the same detail formatter, and
+  example file names are sorted because the diff builds them from sets.
 - **`get_image` needs only `numbers`; every other detail is an item in its own category**,
   so with Numbers alone it still answers with the number, the size and the scores, and
   says how much it left out. A subfolder is part of an image's path, so it goes under
@@ -170,14 +170,20 @@ Notes on the choices:
   `generation_metadata`'s `raw` or workflow, `source_url`, `attribution` or `source_meta`;
   it hands `resolve_provenance` the four provenance columns only, since that function also
   reads `source_meta`, which is deferred, and a lazy load on an async session raises.
-- **`breakdown` is one tool with seven views**, not seven tools (decision 21's batch B
-  amendment): small models handle fewer tools better. It needs numbers only; each name
-  goes under its own category, so with Numbers alone it still answers with the counts. A
-  subfolder's count is the images directly in it. A label or class counts images, not
-  rows, so two detections on one image count once. The video view also counts frames
-  whose video is not in this dataset: deleted since, or the frame was copied or moved in
-  (both NULL the lineage and keep the timestamp). `captioned_by` keeps `manual`, `import`
-  and `comfyui` apart from the models, since they are not one.
+- **`breakdown` is one tool with eight views**, not eight tools (decision 21's batch B
+  amendment; `by="content"` added under [decision 23](../decisions/23-analyst-content-groups.md)):
+  small models handle fewer tools better. It needs numbers only; each name goes under its
+  own category, so with Numbers alone it still answers with the counts. A subfolder's count
+  is the images directly in it. A label or class counts images, not rows, so two detections
+  on one image count once. The video view also counts frames whose video is not in this
+  dataset: deleted since, or the frame was copied or moved in (both NULL the lineage and
+  keep the timestamp). `captioned_by` keeps `manual`, `import` and `comfyui` apart from the
+  models, since they are not one. The `content` view reads
+  `content_groups_service.summary_for_analyst` (skipping thumbnail ends), frames Auto and
+  Custom groups as CLIP-estimated (not ground truth) with coverage and staleness, numbers
+  each group as `[[filter:N]]` for `{"content_group": id}`, puts Custom names under
+  `identity`, Auto names under `tags`/`captions`, `Other / Unmatched` and `Group N` under
+  `numbers`, and omits raw CLIP match phrases.
 - **`generated` counts signs, never verdicts.** "At least N" is a generator's own
   metadata in the file (`source` `a1111` or `comfyui`, or a `prompt` key), narrower than
   the gallery's "has metadata", which also holds a PNG comment or an EXIF UserComment that
@@ -190,9 +196,12 @@ Notes on the choices:
   item 7). `get_image` likewise calls a `source: unknown` block "a text comment".
 - **`summary_line` is the context's "Also here: …" line** ([chat.md](chat.md) § The
   categories). It runs on every context build, each send and each preview, so it is cached
-  whole on `_summary_validator`: the image validator, the dataset's default licence, and a
-  count and max over `image_labels`, `detections` and the dataset's videos, whose rows do
-  not touch the image rows. A miss scans through the Stats index pin (`_stats_scan`).
+  whole on `_summary_validator`: the image validator, the dataset's default licence, the
+  active `ContentGrouping` id/timestamp, and a count and max over `image_labels`,
+  `detections` and the dataset's videos, whose rows do not touch the image rows. A miss
+  scans through the Stats index pin (`_stats_scan`), and when a content grouping exists it
+  appends a compact `numbers`-only cue (`content groups (custom, N groups, P% covered, …)`)
+  with zero group names.
 - **`view_images` takes a filter by number, not a filter of its own**, so its schema stays
   small. `count_images` numbered it under the privacy of that call, which may have narrowed
   since, so `_stored_refusal` applies `_filter_refusal`'s rules to the stored spec again

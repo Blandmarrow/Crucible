@@ -14,11 +14,17 @@ measured, and why CLIP's groups are shown to a person rather than stated as fact
 
 ## What it is not
 
-By ruling 16, nothing here states a group as a fact: **no finding** (`content_dominant` and
-`content_thin` were withdrawn with ruling 10) and **nothing in the chat** (no `breakdown`
-view, no context line, ruling 11). `ToolFilter` refuses both filter keys, so a model cannot
-name a group even by guessing an id, and no "Ask the analyst about this group" button exists
-(ruling 18). A group is only ever shown with its thumbnails, where a loose one shows itself.
+Health findings remain off (`content_dominant` and `content_thin` were withdrawn with batch H's
+ruling 16) and `ToolFilter` still refuses `content_group` and `content_typical` so a model
+cannot guess raw group IDs. By [decision 23](../decisions/23-analyst-content-groups.md),
+both Auto and Custom groupings are now readable by the analyst chat through
+`breakdown(by="content")` (backed by `content_groups_service.summary_for_analyst`, which skips
+the `2 * k` `_ends()` thumbnail queries and custom-config/example lookups), a compact
+`numbers`-only cue in `analyst_breakdown.summary_line`, and user-attached gallery filters.
+Every chat output frames groups as CLIP-estimated (approximate, not ground truth) with
+coverage and staleness counts, gates Custom names under `identity` and Auto names under
+`tags`/`captions`, keeps `Other / Unmatched` and unnamed `Group N` under `numbers`, and omits
+raw CLIP `phrases`/`exclude_phrases`.
 
 ## The algorithm
 
@@ -171,8 +177,8 @@ does. **`content_typical`** is `most` (rank below ceil(size / 4)) or `least` (th
 ceil(size / 4) ranks), cut from the size and ranks stored when grouped, so the quarters stay
 put as images come and go: a deleted image leaves a gap rather than pulling in the next one
 (ruling 9). A bad value, or `content_typical` without a group, is a 400 from the shared
-builder. Both keys are on `FilterSpec`, so a group opens as a gallery link, and `ToolFilter`
-refuses both (§ What it is not).
+builder. Both keys are on `FilterSpec`, so a group opens as a gallery link and can be attached
+from Gallery to chat, while `ToolFilter` still refuses both (§ What it is not).
 
 **Rank sorting (`sort=content_group_rank`)**: when `content_group` is set,
 `_apply_image_ordering` orders by `content_groups_service.rank_subquery(content_group)`

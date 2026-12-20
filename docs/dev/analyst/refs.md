@@ -46,9 +46,9 @@ cites it again, or when D's label action and F's `view_images` name it. So:
 
 `number_images` and `number_filter` flush, never commit. `chat_runner._run_tools` commits
 **after each call**, not with the round's `ChatToolCall` rows: a flush takes SQLite's write
-lock, and holding it through a slower call later in the round (`compare_snapshot` diffs two
-snapshots) would keep every job's write waiting on it (the review of 2026-12-11 caught
-this). A commit that fails, for a chat deleted mid-turn or a handler that broke the
+lock, and holding it through a slower call later in the round (`compare_snapshot` diffs a
+snapshot against live state or another snapshot) would keep every job's write waiting on it
+(the review of 2026-12-11 caught this). A commit that fails, for a chat deleted mid-turn or a handler that broke the
 session, is rolled back and loses only that call's numbers; the dataset row is read again,
 since a rollback expires it. This is the one thing a tool writes; everything else is a read.
 
@@ -63,6 +63,9 @@ Where numbers come from:
 - An attachment is numbered when its message is sent (`chat_runner._start`), and
   `view_images` numbers what it shows ([images.md](images.md) § Attachments,
   § view_images).
+- `breakdown(by="content")` numbers each shown content group (`{"content_group": id}`) via
+  `number_filter` so the model can cite `[[filter:N]]` or pass `filter_number=N` to
+  `sample_captions`, `view_images`, or an action ([content-groups.md](content-groups.md)).
 - A look-for run's line in the context numbers the run's filter (`number_filter` in
   `analyst_context`, [look-for.md](look-for.md)). The preview only looks: it calls
   `peek_numbers` and `peek_filter`, which hand out nothing.

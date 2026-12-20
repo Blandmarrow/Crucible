@@ -49,6 +49,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.licenses import LICENSE_IDS, license_label
 from backend.models import Chat, ChatAction, ChatMessage, Dataset, Image, OpenAIProvider
 from backend.models.notes import AppNoteItem, DatasetNoteItem
+from backend.models.versioning import DatasetBranch, DatasetVersion
 from backend.schemas.chat import (
     PRIVACY_CATEGORIES,
     CategoryManifest,
@@ -598,9 +599,51 @@ async def _look_for_lines(
     return lines
 
 
+def _n_word(count: int, singular: str, plural: str | None = None) -> str:
+    return f"{count} {singular if count == 1 else (plural or singular + 's')}"
+
+
+async def _versioning_summary(db: AsyncSession, ds: Dataset, mode: str) -> tuple[str, str | None]:
+    """`(numbers_line, active_branch_name)` for the base context.
+    The branch count, snapshot count and latest date go under `numbers` in `## Counts`;
+    the active branch name is user-typed and goes under `identity` in `## The dataset`."""
+    branch_count = int(await db.scalar(
+        select(func.count(DatasetBranch.id)).where(DatasetBranch.dataset_id == ds.id)) or 0)
+    snap_count, latest = (await db.execute(
+        select(func.count(DatasetVersion.id), func.max(DatasetVersion.created_at))
+        .where(DatasetVersion.dataset_id == ds.id)
+    )).one()
+    snap_count = int(snap_count or 0)
+
+    active_branch_name: str | None = None
+    if mode != "off" and ds.current_branch_id:
+        branch = await db.get(DatasetBranch, ds.current_branch_id)
+        if branch is not None and branch.dataset_id == ds.id:
+            active_branch_name = branch.name
+
+    if mode == "off":
+        if snap_count > 0:
+            line = (
+                f"Versioning: off ({_n_word(branch_count, 'branch', 'branches')}, "
+                f"{_n_word(snap_count, 'snapshot')}, latest {latest:%Y-%m-%d})."
+            )
+        else:
+            line = "Versioning: off."
+    elif snap_count > 0:
+        line = (
+            f"Versioning: on ({mode} mode; {_n_word(branch_count, 'branch', 'branches')}, "
+            f"{_n_word(snap_count, 'snapshot')}, latest {latest:%Y-%m-%d})."
+        )
+    elif branch_count > 0:
+        line = f"Versioning: on ({mode} mode; {_n_word(branch_count, 'branch', 'branches')}, no snapshots yet)."
+    else:
+        line = f"Versioning: on ({mode} mode; no snapshots yet)."
+    return line, active_branch_name
+
+
 def _numbers_section(
     ds: Dataset, report: HealthReport, stats: dict, extras: str | None = None,
-    look_for: list[str] | None = None,
+    look_for: list[str] | None = None, versioning_line: str | None = None,
 ) -> _Section:
     lines: list[str] = []
     total = int(stats.get("image_count") or 0)
@@ -620,6 +663,8 @@ def _numbers_section(
         + ("" if ds.caption_token_limit else " (the default, CLIP's; the dataset sets none)") + "."
     )
     lines.append(f"Default licence: {_default_license(ds.license)}.")
+    if versioning_line:
+        lines.append(versioning_line)
     if stats.get("avg_width") and stats.get("avg_height"):
         lines.append(f"Average size: {round(stats['avg_width'])}×{round(stats['avg_height'])}px.")
     for label, key in (
@@ -655,9 +700,15 @@ def _numbers_section(
     return _Section("numbers", "\n".join(lines), items=len(report.findings) + len(report.dismissed))
 
 
-def _identity_section(ds: Dataset) -> _Section:
+def _identity_section(ds: Dataset, active_branch: str | None = None) -> _Section:
     goal = _clean(ds.goal, 2000) or "not set"
-    return _Section("identity", f"## The dataset\nName: {_clean(ds.name, 255)}\nGoal: {goal}", items=2)
+    text = f"## The dataset\nName: {_clean(ds.name, 255)}\nGoal: {goal}"
+    items = 2
+    cleaned_branch = _clean(active_branch, 255) if active_branch else ""
+    if cleaned_branch:
+        text += f"\nActive branch: {cleaned_branch}"
+        items = 3
+    return _Section("identity", text, items=items)
 
 
 async def _notes_section(db: AsyncSession, ds: Dataset) -> tuple[_Section, dict[str, list[str]]]:
@@ -1151,10 +1202,12 @@ async def build_context(
     # move with every edit to the dataset, then the data. A server's prompt cache matches
     # a request only up to its first changed character, so what a caption job changes
     # should not sit ahead of notes it left alone.
+    thresholds = await get_thresholds(db)
+    versioning_line, active_branch = await _versioning_summary(db, ds, thresholds.versioning_mode)
     parts = _Parts()
     note_numbers: dict[str, list[str]] = {}
     if privacy["identity"]:
-        parts.sections.append(_identity_section(ds))
+        parts.sections.append(_identity_section(ds, active_branch=active_branch))
     if privacy["notes"]:
         section, note_numbers = await _notes_section(db, ds)
         parts.sections.append(section)
@@ -1179,7 +1232,8 @@ async def build_context(
             db, chat, assign_numbers, peeked=peeked_filters, ahead=peek_ahead,
         )
         parts.sections.append(_numbers_section(
-            ds, report, stats, await summary_line(db, ds), lf_lines))
+            ds, report, stats, await summary_line(db, ds), lf_lines,
+            versioning_line=versioning_line))
         # Last of all: it is there on the send after a change and gone on the next, so
         # anywhere earlier it would move everything behind it both times.
         delta = _delta_text(prev_reply, summary, image_count)
@@ -1249,10 +1303,9 @@ async def build_context(
         # later rounds (the F3 review): history and tool text are sized around them.
         viewable = VIEW_PER_REPLY if can_view else 0
         steady = len(system) + (len(json.dumps(tools)) if tools else 0) + viewable * IMAGE_CHARS
-        caps = await get_thresholds(db)
         sized = dict(
             max_tokens=provider.max_tokens, tools_offered=bool(tools), billed=provider_is_billed(provider),
-            billed_cap=caps.analyst_billed_history_chars, local_cap=caps.analyst_local_history_chars,
+            billed_cap=thresholds.analyst_billed_history_chars, local_cap=thresholds.analyst_local_history_chars,
         )
         sizing = size_budgets(window, fixed_chars=steady + len(pixels) * IMAGE_CHARS, **sized)
         # The history's step is sized without this send's attached images. They take room

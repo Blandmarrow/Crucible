@@ -6,7 +6,7 @@ Access content groups from the **Gallery** (the **Content group** filter starts 
 
 ## Groups are a guide, not a verdict
 
-CLIP groups images by many visual traits at once: subject, framing, color, and setting. Even with custom phrases and example images, borderline matches occur. Always **judge each group by its thumbnails**, never by its name or count alone. For this reason, content groups never trigger Health findings and are not shared with Analyst Chat.
+CLIP groups images by many visual traits at once: subject, framing, color, and setting. Even with custom phrases and example images, borderline matches occur. Always **judge each group by its thumbnails**, never by its name or count alone. For this reason, content groups never trigger Health findings. In [Analyst Chat](analyst-chat.md), the analyst can inspect your Auto or Custom content groups on demand (always labeled as CLIP-estimated, with coverage and staleness counts) and open clickable filter links for each group—respecting your chat privacy toggles (Custom group names require **Name and goal**, Auto names require **Tags** or **Captions**, and raw CLIP match phrases are never sent).
 
 ## Before you start
 

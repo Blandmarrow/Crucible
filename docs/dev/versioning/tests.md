@@ -16,3 +16,5 @@ that guard one rule are also named beside that rule — in `docs/dev/versioning/
 **PM-026's fixes** each have their own file: `test_versioning_ownership_http.py` (foreign ids, GPT-024), `test_versioning_protection.py` (lazy rows protected in every mode, GPT-022), `test_versioning_pre_restore_complete.py` (the complete-or-abort safety snapshot and the Pass 1 abort, GPT-023), `test_restore_outcome_http.py` (failure accounting, reconciliation and `result_data`, GPT-025) and `test_restore_measures_pixels.py` (measured phash, GPT-016).
 
 `backend/tests/test_versioning_maintenance.py` (the same harness as `test_versioning_restore.py`) covers `_store_object` atomicity + the stale-`precomputed_sha256` TOCTOU regression, prune (referenced kept, junk/`.tmp-*` deleted, `min_age_seconds` skip), the busy guard, and the version-delete DB cascade.
+
+`backend/tests/test_versioning_live_diff.py` pins `_LIVE_DIFF_COLS` parity with `_DIFF_COMPARE_FIELDS` and exercises `diff_version_to_live` across added/removed/modified rows (including deferred `source_meta` without `MissingGreenlet`, `label_ids`, `detections`, `caption_match`, and pre-migration NULL suppression).

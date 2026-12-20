@@ -153,3 +153,10 @@ This is decision 21's amendment for follow-up batch H, the last of M12's follow-
       Grouping along an axis the user picks stays an open idea, unmeasured. Rejected: a CLIP
       control in the same sheet (360 rounds), so the user's earlier sight of these images
       may have helped the new models a little.
+
+- **2026-12-20, by the user: superseded in part by [decision 23](23-analyst-content-groups.md).**
+  The chat-exclusion clauses of rulings 16 and 18 are superseded: both Auto and Custom content
+  groups are now readable in the analyst chat via `breakdown(by="content")`, a `numbers`-only
+  context cue, and user-attached gallery filters, framed as CLIP-estimated (not ground truth)
+  with coverage and staleness. Ruling 16's withdrawal of `content_dominant` and `content_thin`
+  Health findings stays in force.

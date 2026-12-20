@@ -73,3 +73,8 @@
   and `test2` (`564` stored vectors), averaged over `20` held-out seeds for example images,
   plus user inspection of the generated HTML thumbnail sheet (all kept in the git-ignored
   `.claude/local/custom-content-groups/` folder).
+- **Amendments:**
+  - **2026-12-20, by the user:** The final bullet's chat-exclusion clause is superseded by
+    [decision 23](23-analyst-content-groups.md): both Auto and Custom groups are now readable
+    by the analyst chat (framed as CLIP-estimated, with Custom names under `identity` and raw
+    phrases omitted), while Health findings remain off.

@@ -121,8 +121,8 @@ What each category sends:
 
 | Category | What it sends |
 |---|---|
-| `numbers` | Counts, distributions, the "Also here" line (how many subfolders, labels in use, images with detections, video frames and generated images, never a name: `analyst_breakdown.summary_line`, batch B), the target resolution, the default licence (a custom one only as "a custom licence", never its text; [proposals.md](proposals.md) § Settings and dismissals), the active findings with their ids, the dismissed ones by id and count, and "since your last reply" |
-| `identity` | The dataset's name and goal |
+| `numbers` | Counts, distributions, the "Also here" line (how many subfolders, labels in use, images with detections, video frames, generated images, and—when grouped—a compact content-groups mode/count/coverage/staleness cue, never a name: `analyst_breakdown.summary_line`), the target resolution, the default licence (a custom one only as "a custom licence", never its text; [proposals.md](proposals.md) § Settings and dismissals), the versioning status and branch/snapshot counts, the active findings with their ids, the dismissed ones by id and count, and "since your last reply" |
+| `identity` | The dataset's name, goal, and (when versioning is on) active branch name |
 | `notes` | Dataset notes and About me, numbered per section; a dismissal shows as a preference naming its finding |
 | `tags` | The top 30 tags over tag-style captions, the ones in nearly every caption, examples used once |
 | `captions` | A sample of up to 20 captions, each cut to 300 characters |

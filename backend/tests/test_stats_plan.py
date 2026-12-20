@@ -48,6 +48,7 @@ from backend.services.dataset_service import (
 )
 from backend.services.analyst_tools import _source_license_stmt
 from backend.services.health_service import _health_captions_stmt, _health_counts_stmt
+from backend.services.version_service import _live_diff_rows_stmt
 from backend.tests.conftest import API, api_env, png_bytes, run, upload_image
 from backend.tests.test_image_sort_plan import _plan, _sql
 
@@ -68,6 +69,8 @@ SCANS = {
     "health captions": _health_captions_stmt,
     # The analyst's `source_stats` tool (M12), not sent by either endpoint.
     "source stats": lambda dataset_id, subfolder: _source_license_stmt(dataset_id, subfolder, "site", "cc0-1.0"),
+    # Snapshot-vs-live diff (`diff_version_to_live`), not sent by `/stats` or `/health`.
+    "live diff": _live_diff_rows_stmt,
 }
 STATS_ENDPOINT_SCANS = 6  # the six `/stats` builders: SCANS less "score values" and the health two
 HEALTH_ENDPOINT_SCANS = STATS_ENDPOINT_SCANS + 2

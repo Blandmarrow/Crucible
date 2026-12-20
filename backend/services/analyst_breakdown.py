@@ -12,11 +12,11 @@ calling. See docs/dev/analyst/tool-registry.md.
 from sqlalchemy import func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.models import Dataset, Detection, Image, ImageLabel, Label, Video
+from backend.models import ContentGrouping, Dataset, Detection, Image, ImageLabel, Label, Video
 from backend.services.analyst_context import ContextItem, base_name
 from backend.services.dataset_service import _image_validator, _stats_cache_get, _stats_cache_put, _stats_scan
 
-VIEWS = ("subfolder", "label", "detection_class", "edits", "captioned_by", "video_frames", "generated")
+VIEWS = ("subfolder", "label", "detection_class", "edits", "captioned_by", "video_frames", "generated", "content")
 
 _SUMMARY_SLOT = "analyst_summary"
 
@@ -73,7 +73,9 @@ async def _count(db: AsyncSession, ds: Dataset, *where) -> int:
     return int(await db.scalar(_stats_scan(select(func.count(Image.id)), ds.id, None).where(*where)) or 0)
 
 
-async def breakdown(db: AsyncSession, ds: Dataset, by: str, limit: int) -> list[ContextItem]:
+async def breakdown(
+    db: AsyncSession, ds: Dataset, by: str, limit: int, *, chat_id: str | None = None,
+) -> list[ContextItem]:
     in_ds = Image.dataset_id == ds.id
     total = await _count(db, ds)
     items = [ContextItem("numbers", f"Images in the dataset: {total}, those under rejects/ included.", own=True)]
@@ -195,20 +197,107 @@ async def breakdown(db: AsyncSession, ds: Dataset, by: str, limit: int) -> list[
         ]
         return items
 
+    if by == "content":
+        from backend.services import analyst_refs, content_groups_service
+
+        info = await content_groups_service.summary_for_analyst(db, ds.id)
+        grouping = info["grouping"]
+        with_vec = info["with_vector"]
+        img_total = info["image_total"]
+        if grouping is None:
+            items.append(ContextItem("numbers", (
+                f"No content grouping exists yet ({with_vec} of {img_total} images have CLIP vectors). "
+                "Tools are read-only; the user can create Auto or Custom content groups on the Health or "
+                "Gallery page."), own=True))
+            return items
+
+        mode = grouping.mode or "auto"
+        pct = round(100 * with_vec / img_total) if img_total else 0
+        changed = info["changed"] or {"added": 0, "removed": 0, "cleared": 0}
+        stale_parts = []
+        if changed["added"]:
+            stale_parts.append(f"{changed['added']} added with vectors")
+        if changed["removed"]:
+            stale_parts.append(f"{changed['removed']} removed")
+        if changed["cleared"]:
+            stale_parts.append(f"{changed['cleared']} edited (vectors cleared)")
+        stale_text = ("; changed since grouping: " + ", ".join(stale_parts)) if stale_parts else "; up to date since grouping"
+
+        if mode == "custom":
+            strict = grouping.strictness or "loose"
+            items.append(ContextItem("numbers", (
+                f"Content grouping: Custom (Other cutoff: {strict}), grouped {grouping.created_at:%Y-%m-%d %H:%M}. "
+                "CLIP-estimated custom groups (approximate, not ground truth)."), own=True))
+        else:
+            items.append(ContextItem("numbers", (
+                f"Content grouping: Auto (spherical k-means), grouped {grouping.created_at:%Y-%m-%d %H:%M}. "
+                "Unsupervised CLIP clusters (approximate visual guide, not ground truth — clusters may mix "
+                "visual axes)."), own=True))
+
+        groups = info["groups"]
+        items.append(ContextItem("numbers", (
+            f"Coverage: {with_vec} of {img_total} images ({pct}%) have CLIP vectors; "
+            f"{_n(len(groups), 'group')}{stale_text}."), own=True))
+        if chat_id:
+            items.append(ContextItem("numbers", (
+                "Each group has a [[filter:N]] link; cite it in your reply or pass filter_number=N to "
+                "sample_captions or view_images to inspect it."), own=True))
+
+        shown = groups[:limit]
+        rest = groups[limit:]
+        for g in shown:
+            fref = ""
+            if chat_id:
+                n = await analyst_refs.number_filter(db, chat_id, {"content_group": g["id"]})
+                fref = f" [[filter:{n}]]"
+            share_pct = round(g["share"] * 100, 1)
+            counts_text = f"{_n(g['live_size'], 'image')} ({share_pct:g}%){fref}"
+            kind = g["kind"]
+            gname = g["name"]
+            if kind == "other":
+                items.append(ContextItem("numbers", f"Other / Unmatched: {counts_text}", own=True))
+            elif kind == "custom" and gname:
+                items.append(ContextItem(
+                    "numbers", counts_text, own=True,
+                    label=gname, label_category="identity",
+                    prefix=f"Group {g['index'] + 1} · ",
+                ))
+            elif gname:
+                cat = "tags" if g["category"] == "Tags" else "captions"
+                items.append(ContextItem(
+                    "numbers", counts_text, own=True,
+                    label=gname, label_category=cat,
+                    prefix=f"Group {g['index'] + 1} · ",
+                ))
+            else:
+                items.append(ContextItem("numbers", f"Group {g['index'] + 1}: {counts_text}", own=True))
+        if rest:
+            items.append(ContextItem(
+                "numbers",
+                f"{len(rest)} more content groups covering {_n(sum(g['live_size'] for g in rest), 'image')}.",
+                own=True,
+            ))
+        return items
+
     raise ValueError(f"unknown view {by!r}")
 
 
 async def _summary_validator(db: AsyncSession, ds: Dataset) -> tuple:
     """What the summary's counts depend on: the image rows (`_image_validator`, which any
     change to an image's licence, metadata, folder or lineage bumps), the dataset's
-    default licence, and the label, detection and video tables, whose rows do not touch
-    the image rows. Each of those is a count and a max over its own primary key."""
+    default licence, the active content grouping, and the label, detection and video
+    tables, whose rows do not touch the image rows. Each of those is a count and a max
+    over its own primary key."""
     labels = (await db.execute(select(func.count(ImageLabel.id), func.max(ImageLabel.id)))).one()
     detections = (await db.execute(select(func.count(Detection.id), func.max(Detection.id)))).one()
     videos = (await db.execute(select(func.count(Video.id), func.max(Video.updated_at))
                                .where(Video.dataset_id == ds.id))).one()
+    grouping = (await db.execute(
+        select(ContentGrouping.id, ContentGrouping.created_at)
+        .where(ContentGrouping.dataset_id == ds.id)
+    )).one_or_none()
     return (await _image_validator(db, ds.id, None), ds.license or "", tuple(labels), tuple(detections),
-            (videos[0], str(videos[1])))
+            (videos[0], str(videos[1])), (grouping[0], str(grouping[1])) if grouping else None)
 
 
 async def summary_line(db: AsyncSession, ds: Dataset) -> str | None:
@@ -246,6 +335,20 @@ async def summary_line(db: AsyncSession, ds: Dataset) -> str | None:
         parts.append(_n(frames, "video frame"))
     if generated:
         parts.append(f"at least {_n(generated, 'generated image')}")
+    if validator[-1] is not None:
+        from backend.services import content_groups_service
+
+        cg = await content_groups_service.summary_for_analyst(db, ds.id)
+        if cg["grouping"] is not None:
+            mode = cg["grouping"].mode or "auto"
+            ng = len(cg["groups"])
+            pct = round(100 * cg["with_vector"] / cg["image_total"]) if cg["image_total"] else 0
+            ch = cg["changed"] or {"added": 0, "removed": 0, "cleared": 0}
+            ch_total = ch["added"] + ch["removed"] + ch["cleared"]
+            cg_parts = [mode, _n(ng, "group"), f"{pct}% covered"]
+            if ch_total:
+                cg_parts.append(f"{ch_total} changed since")
+            parts.append(f"content groups ({', '.join(cg_parts)})")
     line = ("Also here: " + ", ".join(parts) + ".") if parts else None
     _stats_cache_put(key, validator, {"line": line})
     return line

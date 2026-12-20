@@ -81,6 +81,7 @@ const NodeLayer = memo(function NodeLayer({
             role="button"
             tabIndex={0}
             aria-label={nodeLabel}
+            aria-pressed={isSel}
             opacity={off ? 0.4 : 1}
             style={{ cursor: "pointer" }}
             onClick={(e) => { e.stopPropagation(); onSelect(n.id); }}
@@ -358,7 +359,7 @@ export default function WorkflowGraph({
         ref={svgRef}
         width="100%"
         height="100%"
-        role="img"
+        role="group"
         aria-label="Workflow node graph"
         style={{ display: "block", background: "var(--bg)", cursor: "grab", touchAction: "none", userSelect: "none" }}
         onPointerDown={onPointerDown}

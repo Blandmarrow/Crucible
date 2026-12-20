@@ -92,11 +92,11 @@ hand-rolling tag checks:
     `Tab`) cycles `activePaneId` through `listLeafIds(layout)` (`Shift` reverses) and focuses
     `[data-pane-id="<id>"]` when 2+ split panes are open.
   - Two-key `g` chords (800 ms window) route to global pages, routed-only `/settings` & `/logs`, or
-    active-dataset pages (reading the active pane's `datasetId` in split view). Because `App.tsx`
-    mounts before `ImageDetailPage`, the first `g` press schedules a `queueMicrotask` check on
-    `e.defaultPrevented` before arming the chord — so any label hotkey bound to `g` on
-    `ImageDetailPage` runs during the same dispatch, calls `e.preventDefault()`, and prevents the
-    chord from arming without any reserved-key blocklist.
+    active-dataset pages (reading the active pane's `datasetId` in split view). The first `g` arms
+    on `window` bubble — after `document`-level handlers such as `ImageDetailPage`'s label hotkeys
+    have had a chance to call `e.preventDefault()` — while the second key of an already-armed chord
+    resolves on `window` capture so `g f` always beats a label hotkey bound to `f`, with no
+    reserved-key blocklist.
 
 ## Tests
 

@@ -12,13 +12,12 @@ Available from: page headers, the top bar, the bottom of the sidebar, and the **
 
 ## Dialogs
 
-Confirmation prompts and main dialogs (folder picker, folder import, Datasets dialogs, selection-bar forms, ComfyUI, Versions, and both video extraction dialogs) support keyboard navigation and screen-reader dialog announcements:
+All dialogs and confirmation prompts across the app support keyboard navigation and screen-reader dialog announcements:
 
-- **`Esc` to close** — Closes the active dialog. When a folder picker is open on top of another dialog, `Esc` closes only the picker.
+- **`Esc` to close** — Closes the active dialog. When one dialog is stacked over another (such as a folder picker over Import, or a lightbox over Filtered Images), `Esc` closes only the top one.
 - **Focus trapping** — `Tab` and `Shift+Tab` cycle inside the dialog and return focus to the trigger button when it closes.
-- **Backdrop click** — Clicking the dimmed backdrop closes non-destructive dialogs (such as Import, ComfyUI, and New Category). Destructive confirmations never close on backdrop click — use `Esc` or **Cancel**.
-- **In-progress runs** — Selection-bar processing dialogs (upscale, LUT, crop, watermark removal, thumbnails) stay open on `Esc` while running so they can report their result when done. **Re-extract at full resolution** can be closed mid-run without stopping the job ([Frame extraction](video-extraction.md) · [Re-extracting frames](video-reextract.md)).
-- **Smaller in-page pop-ups** — Detail-page detect/crop/watermark forms, gallery generation metadata, [File Browser](file-browser.md) prompts, Stats viewers/drawers, and quick ComfyUI pop-ups always provide a **Cancel** or close button if `Esc` does not dismiss them.
+- **Backdrop click** — Clicking the dimmed backdrop closes non-destructive dialogs (such as Import, Generation info, Stats drawers, ComfyUI pop-ups, and New Category). Destructive confirmations never close on backdrop click — use `Esc` or **Cancel**.
+- **In-progress runs** — Processing dialogs (upscale, LUT, crop, watermark removal, thumbnails — both from the selection bar and from Image Detail) stay open on `Esc` while running so they can report their result when done. **Re-extract at full resolution** can be closed mid-run without stopping the job ([Frame extraction](video-extraction.md) · [Re-extracting frames](video-reextract.md)).
 
 ## Background jobs & the top bar
 
@@ -31,6 +30,7 @@ The center of the top bar shows live job status:
 - **Cancel all** — Cancels every queued job and the currently running job.
 - **Uploading files** — Drag-and-drop uploads display a separate pill with a file count that turns amber if any file fails, staying visible if you navigate away mid-upload.
 - **Ready** — Shown when no jobs are active.
+- **Keyboard shortcuts** — Click the keyboard icon on the right (or press `?` anywhere outside a text field) to open the [Keyboard Shortcuts](keyboard-shortcuts.md) reference.
 
 Jobs run one at a time in submission order, so queuing several runs back to back is the standard workflow.
 
@@ -44,6 +44,7 @@ Split the workspace into two or more independent panes:
 
 - Toggle Split View with the **Columns** icon in the top-right toolbar.
 - Split any pane horizontally or vertically using the split buttons in its header; split panes can be split again.
+- Press `` ` `` or `§` (the key above `Tab`; add `Shift` to go backward) to cycle focus between split panes, or `Tab` directly into another pane to make it active ([Keyboard Shortcuts](keyboard-shortcuts.md)).
 - Each pane has its own dataset selector and page selector (for example, **Gallery** beside **Stats**).
 - Drag the resize handle between panes to adjust proportions, or close all extra panes to return to single view.
 - Layout and pane contents persist across reloads. The first pane stays synced with the address bar and sidebar links (changing either updates the other).

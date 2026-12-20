@@ -812,7 +812,7 @@ export default function ImageDetailPage() {
         toggle(imageId, datasetId ?? "");
         return;
       }
-      if (e.key === "Backspace" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (e.key === "Backspace" && !e.repeat && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && !renameMode) {
         e.preventDefault();
         paneBack({ page: "gallery", datasetId: datasetId ?? "" });
         return;
@@ -822,7 +822,7 @@ export default function ImageDetailPage() {
     };
     window.addEventListener("keydown", handleKey);
     return () => window.removeEventListener("keydown", handleKey);
-  }, [prevId, nextId, goTo, paneBack, datasetId, showDeleteConfirm, showDetectModal, formModalOpen, toggle, imageId, paneCtx, activePaneId, drawMode, refineTarget, pendingBox, enterMode]);
+  }, [prevId, nextId, goTo, paneBack, datasetId, showDeleteConfirm, showDetectModal, formModalOpen, renameMode, toggle, imageId, paneCtx, activePaneId, drawMode, refineTarget, pendingBox, enterMode]);
 
   // Delete opens the confirm. Guarded on the active pane like the arrow keys
   // above: `splitPane` clones the current view, so without it one keypress opens
@@ -832,7 +832,7 @@ export default function ImageDetailPage() {
   useEffect(() => {
     const anyModalOpen = showDetectModal || showDeleteConfirm || formModalOpen;
     function onKeyDown(e: KeyboardEvent) {
-      if (e.key !== "Delete") return;
+      if (e.defaultPrevented || e.key !== "Delete") return;
       if (paneCtx && paneCtx.paneId !== activePaneId) return;
       if (isTextEntryTarget(e) || isInOverlay(e)) return;
       if (anyModalOpen || hasOpenModal()) return;
@@ -911,8 +911,13 @@ export default function ImageDetailPage() {
       );
       toast(`${attached ? "−" : "+"} ${label.name}`);
     }
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    // Registered on `document` (bubble) so it runs after React element handlers
+    // and before `useGlobalShortcuts`'s `window` bubble listener — allowing a
+    // label hotkey bound to `g` to call `e.preventDefault()` before the `g`
+    // navigation chord arms, while `useGlobalShortcuts`'s capture listener still
+    // resolves the second key of an already-armed chord first.
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
   }, [
     labelHotkeysEnabled, imageId, byHotkey, labelToggle, qc,
     showDetectModal, showDeleteConfirm, formModalOpen, paneCtx, activePaneId,

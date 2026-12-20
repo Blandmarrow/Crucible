@@ -36,13 +36,15 @@ function ImageLightbox({
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || confirmDelete) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
       if (isTextEntryTarget(e)) return;
       if (e.key === "ArrowLeft"  && index > 0)               { e.preventDefault(); prev(); }
       if (e.key === "ArrowRight" && index < images.length - 1) { e.preventDefault(); next(); }
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [index, images.length, prev, next]);
+  }, [index, images.length, prev, next, confirmDelete]);
 
   const handleDismiss = useCallback(() => {
     if (confirmDelete) setConfirmDelete(false);
@@ -221,7 +223,7 @@ export default function FilteredImagesModal({
                 </p>
               )}
             </div>
-            <button onClick={onClose} className="icon-btn" aria-label="Close preview" style={{ fontSize: 18 }}>×</button>
+            <button onClick={onClose} className="icon-btn" aria-label="Close" style={{ fontSize: 18 }}>×</button>
           </div>
 
           <div style={{ overflowY: "auto", padding: 16 }}>
@@ -254,6 +256,7 @@ export default function FilteredImagesModal({
                         style={{ position: "absolute", top: 4, right: 4, width: 18, height: 18, borderRadius: "50%", background: "rgba(0,0,0,.7)", color: "#fff", fontSize: 12, border: "none", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", opacity: 0, transition: "opacity .15s", zIndex: 10 }}
                         className="delete-btn"
                         title="Delete image"
+                        aria-label={`Delete ${img.filename}`}
                       >×</button>
                     )}
                   </div>

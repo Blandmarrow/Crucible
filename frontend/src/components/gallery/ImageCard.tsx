@@ -139,7 +139,9 @@ function ImageCardInner({
       // can read — and the thing worth asserting is that a page's selection
       // survives paging away and back.
       data-selected={selected ? "true" : "false"}
-      role="button"
+      // `role="group"` (not "button"): tiles with generation metadata nest a real
+      // `<button>` inside, and ARIA button roles hide descendants from screen readers.
+      role="group"
       tabIndex={isFocusedTile === undefined ? undefined : (isFocusedTile ? 0 : -1)}
       aria-label={image.filename}
       onFocus={onTileFocus && index !== undefined ? () => onTileFocus(index) : undefined}

@@ -307,13 +307,34 @@ export default function Sidebar() {
           if (e.key === "ArrowRight") {
             const pane = document.querySelector<HTMLElement>('[data-testid="pane-leaf"][data-active="true"]');
             const root = pane ?? document.querySelector<HTMLElement>("main");
-            const firstTarget = root?.querySelector<HTMLElement>(
-              '[data-dataset-id], [data-testid="gallery-tile"][tabindex="0"], [data-testid="fs-row"][tabindex="0"], a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), [tabindex="0"]',
-            );
-            if (firstTarget) {
+            if (!root) return;
+            const isVisible = (el: HTMLElement | null): el is HTMLElement =>
+              !!el && !el.closest("[inert], [aria-hidden='true']") && el.getClientRects().length > 0;
+            const preferred = [
+              '[data-testid="gallery-tile"][tabindex="0"]',
+              '[data-testid="fs-row"][tabindex="0"]',
+              "[data-dataset-id]",
+            ];
+            let target: HTMLElement | null = null;
+            for (const sel of preferred) {
+              const candidate = root.querySelector<HTMLElement>(sel);
+              if (isVisible(candidate)) {
+                target = candidate;
+                break;
+              }
+            }
+            if (!target) {
+              const fallback = Array.from(
+                root.querySelectorAll<HTMLElement>(
+                  'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), [tabindex="0"]',
+                ),
+              );
+              target = fallback.find(isVisible) ?? null;
+            }
+            if (target) {
               e.preventDefault();
-              firstTarget.focus();
-              firstTarget.scrollIntoView({ block: "nearest" });
+              target.focus();
+              target.scrollIntoView({ block: "nearest" });
             }
             return;
           }

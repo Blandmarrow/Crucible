@@ -1,5 +1,14 @@
-import { test, expect } from '@playwright/test'
+import { test, expect, type Locator, type Page } from '@playwright/test'
 import { createDatasetViaApi, uploadViaApi } from './helpers'
+
+/** Press `key` `presses` times and assert focus stays inside `dialog`. */
+async function expectTabTrapped(page: Page, dialog: Locator, presses = 10, key = 'Tab') {
+  for (let i = 0; i < presses; i++) {
+    await page.keyboard.press(key)
+    const inside = await dialog.evaluate((el) => el.contains(document.activeElement))
+    expect(inside, `focus left dialog after ${i + 1} × ${key}`).toBe(true)
+  }
+}
 
 test('DatasetsPage cards are keyboard-reachable, reveal actions on focus, and open on Enter', async ({ page, request }) => {
   const ds = await createDatasetViaApi(request, `e2e-kb-ds-${Date.now()}`)
@@ -64,9 +73,14 @@ test('Sidebar and DatasetsPage support arrow-key navigation', async ({ page, req
   await page.keyboard.press('ArrowLeft')
   await expect(cards.nth(0)).toBeFocused()
 
-  // Sidebar arrow keys step through nav links and Enter navigates.
+  // Sidebar arrow keys step through nav links, ArrowRight enters page content,
+  // and Enter navigates.
   const nav = page.getByRole('navigation', { name: 'Primary navigation' })
   const datasetsLink = nav.getByRole('link', { name: 'Datasets' })
+  await datasetsLink.focus()
+  await page.keyboard.press('ArrowRight')
+  await expect(cards.nth(0)).toBeFocused()
+
   await datasetsLink.focus()
   await page.keyboard.press('ArrowDown')
   await expect(nav.getByRole('link', { name: 'Booru Browser' })).toBeFocused()
@@ -87,32 +101,37 @@ test('newly migrated modals trap focus, close on Escape, and block background ar
   await newFolderBtn.click()
   const mkdirDialog = page.getByRole('dialog', { name: 'New Folder' })
   await expect(mkdirDialog).toBeVisible()
+  await expectTabTrapped(page, mkdirDialog, 6, 'Tab')
+  await expectTabTrapped(page, mkdirDialog, 4, 'Shift+Tab')
   await page.keyboard.press('Escape')
   await expect(mkdirDialog).toHaveCount(0)
   await expect(newFolderBtn).toBeFocused()
 
   // 2. StatsPage SettingsDrawer
   await page.goto(`/datasets/${ds.id}/stats`)
-  const settingsBtn = page.getByRole('button', { name: /Display|Settings/i }).first()
-  if (await settingsBtn.isVisible()) {
-    await settingsBtn.click()
-    const drawer = page.getByRole('dialog', { name: 'Display settings' })
-    await expect(drawer).toBeVisible()
-    await page.keyboard.press('Escape')
-    await expect(drawer).toHaveCount(0)
-  }
+  const settingsBtn = page.getByRole('button', { name: 'Display settings' })
+  await expect(settingsBtn).toBeVisible()
+  await settingsBtn.click()
+  const drawer = page.getByRole('dialog', { name: 'Display settings' })
+  await expect(drawer).toBeVisible()
+  await expectTabTrapped(page, drawer, 8, 'Tab')
+  await page.keyboard.press('Escape')
+  await expect(drawer).toHaveCount(0)
+  await expect(settingsBtn).toBeFocused()
 
-  // 3. ImageDetailPage Run Detection modal blocks ArrowRight navigation behind it
+  // 3. ImageDetailPage Run Detection modal traps focus and blocks ArrowRight behind it
   await page.goto(`/datasets/${ds.id}/gallery`)
   await expect(page.getByTestId('gallery-tile')).toHaveCount(2)
   await page.getByTestId('gallery-tile').first().click()
   await expect(page).toHaveURL(new RegExp(`/datasets/${ds.id}/image/`))
+  await expect(page.getByTitle('Next image (→)')).toBeEnabled()
   const firstUrl = page.url()
 
   const detectBtn = page.getByRole('button', { name: 'Run Detection', exact: true })
   await detectBtn.click()
   const detectDialog = page.getByRole('dialog', { name: 'Run Detection' })
   await expect(detectDialog).toBeVisible()
+  await expectTabTrapped(page, detectDialog, 8, 'Tab')
 
   await page.keyboard.press('ArrowRight')
   expect(page.url()).toBe(firstUrl)
@@ -120,11 +139,16 @@ test('newly migrated modals trap focus, close on Escape, and block background ar
   await page.keyboard.press('Escape')
   await expect(detectDialog).toHaveCount(0)
   await expect(detectBtn).toBeFocused()
+
+  // Once closed, ArrowRight advances to the second image.
+  await page.keyboard.press('ArrowRight')
+  await expect(page).not.toHaveURL(firstUrl)
 })
 
 test('File Browser supports arrows, Enter, F2 rename, and Backspace', async ({ page, request }) => {
   const ds = await createDatasetViaApi(request, `e2e-kb-fs-${Date.now()}`)
-  await uploadViaApi(request, ds.id, 'sample.png')
+  await uploadViaApi(request, ds.id, 'alpha.png')
+  await uploadViaApi(request, ds.id, 'beta.png')
   const folder = ds.folder_path.split(/[\\/]/).pop()!
 
   await page.goto('/file-browser')
@@ -142,13 +166,19 @@ test('File Browser supports arrows, Enter, F2 rename, and Backspace', async ({ p
   await imagesRow.focus()
   await page.keyboard.press('Enter')
 
-  const fileRow = page.getByTestId('fs-row').filter({ hasText: 'sample.png' }).first()
-  await expect(fileRow).toBeVisible()
-  await expect(fileRow).toBeFocused()
+  const alphaRow = page.getByTestId('fs-row').filter({ hasText: 'alpha.png' }).first()
+  const betaRow = page.getByTestId('fs-row').filter({ hasText: 'beta.png' }).first()
+  await expect(alphaRow).toBeVisible()
+  await expect(alphaRow).toBeFocused()
 
-  // ArrowDown / Home triggers live preview for the media file.
-  await page.keyboard.press('Home')
-  await expect(page.locator('img[alt="sample.png"]')).toBeVisible()
+  // ArrowDown / ArrowUp move across rows and live-preview each media file.
+  await page.keyboard.press('ArrowDown')
+  await expect(betaRow).toBeFocused()
+  await expect(page.locator('img[alt="beta.png"]')).toBeVisible()
+
+  await page.keyboard.press('ArrowUp')
+  await expect(alphaRow).toBeFocused()
+  await expect(page.locator('img[alt="alpha.png"]')).toBeVisible()
 
   // F2 starts inline rename (replaces the filename span with an input); Escape cancels
   // and returns focus to the row.
@@ -158,7 +188,16 @@ test('File Browser supports arrows, Enter, F2 rename, and Backspace', async ({ p
   await expect(renameInput).toBeFocused()
   await page.keyboard.press('Escape')
   await expect(renameInput).toHaveCount(0)
-  await expect(fileRow).toBeFocused()
+  await expect(alphaRow).toBeFocused()
+
+  // Confirming an F2 rename keeps focus on the renamed row after refetch.
+  await page.keyboard.press('F2')
+  await expect(renameInput).toBeFocused()
+  await renameInput.fill('zeta.png')
+  await page.keyboard.press('Enter')
+  const zetaRow = page.getByTestId('fs-row').filter({ hasText: 'zeta.png' }).first()
+  await expect(zetaRow).toBeVisible()
+  await expect(zetaRow).toBeFocused()
 
   // Backspace returns to the parent dataset folder.
   await page.keyboard.press('Backspace')
@@ -232,10 +271,11 @@ test('Split-pane Backquote cycles panes, focus activates panes, and arrows stay 
   await expect(left).toHaveAttribute('data-active', 'true')
 
   // ArrowRight enters the left gallery's grid without advancing the right detail pane.
-  const rightHeadingBefore = await right.getByText(/first\.png|second\.png/).first().textContent()
+  const rightHeadingBefore = (await right.getByText(/first\.png|second\.png/).first().textContent())?.trim() ?? ''
+  expect(rightHeadingBefore).toMatch(/^(first|second)\.png$/)
   await page.keyboard.press('ArrowRight')
   await expect(left.getByTestId('gallery-tile').first()).toBeFocused()
-  const rightHeadingAfter = await right.getByText(/first\.png|second\.png/).first().textContent()
+  const rightHeadingAfter = (await right.getByText(/first\.png|second\.png/).first().textContent())?.trim() ?? ''
   expect(rightHeadingAfter).toBe(rightHeadingBefore)
 
   // Shift+Backquote cycles back to the right pane and ArrowRight steps its image.
@@ -286,22 +326,33 @@ test('Global ? modal, g chords, and text-input guards work cleanly', async ({ pa
   await expect(page).toHaveURL(/\/datasets$/)
 })
 
-test('ImageDetailPage Space yields to focused buttons and g-chord second key does not toggle labels', async ({ page, request }) => {
+test('ImageDetailPage Space yields to focused buttons and g-chord / label-hotkey priority holds', async ({ page, request }) => {
   const ds = await createDatasetViaApi(request, `e2e-kb-detail-${Date.now()}`)
   await uploadViaApi(request, ds.id, 'pic.png')
 
-  // Create a label bound to 'f' (second key of `g f` File Browser chord).
-  const lblName = `e2e-kb-lbl-${Date.now()}`
-  const created = await request.post('/api/v1/labels/', {
-    data: { name: lblName, color: '#10b981', hotkey: 'f' },
+  // Create labels bound to 'f' (second key of `g f`) and 'g' (first key of `g` chords).
+  const stamp = Date.now()
+  const createdF = await request.post('/api/v1/labels/', {
+    data: { name: `e2e-kb-lbl-f-${stamp}`, color: '#10b981', hotkey: 'f' },
   })
-  expect(created.status(), await created.text()).toBe(201)
-  const lbl = await created.json()
+  expect(createdF.status(), await createdF.text()).toBe(201)
+  const lblF = await createdF.json()
+
+  const createdG = await request.post('/api/v1/labels/', {
+    data: { name: `e2e-kb-lbl-g-${stamp}`, color: '#3b82f6', hotkey: 'g' },
+  })
+  expect(createdG.status(), await createdG.text()).toBe(201)
+  const lblG = await createdG.json()
+  let deletedG = false
 
   try {
+    const labelsLoaded = page.waitForResponse((r) => r.url().includes('/api/v1/labels/') && r.status() === 200)
     await page.goto(`/datasets/${ds.id}/gallery`)
+    await labelsLoaded
     await page.getByTestId('gallery-tile').first().click()
     await expect(page).toHaveURL(new RegExp(`/datasets/${ds.id}/image/`))
+    const labelBlock = page.getByRole('group', { name: 'Labels' })
+    await expect(labelBlock).toBeVisible()
     const imageId = page.url().split('/').pop()!
 
     // Pressing Space while focused on a toolbar button must activate the button,
@@ -314,15 +365,66 @@ test('ImageDetailPage Space yields to focused buttons and g-chord second key doe
     await expect(page.getByRole('dialog', { name: 'Run Detection' })).toHaveCount(0)
     await expect(page.getByTitle('Select (Space)')).toBeVisible()
 
-    // Pressing `g` then `f` navigates to File Browser without toggling the 'f' label.
+    // When a label is bound to 'g', pressing `g` toggles that label and does NOT arm
+    // the `g` chord — so pressing `f` right after stays on Image Detail (toggling 'f').
+    await page.keyboard.press('g')
+    await expect(labelBlock.getByText(lblG.name)).toBeVisible()
+    await page.keyboard.press('f')
+    await expect(labelBlock.getByText(lblF.name)).toBeVisible()
+    await expect(page).toHaveURL(new RegExp(`/datasets/${ds.id}/image/${imageId}`))
+    // Toggle 'f' back off so the assertion below tests the clean `g f` chord path.
+    await page.keyboard.press('f')
+    await expect(labelBlock.getByText(lblF.name)).toHaveCount(0)
+
+    // Remove the 'g' label and reload so the `g` chord is free again, then verify
+    // `g` then `f` navigates to File Browser without toggling the 'f' label.
+    await request.delete(`/api/v1/labels/${lblG.id}`)
+    deletedG = true
+    const labelsReloaded = page.waitForResponse((r) => r.url().includes('/api/v1/labels/') && r.status() === 200)
+    await page.reload()
+    await labelsReloaded
+    await expect(labelBlock).toBeVisible()
+
     await page.keyboard.press('g')
     await page.keyboard.press('f')
     await expect(page).toHaveURL(/\/file-browser/)
 
     const imgRes = await request.get(`/api/v1/images/${imageId}`)
     const imgData = await imgRes.json()
-    expect(imgData.label_ids ?? []).not.toContain(lbl.id)
+    expect(imgData.label_ids ?? []).not.toContain(lblF.id)
   } finally {
-    await request.delete(`/api/v1/labels/${lbl.id}`)
+    await request.delete(`/api/v1/labels/${lblF.id}`)
+    if (!deletedG) await request.delete(`/api/v1/labels/${lblG.id}`)
   }
+})
+
+test('ImportFolderModal keeps focus trapped after picking a subfolder and Escape closes only the dropdown', async ({ page, request }) => {
+  await createDatasetViaApi(request, `e2e-kb-import-${Date.now()}`)
+  await page.goto('/datasets')
+
+  await page.getByRole('button', { name: 'Import folder' }).filter({ hasText: 'Import folder' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Import from folder' })
+  await expect(dialog).toBeVisible()
+
+  const subfolderBrowse = dialog.getByRole('button', { name: 'Browse…' }).nth(1)
+  await subfolderBrowse.click()
+  const rootOption = dialog.getByRole('button', { name: '(root)' })
+  await expect(rootOption).toBeVisible()
+
+  // Escape closes only the subfolder dropdown and returns focus to Browse….
+  await page.keyboard.press('Escape')
+  await expect(rootOption).toHaveCount(0)
+  await expect(dialog).toBeVisible()
+  await expect(subfolderBrowse).toBeFocused()
+
+  // Selecting (root) restores focus inside the modal so Tab stays trapped.
+  await subfolderBrowse.click()
+  await rootOption.focus()
+  await page.keyboard.press('Enter')
+  await expect(rootOption).toHaveCount(0)
+  await expect(subfolderBrowse).toBeFocused()
+  await expectTabTrapped(page, dialog, 12, 'Tab')
+
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
 })

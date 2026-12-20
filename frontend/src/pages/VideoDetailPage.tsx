@@ -138,7 +138,7 @@ export default function VideoDetailPage() {
       if (e.defaultPrevented) return;
       if (paneCtx && paneCtx.paneId !== activePaneId) return;
       if (showDeleteConfirm || showExtract || reextractSubfolder !== null || hasOpenModal() || isInOverlay(e)) return;
-      if (e.key === "Backspace" && !e.ctrlKey && !e.metaKey && !e.altKey && !renameMode && !isTextEntryTarget(e)) {
+      if (e.key === "Backspace" && !e.repeat && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && !renameMode && !isTextEntryTarget(e)) {
         e.preventDefault();
         paneBack({ page: "gallery", datasetId: datasetId ?? "" });
         return;

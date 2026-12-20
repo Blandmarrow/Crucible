@@ -384,8 +384,8 @@ export default function ComparePage() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.key !== "Backspace") return;
-      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.defaultPrevented || e.key !== "Backspace" || e.repeat) return;
+      if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
       if (paneCtx && paneCtx.paneId !== activePaneId) return;
       if (isTextEntryTarget(e) || hasOpenModal() || isInOverlay(e)) return;
       e.preventDefault();

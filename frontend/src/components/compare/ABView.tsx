@@ -3,7 +3,7 @@ import type { CompareImage } from "../../types";
 import { imagesApi } from "../../api/images";
 import { usePaneContext } from "../../contexts/PaneContext";
 import { usePaneStore } from "../../store/paneStore";
-import { hasOpenModal, isTextEntryTarget } from "../../utils/keyboard";
+import { hasOpenModal, isInOverlay, isTextEntryTarget } from "../../utils/keyboard";
 import { useViewportPane } from "../../hooks/useLinkedViewport";
 import type { Geometry, LinkedViewport, Size } from "../../hooks/useLinkedViewport";
 import type { AbHow } from "../../utils/compare";
@@ -112,8 +112,10 @@ export default function ABView({ a, b, how, vp, pixelated, registerMeasure }: Pr
     if (how !== "flip") return;
     const mine = () => !paneCtx || paneCtx.paneId === activePaneId;
     const down = (e: KeyboardEvent) => {
-      if (e.code !== "Space" || isTextEntryTarget(e) || hasOpenModal() || !mine()) return;
-      if ((e.target as HTMLElement).closest?.("button, a, select, summary, [role='button']")) return;
+      if (e.defaultPrevented || e.code !== "Space") return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (isTextEntryTarget(e) || hasOpenModal() || isInOverlay(e) || !mine()) return;
+      if ((e.target as HTMLElement).closest?.('button, a, select, summary, [role="button"], [role="radio"], [role="checkbox"], [role="option"], [role="tab"]')) return;
       e.preventDefault();
       setFlipped(true);
     };

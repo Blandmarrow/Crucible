@@ -1191,7 +1191,7 @@ export default function StatsPage() {
           <p>Dataset quality metrics, score distributions and tag analysis.</p>
         </div>
         <div className="phactions">
-          <button className="icon-btn" title="Display settings" onClick={() => setDrawerOpen(true)}>
+          <button className="icon-btn" title="Display settings" aria-label="Display settings" onClick={() => setDrawerOpen(true)}>
             <Settings size={15} />
           </button>
           <PageGuide page="stats" />
@@ -1363,18 +1363,18 @@ export default function StatsPage() {
                       return (
                         <tr
                           key={id || "__none__"}
-                          tabIndex={0}
                           style={{ borderBottom: "1px solid var(--line)", cursor: "pointer" }}
                           onClick={openLicense}
-                          onKeyDown={(e) => {
-                            if (isSelfActivationKey(e)) {
-                              e.preventDefault();
-                              openLicense();
-                            }
-                          }}
                         >
                           <td style={{ padding: "8px" }}>
-                            <LicenseBadge value={id} />
+                            <button
+                              type="button"
+                              aria-label={id ? `Show ${info.label} images` : "Show images with no license"}
+                              onClick={(e) => { e.stopPropagation(); openLicense(); }}
+                              style={{ background: "none", border: 0, padding: 0, cursor: "pointer", textAlign: "left" }}
+                            >
+                              <LicenseBadge value={id} />
+                            </button>
                           </td>
                           <td style={{ padding: "8px", color: "var(--fg-mute)" }}>
                             {info.allowsCommercial === null ? "Unknown" : info.allowsCommercial ? "Allowed" : "Not allowed"}

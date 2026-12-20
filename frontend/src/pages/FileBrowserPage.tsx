@@ -280,6 +280,7 @@ export default function FileBrowserPage() {
   const listRef = useRef<HTMLDivElement>(null);
   const rowRefs = useRef<(HTMLDivElement | null)[]>([]);
   const pendingFocusListRef = useRef(false);
+  const pendingFocusPathRef = useRef<string | null>(null);
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; entry: FsEntry } | null>(null);
 
   // Load drive roots on mount
@@ -313,7 +314,8 @@ export default function FileBrowserPage() {
 
   const renameMutation = useMutation({
     mutationFn: ({ path, name }: { path: string; name: string }) => filesystemApi.rename(path, name),
-    onSuccess: (_data, { path }) => {
+    onSuccess: (data, { path }) => {
+      pendingFocusPathRef.current = data.new_path;
       qc.invalidateQueries({ queryKey: ["fs-list"] });
       setRenamingPath(null);
       // The preview panel holds a whole `FsEntry`, not a path it re-reads — so
@@ -323,7 +325,6 @@ export default function FileBrowserPage() {
       // real-world trigger for the codec message `playbackErrorMessage` used to
       // assert unconditionally.
       setSelectedEntry((prev) => (prev && prev.path === path ? null : prev));
-      requestAnimationFrame(() => rowRefs.current[focusedIndexRef.current]?.focus());
     },
     // The rename 409s carry the reason (a dataset's own folder, part of its
     // layout, holds registered rows) — surface it, or the guards are API-only.
@@ -346,8 +347,19 @@ export default function FileBrowserPage() {
   const imageCount = entries.filter((e) => e.media_kind === "image").length;
   const videoCount = entries.filter((e) => e.media_kind === "video").length;
   const safeFocusedIndex = entries.length === 0 ? 0 : Math.min(focusedIndex, entries.length - 1);
-  const focusedIndexRef = useRef(safeFocusedIndex);
-  focusedIndexRef.current = safeFocusedIndex;
+
+  // Restore focus to the renamed row once the refreshed listing contains it.
+  useEffect(() => {
+    const targetPath = pendingFocusPathRef.current;
+    if (!targetPath) return;
+    const idx = entries.findIndex((e) => e.path === targetPath);
+    if (idx === -1) return;
+    pendingFocusPathRef.current = null;
+    setFocusedIndex(idx);
+    const el = rowRefs.current[idx];
+    el?.focus();
+    el?.scrollIntoView({ block: "nearest" });
+  }, [entries]);
 
   // Restore focus to the first row (or empty list container for Backspace) after
   // keyboard directory navigation completes loading.

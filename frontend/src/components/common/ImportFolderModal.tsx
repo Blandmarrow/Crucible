@@ -1,4 +1,4 @@
-import { useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import toast from "react-hot-toast";
 import type { Dataset } from "../../types";
@@ -36,19 +36,21 @@ export default function ImportFolderModal({ datasets, initialDatasetId, onClose 
 
   const target = datasets.find((d) => d.id === targetId) ?? null;
 
-  // closeOnBackdrop: this modal already closed on an overlay click.
-  const { overlayProps, panelProps } = useModalBehavior({ onClose, label: "Import from folder", closeOnBackdrop: true });
-
-  const handlePanelKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    if (e.key === "Escape" && showSubfolders && !preserveStructure) {
-      e.preventDefault();
-      e.stopPropagation();
+  const handleDismiss = useCallback(() => {
+    if (showSubfolders && !preserveStructure) {
       setShowSubfolders(false);
       subfolderTriggerRef.current?.focus();
       return;
     }
-    panelProps.onKeyDown(e);
-  };
+    onClose();
+  }, [showSubfolders, preserveStructure, onClose]);
+
+  // closeOnBackdrop: this modal already closed on an overlay click.
+  const { overlayProps, panelProps } = useModalBehavior({
+    onClose: handleDismiss,
+    label: "Import from folder",
+    closeOnBackdrop: true,
+  });
 
   // Existing logical subfolders of the target dataset, for the subfolder "Browse" picker.
   const { data: subfolders = [] } = useQuery({
@@ -85,7 +87,6 @@ export default function ImportFolderModal({ datasets, initialDatasetId, onClose 
         className="card p-5"
         style={{ width: 460, maxWidth: "92vw", maxHeight: "90vh", overflowY: "auto" }}
         {...panelProps}
-        onKeyDown={handlePanelKeyDown}
       >
         <h3 style={{ fontSize: 15, fontWeight: 600, marginBottom: 14 }}>Import from folder</h3>
         <div style={{ marginBottom: 14 }}>
@@ -117,17 +118,7 @@ export default function ImportFolderModal({ datasets, initialDatasetId, onClose 
           </div>
           <div style={{ marginBottom: 14 }}>
             <label className="label">Target subfolder <span style={{ fontWeight: 400, color: "var(--fg-mute)", fontSize: 11 }}>(optional)</span></label>
-            <div
-              style={{ display: "flex", gap: 8, position: "relative" }}
-              onKeyDown={(e) => {
-                if (e.key === "Escape" && showSubfolders && !preserveStructure) {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  setShowSubfolders(false);
-                  subfolderTriggerRef.current?.focus();
-                }
-              }}
-            >
+            <div style={{ display: "flex", gap: 8, position: "relative" }}>
               <input
                 className="input"
                 placeholder="e.g. characters (leave blank for root)"
@@ -156,7 +147,11 @@ export default function ImportFolderModal({ datasets, initialDatasetId, onClose 
                   }}>
                     <button
                       type="button"
-                      onClick={() => { setSubfolder(""); setShowSubfolders(false); }}
+                      onClick={() => {
+                        setSubfolder("");
+                        setShowSubfolders(false);
+                        subfolderTriggerRef.current?.focus();
+                      }}
                       style={{ display: "block", width: "100%", textAlign: "left", padding: "7px 12px", background: "transparent", border: "none", borderBottom: "1px solid var(--line)", color: "var(--fg-mute)", cursor: "pointer", fontSize: 13, fontStyle: "italic" }}
                     >
                       (root)
@@ -168,7 +163,11 @@ export default function ImportFolderModal({ datasets, initialDatasetId, onClose 
                         <button
                           key={p}
                           type="button"
-                          onClick={() => { setSubfolder(p); setShowSubfolders(false); }}
+                          onClick={() => {
+                            setSubfolder(p);
+                            setShowSubfolders(false);
+                            subfolderTriggerRef.current?.focus();
+                          }}
                           style={{ display: "flex", alignItems: "center", gap: 8, width: "100%", textAlign: "left", padding: "7px 12px", background: "transparent", border: "none", borderBottom: "1px solid var(--line)", color: "var(--fg)", cursor: "pointer", fontSize: 13 }}
                           onMouseEnter={(e) => (e.currentTarget.style.background = "var(--surface-3)")}
                           onMouseLeave={(e) => (e.currentTarget.style.background = "transparent")}

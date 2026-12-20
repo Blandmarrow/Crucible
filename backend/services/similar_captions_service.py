@@ -317,13 +317,17 @@ async def by_clip(db: AsyncSession, image_id: str, dataset_id: str, limit: int) 
     return _result("clip", await _hydrate(db, ranked))
 
 
-async def by_recent(db: AsyncSession, image_id: str, dataset_id: str, limit: int) -> dict:
-    rows = (await db.execute(
+def _recent_ids_stmt(dataset_id: str, image_id: str, limit: int):
+    return (
         select(Image.id)
         .where(*_candidate_filters(dataset_id, image_id), Image.captioned_at.isnot(None))
         .order_by(Image.captioned_at.desc(), Image.id.desc())
         .limit(limit)
-    )).all()
+    )
+
+
+async def by_recent(db: AsyncSession, image_id: str, dataset_id: str, limit: int) -> dict:
+    rows = (await db.execute(_recent_ids_stmt(dataset_id, image_id, limit))).all()
     return _result("recent", await _hydrate(db, [(r.id, 0.0, []) for r in rows]))
 
 

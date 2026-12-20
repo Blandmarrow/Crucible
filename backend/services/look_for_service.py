@@ -419,17 +419,33 @@ async def _run_job(job_id: str, run_id: str, items: list[tuple[str, str]]) -> No
                            "keep their answers; Run the rest asks the others.")
 
 
+def _in_flight_run_ids_stmt():
+    return select(func.json_extract(BackgroundJob.config, "$.look_for_run_id")).where(
+        BackgroundJob.job_type == JOB_TYPE,
+        BackgroundJob.status.in_(_ACTIVE),
+    )
+
+
 async def _in_flight_run_ids(db: AsyncSession, run_ids: list[str]) -> set[str]:
     if not run_ids:
         return set()
     wanted = set(run_ids)
-    rows = (await db.execute(
-        select(func.json_extract(BackgroundJob.config, "$.look_for_run_id")).where(
-            BackgroundJob.job_type == JOB_TYPE,
-            BackgroundJob.status.in_(_ACTIVE),
-        )
-    )).scalars().all()
+    rows = (await db.execute(_in_flight_run_ids_stmt())).scalars().all()
     return {rid for rid in rows if rid in wanted}
+
+
+def _sample_yes_stmt(run_id: str, dataset_id: str):
+    return (
+        select(LookForResult.image_id)
+        .join(Image, Image.id == LookForResult.image_id)
+        .where(
+            LookForResult.run_id == run_id,
+            LookForResult.answer == "yes",
+            Image.dataset_id == dataset_id,
+        )
+        .order_by(LookForResult.rank)
+        .limit(SAMPLE_YES)
+    )
 
 
 async def runs_out(
@@ -489,13 +505,7 @@ async def runs_out(
         total, yes, no, failed = counts_map.get((run.id, run.dataset_id), (0, 0, 0, 0))
         sample: list[str] = []
         if include_sample and yes > 0:
-            sample = list((await db.execute(
-                select(LookForResult.image_id)
-                .join(Image, Image.id == LookForResult.image_id)
-                .where(LookForResult.run_id == run.id, LookForResult.answer == "yes",
-                       Image.dataset_id == run.dataset_id)
-                .order_by(LookForResult.rank).limit(SAMPLE_YES)
-            )).scalars().all())
+            sample = list((await db.execute(_sample_yes_stmt(run.id, run.dataset_id))).scalars().all())
         out.append(LookForRunOut(
             id=run.id, dataset_id=run.dataset_id, phrase=run.phrase, exclude=run.exclude,
             provider_id=run.provider_id, model=run.model, config=run.config,

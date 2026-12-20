@@ -174,3 +174,32 @@ def test_diff_version_to_live_all_deleted_and_null_image_id(tmp_path):
             assert row_b["image_id"] is None
 
     run(scenario())
+
+
+def test_diff_version_to_live_multi_model_detections_unchanged(tmp_path):
+    """Live diff must sort detections with `canonical_detections` (matching `create_snapshot`)
+    so an unchanged image with detections from multiple models never reports a false diff."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("multi_model_det_ds")
+            img = await upload_image(env, ds["id"], name="a.png", data=png_bytes((30, 60, 90)))
+            async with env.Session() as db:
+                # Model order ("florence2" < "gdino") disagrees with label order ("apple" < "person").
+                db.add_all([
+                    Detection(
+                        image_id=img["id"], label="person", bbox=[0.1, 0.1, 0.5, 0.5],
+                        score=0.9, model="florence2", task="od",
+                    ),
+                    Detection(
+                        image_id=img["id"], label="apple", bbox=[0.2, 0.2, 0.4, 0.4],
+                        score=0.8, model="gdino", task="od",
+                    ),
+                ])
+                await db.commit()
+
+                snap = await version_service.create_snapshot(db, ds["id"], "v1", "")
+                diff = await version_service.diff_version_to_live(db, ds["id"], snap.id)
+                assert diff["summary"] == {"added": 0, "removed": 0, "modified": 0, "unchanged": 1}
+                assert diff["modified"] == []
+
+    run(scenario())

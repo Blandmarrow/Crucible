@@ -5,18 +5,21 @@ functional tests prove results are right, while plan guards prove the queries ke
 the covering indexes, table-order pins, and streaming paths that keep them fast at scale.
 """
 import pytest
-from sqlalchemy import create_engine, event, func, select, text
+from sqlalchemy import create_engine, event, text
 
 import backend.models  # noqa: F401 — register every model on Base
 from backend.database import Base
-from backend.models import BackgroundJob, ContentGroup, ContentGroupMember, Image, LookForResult
-from backend.models.versioning import VersionImageState
+from backend.models import Image
 from backend.routers.images import _page_ids_query
 from backend.schemas.image import ImageListParams
-from backend.services import content_groups_service, look_for_service, version_service
-from backend.services.dataset_service import STATS_SCAN_INDEX
+from backend.services import (
+    dataset_service,
+    look_for_service,
+    similar_captions_service,
+    version_service,
+)
 from backend.tests.conftest import API, api_env, png_bytes, run, upload_image
-from backend.tests.test_image_sort_plan import _plan, _sql
+from backend.tests.test_image_sort_plan import _plan
 
 
 @pytest.fixture()
@@ -29,17 +32,7 @@ def conn():
 
 
 def test_similar_captions_recent_uses_captioned_at_index(conn):
-    stmt = (
-        select(Image.id)
-        .where(
-            Image.dataset_id == "d",
-            Image.caption_text != "",
-            Image.id != "self",
-            Image.captioned_at.isnot(None),
-        )
-        .order_by(Image.captioned_at.desc(), Image.id.desc())
-        .limit(8)
-    )
+    stmt = similar_captions_service._recent_ids_stmt("d", "self", 8)
     plan = _plan(conn, stmt)
     assert any("ix_images_dataset_captioned_at" in step for step in plan), plan
     # A full-table sort ("USE TEMP B-TREE FOR ORDER BY") would mean the index was missed;
@@ -48,49 +41,27 @@ def test_similar_captions_recent_uses_captioned_at_index(conn):
 
 
 def test_look_for_in_flight_uses_type_status_index(conn):
-    stmt = select(func.json_extract(BackgroundJob.config, "$.look_for_run_id")).where(
-        BackgroundJob.job_type == look_for_service.JOB_TYPE,
-        BackgroundJob.status.in_(look_for_service._ACTIVE),
-    )
+    stmt = look_for_service._in_flight_run_ids_stmt()
     plan = _plan(conn, stmt)
     assert any("ix_background_jobs_type_status" in step for step in plan), plan
     assert not any(step.startswith("SCAN background_jobs") for step in plan), plan
 
 
 def test_look_for_sample_yes_uses_run_answer_rank_index(conn):
-    stmt = (
-        select(LookForResult.image_id)
-        .join(Image, Image.id == LookForResult.image_id)
-        .where(
-            LookForResult.run_id == "r1",
-            LookForResult.answer == "yes",
-            Image.dataset_id == "d",
-        )
-        .order_by(LookForResult.rank)
-        .limit(look_for_service.SAMPLE_YES)
-    )
+    stmt = look_for_service._sample_yes_stmt("r1", "d")
     plan = _plan(conn, stmt)
     assert any("ix_look_for_results_run_answer_rank" in step for step in plan), plan
     assert not any("TEMP B-TREE" in step for step in plan), plan
 
 
 def test_subfolders_count_uses_covering_subfolder_index(conn):
-    stmt = (
-        select(Image.subfolder, func.count().label("cnt"))
-        .where(Image.dataset_id == "d")
-        .group_by(Image.subfolder)
-        .order_by(Image.subfolder)
-    )
+    stmt = dataset_service._subfolders_count_stmt("d")
     plan = _plan(conn, stmt)
     assert any("COVERING INDEX ix_images_dataset_subfolder" in step for step in plan), plan
 
 
 def test_style_distribution_count_uses_covering_similarity_index(conn):
-    stmt = (
-        select(func.count(), func.count(Image.style_similarity_score))
-        .select_from(Image)
-        .where(Image.dataset_id == "d")
-    )
+    stmt = dataset_service._style_distribution_count_stmt("d")
     plan = _plan(conn, stmt)
     assert any("COVERING INDEX ix_images_dataset_similarity" in step for step in plan), plan
 
@@ -199,3 +170,48 @@ def test_live_diff_heavy_json_key_order_is_semantically_unchanged(tmp_path):
     assert diff["summary"] == {"added": 0, "removed": 0, "modified": 1, "unchanged": 1}
     assert [m["image_id"] for m in diff["modified"]] == [diff_id]
     assert diff["modified"][0]["changes"] == {"generation_metadata": {"changed": True}}
+
+
+def test_heavy_json_verification_across_chunks_for_live_and_snapshot_diffs(tmp_path, monkeypatch):
+    """Chunked heavy-JSON verification must work accurately across chunk boundaries for
+    both `diff_version_to_live` and `diff_versions`."""
+    monkeypatch.setattr(version_service, "_HEAVY_VERIFY_CHUNK", 2)
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("d")
+            imgs = [
+                await upload_image(env, ds["id"], f"i{i}.png", png_bytes((i * 20, i * 10, i * 5)))
+                for i in range(5)
+            ]
+            async with env.Session() as db:
+                for i, img in enumerate(imgs):
+                    row = await db.get(Image, img["id"])
+                    row.generation_metadata = {"a": i, "b": {"x": 1, "y": 2}}
+                await db.commit()
+
+                v1 = await version_service.create_snapshot(db, ds["id"], name="v1", description="")
+
+                # Reorder keys on images 0, 2, 4 (semantically unchanged) and edit values on 1, 3.
+                for i in (0, 2, 4):
+                    await db.execute(
+                        text("UPDATE images SET generation_metadata = :raw WHERE id = :id"),
+                        {"raw": f'{{"b": {{"y": 2, "x": 1}}, "a": {i}}}', "id": imgs[i]["id"]},
+                    )
+                for i in (1, 3):
+                    await db.execute(
+                        text("UPDATE images SET generation_metadata = :raw WHERE id = :id"),
+                        {"raw": f'{{"a": {i + 100}, "b": {{"x": 1, "y": 2}}}}', "id": imgs[i]["id"]},
+                    )
+                await db.commit()
+
+                live_diff = await version_service.diff_version_to_live(db, ds["id"], v1.id)
+                v2 = await version_service.create_snapshot(db, ds["id"], name="v2", description="")
+                snap_diff = await version_service.diff_versions(db, ds["id"], v1.id, v2.id)
+                return live_diff, snap_diff, {imgs[1]["id"], imgs[3]["id"]}
+
+    live_diff, snap_diff, expected_changed = run(scenario())
+    for diff in (live_diff, snap_diff):
+        assert diff["summary"] == {"added": 0, "removed": 0, "modified": 2, "unchanged": 3}
+        assert {m["image_id"] for m in diff["modified"]} == expected_changed
+        assert all(m["changes"] == {"generation_metadata": {"changed": True}} for m in diff["modified"])

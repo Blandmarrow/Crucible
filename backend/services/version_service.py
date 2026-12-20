@@ -1137,10 +1137,10 @@ def _compare_states_sync(
     states_a: dict[str, _DiffState],
     states_b: dict[str, _DiffState],
     compare_file_hash: bool,
-) -> tuple[list[dict], list[dict], list[dict], int, list[tuple[str, str, _DiffState, _DiffState]]]:
+) -> tuple[list[dict], list[dict], list[tuple[str, dict]], int, list[tuple[str, str]]]:
     """Pure-Python comparison core run on the default thread pool so large diffs never
-    block the asyncio event loop. Returns `(added, removed, modified, unchanged_count,
-    heavy_verify)` where `heavy_verify` lists `(key, field, sa, sb)` pairs whose non-NULL
+    block the asyncio event loop. Returns `(added, removed, modified_items, unchanged_count,
+    heavy_verify)` where `heavy_verify` lists `(key, field)` pairs whose non-NULL
     raw JSON digests differed and need a semantic `json.loads` check."""
     keys_a = {k for k, v in states_a.items() if v.is_present}
     keys_b = {k for k, v in states_b.items() if v.is_present}
@@ -1170,7 +1170,7 @@ def _compare_states_sync(
 
     modified_by_key: dict[str, dict] = {}
     unchanged_count = 0
-    heavy_verify: list[tuple[str, str, _DiffState, _DiffState]] = []
+    heavy_verify: list[tuple[str, str]] = []
 
     for k in common_keys:
         sa = states_a[k]
@@ -1185,7 +1185,7 @@ def _compare_states_sync(
                     if va is None or vb is None:
                         changes[field] = {"changed": True}
                     else:
-                        heavy_verify.append((k, field, sa, sb))
+                        heavy_verify.append((k, field))
                         pending_heavy = True
                 continue
             if field == "caption_text":
@@ -1268,49 +1268,63 @@ def _compare_states_sync(
     return added, removed, list(modified_by_key.items()), unchanged_count, heavy_verify
 
 
-async def _fetch_heavy_raw(
+_HEAVY_VERIFY_CHUNK = 256
+_HEAVY_FIELD_IDX = {"dino_layer_scores": 0, "generation_metadata": 1, "source_meta": 2}
+
+
+async def _fetch_heavy_raw_chunk(
     db: AsyncSession,
-    keys: set[str],
+    chunk: list[str] | tuple[str, ...],
     *,
     version_id: str | None,
-    dataset_id: str | None,
 ) -> dict[str, tuple[str | None, str | None, str | None]]:
     out: dict[str, tuple[str | None, str | None, str | None]] = {}
-    if not keys:
+    if not chunk:
         return out
     if version_id is not None:
         # Match by image_id or file_path (legacy rows without image_id).
-        for chunk in chunked(sorted(keys)):
-            rows = (await db.execute(
-                select(
-                    VersionImageState.image_id,
-                    VersionImageState.file_path,
-                    cast(VersionImageState.dino_layer_scores, Text),
-                    cast(VersionImageState.generation_metadata, Text),
-                    cast(VersionImageState.source_meta, Text),
-                ).where(
-                    VersionImageState.version_id == version_id,
-                    (VersionImageState.image_id.in_(chunk)) | (VersionImageState.file_path.in_(chunk)),
-                )
-            )).all()
-            for img_id, fpath, dls, gm, sm in rows:
-                out[img_id or fpath] = (dls, gm, sm)
+        rows = (await db.execute(
+            select(
+                VersionImageState.image_id,
+                VersionImageState.file_path,
+                cast(VersionImageState.dino_layer_scores, Text),
+                cast(VersionImageState.generation_metadata, Text),
+                cast(VersionImageState.source_meta, Text),
+            ).where(
+                VersionImageState.version_id == version_id,
+                (VersionImageState.image_id.in_(chunk)) | (VersionImageState.file_path.in_(chunk)),
+            )
+        )).all()
+        for img_id, fpath, dls, gm, sm in rows:
+            out[img_id or fpath] = (dls, gm, sm)
     else:
-        for chunk in chunked(sorted(keys)):
-            rows = (await db.execute(
-                select(
-                    Image.id,
-                    cast(Image.dino_layer_scores, Text),
-                    cast(Image.generation_metadata, Text),
-                    cast(Image.source_meta, Text),
-                ).where(Image.id.in_(chunk))
-            )).all()
-            for img_id, dls, gm, sm in rows:
-                out[img_id] = (dls, gm, sm)
+        rows = (await db.execute(
+            select(
+                Image.id,
+                cast(Image.dino_layer_scores, Text),
+                cast(Image.generation_metadata, Text),
+                cast(Image.source_meta, Text),
+            ).where(Image.id.in_(chunk))
+        )).all()
+        for img_id, dls, gm, sm in rows:
+            out[img_id] = (dls, gm, sm)
     return out
 
 
-_HEAVY_FIELD_IDX = {"dino_layer_scores": 0, "generation_metadata": 1, "source_meta": 2}
+def _verify_heavy_chunk(
+    pairs: list[tuple[str, str]],
+    raw_a: dict[str, tuple[str | None, str | None, str | None]],
+    raw_b: dict[str, tuple[str | None, str | None, str | None]],
+) -> list[tuple[str, str]]:
+    """Semantically compare one chunk of differing heavy-JSON candidates off the event loop."""
+    changed: list[tuple[str, str]] = []
+    for k, field in pairs:
+        idx = _HEAVY_FIELD_IDX[field]
+        ta = (raw_a.get(k) or (None, None, None))[idx]
+        tb = (raw_b.get(k) or (None, None, None))[idx]
+        if _parse_json_val(ta, None) != _parse_json_val(tb, None):
+            changed.append((k, field))
+    return changed
 
 
 async def _diff_state_maps(
@@ -1321,7 +1335,6 @@ async def _diff_state_maps(
     compare_file_hash: bool,
     version_id_a: str | None = None,
     version_id_b: str | None = None,
-    dataset_id_b: str | None = None,
 ) -> dict:
     """Shared comparison core for snapshot-vs-snapshot (`diff_versions`) and
     snapshot-vs-live (`diff_version_to_live`) so the two can never drift."""
@@ -1331,17 +1344,21 @@ async def _diff_state_maps(
     )
     modified_by_key = dict(mod_items)
 
-    # Confirm any candidate heavy JSON digest mismatches semantically via json.loads so
-    # harmless key-order or whitespace differences never report a false change.
+    # Confirm any candidate heavy JSON digest mismatches semantically via json.loads in
+    # bounded chunks on the thread pool so harmless key-order or whitespace differences
+    # never report a false change and bulk edits never spike RAM or stall the event loop.
     if heavy_verify:
-        cand_keys = {k for k, _, _, _ in heavy_verify}
-        raw_a = await _fetch_heavy_raw(db, cand_keys, version_id=version_id_a, dataset_id=None)
-        raw_b = await _fetch_heavy_raw(db, cand_keys, version_id=version_id_b, dataset_id=dataset_id_b)
-        for k, field, _, _ in heavy_verify:
-            idx = _HEAVY_FIELD_IDX[field]
-            ta = (raw_a.get(k) or (None, None, None))[idx]
-            tb = (raw_b.get(k) or (None, None, None))[idx]
-            if _parse_json_val(ta, None) != _parse_json_val(tb, None):
+        fields_by_key: dict[str, list[str]] = {}
+        for k, field in heavy_verify:
+            fields_by_key.setdefault(k, []).append(field)
+        for key_chunk in chunked(sorted(fields_by_key), _HEAVY_VERIFY_CHUNK):
+            raw_a = await _fetch_heavy_raw_chunk(db, key_chunk, version_id=version_id_a)
+            raw_b = await _fetch_heavy_raw_chunk(db, key_chunk, version_id=version_id_b)
+            chunk_pairs = [(k, f) for k in key_chunk for f in fields_by_key[k]]
+            changed_pairs = await loop.run_in_executor(
+                None, _verify_heavy_chunk, chunk_pairs, raw_a, raw_b,
+            )
+            for k, field in changed_pairs:
                 modified_by_key[k]["changes"][field] = {"changed": True}
 
     modified = []
@@ -1502,13 +1519,7 @@ async def _dataset_detections_by_image(db: AsyncSession, dataset_id: str) -> dic
     async for part in result.partitions(_DIFF_STREAM_PAGE):
         for row in part:
             out.setdefault(row.image_id, []).append(serialize_detection(row))
-    for dets in out.values():
-        dets.sort(key=lambda d: (
-            d["label"], d["model"], d["task"],
-            d["bbox"] or [], d["score"] if d["score"] is not None else -1.0,
-            d["mask"] or "", d["detected_at"] or "",
-        ))
-    return out
+    return {iid: canonical_detections(dets) for iid, dets in out.items()}
 
 
 async def diff_version_to_live(
@@ -1574,7 +1585,6 @@ async def diff_version_to_live(
         live_map,
         compare_file_hash=False,
         version_id_a=version_id,
-        dataset_id_b=dataset_id,
     )
 
 

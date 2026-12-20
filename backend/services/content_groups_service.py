@@ -12,8 +12,9 @@ custom groups over stored CLIP vectors, for both the Gallery filter and Health o
   vectors; Custom works from 1 vector upwards.
 - **The grouping pins its images**: `summary` reads the members still in the dataset and
   counts what changed since rather than regrouping.
-- **The filter** (`group_filter`) is a correlated EXISTS tied to the image's dataset, as
-  look-for's is, with the Typical quarters cut from the stored size and ranks.
+- **The filter** (`group_filter`) emits an uncorrelated `Image.id IN (SELECT ...)` when
+  `dataset_id` is passed (falling back to a correlated `EXISTS` otherwise), tied to the
+  image's dataset as look-for's is, with the Typical quarters cut from the stored size and ranks.
 - **Chat access (Decision 23)**: both Auto and Custom groupings are exposed to the analyst
   via `breakdown(by="content")`, a compact `numbers`-only base-context cue, and user-attached
   gallery filters (framed as CLIP-estimated, with Health findings still off). `ToolFilter`

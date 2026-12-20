@@ -29,11 +29,12 @@ def label_filter_clause(
 ) -> list:
     """Build the WHERE clauses for a label filter.
 
-    **Correlated EXISTS only, never a join.** `GET /images/count` runs the shared
-    filter builder over `select(func.count())` and `GET /images/` pages by the
-    ids it returns, so a join to `image_labels` would count a two-label image
-    twice and take two places on a page for it. Each EXISTS is index-backed on
-    `ix_image_labels_image_id`.
+    **Subqueries only, never a join.** `GET /images/count` runs the shared filter
+    builder over `select(func.count())` and `GET /images/` pages by the ids it
+    returns, so a join to `image_labels` would count a two-label image twice and
+    take two places on a page for it. `missing` uses correlated `EXISTS` on
+    `ix_image_labels_image_id`, while `label_ids` uses uncorrelated
+    `Image.id IN (SELECT ...)` on `ix_image_labels_label_id`.
 
     `match` is checked rather than falling through to "any", so a direct service
     call with a typo raises instead of quietly answering the wrong question. HTTP

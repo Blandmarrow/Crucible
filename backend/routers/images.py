@@ -391,9 +391,9 @@ def _apply_image_filters(q, f: ImageFilterParams):
         if f.detection_count_max is not None:
             q = q.where(count_expr <= f.detection_count_max)
 
-    # Labels — the second facet alongside the subfolder tree. Correlated EXISTS
-    # only (built by `label_service.label_filter_clause`), never a join: `/count`
-    # runs this same builder over `select(func.count())`, so a join to
+    # Labels — the second facet alongside the subfolder tree. Subqueries only
+    # (IN / EXISTS, built by `label_service.label_filter_clause`), never a join:
+    # `/count` runs this same builder over `select(func.count())`, so a join to
     # `image_labels` would count a two-label image twice and duplicate its row in
     # `/images/`. The license block below stays the only one that mutates the
     # FROM clause, and stays last.

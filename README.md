@@ -228,7 +228,7 @@ To shut down, click the power icon in the top-right corner of the app, or press 
 
 ### Access from other devices (LAN)
 
-By default, Crucible listens on this machine only (`127.0.0.1`). To open it from a phone, tablet, or another computer on your network, opt in:
+By default, Crucible listens on your computer only (`127.0.0.1`). To open it from a phone, tablet, or another computer on your network, opt in:
 
 | | Windows | Linux / macOS |
 |---|---|---|
@@ -239,7 +239,7 @@ By default, Crucible listens on this machine only (`127.0.0.1`). To open it from
 
 > **Crucible has no login.** With LAN access enabled, anyone who can reach that address can browse, edit, and delete your datasets, and shut the server down. Only turn it on at home or on another network you trust — never on public Wi-Fi.
 
-Browsing by IP address or by this computer's own hostname (`mypc`, `mypc.local`) works as-is. Any other hostname — such as a DNS entry or reverse proxy — must be listed in `.env` as `CRUCIBLE_ALLOWED_HOSTS=crucible.home.lan` (comma-separated). Requests naming an unknown host are refused to block DNS rebinding attacks.
+Browsing by IP address or by your computer's own hostname (`mypc`, `mypc.local`) works as-is. Any other hostname — such as a DNS entry or reverse proxy — must be listed in `.env` as `CRUCIBLE_ALLOWED_HOSTS=crucible.home.lan` (comma-separated). Requests naming an unknown host are refused to block DNS rebinding attacks.
 
 ---
 

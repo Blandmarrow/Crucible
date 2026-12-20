@@ -88,25 +88,12 @@ def order_rows(rows: list[tuple[str, bytes | None]], text_vec: np.ndarray | None
     image is in the shuffle. Pure and CPU-bound: the caller runs it off the event loop."""
     ranked: list[tuple[str, float | None]] = []
     rest: list[tuple[str, float | None]] = []
-    if text_vec is None:
-        rest = [(image_id, None) for image_id, _ in rows]
-    else:
-        vec_ids: list[str] = []
-        vec_blobs: list[bytes] = []
-        for image_id, emb in rows:
-            if emb is not None and len(emb) == VECTOR_BYTES:
-                vec_ids.append(image_id)
-                vec_blobs.append(emb)
-            else:
-                rest.append((image_id, None))
-        dim = VECTOR_BYTES // 2
-        step = 2048
-        for start in range(0, len(vec_ids), step):
-            end = min(start + step, len(vec_ids))
-            mat = np.frombuffer(b"".join(vec_blobs[start:end]), dtype=np.float16).reshape(end - start, dim)
-            scores = mat.astype(np.float32) @ text_vec
-            ranked.extend(zip(vec_ids[start:end], scores.tolist()))
-            vec_blobs[start:end] = [b""] * (end - start)
+    for image_id, emb in rows:
+        if text_vec is not None and emb is not None and len(emb) == VECTOR_BYTES:
+            vec = np.frombuffer(emb, dtype=np.float16).astype(np.float32)
+            ranked.append((image_id, float(vec @ text_vec)))
+        else:
+            rest.append((image_id, None))
     ranked.sort(key=lambda r: (-r[1], r[0]))
     rest.sort(key=lambda r: _shuffle_key(seed, r[0]))
     return ranked + rest

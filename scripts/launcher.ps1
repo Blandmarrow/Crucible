@@ -42,11 +42,20 @@ using System.IO;
 using System.Net;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace CrucibleLauncher {
+    public enum LocalPostResult {
+        Ok = 0,
+        ConnectionClosed = 1,
+        Failed = 2
+    }
+
     public class ProcessRunner {
         private Process _proc;
+        private readonly object _procLock = new object();
+        private long _generation = 0;
         public readonly ConcurrentQueue<string> Lines = new ConcurrentQueue<string>();
         public volatile bool IsRunning = false;
         public volatile int ExitCode = 0;
@@ -74,50 +83,128 @@ namespace CrucibleLauncher {
                     }
                 }
             }
-            _proc = new Process();
-            _proc.StartInfo = psi;
-            _proc.OutputDataReceived += (s, e) => { if (e.Data != null) Lines.Enqueue(e.Data); };
-            _proc.ErrorDataReceived += (s, e) => { if (e.Data != null) Lines.Enqueue(e.Data); };
+            var stdoutEof = new ManualResetEventSlim(false);
+            var stderrEof = new ManualResetEventSlim(false);
+            var proc = new Process();
+            proc.StartInfo = psi;
+            proc.OutputDataReceived += (s, e) => {
+                if (e.Data != null) Lines.Enqueue(e.Data);
+                else { try { stdoutEof.Set(); } catch { } }
+            };
+            proc.ErrorDataReceived += (s, e) => {
+                if (e.Data != null) Lines.Enqueue(e.Data);
+                else { try { stderrEof.Set(); } catch { } }
+            };
+            long gen = Interlocked.Increment(ref _generation);
+            lock (_procLock) { _proc = proc; }
             IsRunning = true;
             ExitCode = 0;
             try {
-                _proc.Start();
-                ProcessId = _proc.Id;
-                _proc.BeginOutputReadLine();
-                _proc.BeginErrorReadLine();
+                proc.Start();
+                ProcessId = proc.Id;
+                proc.BeginOutputReadLine();
+                proc.BeginErrorReadLine();
             } catch {
                 ProcessId = 0;
                 IsRunning = false;
-                try { _proc.Dispose(); } catch { }
+                lock (_procLock) { if (_proc == proc) _proc = null; }
+                try { proc.Dispose(); } catch { }
+                try { stdoutEof.Dispose(); } catch { }
+                try { stderrEof.Dispose(); } catch { }
                 throw;
             }
-            var procRef = _proc;
             Task.Run(() => {
                 try {
-                    // Parameterless WaitForExit guarantees async stdout/stderr EOF
-                    // callbacks finish before IsRunning flips to false.
-                    procRef.WaitForExit();
-                    try { ExitCode = procRef.ExitCode; } catch { ExitCode = -1; }
+                    // Wait for the OS process itself to exit first (timed WaitForExit
+                    // does not block forever on inherited stdout/stderr pipe handles).
+                    while (!proc.WaitForExit(250)) { }
+                    try { ExitCode = proc.ExitCode; } catch { ExitCode = -1; }
+                    // Drain async stdout/stderr EOF with a bounded grace so normal output
+                    // is never truncated, while a leaked child handle cannot wedge IsRunning.
+                    if (!stdoutEof.Wait(1500)) { try { proc.CancelOutputRead(); } catch { } }
+                    if (!stderrEof.Wait(1500)) { try { proc.CancelErrorRead(); } catch { } }
                 } catch {
                     ExitCode = -1;
                 } finally {
-                    ProcessId = 0;
-                    try { procRef.Dispose(); } catch { }
-                    IsRunning = false;
+                    if (Interlocked.Read(ref _generation) == gen) {
+                        ProcessId = 0;
+                    }
+                    lock (_procLock) { if (_proc == proc) _proc = null; }
+                    try { proc.Dispose(); } catch { }
+                    try { stdoutEof.Dispose(); } catch { }
+                    try { stderrEof.Dispose(); } catch { }
+                    if (Interlocked.Read(ref _generation) == gen) {
+                        IsRunning = false;
+                    }
                 }
             });
         }
 
-        public void KillTree() {
+        private void KillTreeForGeneration(long expectedGen) {
+            if (Interlocked.Read(ref _generation) != expectedGen) return;
             int pid = ProcessId;
-            if (pid <= 0) return;
-            try {
-                var killer = new ProcessStartInfo("taskkill.exe", "/PID " + pid + " /T /F");
-                killer.UseShellExecute = false;
-                killer.CreateNoWindow = true;
-                var p = Process.Start(killer);
-                if (p != null) p.WaitForExit(5000);
-            } catch { }
+            if (pid > 0 && Interlocked.Read(ref _generation) == expectedGen) {
+                try {
+                    var killer = new ProcessStartInfo("taskkill.exe", "/PID " + pid + " /T /F");
+                    killer.UseShellExecute = false;
+                    killer.CreateNoWindow = true;
+                    using (var p = Process.Start(killer)) {
+                        if (p != null) p.WaitForExit(5000);
+                    }
+                } catch { }
+            }
+            lock (_procLock) {
+                if (Interlocked.Read(ref _generation) != expectedGen) return;
+                try {
+                    if (_proc != null && !_proc.HasExited) _proc.Kill();
+                } catch { }
+            }
+        }
+
+        public void KillTree() {
+            KillTreeForGeneration(Interlocked.Read(ref _generation));
+        }
+
+        public void KillTreeAsync() {
+            long gen = Interlocked.Read(ref _generation);
+            Task.Run(() => KillTreeForGeneration(gen));
+        }
+
+        public void StopServerAsync(string shutdownUrl, int requestTimeoutMs, int graceMs) {
+            // Pure C# ThreadPool worker: PowerShell 5.1 scriptblocks have no Runspace
+            // on Task.Run threads and silently throw PSInvalidOperationException.
+            long gen = Interlocked.Read(ref _generation);
+            Task.Run(() => {
+                var res = ProbeState.PostLocalDetailed(shutdownUrl, requestTimeoutMs);
+                if (res == LocalPostResult.Ok || res == LocalPostResult.ConnectionClosed) {
+                    // On Windows, POST /api/v1/shutdown kills uvicorn with SIGTERM
+                    // (TerminateProcess), which often closes the socket before HTTP 204
+                    // flushes. Wait briefly for manage.ps1 to remove .shutdown and exit 0.
+                    int waitLimitMs = (res == LocalPostResult.Ok) ? graceMs : Math.Min(graceMs, 5000);
+                    int waitedMs = 0;
+                    while (IsRunning && Interlocked.Read(ref _generation) == gen && waitedMs < waitLimitMs) {
+                        Thread.Sleep(100);
+                        waitedMs += 100;
+                    }
+                } else if (IsRunning && Interlocked.Read(ref _generation) == gen) {
+                    Lines.Enqueue("[launcher] Server is not accepting HTTP requests yet; stopping process tree...");
+                }
+                if (IsRunning && Interlocked.Read(ref _generation) == gen) {
+                    if (res != LocalPostResult.Failed) {
+                        Lines.Enqueue("[launcher] Graceful shutdown timed out; terminating process tree...");
+                    }
+                    KillTreeForGeneration(gen);
+                }
+            });
+        }
+
+        public void RequestRestartAsync(string restartUrl, int requestTimeoutMs) {
+            Task.Run(() => {
+                var res = ProbeState.PostLocalDetailed(restartUrl, requestTimeoutMs);
+                if (res == LocalPostResult.Failed) {
+                    Lines.Enqueue("[launcher] Restart request failed (server may still be starting).");
+                }
+            });
         }
     }
 
@@ -195,19 +282,34 @@ namespace CrucibleLauncher {
             });
         }
 
-        public static bool PostLocal(string url, int timeoutMs) {
+        public static LocalPostResult PostLocalDetailed(string url, int timeoutMs) {
             try {
                 var req = (HttpWebRequest)WebRequest.Create(url);
                 req.Method = "POST";
+                req.Proxy = null;
+                req.KeepAlive = false;
                 req.ContentLength = 0;
                 req.Timeout = timeoutMs;
                 req.ReadWriteTimeout = timeoutMs;
                 using (var resp = (HttpWebResponse)req.GetResponse()) {
-                    return ((int)resp.StatusCode >= 200 && (int)resp.StatusCode < 300);
+                    return ((int)resp.StatusCode >= 200 && (int)resp.StatusCode < 300)
+                        ? LocalPostResult.Ok
+                        : LocalPostResult.Failed;
                 }
+            } catch (WebException wex) {
+                if (wex.Status == WebExceptionStatus.ReceiveFailure ||
+                    wex.Status == WebExceptionStatus.ConnectionClosed ||
+                    wex.Status == WebExceptionStatus.KeepAliveFailure) {
+                    return LocalPostResult.ConnectionClosed;
+                }
+                return LocalPostResult.Failed;
             } catch {
-                return false;
+                return LocalPostResult.Failed;
             }
+        }
+
+        public static bool PostLocal(string url, int timeoutMs) {
+            return PostLocalDetailed(url, timeoutMs) == LocalPostResult.Ok;
         }
     }
 }
@@ -1047,6 +1149,8 @@ $script:LogOpen        = $false
 $script:CurrentView    = "ready"
 $script:WasRunning     = $false
 $script:Stopping       = $false
+$script:CloseAfterStop = $false
+$script:ServerOnline   = $false
 $script:GpuApplied     = $false
 $script:ReleaseApplied = $false
 $script:UpdateAvailable = $false
@@ -1258,6 +1362,14 @@ function Start-ManageTask {
         $RunningHintText.Text = "This may take a few minutes depending on download speed. See the activity log below for progress."
     }
 
+    $script:Stopping = $false
+    $script:CloseAfterStop = $false
+    $script:ServerOnline = $false
+    $BtnOpenBrowser.IsEnabled = $true
+    $BtnStop.IsEnabled = $true
+    $BtnRestart.IsEnabled = $true
+    $BtnCancelTask.IsEnabled = $true
+
     $script:Runner.ActiveAction = $Action
     $script:WasRunning = $true
     Show-View "running"
@@ -1276,25 +1388,14 @@ function Stop-CrucibleServer {
     if (-not $script:Runner.IsRunning -or $script:Stopping) { return }
     $script:Stopping = $true
     Append-Log "[launcher] Requesting graceful shutdown..."
+    $RunningTitle.Text = "Stopping Crucible..."
+    $RunningPill.Text = "Stopping"
     $BtnStop.IsEnabled = $false
     $BtnRestart.IsEnabled = $false
+    $BtnOpenBrowser.IsEnabled = $false
     $apiHost = if ($script:ActiveBrowseHost -eq "localhost") { "127.0.0.1" } else { $script:ActiveBrowseHost }
     $url = (Format-HostUrl -HostName $apiHost -Port $script:ActivePort) + "/api/v1/shutdown"
-    $runner = $script:Runner
-    [System.Threading.Tasks.Task]::Run([Action]{
-        $ok = [CrucibleLauncher.ProbeState]::PostLocal($url, 3000)
-        if ($ok) {
-            # Give graceful shutdown up to 15s (jobs get 10s grace)
-            $waited = 0
-            while ($runner.IsRunning -and $waited -lt 75) {
-                [System.Threading.Thread]::Sleep(200)
-                $waited++
-            }
-        }
-        if ($runner.IsRunning) {
-            $runner.KillTree()
-        }
-    }) | Out-Null
+    $script:Runner.StopServerAsync($url, 3000, 15000)
 }
 
 # ---------------------------------------------------------------------------
@@ -1397,25 +1498,26 @@ $BtnOpenBrowser.Add_Click({
 $BtnRestart.Add_Click({
     if (-not $script:Runner.IsRunning -or $script:Stopping) { return }
     $BtnRestart.IsEnabled = $false
+    $RunningTitle.Text = "Restarting Crucible..."
+    $RunningPill.Text = "Restarting"
     Append-Log "[launcher] Requesting server restart..."
     $apiHost = if ($script:ActiveBrowseHost -eq "localhost") { "127.0.0.1" } else { $script:ActiveBrowseHost }
     $url = (Format-HostUrl -HostName $apiHost -Port $script:ActivePort) + "/api/v1/restart"
-    $runner = $script:Runner
-    [System.Threading.Tasks.Task]::Run([Action]{
-        $ok = [CrucibleLauncher.ProbeState]::PostLocal($url, 3000)
-        if (-not $ok) {
-            $runner.Lines.Enqueue("[launcher] Restart request failed (server may still be starting).")
-        }
-    }) | Out-Null
+    $script:Runner.RequestRestartAsync($url, 3000)
 })
 
 $BtnStop.Add_Click({ Stop-CrucibleServer })
 
 $BtnCancelTask.Add_Click({
+    if (-not $script:Runner.IsRunning -or $script:Stopping) { return }
     $ans = [System.Windows.MessageBox]::Show("Cancel the current operation?", "Crucible", "YesNo", "Question")
     if ($ans -eq "Yes") {
+        $script:Stopping = $true
+        $BtnCancelTask.IsEnabled = $false
+        $RunningTitle.Text = "Cancelling..."
+        $RunningPill.Text = "Stopping"
         Append-Log "[launcher] Cancelling task..."
-        $script:Runner.KillTree()
+        $script:Runner.KillTreeAsync()
     }
 })
 
@@ -1433,39 +1535,52 @@ $BtnDoUpdate.Add_Click({
 
 $window.Add_Closing({
     param($sender, $e)
-    if ($script:Runner.IsRunning) {
-        $msg = if ($script:Runner.ActiveAction -eq "start") {
-            "Crucible is currently running. Stop the server and close?"
-        } else {
-            "An install or update is still running. Cancel it and close?"
-        }
-        $ans = [System.Windows.MessageBox]::Show($msg, "Crucible", "YesNo", "Question")
-        if ($ans -ne "Yes") {
-            $e.Cancel = $true
+    if (-not $script:Runner.IsRunning) { return }
+
+    if ($script:CloseAfterStop) {
+        $forceAns = [System.Windows.MessageBox]::Show("Still stopping Crucible. Force close immediately?", "Crucible", "YesNo", "Warning")
+        if ($forceAns -eq "Yes") {
+            $script:Runner.KillTree()
             return
         }
-        if ($script:Runner.ActiveAction -eq "start" -and -not $script:Stopping) {
-            $script:Stopping = $true
-            $apiHost = if ($script:ActiveBrowseHost -eq "localhost") { "127.0.0.1" } else { $script:ActiveBrowseHost }
-            $url = (Format-HostUrl -HostName $apiHost -Port $script:ActivePort) + "/api/v1/shutdown"
-            $ok = [CrucibleLauncher.ProbeState]::PostLocal($url, 3000)
-            if ($ok) {
-                # Match the backend's 10s job shutdown grace (up to 15s total).
-                $w = 0
-                while ($script:Runner.IsRunning -and $w -lt 75) {
-                    Start-Sleep -Milliseconds 200
-                    $w++
-                }
-            }
-        } elseif ($script:Stopping) {
-            $w = 0
-            while ($script:Runner.IsRunning -and $w -lt 75) {
-                Start-Sleep -Milliseconds 200
-                $w++
+        $e.Cancel = $true
+        return
+    }
+
+    if ($script:Runner.ActiveAction -eq "start") {
+        if (-not $script:Stopping) {
+            $ans = [System.Windows.MessageBox]::Show("Crucible is currently running. Stop the server and close?", "Crucible", "YesNo", "Question")
+            if ($ans -ne "Yes") {
+                $e.Cancel = $true
+                return
             }
         }
-        if ($script:Runner.IsRunning) {
-            $script:Runner.KillTree()
+        # Keep the WPF UI thread responsive while the C# worker stops the server;
+        # the DispatcherTimer closes the window as soon as IsRunning becomes false.
+        $script:CloseAfterStop = $true
+        $e.Cancel = $true
+        $RunningHintText.Text = "Stopping server and closing..."
+        if (-not $script:Stopping) {
+            Stop-CrucibleServer
+        }
+    } else {
+        if (-not $script:Stopping) {
+            $ans = [System.Windows.MessageBox]::Show("An install or update is still running. Cancel it and close?", "Crucible", "YesNo", "Question")
+            if ($ans -ne "Yes") {
+                $e.Cancel = $true
+                return
+            }
+        }
+        $script:CloseAfterStop = $true
+        $e.Cancel = $true
+        $BtnCancelTask.IsEnabled = $false
+        $RunningTitle.Text = "Cancelling..."
+        $RunningPill.Text = "Stopping"
+        $RunningHintText.Text = "Cancelling task and closing..."
+        if (-not $script:Stopping) {
+            $script:Stopping = $true
+            Append-Log "[launcher] Cancelling task..."
+            $script:Runner.KillTreeAsync()
         }
     }
 })
@@ -1483,11 +1598,23 @@ $timer.Add_Tick({
         $batch.Add($line)
         if ($script:Runner.ActiveAction -eq "start") {
             if ($line -match "Application startup complete") {
-                $RunningTitle.Text = "Crucible is running"
-                $RunningPill.Text = "Online"
-                if (-not $script:Stopping) { $BtnRestart.IsEnabled = $true }
+                $script:ServerOnline = $true
+                if (-not $script:Stopping) {
+                    $RunningTitle.Text = "Crucible is running"
+                    $RunningPill.Text = "Online"
+                    $BtnRestart.IsEnabled = $true
+                }
             } elseif ($line -match "Restart request failed") {
-                if (-not $script:Stopping) { $BtnRestart.IsEnabled = $true }
+                if (-not $script:Stopping) {
+                    $BtnRestart.IsEnabled = $true
+                    if ($script:ServerOnline) {
+                        $RunningTitle.Text = "Crucible is running"
+                        $RunningPill.Text = "Online"
+                    } else {
+                        $RunningTitle.Text = "Starting Crucible..."
+                        $RunningPill.Text = "Starting"
+                    }
+                }
             }
         }
     }
@@ -1553,10 +1680,19 @@ $timer.Add_Tick({
         if ($tail.Count -gt 0) { Append-LogBatch $tail.ToArray() }
         $script:WasRunning = $false
         $script:Stopping = $false
+        $script:ServerOnline = $false
         $code = $script:Runner.ExitCode
         $act = $script:Runner.ActiveAction
+        $BtnOpenBrowser.IsEnabled = $true
         $BtnStop.IsEnabled = $true
         $BtnRestart.IsEnabled = $true
+        $BtnCancelTask.IsEnabled = $true
+
+        if ($script:CloseAfterStop) {
+            $script:CloseAfterStop = $false
+            $window.Close()
+            return
+        }
 
         $script:HasVenv = Test-VenvPresent
         $script:LocalVersion = Get-LocalVersion

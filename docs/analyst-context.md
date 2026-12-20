@@ -47,7 +47,7 @@ How tool lookups behave:
 - **Transparency**: Every lookup appears above the reply (for example, `Read captions for low_resolution`). Click it to inspect the exact data returned.
 - **Privacy rules**: The **What gets sent** toggles govern lookups too, and the dialog lists available lookups under **Enabled tools**. With **Captions** off, captions cannot be read. Text searches need both **Captions** and **File names**. Looking up an image by name or filtering by subfolder needs **File names**; filtering by label or detection needs **Tags**; filtering by a custom license needs **Sources** (built-in licenses need only **Numbers**). Single-image lookups omit disabled fields and report what was withheld. With **Sources** off, source lookups still count built-in licenses but omit source names and custom license text. When you attach a gallery filter yourself, its description is sent with your message like typed text, with a warning in the composer and **What gets sent** if it names a disabled category.
 - **Limits**: Each reply can run up to 4 lookup steps (a few calls per step), and every step counts toward token budgets.
-- **Compatibility**: Models that have not passed **Check tool support** chat without tools. Models such as Gemini 2.5 Flash, Qwen 3.8 27B, and Qwen 4 35B-A3B pass the check.
+- **Compatibility**: Models that have not passed **Check tool support** chat without tools. Models tested during development—such as Qwen 4 35B-A3B, Qwen 3.8 27B, Qwen 3.8 Flash, Gemma 4 12B, and Gemini 2.5 Flash—pass the check (see [Choosing a model](analyst-chat.md#choosing-a-model)).
 
 ### Images and filters in a reply
 

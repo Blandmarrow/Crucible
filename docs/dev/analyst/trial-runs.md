@@ -164,3 +164,37 @@ Max tokens 16,000, tool probe (2.4 s) and vision check (2.8 s) passed:
 |---|---|---|---|---|---|---|
 | Qwen 3.8 Flash (`qwen3.8-flash-next-unsloth-ud-iq4_xs`, Strata) | 4 of 4 | pass (5.5 s) | pass (22.2 s) | pass (9.1 s) | pass (10.2 s) | 56 s total; zero invented refs; called every expected tool and kept the CLIP reliability caveat |
 
+### Full 29-conversation sweep (2026-12-20)
+
+All 29 conversations (batches A–G plus the four analyst-expansion conversations), Max tokens
+16,000, every tool-call probe and vision check passed, zero invented references across all
+13 runs (377 conversations). Three passes per local model, one pass on Gemini 2.5 Flash
+(`--pause 8`, zero rate-limit errors). Local runs used Strata 0.2.28 (vision on; engine
+0.1.73 for Flash, 0.1.76 for Qwen 4) and LM Studio (`--parallel 1`).
+
+| Model | Engine & context | Passed | Short of full | Typical run |
+|---|---|---|---|---|
+| Qwen 4 35B-A3B Q8 (`qwen4-35b-a3b-ud-q8_k_xl`) | Strata, 32k | 86 of 87 (28, 29, 29) | `actions-check` 2/3 | ~49 s |
+| Qwen 3.8 27B (`qwen3.8-27b`, Q4_K_XL) | LM Studio, 32k | 85 of 87 (29, 27, 29) | `note-remove` 2/3, `settings-dismiss` 2/3 | ~205 s |
+| Qwen 3.8 Flash (`qwen3.8-flash-next-unsloth-ud-iq4_xs`) | Strata, 64k | 84 of 87 (27, 29, 28) | `actions-check` 2/3, `label-finding` 2/3, `settings-dismiss` 2/3 | ~147 s |
+| Gemma 4 12B (`google/gemma-4-12b-qat`, Q4_0) | LM Studio, 64k | 79 of 87 (28, 24, 27) | `label-images` 1/3, `view-sample` 1/3, `actions-check` 2/3, `edit-trigger` 2/3, `look-for` 2/3, `view-finding` 2/3 | ~107 s |
+| Gemini 2.5 Flash (`models/gemini-2.5-flash`) | Hosted (`--pause 8`) | 23 of 29 | `actions-caption`, `actions-check`, `label-images`, `edit-merge`, `look-for`, `context-gaps` | 128 s replies (361 s wall) |
+
+Notes from the sweep:
+- All three larger local models (Qwen 4 Q8, Qwen 3.8 27B, Qwen 3.8 Flash) passed 12 of 12 on
+  both the four vision conversations and the four expansion conversations. Both
+  `settings-dismiss` misses (Qwen 3.8 27B run 2, Qwen 3.8 Flash run 1) wrote the right
+  `dismiss short_captions` line plus an extra `add decision` line; Qwen 3.8 27B's
+  `note-remove` miss was an LM Studio HTTP 500 after an invalid `crucible-notes` tool call;
+  Qwen 3.8 Flash's `label-finding` miss labelled the exact right two images by `images:1,2`
+  rather than `short_captions`.
+- Gemma 4 12B passed 12 of 12 on the four expansion conversations. Three of its eight misses
+  were still calling the white framed square "light gray" or "gray" (`view-sample` 1/3,
+  `view-finding` 2/3); every other colour was named right in every run.
+- Gemini 2.5 Flash passed all four vision conversations and three of four expansion
+  conversations. Five of its six misses ran a lookup and then described the next step or
+  asked for confirmation in prose instead of emitting a `crucible-actions` block (in
+  `look-for` it filtered on `has_watermark` instead of proposing `look_for`); `context-gaps`
+  read the mean score from context rather than calling `breakdown(by="scores")`.
+
+

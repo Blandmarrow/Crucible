@@ -29,23 +29,28 @@ Replies support headings, lists, tables, and links. External images in markdown 
 
 Click **What gets sent** at the top of a chat to inspect the exact payload for your next message and choose which data categories the chat may share. Privacy controls, tool lookups, clickable image/filter references, context limits, and token budgets are covered in [What the Analyst Sees](analyst-context.md).
 
-## Which model to use
+## Choosing a model
 
-Any OpenAI-compatible model can chat, but models vary in how reliably they follow tool calls, format suggestions, and inspect images:
+Any OpenAI-compatible chat model—local or hosted—can be used with Analyst Chat. Models vary in how reliably they call tools, emit suggestion cards, and inspect images, so use Crucible's built-in **Check tool support** and **Check vision** buttons to test whichever model you already run. Local models down to 12B have been tested; smaller models may still work for basic chat, but have not been tested across the full feature set.
 
-| Model | Hosting | Strengths & notes |
-|---|---|---|
-| **Qwen 4 35B-A3B** (Q8 8-bit quantization) | Local (e.g., Strata local LLM server) | Strong all-around choice for planning, tool lookups, suggested actions, and image inspection. |
-| **Gemma 4 12B** (`gemma-4-12b-qat`) | Local (LM Studio) | Fast and concise; suggests only what you ask for. Occasionally asks "Would you like me to…?" before creating a card—reply yes to trigger it. For vision in LM Studio, avoid solid single-color test images (it can misname flat white or yellow); normal images with contrast work well (white is sometimes called "light gray"). |
-| **Gemini 2.5 Flash** | Hosted (OpenAI-compatible endpoint) | Reliable cloud option for chat, tool lookups, and vision. |
-| **Qwen 3.8 27B** | Local (LM Studio) | Capable local option for general chat and tool lookups. |
-
-Key setup tips:
+Setup tips that apply to any model:
 
 - **Tool support**: Labeling images from a filter or custom selection requires [tools](analyst-context.md#tools), which Crucible enables after the model passes **Check tool support**. Without tools, the analyst can only label images belonging to a Health finding.
-- **Local context window**: In LM Studio, load local models with at least a **32,000-token** context window. Up to **64,000** preserves more history in long chats—only go that high if it fits inside your GPU's VRAM, since spilling to system RAM slows every reply drastically.
-- **Max tokens for reasoning models**: Models that reason before answering spend thinking tokens out of **Max tokens**. Set a generous limit (16,000 works well for the models above).
-- **Unexpected suggestions**: A model may occasionally propose an action you did not ask for. Because nothing runs until you click **Confirm**, simply click **Reject** and continue.
+- **Local context window**: Load local models with at least a **32,000-token** context window. Up to **64,000** preserves more history in long chats—only go that high if it fits inside your GPU's VRAM, since spilling to system RAM slows every reply drastically.
+- **Max tokens for reasoning models**: Models that reason before answering spend thinking tokens out of **Max tokens**. Set a generous limit (16,000 works well for reasoning models).
+- **Unexpected or missing cards**: A model may occasionally propose an action you did not ask for—because nothing runs until you click **Confirm**, simply click **Reject** and continue. Conversely, if a model describes an action or asks *"Would you like me to…?"* instead of showing a card, reply yes to trigger it.
+
+### Models tested during development
+
+The models below were tested against Crucible's automated chat suite (covering tool lookups, note and setting proposals, suggested actions, Look For, and image inspection). This is **not** a required or exhaustive list—other current local and hosted models of comparable capability should work as well.
+
+| Model | Tested with | Observed notes |
+|---|---|---|
+| **Qwen 4 35B-A3B** (Q8 8-bit quantization) | Local (Strata, 32k context) | Passed tool, action, and vision checks consistently across repeated runs. |
+| **Qwen 3.8 27B** (Q4_K_XL) | Local (LM Studio, 32k context) | Passed tool, action, and vision checks consistently across repeated runs. |
+| **Qwen 3.8 Flash** (IQ4_XS) | Local (Strata, 64k context) | Passed tool, action, and vision checks consistently across repeated runs. |
+| **Gemma 4 12B** (`gemma-4-12b-qat`) | Local (LM Studio, 64k context) | Smallest local model tested. Concise replies; occasionally asks *"Would you like me to…?"* before creating an action card (reply yes to trigger it). Handles normal dataset photos well, though it sometimes labels bright white as light gray. |
+| **Gemini 2.5 Flash** | Hosted (OpenAI-compatible endpoint) | Passed tool and vision checks. Occasionally describes an action or asks to confirm in text rather than emitting a card—reply to prompt the card. |
 
 ## Showing the analyst images
 

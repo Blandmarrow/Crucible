@@ -13,6 +13,7 @@ import { apiErrorDetail } from "../../utils/apiError";
 import { formatDuration } from "../../utils/duration";
 import { VIDEO_STRIP_COLLAPSED_KEY } from "../../constants/storage";
 import { clearPersisted, datasetScopedKey } from "../../utils/persistentState";
+import { hasOpenModal, isInOverlay, isTextEntryTarget } from "../../utils/keyboard";
 import ConfirmDialog from "../common/ConfirmDialog";
 import ExtractFramesModal from "../video/ExtractFramesModal";
 import GalleryCheckbox from "./GalleryCheckbox";
@@ -157,15 +158,10 @@ export default function VideoStrip({ datasetId }: { datasetId: string | undefine
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "Delete") return;
       if (paneCtx && paneCtx.paneId !== activePaneId) return;
-      if (showExtract || showDeleteConfirm) return;
+      if (showExtract || showDeleteConfirm || hasOpenModal()) return;
       if (imageSelectionCount > 0) return;
-      const target = e.target as HTMLElement;
       // Inside a menu or a panel (the filter row's Filters, Add images), as SelectionToolbar.
-      if (target.closest?.('[role="menu"], [role="dialog"]')) return;
-      if (
-        target.tagName === "INPUT" || target.tagName === "TEXTAREA" ||
-        target.tagName === "SELECT" || target.tagName === "VIDEO" || target.isContentEditable
-      ) return;
+      if (isInOverlay(e) || isTextEntryTarget(e, { includeVideo: true })) return;
       e.preventDefault();
       setShowDeleteConfirm(true);
     };

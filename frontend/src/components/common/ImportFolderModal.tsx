@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState, type KeyboardEvent } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import toast from "react-hot-toast";
 import type { Dataset } from "../../types";
@@ -32,11 +32,23 @@ export default function ImportFolderModal({ datasets, initialDatasetId, onClose 
   const [provenance, setProvenance] = useState<DatasetProvenance>(EMPTY_PROVENANCE);
   const [dirPickerOpen, setDirPickerOpen] = useState(false);
   const [showSubfolders, setShowSubfolders] = useState(false);
+  const subfolderTriggerRef = useRef<HTMLButtonElement>(null);
 
   const target = datasets.find((d) => d.id === targetId) ?? null;
 
   // closeOnBackdrop: this modal already closed on an overlay click.
   const { overlayProps, panelProps } = useModalBehavior({ onClose, label: "Import from folder", closeOnBackdrop: true });
+
+  const handlePanelKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === "Escape" && showSubfolders && !preserveStructure) {
+      e.preventDefault();
+      e.stopPropagation();
+      setShowSubfolders(false);
+      subfolderTriggerRef.current?.focus();
+      return;
+    }
+    panelProps.onKeyDown(e);
+  };
 
   // Existing logical subfolders of the target dataset, for the subfolder "Browse" picker.
   const { data: subfolders = [] } = useQuery({
@@ -69,7 +81,12 @@ export default function ImportFolderModal({ datasets, initialDatasetId, onClose 
   return (
     <>
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" {...overlayProps}>
-      <div className="card p-5" style={{ width: 460, maxWidth: "92vw", maxHeight: "90vh", overflowY: "auto" }} {...panelProps}>
+      <div
+        className="card p-5"
+        style={{ width: 460, maxWidth: "92vw", maxHeight: "90vh", overflowY: "auto" }}
+        {...panelProps}
+        onKeyDown={handlePanelKeyDown}
+      >
         <h3 style={{ fontSize: 15, fontWeight: 600, marginBottom: 14 }}>Import from folder</h3>
         <div style={{ marginBottom: 14 }}>
           <label className="label">Dataset</label>
@@ -100,7 +117,17 @@ export default function ImportFolderModal({ datasets, initialDatasetId, onClose 
           </div>
           <div style={{ marginBottom: 14 }}>
             <label className="label">Target subfolder <span style={{ fontWeight: 400, color: "var(--fg-mute)", fontSize: 11 }}>(optional)</span></label>
-            <div style={{ display: "flex", gap: 8, position: "relative" }}>
+            <div
+              style={{ display: "flex", gap: 8, position: "relative" }}
+              onKeyDown={(e) => {
+                if (e.key === "Escape" && showSubfolders && !preserveStructure) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setShowSubfolders(false);
+                  subfolderTriggerRef.current?.focus();
+                }
+              }}
+            >
               <input
                 className="input"
                 placeholder="e.g. characters (leave blank for root)"
@@ -109,7 +136,16 @@ export default function ImportFolderModal({ datasets, initialDatasetId, onClose 
                 disabled={preserveStructure}
                 style={{ flex: 1, opacity: preserveStructure ? 0.5 : 1 }}
               />
-              <button className="btn" disabled={preserveStructure} onClick={() => setShowSubfolders((v) => !v)}>Browse…</button>
+              <button
+                ref={subfolderTriggerRef}
+                type="button"
+                className="btn"
+                disabled={preserveStructure}
+                aria-expanded={showSubfolders && !preserveStructure}
+                onClick={() => setShowSubfolders((v) => !v)}
+              >
+                Browse…
+              </button>
               {showSubfolders && !preserveStructure && (
                 <>
                   <div onClick={() => setShowSubfolders(false)} style={{ position: "fixed", inset: 0, zIndex: 1 }} />
@@ -152,7 +188,13 @@ export default function ImportFolderModal({ datasets, initialDatasetId, onClose 
               type="checkbox"
               className="checkbox"
               checked={preserveStructure}
-              onChange={(e) => { setPreserveStructure(e.target.checked); if (e.target.checked) setSubfolder(""); }}
+              onChange={(e) => {
+                setPreserveStructure(e.target.checked);
+                if (e.target.checked) {
+                  setSubfolder("");
+                  setShowSubfolders(false);
+                }
+              }}
             />
             <span style={{ fontSize: 13 }}>Preserve source folder structure</span>
           </label>

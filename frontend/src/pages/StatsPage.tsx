@@ -18,7 +18,9 @@ import { useJobStore } from "../store/jobStore";
 import { STATS_FILTERS_PREFIX } from "../constants/storage";
 import { loadPersisted, datasetScopedKey } from "../utils/persistentState";
 import { useDebouncedPersist } from "../hooks/useDebouncedPersist";
+import { useModalBehavior } from "../hooks/useModalBehavior";
 import { safeFilename, triggerDownload } from "../utils/download";
+import { isSelfActivationKey } from "../utils/keyboard";
 
 const LIVE_STATS_JOB_TYPES = new Set(["caption", "caption_pipeline", "quality_score", "detection", "run_gate"]);
 
@@ -510,17 +512,17 @@ function SettingsDrawer({
   onReset: () => void;
   onClose: () => void;
 }) {
-  useEffect(() => {
-    const handler = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
-    window.addEventListener("keydown", handler);
-    return () => window.removeEventListener("keydown", handler);
-  }, [onClose]);
+  const { overlayProps, panelProps } = useModalBehavior({
+    onClose,
+    label: "Display settings",
+    closeOnBackdrop: true,
+  });
 
   return (
     <>
-      <div onClick={onClose} style={{ position: "fixed", inset: 0, zIndex: 55, background: "rgba(0,0,0,.35)" }} />
+      <div {...overlayProps} style={{ position: "fixed", inset: 0, zIndex: 55, background: "rgba(0,0,0,.35)" }} />
       <div
-        onClick={(e) => e.stopPropagation()}
+        {...panelProps}
         style={{
           position: "fixed", top: 0, right: 0, bottom: 0, zIndex: 56,
           width: 280, background: "var(--surface-1)",
@@ -531,7 +533,7 @@ function SettingsDrawer({
       >
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "14px 16px", borderBottom: "1px solid var(--line)", flexShrink: 0 }}>
           <span style={{ fontSize: 13, fontWeight: 600 }}>Display settings</span>
-          <button className="icon-btn" onClick={onClose}><X size={15} /></button>
+          <button className="icon-btn" aria-label="Close display settings" onClick={onClose}><X size={15} /></button>
         </div>
         <div style={{ flex: 1, overflowY: "auto", padding: "10px 0" }}>
           {STATS_CONFIG.map((cat) => {
@@ -645,15 +647,28 @@ function CssHist({ entries, onBarClick }: { entries: ChartEntry[]; onBarClick?: 
   return (
     <>
       <div className="hist" style={{ "--cols": cols, gridTemplateRows: "1fr" } as React.CSSProperties}>
-        {entries.map((e) => (
-          <div
-            key={e.name}
-            className="hist-bar"
-            style={{ height: `${Math.max(5, Math.round((e.count / max) * 100))}%` }}
-            title={`${e.name}: ${e.count.toLocaleString()}`}
-            onClick={() => e.filter && onBarClick?.(e)}
-          />
-        ))}
+        {entries.map((e) => {
+          const clickable = Boolean(e.filter && onBarClick);
+          const ariaLabel = `${e.name}: ${e.count.toLocaleString()} image${e.count === 1 ? "" : "s"}`;
+          return (
+            <div
+              key={e.name}
+              className="hist-bar"
+              style={{ height: `${Math.max(5, Math.round((e.count / max) * 100))}%` }}
+              title={`${e.name}: ${e.count.toLocaleString()}`}
+              role={clickable ? "button" : undefined}
+              tabIndex={clickable ? 0 : undefined}
+              aria-label={clickable ? ariaLabel : undefined}
+              onClick={clickable ? () => onBarClick?.(e) : undefined}
+              onKeyDown={clickable ? (ev) => {
+                if (isSelfActivationKey(ev)) {
+                  ev.preventDefault();
+                  onBarClick?.(e);
+                }
+              } : undefined}
+            />
+          );
+        })}
       </div>
       <div className="hist-axis" style={{ "--cols": cols } as React.CSSProperties}>
         {entries.map((e) => <span key={e.name}>{e.name}</span>)}
@@ -1273,8 +1288,22 @@ export default function StatsPage() {
                 <div style={{ padding: "8px 14px 14px", display: "flex", flexDirection: "column", gap: 6 }}>
                   {FLAG_DEFS.map(({ key, flag, label, cls, icon }) => {
                     const n = stats.quality_flag_counts[key] ?? 0;
+                    const clickable = n > 0;
                     return (
-                      <div key={key} className="flag-card" onClick={() => n > 0 && openFlag(flag, `${label} images`)} style={{ opacity: n === 0 ? 0.45 : 1, cursor: n === 0 ? "default" : "pointer" }}>
+                      <div
+                        key={key}
+                        className="flag-card"
+                        role={clickable ? "button" : undefined}
+                        tabIndex={clickable ? 0 : undefined}
+                        onClick={clickable ? () => openFlag(flag, `${label} images`) : undefined}
+                        onKeyDown={clickable ? (e) => {
+                          if (isSelfActivationKey(e)) {
+                            e.preventDefault();
+                            openFlag(flag, `${label} images`);
+                          }
+                        } : undefined}
+                        style={{ opacity: n === 0 ? 0.45 : 1, cursor: n === 0 ? "default" : "pointer" }}
+                      >
                         <div className={`fc-icon ${cls}`}>
                           <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6">{icon}</svg>
                         </div>
@@ -1324,18 +1353,25 @@ export default function StatsPage() {
                     {licenseRows.map(({ id, count }) => {
                       const info = licenseInfo(id);
                       const pct = stats.image_count > 0 ? (count / stats.image_count) * 100 : 0;
+                      const openLicense = () =>
+                        setPanelFilter({
+                          title: id ? `${info.label} images` : "Images with no license",
+                          params: id
+                            ? { license_filter: JSON.stringify([id]) }
+                            : { license_missing: true },
+                        });
                       return (
                         <tr
                           key={id || "__none__"}
+                          tabIndex={0}
                           style={{ borderBottom: "1px solid var(--line)", cursor: "pointer" }}
-                          onClick={() =>
-                            setPanelFilter({
-                              title: id ? `${info.label} images` : "Images with no license",
-                              params: id
-                                ? { license_filter: JSON.stringify([id]) }
-                                : { license_missing: true },
-                            })
-                          }
+                          onClick={openLicense}
+                          onKeyDown={(e) => {
+                            if (isSelfActivationKey(e)) {
+                              e.preventDefault();
+                              openLicense();
+                            }
+                          }}
                         >
                           <td style={{ padding: "8px" }}>
                             <LicenseBadge value={id} />

@@ -28,6 +28,7 @@ Tailwind CSS v3 with two themes, dark (the default) and light (§ Two themes bel
 | `.nav-section`, `.nav-tail` | Sidebar section header and count badge |
 | `.tabs`, `.tab` | Tab bar with accent underline active state. **Wraps** (`flex-wrap: wrap`) — Settings carries nine tabs and Bulk Edit eight, and either strip spilled past its own underline in a split pane. A page whose tab strip has grown wants its `maxWidth` checked too: Settings sits at 980 and Bulk Edit at 900 for exactly that reason, and anything beside the strip (Bulk Edit's *Reset to defaults*) belongs in the page header, not next to two rows of tabs |
 | `.dialog-bg`, `.dialog` | Fixed full-screen dimmer (z-index 60) + centered modal panel (max-width 420px). Used by the Datasets page's modals (`components/datasets/`); `ConfirmDialog` predates these and uses its own Tailwind utilities instead |
+| `.kbd`, `.focus-inset` | Monospace keycap pill (used by `ABView` and `KeyboardShortcutsModal`) and inset `:focus-visible` ring helper (`outline-offset: -2px`) for `overflow: hidden` rows. Global focus rings use `--focus-ring` (`docs/dev/keyboard.md`) |
 | `.ds-flash` | 2s accent `box-shadow` pulse marking a newly created dataset (`box-shadow`, not `border`, so nothing reflows) |
 
 ### Two themes
@@ -106,16 +107,7 @@ Adopted by every extracted modal in `common/`, `gallery/`, `versioning/`, `comfy
 
 **`ModalShell`** (`frontend/src/components/common/ModalShell.tsx`) is the answer for a dialog written inline in a long-lived parent. The hook has to mount with the dialog — called in a parent that stays mounted, it traps focus for as long as the parent lives — which used to mean extracting a component first, and is why those overlays stayed bare. `ModalShell` *is* that component: it calls the hook and renders the overlay and panel, so the inline JSX wraps in it and keeps all its state in the parent. Props are `label`, `onClose`, `closeOnBackdrop`, `overlayClassName`/`className`/`style`, `children`. It adds no visuals, so each call site passes its classes and keeps its z-index tier: the defaults are `.dialog-bg`/`.dialog` (z-index 60), and `SelectionToolbar` passes its `TOOLBAR_OVERLAY` (`z-50`, `ConfirmDialog`'s tier — the toolbar's `anyModalOpen` Delete-key guard keeps the two from stacking). `onClose` must do what the dialog's Cancel does: the Datasets page's dialogs (`components/datasets/`) discard the draft by unmounting, as Cancel does, and the toolbar's five job dialogs (upscale, LUT, crop, remove-WM, thumbnails) ignore Escape while their form reports a running job through `onRunningChange` — the same moment those forms disable Cancel, since closing unmounts the watcher that reports the result. Its users are the Datasets page's five dialogs in `components/datasets/` and `SelectionToolbar`'s ten (GPT-029), each named after its heading, with labels bound to inputs by `useId()` + `htmlFor`.
 
-**Still bare** — a fixed overlay with no dialog role, no focus trap and either no Escape or a hand-rolled one. Each wants `ModalShell` (inline) or the hook (already its own component):
-
-- `ImageDetailPage`: the Run Detection, Crop to Detection and Remove Watermark modals (inline).
-- `GalleryPage`: the generation-metadata modal (inline; closes on backdrop).
-- `FileBrowserPage`: `ImportModal`, `MkdirModal`, `DeleteConfirm` (already components).
-- `StatsPage`: `SettingsDrawer` (a component with a hand-rolled `window` Escape).
-- `components/common/FilteredImagesModal.tsx`: `FilteredImagesModal` and its `ImageLightbox`, each with a hand-rolled `window` Escape; moved out of `StatsPage` as they were, since the Health page opens them too.
-- `ComfyDefaultsStrip`'s run-default editor and `ComfyRowsTable`'s bulk column edit (inline; close on backdrop). `ComfyPage`'s paste-prompts modal moved onto `ModalShell` in M6 §8d.
-
-Not dialogs, and correctly without the hook: `TopBar`'s full-screen restart overlay, and `ImportFolderModal`'s transparent click-catcher behind its subfolder dropdown.
+**All app modals now use `useModalBehavior` or `ModalShell`** (the last 12 bare overlays — `ImageDetailPage`'s detection/crop/inpaint modals, `GalleryPage`'s generation-metadata modal, `FileBrowserPage`'s `ImportModal`/`MkdirModal`/`DeleteConfirm`, `StatsPage`'s `SettingsDrawer`, `FilteredImagesModal` + `ImageLightbox`, and `ComfyDefaultsStrip`/`ComfyRowsTable`'s inline editors — were migrated in the keyboard navigation work, `docs/dev/keyboard.md`). Not dialogs, and correctly without the hook: `TopBar`'s full-screen restart overlay, and `ImportFolderModal`'s transparent click-catcher behind its subfolder dropdown (which intercepts `Escape` to close only the dropdown).
 
 ### CSS hist bars
 

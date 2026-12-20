@@ -14,6 +14,9 @@ import InpaintForm from "../inpaint/InpaintForm";
 import RegenerateThumbnailsForm from "../image/RegenerateThumbnailsForm";
 import ReextractFramesModal from "../video/ReextractFramesModal";
 import { useSelectionStore } from "../../store/selectionStore";
+import { usePaneContext } from "../../contexts/PaneContext";
+import { usePaneStore } from "../../store/paneStore";
+import { hasOpenModal, isInOverlay, isSelfActivationKey, isTextEntryTarget } from "../../utils/keyboard";
 import { useJobStore } from "../../store/jobStore";
 import { apiErrorDetail } from "../../utils/apiError";
 import { imagesApi, keptImagesMessage, type ProvenanceEdit } from "../../api/images";
@@ -593,23 +596,24 @@ export default function SelectionToolbar({ datasetId, subfolders = [], onContent
   // handler's text-field check does not skip.
   const anyModalOpen = showCaption || showCheck || showScore || showDetect || showBulkEdit || showUpscale || showLut || showCropDetect || showInpaint || showReextract || showThumbnails || showMoveSubfolder || showMoveDataset || showCopyDataset || showProvenance || showLabels || showDeleteConfirm || showCustomize || showContentExamples;
 
+  const paneCtx = usePaneContext();
+  const activePaneId = usePaneStore((s) => s.activePaneId);
+
   useEffect(() => {
     if (count === 0) return;
     function onKeyDown(e: KeyboardEvent) {
       if (e.key !== "Delete") return;
-      const target = e.target as HTMLElement;
+      if (paneCtx && paneCtx.paneId !== activePaneId) return;
       // A press inside an open menu (the bar's More) or panel (the filter row's Filters
-      // and Add images) is not a request to delete: the confirm would open under it,
-      // and the first Escape close only the menu.
-      if (target.closest?.('[role="menu"], [role="dialog"]')) return;
-      if (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable) return;
+      // and Add images), or while any modal is open, is not a request to delete.
+      if (isInOverlay(e) || hasOpenModal() || isTextEntryTarget(e)) return;
       if (anyModalOpen) return;
       e.preventDefault();
       setShowDeleteConfirm(true);
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [count, anyModalOpen]);
+  }, [count, anyModalOpen, paneCtx, activePaneId]);
 
   // ── The bar's actions ────────────────────────────────────────────────────────
   // One table, so an action renders the same whether it lands on the bar or in More.
@@ -941,57 +945,81 @@ export default function SelectionToolbar({ datasetId, subfolders = [], onContent
             {!modelsData && (
               <p className="text-sm text-fg-dim">Loading models…</p>
             )}
-            {localModels.map(m => (
-              <div
-                key={m.id}
-                className={`flex items-center gap-3 p-2.5 rounded border cursor-pointer transition-colors text-sm ${
-                  captionModel === m.id ? "border-accent bg-accent/10" : "border-line-2 hover:border-fg-dim"
-                }`}
-                onClick={() => { setCaptionModel(m.id); setCaptionStyle("detailed"); setCaptionProviderModel(""); }}
-              >
-                <div className="flex-1 min-w-0">
-                  <div>{m.name}</div>
-                  <div className="text-xs text-fg-dim">{m.description}</div>
+            {localModels.map(m => {
+              const isSelected = captionModel === m.id;
+              const select = () => { setCaptionModel(m.id); setCaptionStyle("detailed"); setCaptionProviderModel(""); };
+              return (
+                <div
+                  key={m.id}
+                  role="button"
+                  aria-pressed={isSelected}
+                  tabIndex={0}
+                  className={`flex items-center gap-3 p-2.5 rounded border cursor-pointer transition-colors text-sm ${
+                    isSelected ? "border-accent bg-accent/10" : "border-line-2 hover:border-fg-dim"
+                  }`}
+                  onClick={select}
+                  onKeyDown={(e) => { if (isSelfActivationKey(e)) { e.preventDefault(); select(); } }}
+                >
+                  <div className="flex-1 min-w-0">
+                    <div>{m.name}</div>
+                    <div className="text-xs text-fg-dim">{m.description}</div>
+                  </div>
+                  <span className="text-xs text-fg-dim">{m.vram_mb / 1024}GB</span>
+                  {m.loaded && <span className="badge-green">Loaded</span>}
                 </div>
-                <span className="text-xs text-fg-dim">{m.vram_mb / 1024}GB</span>
-                {m.loaded && <span className="badge-green">Loaded</span>}
-              </div>
-            ))}
+              );
+            })}
             {ollamaModels.length > 0 && (
               <>
                 <p className="text-xs text-fg-dim pt-1">Ollama</p>
-                {ollamaModels.map(m => (
-                  <div
-                    key={m.id}
-                    className={`flex items-center gap-3 p-2.5 rounded border cursor-pointer transition-colors text-sm ${
-                      captionModel === m.id ? "border-accent bg-accent/10" : "border-line-2 hover:border-fg-dim"
-                    }`}
-                    onClick={() => { setCaptionModel(m.id); setCaptionStyle("detailed"); setCaptionProviderModel(""); }}
-                  >
-                    <div className="flex-1">{m.name}</div>
-                    {m.size_mb > 0 && <span className="text-xs text-fg-dim">{(m.size_mb / 1024).toFixed(1)}GB</span>}
-                  </div>
-                ))}
+                {ollamaModels.map(m => {
+                  const isSelected = captionModel === m.id;
+                  const select = () => { setCaptionModel(m.id); setCaptionStyle("detailed"); setCaptionProviderModel(""); };
+                  return (
+                    <div
+                      key={m.id}
+                      role="button"
+                      aria-pressed={isSelected}
+                      tabIndex={0}
+                      className={`flex items-center gap-3 p-2.5 rounded border cursor-pointer transition-colors text-sm ${
+                        isSelected ? "border-accent bg-accent/10" : "border-line-2 hover:border-fg-dim"
+                      }`}
+                      onClick={select}
+                      onKeyDown={(e) => { if (isSelfActivationKey(e)) { e.preventDefault(); select(); } }}
+                    >
+                      <div className="flex-1">{m.name}</div>
+                      {m.size_mb > 0 && <span className="text-xs text-fg-dim">{(m.size_mb / 1024).toFixed(1)}GB</span>}
+                    </div>
+                  );
+                })}
               </>
             )}
             {wd14Models.length > 0 && (
               <>
                 <p className="text-xs text-fg-dim pt-1">Tagger</p>
-                {wd14Models.map(m => (
-                  <div
-                    key={m.id}
-                    className={`flex items-center gap-3 p-2.5 rounded border cursor-pointer transition-colors text-sm ${
-                      captionModel === m.id ? "border-accent bg-accent/10" : "border-line-2 hover:border-fg-dim"
-                    }`}
-                    onClick={() => { setCaptionModel(m.id); setCaptionStyle("detailed"); setCaptionProviderModel(""); }}
-                  >
-                    <div className="flex-1 min-w-0">
-                      <div>{m.name}</div>
-                      <div className="text-xs text-fg-dim">{m.description}</div>
+                {wd14Models.map(m => {
+                  const isSelected = captionModel === m.id;
+                  const select = () => { setCaptionModel(m.id); setCaptionStyle("detailed"); setCaptionProviderModel(""); };
+                  return (
+                    <div
+                      key={m.id}
+                      role="button"
+                      aria-pressed={isSelected}
+                      tabIndex={0}
+                      className={`flex items-center gap-3 p-2.5 rounded border cursor-pointer transition-colors text-sm ${
+                        isSelected ? "border-accent bg-accent/10" : "border-line-2 hover:border-fg-dim"
+                      }`}
+                      onClick={select}
+                      onKeyDown={(e) => { if (isSelfActivationKey(e)) { e.preventDefault(); select(); } }}
+                    >
+                      <div className="flex-1 min-w-0">
+                        <div>{m.name}</div>
+                        <div className="text-xs text-fg-dim">{m.description}</div>
+                      </div>
+                      {m.ram_mb > 0 && <span className="text-xs text-fg-dim">{(m.ram_mb / 1024).toFixed(1)} GB</span>}
                     </div>
-                    {m.ram_mb > 0 && <span className="text-xs text-fg-dim">{(m.ram_mb / 1024).toFixed(1)} GB</span>}
-                  </div>
-                ))}
+                  );
+                })}
               </>
             )}
             {providers.filter(p => !p.is_remote).length > 0 && (
@@ -1000,13 +1028,18 @@ export default function SelectionToolbar({ datasetId, subfolders = [], onContent
                 {providers.filter(p => !p.is_remote).map(p => {
                   const baseId = `openai_compat:${p.id}`;
                   const isSelected = captionModel.startsWith(baseId);
+                  const select = () => { setCaptionModel(baseId); setCaptionProviderModel(p.default_model); };
                   return (
                     <div key={p.id}>
                       <div
+                        role="button"
+                        aria-pressed={isSelected}
+                        tabIndex={0}
                         className={`flex items-center gap-3 p-2.5 rounded border cursor-pointer transition-colors text-sm ${
                           isSelected ? "border-accent bg-accent/10" : "border-line-2 hover:border-fg-dim"
                         }`}
-                        onClick={() => { setCaptionModel(baseId); setCaptionProviderModel(p.default_model); }}
+                        onClick={select}
+                        onKeyDown={(e) => { if (isSelfActivationKey(e)) { e.preventDefault(); select(); } }}
                       >
                         <div className="flex-1">{p.name}</div>
                         <span className="text-xs text-fg-dim truncate max-w-[120px]">{p.base_url}</span>
@@ -1033,13 +1066,18 @@ export default function SelectionToolbar({ datasetId, subfolders = [], onContent
                 {providers.filter(p => p.is_remote).map(p => {
                   const baseId = `openai_compat:${p.id}`;
                   const isSelected = captionModel.startsWith(baseId);
+                  const select = () => { setCaptionModel(baseId); setCaptionProviderModel(p.default_model); };
                   return (
                     <div key={p.id}>
                       <div
+                        role="button"
+                        aria-pressed={isSelected}
+                        tabIndex={0}
                         className={`flex items-center gap-3 p-2.5 rounded border cursor-pointer transition-colors text-sm ${
                           isSelected ? "border-accent bg-accent/10" : "border-line-2 hover:border-fg-dim"
                         }`}
-                        onClick={() => { setCaptionModel(baseId); setCaptionProviderModel(p.default_model); }}
+                        onClick={select}
+                        onKeyDown={(e) => { if (isSelfActivationKey(e)) { e.preventDefault(); select(); } }}
                       >
                         <div className="flex-1">{p.name}</div>
                         <span className="text-xs text-fg-dim truncate max-w-[120px]">{p.base_url}</span>

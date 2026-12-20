@@ -22,6 +22,7 @@ Available from: the **Gallery** item on any dataset page.
 - **Select all across pages** — **Select all** selects every image matching your current filters across all pages without leaving your page; open the **⌄** menu beside it for *This page only*. Selections are additive across pages and subfolders until you click **Deselect all** or clear the selection bar. Very large selections cap at 20,000 images with a notice rather than silently truncating.
 - **Full-page prompt** — If you select every image on the current page manually or via *This page only*, a banner above the grid offers the rest: *All 50 on this page selected — **Select all 1,240 matching filters***.
 - **Pagination** — The footer bar shows your position and total matches (*Page 3 of 25 · 1,240 images*).
+- **Keyboard navigation** — Move across tiles with arrow keys (`Home`/`End`, `PageUp`/`PageDown`), toggle selection with `Space`, range-select with `Shift+Arrows`, select the current page with `Ctrl+A`, and press `Enter` to open [Image Detail](image-detail.md). Press `?` for all [Keyboard Shortcuts](keyboard-shortcuts.md).
 
 ### The selection bar
 

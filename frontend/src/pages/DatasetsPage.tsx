@@ -37,6 +37,7 @@ import {
 } from "../utils/onboarding";
 import { useJobStore } from "../store/jobStore";
 import { invalidateDatasetContentScope, DECLARED_CATEGORIES_QUERY_KEY } from "../constants/queryKeys";
+import { isSelfActivationKey } from "../utils/keyboard";
 
 /**
  * Dataset-level license badge — the default that images inherit when their own
@@ -543,8 +544,19 @@ export default function DatasetsPage() {
   const datasetElementProps = (ds: Dataset): DatasetElementProps => ({
     "data-dataset-id": ds.id,
     draggable: hasAnyCategory,
+    tabIndex: 0,
+    // `role="group"` (not "button"): a button role marks descendants presentational
+    // in ARIA, which would hide the card's `<h3>` heading and 6 nested action buttons.
+    role: "group",
+    "aria-label": `Open dataset ${ds.name}`,
     // Pane-aware navigation: must stay go(), not useNavigate — see docs/dev/panes-routing.md
     onClick: () => go(`/datasets/${ds.id}/gallery`, { page: "gallery", datasetId: ds.id }),
+    onKeyDown: (e) => {
+      if (isSelfActivationKey(e)) {
+        e.preventDefault();
+        go(`/datasets/${ds.id}/gallery`, { page: "gallery", datasetId: ds.id });
+      }
+    },
     onDragStart: (e) => {
       setDraggingDatasetId(ds.id);
       e.dataTransfer.setData("dataset-id", ds.id);
@@ -893,7 +905,16 @@ export default function DatasetsPage() {
           {/* Left: folder icon + name/input + badge + chevron — all clickable for toggle */}
           <div
             style={{ display: "flex", alignItems: "center", gap: 8, cursor: isRenaming ? "default" : "pointer", userSelect: "none", flex: 1, minWidth: 0 }}
+            tabIndex={isRenaming ? undefined : 0}
+            role={isRenaming ? undefined : "button"}
+            aria-expanded={isRenaming ? undefined : !collapsed}
             onClick={() => { if (!isRenaming) toggleCategory(cat); }}
+            onKeyDown={(e) => {
+              if (!isRenaming && isSelfActivationKey(e)) {
+                e.preventDefault();
+                toggleCategory(cat);
+              }
+            }}
           >
             <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke={muted ? "var(--fg-mute)" : "var(--fg-dim)"} strokeWidth="1.4" style={{ flexShrink: 0 }}>
               <path d="M2.5 3.5h4l1.5 2h5.5v7h-11v-9z"/>
@@ -1326,10 +1347,14 @@ export default function DatasetsPage() {
       {/* Hover reveals for card/row actions, category actions, and rail rows.
           Kept local (not index.css) alongside the inline-style convention on this page. */}
       <style>{`
-        .ds-card-wrapper:hover .ds-row-actions { opacity: 1 !important; }
-        .ds-list-row:hover .ds-row-actions { opacity: 1 !important; }
-        .ds-list-row:hover { border-color: var(--line-2) !important; }
-        .ds-cat-header:hover .ds-cat-actions { opacity: 1 !important; }
+        .ds-card-wrapper:hover .ds-row-actions,
+        .ds-card-wrapper:focus-within .ds-row-actions { opacity: 1 !important; }
+        .ds-list-row:hover .ds-row-actions,
+        .ds-list-row:focus-within .ds-row-actions { opacity: 1 !important; }
+        .ds-list-row:hover,
+        .ds-list-row:focus-within { border-color: var(--line-2) !important; }
+        .ds-cat-header:hover .ds-cat-actions,
+        .ds-cat-header:focus-within .ds-cat-actions { opacity: 1 !important; }
         .ds-rail-row:hover { background: var(--surface-2); }
         .ds-rail-row:hover .ds-rail-count { color: var(--fg); }
       `}</style>

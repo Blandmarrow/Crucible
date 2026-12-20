@@ -1,6 +1,10 @@
 import { useState, useCallback, useEffect, useRef, useMemo, type CSSProperties, type ReactNode } from "react";
 import { ArrowRightFromLine, Copy, Edit2, Folder, FolderInput, MessageSquarePlus, Plus, Trash2 } from "lucide-react";
 import { usePaneDatasetId, usePaneGalleryFilter, usePaneGallerySourceVideo, usePaneGallerySubfolder } from "../hooks/usePaneDatasetId";
+import { usePaneContext } from "../contexts/PaneContext";
+import { usePaneStore } from "../store/paneStore";
+import { usePaneNavigate } from "../hooks/usePaneNavigate";
+import { hasOpenModal, isInOverlay, isTextEntryTarget } from "../utils/keyboard";
 import { useOpenChatBeside } from "../hooks/useOpenChatBeside";
 import { decodeFilterLink, parseLabelIds, parseLicenseIds, parseScoreFilters, sanitizeFilterLink, type FilterLink } from "../utils/filterLink";
 import { filterSpecParams, type FilterSpec } from "../api/health";
@@ -17,6 +21,7 @@ import { imagesApi, type ImageFilterParams, type UploadResult } from "../api/ima
 import type { ImageListItem, SubfolderInfo } from "../types";
 import GenerationMetadata from "../components/image/GenerationMetadata";
 import ConfirmDialog from "../components/common/ConfirmDialog";
+import ModalShell from "../components/common/ModalShell";
 import MoveToDatasetModal from "../components/common/MoveToDatasetModal";
 import ImportFolderModal from "../components/common/ImportFolderModal";
 import { datasetsApi } from "../api/datasets";
@@ -181,6 +186,9 @@ function writeSavedState(datasetId: string, s: GalleryViewState, scrollTop: numb
 
 export default function GalleryPage() {
   const datasetId = usePaneDatasetId();
+  const paneCtx = usePaneContext();
+  const activePaneId = usePaneStore((s) => s.activePaneId);
+  const { go: paneGo } = usePaneNavigate();
   const qc = useQueryClient();
   const { selectMany, deselectMany, clearDataset, clear, toggle, replaceRange, selectedIds, datasetByImageId } = useSelectionStore();
 
@@ -995,6 +1003,65 @@ export default function GalleryPage() {
   });
 
   imagesRef.current = images;
+
+  // ── Keyboard grid navigation (roving tabindex) ────────────────────────────
+  const [focusedIndex, setFocusedIndex] = useState(0);
+  const gridRef = useRef<HTMLDivElement>(null);
+  const tileRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const pendingFocusGridRef = useRef(false);
+  const safeFocusedIndex = images.length === 0 ? 0 : Math.min(focusedIndex, images.length - 1);
+  const safeFocusedIndexRef = useRef(safeFocusedIndex);
+  safeFocusedIndexRef.current = safeFocusedIndex;
+
+  const registerTileRef = useCallback((id: string, el: HTMLDivElement | null) => {
+    if (el) tileRefs.current.set(id, el);
+    else tileRefs.current.delete(id);
+  }, []);
+
+  const handleTileFocus = useCallback((idx: number) => {
+    setFocusedIndex(idx);
+  }, []);
+
+  useEffect(() => {
+    setFocusedIndex(0);
+  }, [page, activeSubfolder, datasetId]);
+
+  useEffect(() => {
+    if (!pendingFocusGridRef.current || isPlaceholderData || images.length === 0) return;
+    pendingFocusGridRef.current = false;
+    const el = tileRefs.current.get(images[0].id);
+    el?.focus();
+    el?.scrollIntoView({ block: "nearest" });
+  }, [images, isPlaceholderData, page]);
+
+  // Body/pane-leaf entry fallback: when nothing specific is focused inside this
+  // active gallery pane, ArrowRight/ArrowDown moves focus onto the current tile
+  // so keyboard browsing starts immediately without tabbing past the toolbar.
+  useEffect(() => {
+    const onWindowKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+      if (paneCtx && paneCtx.paneId !== activePaneId) return;
+      if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+      if (e.key !== "ArrowRight" && e.key !== "ArrowDown") return;
+      if (isTextEntryTarget(e) || hasOpenModal() || isInOverlay(e)) return;
+      const active = document.activeElement as HTMLElement | null;
+      const isIdleFocus =
+        !active ||
+        active === document.body ||
+        active.getAttribute("data-testid") === "pane-leaf";
+      if (!isIdleFocus) return;
+      const list = imagesRef.current;
+      if (list.length === 0) return;
+      const target = list[Math.min(safeFocusedIndexRef.current, list.length - 1)];
+      const el = target ? tileRefs.current.get(target.id) : undefined;
+      if (!el) return;
+      e.preventDefault();
+      el.focus();
+      el.scrollIntoView({ block: "nearest" });
+    };
+    window.addEventListener("keydown", onWindowKeyDown);
+    return () => window.removeEventListener("keydown", onWindowKeyDown);
+  }, [paneCtx, activePaneId]);
 
   // ── Select all matching filters ───────────────────────────────────────────
   // Whether *this page* is covered — which is a question about the visible ids,
@@ -2734,25 +2801,115 @@ export default function GalleryPage() {
         ) : images.length === 0 ? (
           <div className="empty-state">
             <p>No images found. Upload or adjust filters.</p>
-            <label className="btn primary" style={{ cursor: "pointer" }}>
+            <button type="button" className="btn primary" onClick={() => uploadInputRef.current?.click()}>
               Upload images
-              <input type="file" multiple accept={MEDIA_ACCEPT} style={{ display: "none" }}
-                onChange={(e) => e.target.files && handleUpload(e.target.files)} />
-            </label>
+            </button>
           </div>
         ) : (
           (() => {
+            const hasNextPage = totalPages !== undefined ? page < totalPages : images.length === pageSize;
+            const focusTile = (nextIdx: number) => {
+              const clamped = Math.max(0, Math.min(images.length - 1, nextIdx));
+              setFocusedIndex(clamped);
+              const el = tileRefs.current.get(images[clamped].id);
+              el?.focus();
+              el?.scrollIntoView({ block: "nearest" });
+            };
+            const handleGridKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+              if (isTextEntryTarget(e) || hasOpenModal() || isInOverlay(e)) return;
+              const target = e.target as HTMLElement | null;
+              if (!target || target.getAttribute("data-testid") !== "gallery-tile") return;
+
+              // Ctrl/Cmd+A selects all images on this page (revealing the "Select all matching" banner).
+              if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "a") {
+                e.preventDefault();
+                selectMany(images.map((i) => i.id), datasetId ?? "");
+                return;
+              }
+              if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+              const curIdx = safeFocusedIndex;
+              const curImg = images[curIdx];
+              if (!curImg) return;
+
+              if (e.key === " ") {
+                e.preventDefault();
+                handleSelect(curImg.id, e.shiftKey, true);
+                return;
+              }
+              if (e.key === "Enter" && !e.shiftKey) {
+                e.preventDefault();
+                paneGo(`/datasets/${datasetId}/image/${curImg.id}`, {
+                  page: "image-detail",
+                  datasetId,
+                  imageId: curImg.id,
+                });
+                return;
+              }
+              if (e.key === "PageDown" && hasNextPage) {
+                e.preventDefault();
+                pendingFocusGridRef.current = true;
+                setPage((p) => p + 1);
+                return;
+              }
+              if (e.key === "PageUp" && page > 1) {
+                e.preventDefault();
+                pendingFocusGridRef.current = true;
+                setPage((p) => p - 1);
+                return;
+              }
+
+              let nextIdx: number | null = null;
+              if (e.key === "ArrowRight") nextIdx = Math.min(images.length - 1, curIdx + 1);
+              else if (e.key === "ArrowLeft") nextIdx = Math.max(0, curIdx - 1);
+              else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                const cols = gridRef.current
+                  ? Math.max(1, getComputedStyle(gridRef.current).gridTemplateColumns.split(" ").filter(Boolean).length)
+                  : 1;
+                nextIdx = e.key === "ArrowDown"
+                  ? Math.min(images.length - 1, curIdx + cols)
+                  : Math.max(0, curIdx - cols);
+              } else if (e.key === "Home") nextIdx = 0;
+              else if (e.key === "End") nextIdx = images.length - 1;
+
+              if (nextIdx === null) return;
+              e.preventDefault();
+              if (e.shiftKey && nextIdx !== curIdx) {
+                // Seed anchor on the starting card if none is on this page yet.
+                const hasAnchorHere = lastSelectedId.current !== null && images.some((i) => i.id === lastSelectedId.current);
+                if (!hasAnchorHere) {
+                  if (!selectedIds.has(curImg.id)) {
+                    handleSelect(curImg.id, false, true);
+                  } else {
+                    lastSelectedId.current = curImg.id;
+                    lastRangeEndId.current = null;
+                  }
+                }
+                handleSelect(images[nextIdx].id, true, true);
+              }
+              focusTile(nextIdx);
+            };
+
             // Cards are draggable in every sort mode (so they can be dropped on a
             // subfolder row); only sort-reordering is gated on custom order.
             const grid = (
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(180px, 1fr))", gap: 12 }}>
-                {images.map((img) => (
+              <div
+                ref={gridRef}
+                data-testid="gallery-grid"
+                onKeyDown={handleGridKeyDown}
+                style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(180px, 1fr))", gap: 12 }}
+              >
+                {images.map((img, idx) => (
                   <SortableImageCard
                     key={img.id}
                     image={img}
                     sortable={isCustomOrder}
                     onShowGenMeta={img.has_generation_metadata ? setGenMetaImage : undefined}
                     onSelect={handleSelect}
+                    index={idx}
+                    isFocusedTile={idx === safeFocusedIndex}
+                    onTileFocus={handleTileFocus}
+                    registerTileRef={registerTileRef}
                   />
                 ))}
               </div>
@@ -2881,47 +3038,43 @@ export default function GalleryPage() {
 
       {/* Generation metadata modal */}
       {genMetaImage && (
-        <div
+        <ModalShell
+          label={`Generation info — ${genMetaImage.filename}`}
+          onClose={() => setGenMetaImage(null)}
+          closeOnBackdrop
+          overlayClassName="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center"
+          className=""
           style={{
-            position: "fixed", inset: 0, zIndex: 50,
-            background: "rgba(0,0,0,.6)", backdropFilter: "blur(4px)",
-            display: "flex", alignItems: "center", justifyContent: "center",
+            background: "var(--surface-1)", border: "1px solid var(--line)",
+            borderRadius: "var(--r-lg)", padding: "16px 20px",
+            width: 480, maxWidth: "90vw", maxHeight: "80vh", overflowY: "auto",
           }}
-          onClick={() => setGenMetaImage(null)}
         >
-          <div
-            style={{
-              background: "var(--surface-1)", border: "1px solid var(--line)",
-              borderRadius: "var(--r-lg)", padding: "16px 20px",
-              width: 480, maxWidth: "90vw", maxHeight: "80vh", overflowY: "auto",
-            }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 8 }}>
-              <span style={{ fontSize: 13, fontWeight: 600, color: "var(--fg)" }}>
-                {genMetaImage.filename}
-              </span>
-              <button
-                className="icon-btn"
-                style={{ width: 24, height: 24 }}
-                onClick={() => setGenMetaImage(null)}
-              >
-                ×
-              </button>
-            </div>
-            {genMetaQuery.isPending ? (
-              <div style={{ fontSize: 12, color: "var(--fg-mute)" }}>Loading…</div>
-            ) : genMetaQuery.isError ? (
-              <div style={{ fontSize: 12, color: "var(--bad)" }}>
-                {apiErrorDetail(genMetaQuery.error, "Could not load the generation info")}
-              </div>
-            ) : genMetaQuery.data?.generation_metadata ? (
-              <GenerationMetadata metadata={genMetaQuery.data.generation_metadata} filename={genMetaImage.filename} />
-            ) : (
-              <div style={{ fontSize: 12, color: "var(--fg-mute)" }}>No generation info recorded.</div>
-            )}
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 8 }}>
+            <span style={{ fontSize: 13, fontWeight: 600, color: "var(--fg)" }}>
+              {genMetaImage.filename}
+            </span>
+            <button
+              className="icon-btn"
+              aria-label="Close"
+              style={{ width: 24, height: 24 }}
+              onClick={() => setGenMetaImage(null)}
+            >
+              ×
+            </button>
           </div>
-        </div>
+          {genMetaQuery.isPending ? (
+            <div style={{ fontSize: 12, color: "var(--fg-mute)" }}>Loading…</div>
+          ) : genMetaQuery.isError ? (
+            <div style={{ fontSize: 12, color: "var(--bad)" }}>
+              {apiErrorDetail(genMetaQuery.error, "Could not load the generation info")}
+            </div>
+          ) : genMetaQuery.data?.generation_metadata ? (
+            <GenerationMetadata metadata={genMetaQuery.data.generation_metadata} filename={genMetaImage.filename} />
+          ) : (
+            <div style={{ fontSize: 12, color: "var(--fg-mute)" }}>No generation info recorded.</div>
+          )}
+        </ModalShell>
       )}
 
       {showContentModal && datasetId && (

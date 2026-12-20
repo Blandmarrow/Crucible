@@ -65,7 +65,7 @@ export default function PromptPresetManager({ currentModel, currentStyle, curren
                   </button>
                   <button
                     type="button"
-                    className="opacity-0 group-hover:opacity-100 text-fg-dim hover:text-bad transition-all p-0.5 shrink-0"
+                    className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 group-focus-within:opacity-100 text-fg-dim hover:text-bad transition-all p-0.5 shrink-0"
                     onClick={() => remove(p.id)}
                     title="Delete preset"
                   >

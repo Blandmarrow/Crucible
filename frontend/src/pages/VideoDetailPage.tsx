@@ -20,6 +20,7 @@ import { formatDuration } from "../utils/duration";
 import { browserPlaybackHint, playbackErrorMessage } from "../utils/videoPlayback";
 import { apiErrorDetail, isNotFound } from "../utils/apiError";
 import { safeExternalUrl } from "../utils/url";
+import { hasOpenModal, isInOverlay, isTextEntryTarget } from "../utils/keyboard";
 import type { Video } from "../types";
 
 function formatSize(bytes: number | null) {
@@ -135,12 +136,8 @@ export default function VideoDetailPage() {
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
       if (paneCtx && paneCtx.paneId !== activePaneId) return;
-      if (showDeleteConfirm || showExtract || reextractSubfolder !== null) return;
-      const target = e.target as HTMLElement;
-      if (
-        target.tagName === "INPUT" || target.tagName === "TEXTAREA" ||
-        target.tagName === "SELECT" || target.tagName === "VIDEO" || target.isContentEditable
-      ) return;
+      if (showDeleteConfirm || showExtract || reextractSubfolder !== null || hasOpenModal() || isInOverlay(e)) return;
+      if (isTextEntryTarget(e, { includeVideo: true })) return;
       if (e.key === "ArrowLeft" && prevId) goTo(prevId);
       if (e.key === "ArrowRight" && nextId) goTo(nextId);
     };
@@ -156,13 +153,9 @@ export default function VideoDetailPage() {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "Delete") return;
       if (paneCtx && paneCtx.paneId !== activePaneId) return;
-      if (showDeleteConfirm || showExtract || reextractSubfolder !== null || renameMode) return;
+      if (showDeleteConfirm || showExtract || reextractSubfolder !== null || renameMode || hasOpenModal() || isInOverlay(e)) return;
       if (imageSelectionCount > 0) return;
-      const target = e.target as HTMLElement;
-      if (
-        target.tagName === "INPUT" || target.tagName === "TEXTAREA" ||
-        target.tagName === "SELECT" || target.isContentEditable
-      ) return;
+      if (isTextEntryTarget(e)) return;
       e.preventDefault();
       setShowDeleteConfirm(true);
     };
@@ -285,7 +278,7 @@ export default function VideoDetailPage() {
                     }),
                   )
                 }
-                style={{ maxWidth: "100%", maxHeight: "100%", outline: "none" }}
+                style={{ maxWidth: "100%", maxHeight: "100%" }}
               />
             )}
             {playbackError && <UnplayableOverlay message={playbackError} />}

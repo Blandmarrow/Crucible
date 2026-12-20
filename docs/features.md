@@ -68,6 +68,7 @@ The order images travel through the app:
 | Stats dashboard — histograms, tag frequency, detection audit, and CSV export | [statistics.md](statistics.md) |
 | Settings reference — all ten tabs, including themes, thresholds, and providers | [settings.md](settings.md) · [llm-providers.md](llm-providers.md) · [labels.md](labels.md) |
 | Workspace — `? Guide` popovers, inline `?` tips, jobs, meters, split view, logs, and booru lookup | [workspace.md](workspace.md) |
+| Keyboard shortcuts — `?` cheat sheet, `g` page chords, gallery & file browser keys, split-pane switching | [keyboard-shortcuts.md](keyboard-shortcuts.md) |
 | Server — starting, restarting, shutting down, and database backups | [server.md](server.md) |
 
 All long-running operations run in a background job queue and stream real-time progress to the UI — see [Background jobs](workspace.md#background-jobs--the-top-bar).

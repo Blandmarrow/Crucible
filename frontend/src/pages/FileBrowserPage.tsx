@@ -15,6 +15,8 @@ import { adoptJob } from "../utils/jobReconcile";
 import ContextMenu, { type ContextMenuAction } from "../components/common/ContextMenu";
 import GenerationMetadata from "../components/image/GenerationMetadata";
 import PageGuide from "../components/common/PageGuide";
+import { useModalBehavior } from "../hooks/useModalBehavior";
+import { hasOpenModal, isTextEntryTarget } from "../utils/keyboard";
 import type { Dataset, GenerationMetadata as GenMeta } from "../types";
 
 function formatSize(bytes: number | null) {
@@ -109,7 +111,7 @@ function PreviewPanel({ entry, released, onClose }: PreviewPanelProps) {
               onError={(e) =>
                 setPlaybackError(playbackErrorMessage(e.currentTarget, { filename: entry.name }))
               }
-              style={{ maxWidth: "100%", maxHeight: 200, borderRadius: 4, outline: "none" }}
+              style={{ maxWidth: "100%", maxHeight: 200, borderRadius: 4 }}
             />
           )
         ) : (
@@ -163,9 +165,11 @@ function ImportModal({ folderPath, datasets, onClose }: { folderPath: string; da
     onError: (err) => toast.error(`Import failed: ${apiErrorDetail(err, "could not submit the import")}`),
   });
 
+  const { overlayProps, panelProps } = useModalBehavior({ onClose, label: "Import into Dataset" });
+
   return (
-    <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,.55)", zIndex: 2000, display: "flex", alignItems: "center", justifyContent: "center" }}>
-      <div style={{ background: "var(--surface-2)", border: "1px solid var(--line-2)", borderRadius: 10, padding: 24, width: 400, boxShadow: "var(--shadow-lg)" }}>
+    <div {...overlayProps} style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,.55)", zIndex: 2000, display: "flex", alignItems: "center", justifyContent: "center" }}>
+      <div {...panelProps} style={{ background: "var(--surface-2)", border: "1px solid var(--line-2)", borderRadius: 10, padding: 24, width: 400, boxShadow: "var(--shadow-lg)" }}>
         <h3 style={{ fontWeight: 600, marginBottom: 16, fontSize: 15 }}>Import into Dataset</h3>
         <p style={{ fontSize: 12, color: "var(--fg-mute)", marginBottom: 12, wordBreak: "break-all" }}>{folderPath}</p>
         <label style={{ fontSize: 12, color: "var(--fg-mute)", display: "block", marginBottom: 6 }}>Target dataset</label>
@@ -197,9 +201,11 @@ function MkdirModal({ parent, onClose, onCreated }: { parent: string; onClose: (
     onError: (e: Error) => toast.error(e.message ?? "Failed to create folder"),
   });
 
+  const { overlayProps, panelProps } = useModalBehavior({ onClose, label: "New Folder" });
+
   return (
-    <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,.55)", zIndex: 2000, display: "flex", alignItems: "center", justifyContent: "center" }}>
-      <div style={{ background: "var(--surface-2)", border: "1px solid var(--line-2)", borderRadius: 10, padding: 24, width: 360, boxShadow: "var(--shadow-lg)" }}>
+    <div {...overlayProps} style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,.55)", zIndex: 2000, display: "flex", alignItems: "center", justifyContent: "center" }}>
+      <div {...panelProps} style={{ background: "var(--surface-2)", border: "1px solid var(--line-2)", borderRadius: 10, padding: 24, width: 360, boxShadow: "var(--shadow-lg)" }}>
         <h3 style={{ fontWeight: 600, marginBottom: 16, fontSize: 15 }}>New Folder</h3>
         <input
           className="input"
@@ -207,7 +213,7 @@ function MkdirModal({ parent, onClose, onCreated }: { parent: string; onClose: (
           placeholder="Folder name"
           value={name}
           onChange={(e) => setName(e.target.value)}
-          onKeyDown={(e) => { if (e.key === "Enter" && name.trim()) mutation.mutate(); if (e.key === "Escape") onClose(); }}
+          onKeyDown={(e) => { if (e.key === "Enter" && name.trim()) mutation.mutate(); }}
           autoFocus
         />
         <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
@@ -234,9 +240,11 @@ function DeleteConfirm({ entry, onClose, onDeleted }: { entry: FsEntry; onClose:
     onError: () => toast.error("Delete failed"),
   });
 
+  const { overlayProps, panelProps } = useModalBehavior({ onClose, label: `Delete ${entry.name}` });
+
   return (
-    <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,.55)", zIndex: 2000, display: "flex", alignItems: "center", justifyContent: "center" }}>
-      <div style={{ background: "var(--surface-2)", border: "1px solid var(--line-2)", borderRadius: 10, padding: 24, width: 380, boxShadow: "var(--shadow-lg)" }}>
+    <div {...overlayProps} style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,.55)", zIndex: 2000, display: "flex", alignItems: "center", justifyContent: "center" }}>
+      <div {...panelProps} style={{ background: "var(--surface-2)", border: "1px solid var(--line-2)", borderRadius: 10, padding: 24, width: 380, boxShadow: "var(--shadow-lg)" }}>
         <h3 style={{ fontWeight: 600, marginBottom: 8, fontSize: 15 }}>Delete "{entry.name}"?</h3>
         <p style={{ fontSize: 13, color: "var(--fg-mute)", marginBottom: 20 }}>
           {entry.type === "dir" ? "This will permanently delete the folder and all its contents." : "This will permanently delete the file."}
@@ -268,6 +276,10 @@ export default function FileBrowserPage() {
   const [sortKey, setSortKey] = useState<SortKey>("name");
   const [sortDir, setSortDir] = useState<SortDir>("asc");
   const [modal, setModal] = useState<Modal>(null);
+  const [focusedIndex, setFocusedIndex] = useState(0);
+  const listRef = useRef<HTMLDivElement>(null);
+  const rowRefs = useRef<(HTMLDivElement | null)[]>([]);
+  const pendingFocusListRef = useRef(false);
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; entry: FsEntry } | null>(null);
 
   // Load drive roots on mount
@@ -311,6 +323,7 @@ export default function FileBrowserPage() {
       // real-world trigger for the codec message `playbackErrorMessage` used to
       // assert unconditionally.
       setSelectedEntry((prev) => (prev && prev.path === path ? null : prev));
+      requestAnimationFrame(() => rowRefs.current[focusedIndexRef.current]?.focus());
     },
     // The rename 409s carry the reason (a dataset's own folder, part of its
     // layout, holds registered rows) — surface it, or the guards are API-only.
@@ -332,19 +345,115 @@ export default function FileBrowserPage() {
 
   const imageCount = entries.filter((e) => e.media_kind === "image").length;
   const videoCount = entries.filter((e) => e.media_kind === "video").length;
+  const safeFocusedIndex = entries.length === 0 ? 0 : Math.min(focusedIndex, entries.length - 1);
+  const focusedIndexRef = useRef(safeFocusedIndex);
+  focusedIndexRef.current = safeFocusedIndex;
+
+  // Restore focus to the first row (or empty list container for Backspace) after
+  // keyboard directory navigation completes loading.
+  useEffect(() => {
+    if (!pendingFocusListRef.current || isLoading) return;
+    pendingFocusListRef.current = false;
+    if (entries.length > 0) {
+      rowRefs.current[0]?.focus();
+    } else {
+      listRef.current?.focus();
+    }
+  }, [currentPath, isLoading, entries.length]);
+
+  const focusRow = (nextIdx: number) => {
+    const entry = entries[nextIdx];
+    if (!entry) return;
+    setFocusedIndex(nextIdx);
+    setSelectedEntry(entry.media_kind ? entry : null);
+    const el = rowRefs.current[nextIdx];
+    el?.focus();
+    el?.scrollIntoView({ block: "nearest" });
+  };
 
   const breadcrumbs = () => currentPath ? breadcrumbsFromPath(currentPath) : [];
 
   const navigateTo = (path: string) => {
     setCurrentPath(path);
     setSelectedEntry(null);
+    setFocusedIndex(0);
   };
 
   const goUp = () => {
     if (!currentPath) return;
     const parent = parentOf(currentPath);
     if (parent) navigateTo(parent);
-    else { setCurrentPath(""); setSelectedEntry(null); }
+    else { setCurrentPath(""); setSelectedEntry(null); setFocusedIndex(0); }
+  };
+
+  const handleListKeyDown = (e: React.KeyboardEvent) => {
+    if (renamingPath !== null || modal !== null || ctxMenu !== null) return;
+    if (isTextEntryTarget(e) || hasOpenModal()) return;
+    if (e.altKey || e.ctrlKey || e.metaKey) return;
+
+    if (e.key === "Backspace") {
+      if (!currentPath) return;
+      e.preventDefault();
+      pendingFocusListRef.current = true;
+      goUp();
+      return;
+    }
+
+    if (entries.length === 0) return;
+
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      focusRow(Math.min(entries.length - 1, safeFocusedIndex + 1));
+      return;
+    }
+    if (e.key === "ArrowUp") {
+      e.preventDefault();
+      focusRow(Math.max(0, safeFocusedIndex - 1));
+      return;
+    }
+    if (e.key === "Home") {
+      e.preventDefault();
+      focusRow(0);
+      return;
+    }
+    if (e.key === "End") {
+      e.preventDefault();
+      focusRow(entries.length - 1);
+      return;
+    }
+
+    const entry = entries[safeFocusedIndex];
+    if (!entry) return;
+
+    if (e.key === "Enter") {
+      e.preventDefault();
+      if (entry.type === "dir") {
+        pendingFocusListRef.current = true;
+        navigateTo(entry.path);
+      } else {
+        setSelectedEntry(entry.media_kind ? entry : null);
+      }
+      return;
+    }
+    if (e.key === "F2") {
+      e.preventDefault();
+      setRenamingPath(entry.path);
+      return;
+    }
+    if (e.key === "Delete") {
+      e.preventDefault();
+      setModal({ type: "delete", entry });
+      return;
+    }
+    if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) {
+      e.preventDefault();
+      const rect = rowRefs.current[safeFocusedIndex]?.getBoundingClientRect();
+      setCtxMenu({
+        x: rect ? rect.left + 24 : 240,
+        y: rect ? rect.bottom : 140,
+        entry,
+      });
+    }
   };
 
   const handleEntryClick = (e: React.MouseEvent, entry: FsEntry) => {
@@ -493,7 +602,16 @@ export default function FileBrowserPage() {
         )}
 
         {/* File list */}
-        <div style={{ flex: 1, overflowY: "auto" }} onClick={() => setSelectedEntry(null)}>
+        <div
+          ref={listRef}
+          role="listbox"
+          aria-label="Files and folders"
+          tabIndex={entries.length === 0 ? 0 : -1}
+          className="focus-inset"
+          style={{ flex: 1, overflowY: "auto" }}
+          onClick={() => setSelectedEntry(null)}
+          onKeyDown={handleListKeyDown}
+        >
           {!currentPath ? (
             <div style={{ padding: 24, textAlign: "center", color: "var(--fg-mute)", fontSize: 13 }}>
               Select a drive from the left panel to browse.
@@ -509,15 +627,23 @@ export default function FileBrowserPage() {
               {mediaOnly ? "No images or videos in this folder." : "This folder is empty."}
             </div>
           ) : (
-            entries.map((entry) => {
+            entries.map((entry, idx) => {
               const isSelected = selectedEntry?.path === entry.path;
               const isRenaming = renamingPath === entry.path;
+              const isFocused = idx === safeFocusedIndex;
               return (
                 <div
                   key={entry.path}
-                  onClick={(e) => handleEntryClick(e, entry)}
+                  ref={(el) => { rowRefs.current[idx] = el; }}
+                  role="option"
+                  aria-selected={isSelected}
+                  tabIndex={isFocused ? 0 : -1}
+                  className="focus-inset"
+                  data-testid="fs-row"
+                  onFocus={() => setFocusedIndex(idx)}
+                  onClick={(e) => { setFocusedIndex(idx); handleEntryClick(e, entry); }}
                   onDoubleClick={() => handleEntryDoubleClick(entry)}
-                  onContextMenu={(e) => handleContextMenu(e, entry)}
+                  onContextMenu={(e) => { setFocusedIndex(idx); handleContextMenu(e, entry); }}
                   style={{
                     display: "grid", gridTemplateColumns: "1fr 90px 120px",
                     alignItems: "center", padding: "5px 12px", cursor: "pointer",
@@ -540,7 +666,10 @@ export default function FileBrowserPage() {
                       <RenameInput
                         initial={entry.name}
                         onConfirm={(name) => renameMutation.mutate({ path: entry.path, name })}
-                        onCancel={() => setRenamingPath(null)}
+                        onCancel={() => {
+                          setRenamingPath(null);
+                          requestAnimationFrame(() => rowRefs.current[idx]?.focus());
+                        }}
                       />
                     ) : (
                       <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{entry.name}</span>

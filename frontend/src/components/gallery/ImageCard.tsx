@@ -36,6 +36,11 @@ interface Props {
   /** Whether the card participates in sort-reordering. When false it stays draggable
    *  (so it can be dropped on a subfolder row) but is not itself a drop target. */
   sortable?: boolean;
+  /** Roving-tabindex props supplied by GalleryPage's grid keyboard navigation. */
+  index?: number;
+  isFocusedTile?: boolean;
+  onTileFocus?: (index: number) => void;
+  registerTileRef?: (id: string, el: HTMLDivElement | null) => void;
 }
 
 // Memoized, with a selector per card: a page holds 100 to 200 of these, and
@@ -43,7 +48,10 @@ interface Props {
 // each selection change (M9 stage 11). The boolean selector re-renders only the
 // card whose own state flipped. Keep the props stable for the memo to hold:
 // `GalleryPage`'s `handleSelect` reads `images` through a ref for that reason.
-function ImageCardInner({ image, onShowGenMeta, onSelect, isDraggable, isActiveDrag }: Props) {
+function ImageCardInner({
+  image, onShowGenMeta, onSelect, isDraggable, isActiveDrag,
+  index, isFocusedTile, onTileFocus, registerTileRef,
+}: Props) {
   const datasetId = usePaneDatasetId();
   const qc = useQueryClient();
   const { go } = usePaneNavigate();
@@ -125,11 +133,16 @@ function ImageCardInner({ image, onShowGenMeta, onSelect, isDraggable, isActiveD
 
   return (
     <div
+      ref={registerTileRef ? (el) => registerTileRef(image.id, el) : undefined}
       data-testid="gallery-tile"
       // Selection is otherwise only a border and a glow, which no e2e assertion
       // can read — and the thing worth asserting is that a page's selection
       // survives paging away and back.
       data-selected={selected ? "true" : "false"}
+      role="button"
+      tabIndex={isFocusedTile === undefined ? undefined : (isFocusedTile ? 0 : -1)}
+      aria-label={image.filename}
+      onFocus={onTileFocus && index !== undefined ? () => onTileFocus(index) : undefined}
       style={{
         border: captionDragOver ? "1px solid var(--accent)" : selected ? "1px solid var(--accent)" : "1px solid var(--line)",
         boxShadow: selected ? "0 0 0 1px var(--accent), 0 0 24px -8px var(--accent-glow)" : "none",
@@ -172,9 +185,13 @@ function ImageCardInner({ image, onShowGenMeta, onSelect, isDraggable, isActiveD
 
         {/* Checkbox — size is user-configurable (Settings → Gallery). The 4px pad
             extends the click target past the visual box; the matching negative
-            offset keeps the box itself pinned at the card's 8px corner inset. */}
+            offset keeps the box itself pinned at the card's 8px corner inset.
+            Non-tabbable so the roving-tabindex grid stays one Tab stop (Space on
+            the focused tile toggles selection directly). */}
         <div
           data-testid={`select-${image.filename}`}
+          tabIndex={-1}
+          aria-hidden="true"
           style={{ position: "absolute", top: 8 - CB_PAD, left: 8 - CB_PAD, padding: CB_PAD, zIndex: 3 }}
           onClick={(e) => { e.stopPropagation(); onSelect ? onSelect(image.id, e.shiftKey, true) : toggle(image.id, datasetId ?? ""); }}
         >
@@ -336,17 +353,21 @@ function ImageCardInner({ image, onShowGenMeta, onSelect, isDraggable, isActiveD
 const ImageCard = memo(ImageCardInner);
 export default ImageCard;
 
-export const SortableImageCard = memo(function SortableImageCard({ image, onShowGenMeta, onSelect, sortable = true }: Props) {
+export const SortableImageCard = memo(function SortableImageCard({
+  image, onShowGenMeta, onSelect, sortable = true,
+  index, isFocusedTile, onTileFocus, registerTileRef,
+}: Props) {
   // Outside custom-order mode the card must still be draggable (to drop onto a subfolder
   // row) but must not be a drop target itself, so `over.id` can only ever be a subfolder.
-  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
+  const { listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: image.id,
     disabled: { draggable: false, droppable: !sortable },
   });
+  // GalleryPage uses PointerSensor only (no KeyboardSensor), so omit @dnd-kit's
+  // `attributes` (which would add tabIndex/role/aria-roledescription on a generic wrapper).
   return (
     <div
       ref={setNodeRef}
-      {...attributes}
       {...listeners}
       style={{
         transform: CSS.Transform.toString(transform),
@@ -355,7 +376,17 @@ export const SortableImageCard = memo(function SortableImageCard({ image, onShow
         touchAction: "none",
       }}
     >
-      <ImageCard image={image} onShowGenMeta={onShowGenMeta} onSelect={onSelect} isDraggable isActiveDrag={isDragging} />
+      <ImageCard
+        image={image}
+        onShowGenMeta={onShowGenMeta}
+        onSelect={onSelect}
+        isDraggable
+        isActiveDrag={isDragging}
+        index={index}
+        isFocusedTile={isFocusedTile}
+        onTileFocus={onTileFocus}
+        registerTileRef={registerTileRef}
+      />
     </div>
   );
 });

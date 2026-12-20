@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { coerceCellValue } from "../../api/comfy";
 import type { ComfyPlan, PinnedParam } from "../../api/comfy";
+import ModalShell from "../common/ModalShell";
 
 interface Props {
   plan: ComfyPlan;
@@ -68,38 +69,38 @@ export default function ComfyDefaultsStrip({ plan, disabled, onSavePins }: Props
       ))}
 
       {editing && (
-        <div
-          style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,.55)", zIndex: 100, display: "flex", alignItems: "center", justifyContent: "center" }}
-          onClick={() => setEditing(null)}
+        <ModalShell
+          label={`Run default: ${editing.alias}`}
+          onClose={() => setEditing(null)}
+          closeOnBackdrop
+          className="panel"
+          style={{ width: 440, maxWidth: "92vw" }}
         >
-          <div className="panel" style={{ width: 440, maxWidth: "92vw" }} onClick={(e) => e.stopPropagation()}>
-            <div className="panel-h"><h3>Run default: {editing.alias}</h3></div>
-            <div className="panel-b">
-              <p style={{ fontSize: 12, color: "var(--fg-mute)", margin: "0 0 8px" }}>
-                <span className="mono">#{editing.node_id} {plan.workflow_json[editing.node_id]?.class_type ?? "?"} · {editing.input}</span>
-                {" — "}applies to every row of a run. Blank = template value{" "}
-                (<span className="mono">{String(templateValue(plan, editing) ?? "—")}</span>).
-              </p>
-              <input
-                className="input" autoFocus
-                type={typeof templateValue(plan, editing) === "number" ? "number" : "text"}
-                style={{ width: "100%", fontSize: 12 }}
-                placeholder={`template: ${String(templateValue(plan, editing) ?? "")}`}
-                value={draft}
-                onChange={(e) => setDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") save(false);
-                  if (e.key === "Escape") setEditing(null);
-                }}
-              />
-              <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 12 }}>
-                <button className="btn ghost" onClick={() => setEditing(null)}>Cancel</button>
-                <button className="btn ghost" onClick={() => save(true)}>Use template</button>
-                <button className="btn primary" onClick={() => save(false)}>Save</button>
-              </div>
+          <div className="panel-h"><h3>Run default: {editing.alias}</h3></div>
+          <div className="panel-b">
+            <p style={{ fontSize: 12, color: "var(--fg-mute)", margin: "0 0 8px" }}>
+              <span className="mono">#{editing.node_id} {plan.workflow_json[editing.node_id]?.class_type ?? "?"} · {editing.input}</span>
+              {" — "}applies to every row of a run. Blank = template value{" "}
+              (<span className="mono">{String(templateValue(plan, editing) ?? "—")}</span>).
+            </p>
+            <input
+              className="input" autoFocus
+              type={typeof templateValue(plan, editing) === "number" ? "number" : "text"}
+              style={{ width: "100%", fontSize: 12 }}
+              placeholder={`template: ${String(templateValue(plan, editing) ?? "")}`}
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") save(false);
+              }}
+            />
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 12 }}>
+              <button className="btn ghost" onClick={() => setEditing(null)}>Cancel</button>
+              <button className="btn ghost" onClick={() => save(true)}>Use template</button>
+              <button className="btn primary" onClick={() => save(false)}>Save</button>
             </div>
           </div>
-        </div>
+        </ModalShell>
       )}
     </div>
   );

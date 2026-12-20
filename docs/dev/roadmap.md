@@ -32,21 +32,22 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-20, Scale & performance pass 2 implemented)
+## Next session (updated 2026-12-20, Keyboard navigation #16 implemented)
 
 1. **Continue the pre-advertising sequence (agreed 2026-12-20):**
    - Step 1 (**Analyst expansion**, Parts A–C) merged to `main` in PR #283 (plus PR #284 for
      tested-models docs).
-   - Step 2 (**Scale & performance pass 2**) is implemented on `perf/scale-pass-2`
-     (`bench_scaling.py` Pass 2 groups, migration `f4b8d2a9c1e6`, streaming digest live
-     diff, content groups / look-for / breakdown / `similar-captions` / selective filter
-     and frontend fixes, query-plan guards in `backend/tests/test_scale_pass2_plans.py`,
-     before/after addendum in `backend/scripts/scaling_bottlenecks_report.md`); ready to
-     merge.
-   - Next up: (3) **Keyboard navigation** (#16), (4) **Easy install** (Pinokio / portable
-     zip) + quick-win fixes (technical-only scoring without torch, `bg-accent/10`), then
-     (5) **Cross-dataset duplicates** (#9, optional before launch or first post-launch
-     feature).
+   - Step 2 (**Scale & performance pass 2**) merged to `main` in PR #285.
+   - Step 3 (**Keyboard navigation**, #16) is implemented on `feat/keyboard-navigation`
+     (global `--focus-ring` & `:focus-visible`, shared guards in `utils/keyboard.ts`,
+     `PaneContainer` keyboard focus tracking, 12 remaining bare modals migrated, 27
+     clickable elements made keyboard-reachable, File Browser & Gallery roving-tabindex
+     navigation, `g` page chords + `Backquote` (`§` / `` ` ``) split-pane cycling + `?`
+     shortcuts modal, `frontend/e2e/keyboard-nav.spec.ts`, and `docs/keyboard-shortcuts.md`
+     / `docs/dev/keyboard.md`); ready to merge.
+   - Next up: (4) **Easy install** (Pinokio / portable zip) + quick-win fixes
+     (technical-only scoring without torch, `bg-accent/10`), then (5) **Cross-dataset
+     duplicates** (#9, optional before launch or first post-launch feature).
 2. **Split `docs/dev/gallery/drag-drop.md` or `docs/dev/analyst/sending.md` first** when
    next appending to either (`pending-splits.md`).
 3. **M7's Stage 3 stays open in Now**: dense features for prompt-free subject masks
@@ -216,8 +217,6 @@ Each line links the record that holds the full text.
 - Duplicates across datasets (issue #9), parked 2026-11-14; step 5 of the pre-advertising
   sequence (optional before launch or first post-launch feature)
   ([details](roadmap-later.md#duplicates-across-datasets)).
-- Keyboard navigation (issue #16), parked 2026-11-14; step 3 of the pre-advertising sequence
-  ([details](roadmap-later.md#keyboard-navigation)).
 - Face similarity (issue #90), researched 2026-11-13 and parked by the user
   ([details](roadmap-later.md#face-similarity)).
 - Let look-for's "not this" lower an image's CLIP rank, not only shape the question; to

@@ -119,3 +119,68 @@ def test_score_means_follow_the_subfolder_scope(tmp_path):
             assert scoped == {"aesthetic_score": 2.0}
 
     run(scenario())
+
+
+def test_stats_score_spread_caption_checks_and_expanded_coverage(tmp_path):
+    """`GET /datasets/{id}/stats` returns `score_spread` (including `nsfw_score`),
+    `caption_check_counts` (excluding uncaptioned images from `unchecked`), expanded
+    `score_coverage` (`nsfw`/`style`/`dino`/`dino_layers`), and scopes all three to a subfolder."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("stats_extra")
+            imgs = [
+                await upload_image(env, ds["id"], f"i{i}.png", png_bytes((i * 40, 20, 20)))
+                for i in range(5)
+            ]
+            # Caption 4 of 5 images (imgs[4] stays uncaptioned and must NOT count in unchecked).
+            for i in range(4):
+                r = await env.client.put(
+                    f"{API}/captions/image/{imgs[i]['id']}",
+                    json={"caption_text": f"caption {i}", "caption_style": "tags"},
+                )
+                assert r.status_code == 200, r.text
+
+            from backend.models import Image
+            async with env.Session() as db:
+                rows = [await db.get(Image, im["id"]) for im in imgs]
+                # Caption check verdicts: yes, no, stale, unchecked; imgs[4] is uncaptioned.
+                rows[0].caption_match_verdict = "yes"
+                rows[0].caption_match_hash = rows[0].caption_hash
+                rows[1].caption_match_verdict = "no"
+                rows[1].caption_match_hash = rows[1].caption_hash
+                rows[2].caption_match_verdict = "yes"
+                rows[2].caption_match_hash = "stale-hash"
+                # Subfolder split: rows[0..2] in "keep", rows[3..4] in "other".
+                for r in rows[:3]:
+                    r.subfolder = "keep"
+                for r in rows[3:]:
+                    r.subfolder = "other"
+                # Scores + expanded coverage (nsfw, style, dino, dino_layers).
+                for idx, (aes, nsfw) in enumerate([(2.0, 0.1), (4.0, 0.2), (8.0, 0.9)]):
+                    rows[idx].aesthetic_score = aes
+                    rows[idx].nsfw_score = nsfw
+                rows[0].style_similarity_score = 0.85
+                rows[0].dino_embedding = b"\x00" * 8
+                rows[0].dino_layer_embeddings = b"\x00" * 8
+                rows[3].aesthetic_score = 10.0
+                await db.commit()
+
+            stats = await _get(env, ds["id"], "stats")
+            assert stats["caption_check_counts"] == {"yes": 1, "no": 1, "stale": 1, "unchecked": 1}
+            assert stats["score_coverage"]["nsfw"] == 3
+            assert stats["score_coverage"]["style"] == 1
+            assert stats["score_coverage"]["dino"] == 1
+            assert stats["score_coverage"]["dino_layers"] == 1
+            assert stats["score_spread"]["aesthetic_score"] == {
+                "n": 4, "min": 2.0, "p10": 2.0, "median": 8.0, "p90": 10.0, "max": 10.0,
+            }
+            assert stats["score_spread"]["nsfw_score"] == {
+                "n": 3, "min": 0.1, "p10": 0.1, "median": 0.2, "p90": 0.9, "max": 0.9,
+            }
+
+            scoped = await _get(env, ds["id"], "stats", subfolder="keep")
+            assert scoped["caption_check_counts"] == {"yes": 1, "no": 1, "stale": 1, "unchecked": 0}
+            assert scoped["score_spread"]["aesthetic_score"]["max"] == 8.0
+            assert scoped["score_coverage"]["nsfw"] == 3
+
+    run(scenario())

@@ -8,11 +8,11 @@ Click **What gets sent** at the top of a chat to preview the exact instructions,
 
 | Category | What it shares |
 |---|---|
-| **Numbers** | Counts, distributions, health findings, target resolution, caption token limit, default license (a custom license appears only as `"Custom license"`, and missing ones as `"No license recorded"`), plus counts of subfolders, labels, detections, video frames, and generated images—without their names |
-| **Name and goal** | The dataset's name and goal |
+| **Numbers** | Counts, distributions, health findings, target resolution, caption token limit, default license (a custom license appears only as `"Custom license"`, and missing ones as `"No license recorded"`), active quality flag thresholds, versioning status and branch/snapshot counts, full score/embedding/caption-check coverage, plus counts of subfolders, labels, detections, videos (including unextracted count), video frames, generated images, look-for runs outside this chat, and (when grouped) content-group mode/count/coverage—without their names |
+| **Name and goal** | The dataset's name, goal, active branch name (when versioning is on), snapshot/branch names, custom content group names, and the search phrases of gallery-started or other-chat Look For runs when inspected with tools |
 | **Notes** | This dataset's notes and your **About me** notes |
-| **Tags** | Most common tags in tag-style captions, plus labels and detected objects on images the analyst inspects |
-| **Captions** | A sample of up to 20 captions (which also exposes tags written in captions) |
+| **Tags** | Most common tags in tag-style captions, labels and detected objects on images the analyst inspects, and Auto content group names derived from tags |
+| **Captions** | A sample of up to 20 captions (which also exposes tags written in captions) and Auto content group names derived from prose captions |
 | **File names** | File names for that sample, plus the file name and subfolder of any image the analyst inspects (full disk paths are never sent) |
 | **Sources** | Source names and custom license text, shared only when the analyst looks up image sources or inspects an image (source URLs and attributions are never sent) |
 | **Prompts** | Generation prompts stored with an image, shared only when the analyst inspects that image |
@@ -33,19 +33,19 @@ A model that passes **Check tool support** can look up details on demand while a
 The analyst can look up:
 
 - Full details for a single finding, including dismissed findings.
-- Captions behind a finding or filter (20 at a time, paginated).
-- Exact image counts for a filter.
+- Captions behind a finding, a numbered filter from the chat, or a filter the model specifies (20 at a time, paginated).
+- Exact image counts for a filter—covering resolution, file size, megapixels, aspect ratio, format, score ranges, quality flags, caption length (tokens or words), labels (any, all, or unlabeled), detections (class, confidence, count, mask coverage), licenses, subfolders, rejects, and caption check status.
 - Full metadata for one image: dimensions, caption, scores, quality flags, edits, labels, detections, source, license, and generation prompts.
 - Tag counts, or tags matching a search term.
-- Counts grouped by subfolder, label, detected object, in-place edit, captioning model, or source video, plus images showing signs of AI generation (generator metadata or a synthetic license—a lower bound, since metadata is often stripped).
+- Counts and summaries grouped by subfolder, label, detected object, in-place edit, captioning model, source video (including unextracted videos with 0 frames), content groups (both Auto and Custom, clearly framed as CLIP-estimated with coverage, staleness, and clickable `[[filter:N]]` links; raw CLIP match phrases are never sent), recent Look For runs across gallery and chat (with clickable `[[filter:N]]` links), score spread (`min / p10 / median / p90 / max` per score column alongside aesthetic model mix and style similarity mode), duplicate groups (with clickable `[[image:N]]` links to inspect directly), or signs of AI generation (generator metadata or a synthetic license—a lower bound, since metadata is often stripped).
 - Counts by source and license (including the dataset default for images without their own license, and images in `rejects/`).
-- Dataset snapshots and what changed since a snapshot.
+- Dataset branches and snapshots, plus what changed between a snapshot and the live dataset (or between any two snapshots).
 - Dataset images themselves (up to 4 per lookup, 8 per reply)—by image number, or sampled from a finding, a filter, or the whole dataset. Requires **Numbers**, **Images**, the provider's **Allow sending images in Analyst chat and Caption check**, **Check vision**, and **Check tool support**. If vision has not been checked yet, a **Check vision** button appears under the **Images** box.
 
 How tool lookups behave:
 
 - **Transparency**: Every lookup appears above the reply (for example, `Read captions for low_resolution`). Click it to inspect the exact data returned.
-- **Privacy rules**: The **What gets sent** toggles govern lookups too, and the dialog lists available lookups under **Enabled tools**. With **Captions** off, captions cannot be read. Text searches need both **Captions** and **File names**. Looking up an image by name or filtering by subfolder needs **File names**; filtering by label or detection needs **Tags**. Single-image lookups omit disabled fields and report what was withheld. With **Sources** off, source lookups still count built-in licenses but omit source names and custom license text.
+- **Privacy rules**: The **What gets sent** toggles govern lookups too, and the dialog lists available lookups under **Enabled tools**. With **Captions** off, captions cannot be read. Text searches need both **Captions** and **File names**. Looking up an image by name or filtering by subfolder needs **File names**; filtering by label or detection needs **Tags**; filtering by a custom license needs **Sources** (built-in licenses need only **Numbers**). Single-image lookups omit disabled fields and report what was withheld. With **Sources** off, source lookups still count built-in licenses but omit source names and custom license text. When you attach a gallery filter yourself, its description is sent with your message like typed text, with a warning in the composer and **What gets sent** if it names a disabled category.
 - **Limits**: Each reply can run up to 4 lookup steps (a few calls per step), and every step counts toward token budgets.
 - **Compatibility**: Models that have not passed **Check tool support** chat without tools. Models such as Gemini 2.5 Flash, Qwen 3.8 27B, and Qwen 4 35B-A3B pass the check.
 

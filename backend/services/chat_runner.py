@@ -375,10 +375,12 @@ def length_ending(tokens_in: int | None, tokens_out: int | None, max_tokens: int
 # --- Starting a send -------------------------------------------------------------------
 
 
-async def start(db: AsyncSession, chat: Chat, content: str, image_ids: list[str] = ()) -> _Run:
-    """Store the user's message, with the images attached to it, and the reply's row,
-    then start the call. Raises an HTTPException, having stored nothing, when the send is
-    refused."""
+async def start(
+    db: AsyncSession, chat: Chat, content: str, image_ids: list[str] = (), filter_spec=None,
+) -> _Run:
+    """Store the user's message, with the images and optional gallery filter attached to
+    it, and the reply's row, then start the call. Raises an HTTPException, having stored
+    nothing, when the send is refused."""
     provider = await db.get(OpenAIProvider, chat.provider_id) if chat.provider_id else None
     if provider is None:
         raise HTTPException(422, "Choose a provider for this chat first.")
@@ -393,7 +395,7 @@ async def start(db: AsyncSession, chat: Chat, content: str, image_ids: list[str]
     # them, and a delete that begins after it finds this send in `_starting`.
     marker = _starting[chat.id] = _Starting(chat.dataset_id)
     try:
-        return await _start(db, chat, content, provider, model, list(image_ids))
+        return await _start(db, chat, content, provider, model, list(image_ids), filter_spec)
     finally:
         _starting.pop(chat.id, None)
         marker.done.set()
@@ -401,16 +403,23 @@ async def start(db: AsyncSession, chat: Chat, content: str, image_ids: list[str]
 
 async def _start(
     db: AsyncSession, chat: Chat, content: str, provider: OpenAIProvider, model: str, image_ids: list[str],
+    filter_spec=None,
 ) -> _Run:
     # Cached, and never raises. It sizes the history and tool results, so it is asked
     # first, as the preview asks it, and both builds below use it. Asked before anything
     # is stored, too: an await between storing the reply row and registering its run would
     # let a chat delete find no run to stop (cancel_chat).
     window = (await context_window.detect(provider, model)).tokens
-    # Every attached image must be in the chat's dataset (batch F2); refused before
+    # Every attached image and filter ref must be in the chat's dataset; refused before
     # anything is stored.
     image_ids, _gone = await analyst_images.check_attachable(db, chat.dataset_id, image_ids)
-    preview = await build_context(db, chat, draft=content, window=window, draft_images=image_ids)
+    canon_filter, _dropped = await analyst_refs.check_attachable_filter(
+        db, chat.dataset_id, filter_spec, strict=True,
+    )
+    preview = await build_context(
+        db, chat, draft=content, window=window, draft_images=image_ids,
+        draft_filter=canon_filter, assign_numbers=False,
+    )
     estimate = send_estimate(preview.manifest.estimated_tokens, provider)
     # Held before the check, with no await between: of two sends at once, the second
     # sees the first's hold whichever way their checks interleave (`_hold`).
@@ -424,7 +433,7 @@ async def _start(
                 f"{budget.day_used:,} of {budget.day_budget:,}{_held_words(budget.day_held)}. Raise the "
                 f"budgets in Settings → Analyst, or use a provider that is not billed."
             ))
-        return await _begin(db, chat, content, provider, model, image_ids, window, hold)
+        return await _begin(db, chat, content, provider, model, image_ids, canon_filter, window, hold)
     except BaseException:
         # Nothing was sent: the run that would have released the hold never started.
         _release(hold)
@@ -433,7 +442,7 @@ async def _start(
 
 async def _begin(
     db: AsyncSession, chat: Chat, content: str, provider: OpenAIProvider, model: str, image_ids: list[str],
-    window: int | None, hold: int | None,
+    canon_filter: dict | None, window: int | None, hold: int | None,
 ) -> _Run:
     """Store both rows and start the call, once `_start` has let the send through."""
     next_seq = int(await db.scalar(
@@ -444,6 +453,8 @@ async def _begin(
         # Numbered with the message, in one commit, so the reply's build below finds them.
         numbers = await analyst_refs.number_images(db, chat.id, image_ids)
         user_msg.attachments = [numbers[i] for i in image_ids]
+    if canon_filter:
+        user_msg.attached_filter = await analyst_refs.number_filter(db, chat.id, canon_filter)
     db.add(user_msg)
     if not chat.title:
         line = " ".join(content.split())

@@ -14,8 +14,10 @@ custom groups over stored CLIP vectors, for both the Gallery filter and Health o
   counts what changed since rather than regrouping.
 - **The filter** (`group_filter`) is a correlated EXISTS tied to the image's dataset, as
   look-for's is, with the Typical quarters cut from the stored size and ranks.
-- **Nothing here reaches the chat** (ruling 16): no finding, no breakdown view, and
-  `ToolFilter` refuses the filter's keys.
+- **Chat access (Decision 23)**: both Auto and Custom groupings are exposed to the analyst
+  via `breakdown(by="content")`, a compact `numbers`-only base-context cue, and user-attached
+  gallery filters (framed as CLIP-estimated, with Health findings still off). `ToolFilter`
+  still refuses raw group keys so models use `[[filter:N]]`.
 
 See docs/dev/analyst/content-groups.md.
 """
@@ -488,15 +490,89 @@ async def _ends(db: AsyncSession, group_id: str, dataset_id: str, farthest: bool
     )).scalars().all())
 
 
-async def summary(db: AsyncSession, dataset_id: str) -> ContentSummaryOut:
-    """The Content section's whole state: coverage, the grouping and what changed since,
-    and each group with its live size and the images at both of its ends."""
-    await _require_dataset(db, dataset_id)
+async def _grouping_stats(
+    db: AsyncSession, dataset_id: str,
+) -> tuple[int, int, ContentGrouping | None, list[ContentGroup], dict[str, int], dict[str, int] | None, int]:
+    """Shared lightweight core for `summary` and `summary_for_analyst`:
+    returns `(image_total, with_vector, grouping, groups, live_sizes, changed, live_total)`.
+    Never runs `_ends()` thumbnail queries or `ContentCustomConfig` / example lookups."""
     total, with_vector = (await db.execute(indexed_by(
         select(func.count(Image.id), func.coalesce(func.sum(case((_HAS_VECTOR, 1), else_=0)), 0))
         .where(Image.dataset_id == dataset_id),
         Image, STATS_SCAN_INDEX,
     ))).one()
+    grouping = (await db.execute(
+        select(ContentGrouping).where(ContentGrouping.dataset_id == dataset_id)
+    )).scalar_one_or_none()
+    if grouping is None:
+        return int(total), int(with_vector), None, [], {}, None, 0
+
+    groups = list((await db.execute(
+        select(ContentGroup).where(ContentGroup.grouping_id == grouping.id).order_by(ContentGroup.index)
+    )).scalars().all())
+    group_ids = select(ContentGroup.id).where(ContentGroup.grouping_id == grouping.id)
+    # Driven from the members, each probing `images` by its key: a join from `images`
+    # plans as a walk over the dataset by an unpinned index, the read the Stats scans
+    # pin away (decision 15).
+    in_dataset = select(Image.id).where(Image.id == ContentGroupMember.image_id,
+                                        Image.dataset_id == dataset_id)
+    counted = (await db.execute(
+        select(ContentGroupMember.group_id,
+               func.sum(case((in_dataset.exists(), 1), else_=0)),
+               func.sum(case((in_dataset.where(_HAS_VECTOR).exists(), 1), else_=0)))
+        .where(ContentGroupMember.group_id.in_(group_ids))
+        .group_by(ContentGroupMember.group_id)
+    )).all()
+    live_sizes = {gid: int(live or 0) for gid, live, _ in counted}
+    cleared = sum(int(live or 0) - int(vec or 0) for _, live, vec in counted)
+    added = int((await db.execute(indexed_by(
+        select(func.count(Image.id)).where(
+            Image.dataset_id == dataset_id, _HAS_VECTOR,
+            ~select(ContentGroupMember.image_id)
+            .where(ContentGroupMember.image_id == Image.id, ContentGroupMember.group_id.in_(group_ids))
+            .exists(),
+        ),
+        Image, STATS_SCAN_INDEX,
+    ))).scalar_one())
+    stored = sum(g.size for g in groups)
+    live_total = sum(live_sizes.values())
+    changed = {"added": added, "removed": stored - live_total, "cleared": cleared}
+    return int(total), int(with_vector), grouping, groups, live_sizes, changed, live_total
+
+
+async def summary_for_analyst(db: AsyncSession, dataset_id: str) -> dict:
+    """Lightweight grouping summary for the analyst (`breakdown(by="content")` and
+    `summary_line`): coverage, active grouping metadata, staleness, and per-group live
+    counts/shares without running the `2 * k` `_ends()` thumbnail queries or custom
+    config / example lookups."""
+    total, with_vector, grouping, groups, live_sizes, changed, live_total = await _grouping_stats(db, dataset_id)
+    group_rows = []
+    for g in groups:
+        n = live_sizes.get(g.id, 0)
+        group_rows.append({
+            "id": g.id,
+            "index": g.index,
+            "kind": g.kind or "auto",
+            "name": g.name,
+            "category": g.category,
+            "size": g.size,
+            "live_size": n,
+            "share": round(n / live_total, 4) if live_total else 0.0,
+        })
+    return {
+        "image_total": total,
+        "with_vector": with_vector,
+        "grouping": grouping,
+        "changed": changed,
+        "groups": group_rows,
+    }
+
+
+async def summary(db: AsyncSession, dataset_id: str) -> ContentSummaryOut:
+    """The Content section's whole state: coverage, the grouping and what changed since,
+    and each group with its live size and the images at both of its ends."""
+    await _require_dataset(db, dataset_id)
+    total, with_vector, grouping, groups, live_sizes, changed, live_total = await _grouping_stats(db, dataset_id)
     cfg = (await db.execute(
         select(ContentCustomConfig).where(ContentCustomConfig.dataset_id == dataset_id)
     )).scalar_one_or_none()
@@ -513,44 +589,11 @@ async def summary(db: AsyncSession, dataset_id: str) -> ContentSummaryOut:
         changed=None,
         groups=[],
     )
-    grouping = (await db.execute(
-        select(ContentGrouping).where(ContentGrouping.dataset_id == dataset_id)
-    )).scalar_one_or_none()
     if grouping is None:
         return out
 
-    groups = (await db.execute(
-        select(ContentGroup).where(ContentGroup.grouping_id == grouping.id).order_by(ContentGroup.index)
-    )).scalars().all()
-    group_ids = select(ContentGroup.id).where(ContentGroup.grouping_id == grouping.id)
-    # Driven from the members, each probing `images` by its key: a join from `images`
-    # plans as a walk over the dataset by an unpinned index, the read the Stats scans
-    # pin away (decision 15).
-    in_dataset = select(Image.id).where(Image.id == ContentGroupMember.image_id,
-                                        Image.dataset_id == dataset_id)
-    counted = (await db.execute(
-        select(ContentGroupMember.group_id,
-               func.sum(case((in_dataset.exists(), 1), else_=0)),
-               func.sum(case((in_dataset.where(_HAS_VECTOR).exists(), 1), else_=0)))
-        .where(ContentGroupMember.group_id.in_(group_ids))
-        .group_by(ContentGroupMember.group_id)
-    )).all()
-    live_sizes = {gid: int(live or 0) for gid, live, _ in counted}
-    cleared = sum(int(live or 0) - int(vec or 0) for _, live, vec in counted)
-    added = (await db.execute(indexed_by(
-        select(func.count(Image.id)).where(
-            Image.dataset_id == dataset_id, _HAS_VECTOR,
-            ~select(ContentGroupMember.image_id)
-            .where(ContentGroupMember.image_id == Image.id, ContentGroupMember.group_id.in_(group_ids))
-            .exists(),
-        ),
-        Image, STATS_SCAN_INDEX,
-    ))).scalar_one()
-    stored = sum(g.size for g in groups)
-    live_total = sum(live_sizes.values())
-
     out.grouping = ContentGroupingOut.model_validate(grouping, from_attributes=True)
-    out.changed = ContentChangedOut(added=added, removed=stored - live_total, cleared=cleared)
+    out.changed = ContentChangedOut(**changed)
     all_ex_ids = list(dict.fromkeys(eid for g in groups for eid in (g.example_image_ids or [])))
     live_ex_ids: set[str] = set()
     if all_ex_ids:

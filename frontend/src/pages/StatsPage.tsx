@@ -1136,8 +1136,19 @@ export default function StatsPage() {
         Not recorded on this dataset — re-run the Technical scorer.
       </div>
     ) : undefined;
+  // Fixed at four. `score_coverage` also carries per-producer keys under the
+  // reserved `aesthetic_*` prefix, and that set is **open** — a future learned
+  // head writes one key per head — so they are rendered as a breakdown line
+  // under the Aesthetic tile rather than as tiles of their own, which would
+  // break this four-column grid the moment a third producer appeared.
+  const coverageDefs = [
+    { key: "aesthetic",  label: "Aesthetic"  },
+    { key: "technical",  label: "Technical"  },
+    { key: "watermark",  label: "Watermark"  },
+    { key: "embeddings", label: "Embeddings" },
+  ];
   const hasFlags          = Object.values(stats.quality_flag_counts).some((v) => v > 0);
-  const hasCoverage       = Object.values(stats.score_coverage).some((v) => v > 0);
+  const hasCoverage       = coverageDefs.some(({ key }) => (stats.score_coverage[key] ?? 0) > 0);
   const hasCooccurrence   = (cooccurrence?.tags.length ?? 0) > 0;
   // The server gives every non-NULL style score a bin, so this is non-empty
   // exactly when the raw list would be.
@@ -1152,17 +1163,6 @@ export default function StatsPage() {
   const openFlag = (flag: string, label: string) =>
     setPanelFilter({ title: label, params: { quality_flag: flag } });
 
-  // Fixed at four. `score_coverage` also carries per-producer keys under the
-  // reserved `aesthetic_*` prefix, and that set is **open** — a future learned
-  // head writes one key per head — so they are rendered as a breakdown line
-  // under the Aesthetic tile rather than as tiles of their own, which would
-  // break this four-column grid the moment a third producer appeared.
-  const coverageDefs = [
-    { key: "aesthetic",  label: "Aesthetic"  },
-    { key: "technical",  label: "Technical"  },
-    { key: "watermark",  label: "Watermark"  },
-    { key: "embeddings", label: "Embeddings" },
-  ];
   const aestheticByModel = Object.entries(stats?.score_coverage ?? {})
     .filter(([k]) => k.startsWith("aesthetic_"))
     .map(([k, n]) => [k.slice("aesthetic_".length), n] as const);

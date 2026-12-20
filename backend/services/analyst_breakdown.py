@@ -1,22 +1,67 @@
-"""The analyst's small views: image counts by subfolder, label, detection class, in-place
-edit, captioning model, source video, and signs of being generated (M12 follow-up batch
-B3; rulings in decision 21's batch B amendment).
+"""The analyst's small views: image counts and summaries by subfolder, label, detection class,
+in-place edit, captioning model, source video, signs of being generated, content groups,
+look-for runs, score spread, and duplicate groups (M12 follow-up batch B3 + analyst expansion;
+rulings in decision 21's batch B amendment and decision 23).
 
-One tool, `breakdown(by=…)`, rather than seven, since a small model handles fewer tools
+One tool, `breakdown(by=…)`, rather than eleven, since a small model handles fewer tools
 better. Each view returns `ContextItem`s for `analyst_context.render_tool_result`: counts
-as `numbers`, and any name in its own category (a subfolder or a video's file name under
-`file_names`, a label or class under `tags`), left out and counted when that is off.
+as `numbers`, and any name in its own category (a subfolder, video file name or duplicate
+member file name under `file_names`, a label or class under `tags`, custom content groups or
+gallery/other-chat look-for phrases under `identity`), left out and counted when that is off.
 `summary_line` is the one line the context carries, so a model knows a breakdown is worth
 calling. See docs/dev/analyst/tool-registry.md.
 """
+from datetime import datetime
+
 from sqlalchemy import func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.models import Dataset, Detection, Image, ImageLabel, Label, Video
+from backend.models import (
+    ChatAction,
+    ChatMessage,
+    ContentGrouping,
+    Dataset,
+    Detection,
+    Image,
+    ImageLabel,
+    Label,
+    LookForRun,
+    StyleSimilarityRun,
+    Video,
+)
 from backend.services.analyst_context import ContextItem, base_name
-from backend.services.dataset_service import _image_validator, _stats_cache_get, _stats_cache_put, _stats_scan
+from backend.services.dataset_service import (
+    _image_validator,
+    _stats_cache_get,
+    _stats_cache_put,
+    _stats_scan,
+    get_dataset_stats,
+)
+from backend.utils import chunked
 
-VIEWS = ("subfolder", "label", "detection_class", "edits", "captioned_by", "video_frames", "generated")
+VIEWS = (
+    "subfolder", "label", "detection_class", "edits", "captioned_by",
+    "video_frames", "generated", "content",
+    "look_for", "scores", "duplicates",
+)
+
+DUPLICATE_GROUPS_DEFAULT = 10
+DUPLICATE_GROUPS_MAX = 20
+DUPLICATE_MEMBERS_SHOWN = 6
+LOOK_FOR_BREAKDOWN_MAX = 20
+
+_SCORE_LABELS: dict[str, str] = {
+    "aesthetic_score": "Aesthetic",
+    "blur_score": "Blur",
+    "noise_score": "Noise",
+    "uniformity_score": "Uniformity",
+    "watermark_score": "Watermark",
+    "color_score": "Colorfulness",
+    "saturation_score": "Saturation",
+    "luminance_score": "Brightness (luminance)",
+    "style_similarity_score": "Style similarity",
+    "nsfw_score": "NSFW",
+}
 
 _SUMMARY_SLOT = "analyst_summary"
 
@@ -73,11 +118,25 @@ async def _count(db: AsyncSession, ds: Dataset, *where) -> int:
     return int(await db.scalar(_stats_scan(select(func.count(Image.id)), ds.id, None).where(*where)) or 0)
 
 
-async def breakdown(db: AsyncSession, ds: Dataset, by: str, limit: int) -> list[ContextItem]:
+def _duplicate_flagged_stmt(dataset_id: str, subfolder: str | None = None):
+    """Flagged duplicate copies for `breakdown(by="duplicates")`, pinned via `_stats_scan`."""
+    return _stats_scan(
+        select(Image.id, Image.filename, Image.quality_flags, Image.created_at),
+        dataset_id, subfolder,
+    ).where(Image.quality_flags["is_duplicate"].as_boolean() == True)  # noqa: E712
+
+
+def _fmt_score(value: float) -> str:
+    return f"{value:.4g}"
+
+
+async def breakdown(
+    db: AsyncSession, ds: Dataset, by: str, limit: int, *, chat_id: str | None = None,
+) -> list[ContextItem]:
     in_ds = Image.dataset_id == ds.id
     total = await _count(db, ds)
     items = [ContextItem("numbers", f"Images in the dataset: {total}, those under rejects/ included.", own=True)]
-    if not total:
+    if not total and by not in ("video_frames", "look_for"):
         return items
 
     if by == "subfolder":
@@ -166,16 +225,22 @@ async def breakdown(db: AsyncSession, ds: Dataset, by: str, limit: int) -> list[
 
     if by == "video_frames":
         rows = (await db.execute(
-            select(Video.filename, func.count(Image.id)).join(Video, Video.id == Image.source_video_id)
-            .where(in_ds).group_by(Video.id, Video.filename))).all()
-        away = await _count(db, ds, Image.source_video_id.is_(None), Image.source_timestamp_ms.isnot(None))
+            select(Video.filename, func.count(Image.id))
+            .outerjoin(Image, (Image.source_video_id == Video.id) & (Image.dataset_id == ds.id))
+            .where(Video.dataset_id == ds.id)
+            .group_by(Video.id, Video.filename)
+        )).all()
+        away = await _count(db, ds, Image.source_video_id.is_(None), Image.source_timestamp_ms.isnot(None)) if total else 0
         frames = sum(c for _, c in rows) + away
+        unextracted = sum(1 for _, c in rows if c == 0)
+        extracted_videos = len(rows) - unextracted
         shown, rest = _ranked([(base_name(f or ""), c) for f, c in rows], limit)
         elsewhere = (f", and {away} whose video is not in this dataset (deleted since, or the frame was "
                      "copied or moved here)") if away else ""
+        unext = f" {_n(unextracted, 'video')} here with 0 extracted frames." if unextracted else ""
         items.append(ContextItem("numbers", (
-            f"Frames taken from videos: {frames}, from {_n(len(rows), 'video')} here{elsewhere}. "
-            f"Images that are not frames: {total - frames}."), own=True))
+            f"Frames taken from videos: {frames}, from {_n(extracted_videos, 'video')} here{elsewhere}. "
+            f"Images that are not frames: {total - frames}.{unext}"), own=True))
         items += [ContextItem("file_names", name, prefix="Video: ", suffix=f" ({_n(c, 'frame')})") for name, c in shown]
         return items + _tail(rest, "videos")
 
@@ -195,20 +260,302 @@ async def breakdown(db: AsyncSession, ds: Dataset, by: str, limit: int) -> list[
         ]
         return items
 
+    if by == "content":
+        from backend.services import analyst_refs, content_groups_service
+
+        info = await content_groups_service.summary_for_analyst(db, ds.id)
+        grouping = info["grouping"]
+        with_vec = info["with_vector"]
+        img_total = info["image_total"]
+        if grouping is None:
+            items.append(ContextItem("numbers", (
+                f"No content grouping exists yet ({with_vec} of {img_total} images have CLIP vectors). "
+                "Tools are read-only; the user can create Auto or Custom content groups on the Health or "
+                "Gallery page."), own=True))
+            return items
+
+        mode = grouping.mode or "auto"
+        pct = round(100 * with_vec / img_total) if img_total else 0
+        changed = info["changed"] or {"added": 0, "removed": 0, "cleared": 0}
+        stale_parts = []
+        if changed["added"]:
+            stale_parts.append(f"{changed['added']} added with vectors")
+        if changed["removed"]:
+            stale_parts.append(f"{changed['removed']} removed")
+        if changed["cleared"]:
+            stale_parts.append(f"{changed['cleared']} edited (vectors cleared)")
+        stale_text = ("; changed since grouping: " + ", ".join(stale_parts)) if stale_parts else "; up to date since grouping"
+
+        if mode == "custom":
+            strict = grouping.strictness or "loose"
+            items.append(ContextItem("numbers", (
+                f"Content grouping: Custom (Other cutoff: {strict}), grouped {grouping.created_at:%Y-%m-%d %H:%M}. "
+                "CLIP-estimated custom groups (approximate, not ground truth)."), own=True))
+        else:
+            items.append(ContextItem("numbers", (
+                f"Content grouping: Auto (spherical k-means), grouped {grouping.created_at:%Y-%m-%d %H:%M}. "
+                "Unsupervised CLIP clusters (approximate visual guide, not ground truth — clusters may mix "
+                "visual axes)."), own=True))
+
+        groups = info["groups"]
+        items.append(ContextItem("numbers", (
+            f"Coverage: {with_vec} of {img_total} images ({pct}%) have CLIP vectors; "
+            f"{_n(len(groups), 'group')}{stale_text}."), own=True))
+        if chat_id:
+            items.append(ContextItem("numbers", (
+                "Each group has a [[filter:N]] link; cite it in your reply or pass filter_number=N to "
+                "sample_captions or view_images to inspect it."), own=True))
+
+        shown = groups[:limit]
+        rest = groups[limit:]
+        for g in shown:
+            fref = ""
+            if chat_id:
+                n = await analyst_refs.number_filter(db, chat_id, {"content_group": g["id"]})
+                fref = f" [[filter:{n}]]"
+            share_pct = round(g["share"] * 100, 1)
+            counts_text = f"{_n(g['live_size'], 'image')} ({share_pct:g}%){fref}"
+            kind = g["kind"]
+            gname = g["name"]
+            if kind == "other":
+                items.append(ContextItem("numbers", f"Other / Unmatched: {counts_text}", own=True))
+            elif kind == "custom" and gname:
+                items.append(ContextItem(
+                    "numbers", counts_text, own=True,
+                    label=gname, label_category="identity",
+                    prefix=f"Group {g['index'] + 1} · ",
+                ))
+            elif gname:
+                cat = "tags" if g["category"] == "Tags" else "captions"
+                items.append(ContextItem(
+                    "numbers", counts_text, own=True,
+                    label=gname, label_category=cat,
+                    prefix=f"Group {g['index'] + 1} · ",
+                ))
+            else:
+                items.append(ContextItem("numbers", f"Group {g['index'] + 1}: {counts_text}", own=True))
+        if rest:
+            items.append(ContextItem(
+                "numbers",
+                f"{len(rest)} more content groups covering {_n(sum(g['live_size'] for g in rest), 'image')}.",
+                own=True,
+            ))
+        return items
+
+    if by == "look_for":
+        from backend.services import analyst_refs, look_for_service
+
+        cap = min(limit, LOOK_FOR_BREAKDOWN_MAX)
+        total_runs = int(await db.scalar(
+            select(func.count(LookForRun.id)).where(LookForRun.dataset_id == ds.id)
+        ) or 0)
+        if not total_runs:
+            items.append(ContextItem("numbers", "No look-for runs on this dataset yet.", own=True))
+            return items
+
+        runs = await look_for_service.list_runs(db, ds.id, limit=cap)
+        run_ids = [r.id for r in runs]
+        action_ids = dict((await db.execute(
+            select(LookForRun.id, LookForRun.chat_action_id).where(LookForRun.id.in_(run_ids))
+        )).all())
+        this_chat_ids: set[str] = set()
+        if chat_id and run_ids:
+            this_chat_ids = set((await db.execute(
+                select(LookForRun.id)
+                .join(ChatAction, ChatAction.id == LookForRun.chat_action_id)
+                .join(ChatMessage, ChatMessage.id == ChatAction.message_id)
+                .where(
+                    ChatMessage.chat_id == chat_id,
+                    LookForRun.dataset_id == ds.id,
+                    LookForRun.id.in_(run_ids),
+                    ChatAction.action == "look_for",
+                    func.json_extract(ChatAction.result, "$.look_for_run_id") == LookForRun.id,
+                )
+            )).scalars().all())
+
+        items.append(ContextItem("numbers", (
+            f"{_n(total_runs, 'look-for run')} on this dataset; showing the newest {len(runs)} (newest first)."
+        ), own=True))
+        for out in runs:
+            if out.id in this_chat_ids:
+                source = "this chat"
+                label_cat = "numbers"
+            elif action_ids.get(out.id) is None:
+                source = "gallery"
+                label_cat = "identity"
+            else:
+                source = "another chat"
+                label_cat = "identity"
+            status_parts = [f"{out.yes} yes", f"{out.no} no of {out.total}"]
+            if out.running:
+                status_parts.append("still running")
+            elif out.unasked:
+                status_parts.append(f"{out.unasked} unasked")
+            fref = ""
+            if chat_id and out.yes:
+                n = await analyst_refs.number_filter(db, chat_id, {"look_for_run": out.id})
+                fref = f" · yeses: [[filter:{n}]]"
+            body = f"{', '.join(status_parts)} ({source}, {out.created_at:%Y-%m-%d %H:%M}){fref}"
+            phrase_label = f'"{out.phrase}"' + (f' (not "{out.exclude}")' if out.exclude else "")
+            items.append(ContextItem(
+                "numbers", body, own=True,
+                label=phrase_label, label_category=label_cat,
+                prefix="Look-for run: ",
+            ))
+        if total_runs > len(runs):
+            items.append(ContextItem(
+                "numbers", f"{total_runs - len(runs)} older look-for runs not shown.", own=True,
+            ))
+        return items
+
+    if by == "scores":
+        stats = await get_dataset_stats(db, ds.id)
+        spread = stats.get("score_spread") or {}
+        if not spread:
+            items.append(ContextItem("numbers", "No images have been scored yet.", own=True))
+            return items
+
+        cov = stats.get("score_coverage") or {}
+        aes_models = sorted(
+            (k.removeprefix("aesthetic_"), int(v))
+            for k, v in cov.items() if k.startswith("aesthetic_") and v
+        )
+        if aes_models:
+            mix_note = " (mixed scales — not directly comparable)" if len(aes_models) > 1 else ""
+            items.append(ContextItem("numbers", (
+                "Aesthetic models: " + ", ".join(f"{m} ({n})" for m, n in aes_models) + f"{mix_note}."
+            ), own=True))
+
+        style_run = await db.scalar(
+            select(StyleSimilarityRun).where(StyleSimilarityRun.dataset_id == ds.id)
+        )
+        if style_run is not None:
+            s_parts = [style_run.embedding_type or "clip"]
+            if style_run.dino_layer is not None:
+                s_parts.append(f"DINO layer {style_run.dino_layer}")
+            if style_run.clip_weight is not None and style_run.dino_weight is not None:
+                s_parts.append(f"blend {style_run.clip_weight:.2f}/{style_run.dino_weight:.2f}")
+            items.append(ContextItem("numbers", "Style similarity mode: " + ", ".join(s_parts) + ".", own=True))
+
+        items.append(ContextItem(
+            "numbers", "Score spread (min / p10 / median / p90 / max across scored images):", own=True,
+        ))
+        entries = [(f, spread[f]) for f in _SCORE_LABELS if f in spread]
+        for field, s in entries[:limit]:
+            label = _SCORE_LABELS[field]
+            items.append(ContextItem("numbers", (
+                f"{label} (n={s['n']}): min {_fmt_score(s['min'])}, p10 {_fmt_score(s['p10'])}, "
+                f"median {_fmt_score(s['median'])}, p90 {_fmt_score(s['p90'])}, max {_fmt_score(s['max'])}"
+            ), own=True))
+        if len(entries) > limit:
+            items.append(ContextItem("numbers", f"{len(entries) - limit} more score columns not shown.", own=True))
+        return items
+
+    if by == "duplicates":
+        from backend.services import analyst_refs
+
+        flagged_rows = list((await db.execute(_duplicate_flagged_stmt(ds.id, None))).all())
+        if not flagged_rows:
+            items.append(ContextItem("numbers", "No duplicate groups found.", own=True))
+            return items
+
+        flagged_rows.sort(key=lambda r: (r.created_at or datetime.min, r.id))
+        flagged_ids = {r.id for r in flagged_rows}
+        group_keys = {(r.quality_flags or {}).get("duplicate_of") or r.id for r in flagged_rows}
+
+        roots: dict[str, tuple] = {}
+        root_ids = [k for k in group_keys if k not in flagged_ids]
+        for chunk in chunked(root_ids):
+            res = await db.execute(
+                select(Image.id, Image.filename, Image.created_at)
+                .where(Image.id.in_(chunk), Image.dataset_id == ds.id)
+            )
+            for row in res.all():
+                roots[row.id] = row
+
+        raw_groups: dict[str, list[tuple]] = {}
+        for r in flagged_rows:
+            key = (r.quality_flags or {}).get("duplicate_of") or r.id
+            raw_groups.setdefault(key, []).append((r.id, r.filename or "", r.created_at, False))
+
+        groups: list[list[tuple]] = []
+        for key, copies in raw_groups.items():
+            root = roots.get(key)
+            if root is not None:
+                members = [(root.id, root.filename or "", root.created_at, True), *copies]
+            elif len(copies) >= 2:
+                members = copies
+            else:
+                continue
+            groups.append(members)
+
+        if not groups:
+            items.append(ContextItem("numbers", "No duplicate groups found.", own=True))
+            return items
+
+        groups.sort(key=lambda g: (-len(g), g[0][2] or datetime.min, g[0][0]))
+        cap = min(limit, DUPLICATE_GROUPS_MAX)
+        shown_groups = groups[:cap]
+        rest_groups = groups[cap:]
+        total_in_groups = sum(len(g) for g in groups)
+        total_copies = sum(sum(1 for m in g if not m[3]) for g in groups)
+
+        items.append(ContextItem("numbers", (
+            f"{_n(len(groups), 'duplicate group')} ({_n(total_in_groups, 'image')} total, "
+            f"{_n(total_copies, 'flagged copy', 'flagged copies')}); showing the largest {len(shown_groups)}. "
+            "Use view_images or get_image with [[image:N]] to inspect."
+        ), own=True))
+
+        shown_ids = [
+            m[0] for g in shown_groups for m in g[:DUPLICATE_MEMBERS_SHOWN]
+        ]
+        numbers = await analyst_refs.number_images(db, chat_id, shown_ids) if chat_id and shown_ids else {}
+
+        for idx, members in enumerate(shown_groups, 1):
+            has_root = members[0][3]
+            note = "" if has_root else " (original root deleted)"
+            extra = (
+                f"; listing first {DUPLICATE_MEMBERS_SHOWN}"
+                if len(members) > DUPLICATE_MEMBERS_SHOWN else ""
+            )
+            items.append(ContextItem(
+                "numbers", f"Group {idx}: {_n(len(members), 'image')}{note}{extra}.", own=True,
+            ))
+            for img_id, fname, _ts, is_root in members[:DUPLICATE_MEMBERS_SHOWN]:
+                role = "root" if is_root else "duplicate"
+                ref = f"[[image:{numbers[img_id]}]] " if img_id in numbers else ""
+                items.append(ContextItem(
+                    "numbers", f"{ref}({role})", own=True,
+                    label=base_name(fname), label_category="file_names",
+                    prefix=f"Group {idx}: ",
+                ))
+        if rest_groups:
+            items.append(ContextItem(
+                "numbers",
+                f"{len(rest_groups)} more duplicate groups covering {_n(sum(len(g) for g in rest_groups), 'image')}.",
+                own=True,
+            ))
+        return items
+
     raise ValueError(f"unknown view {by!r}")
 
 
 async def _summary_validator(db: AsyncSession, ds: Dataset) -> tuple:
     """What the summary's counts depend on: the image rows (`_image_validator`, which any
     change to an image's licence, metadata, folder or lineage bumps), the dataset's
-    default licence, and the label, detection and video tables, whose rows do not touch
-    the image rows. Each of those is a count and a max over its own primary key."""
+    default licence, the active content grouping, and the label, detection and video
+    tables, whose rows do not touch the image rows. Each of those is a count and a max
+    over its own primary key."""
     labels = (await db.execute(select(func.count(ImageLabel.id), func.max(ImageLabel.id)))).one()
     detections = (await db.execute(select(func.count(Detection.id), func.max(Detection.id)))).one()
     videos = (await db.execute(select(func.count(Video.id), func.max(Video.updated_at))
                                .where(Video.dataset_id == ds.id))).one()
+    grouping = (await db.execute(
+        select(ContentGrouping.id, ContentGrouping.created_at)
+        .where(ContentGrouping.dataset_id == ds.id)
+    )).one_or_none()
     return (await _image_validator(db, ds.id, None), ds.license or "", tuple(labels), tuple(detections),
-            (videos[0], str(videos[1])))
+            (videos[0], str(videos[1])), (grouping[0], str(grouping[1])) if grouping else None)
 
 
 async def summary_line(db: AsyncSession, ds: Dataset) -> str | None:
@@ -233,6 +580,15 @@ async def summary_line(db: AsyncSession, ds: Dataset) -> str | None:
         .join(Detection, Detection.image_id == Image.id),
         ds.id, None)) or 0)
     frames = await _count(db, ds, _frame())
+    total_videos = int(await db.scalar(
+        select(func.count(Video.id)).where(Video.dataset_id == ds.id)
+    ) or 0)
+    has_frame = select(Image.id).where(
+        Image.source_video_id == Video.id, Image.dataset_id == ds.id,
+    ).exists()
+    unextracted_videos = int(await db.scalar(
+        select(func.count(Video.id)).where(Video.dataset_id == ds.id, ~has_frame)
+    ) or 0) if total_videos else 0
     generated = await _count(db, ds, or_(_GENERATOR_METADATA, _synthetic(ds)))
 
     parts = []
@@ -242,10 +598,29 @@ async def summary_line(db: AsyncSession, ds: Dataset) -> str | None:
         parts.append(_n(labels, "label") + " in use")
     if detected:
         parts.append(_n(detected, "image") + " with detections")
+    if total_videos:
+        v_part = _n(total_videos, "video")
+        if unextracted_videos:
+            v_part += f" ({unextracted_videos} unextracted)"
+        parts.append(v_part)
     if frames:
         parts.append(_n(frames, "video frame"))
     if generated:
         parts.append(f"at least {_n(generated, 'generated image')}")
+    if validator[-1] is not None:
+        from backend.services import content_groups_service
+
+        cg = await content_groups_service.summary_for_analyst(db, ds.id)
+        if cg["grouping"] is not None:
+            mode = cg["grouping"].mode or "auto"
+            ng = len(cg["groups"])
+            pct = round(100 * cg["with_vector"] / cg["image_total"]) if cg["image_total"] else 0
+            ch = cg["changed"] or {"added": 0, "removed": 0, "cleared": 0}
+            ch_total = ch["added"] + ch["removed"] + ch["cleared"]
+            cg_parts = [mode, _n(ng, "group"), f"{pct}% covered"]
+            if ch_total:
+                cg_parts.append(f"{ch_total} changed since")
+            parts.append(f"content groups ({', '.join(cg_parts)})")
     line = ("Also here: " + ", ".join(parts) + ".") if parts else None
     _stats_cache_put(key, validator, {"line": line})
     return line

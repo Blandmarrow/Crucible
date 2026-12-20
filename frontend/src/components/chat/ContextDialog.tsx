@@ -138,7 +138,9 @@ export default function ContextDialog({ chat, preview, loading, busy, provider, 
                   {PRIVACY_LABELS[c].label}
                   <span style={{ display: "block", fontSize: 11, color: "var(--fg-dim)" }}>
                     {PRIVACY_LABELS[c].help}
-                    {m?.sent ? ` · ${m.items.toLocaleString()} item${m.items === 1 ? "" : "s"}, ${m.chars.toLocaleString()} chars` : ""}
+                    {m?.sent && (m.items > 0 || m.chars > 0)
+                      ? ` · ${m.items.toLocaleString()} item${m.items === 1 ? "" : "s"}, ${m.chars.toLocaleString()} chars`
+                      : ""}
                   </span>
                   {c === "images" && preview && (
                     <span style={{ display: "block", fontSize: 11.5, color: "var(--fg-mute)", marginTop: 2 }} data-testid="context-images">
@@ -182,6 +184,20 @@ export default function ContextDialog({ chat, preview, loading, busy, provider, 
         <div style={{ margin: "0 0 10px" }}>
           <VisionCheck providerId={provider.id} model={model} verdict={provider.vision_probe?.[model]} />
         </div>
+      )}
+
+      {preview && (preview.filter_privacy_warnings?.length ?? 0) > 0 && (
+        <p
+          data-testid="context-filter-privacy-warning"
+          style={{ fontSize: 12, color: "var(--warn)", margin: "0 0 8px" }}
+        >
+          Your attached gallery filter names{" "}
+          <strong>
+            {preview.filter_privacy_warnings!.map((c) => PRIVACY_LABELS[c]?.label ?? c).join(", ")}
+          </strong>
+          , which is currently off in this chat. Its description is sent with your message like typed text;
+          remove the filter chip in the composer if you do not want to share it.
+        </p>
       )}
 
       {preview && (

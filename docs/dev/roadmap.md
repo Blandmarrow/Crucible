@@ -32,17 +32,20 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-20, pre-advertising roadmap agreed)
+## Next session (updated 2026-12-20, Analyst expansion Parts A–C implemented)
 
-1. **Start the pre-advertising sequence (agreed 2026-12-20)** in order:
-   (1) **Analyst expansion** (all filters + Send gallery filter to chat, content groups,
-   versioning & missing context), (2) **Scale & performance pass 2** (`bench_scaling.py`
-   for custom content groups, analyst queries, and post-M9 filters), (3) **Keyboard
-   navigation** (#16), (4) **Easy install** (Pinokio / portable zip) + quick-win fixes
-   (technical-only scoring without torch, `bg-accent/10`), then (5) **Cross-dataset
-   duplicates** (#9, optional before launch or first post-launch feature). Before coding
-   step 1, confirm with the user which extra context gaps to include and Auto vs. Custom
-   content groups in chat (superseding decision 21 batch H ruling 16 / decision 22).
+1. **Continue the pre-advertising sequence (agreed 2026-12-20):**
+   - Step 1 (**Analyst expansion**, Parts A–C) is implemented on `feat/analyst-filters-attach`
+     (all 44 gallery filters + **Ask the analyst** filter attachment, Auto + Custom content
+     groups in chat under [decision 23](decisions/23-analyst-content-groups.md), versioning
+     branches & live diff, and all 6 context/breakdown gaps). The 4 new `scripts/analyst_trials.py`
+     cases passed 4/4 on Strata (`qwen3.8-flash-next-unsloth-ud-iq4_xs`; [trial-runs.md](analyst/trial-runs.md));
+     ready to merge (Gemma 4 12B can also be run later if desired).
+   - Next up: (2) **Scale & performance pass 2** (`bench_scaling.py` for custom content
+     groups, analyst queries, and post-M9 filters), (3) **Keyboard navigation** (#16),
+     (4) **Easy install** (Pinokio / portable zip) + quick-win fixes (technical-only scoring
+     without torch, `bg-accent/10`), then (5) **Cross-dataset duplicates** (#9, optional
+     before launch or first post-launch feature).
 2. **Split `docs/dev/gallery/drag-drop.md` or `docs/dev/analyst/sending.md` first** when
    next appending to either (`pending-splits.md`).
 3. **M7's Stage 3 stays open in Now**: dense features for prompt-free subject masks
@@ -216,12 +219,6 @@ Each line links the record that holds the full text.
   ([details](roadmap-later.md#keyboard-navigation)).
 - Face similarity (issue #90), researched 2026-11-13 and parked by the user
   ([details](roadmap-later.md#face-similarity)).
-- Send a gallery filter to the analyst chat, as images are attached, proposed 2026-12-18
-  (paired with Analyst expansion, step 1 of the pre-advertising sequence)
-  ([details](roadmap-later.md#send-a-gallery-filter-to-the-analyst-chat)).
-- Analyst expansion: all gallery filters, content groups, versioning visibility, and missing
-  context; step 1 of the pre-advertising sequence (2026-12-20)
-  ([details](roadmap-later.md#analyst-expansion-filters-content-groups-versioning-and-context)).
 - Scale and performance pass 2: benchmark and tune post-M9 features (custom content groups,
   analyst/health queries, newer filters); step 2 of the pre-advertising sequence (2026-12-20)
   ([details](roadmap-later.md#scale-and-performance-pass-2-post-m9-features)).

@@ -11,7 +11,22 @@ export interface FilterLink {
   spec: FilterSpec;
 }
 
-type Kind = "bool" | "int" | "num" | "str" | "flag" | "scoreField" | "captionMatch" | "subfolder" | "labelIds" | "runId" | "yesNo" | "typical";
+type Kind =
+  | "bool"
+  | "int"
+  | "num"
+  | "str"
+  | "flag"
+  | "scoreField"
+  | "scoreFilters"
+  | "captionMatch"
+  | "subfolder"
+  | "labelIds"
+  | "labelMatch"
+  | "licenseIds"
+  | "runId"
+  | "yesNo"
+  | "typical";
 
 /** Every key a link may carry, and what its value must be. Closed: an unknown key or a
  *  wrong value rejects the whole link rather than half-applying it, since an ignored
@@ -20,20 +35,44 @@ type Kind = "bool" | "int" | "num" | "str" | "flag" | "scoreField" | "captionMat
 export const FILTER_SPEC_KINDS: Record<keyof FilterSpec, Kind> = {
   captioned: "bool",
   search: "str",
-  caption_tokens_min: "int",
-  caption_tokens_max: "int",
-  short_side_max: "int",
-  quality_flag: "flag",
+  min_score: "num",
+  max_score: "num",
+  max_score_lt: "num",
   score_field: "scoreField",
   score_is_null: "bool",
-  max_score_lt: "num",
+  quality_flag: "flag",
+  file_size_min: "int",
+  file_size_max: "int",
+  mp_min: "num",
+  mp_max: "num",
+  ar_min: "num",
+  ar_max: "num",
+  short_side_max: "int",
   scores_stale: "bool",
-  license_missing: "bool",
   in_rejects: "bool",
-  caption_match: "captionMatch",
+  format_filter: "str",
+  score_filters: "scoreFilters",
   subfolder: "subfolder",
-  label_filter: "labelIds",
+  source_video_id: "runId",
+  detection_label: "str",
   detection_label_exact: "str",
+  detection_score_min: "num",
+  detection_score_max: "num",
+  detection_score_null: "bool",
+  mask_coverage_min: "num",
+  mask_coverage_max: "num",
+  detection_count_min: "int",
+  detection_count_max: "int",
+  caption_words_min: "int",
+  caption_words_max: "int",
+  caption_tokens_min: "int",
+  caption_tokens_max: "int",
+  license_filter: "licenseIds",
+  license_missing: "bool",
+  label_filter: "labelIds",
+  label_match: "labelMatch",
+  label_missing: "bool",
+  caption_match: "captionMatch",
   look_for_run: "runId",
   look_for_answer: "yesNo",
   content_group: "runId",
@@ -54,14 +93,16 @@ const SCORE_FIELD_KEYS: readonly string[] = [
 const CAPTION_MATCH_KEYS: readonly string[] = ["no", "unchecked", "stale", "needs_check"];
 
 /** Keys that a toolbar control holds once a link is applied, so a chip never carries
- *  them (`license_missing: false` excepted: the licence select cannot say "has one"). */
+ *  them (`license_missing: false`, `label_missing: false`, and multi-element
+ *  `license_filter` excepted, since toolbar selects cannot express them). */
 const CONTROL_KEYS = new Set([
-  "captioned", "search", "quality_flag", "subfolder", "label_filter", "content_group", "content_typical",
+  "captioned", "search", "quality_flag", "subfolder", "label_filter", "label_match",
+  "content_group", "content_typical", "score_filters", "detection_label", "source_video_id",
 ]);
 
 const LABEL_MAX = 200;
-// A bound well past any real count or pixel size, and inside SQLite's integer range.
-const INT_MAX = 1_000_000_000;
+// A bound well past any real count, pixel size or file size in bytes, and inside SQLite's integer range.
+const INT_MAX = 1_000_000_000_000;
 
 /** A subfolder becomes a path filter: no `..` segment, no leading separator. "" is the root. */
 function validSubfolder(v: unknown): boolean {
@@ -70,14 +111,52 @@ function validSubfolder(v: unknown): boolean {
   return !v.split(/[\\/]/).includes("..");
 }
 
-/** `label_filter` as `ImageFilterParams` takes it: a JSON array of 1-50 label ids. */
+/** `label_filter` as `ImageFilterParams` takes it: a JSON array of 1-100 label ids. */
 export function parseLabelIds(v: unknown): string[] | null {
-  if (typeof v !== "string" || v.length > 5000) return null;
+  if (typeof v !== "string" || v.length > 10_000) return null;
+  let arr: unknown;
+  try { arr = JSON.parse(v); } catch { return null; }
+  if (!Array.isArray(arr) || arr.length < 1 || arr.length > 100) return null;
+  if (!arr.every((x) => typeof x === "string" && x.trim().length >= 1 && x.length <= 64)) return null;
+  return arr as string[];
+}
+
+/** `license_filter` as `ImageFilterParams` takes it: a JSON array of 1+ non-empty ids. */
+export function parseLicenseIds(v: unknown): string[] | null {
+  if (typeof v !== "string" || v.length > 10_000) return null;
   let arr: unknown;
   try { arr = JSON.parse(v); } catch { return null; }
   if (!Array.isArray(arr) || arr.length < 1 || arr.length > 50) return null;
-  if (!arr.every((x) => typeof x === "string" && x.length >= 1 && x.length <= 64)) return null;
+  if (!arr.every((x) => typeof x === "string" && x.trim().length >= 1 && x.length <= 200)) return null;
   return arr as string[];
+}
+
+export interface ParsedScoreFilter {
+  field: string;
+  min?: number;
+  max?: number;
+}
+
+/** `score_filters` as `ImageFilterParams` takes it: a JSON array of `{field, min?, max?}`. */
+export function parseScoreFilters(v: unknown): ParsedScoreFilter[] | null {
+  if (typeof v !== "string" || v.length > 10_000) return null;
+  let arr: unknown;
+  try { arr = JSON.parse(v); } catch { return null; }
+  if (!Array.isArray(arr) || arr.length < 1 || arr.length > 20) return null;
+  const out: ParsedScoreFilter[] = [];
+  for (const item of arr) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return null;
+    const { field, min, max } = item as { field?: unknown; min?: unknown; max?: unknown };
+    if (typeof field !== "string" || !SCORE_FIELD_KEYS.includes(field)) return null;
+    if (min !== undefined && min !== null && (typeof min !== "number" || !Number.isFinite(min))) return null;
+    if (max !== undefined && max !== null && (typeof max !== "number" || !Number.isFinite(max))) return null;
+    out.push({
+      field,
+      ...(typeof min === "number" ? { min } : {}),
+      ...(typeof max === "number" ? { max } : {}),
+    });
+  }
+  return out;
 }
 
 function valid(kind: Kind, v: unknown): boolean {
@@ -88,8 +167,11 @@ function valid(kind: Kind, v: unknown): boolean {
     case "str": return typeof v === "string" && v.length <= 500;
     case "flag": return typeof v === "string" && QUALITY_FLAG_KEYS.includes(v);
     case "scoreField": return typeof v === "string" && SCORE_FIELD_KEYS.includes(v);
+    case "scoreFilters": return parseScoreFilters(v) !== null;
     case "subfolder": return validSubfolder(v);
     case "labelIds": return parseLabelIds(v) !== null;
+    case "labelMatch": return v === "any" || v === "all";
+    case "licenseIds": return parseLicenseIds(v) !== null;
     case "captionMatch": return typeof v === "string" && CAPTION_MATCH_KEYS.includes(v);
     case "runId": return typeof v === "string" && v.length >= 1 && v.length <= 36;
     case "yesNo": return v === "yes" || v === "no";
@@ -113,7 +195,11 @@ export function sanitizeFilterLink(raw: unknown, { asChip = false } = {}): Filte
     // Own keys only: `__proto__` or `constructor` must not find a kind on the prototype.
     if (!Object.hasOwn(FILTER_SPEC_KINDS, k)) return null;
     if (!valid(FILTER_SPEC_KINDS[k as keyof FilterSpec], v)) return null;
-    if (asChip && (CONTROL_KEYS.has(k) || (k === "license_missing" && v === true))) return null;
+    if (asChip) {
+      if (CONTROL_KEYS.has(k)) return null;
+      if ((k === "license_missing" || k === "label_missing") && v === true) return null;
+      if (k === "license_filter" && (parseLicenseIds(v)?.length ?? 0) === 1) return null;
+    }
     out[k] = v;
   }
   if (Object.keys(out).length === 0) return null;
@@ -121,6 +207,7 @@ export function sanitizeFilterLink(raw: unknown, { asChip = false } = {}): Filte
   // with the chip on. Refused whole instead, like any link that cannot mean what it says.
   if (out.content_typical !== undefined && out.content_group === undefined) return null;
   if (out.look_for_answer !== undefined && out.look_for_run === undefined) return null;
+  if (out.label_missing === true && out.label_filter !== undefined) return null;
   return { label, spec: out as FilterSpec };
 }
 

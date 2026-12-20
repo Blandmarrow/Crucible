@@ -244,6 +244,17 @@ display name, optional CLIP match phrases (averaged), and optional example image
 bucket behind a scale-free strictness control (`Off`, `Loose`, `Balanced`, `Strict`). The
 Gallery gains a pinnable **Content group** filter and selection-to-examples flow, Health stays
 a lightweight balance overview, both share one Auto/Custom editor modal backed by a saved
-per-dataset config, and batch H's ruling 16 still keeps groups out of Health findings and the
-analyst chat. Full record:
+per-dataset config, and batch H's ruling 16 still keeps groups out of Health findings (its
+chat-exclusion clause was later superseded by decision 23). Full record:
 [decisions/22-user-chosen-content-groups.md](decisions/22-user-chosen-content-groups.md).
+
+## 23. Content groups (Auto and Custom) are readable by the analyst chat
+
+**Decided** (2026-12-20, by the user): both Auto and Custom content groups are exposed to the
+analyst chat via `breakdown(by="content")`, a compact `numbers`-only base-context cue, and
+user-attached gallery filters, always framed as CLIP-estimated (not ground truth) with coverage
+and staleness counts, while Health findings stay off. Custom group names go under `identity`,
+Auto names under `tags` or `captions`, `Other / Unmatched` and `Group N` under `numbers`, and
+raw CLIP match phrases stay omitted. Supersedes the chat-exclusion clauses of decision 21's
+batch H rulings 16 and 18 and decision 22. Full record:
+[decisions/23-analyst-content-groups.md](decisions/23-analyst-content-groups.md).

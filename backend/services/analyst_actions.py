@@ -1713,7 +1713,7 @@ def prompt_section(names: list[str] | None = None, tools: bool = True) -> str:
         example = f"{first.name}{name} {'filter:1' if tools else 'uncaptioned'}"
     lines = [
         "You can also suggest an action that Crucible runs on a finding's images"
-        + (", or on a filter or images a tool gave a number" if tools else "")
+        + (", or on a numbered filter or images from this chat" if tools else "")
         + ". End your reply with one block like this, one action and what it acts on per "
         "line, a finding id written even when the action takes only one finding:",
         "",
@@ -1730,9 +1730,9 @@ def prompt_section(names: list[str] | None = None, tools: bool = True) -> str:
         elif "finding" in a.scopes:
             takes.append("any finding id")
         if tools and "filter" in a.scopes:
-            takes.append("a filter number a tool gave, as filter:3")
+            takes.append("a filter number from this chat, as filter:3")
         if tools and "images" in a.scopes:
-            takes.append(f"image numbers a tool gave, as images:4,7,12 (at most {MAX_SCOPE_IMAGES})")
+            takes.append(f"image numbers from this chat, as images:4,7,12 (at most {MAX_SCOPE_IMAGES})")
         if "all" in a.scopes:
             takes.append("all, for every image in the dataset")
         scope = "filter:3" if tools else "uncaptioned"

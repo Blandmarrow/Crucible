@@ -10,9 +10,12 @@ finding ids already follow. The tools that hand numbers out are
 
 ## Where things live
 
-- `backend/models/chat.py::ChatRef`, table `chat_refs` (migration `a3c9e5f1b7d2`).
-- `backend/services/analyst_refs.py`: `number_images`, `number_filter`, `resolve_image`,
-  `resolve_filter`, `resolve_images`, `number_of`, `describe_filter` and `chat_refs`.
+- `backend/models/chat.py::ChatRef`, table `chat_refs` (migration `a3c9e5f1b7d2`), and
+  `ChatMessage.attached_filter` (migration `e9a3c5f1b8d2`).
+- `backend/services/analyst_refs.py`: `canonicalize_filter`, `number_images`,
+  `number_filter`, `peek_filter`, `resolve_image`, `resolve_filter`, `resolve_images`,
+  `number_of`, `describe_filter`, `describe_filter_for_db`, `describe_filter_for_privacy`,
+  `attached_filter_categories`, `check_attachable_filter`, and `chat_refs`.
 - `ChatDetail.refs` on `GET /chats/{id}` (`backend/routers/chats.py`), read by
   `frontend/src/components/chat/chatRefIndex.ts` (the index) and `chatRefs.tsx` (the chips).
 
@@ -42,9 +45,9 @@ cites it again, or when D's label action and F's `view_images` name it. So:
 
 `number_images` and `number_filter` flush, never commit. `chat_runner._run_tools` commits
 **after each call**, not with the round's `ChatToolCall` rows: a flush takes SQLite's write
-lock, and holding it through a slower call later in the round (`compare_snapshot` diffs two
-snapshots) would keep every job's write waiting on it (the review of 2026-12-11 caught
-this). A commit that fails, for a chat deleted mid-turn or a handler that broke the
+lock, and holding it through a slower call later in the round (`compare_snapshot` diffs a
+snapshot against live state or another snapshot) would keep every job's write waiting on it
+(the review of 2026-12-11 caught this). A commit that fails, for a chat deleted mid-turn or a handler that broke the
 session, is rolled back and loses only that call's numbers; the dataset row is read again,
 since a rollback expires it. This is the one thing a tool writes; everything else is a read.
 
@@ -59,24 +62,36 @@ Where numbers come from:
 - An attachment is numbered when its message is sent (`chat_runner._start`), and
   `view_images` numbers what it shows ([images.md](images.md) § Attachments,
   § view_images).
+- `breakdown(by="content")` numbers each shown content group (`{"content_group": id}`) via
+  `number_filter` so the model can cite `[[filter:N]]` or pass `filter_number=N` to
+  `sample_captions`, `view_images`, or an action ([content-groups.md](content-groups.md)).
 - A look-for run's line in the context numbers the run's filter (`number_filter` in
   `analyst_context`, [look-for.md](look-for.md)). The preview only looks: it calls
   `peek_numbers` and `peek_filter`, which hand out nothing.
+- An attached gallery filter (`PreviewRequest.filter_spec` / `SendRequest.filter_spec`) is
+  validated via `check_attachable_filter`, peeked on preview (coordinating `ahead` with
+  `_look_for_lines` so numbers never collide), and numbered and stored on
+  `ChatMessage.attached_filter` on send (`chat_runner._begin`). Its description goes in
+  the user message like typed text, with `filter_privacy_warnings` flagging any disabled
+  privacy categories on the composer chip and in `ContextDialog`.
 
 ## The filter's words
 
-`describe_filter(spec)` writes Crucible's words for a filter: "captioned · short side under
-768 px". The tool result shows them, and so does the chip, so **a chip always says what it
-opens**; the model never labels a link. The one exception is a `search`, whose text is the
-model's, shown in quotes, so the tool sends the description as a cleaned `numbers` item
-rather than an `own` one. The words follow the filter builder: `score_is_null` counts only
-when true, and then a `max_score_lt` is ignored, so `ToolFilter` refuses `false` and the two
-together rather than let a chip describe images it does not open. A key the
-function does not know is shown as itself, never dropped. Given `label_names` (from
-`chat_refs`), the words name the subfolder, the labels and the detection class, for the
-chip the user reads; without them, as in `count_images`'s result, they say "in the
-subfolder given", since that line goes out as numbers and those names are file names and
-tags.
+`describe_filter(spec)` writes Crucible's words for all 44 `FilterSpec` fields: "captioned
+· short side under 768 px". The tool result shows them, and so does the chip, so **a chip
+always says what it opens**; the model never labels a link. The one exception is a
+`search`, whose text is the model's, shown in quotes, so the tool sends the description as
+a cleaned `numbers` item rather than an `own` one. The words follow the filter builder:
+`score_is_null` counts only when true, and then score bounds (`min_score`, `max_score`,
+`max_score_lt`) are ignored, so `ToolFilter` refuses `false` and the combination rather
+than let a chip describe images it does not open. A key the function does not know is shown
+as itself, never dropped. Given `label_names` (plus `run_phrases`, `video_names`, and
+`content_groups` from `chat_refs`), the words name the subfolder, labels (with `and`/`or`
+from `label_match`), detection class, custom licenses, source video, and content group for
+the chip the user reads; without them, as in `count_images`'s result, those names are
+redacted ("in the subfolder given", "a custom license"), since that line goes out as
+numbers. `FilterRefOut.replaced` marks a `content_group` whose grouping was replaced by a
+later regroup so `FilterRefChip` renders muted instead of opening an unfiltered gallery.
 
 ## For an action
 

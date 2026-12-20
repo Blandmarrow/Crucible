@@ -4,6 +4,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, Field, computed_field, field_validator
 
 from backend.schemas import UtcDatetime
+from backend.schemas.health import FilterSpec
 
 # What the analyst's context can carry, each behind its own toggle. `images` is pixels
 # from the dataset (batch F): the box is the user's word, and `analyst_images.image_gate`
@@ -274,6 +275,8 @@ class ChatMessageOut(BaseModel):
     related_findings: list | None = None
     # A user message's attached images, by the chat's numbers (batch F2).
     attachments: list[int] | None = None
+    # A user message's attached gallery filter, by its chat filter number.
+    attached_filter: int | None = None
     proposals: list[ProposalOut] = Field(default_factory=list)
     tool_calls: list[ToolCallOut] = Field(default_factory=list)
     actions: list[ActionOut] = Field(default_factory=list)
@@ -292,10 +295,12 @@ class ImageRefOut(BaseModel):
 
 class FilterRefOut(BaseModel):
     """A filter number the chat gave out: the spec the gallery link opens, and
-    Crucible's own words for it (`analyst_refs.describe_filter`)."""
+    Crucible's own words for it (`analyst_refs.describe_filter`). `replaced` is True when
+    it names a content group that a later regroup replaced."""
     n: int
     spec: dict
     label: str
+    replaced: bool = False
 
 
 class ChatRefsOut(BaseModel):
@@ -341,6 +346,8 @@ class PreviewRequest(BaseModel):
     draft: str = Field("", max_length=20_000)
     # The images attached to it, by id (batch F2).
     image_ids: list[str] = Field(default_factory=list, max_length=MAX_ATTACHED_IMAGES)
+    # An optional gallery filter attached to the message.
+    filter_spec: FilterSpec | None = None
 
 
 class TextPart(BaseModel):
@@ -479,12 +486,19 @@ class PreviewOut(BaseModel):
     # Attached ids left out because they are not images of the chat's dataset (deleted or
     # moved since): the page takes them out of the draft (batch F2).
     dropped_images: list[str] = Field(default_factory=list)
+    # True when the attached gallery filter was dropped (e.g. replaced content group or
+    # deleted video/run): the page clears it and toasts.
+    dropped_filter: bool = False
+    # Disabled privacy categories whose words appear in the attached gallery filter.
+    filter_privacy_warnings: list[str] = Field(default_factory=list)
 
 
 class SendRequest(BaseModel):
     content: str = Field(..., min_length=1, max_length=20_000)
     # The images attached to the message, by id: all from the chat's dataset (batch F2).
     image_ids: list[str] = Field(default_factory=list, max_length=MAX_ATTACHED_IMAGES)
+    # An optional gallery filter attached to the message.
+    filter_spec: FilterSpec | None = None
 
     @field_validator("content")
     @classmethod

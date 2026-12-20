@@ -44,7 +44,21 @@ export function FilterRefChip({ filter, datasetId }: { filter: FilterRef; datase
   const { data: count } = useQuery({
     queryKey: imagesCountKey(datasetId, params),
     queryFn: () => imagesApi.count(params).then((r) => r.count),
+    enabled: !filter.replaced,
   });
+  if (filter.replaced) {
+    return (
+      <span
+        className="badge"
+        data-testid={`filter-ref-${filter.n}`}
+        data-replaced="true"
+        title="This content group was replaced by a later regroup"
+        style={{ opacity: 0.7 }}
+      >
+        filter {filter.n} · {filter.label} · replaced by regroup
+      </span>
+    );
+  }
   const open = () => {
     // No keys is the whole dataset, which a link cannot carry (the gallery refuses an
     // empty one): open the gallery as it is.

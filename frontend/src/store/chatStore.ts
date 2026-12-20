@@ -11,7 +11,13 @@ import {
   type ReplyEvent,
   type ToolCall,
 } from "../api/chats";
+import type { FilterSpec } from "../api/health";
 import { apiErrorDetail } from "../utils/apiError";
+
+export interface AttachedFilter {
+  spec: FilterSpec;
+  label: string;
+}
 
 /** A reply being written, as the browser sees it. Lives here rather than in a
  *  component, so the stream survives a pane remount, a pane move or leaving the page
@@ -23,6 +29,8 @@ export interface ChatStream {
   userText: string | null;
   /** Ids of the images sent with that message, for its optimistic row. */
   userImages: string[];
+  /** Gallery filter sent with that message, for its optimistic row. */
+  userFilter: AttachedFilter | null;
   userMessageId: number | null;
   /** The assistant row, known once `start` arrives. */
   messageId: number | null;
@@ -47,10 +55,14 @@ interface ChatStore {
   setOpenChat: (datasetId: string, chatId: string | null) => void;
   /** Images waiting for a dataset's next chat message, by dataset id. Not persisted. */
   attached: Record<string, string[]>;
+  /** Gallery filter waiting for a dataset's next chat message, by dataset id. Not persisted. */
+  attachedFilter: Record<string, AttachedFilter | null>;
   /** Add images (deduped, in order, up to MAX_ATTACHED); returns how many did not fit. */
   attach: (datasetId: string, ids: string[]) => number;
   detach: (datasetId: string, id: string) => void;
   clearAttached: (datasetId: string) => void;
+  attachFilter: (datasetId: string, spec: FilterSpec, label: string) => void;
+  clearAttachedFilter: (datasetId: string) => void;
   /** The chat pane a gallery drag is over (its `data-chat-pane` key), so the pane can show
    *  itself as the drop target: the drag lives in another pane's tree (batch F4). */
   dropHover: string | null;
@@ -61,6 +73,7 @@ export const useChatStore = create<ChatStore>((set, get) => ({
   streams: {},
   openChat: {},
   attached: {},
+  attachedFilter: {},
   dropHover: null,
   setDropHover: (pane) => set((s) => (s.dropHover === pane ? s : { dropHover: pane })),
   attach: (datasetId, ids) => {
@@ -83,6 +96,15 @@ export const useChatStore = create<ChatStore>((set, get) => ({
       const attached = { ...s.attached };
       delete attached[datasetId];
       return { attached };
+    }),
+  attachFilter: (datasetId, spec, label) =>
+    set((s) => ({ attachedFilter: { ...s.attachedFilter, [datasetId]: { spec, label } } })),
+  clearAttachedFilter: (datasetId) =>
+    set((s) => {
+      if (!(datasetId in s.attachedFilter)) return s;
+      const attachedFilter = { ...s.attachedFilter };
+      delete attachedFilter[datasetId];
+      return { attachedFilter };
     }),
   setOpenChat: (datasetId, chatId) =>
     set((s) => {
@@ -229,12 +251,17 @@ function run(qc: QueryClient, stream: ChatStream, url: string, method: "POST" | 
 
 /** Send a message and stream the reply. Resolves false when the server refused the
  *  send (nothing was stored), so the composer can keep the draft. */
-export function sendMessage(qc: QueryClient, datasetId: string, chatId: string, content: string, imageIds: string[] = []): Promise<boolean> {
+export function sendMessage(
+  qc: QueryClient, datasetId: string, chatId: string, content: string,
+  imageIds: string[] = [], filter: AttachedFilter | null = null,
+): Promise<boolean> {
   if (useChatStore.getState().streams[chatId]) return Promise.resolve(false);
   return run(qc, {
-    chatId, datasetId, userText: content, userImages: imageIds, userMessageId: null, messageId: null,
+    chatId, datasetId, userText: content, userImages: imageIds, userFilter: filter, userMessageId: null, messageId: null,
     text: "", phase: "connecting", stopping: false, usage: null, toolCalls: [], running: [],
-  }, `/chats/${chatId}/messages`, "POST", { content, image_ids: imageIds });
+  }, `/chats/${chatId}/messages`, "POST", {
+    content, image_ids: imageIds, ...(filter ? { filter_spec: filter.spec } : {}),
+  });
 }
 
 /** Pick a reply that is still being written back up, after a reload or on reopening a
@@ -246,7 +273,7 @@ export function resumeReply(qc: QueryClient, datasetId: string, chatId: string, 
   if (useChatStore.getState().streams[chatId] || resumed.has(messageId) || forgotten.has(chatId)) return;
   resumed.add(messageId);
   void run(qc, {
-    chatId, datasetId, userText: null, userImages: [], userMessageId: null, messageId,
+    chatId, datasetId, userText: null, userImages: [], userFilter: null, userMessageId: null, messageId,
     text: "", phase: "connecting", stopping: false, usage: null, toolCalls: [], running: [],
   }, `/chats/${chatId}/messages/${messageId}/stream`, "GET");
 }

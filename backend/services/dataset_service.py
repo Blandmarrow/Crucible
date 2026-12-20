@@ -25,6 +25,7 @@ from backend.services.image_service import decode_for_ingest, read_provenance_si
 from backend.services.video_service import UnreadableVideoError, claimed_poster_stems, probe_and_poster
 from backend.utils import (
     InOrderWindow,
+    caption_match_clause,
     chunked,
     copy_with_sidecar,
     join_subfolder,
@@ -83,6 +84,10 @@ _STATS_SCORE_FIELDS: tuple[str, ...] = (
     "watermark_score", "color_score", "saturation_score", "luminance_score",
     "style_similarity_score",
 )
+# All ten score columns whose spread (`min / p10 / median / p90 / max`) is computed
+# inside `_aggregate_dataset_stats` for the analyst's `breakdown(by="scores")`.
+# `_STATS_SCORE_FIELDS` stays at nine so `score_means` and `/score-values` do not change.
+_SPREAD_SCORE_FIELDS: tuple[str, ...] = (*_STATS_SCORE_FIELDS, "nsfw_score")
 
 
 def _stats_cache_get(key: tuple[str, str | None, str], validator: tuple) -> dict | None:
@@ -177,15 +182,27 @@ def _stats_rows_stmt(dataset_id: str, subfolder: str | None):
         Image.luminance_score,
         Image.file_size_bytes,
         Image.style_similarity_score,
+        Image.nsfw_score,
     ), dataset_id, subfolder)
 
 
 def _stats_coverage_stmt(dataset_id: str, subfolder: str | None):
-    """Score coverage: how many rows have each score."""
+    """Score and caption-check coverage: how many rows have each score or check state."""
+    current_yes = (
+        (Image.caption_text != "")
+        & (Image.caption_match_verdict == "yes")
+        & Image.caption_match_hash.is_not_distinct_from(Image.caption_hash)
+    )
     return _stats_scan(select(
         func.count(Image.aesthetic_score).label("aesthetic"),
         func.count(Image.blur_score).label("technical"),
         func.count(Image.watermark_score).label("watermark"),
+        func.count(Image.nsfw_score).label("nsfw"),
+        func.count(Image.style_similarity_score).label("style"),
+        func.coalesce(func.sum(case((current_yes, 1), else_=0)), 0).label("cc_yes"),
+        func.coalesce(func.sum(case((caption_match_clause("no"), 1), else_=0)), 0).label("cc_no"),
+        func.coalesce(func.sum(case((caption_match_clause("stale"), 1), else_=0)), 0).label("cc_stale"),
+        func.coalesce(func.sum(case((caption_match_clause("unchecked"), 1), else_=0)), 0).label("cc_unchecked"),
     ), dataset_id, subfolder)
 
 
@@ -207,10 +224,12 @@ def _stats_flag_sums_stmt(dataset_id: str, subfolder: str | None):
 
 
 def _stats_embedding_count_stmt(dataset_id: str, subfolder: str | None):
-    """Embedding coverage: a count, so no blob is loaded."""
-    return _stats_scan(
-        select(func.count(Image.id)), dataset_id, subfolder,
-    ).where(Image.clip_embedding.isnot(None))
+    """Embedding coverage: counts only, so no blob is loaded."""
+    return _stats_scan(select(
+        func.count(Image.clip_embedding).label("clip"),
+        func.count(Image.dino_embedding).label("dino"),
+        func.count(Image.dino_layer_embeddings).label("dino_layers"),
+    ), dataset_id, subfolder)
 
 
 def _stats_license_stmt(dataset_id: str, subfolder: str | None, dataset_license: str | None):
@@ -1969,6 +1988,7 @@ def _aggregate_dataset_stats(rows, ds, subfolder, score_cov, flag_counts) -> dic
     # stopped loading them, so a mean reads the same as it did.
     score_sums: dict[str, float] = dict.fromkeys(_STATS_SCORE_FIELDS, 0.0)
     score_counts: dict[str, int] = dict.fromkeys(_STATS_SCORE_FIELDS, 0)
+    score_vals: dict[str, list[float]] = {f: [] for f in _SPREAD_SCORE_FIELDS}
 
     captioned = 0
 
@@ -1976,8 +1996,12 @@ def _aggregate_dataset_stats(rows, ds, subfolder, score_cov, flag_counts) -> dic
         for field in _STATS_SCORE_FIELDS:
             val = getattr(r, field)
             if val is not None:
-                score_sums[field] += float(val)
+                fval = float(val)
+                score_sums[field] += fval
                 score_counts[field] += 1
+                score_vals[field].append(fval)
+        if r.nsfw_score is not None:
+            score_vals["nsfw_score"].append(float(r.nsfw_score))
 
         # Formats
         fmt = (r.format or "unknown").upper()
@@ -2077,6 +2101,24 @@ def _aggregate_dataset_stats(rows, ds, subfolder, score_cov, flag_counts) -> dic
             "max_mb": round(fs_sorted[-1], 3),
         }
 
+    # Score spread (`min / p10 / median / p90 / max`) using `_style_quantiles`'s
+    # nearest-rank formula (`round((n - 1) * pct / 100)`), computed over the same
+    # row scan at zero extra DB cost.
+    score_spread: dict[str, dict[str, float | int]] = {}
+    for field, vals in score_vals.items():
+        if not vals:
+            continue
+        vals.sort()
+        n = len(vals)
+        score_spread[field] = {
+            "n": n,
+            "min": vals[0],
+            "p10": vals[min(round((n - 1) * 10 / 100), n - 1)],
+            "median": vals[min(round((n - 1) * 50 / 100), n - 1)],
+            "p90": vals[min(round((n - 1) * 90 / 100), n - 1)],
+            "max": vals[-1],
+        }
+
     # Sort ordered distributions to preserve bucket order in JSON
     def _ordered(dist: dict[str, int], labels: list[str]) -> dict[str, int]:
         return {lbl: dist[lbl] for lbl in labels if lbl in dist}
@@ -2118,6 +2160,7 @@ def _aggregate_dataset_stats(rows, ds, subfolder, score_cov, flag_counts) -> dic
         "score_means": {
             f: score_sums[f] / score_counts[f] for f in _STATS_SCORE_FIELDS if score_counts[f]
         },
+        "score_spread": score_spread,
     }
 
 
@@ -2139,12 +2182,20 @@ async def get_dataset_stats(db: AsyncSession, dataset_id: str, subfolder: str | 
     result = await db.execute(_stats_rows_stmt(dataset_id, subfolder))
     rows = result.all()
 
-    # Score coverage: count rows where each score column is non-null.
+    # Score and caption-check coverage: count rows where each score column is non-null.
     cov_row = (await db.execute(_stats_coverage_stmt(dataset_id, subfolder))).one()
     score_cov = {
         "aesthetic": cov_row.aesthetic,
         "technical": cov_row.technical,
         "watermark": cov_row.watermark,
+        "nsfw": cov_row.nsfw,
+        "style": cov_row.style,
+    }
+    caption_check_counts = {
+        "yes": int(cov_row.cc_yes or 0),
+        "no": int(cov_row.cc_no or 0),
+        "stale": int(cov_row.cc_stale or 0),
+        "unchecked": int(cov_row.cc_unchecked or 0),
     }
     # Per-producer aesthetic coverage, under a **reserved `aesthetic_*` prefix**.
     # Flat keys in the same `dict[str, int]` rather than a nested field: no schema
@@ -2162,8 +2213,10 @@ async def get_dataset_stats(db: AsyncSession, dataset_id: str, subfolder: str | 
 
     # Embedding coverage — separate count query to avoid loading blobs (async, done before
     # the CPU-bound aggregation below so that aggregation can run entirely off the event loop).
-    embed_count = await db.scalar(_stats_embedding_count_stmt(dataset_id, subfolder))
-    score_cov["embeddings"] = embed_count or 0
+    embed_row = (await db.execute(_stats_embedding_count_stmt(dataset_id, subfolder))).one()
+    score_cov["embeddings"] = embed_row.clip or 0
+    score_cov["dino"] = embed_row.dino or 0
+    score_cov["dino_layers"] = embed_row.dino_layers or 0
 
     # License breakdown over the *effective* license (image value coalesced over
     # the dataset default). Aggregated in SQL alongside flag_counts rather than
@@ -2183,6 +2236,7 @@ async def get_dataset_stats(db: AsyncSession, dataset_id: str, subfolder: str | 
     stats = await asyncio.get_running_loop().run_in_executor(
         None, _aggregate_dataset_stats, rows, ds, subfolder, score_cov, flag_counts
     )
+    stats["caption_check_counts"] = caption_check_counts
     stats["license_breakdown"] = license_breakdown
     _stats_cache_put(cache_key, validator, stats)
     return stats

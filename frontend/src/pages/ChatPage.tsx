@@ -162,6 +162,8 @@ function ChatView({ chat, datasetId, providers, onDeleted }: {
   const [draft, setDraft] = useState("");
   const attachedIds = useChatStore((s) => s.attached[datasetId]) ?? NO_IDS;
   const detach = useChatStore((s) => s.detach);
+  const attachedFilter = useChatStore((s) => s.attachedFilter[datasetId]) ?? null;
+  const clearAttachedFilter = useChatStore((s) => s.clearAttachedFilter);
   const [showContext, setShowContext] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   // A finding's images, or an action card's scope as it is now.
@@ -184,21 +186,29 @@ function ChatView({ chat, datasetId, providers, onDeleted }: {
 
   // The budget line follows the draft, a moment behind the typing.
   const typed = useDebouncedValue(draft, 600);
-  const { data: preview, isFetching: previewLoading } = useQuery({
-    queryKey: [...chatPreviewKey(chat.id), typed, attachedIds],
-    queryFn: ({ signal }) => chatsApi.preview(chat.id, typed, attachedIds, signal),
+  const { data: preview, isFetching: previewLoading, isPlaceholderData: previewIsPlaceholder } = useQuery({
+    queryKey: [...chatPreviewKey(chat.id), typed, attachedIds, attachedFilter?.spec ?? null],
+    queryFn: ({ signal }) => chatsApi.preview(chat.id, typed, attachedIds, attachedFilter?.spec ?? null, signal),
     placeholderData: keepPreviousData,
     enabled: !!chat.provider_id || showContext,
     retry: false,
   });
   // An attached image deleted or moved since leaves the draft, rather than every send
-  // failing on it; the preview names it.
+  // failing on it; the preview names it. Guarded on `!previewIsPlaceholder` so stale
+  // placeholder data from an earlier invalid attachment cannot wipe a fresh valid one.
   useEffect(() => {
+    if (previewIsPlaceholder) return;
     const gone = preview?.dropped_images ?? [];
     if (!gone.length) return;
     for (const id of gone) detach(datasetId, id);
     toast(`${gone.length === 1 ? "An attached image is" : `${gone.length} attached images are`} no longer in this dataset, so ${gone.length === 1 ? "it was" : "they were"} removed from the message.`);
-  }, [preview?.dropped_images, datasetId, detach]);
+  }, [preview?.dropped_images, previewIsPlaceholder, datasetId, detach]);
+  useEffect(() => {
+    if (previewIsPlaceholder) return;
+    if (!preview?.dropped_filter || !attachedFilter) return;
+    clearAttachedFilter(datasetId);
+    toast("The attached gallery filter is no longer valid (a video, run or content group changed), so it was removed.");
+  }, [preview?.dropped_filter, previewIsPlaceholder, attachedFilter, datasetId, clearAttachedFilter]);
 
   // A reply still being written when the chat opened (a reload, another tab): pick
   // its stream back up. `resumeReply` does this once per reply.
@@ -315,16 +325,25 @@ function ChatView({ chat, datasetId, providers, onDeleted }: {
         draft={draft}
         onDraft={setDraft}
         onSend={async (text) => {
-          // Only the images this send carried leave the draft: ones attached from the
-          // gallery while it was being accepted wait for the next message.
+          // Only the images and filter this send carried leave the draft: ones attached
+          // from the gallery while it was being accepted wait for the next message.
           const sent = attachedIds;
-          const ok = await sendMessage(qc, datasetId, chat.id, text, sent);
-          if (ok) for (const id of sent) detach(datasetId, id);
+          const sentFilter = attachedFilter;
+          const ok = await sendMessage(qc, datasetId, chat.id, text, sent, sentFilter);
+          if (ok) {
+            for (const id of sent) detach(datasetId, id);
+            if (sentFilter && useChatStore.getState().attachedFilter[datasetId] === sentFilter) {
+              clearAttachedFilter(datasetId);
+            }
+          }
           return ok;
         }}
         attached={attachedIds}
         onDetach={(id) => detach(datasetId, id)}
         imagesNote={preview && !preview.images.sendable ? imagesReasonWords(preview.images) : null}
+        attachedFilter={attachedFilter}
+        onDetachFilter={() => clearAttachedFilter(datasetId)}
+        filterPrivacyWarnings={preview?.filter_privacy_warnings ?? []}
         onStop={() => { if (stream?.messageId) void stopReply(chat.id, stream.messageId); }}
         writing={writing}
         stopping={!!stream?.stopping}

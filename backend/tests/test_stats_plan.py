@@ -46,8 +46,10 @@ from backend.services.dataset_service import (
     _stats_license_stmt,
     _stats_rows_stmt,
 )
+from backend.services.analyst_breakdown import _duplicate_flagged_stmt
 from backend.services.analyst_tools import _source_license_stmt
 from backend.services.health_service import _health_captions_stmt, _health_counts_stmt
+from backend.services.version_service import _live_diff_rows_stmt
 from backend.tests.conftest import API, api_env, png_bytes, run, upload_image
 from backend.tests.test_image_sort_plan import _plan, _sql
 
@@ -68,6 +70,10 @@ SCANS = {
     "health captions": _health_captions_stmt,
     # The analyst's `source_stats` tool (M12), not sent by either endpoint.
     "source stats": lambda dataset_id, subfolder: _source_license_stmt(dataset_id, subfolder, "site", "cc0-1.0"),
+    # Snapshot-vs-live diff (`diff_version_to_live`), not sent by `/stats` or `/health`.
+    "live diff": _live_diff_rows_stmt,
+    # Analyst `breakdown(by="duplicates")` flagged copy scan, not sent by `/stats` or `/health`.
+    "duplicates flagged": _duplicate_flagged_stmt,
 }
 STATS_ENDPOINT_SCANS = 6  # the six `/stats` builders: SCANS less "score values" and the health two
 HEALTH_ENDPOINT_SCANS = STATS_ENDPOINT_SCANS + 2
@@ -137,7 +143,7 @@ def test_the_pin_changes_the_order_of_the_scan_and_not_its_rows(conn):
             "file_path": f"/tmp/{i:03d}.png", "subfolder": "set_a" if i % 3 else "",
             "aesthetic_score": float(i % 7), "aesthetic_model": "laion" if i % 2 else None,
             "license": "cc0-1.0" if i % 5 == 0 else None,
-            "quality_flags": {"is_blurry": i % 6 == 0},
+            "quality_flags": {"is_blurry": i % 6 == 0, "is_duplicate": i % 8 == 1},
             "caption_text": "fox, snow" if i % 2 else "",
         })
     conn.execute(Image.__table__.insert(), rows)

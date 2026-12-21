@@ -576,3 +576,155 @@ def test_start_recovers_manifest_rollback_and_cleans_committed_staging(tmp_path:
     assert res2.returncode != 0  # venv missing in GUI mode
     assert '2.0.0' in (tmp_path / "backend" / "version.py").read_text(encoding="ascii")
     assert not staging.exists()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows portable live-update lock liveness tests")
+def test_recovery_refuses_while_updater_pid_is_alive_and_recovers_after_exit(tmp_path: Path) -> None:
+    import json
+    import os
+    import shutil
+
+    shutil.copy2(ROOT / "manage.ps1", tmp_path / "manage.ps1")
+    (tmp_path / "python").mkdir()
+    (tmp_path / "python" / "python.exe").write_bytes(b"")
+    (tmp_path / ".portable").write_text('{"mode":"portable"}', encoding="ascii")
+    (tmp_path / "backend").mkdir()
+    (tmp_path / "backend" / "version.py").write_text('__version__ = "2.0.0"\n', encoding="ascii")
+    (tmp_path / "scripts" / "pad2" / "nested").mkdir(parents=True)
+    (tmp_path / "scripts" / "pad2" / "nested" / "stray.txt").write_text("stray", encoding="ascii")
+    (tmp_path / "scripts" / "keep.ps1").write_text("# new\n", encoding="ascii")
+
+    staging = tmp_path / ".update-staging"
+    rb_backend = staging / "rollback" / "backend"
+    rb_backend.mkdir(parents=True)
+    (rb_backend / "version.py").write_text('__version__ = "1.7.1"\n', encoding="ascii")
+    rb_scripts = staging / "rollback" / "scripts"
+    rb_scripts.mkdir(parents=True)
+    (rb_scripts / "keep.ps1").write_text("# old\n", encoding="ascii")
+    (staging / "swap-state.json").write_text(
+        json.dumps({
+            "status": "swapping",
+            "phase": "installing",
+            "from_version": "1.7.1",
+            "to_version": "2.0.0",
+            "created_targets": [],
+        }),
+        encoding="ascii",
+    )
+
+    # Spawn a live dummy process representing an active updater and record its PID + StartTime.
+    sleeper = subprocess.Popen(
+        [sys.executable, "-c", "import time; print('UP', flush=True); time.sleep(60)"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert sleeper.stdout is not None
+        assert sleeper.stdout.readline().strip() == "UP"
+        ft_res = subprocess.run(
+            [
+                "powershell.exe",
+                "-NoProfile",
+                "-Command",
+                f"(Get-Process -Id {sleeper.pid}).StartTime.ToFileTimeUtc()",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        assert ft_res.returncode == 0, ft_res.stderr
+        start_ft = ft_res.stdout.strip()
+        (staging / "swap.lock").write_text(
+            json.dumps({"pid": sleeper.pid, "start_time_utc": start_ft}),
+            encoding="ascii",
+        )
+
+        env = os.environ.copy()
+        env["CRUCIBLE_GUI_MODE"] = "1"
+
+        # 1. While the lock owner is alive, start must refuse and leave staging & files untouched.
+        res_live = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(tmp_path / "manage.ps1"), "start"],
+            cwd=str(tmp_path),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert res_live.returncode != 0
+        assert "update is currently in progress" in res_live.stdout
+        assert '2.0.0' in (tmp_path / "backend" / "version.py").read_text(encoding="ascii")
+        assert staging.is_dir()
+
+        # 2. If start_time_utc does NOT match the live PID (PID reuse), recovery proceeds.
+        (staging / "swap.lock").write_text(
+            json.dumps({"pid": sleeper.pid, "start_time_utc": "1"}),
+            encoding="ascii",
+        )
+        res_reused = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(tmp_path / "manage.ps1"), "start"],
+            cwd=str(tmp_path),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert "restoring backed-up app files" in res_reused.stdout
+        assert '1.7.1' in (tmp_path / "backend" / "version.py").read_text(encoding="ascii")
+        assert '# old' in (tmp_path / "scripts" / "keep.ps1").read_text(encoding="ascii")
+        assert not (tmp_path / "scripts" / "pad2").exists(), "Empty leftover directory should be pruned during recovery"
+        assert not staging.exists()
+    finally:
+        sleeper.terminate()
+        try:
+            sleeper.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            sleeper.kill()
+
+    # 3. Also verify update.lock alone (during download/extract) blocks concurrent start.
+    staging.mkdir(parents=True)
+    sleeper2 = subprocess.Popen(
+        [sys.executable, "-c", "import time; print('UP', flush=True); time.sleep(60)"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert sleeper2.stdout is not None
+        assert sleeper2.stdout.readline().strip() == "UP"
+        ft_res = subprocess.run(
+            [
+                "powershell.exe",
+                "-NoProfile",
+                "-Command",
+                f"(Get-Process -Id {sleeper2.pid}).StartTime.ToFileTimeUtc()",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        assert ft_res.returncode == 0, ft_res.stderr
+        (staging / "update.lock").write_text(
+            json.dumps({"pid": sleeper2.pid, "start_time_utc": ft_res.stdout.strip()}),
+            encoding="ascii",
+        )
+        env = os.environ.copy()
+        env["CRUCIBLE_GUI_MODE"] = "1"
+        res_dl = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(tmp_path / "manage.ps1"), "start"],
+            cwd=str(tmp_path),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert res_dl.returncode != 0
+        assert "update is currently in progress" in res_dl.stdout
+        assert staging.is_dir(), "Concurrent start must not delete .update-staging during download/extract"
+    finally:
+        sleeper2.terminate()
+        try:
+            sleeper2.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            sleeper2.kill()

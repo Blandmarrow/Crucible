@@ -27,6 +27,37 @@ Add-Type -AssemblyName System.Xml
 
 $ROOT = Split-Path -Parent $PSScriptRoot
 
+# Per-install single-instance guard (separate installs in different folders can
+# still run side by side). Skipped under -SelfTest so headless checks never
+# collide with an open launcher window.
+$script:InstanceMutex = $null
+$script:OwnsInstanceMutex = $false
+if (-not $SelfTest) {
+    $normRoot = [System.IO.Path]::GetFullPath($ROOT).TrimEnd("\", "/").ToLowerInvariant()
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $hashBytes = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($normRoot))
+    } finally {
+        $sha.Dispose()
+    }
+    $hashHex = ([System.BitConverter]::ToString($hashBytes) -replace "-", "").Substring(0, 16)
+    $mutexName = "Local\CrucibleLauncher_$hashHex"
+    $createdNew = $false
+    $script:InstanceMutex = New-Object System.Threading.Mutex($true, $mutexName, [ref]$createdNew)
+    if (-not $createdNew) {
+        $script:InstanceMutex.Dispose()
+        $script:InstanceMutex = $null
+        [System.Windows.MessageBox]::Show(
+            "Crucible Launcher is already open for this folder.",
+            "Crucible",
+            "OK",
+            "Information"
+        ) | Out-Null
+        exit 0
+    }
+    $script:OwnsInstanceMutex = $true
+}
+
 # ---------------------------------------------------------------------------
 # Thread-safe C# process runner & background probes
 # Pure .NET handlers avoid PowerShell 5.1's Runspace thread-affinity deadlocks
@@ -458,10 +489,51 @@ function Find-BasePythonForRepair {
     return $null
 }
 
+function Get-AliveUpdateOwnerPid {
+    param([string]$StagingDir)
+    foreach ($lockName in @("swap.lock", "update.lock")) {
+        $lockPath = Join-Path $StagingDir $lockName
+        if (-not (Test-Path -LiteralPath $lockPath)) { continue }
+        $raw = Get-Content -LiteralPath $lockPath -Raw -ErrorAction SilentlyContinue
+        if (-not $raw) { continue }
+        $lockObj = $null
+        try { $lockObj = $raw | ConvertFrom-Json } catch { continue }
+        $ownerPid = 0
+        if (-not ($lockObj.pid -and [int]::TryParse("$($lockObj.pid)", [ref]$ownerPid) -and $ownerPid -gt 0)) {
+            continue
+        }
+        if ($ownerPid -eq $PID) { continue }
+        $proc = $null
+        try {
+            $proc = [System.Diagnostics.Process]::GetProcessById($ownerPid)
+            if ($proc.HasExited) { continue }
+            $expectedFt = [int64]0
+            if ($lockObj.start_time_utc -and [int64]::TryParse("$($lockObj.start_time_utc)", [ref]$expectedFt)) {
+                $actualFt = $proc.StartTime.ToFileTimeUtc()
+                if ($actualFt -eq $expectedFt) { return $ownerPid }
+            } else {
+                return $ownerPid
+            }
+        } catch {
+            continue
+        } finally {
+            if ($proc) { try { $proc.Dispose() } catch { } }
+        }
+    }
+    return $null
+}
+
 function Restore-InterruptedUpdateOnStartup {
     if ($SelfTest) { return }
     $stagingDir = "$ROOT\.update-staging"
     if (-not (Test-Path -LiteralPath $stagingDir)) { return }
+
+    $alivePid = Get-AliveUpdateOwnerPid -StagingDir $stagingDir
+    if ($null -ne $alivePid) {
+        $script:StartupNotices.Add("[launcher][warn] A Crucible update is currently in progress (PID $alivePid). Wait for it to finish before starting or updating.")
+        return
+    }
+
     $rollbackDir = Join-Path $stagingDir "rollback"
     $statePath = Join-Path $stagingDir "swap-state.json"
 
@@ -521,6 +593,11 @@ function Restore-InterruptedUpdateOnStartup {
                 $dstScripts = [System.IO.Path]::GetFullPath((Join-Path $ROOT "scripts")).TrimEnd("\", "/")
                 if (-not (Test-Path -LiteralPath $dstScripts)) { New-Item -ItemType Directory -Path $dstScripts -Force | Out-Null }
                 $expectedRel = New-Object "System.Collections.Generic.HashSet[string]" ([System.StringComparer]::OrdinalIgnoreCase)
+                $expectedDirs = New-Object "System.Collections.Generic.HashSet[string]" ([System.StringComparer]::OrdinalIgnoreCase)
+                foreach ($dir in (Get-ChildItem -LiteralPath $bakScripts -Recurse -Directory -ErrorAction SilentlyContinue)) {
+                    $relDir = $dir.FullName.Substring($bakScripts.Length + 1)
+                    [void]$expectedDirs.Add($relDir)
+                }
                 foreach ($item in (Get-ChildItem -LiteralPath $bakScripts -Recurse -File)) {
                     $rel = $item.FullName.Substring($bakScripts.Length + 1)
                     [void]$expectedRel.Add($rel)
@@ -537,6 +614,17 @@ function Restore-InterruptedUpdateOnStartup {
                         if ($rel -match '(^|\\)__pycache__(\\|$)') { continue }
                         if (-not $expectedRel.Contains($rel)) {
                             Remove-Item -LiteralPath $existing.FullName -Force -ErrorAction SilentlyContinue
+                        }
+                    }
+                    $dstDirs = @(Get-ChildItem -LiteralPath $dstScripts -Recurse -Directory -ErrorAction SilentlyContinue | Sort-Object { $_.FullName.Length } -Descending)
+                    foreach ($d in $dstDirs) {
+                        $relDir = $d.FullName.Substring($dstScripts.Length + 1)
+                        if ($relDir -match '(^|\\)__pycache__(\\|$)') { continue }
+                        if (-not $expectedDirs.Contains($relDir)) {
+                            $remaining = @(Get-ChildItem -LiteralPath $d.FullName -Force -ErrorAction SilentlyContinue)
+                            if ($remaining.Count -eq 0) {
+                                Remove-Item -LiteralPath $d.FullName -Force -ErrorAction SilentlyContinue
+                            }
                         }
                     }
                 }
@@ -2167,4 +2255,11 @@ try {
     $window.ShowDialog() | Out-Null
 } finally {
     $timer.Stop()
+    if ($script:InstanceMutex) {
+        if ($script:OwnsInstanceMutex) {
+            try { $script:InstanceMutex.ReleaseMutex() } catch { }
+        }
+        $script:InstanceMutex.Dispose()
+        $script:InstanceMutex = $null
+    }
 }

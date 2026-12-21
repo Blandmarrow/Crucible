@@ -147,3 +147,67 @@ def test_format_posix_shebang_handles_spaces():
 
     spaced = repair_venv._format_posix_shebang("/home/u/My Apps/Crucible/venv/bin/python")
     assert spaced.startswith(b"#!/bin/sh\n'''exec' '/home/u/My Apps/Crucible/venv/bin/python'")
+
+
+@pytest.mark.parametrize(
+    ("activate_body", "expected"),
+    [
+        # Python 3.11 / early 3.12 style
+        (
+            'VIRTUAL_ENV="/opt/crucible/venv"\nexport VIRTUAL_ENV\n',
+            "/opt/crucible/venv",
+        ),
+        # Python 3.12.3 Ubuntu style: indented export + cygpath arm first
+        (
+            'case "$(uname)" in\n'
+            "    CYGWIN*|MSYS*|MINGW*)\n"
+            "        export VIRTUAL_ENV=$(cygpath /home/tom/Crucible/venv)\n"
+            "        ;;\n"
+            "    *)\n"
+            "        export VIRTUAL_ENV=/home/tom/Crucible/venv\n"
+            "        ;;\n"
+            "esac\n",
+            "/home/tom/Crucible/venv",
+        ),
+        # Python 3.12.7+ / 3.13 / 3.14 style with spaces (shlex.quote)
+        (
+            'case "$(uname)" in\n'
+            "    CYGWIN*|MSYS*|MINGW*)\n"
+            "        VIRTUAL_ENV=$(cygpath '/home/tom/My Apps/Crucible/venv')\n"
+            "        export VIRTUAL_ENV\n"
+            "        ;;\n"
+            "    *)\n"
+            "        export VIRTUAL_ENV='/home/tom/My Apps/Crucible/venv'\n"
+            "        ;;\n"
+            "esac\n",
+            "/home/tom/My Apps/Crucible/venv",
+        ),
+        # Embedded single quote produced by shlex.quote
+        (
+            "    export VIRTUAL_ENV='/home/tom/it'\"'\"'s app/venv'\n",
+            "/home/tom/it's app/venv",
+        ),
+        # Commented line before real assignment
+        (
+            "# VIRTUAL_ENV=/wrong/path\n    export VIRTUAL_ENV=/real/path/venv\n",
+            "/real/path/venv",
+        ),
+        # Only cygpath command substitution -> None
+        (
+            "    export VIRTUAL_ENV=$(cygpath /home/tom/Crucible/venv)\n",
+            None,
+        ),
+        # Missing VIRTUAL_ENV -> None
+        (
+            "# empty activate\nPATH=/usr/bin\n",
+            None,
+        ),
+    ],
+)
+def test_posix_activate_venv_dir_parses_all_python_formats(
+    tmp_path: Path, activate_body: str, expected: str | None
+) -> None:
+    venv_dir = tmp_path / "v"
+    (venv_dir / "bin").mkdir(parents=True)
+    (venv_dir / "bin" / "activate").write_text(activate_body, encoding="utf-8")
+    assert repair_venv._posix_activate_venv_dir(venv_dir) == expected

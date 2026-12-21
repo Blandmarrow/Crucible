@@ -463,6 +463,11 @@ function Sync-DirectoryInPlace {
     $srcFull = [System.IO.Path]::GetFullPath($SourceDir).TrimEnd("\", "/")
     $dstFull = [System.IO.Path]::GetFullPath($DestDir).TrimEnd("\", "/")
     $expectedRel = New-Object "System.Collections.Generic.HashSet[string]" ([System.StringComparer]::OrdinalIgnoreCase)
+    $expectedDirs = New-Object "System.Collections.Generic.HashSet[string]" ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($dir in (Get-ChildItem -LiteralPath $srcFull -Recurse -Directory -ErrorAction SilentlyContinue)) {
+        $relDir = $dir.FullName.Substring($srcFull.Length + 1)
+        [void]$expectedDirs.Add($relDir)
+    }
 
     foreach ($item in (Get-ChildItem -LiteralPath $srcFull -Recurse -File)) {
         $rel = $item.FullName.Substring($srcFull.Length + 1)
@@ -482,7 +487,67 @@ function Sync-DirectoryInPlace {
                 Remove-Item -LiteralPath $existing.FullName -Force -ErrorAction SilentlyContinue
             }
         }
+        $dstDirs = @(Get-ChildItem -LiteralPath $dstFull -Recurse -Directory -ErrorAction SilentlyContinue | Sort-Object { $_.FullName.Length } -Descending)
+        foreach ($d in $dstDirs) {
+            $relDir = $d.FullName.Substring($dstFull.Length + 1)
+            if ($relDir -match '(^|\\)__pycache__(\\|$)') { continue }
+            if (-not $expectedDirs.Contains($relDir)) {
+                $remaining = @(Get-ChildItem -LiteralPath $d.FullName -Force -ErrorAction SilentlyContinue)
+                if ($remaining.Count -eq 0) {
+                    Remove-Item -LiteralPath $d.FullName -Force -ErrorAction SilentlyContinue
+                }
+            }
+        }
     }
+}
+
+function Write-UpdateLockFile {
+    param([string]$LockPath)
+    $startFt = ""
+    try {
+        $startFt = "$((Get-Process -Id $PID).StartTime.ToFileTimeUtc())"
+    } catch { }
+    $lockObj = [ordered]@{
+        pid            = $PID
+        start_time_utc = $startFt
+    }
+    ($lockObj | ConvertTo-Json -Depth 2) | Set-Content -LiteralPath $LockPath -Encoding ASCII
+}
+
+function Get-AliveUpdateOwnerPid {
+    param([string]$StagingDir)
+    foreach ($lockName in @("swap.lock", "update.lock")) {
+        $lockPath = Join-Path $StagingDir $lockName
+        if (-not (Test-Path -LiteralPath $lockPath)) { continue }
+        $raw = Get-Content -LiteralPath $lockPath -Raw -ErrorAction SilentlyContinue
+        if (-not $raw) { continue }
+        $lockObj = $null
+        try { $lockObj = $raw | ConvertFrom-Json } catch { continue }
+        $ownerPid = 0
+        if (-not ($lockObj.pid -and [int]::TryParse("$($lockObj.pid)", [ref]$ownerPid) -and $ownerPid -gt 0)) {
+            continue
+        }
+        if ($ownerPid -eq $PID) { continue }
+        $proc = $null
+        try {
+            $proc = [System.Diagnostics.Process]::GetProcessById($ownerPid)
+            if ($proc.HasExited) { continue }
+            $expectedFt = [int64]0
+            if ($lockObj.start_time_utc -and [int64]::TryParse("$($lockObj.start_time_utc)", [ref]$expectedFt)) {
+                $actualFt = $proc.StartTime.ToFileTimeUtc()
+                if ($actualFt -eq $expectedFt) { return $ownerPid }
+            } else {
+                return $ownerPid
+            }
+        } catch {
+            # ArgumentException (not running), InvalidOperationException (exited),
+            # or Win32Exception (access denied -> PID reused by another/elevated user).
+            continue
+        } finally {
+            if ($proc) { try { $proc.Dispose() } catch { } }
+        }
+    }
+    return $null
 }
 
 function Set-UpdateMarker {
@@ -536,6 +601,13 @@ function Warn-IfIncompleteUpdate {
 function Restore-InterruptedPortableUpdate {
     param([string]$StagingDir)
     if (-not (Test-Path -LiteralPath $StagingDir)) { return }
+
+    $alivePid = Get-AliveUpdateOwnerPid -StagingDir $StagingDir
+    if ($null -ne $alivePid) {
+        Write-Host "ERROR: A Crucible update is currently in progress (PID $alivePid)." -ForegroundColor Red
+        Write-Host "  Wait for the running update to finish, then try again." -ForegroundColor Yellow
+        exit 1
+    }
 
     $rollbackDir = Join-Path $StagingDir "rollback"
     $statePath = Join-Path $StagingDir "swap-state.json"
@@ -652,6 +724,8 @@ function Update-PortableRelease {
     $localVer = Get-LocalVersion
     if (Test-Path $stagingDir) { Remove-Item -Recurse -Force $stagingDir }
     New-Item -ItemType Directory -Path $stagingDir -Force | Out-Null
+    $updateLockPath = Join-Path $stagingDir "update.lock"
+    Write-UpdateLockFile -LockPath $updateLockPath
 
     $prevProgress = $ProgressPreference
     try {
@@ -810,8 +884,8 @@ function Update-PortableRelease {
             to_version      = $archiveVer
             created_targets = @()
         }
+        Write-UpdateLockFile -LockPath $lockPath
         ($swapState | ConvertTo-Json -Depth 4) | Set-Content -LiteralPath $statePath -Encoding ASCII
-        "swapping" | Set-Content -LiteralPath $lockPath -Encoding ASCII
         Set-UpdateMarker -Step "files" -FromVersion $localVer
 
         $movedPayload = New-Object System.Collections.ArrayList
@@ -1017,6 +1091,8 @@ function Update-PortableRelease {
         }
         if (-not $keepStagingForRecovery -and (Test-Path $stagingDir)) {
             Remove-Item -Recurse -Force $stagingDir -ErrorAction SilentlyContinue
+        } elseif ($keepStagingForRecovery -and (Test-Path -LiteralPath $updateLockPath)) {
+            Remove-Item -LiteralPath $updateLockPath -Force -ErrorAction SilentlyContinue
         }
     }
 }

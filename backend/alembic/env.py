@@ -49,12 +49,15 @@ def _alembic_cmd_name() -> str | None:
 
 def run_migrations_online() -> None:
     url = get_url()
-    from backend.services.db_maintenance import backup_before_migration_sync
+    from backend.services.db_maintenance import (
+        backup_before_migration_sync,
+        clear_migration_sentinel_sync,
+    )
 
     heads = ScriptDirectory.from_config(config).get_heads()
     backup_path = backup_before_migration_sync(url, heads, cmd_name=_alembic_cmd_name())
     if backup_path is not None:
-        print(f"Pre-migration database backup written: {backup_path}")
+        print(f"Pre-migration database backup ready: {backup_path}")
 
     configuration = config.get_section(config.config_ini_section, {})
     configuration["sqlalchemy.url"] = url
@@ -67,6 +70,7 @@ def run_migrations_online() -> None:
         context.configure(connection=connection, target_metadata=target_metadata)
         with context.begin_transaction():
             context.run_migrations()
+    clear_migration_sentinel_sync(url)
 
 
 if context.is_offline_mode():

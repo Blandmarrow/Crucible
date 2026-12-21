@@ -338,3 +338,73 @@ def test_rebase_path_handles_mixed_separators_on_windows():
     if os.altsep:
         mixed = OLD_ROOT.replace(os.sep, os.altsep) + "/ds1/images/pic.png"
         assert rebase_path(mixed, OLD_ROOT, NEW_ROOT) == os.path.join(NEW_ROOT, "ds1/images/pic.png")
+
+
+def test_relocate_records_startup_warnings_on_declined_gates(tmp_path, monkeypatch):
+    backups = _Backups()
+    monkeypatch.setattr(root_relocation, "_take_backup", backups)
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ids1 = await _seed_dataset_with_media(env, "Portraits")
+            ds2 = await env.create_dataset("Empty One")
+            ds3 = await env.create_dataset("Empty Two")
+            slug2 = Path(ds2["folder_path"]).name
+            slug3 = Path(ds3["folder_path"]).name
+
+            # 1. Missing dataset folders (two missing) -> warning names both and expected path
+            moved = tmp_path / "moved" / "datasets"
+            shutil.copytree(env.datasets_dir, moved)
+            shutil.rmtree(moved / slug2)
+            shutil.rmtree(moved / slug3)
+
+            warnings_missing: list[dict[str, str]] = []
+            async with env.Session() as db:
+                assert await relocate_datasets_root(db, moved, warnings_out=warnings_missing) == 0
+            assert len(warnings_missing) == 1
+            assert warnings_missing[0]["code"] == "relocation_skipped"
+            assert "Empty One" in warnings_missing[0]["message"]
+            assert "Empty Two" in warnings_missing[0]["message"]
+            assert str(moved / slug2 / "images") in warnings_missing[0]["message"]
+
+            # 2. Empty dataset pointing at populated folder -> warning names dataset & folder
+            (moved / slug2 / "images").mkdir(parents=True)
+            (moved / slug3 / "images").mkdir(parents=True)
+            (moved / slug2 / "images" / "stray.png").write_bytes(b"x")
+            warnings_pop: list[dict[str, str]] = []
+            async with env.Session() as db:
+                assert await relocate_datasets_root(db, moved, warnings_out=warnings_pop) == 0
+            assert len(warnings_pop) == 1
+            assert "Empty One" in warnings_pop[0]["message"]
+            assert str(moved / slug2 / "images") in warnings_pop[0]["message"]
+
+            # 3. Sampled files mismatch -> warning names dataset & match count
+            (moved / slug2 / "images" / "stray.png").unlink()
+            (moved / ids1["slug"] / "images" / "pic.png").unlink()
+            (moved / ids1["slug"] / "videos" / "clip.mp4").unlink()
+            warnings_mismatch: list[dict[str, str]] = []
+            async with env.Session() as db:
+                assert await relocate_datasets_root(db, moved, warnings_out=warnings_mismatch) == 0
+            assert len(warnings_mismatch) == 1
+            assert "Portraits" in warnings_mismatch[0]["message"]
+            assert "0/2" in warnings_mismatch[0]["message"]
+
+            # 4. Backup failure -> warning names backup failure
+            shutil.rmtree(moved)
+            shutil.copytree(env.datasets_dir, moved)
+            monkeypatch.setattr(root_relocation, "_take_backup", lambda: (_ for _ in ()).throw(OSError("disk full")))
+            warnings_bak: list[dict[str, str]] = []
+            async with env.Session() as db:
+                assert await relocate_datasets_root(db, moved, warnings_out=warnings_bak) is None
+            assert len(warnings_bak) == 1
+            assert "disk full" in warnings_bak[0]["message"]
+
+            # 5. Healthy relocation produces no warnings
+            monkeypatch.setattr(root_relocation, "_take_backup", backups)
+            warnings_ok: list[dict[str, str]] = []
+            async with env.Session() as db:
+                changed = await relocate_datasets_root(db, moved, warnings_out=warnings_ok)
+            assert changed and changed >= 6
+            assert warnings_ok == []
+
+    run(scenario())

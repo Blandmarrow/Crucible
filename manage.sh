@@ -283,6 +283,26 @@ _repair_moved_venv() {
     return 1
 }
 
+# Safety net: never delete a venv whose Python meets 3.12+ and whose activate
+# script actually resolves VIRTUAL_ENV to $ROOT/venv, even if repair_venv.py
+# fails to parse a future Python's activate template.
+_venv_runs_and_activates_here() {
+    [ -f "$ROOT/venv/bin/activate" ] || return 1
+    [ -x "$ROOT/venv/bin/python" ] || return 1
+    _python_version_ok "$ROOT/venv/bin/python" || return 1
+    local expected actual
+    expected="$(cd "$ROOT/venv" 2>/dev/null && pwd -P)" || return 1
+    actual="$(
+        set +u
+        VIRTUAL_ENV=""
+        # shellcheck source=/dev/null
+        source "$ROOT/venv/bin/activate" >/dev/null 2>&1 || exit 1
+        [ -n "${VIRTUAL_ENV:-}" ] || exit 1
+        cd "$VIRTUAL_ENV" 2>/dev/null && pwd -P
+    )" || return 1
+    [ "$actual" = "$expected" ]
+}
+
 _set_update_marker() {
     local step="$1"
     local marker="$ROOT/.update-in-progress"
@@ -758,6 +778,9 @@ cmd_setup() {
         elif [ "$_venv_status" -eq 2 ] && _repair_moved_venv; then
             echo "  Reusing repaired venv."
             _do_create_venv=false
+        elif _venv_runs_and_activates_here; then
+            echo "  WARNING: venv check could not verify activate script, but existing venv is runnable at $ROOT/venv -- keeping it."
+            _do_create_venv=false
         else
             _venv_py="$ROOT/venv/bin/python"
             _venv_ver=$("$_venv_py" --version 2>&1 || echo "unknown")
@@ -855,8 +878,12 @@ cmd_start() {
     _warn_if_incomplete_update
     _repair_moved_venv || true
     if [ ! -f "$ROOT/venv/bin/activate" ] || ! _check_venv_status; then
-        echo "Virtual environment not found or broken. Running setup first..."
-        cmd_setup
+        if _venv_runs_and_activates_here; then
+            echo "WARNING: venv check could not verify activate script, but existing venv is runnable at $ROOT/venv -- continuing."
+        else
+            echo "Virtual environment not found or broken. Running setup first..."
+            cmd_setup
+        fi
     fi
 
     _activate
@@ -967,12 +994,16 @@ cmd_update() {
 
     _repair_moved_venv || true
     if [ ! -f "$ROOT/venv/bin/activate" ] || ! _check_venv_status; then
-        echo "Virtual environment not found or broken. Running setup first..."
-        cmd_setup
-        _clear_update_marker
-        echo ""
-        echo "=== Update complete (full setup was run) ==="
-        return
+        if _venv_runs_and_activates_here; then
+            echo "WARNING: venv check could not verify activate script, but existing venv is runnable at $ROOT/venv -- continuing."
+        else
+            echo "Virtual environment not found or broken. Running setup first..."
+            cmd_setup
+            _clear_update_marker
+            echo ""
+            echo "=== Update complete (full setup was run) ==="
+            return
+        fi
     fi
 
     _activate
@@ -1080,8 +1111,12 @@ cmd_dev() {
     _warn_if_incomplete_update
     _repair_moved_venv || true
     if [ ! -f "$ROOT/venv/bin/activate" ] || ! _check_venv_status; then
-        echo "Virtual environment not found. Run ./manage.sh setup first." >&2
-        exit 1
+        if _venv_runs_and_activates_here; then
+            echo "WARNING: venv check could not verify activate script, but existing venv is runnable at $ROOT/venv -- continuing."
+        else
+            echo "Virtual environment not found. Run ./manage.sh setup first." >&2
+            exit 1
+        fi
     fi
 
     _activate

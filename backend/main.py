@@ -60,10 +60,12 @@ from backend.workers.job_queue import job_queue, mark_interrupted_jobs, sweep_ol
 
 
 _background_tasks: set[asyncio.Task] = set()
+_startup_warnings: list[dict[str, str]] = []
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    _startup_warnings.clear()
     settings.ensure_dirs()
     await init_db()
     # Before anything reads a stored path: settle the root's on-disk case, then
@@ -123,7 +125,7 @@ async def _relocate_datasets_root() -> None:
 
     try:
         async with AsyncSessionLocal() as session:
-            await relocate_datasets_root(session)
+            await relocate_datasets_root(session, warnings_out=_startup_warnings)
     except Exception:
         logging.getLogger(__name__).exception("Datasets-root relocation failed")
 
@@ -377,7 +379,12 @@ async def shutdown():
 
 @app.get("/api/v1/health", status_code=200)
 async def health():
-    return {"status": "ok", "start_time": _START_TIME, "version": __version__}
+    return {
+        "status": "ok",
+        "start_time": _START_TIME,
+        "version": __version__,
+        "startup_warnings": list(_startup_warnings),
+    }
 
 
 @app.post("/api/v1/restart", status_code=204)

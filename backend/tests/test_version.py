@@ -23,5 +23,6 @@ def test_health_reports_the_version(tmp_path):
             body = r.json()
             assert body["status"] == "ok"
             assert body["version"] == __version__
+            assert isinstance(body["startup_warnings"], list)
 
     run(scenario())

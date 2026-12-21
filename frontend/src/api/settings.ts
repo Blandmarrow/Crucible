@@ -61,12 +61,20 @@ export interface SecretsUpdate {
 
 export type SecretKey = keyof Secrets;
 
+export interface StartupWarning {
+  code: string;
+  title: string;
+  message: string;
+  hint?: string;
+}
+
 /** `GET /api/v1/health`: the server is up, when this process started, and the app version. */
 export interface Health {
   status: string;
   start_time: number;
   /** Three plain numbers, from `backend/version.py`; the GitHub tag is `v` + this. */
   version: string;
+  startup_warnings?: StartupWarning[];
 }
 
 export const settingsApi = {

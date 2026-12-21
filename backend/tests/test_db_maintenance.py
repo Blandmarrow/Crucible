@@ -177,13 +177,111 @@ def test_pre_migration_backup_runs_when_revisions_are_pending(tmp_path):
     url = f"sqlite:///{db}"
 
     backup = dbm.backup_before_migration_sync(url, ["rev_new"], cmd_name="upgrade")
-    assert backup == tmp_path / dbm.BACKUP_DIR_NAME / "dataset_manager.pre-migration.db"
+    assert backup == tmp_path / dbm.BACKUP_DIR_NAME / "dataset_manager.pre-migration-rev_old.db"
     assert backup.is_file()
     conn = sqlite3.connect(str(backup))
     try:
         assert conn.execute("SELECT v FROM t").fetchone()[0] == "before"
     finally:
         conn.close()
+
+
+def test_pre_migration_backup_survives_failed_multi_step_and_single_step_retries(tmp_path):
+    """Retrying a failed migration must never overwrite the original pre-migration copy."""
+    db = tmp_path / "dataset_manager.db"
+    _make_versioned_db(db, "rev_orig")
+    url = f"sqlite:///{db}"
+
+    # Attempt 1: backs up clean rev_orig state
+    first = dbm.backup_before_migration_sync(url, ["rev_step2"], cmd_name="upgrade")
+    assert first == tmp_path / dbm.BACKUP_DIR_NAME / "dataset_manager.pre-migration-rev_orig.db"
+
+    # Simulate partial step 1 DDL committed and alembic_version advanced before step 2 failed
+    conn = sqlite3.connect(str(db))
+    conn.execute("CREATE TABLE partial_step1 (id INTEGER PRIMARY KEY)")
+    conn.execute("UPDATE alembic_version SET version_num = 'rev_step1'")
+    conn.commit()
+    conn.close()
+
+    # Attempt 2 (multi-step retry): preserves rev_orig backup untouched
+    second = dbm.backup_before_migration_sync(url, ["rev_step2"], cmd_name="upgrade")
+    assert second == first
+    assert list((tmp_path / dbm.BACKUP_DIR_NAME).glob("dataset_manager.pre-migration-*.db")) == [first]
+
+    conn = sqlite3.connect(str(first))
+    try:
+        assert conn.execute("SELECT version_num FROM alembic_version").fetchone()[0] == "rev_orig"
+        has_partial = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='partial_step1'"
+        ).fetchone()
+        assert has_partial is None
+    finally:
+        conn.close()
+
+    # Single-step partial DDL (alembic_version unchanged, schema mutated): also preserved
+    db2 = tmp_path / "single.db"
+    _make_versioned_db(db2, "rev_a")
+    url2 = f"sqlite:///{db2}"
+    orig2 = dbm.backup_before_migration_sync(url2, ["rev_b"], cmd_name="upgrade")
+    conn = sqlite3.connect(str(db2))
+    conn.execute("CREATE TABLE half_ddl (id INTEGER PRIMARY KEY)")
+    conn.commit()
+    conn.close()
+    retry2 = dbm.backup_before_migration_sync(url2, ["rev_b"], cmd_name="upgrade")
+    assert retry2 == orig2
+    conn = sqlite3.connect(str(orig2))
+    try:
+        assert conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='half_ddl'"
+        ).fetchone() is None
+    finally:
+        conn.close()
+
+
+def test_pre_migration_backup_clears_sentinel_on_success_and_prunes_old_copies(tmp_path):
+    db = tmp_path / "dataset_manager.db"
+    _make_versioned_db(db, "rev_0")
+    url = f"sqlite:///{db}"
+
+    # Simulate PRE_MIGRATION_BACKUP_KEEP + 2 successful upgrades across releases
+    written = []
+    for idx in range(dbm.PRE_MIGRATION_BACKUP_KEEP + 2):
+        cur_rev = f"rev_{idx}"
+        next_rev = f"rev_{idx + 1}"
+        conn = sqlite3.connect(str(db))
+        conn.execute("UPDATE alembic_version SET version_num = ?", (cur_rev,))
+        conn.commit()
+        conn.close()
+
+        bak = dbm.backup_before_migration_sync(url, [next_rev], cmd_name="upgrade")
+        assert bak is not None
+        # Ensure deterministic distinct mtimes for pruning order
+        stamp = time.time() - 100 + idx
+        os.utime(bak, (stamp, stamp))
+        written.append(bak)
+        dbm.clear_migration_sentinel_sync(url)
+
+    remaining = sorted((tmp_path / dbm.BACKUP_DIR_NAME).glob("dataset_manager.pre-migration-*.db"))
+    assert len(remaining) == dbm.PRE_MIGRATION_BACKUP_KEEP
+    assert written[-1] in remaining
+    assert written[0] not in remaining
+
+
+def test_pre_migration_backup_takes_fresh_copy_when_target_heads_change(tmp_path):
+    db = tmp_path / "dataset_manager.db"
+    _make_versioned_db(db, "rev_0")
+    url = f"sqlite:///{db}"
+
+    first = dbm.backup_before_migration_sync(url, ["rev_1"], cmd_name="upgrade")
+    assert first is not None
+    # User switches to a newer release targeting rev_2 while DB is at rev_1
+    conn = sqlite3.connect(str(db))
+    conn.execute("UPDATE alembic_version SET version_num = 'rev_1'")
+    conn.commit()
+    conn.close()
+    second = dbm.backup_before_migration_sync(url, ["rev_2"], cmd_name="upgrade")
+    assert second == tmp_path / dbm.BACKUP_DIR_NAME / "dataset_manager.pre-migration-rev_1.db"
+    assert first.is_file() and second.is_file()
 
 
 def test_pre_migration_backup_skips_when_already_at_head_or_unversioned_or_readonly(tmp_path):
@@ -217,4 +315,4 @@ def test_pre_migration_backup_raises_on_corrupt_database(tmp_path, monkeypatch):
 
     with pytest.raises(sqlite3.DatabaseError):
         dbm.backup_before_migration_sync(f"sqlite:///{db}", ["rev_new"], cmd_name="upgrade")
-    assert not (tmp_path / dbm.BACKUP_DIR_NAME / "dataset_manager.pre-migration.db").exists()
+    assert not list((tmp_path / dbm.BACKUP_DIR_NAME).glob("dataset_manager.pre-migration-*.db")) if (tmp_path / dbm.BACKUP_DIR_NAME).exists() else True

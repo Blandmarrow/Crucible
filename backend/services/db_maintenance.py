@@ -15,8 +15,10 @@ through sqlite3's backup API rather than a file copy, because the live database 
 a WAL sidecar: copying the `.db` alone captures a torn state.
 """
 
+import json
 import logging
 import os
+import re
 import sqlite3
 import time
 from collections.abc import Sequence
@@ -30,7 +32,9 @@ logger = logging.getLogger(__name__)
 # How many timestamped copies to keep. Small on purpose — each is a full copy of
 # the database, sitting on the same volume as the original.
 BACKUP_KEEP = 5
+PRE_MIGRATION_BACKUP_KEEP = 5
 BACKUP_DIR_NAME = "backups"
+_MIGRATION_SENTINEL_SUFFIX = ".migration-in-progress.json"
 
 # Skip the whole run when a backup this recent already exists. `manage.sh dev` runs
 # uvicorn with --reload, and uvicorn re-runs the lifespan on every reload, so without
@@ -202,18 +206,108 @@ _MIGRATION_BACKUP_SKIP_CMDS = frozenset({
 })
 
 
+def _sanitize_rev_tag(revs: set[str]) -> str:
+    raw = "_".join(sorted(revs))
+    cleaned = re.sub(r"[^A-Za-z0-9_-]+", "_", raw).strip("_")
+    return (cleaned or "unknown")[:48]
+
+
+def _migration_sentinel_path(db_path: Path) -> Path:
+    return db_path.parent / BACKUP_DIR_NAME / f"{db_path.stem}{_MIGRATION_SENTINEL_SUFFIX}"
+
+
+def _read_migration_sentinel(db_path: Path) -> dict | None:
+    sentinel = _migration_sentinel_path(db_path)
+    if not sentinel.is_file():
+        return None
+    try:
+        data = json.loads(sentinel.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _write_migration_sentinel(
+    db_path: Path,
+    backup_name: str,
+    source_revs: set[str],
+    target_heads: Sequence[str],
+) -> None:
+    sentinel = _migration_sentinel_path(db_path)
+    sentinel.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(
+        {
+            "backup_name": backup_name,
+            "source_revs": sorted(source_revs),
+            "target_heads": sorted(target_heads),
+        },
+        indent=2,
+    )
+    tmp = sentinel.with_name(sentinel.name + ".tmp")
+    try:
+        tmp.write_text(payload, encoding="utf-8")
+        os.replace(tmp, sentinel)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def clear_migration_sentinel_sync(db_url: str | None = None) -> None:
+    """Clear the unfinished-migration marker after migrations complete or the app boots cleanly."""
+    path = database_file_path(db_url)
+    if path is None:
+        return
+    try:
+        _migration_sentinel_path(path).unlink(missing_ok=True)
+    except OSError:
+        logger.debug("Could not clear migration sentinel for %s", path, exc_info=True)
+
+
+def _prune_pre_migration_backups(
+    path: Path,
+    keep: int = PRE_MIGRATION_BACKUP_KEEP,
+    protected: Path | None = None,
+) -> int:
+    """Keep at most `keep` `<stem>.pre-migration-*.db` files, never pruning `protected`."""
+    backup_dir = path.parent / BACKUP_DIR_NAME
+    existing = list(backup_dir.glob(f"{path.stem}.pre-migration-*.db"))
+    if keep <= 0 or len(existing) <= keep:
+        return 0
+    existing.sort(key=lambda p: (p.stat().st_mtime, p.name))
+    to_remove = len(existing) - keep
+    removed = 0
+    for cand in existing:
+        if removed >= to_remove:
+            break
+        if protected is not None and cand == protected:
+            continue
+        try:
+            cand.unlink()
+            removed += 1
+        except OSError:
+            logger.warning("Could not remove old pre-migration backup %s", cand, exc_info=True)
+    return removed
+
+
 def backup_before_migration_sync(
     db_url: str,
     target_heads: Sequence[str],
     *,
     cmd_name: str | None = None,
 ) -> Path | None:
-    """Take `backups/<stem>.pre-migration.db` before Alembic mutates an existing DB.
+    """Take `backups/<stem>.pre-migration-<rev>.db` before Alembic mutates an existing DB.
 
-    Returns the backup path when a backup was taken, or None when there is nothing
-    to protect (non-SQLite/`:memory:`, missing/empty DB file, brand-new DB without
-    an `alembic_version` row, read-only Alembic command, or an upgrade whose DB is
-    already at `target_heads`).
+    Returns the backup path when a backup was taken (or preserved from an
+    unfinished retry of the same target heads), or None when there is nothing to
+    protect (non-SQLite/`:memory:`, missing/empty DB file, brand-new DB without
+    an `alembic_version` row, read-only Alembic command, or an upgrade whose DB
+    is already at `target_heads`).
+
+    Because SQLite uses non-transactional DDL, a failed multi-step (or partial
+    single-step) migration leaves earlier changes committed. While the
+    unfinished-migration sentinel matches `target_heads` and its backup file
+    still exists, retries keep that original pre-migration copy intact instead of
+    overwriting it with a half-migrated state.
 
     Raises if the database fails `PRAGMA quick_check` or the backup cannot be
     written — refusing to run schema changes against a corrupt or unprotected DB.
@@ -246,10 +340,37 @@ def backup_before_migration_sync(
 
     if not current_revs:
         return None
-    if (cmd_name is None or cmd_name == "upgrade") and target_heads and current_revs == set(target_heads):
+    is_upgrade = cmd_name is None or cmd_name == "upgrade"
+    if is_upgrade and target_heads and current_revs == set(target_heads):
         return None
 
-    return write_named_backup_sync("migration", db_path=path)
+    if is_upgrade and target_heads:
+        sentinel = _read_migration_sentinel(path)
+        if sentinel is not None:
+            prev_heads = sentinel.get("target_heads")
+            prev_name = sentinel.get("backup_name")
+            if (
+                isinstance(prev_heads, list)
+                and prev_heads == sorted(target_heads)
+                and isinstance(prev_name, str)
+                and prev_name
+            ):
+                preserved = path.parent / BACKUP_DIR_NAME / prev_name
+                if preserved.is_file():
+                    if not _quick_check(path):
+                        raise sqlite3.DatabaseError(f"Integrity check failed for {path}; refusing migration")
+                    logger.warning(
+                        "Keeping existing pre-migration backup from unfinished migration: %s",
+                        preserved,
+                    )
+                    return preserved
+
+    rev_tag = _sanitize_rev_tag(current_revs)
+    dest = write_named_backup_sync(f"migration-{rev_tag}", db_path=path)
+    if is_upgrade and target_heads:
+        _write_migration_sentinel(path, dest.name, current_revs, target_heads)
+    _prune_pre_migration_backups(path, keep=PRE_MIGRATION_BACKUP_KEEP, protected=dest)
+    return dest
 
 
 def run_startup_maintenance_sync() -> None:
@@ -260,6 +381,9 @@ def run_startup_maintenance_sync() -> None:
     if not path.exists():
         logger.debug("No database file at %s yet; skipping startup maintenance", path)
         return
+    # Reaching server startup means migrations are no longer mid-flight (or the user
+    # rolled back to an older version); drop any stale unfinished-migration sentinel.
+    clear_migration_sentinel_sync()
 
     # Before the integrity check, not after: quick_check is a full page scan and is most
     # of the per-reload cost this guard exists to avoid. A negative age means a copy is

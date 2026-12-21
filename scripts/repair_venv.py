@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -226,15 +227,32 @@ def venv_site_packages_dir(venv_dir: Path) -> Path | None:
     return None
 
 
+_POSIX_VIRTUAL_ENV_RE = re.compile(r"^\s*(?:export\s+)?VIRTUAL_ENV=(.+?)\s*$")
+
+
 def _posix_activate_venv_dir(venv_dir: Path) -> str | None:
     act = venv_dir / "bin" / "activate"
     if not act.is_file():
         return None
     text = act.read_text(encoding="utf-8", errors="replace")
-    m = re.search(r"^VIRTUAL_ENV=(['\"]?)(.+?)\1\s*$", text, re.MULTILINE)
-    if not m:
-        return None
-    return m.group(2)
+    for line in text.splitlines():
+        stripped = line.lstrip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        m = _POSIX_VIRTUAL_ENV_RE.match(line)
+        if not m:
+            continue
+        rhs = m.group(1).strip()
+        # Skip command-substitution branches such as CYGWIN/MSYS `$(cygpath ...)`.
+        if rhs.startswith(("$(", '"$(', "`", '"`')):
+            continue
+        try:
+            parts = shlex.split(rhs, posix=True)
+        except ValueError:
+            continue
+        if len(parts) == 1 and parts[0]:
+            return parts[0]
+    return None
 
 
 def _base_python_matches_cfg(

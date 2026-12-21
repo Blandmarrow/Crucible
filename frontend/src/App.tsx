@@ -5,6 +5,7 @@ import { Toaster } from "react-hot-toast";
 
 import Sidebar from "./components/layout/Sidebar";
 import TopBar from "./components/layout/TopBar";
+import StartupWarningsBanner from "./components/layout/StartupWarningsBanner";
 import {
   DatasetsPage,
   GalleryPage,
@@ -163,6 +164,7 @@ function AppShell() {
         <Sidebar />
         <div style={{ display: "flex", flexDirection: "column", minWidth: 0, minHeight: 0, overflow: "hidden" }}>
           <TopBar onOpenShortcuts={() => setShortcutsOpen(true)} />
+          <StartupWarningsBanner />
           <MainContent />
         </div>
       </div>

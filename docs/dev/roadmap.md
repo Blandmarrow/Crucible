@@ -397,3 +397,8 @@ Each line links the record that holds the full text.
   per-dataset caption token limit (PR #277); in-app `? Guide` popovers and onboarding
   checklist (PR #281); local chat history limit in tokens (PR #275); scale and performance
   pass 2 (PR #285); and UI/scoring/Analyst fixes (PRs #276, #278, #279, #287).
+- **v1.7.1** (2026-12-21): relocatable installs with in-place `venv` repair and automatic
+  startup dataset-path relocation (`11d4a113`, `12b7a565`); hardened update recovery,
+  pre-migration SQLite backups, single-instance Windows launcher guard, Linux Python 3.12+
+  venv check fix, and in-app skipped-relocation warnings; plus Gallery toolbar menu order
+  and **Filters** button polish (`dcf5c997`).

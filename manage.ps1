@@ -58,10 +58,119 @@ function Get-PreferredPython {
     return "python"
 }
 
-function Test-VenvHealthy {
-    # Validate existing venv before reusing (PM-019: drop ErrorActionPreference
-    # around the redirected native probe, and catch missing python.exe).
-    if (-not (Test-Path "$ROOT\venv\Scripts\python.exe")) { return $false }
+$script:VenvStatusCache = $null
+
+function Test-RunnablePythonExe {
+    param([string]$ExePath)
+    if (-not $ExePath) { return $false }
+    if ($ExePath -match '(?i)\\WindowsApps\\python[^\\]*\.exe$') { return $false }
+    if (-not (Test-Path -LiteralPath $ExePath)) { return $false }
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    $ok = $false
+    try {
+        $ver = & $ExePath --version 2>&1
+        if ($LASTEXITCODE -eq 0 -and "$ver" -match "Python \d+\.\d+") { $ok = $true }
+    } catch {
+        $ok = $false
+    } finally {
+        $ErrorActionPreference = $prevEap
+        $global:LASTEXITCODE = 0
+    }
+    return $ok
+}
+
+function Find-BasePythonForRepair {
+    if ((Test-IsPortable) -and (Test-Path "$ROOT\python\python.exe")) {
+        return "$ROOT\python\python.exe"
+    }
+    $cfgPath = "$ROOT\venv\pyvenv.cfg"
+    $cfgMm = $null
+    if (Test-Path -LiteralPath $cfgPath) {
+        $cfgExe = $null
+        $cfgHome = $null
+        foreach ($line in (Get-Content -LiteralPath $cfgPath -ErrorAction SilentlyContinue)) {
+            if ($line -match "^\s*executable\s*=\s*(.+)$") { $cfgExe = $Matches[1].Trim() }
+            elseif ($line -match "^\s*home\s*=\s*(.+)$") { $cfgHome = $Matches[1].Trim() }
+            elseif ($line -match "^\s*version\s*=\s*(\d+\.\d+)") { $cfgMm = $Matches[1].Trim() }
+        }
+        if ($cfgExe -and (Test-RunnablePythonExe $cfgExe)) { return $cfgExe }
+        if ($cfgHome) {
+            $homePy = Join-Path $cfgHome "python.exe"
+            if (Test-RunnablePythonExe $homePy) { return $homePy }
+        }
+    }
+    if (Get-Command py -ErrorAction SilentlyContinue) {
+        $pyTags = @()
+        if ($cfgMm) { $pyTags += "-$cfgMm" }
+        if ($cfgMm -ne "3.12") { $pyTags += "-3.12" }
+        foreach ($tag in $pyTags) {
+            $prevEap = $ErrorActionPreference
+            $ErrorActionPreference = "Continue"
+            try {
+                $pyPath = (& py $tag -c "import sys; print(sys.executable)" 2>$null | Select-Object -First 1)
+                $pyCode = $LASTEXITCODE
+            } catch {
+                $pyPath = $null
+                $pyCode = 1
+            } finally {
+                $ErrorActionPreference = $prevEap
+                $global:LASTEXITCODE = 0
+            }
+            if ($pyCode -eq 0 -and $pyPath) {
+                $trimmed = ("$pyPath").Trim()
+                if (Test-RunnablePythonExe $trimmed) { return $trimmed }
+            }
+        }
+    }
+    foreach ($cmd in @("python", "python3")) {
+        $found = Get-Command $cmd -ErrorAction SilentlyContinue
+        if ($found -and $found.Source -and (Test-RunnablePythonExe $found.Source)) {
+            return $found.Source
+        }
+    }
+    return $null
+}
+
+function Get-VenvStatus {
+    # Returns "healthy", "repairable" (moved/stale but site-packages intact and
+    # base Python matches major.minor), or "broken". Caches "healthy" for the
+    # current process to avoid spawning nested Python probes repeatedly per start.
+    if ($script:VenvStatusCache -eq "healthy") { return "healthy" }
+    if (-not (Test-Path "$ROOT\venv\Scripts\python.exe")) {
+        if (-not (Test-Path "$ROOT\venv\pyvenv.cfg")) { return "broken" }
+    }
+    $repairScript = "$ROOT\scripts\repair_venv.py"
+    if (Test-Path -LiteralPath $repairScript) {
+        $basePy = Find-BasePythonForRepair
+        if ($basePy) {
+            $checkArgs = @($repairScript, "--check", "$ROOT\venv", "--quiet")
+            if (Test-IsPortable) {
+                $checkArgs += @("--portable-python", "$ROOT\python")
+            }
+            $prevEap = $ErrorActionPreference
+            $ErrorActionPreference = "Continue"
+            $code = -1
+            try {
+                & $basePy @checkArgs 2>&1 | Out-Null
+                $code = $LASTEXITCODE
+            } catch {
+                $code = -1
+            } finally {
+                $ErrorActionPreference = $prevEap
+                $global:LASTEXITCODE = 0
+            }
+            if ($code -eq 0) {
+                $script:VenvStatusCache = "healthy"
+                return "healthy"
+            }
+            if ($code -eq 2) { return "repairable" }
+            if ($code -eq 1) { return "broken" }
+            # Unexpected exit code (e.g. Store stub 9009): fall through to direct probe.
+        }
+    }
+    # Fallback probe when repair_venv.py or a base Python is absent (e.g. minimal tests).
+    if (-not (Test-Path "$ROOT\venv\Scripts\python.exe")) { return "broken" }
     $prevEap = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
     $code = 1
@@ -77,8 +186,52 @@ function Test-VenvHealthy {
     }
     if ($code -eq 0 -and "$venvVer" -match "Python (\d+)\.(\d+)") {
         $vMaj = [int]$Matches[1]; $vMin = [int]$Matches[2]
-        return (($vMaj -gt 3 -or ($vMaj -eq 3 -and $vMin -ge 12)) -and ("$venvVer" -notmatch "(a|b|rc)\d+"))
+        if (($vMaj -gt 3 -or ($vMaj -eq 3 -and $vMin -ge 12)) -and ("$venvVer" -notmatch "(a|b|rc)\d+")) {
+            $script:VenvStatusCache = "healthy"
+            return "healthy"
+        }
     }
+    return "broken"
+}
+
+function Test-VenvHealthy {
+    return ((Get-VenvStatus) -eq "healthy")
+}
+
+function Repair-MovedVenv {
+    # Repair a moved venv in place without re-downloading site-packages.
+    $script:VenvStatusCache = $null
+    $status = Get-VenvStatus
+    if ($status -eq "healthy") { return $true }
+    if ($status -ne "repairable") { return $false }
+
+    $repairScript = "$ROOT\scripts\repair_venv.py"
+    $basePy = Find-BasePythonForRepair
+    if (-not $basePy -or -not (Test-Path -LiteralPath $repairScript)) { return $false }
+
+    Write-Host "Detected moved or stale virtual environment - repairing in place (keeping installed packages)..." -ForegroundColor Yellow
+    $repairArgs = @($repairScript, "--repair", "$ROOT\venv")
+    if (Test-IsPortable) {
+        $repairArgs += @("--portable-python", "$ROOT\python")
+    }
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    $code = 1
+    try {
+        & $basePy @repairArgs
+        $code = $LASTEXITCODE
+    } catch {
+        $code = 1
+    } finally {
+        $ErrorActionPreference = $prevEap
+        $global:LASTEXITCODE = 0
+    }
+    if ($code -eq 0) {
+        $script:VenvStatusCache = "healthy"
+        Write-Host "  Virtual environment repaired in place." -ForegroundColor Green
+        return $true
+    }
+    Write-Host "  In-place repair did not succeed - full setup will recreate the venv." -ForegroundColor Yellow
     return $false
 }
 
@@ -147,7 +300,7 @@ function Install-Sam2Package {
         $env:SAM2_BUILD_CUDA = "0"
     }
     try {
-        & "$ROOT\venv\Scripts\pip.exe" install $spec pycocotools --quiet
+        & "$ROOT\venv\Scripts\python.exe" -m pip install $spec pycocotools --quiet
         return ($LASTEXITCODE -eq 0)
     } finally {
         if ($hadBuildVar) {
@@ -162,9 +315,9 @@ function Install-Sam3Package {
     # --no-deps: sam3 pins numpy<2 and ftfy==6.1.1, which conflict with
     # requirements.txt; its real runtime deps are installed explicitly.
     $spec = Get-SamPipSpec -Repo "facebookresearch/sam3"
-    & "$ROOT\venv\Scripts\pip.exe" install $spec --no-deps --quiet
+    & "$ROOT\venv\Scripts\python.exe" -m pip install $spec --no-deps --quiet
     if ($LASTEXITCODE -eq 0) {
-        & "$ROOT\venv\Scripts\pip.exe" install iopath ftfy pycocotools "setuptools<81" --quiet
+        & "$ROOT\venv\Scripts\python.exe" -m pip install iopath ftfy pycocotools "setuptools<81" --quiet
     }
     return ($LASTEXITCODE -eq 0)
 }
@@ -217,17 +370,21 @@ function Expand-ZipSafely {
     }
 }
 
-$script:PortableReplaceDirs = @("backend", "frontend\dist", "scripts", "docs", "extras")
-$script:PortableReplaceFiles = @(
+$script:PortablePayloadDirs = @("backend", "frontend\dist", "docs", "extras")
+$script:PortablePayloadFiles = @(
     "frontend\public\favicon.svg",
-    "Crucible.bat",
-    "manage.ps1",
     "README.md",
     "LICENSE",
     "THIRD_PARTY_NOTICES.md",
     ".env.example",
     ".portable"
 )
+# Launcher/self files are backed up by COPY (not Move) and overwritten LAST so a
+# hard crash mid-swap never leaves Crucible.bat, manage.ps1 or launcher.ps1 missing.
+$script:PortableSelfDirs = @("scripts")
+$script:PortableSelfFiles = @("manage.ps1", "Crucible.bat")
+$script:PortableReplaceDirs = $script:PortablePayloadDirs + $script:PortableSelfDirs
+$script:PortableReplaceFiles = $script:PortablePayloadFiles + $script:PortableSelfFiles
 
 function Test-CrucibleServerRunning {
     # Probe /api/v1/health on the configured host/port before modifying app files
@@ -291,20 +448,160 @@ function Test-CrucibleServerRunning {
     return $null
 }
 
-function Restore-InterruptedPortableUpdate {
-    param([string]$StagingDir)
-    $rollbackDir = Join-Path $StagingDir "rollback"
-    if (-not (Test-Path -LiteralPath $rollbackDir)) { return }
-    $entries = @()
-    foreach ($rel in ($script:PortableReplaceDirs + $script:PortableReplaceFiles)) {
-        $bakPath = Join-Path $rollbackDir $rel
-        if (Test-Path -LiteralPath $bakPath) {
-            $entries += $rel
+function Sync-DirectoryInPlace {
+    # Overlay $SourceDir onto $DestDir without removing $DestDir first, then
+    # prune files in $DestDir that are absent from $SourceDir. Keeps live scripts
+    # (like scripts\launcher.ps1) continuously present during a swap or rollback.
+    param(
+        [string]$SourceDir,
+        [string]$DestDir
+    )
+    if (-not (Test-Path -LiteralPath $SourceDir)) { return }
+    if (-not (Test-Path -LiteralPath $DestDir)) {
+        New-Item -ItemType Directory -Path $DestDir -Force | Out-Null
+    }
+    $srcFull = [System.IO.Path]::GetFullPath($SourceDir).TrimEnd("\", "/")
+    $dstFull = [System.IO.Path]::GetFullPath($DestDir).TrimEnd("\", "/")
+    $expectedRel = New-Object "System.Collections.Generic.HashSet[string]" ([System.StringComparer]::OrdinalIgnoreCase)
+
+    foreach ($item in (Get-ChildItem -LiteralPath $srcFull -Recurse -File)) {
+        $rel = $item.FullName.Substring($srcFull.Length + 1)
+        [void]$expectedRel.Add($rel)
+        $target = Join-Path $dstFull $rel
+        $parent = Split-Path -Parent $target
+        if ($parent -and -not (Test-Path -LiteralPath $parent)) {
+            New-Item -ItemType Directory -Path $parent -Force | Out-Null
+        }
+        Copy-Item -LiteralPath $item.FullName -Destination $target -Force
+    }
+    if ($expectedRel.Count -gt 0) {
+        foreach ($existing in (Get-ChildItem -LiteralPath $dstFull -Recurse -File -ErrorAction SilentlyContinue)) {
+            $rel = $existing.FullName.Substring($dstFull.Length + 1)
+            if ($rel -match '(^|\\)__pycache__(\\|$)') { continue }
+            if (-not $expectedRel.Contains($rel)) {
+                Remove-Item -LiteralPath $existing.FullName -Force -ErrorAction SilentlyContinue
+            }
         }
     }
-    if ($entries.Count -eq 0) { return }
+}
+
+function Set-UpdateMarker {
+    param(
+        [string]$Step,
+        [string]$FromVersion = ""
+    )
+    $markerPath = "$ROOT\.update-in-progress"
+    $existingFrom = ""
+    $existingStarted = ""
+    if (Test-Path -LiteralPath $markerPath) {
+        try {
+            $prev = Get-Content -LiteralPath $markerPath -Raw | ConvertFrom-Json
+            if ($prev.from_version) { $existingFrom = [string]$prev.from_version }
+            if ($prev.started_at) { $existingStarted = [string]$prev.started_at }
+        } catch { }
+    }
+    $fromVal = if ($existingFrom) { $existingFrom } elseif ($FromVersion) { $FromVersion } else { Get-LocalVersion }
+    $startedVal = if ($existingStarted) { $existingStarted } else { (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ") }
+    $obj = [ordered]@{
+        step         = $Step
+        from_version = $fromVal
+        started_at   = $startedVal
+    }
+    try {
+        ($obj | ConvertTo-Json -Depth 3) | Set-Content -LiteralPath $markerPath -Encoding ASCII
+    } catch { }
+}
+
+function Clear-UpdateMarker {
+    $markerPath = "$ROOT\.update-in-progress"
+    if (Test-Path -LiteralPath $markerPath) {
+        Remove-Item -LiteralPath $markerPath -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Warn-IfIncompleteUpdate {
+    $markerPath = "$ROOT\.update-in-progress"
+    if (-not (Test-Path -LiteralPath $markerPath)) { return }
+    $stepLabel = "unknown step"
+    try {
+        $info = Get-Content -LiteralPath $markerPath -Raw | ConvertFrom-Json
+        if ($info.step) { $stepLabel = [string]$info.step }
+    } catch { }
+    Write-Host ""
+    Write-Host "  WARNING: A previous update did not finish (stopped at: $stepLabel)." -ForegroundColor Yellow
+    Write-Host "  Run .\manage.ps1 update (or click Resume Update in the launcher) to finish updating dependencies." -ForegroundColor Yellow
+    Write-Host ""
+}
+
+function Restore-InterruptedPortableUpdate {
+    param([string]$StagingDir)
+    if (-not (Test-Path -LiteralPath $StagingDir)) { return }
+
+    $rollbackDir = Join-Path $StagingDir "rollback"
+    $statePath = Join-Path $StagingDir "swap-state.json"
+
+    $stateObj = $null
+    if (Test-Path -LiteralPath $statePath) {
+        try { $stateObj = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json } catch { $stateObj = $null }
+    }
+
+    if ($stateObj -and "$($stateObj.status)" -eq "committed") {
+        Write-Host "  Cleaning up completed previous update staging folder..." -ForegroundColor DarkGray
+        Remove-Item -LiteralPath $StagingDir -Recurse -Force -ErrorAction SilentlyContinue
+        return
+    }
+
+    $payloadEntries = @()
+    foreach ($rel in ($script:PortablePayloadDirs + $script:PortablePayloadFiles)) {
+        if (Test-Path -LiteralPath (Join-Path $rollbackDir $rel)) {
+            $payloadEntries += $rel
+        }
+    }
+    $selfDirEntries = @()
+    foreach ($rel in $script:PortableSelfDirs) {
+        if (Test-Path -LiteralPath (Join-Path $rollbackDir $rel)) {
+            $selfDirEntries += $rel
+        }
+    }
+    $selfFileEntries = @()
+    foreach ($rel in $script:PortableSelfFiles) {
+        if (Test-Path -LiteralPath (Join-Path $rollbackDir $rel)) {
+            $selfFileEntries += $rel
+        }
+    }
+
+    # Only remove brand-new targets that did not exist before the swap (and only
+    # when the swap had entered the installing phase). Never delete untouched
+    # pre-existing targets that were not yet moved into rollback/.
+    $createdTargets = @()
+    if ($stateObj -and "$($stateObj.phase)" -eq "installing" -and $stateObj.created_targets) {
+        foreach ($t in @($stateObj.created_targets)) {
+            $ts = [string]$t
+            if ($ts -and ($script:PortablePayloadDirs -contains $ts -or $script:PortablePayloadFiles -contains $ts)) {
+                $createdTargets += $ts
+            }
+        }
+    }
+
+    if ($payloadEntries.Count -eq 0 -and $selfDirEntries.Count -eq 0 -and $selfFileEntries.Count -eq 0 -and $createdTargets.Count -eq 0) {
+        # Aborted download/extract before any file swap began: clean up leftover staging.
+        Remove-Item -LiteralPath $StagingDir -Recurse -Force -ErrorAction SilentlyContinue
+        return
+    }
+
     Write-Host "  Detected an interrupted previous update - restoring backed-up app files first..." -ForegroundColor Yellow
-    foreach ($rel in $entries) {
+
+    # 1. Remove any partial brand-new payload targets that had no pre-existing copy.
+    foreach ($rel in $createdTargets) {
+        $dstPath = Join-Path $ROOT $rel
+        if (Test-Path -LiteralPath $dstPath) {
+            Remove-Item -LiteralPath $dstPath -Recurse -Force
+        }
+    }
+
+    # 2. Restore payload dirs & files from rollback/ using Copy-Item (non-destructive)
+    #    so recovery stays 100% idempotent even if power fails again mid-recovery.
+    foreach ($rel in $payloadEntries) {
         $bakPath = Join-Path $rollbackDir $rel
         $dstPath = Join-Path $ROOT $rel
         if (Test-Path -LiteralPath $dstPath) {
@@ -314,8 +611,27 @@ function Restore-InterruptedPortableUpdate {
         if ($dstParent -and -not (Test-Path -LiteralPath $dstParent)) {
             New-Item -ItemType Directory -Path $dstParent -Force | Out-Null
         }
-        Move-Item -LiteralPath $bakPath -Destination $dstPath -Force
+        Copy-Item -LiteralPath $bakPath -Destination $dstPath -Recurse -Force
     }
+
+    # 3. Restore self dirs & files in place (never delete live manage.ps1/scripts while running).
+    #    Skip during phase=="backing_up": live self files were only being copied into rollback/
+    #    and were never modified yet, so a partial rollback/scripts/ must not prune live scripts.
+    if (-not ($stateObj -and "$($stateObj.phase)" -eq "backing_up")) {
+        foreach ($rel in $selfDirEntries) {
+            $bakPath = Join-Path $rollbackDir $rel
+            $dstPath = Join-Path $ROOT $rel
+            Sync-DirectoryInPlace -SourceDir $bakPath -DestDir $dstPath
+        }
+        foreach ($rel in $selfFileEntries) {
+            $bakPath = Join-Path $rollbackDir $rel
+            $dstPath = Join-Path $ROOT $rel
+            Copy-Item -LiteralPath $bakPath -Destination $dstPath -Force
+        }
+    }
+
+    Remove-Item -LiteralPath $StagingDir -Recurse -Force -ErrorAction SilentlyContinue
+    Clear-UpdateMarker
     Write-Host "  Previous version restored from interrupted update." -ForegroundColor Green
 }
 
@@ -452,16 +768,17 @@ function Update-PortableRelease {
 
         $selfHashBefore = (Get-FileHash -LiteralPath $PSCommandPath -Algorithm SHA256).Hash
 
-        # Rollback swap: move existing targets into rollback/ first, then install
-        # new files, restoring on any error. Note that a running Python server
-        # holds no file locks on backend/*.py, so Test-CrucibleServerRunning in
-        # Cmd-Update is what blocks updates while the server is live; moving aside
-        # first still catches other locked handles (editors, open DLLs) cleanly.
+        # Rollback swap:
+        # 1. Move payload targets aside into rollback/ and COPY self/launcher targets
+        #    (scripts/, manage.ps1, Crucible.bat) into rollback/ so Crucible.bat,
+        #    manage.ps1 and launcher.ps1 stay runnable even if power fails mid-swap.
+        # 2. Install new payload targets first, then update self/launcher targets LAST.
+        # 3. Record swap-state.json + swap.lock so Start/Launcher/Update can recover
+        #    cleanly after a hard crash and Cancel/Close is blocked with zero race.
         $rollbackDir = Join-Path $stagingDir "rollback"
+        $statePath = Join-Path $stagingDir "swap-state.json"
+        $lockPath = Join-Path $stagingDir "swap.lock"
         New-Item -ItemType Directory -Path $rollbackDir -Force | Out-Null
-
-        $replaceDirs = $script:PortableReplaceDirs
-        $replaceFiles = $script:PortableReplaceFiles
 
         # Skip rewriting Crucible.bat when identical so 'Crucible.bat update'
         # does not rewrite the batch file cmd.exe is currently executing.
@@ -474,58 +791,115 @@ function Update-PortableRelease {
             if ($srcBatHash -eq $dstBatHash) { $skipBat = $true }
         }
 
-        $movedTargets = New-Object System.Collections.ArrayList
-        $installedTargets = New-Object System.Collections.ArrayList
+        $plannedPayload = @()
+        foreach ($rel in ($script:PortablePayloadDirs + $script:PortablePayloadFiles)) {
+            if (Test-Path -LiteralPath (Join-Path $srcRoot $rel)) {
+                $plannedPayload += $rel
+            }
+        }
+        $archiveVer = "unknown"
+        $srcVerFile = Join-Path $srcRoot "backend\version.py"
+        if (Test-Path -LiteralPath $srcVerFile) {
+            $svTxt = Get-Content -LiteralPath $srcVerFile -Raw -ErrorAction SilentlyContinue
+            if ($svTxt -match '__version__\s*=\s*"([^"]+)"') { $archiveVer = $Matches[1].Trim() }
+        }
+        $swapState = [ordered]@{
+            status          = "swapping"
+            phase           = "backing_up"
+            from_version    = $localVer
+            to_version      = $archiveVer
+            created_targets = @()
+        }
+        ($swapState | ConvertTo-Json -Depth 4) | Set-Content -LiteralPath $statePath -Encoding ASCII
+        "swapping" | Set-Content -LiteralPath $lockPath -Encoding ASCII
+        Set-UpdateMarker -Step "files" -FromVersion $localVer
+
+        $movedPayload = New-Object System.Collections.ArrayList
+        $copiedSelfDirs = New-Object System.Collections.ArrayList
+        $copiedSelfFiles = New-Object System.Collections.ArrayList
+        $installedPayload = New-Object System.Collections.ArrayList
+        $updatedSelfDirs = New-Object System.Collections.ArrayList
+        $updatedSelfFiles = New-Object System.Collections.ArrayList
+        $swapRolledBackCleanly = $false
 
         Write-Host "  Swapping app files (do not cancel)..." -ForegroundColor Yellow
         try {
-            # Phase 1: move existing targets aside into rollback/
-            foreach ($rel in ($replaceDirs + $replaceFiles)) {
-                if ($skipBat -and $rel -eq "Crucible.bat") { continue }
+            # Phase 1a: move existing payload targets aside into rollback/
+            foreach ($rel in ($script:PortablePayloadDirs + $script:PortablePayloadFiles)) {
                 $srcPath = Join-Path $srcRoot $rel
-                if (-not (Test-Path $srcPath)) { continue }
+                if (-not (Test-Path -LiteralPath $srcPath)) { continue }
                 $dstPath = Join-Path $ROOT $rel
-                if (Test-Path $dstPath) {
+                if (Test-Path -LiteralPath $dstPath) {
                     $bakPath = Join-Path $rollbackDir $rel
                     $bakParent = Split-Path -Parent $bakPath
-                    if ($bakParent -and -not (Test-Path $bakParent)) {
+                    if ($bakParent -and -not (Test-Path -LiteralPath $bakParent)) {
                         New-Item -ItemType Directory -Path $bakParent -Force | Out-Null
                     }
                     Move-Item -LiteralPath $dstPath -Destination $bakPath -Force
-                    [void]$movedTargets.Add($rel)
+                    [void]$movedPayload.Add($rel)
                 }
             }
 
-            # Phase 2: copy new app directories & files into place
-            # Record each target BEFORE Copy-Item so a mid-copy failure still
-            # removes the partial target during rollback.
-            foreach ($relDir in $replaceDirs) {
+            # Phase 1b: copy existing self/launcher targets into rollback/ (keep live copies on disk)
+            foreach ($relDir in $script:PortableSelfDirs) {
                 $srcDir = Join-Path $srcRoot $relDir
-                if (-not (Test-Path $srcDir)) { continue }
+                $dstDir = Join-Path $ROOT $relDir
+                if ((Test-Path -LiteralPath $srcDir) -and (Test-Path -LiteralPath $dstDir)) {
+                    $bakDir = Join-Path $rollbackDir $relDir
+                    Copy-Item -LiteralPath $dstDir -Destination $bakDir -Recurse -Force
+                    [void]$copiedSelfDirs.Add($relDir)
+                }
+            }
+            foreach ($relFile in $script:PortableSelfFiles) {
+                if ($skipBat -and $relFile -eq "Crucible.bat") { continue }
+                $srcFile = Join-Path $srcRoot $relFile
+                $dstFile = Join-Path $ROOT $relFile
+                if ((Test-Path -LiteralPath $srcFile) -and (Test-Path -LiteralPath $dstFile)) {
+                    $bakFile = Join-Path $rollbackDir $relFile
+                    Copy-Item -LiteralPath $dstFile -Destination $bakFile -Force
+                    [void]$copiedSelfFiles.Add($relFile)
+                }
+            }
+
+            # Record brand-new payload targets (absent from rollback/) ONLY after
+            # Phase 1 backup is complete, so a Phase-1 crash never deletes untouched live dirs.
+            $createdTargets = @()
+            foreach ($rel in $plannedPayload) {
+                if ($movedPayload -notcontains $rel) {
+                    $createdTargets += $rel
+                }
+            }
+            $swapState.phase = "installing"
+            $swapState.created_targets = $createdTargets
+            ($swapState | ConvertTo-Json -Depth 4) | Set-Content -LiteralPath $statePath -Encoding ASCII
+
+            # Phase 2a: install new payload directories & files
+            foreach ($relDir in $script:PortablePayloadDirs) {
+                $srcDir = Join-Path $srcRoot $relDir
+                if (-not (Test-Path -LiteralPath $srcDir)) { continue }
                 $dstDir = Join-Path $ROOT $relDir
                 $dstParent = Split-Path -Parent $dstDir
-                if ($dstParent -and -not (Test-Path $dstParent)) {
+                if ($dstParent -and -not (Test-Path -LiteralPath $dstParent)) {
                     New-Item -ItemType Directory -Path $dstParent -Force | Out-Null
                 }
-                [void]$installedTargets.Add($relDir)
+                [void]$installedPayload.Add($relDir)
                 Copy-Item -LiteralPath $srcDir -Destination $dstDir -Recurse -Force
             }
 
-            foreach ($relFile in $replaceFiles) {
-                if ($skipBat -and $relFile -eq "Crucible.bat") { continue }
+            foreach ($relFile in $script:PortablePayloadFiles) {
                 $srcFile = Join-Path $srcRoot $relFile
-                if (-not (Test-Path $srcFile)) { continue }
+                if (-not (Test-Path -LiteralPath $srcFile)) { continue }
                 $dstFile = Join-Path $ROOT $relFile
                 $dstParent = Split-Path -Parent $dstFile
-                if ($dstParent -and -not (Test-Path $dstParent)) {
+                if ($dstParent -and -not (Test-Path -LiteralPath $dstParent)) {
                     New-Item -ItemType Directory -Path $dstParent -Force | Out-Null
                 }
-                [void]$installedTargets.Add($relFile)
+                [void]$installedPayload.Add($relFile)
                 Copy-Item -LiteralPath $srcFile -Destination $dstFile -Force
             }
 
             # Keep .portable's python_version/python_tag aligned with local python/
-            if ($oldPortableMeta -and (Test-Path $oldPortablePath)) {
+            if ($oldPortableMeta -and (Test-Path -LiteralPath $oldPortablePath)) {
                 try {
                     $newMeta = Get-Content -LiteralPath $oldPortablePath -Raw | ConvertFrom-Json
                     if ($oldPortableMeta.python_version) { $newMeta.python_version = $oldPortableMeta.python_version }
@@ -533,30 +907,79 @@ function Update-PortableRelease {
                     ($newMeta | ConvertTo-Json -Depth 4) | Set-Content -LiteralPath $oldPortablePath -Encoding ASCII
                 } catch { }
             }
+
+            # Phase 2b: update self/launcher directories & files LAST
+            foreach ($relDir in $script:PortableSelfDirs) {
+                $srcDir = Join-Path $srcRoot $relDir
+                if (-not (Test-Path -LiteralPath $srcDir)) { continue }
+                $dstDir = Join-Path $ROOT $relDir
+                [void]$updatedSelfDirs.Add($relDir)
+                Sync-DirectoryInPlace -SourceDir $srcDir -DestDir $dstDir
+            }
+            foreach ($relFile in $script:PortableSelfFiles) {
+                if ($skipBat -and $relFile -eq "Crucible.bat") { continue }
+                $srcFile = Join-Path $srcRoot $relFile
+                if (-not (Test-Path -LiteralPath $srcFile)) { continue }
+                $dstFile = Join-Path $ROOT $relFile
+                [void]$updatedSelfFiles.Add($relFile)
+                Copy-Item -LiteralPath $srcFile -Destination $dstFile -Force
+            }
+
+            # Mark committed BEFORE removing staging so a crash right here will not
+            # unnecessarily revert a finished upgrade on the next launch.
+            $swapState.status = "committed"
+            $swapState.phase = "committed"
+            ($swapState | ConvertTo-Json -Depth 4) | Set-Content -LiteralPath $statePath -Encoding ASCII
+            if (Test-Path -LiteralPath $lockPath) { Remove-Item -LiteralPath $lockPath -Force -ErrorAction SilentlyContinue }
             Write-Host "  File swap complete." -ForegroundColor DarkGray
         } catch {
             Write-Host "ERROR: Failed while swapping app files ($($_.Exception.Message)). Rolling back..." -ForegroundColor Red
-            foreach ($rel in $installedTargets) {
+            if (Test-Path -LiteralPath $lockPath) { Remove-Item -LiteralPath $lockPath -Force -ErrorAction SilentlyContinue }
+            $rollbackHadError = $false
+            foreach ($rel in $installedPayload) {
                 $dstPath = Join-Path $ROOT $rel
                 if (Test-Path -LiteralPath $dstPath) {
-                    Remove-Item -LiteralPath $dstPath -Recurse -Force -ErrorAction SilentlyContinue
+                    try { Remove-Item -LiteralPath $dstPath -Recurse -Force } catch { $rollbackHadError = $true }
                 }
             }
-            foreach ($rel in $movedTargets) {
+            foreach ($rel in $movedPayload) {
                 $bakPath = Join-Path $rollbackDir $rel
                 $dstPath = Join-Path $ROOT $rel
                 if (Test-Path -LiteralPath $bakPath) {
-                    if (Test-Path -LiteralPath $dstPath) {
-                        Remove-Item -LiteralPath $dstPath -Recurse -Force -ErrorAction SilentlyContinue
-                    }
-                    $dstParent = Split-Path -Parent $dstPath
-                    if ($dstParent -and -not (Test-Path $dstParent)) {
-                        New-Item -ItemType Directory -Path $dstParent -Force | Out-Null
-                    }
-                    Move-Item -LiteralPath $bakPath -Destination $dstPath -Force -ErrorAction SilentlyContinue
+                    try {
+                        if (Test-Path -LiteralPath $dstPath) {
+                            Remove-Item -LiteralPath $dstPath -Recurse -Force
+                        }
+                        $dstParent = Split-Path -Parent $dstPath
+                        if ($dstParent -and -not (Test-Path -LiteralPath $dstParent)) {
+                            New-Item -ItemType Directory -Path $dstParent -Force | Out-Null
+                        }
+                        # Non-destructive copy keeps rollback/ intact if another target fails.
+                        Copy-Item -LiteralPath $bakPath -Destination $dstPath -Recurse -Force
+                    } catch { $rollbackHadError = $true }
                 }
             }
-            Write-Host "  Previous version restored. Make sure Crucible is stopped and retry." -ForegroundColor Yellow
+            foreach ($relDir in $updatedSelfDirs) {
+                if ($copiedSelfDirs -contains $relDir) {
+                    try {
+                        Sync-DirectoryInPlace -SourceDir (Join-Path $rollbackDir $relDir) -DestDir (Join-Path $ROOT $relDir)
+                    } catch { $rollbackHadError = $true }
+                }
+            }
+            foreach ($relFile in $updatedSelfFiles) {
+                if ($copiedSelfFiles -contains $relFile) {
+                    try {
+                        Copy-Item -LiteralPath (Join-Path $rollbackDir $relFile) -Destination (Join-Path $ROOT $relFile) -Force
+                    } catch { $rollbackHadError = $true }
+                }
+            }
+            $swapRolledBackCleanly = (-not $rollbackHadError)
+            if ($swapRolledBackCleanly) {
+                Clear-UpdateMarker
+                Write-Host "  Previous version restored. Make sure Crucible is stopped and retry." -ForegroundColor Yellow
+            } else {
+                Write-Host "  WARNING: Rollback encountered locked files. Recovery backup was kept and will retry on next launch." -ForegroundColor Red
+            }
             exit 1
         }
 
@@ -582,7 +1005,17 @@ function Update-PortableRelease {
         }
     } finally {
         $ProgressPreference = $prevProgress
-        if (Test-Path $stagingDir) {
+        $keepStagingForRecovery = $false
+        $stateCheckPath = Join-Path $stagingDir "swap-state.json"
+        if (Test-Path -LiteralPath $stateCheckPath) {
+            try {
+                $sc = Get-Content -LiteralPath $stateCheckPath -Raw | ConvertFrom-Json
+                if ("$($sc.status)" -eq "swapping" -and (-not $swapRolledBackCleanly)) {
+                    $keepStagingForRecovery = $true
+                }
+            } catch { }
+        }
+        if (-not $keepStagingForRecovery -and (Test-Path $stagingDir)) {
             Remove-Item -Recurse -Force $stagingDir -ErrorAction SilentlyContinue
         }
     }
@@ -835,12 +1268,12 @@ function Install-TritonWindows {
     # is the Windows port. Non-fatal: SAM3 still imports and runs on CPU-only
     # hosts, which never reach a triton code path.
     Write-Host "  Installing triton-windows (required by SAM3 on GPU)..." -ForegroundColor DarkGray
-    & "$ROOT\venv\Scripts\pip.exe" install triton-windows --quiet
+    & "$ROOT\venv\Scripts\python.exe" -m pip install triton-windows --quiet
     if ($LASTEXITCODE -eq 0) {
         Write-Host "  triton-windows installed." -ForegroundColor Green
     } else {
         Write-Host "  WARNING: triton-windows install failed - SAM 3 will fail to load." -ForegroundColor Yellow
-        Write-Host "  To retry: .\venv\Scripts\pip.exe install triton-windows" -ForegroundColor DarkGray
+        Write-Host "  To retry: .\venv\Scripts\python.exe -m pip install triton-windows" -ForegroundColor DarkGray
     }
     # Don't let a triton failure flip the SAM3 status message below.
     $global:LASTEXITCODE = 0
@@ -944,8 +1377,8 @@ function Install-TorchIfNeeded {
             $prevEap = $ErrorActionPreference
             $ErrorActionPreference = "Continue"
             try {
-                & "$ROOT\venv\Scripts\pip.exe" uninstall -y torch torchvision --quiet
-                & "$ROOT\venv\Scripts\pip.exe" install "torch>=2.7,<2.16" torchvision --index-url $indexUrl --quiet
+                & "$ROOT\venv\Scripts\python.exe" -m pip uninstall -y torch torchvision --quiet
+                & "$ROOT\venv\Scripts\python.exe" -m pip install "torch>=2.7,<2.16" torchvision --index-url $indexUrl --quiet
             } finally {
                 $ErrorActionPreference = $prevEap
             }
@@ -960,8 +1393,8 @@ function Install-TorchIfNeeded {
                 Write-Host "  CUDA-enabled PyTorch ($tag) installed." -ForegroundColor Green
             } else {
                 Write-Host "  WARNING: PyTorch is still CPU-only - ML features will be very slow." -ForegroundColor Yellow
-                Write-Host "  Retry manually: .\venv\Scripts\pip.exe uninstall -y torch torchvision" -ForegroundColor DarkGray
-                Write-Host "                  .\venv\Scripts\pip.exe install `"torch>=2.7,<2.16`" torchvision --index-url $indexUrl" -ForegroundColor DarkGray
+                Write-Host "  Retry manually: .\venv\Scripts\python.exe -m pip uninstall -y torch torchvision" -ForegroundColor DarkGray
+                Write-Host "                  .\venv\Scripts\python.exe -m pip install `"torch>=2.7,<2.16`" torchvision --index-url $indexUrl" -ForegroundColor DarkGray
             }
         } else {
             Write-Host "  CUDA $maj.$min is older than 12.6 - GPU-accelerated PyTorch is not available." -ForegroundColor Yellow
@@ -1207,15 +1640,20 @@ function Cmd-Setup {
     Write-Host "=== Crucible - First-Time Setup ===" -ForegroundColor Cyan
     Write-Host ""
 
+    Restore-InterruptedPortableUpdate -StagingDir "$ROOT\.update-staging"
     Install-Deps
 
     Write-Host "[3/7] Creating Python virtual environment..." -ForegroundColor Yellow
     $isPortable = Test-IsPortable
     $venvArgs = if ($isPortable) { @("-m", "venv", "$ROOT\venv") } else { @("-m", "venv", "--system-site-packages", "$ROOT\venv") }
     $venvNote = if ($isPortable) { "isolated portable venv" } else { "inherits system ML packages" }
+    $script:VenvStatusCache = $null
     if (Test-Path "$ROOT\venv") {
-        if (Test-VenvHealthy) {
+        $venvStatus = Get-VenvStatus
+        if ($venvStatus -eq "healthy") {
             Write-Host "  venv already exists, skipping creation." -ForegroundColor DarkGray
+        } elseif ($venvStatus -eq "repairable" -and (Repair-MovedVenv)) {
+            Write-Host "  Reusing repaired venv ($venvNote)." -ForegroundColor Green
         } else {
             Write-Host "  Existing venv is outdated or broken - recreating with stable Python 3.12+..." -ForegroundColor Yellow
             Remove-Item -Recurse -Force "$ROOT\venv"
@@ -1236,7 +1674,7 @@ function Cmd-Setup {
     }
 
     Write-Host "[4/7] Installing Python dependencies..." -ForegroundColor Yellow
-    & "$ROOT\venv\Scripts\pip.exe" install --upgrade pip --quiet
+    & "$ROOT\venv\Scripts\python.exe" -m pip install --upgrade pip --quiet
     # Pre-install a CUDA-enabled PyTorch before the rest of requirements so that
     # packages like open_clip_torch link against the GPU build, not the CPU fallback.
     Install-TorchIfNeeded
@@ -1248,7 +1686,7 @@ function Cmd-Setup {
     if (-not (Read-Consent -Prompt "  Install Python backend dependencies from requirements.txt? [Y/n]" -GuiEnvVar "CRUCIBLE_OPT_CORE")) {
         Write-Host "  Skipping Python dependencies." -ForegroundColor DarkGray
     } else {
-        & "$ROOT\venv\Scripts\pip.exe" install -r "$ROOT\backend\requirements.txt"
+        & "$ROOT\venv\Scripts\python.exe" -m pip install -r "$ROOT\backend\requirements.txt"
         if ($LASTEXITCODE -ne 0) {
             Write-Host "ERROR: pip install failed." -ForegroundColor Red
             exit 1
@@ -1264,7 +1702,7 @@ function Cmd-Setup {
             Write-Host "  SAM2 installed." -ForegroundColor Green
         } else {
             Write-Host "  WARNING: SAM2 install failed. Segmentation features will be unavailable." -ForegroundColor Yellow
-            Write-Host "  To retry: .\venv\Scripts\pip.exe install https://github.com/facebookresearch/sam2/archive/refs/heads/main.zip pycocotools" -ForegroundColor DarkGray
+            Write-Host "  To retry: .\venv\Scripts\python.exe -m pip install https://github.com/facebookresearch/sam2/archive/refs/heads/main.zip pycocotools" -ForegroundColor DarkGray
         }
     }
 
@@ -1278,7 +1716,7 @@ function Cmd-Setup {
             Write-Host "  SAM3 installed." -ForegroundColor Green
         } else {
             Write-Host "  WARNING: SAM3 install failed. SAM 3 text-prompt segmentation will be unavailable." -ForegroundColor Yellow
-            Write-Host "  To retry: .\venv\Scripts\pip.exe install https://github.com/facebookresearch/sam3/archive/refs/heads/main.zip --no-deps; .\venv\Scripts\pip.exe install iopath ftfy pycocotools 'setuptools<81' triton-windows" -ForegroundColor DarkGray
+            Write-Host "  To retry: .\venv\Scripts\python.exe -m pip install https://github.com/facebookresearch/sam3/archive/refs/heads/main.zip --no-deps; .\venv\Scripts\python.exe -m pip install iopath ftfy pycocotools 'setuptools<81' triton-windows" -ForegroundColor DarkGray
         }
     }
     Write-Host "  NOTE: SAM3 also needs the checkpoint: download sam3.safetensors from https://huggingface.co/1038lab/sam3 into models\sam3\" -ForegroundColor DarkGray
@@ -1312,6 +1750,7 @@ function Cmd-Setup {
         Write-Host "  or set it later from Settings -> API Keys in the running app." -ForegroundColor Yellow
     }
 
+    Clear-UpdateMarker
     Warn-IfCpuOnlyTorch
     Write-Host ""
     Write-Host "=== Setup complete! ===" -ForegroundColor Green
@@ -1320,9 +1759,16 @@ function Cmd-Setup {
 }
 
 function Cmd-Start {
+    Restore-InterruptedPortableUpdate -StagingDir "$ROOT\.update-staging"
+    Warn-IfIncompleteUpdate
+
+    if ((Get-VenvStatus) -eq "repairable") {
+        [void](Repair-MovedVenv)
+    }
+
     if (-not (Test-Path "$ROOT\venv\Scripts\Activate.ps1") -or -not (Test-VenvHealthy)) {
         if ($env:CRUCIBLE_GUI_MODE -eq "1") {
-            Write-Host "ERROR: Virtual environment is missing or broken (the folder may have been moved). Run Setup first." -ForegroundColor Red
+            Write-Host "ERROR: Virtual environment is missing or broken. Run Setup first." -ForegroundColor Red
             exit 1
         }
         Write-Host "Virtual environment not found or broken. Running setup first..." -ForegroundColor Yellow
@@ -1424,12 +1870,14 @@ function Cmd-Update {
         # pulled it - the rest of the update silently executes the OLD script, and
         # the user has to run update twice for new logic to apply. Hash the script
         # around the pull and hand off to the new version if it changed.
+        $prePullVer = Get-LocalVersion
         $selfHashBefore = (Get-FileHash -LiteralPath $PSCommandPath -Algorithm SHA256).Hash
         git -C "$ROOT" pull
         if ($LASTEXITCODE -ne 0) {
             Write-Host "ERROR: git pull failed. Resolve any conflicts and try again." -ForegroundColor Red
             exit 1
         }
+        Set-UpdateMarker -Step "files" -FromVersion $prePullVer
         Write-Host "  Done." -ForegroundColor Green
 
         $selfHashAfter = (Get-FileHash -LiteralPath $PSCommandPath -Algorithm SHA256).Hash
@@ -1458,13 +1906,18 @@ function Cmd-Update {
         }
     }
 
+    if ((Get-VenvStatus) -eq "repairable") {
+        [void](Repair-MovedVenv)
+    }
+
     if (-not (Test-Path "$ROOT\venv\Scripts\Activate.ps1") -or -not (Test-VenvHealthy)) {
         if ($env:CRUCIBLE_GUI_MODE -eq "1") {
-            Write-Host "ERROR: Virtual environment is missing or broken (the folder may have been moved). Run Setup first." -ForegroundColor Red
+            Write-Host "ERROR: Virtual environment is missing or broken. Run Setup first." -ForegroundColor Red
             exit 1
         }
         Write-Host "Virtual environment not found or broken. Running setup first..." -ForegroundColor Yellow
         Cmd-Setup
+        Clear-UpdateMarker
         Write-Host ""
         Write-Host "=== Update complete (full setup was run) ===" -ForegroundColor Green
         return
@@ -1506,6 +1959,7 @@ function Cmd-Update {
         }
     }
 
+    Set-UpdateMarker -Step "python_deps"
     Write-Host "[2/6] Updating Python dependencies..." -ForegroundColor Yellow
     $needAnyPip = ($env:CRUCIBLE_GUI_MODE -ne "1") -or
                   ($env:CRUCIBLE_OPT_CORE -eq "1") -or
@@ -1513,7 +1967,7 @@ function Cmd-Update {
                   ($env:CRUCIBLE_OPT_SAM2 -eq "1") -or
                   ($env:CRUCIBLE_OPT_SAM3 -eq "1")
     if ($needAnyPip) {
-        & "$ROOT\venv\Scripts\pip.exe" install --upgrade pip --quiet
+        & "$ROOT\venv\Scripts\python.exe" -m pip install --upgrade pip --quiet
         Install-TorchIfNeeded
     } else {
         Write-Host "  Skipping pip upgrade (no package updates selected)." -ForegroundColor DarkGray
@@ -1526,7 +1980,7 @@ function Cmd-Update {
     if (-not (Read-Consent -Prompt "  Update Python backend dependencies from requirements.txt? [Y/n]" -GuiEnvVar "CRUCIBLE_OPT_CORE")) {
         Write-Host "  Skipping Python dependencies." -ForegroundColor DarkGray
     } else {
-        & "$ROOT\venv\Scripts\pip.exe" install -r "$ROOT\backend\requirements.txt"
+        & "$ROOT\venv\Scripts\python.exe" -m pip install -r "$ROOT\backend\requirements.txt"
         if ($LASTEXITCODE -ne 0) {
             Write-Host "ERROR: pip install failed." -ForegroundColor Red
             exit 1
@@ -1534,6 +1988,7 @@ function Cmd-Update {
         Write-Host "  Done." -ForegroundColor Green
     }
 
+    Set-UpdateMarker -Step "sam2"
     Write-Host "[3/6] Installing/updating SAM2..." -ForegroundColor Yellow
     if (-not (Read-Consent -Prompt "  Install or update SAM2 from GitHub? [Y/n]" -GuiEnvVar "CRUCIBLE_OPT_SAM2")) {
         Write-Host "  Skipping SAM2." -ForegroundColor DarkGray
@@ -1545,6 +2000,7 @@ function Cmd-Update {
         }
     }
 
+    Set-UpdateMarker -Step "sam3"
     Write-Host "[4/6] Installing/updating SAM3..." -ForegroundColor Yellow
     if (-not (Read-Consent -Prompt "  Install or update SAM3 from GitHub? [Y/n]" -GuiEnvVar "CRUCIBLE_OPT_SAM3")) {
         Write-Host "  Skipping SAM3." -ForegroundColor DarkGray
@@ -1559,6 +2015,7 @@ function Cmd-Update {
     }
     Write-Host "  NOTE: SAM3 also needs the checkpoint: download sam3.safetensors from https://huggingface.co/1038lab/sam3 into models\sam3\" -ForegroundColor DarkGray
 
+    Set-UpdateMarker -Step "frontend_deps"
     Write-Host "[5/6] Updating frontend dependencies..." -ForegroundColor Yellow
     if (Test-HasPrebuiltFrontend) {
         Write-Host "  Pre-built frontend included (portable) - skipping npm install." -ForegroundColor Green
@@ -1579,6 +2036,7 @@ function Cmd-Update {
         Write-Host "  Done." -ForegroundColor Green
     }
 
+    Set-UpdateMarker -Step "frontend_build"
     Write-Host "[6/6] Building frontend..." -ForegroundColor Yellow
     if (Test-HasPrebuiltFrontend) {
         Write-Host "  Pre-built frontend included (portable) - skipping build." -ForegroundColor Green
@@ -1586,6 +2044,7 @@ function Cmd-Update {
         Build-Frontend
     }
 
+    Clear-UpdateMarker
     Warn-IfCpuOnlyTorch
     Write-Host ""
     Write-Host "=== Update complete! ===" -ForegroundColor Green
@@ -1594,7 +2053,14 @@ function Cmd-Update {
 }
 
 function Cmd-Dev {
-    if (-not (Test-Path "$ROOT\venv\Scripts\Activate.ps1")) {
+    Restore-InterruptedPortableUpdate -StagingDir "$ROOT\.update-staging"
+    Warn-IfIncompleteUpdate
+
+    if ((Get-VenvStatus) -eq "repairable") {
+        [void](Repair-MovedVenv)
+    }
+
+    if (-not (Test-Path "$ROOT\venv\Scripts\Activate.ps1") -or -not (Test-VenvHealthy)) {
         Write-Host "Virtual environment not found. Run .\manage.ps1 setup first." -ForegroundColor Red
         exit 1
     }

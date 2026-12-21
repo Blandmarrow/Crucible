@@ -384,7 +384,222 @@ function Compare-SemVer {
     return 0
 }
 
+$script:StartupNotices = New-Object System.Collections.Generic.List[string]
+
+function Test-RunnablePythonExe {
+    param([string]$ExePath)
+    if (-not $ExePath) { return $false }
+    if ($ExePath -match '(?i)\\WindowsApps\\python[^\\]*\.exe$') { return $false }
+    if (-not (Test-Path -LiteralPath $ExePath)) { return $false }
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    $ok = $false
+    try {
+        $ver = & $ExePath --version 2>&1
+        if ($LASTEXITCODE -eq 0 -and "$ver" -match "Python \d+\.\d+") { $ok = $true }
+    } catch {
+        $ok = $false
+    } finally {
+        $ErrorActionPreference = $prevEap
+        $global:LASTEXITCODE = 0
+    }
+    return $ok
+}
+
+function Find-BasePythonForRepair {
+    if ((Test-IsPortable) -and (Test-Path "$ROOT\python\python.exe")) {
+        return "$ROOT\python\python.exe"
+    }
+    $cfgPath = "$ROOT\venv\pyvenv.cfg"
+    $cfgMm = $null
+    if (Test-Path -LiteralPath $cfgPath) {
+        $cfgExe = $null
+        $cfgHome = $null
+        foreach ($line in (Get-Content -LiteralPath $cfgPath -ErrorAction SilentlyContinue)) {
+            if ($line -match "^\s*executable\s*=\s*(.+)$") { $cfgExe = $Matches[1].Trim() }
+            elseif ($line -match "^\s*home\s*=\s*(.+)$") { $cfgHome = $Matches[1].Trim() }
+            elseif ($line -match "^\s*version\s*=\s*(\d+\.\d+)") { $cfgMm = $Matches[1].Trim() }
+        }
+        if ($cfgExe -and (Test-RunnablePythonExe $cfgExe)) { return $cfgExe }
+        if ($cfgHome) {
+            $homePy = Join-Path $cfgHome "python.exe"
+            if (Test-RunnablePythonExe $homePy) { return $homePy }
+        }
+    }
+    if (Get-Command py -ErrorAction SilentlyContinue) {
+        $pyTags = @()
+        if ($cfgMm) { $pyTags += "-$cfgMm" }
+        if ($cfgMm -ne "3.12") { $pyTags += "-3.12" }
+        foreach ($tag in $pyTags) {
+            $prevEap = $ErrorActionPreference
+            $ErrorActionPreference = "Continue"
+            try {
+                $pyPath = (& py $tag -c "import sys; print(sys.executable)" 2>$null | Select-Object -First 1)
+                $pyCode = $LASTEXITCODE
+            } catch {
+                $pyPath = $null
+                $pyCode = 1
+            } finally {
+                $ErrorActionPreference = $prevEap
+                $global:LASTEXITCODE = 0
+            }
+            if ($pyCode -eq 0 -and $pyPath) {
+                $trimmed = ("$pyPath").Trim()
+                if (Test-RunnablePythonExe $trimmed) { return $trimmed }
+            }
+        }
+    }
+    foreach ($cmd in @("python", "python3")) {
+        $found = Get-Command $cmd -ErrorAction SilentlyContinue
+        if ($found -and $found.Source -and (Test-RunnablePythonExe $found.Source)) {
+            return $found.Source
+        }
+    }
+    return $null
+}
+
+function Restore-InterruptedUpdateOnStartup {
+    if ($SelfTest) { return }
+    $stagingDir = "$ROOT\.update-staging"
+    if (-not (Test-Path -LiteralPath $stagingDir)) { return }
+    $rollbackDir = Join-Path $stagingDir "rollback"
+    $statePath = Join-Path $stagingDir "swap-state.json"
+
+    $stateObj = $null
+    if (Test-Path -LiteralPath $statePath) {
+        try { $stateObj = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json } catch { $stateObj = $null }
+    }
+    if ($stateObj -and "$($stateObj.status)" -eq "committed") {
+        Remove-Item -LiteralPath $stagingDir -Recurse -Force -ErrorAction SilentlyContinue
+        return
+    }
+
+    $payloadDirs = @("backend", "frontend\dist", "docs", "extras")
+    $payloadFiles = @("frontend\public\favicon.svg", "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md", ".env.example", ".portable")
+    $selfFiles = @("manage.ps1", "Crucible.bat")
+
+    $payloadEntries = @()
+    foreach ($rel in ($payloadDirs + $payloadFiles)) {
+        if (Test-Path -LiteralPath (Join-Path $rollbackDir $rel)) { $payloadEntries += $rel }
+    }
+    $hasSelfScripts = Test-Path -LiteralPath (Join-Path $rollbackDir "scripts")
+    $selfFileEntries = @()
+    foreach ($rel in $selfFiles) {
+        if (Test-Path -LiteralPath (Join-Path $rollbackDir $rel)) { $selfFileEntries += $rel }
+    }
+    $createdTargets = @()
+    if ($stateObj -and "$($stateObj.phase)" -eq "installing" -and $stateObj.created_targets) {
+        foreach ($t in @($stateObj.created_targets)) {
+            $ts = [string]$t
+            if ($ts -and ($payloadDirs -contains $ts -or $payloadFiles -contains $ts)) { $createdTargets += $ts }
+        }
+    }
+
+    if ($payloadEntries.Count -eq 0 -and (-not $hasSelfScripts) -and $selfFileEntries.Count -eq 0 -and $createdTargets.Count -eq 0) {
+        Remove-Item -LiteralPath $stagingDir -Recurse -Force -ErrorAction SilentlyContinue
+        return
+    }
+
+    try {
+        foreach ($rel in $createdTargets) {
+            $dst = Join-Path $ROOT $rel
+            if (Test-Path -LiteralPath $dst) { Remove-Item -LiteralPath $dst -Recurse -Force }
+        }
+        foreach ($rel in $payloadEntries) {
+            $bak = Join-Path $rollbackDir $rel
+            $dst = Join-Path $ROOT $rel
+            if (Test-Path -LiteralPath $dst) { Remove-Item -LiteralPath $dst -Recurse -Force }
+            $dstParent = Split-Path -Parent $dst
+            if ($dstParent -and -not (Test-Path -LiteralPath $dstParent)) {
+                New-Item -ItemType Directory -Path $dstParent -Force | Out-Null
+            }
+            Copy-Item -LiteralPath $bak -Destination $dst -Recurse -Force
+        }
+        if (-not ($stateObj -and "$($stateObj.phase)" -eq "backing_up")) {
+            if ($hasSelfScripts) {
+                $bakScripts = [System.IO.Path]::GetFullPath((Join-Path $rollbackDir "scripts")).TrimEnd("\", "/")
+                $dstScripts = [System.IO.Path]::GetFullPath((Join-Path $ROOT "scripts")).TrimEnd("\", "/")
+                if (-not (Test-Path -LiteralPath $dstScripts)) { New-Item -ItemType Directory -Path $dstScripts -Force | Out-Null }
+                $expectedRel = New-Object "System.Collections.Generic.HashSet[string]" ([System.StringComparer]::OrdinalIgnoreCase)
+                foreach ($item in (Get-ChildItem -LiteralPath $bakScripts -Recurse -File)) {
+                    $rel = $item.FullName.Substring($bakScripts.Length + 1)
+                    [void]$expectedRel.Add($rel)
+                    $target = Join-Path $dstScripts $rel
+                    $parent = Split-Path -Parent $target
+                    if ($parent -and -not (Test-Path -LiteralPath $parent)) {
+                        New-Item -ItemType Directory -Path $parent -Force | Out-Null
+                    }
+                    Copy-Item -LiteralPath $item.FullName -Destination $target -Force
+                }
+                if ($expectedRel.Count -gt 0) {
+                    foreach ($existing in (Get-ChildItem -LiteralPath $dstScripts -Recurse -File -ErrorAction SilentlyContinue)) {
+                        $rel = $existing.FullName.Substring($dstScripts.Length + 1)
+                        if ($rel -match '(^|\\)__pycache__(\\|$)') { continue }
+                        if (-not $expectedRel.Contains($rel)) {
+                            Remove-Item -LiteralPath $existing.FullName -Force -ErrorAction SilentlyContinue
+                        }
+                    }
+                }
+            }
+            foreach ($rel in $selfFileEntries) {
+                Copy-Item -LiteralPath (Join-Path $rollbackDir $rel) -Destination (Join-Path $ROOT $rel) -Force
+            }
+        }
+        Remove-Item -LiteralPath $stagingDir -Recurse -Force -ErrorAction SilentlyContinue
+        if (Test-Path -LiteralPath "$ROOT\.update-in-progress") {
+            Remove-Item -LiteralPath "$ROOT\.update-in-progress" -Force -ErrorAction SilentlyContinue
+        }
+        $script:StartupNotices.Add("[launcher] Recovered app files from an interrupted previous update.")
+    } catch {
+        $script:StartupNotices.Add("[launcher][warn] Could not finish recovering interrupted update: $($_.Exception.Message)")
+    }
+}
+
 function Test-VenvPresent {
+    param([switch]$AllowRepair)
+    $repairScript = "$ROOT\scripts\repair_venv.py"
+    if ((Test-Path -LiteralPath "$ROOT\venv\pyvenv.cfg") -and (Test-Path -LiteralPath $repairScript)) {
+        $basePy = Find-BasePythonForRepair
+        if ($basePy) {
+            $checkArgs = @($repairScript, "--check", "$ROOT\venv", "--quiet")
+            if (Test-IsPortable) { $checkArgs += @("--portable-python", "$ROOT\python") }
+            $prevEap = $ErrorActionPreference
+            $ErrorActionPreference = "Continue"
+            $code = -1
+            try {
+                & $basePy @checkArgs 2>&1 | Out-Null
+                $code = $LASTEXITCODE
+            } catch {
+                $code = -1
+            } finally {
+                $ErrorActionPreference = $prevEap
+                $global:LASTEXITCODE = 0
+            }
+            if ($code -eq 0) { return $true }
+            if ($code -eq 2 -and $AllowRepair -and (-not $SelfTest)) {
+                $repairArgs = @($repairScript, "--repair", "$ROOT\venv", "--quiet")
+                if (Test-IsPortable) { $repairArgs += @("--portable-python", "$ROOT\python") }
+                $prevEap = $ErrorActionPreference
+                $ErrorActionPreference = "Continue"
+                $repCode = 1
+                try {
+                    & $basePy @repairArgs 2>&1 | Out-Null
+                    $repCode = $LASTEXITCODE
+                } catch {
+                    $repCode = 1
+                } finally {
+                    $ErrorActionPreference = $prevEap
+                    $global:LASTEXITCODE = 0
+                }
+                if ($repCode -eq 0) {
+                    $script:StartupNotices.Add("[launcher] Detected moved folder - repaired Python environment in place (kept installed packages).")
+                    return $true
+                }
+            }
+            if ($code -eq 1 -or $code -eq 2) { return $false }
+            # Unexpected exit code: fall through to direct venv python probe.
+        }
+    }
     if (-not (Test-Path "$ROOT\venv\Scripts\python.exe")) { return $false }
     if (-not (Test-Path "$ROOT\venv\Scripts\Activate.ps1")) { return $false }
     $prevEap = $ErrorActionPreference
@@ -395,12 +610,37 @@ function Test-VenvPresent {
         $ver = $null
     } finally {
         $ErrorActionPreference = $prevEap
+        $global:LASTEXITCODE = 0
     }
     if ("$ver" -match "Python (\d+)\.(\d+)") {
         $maj = [int]$Matches[1]; $min = [int]$Matches[2]
         return (($maj -gt 3 -or ($maj -eq 3 -and $min -ge 12)) -and ("$ver" -notmatch "(a|b|rc)\d+"))
     }
     return $false
+}
+
+function Test-SwapLocked {
+    return ($script:SwapInProgress -or (Test-Path -LiteralPath "$ROOT\.update-staging\swap.lock"))
+}
+
+function Get-IncompleteUpdateInfo {
+    $markerPath = "$ROOT\.update-in-progress"
+    if (-not (Test-Path -LiteralPath $markerPath)) { return $null }
+    $step = ""
+    try {
+        $obj = Get-Content -LiteralPath $markerPath -Raw | ConvertFrom-Json
+        if ($obj.step) { $step = [string]$obj.step }
+    } catch { }
+    $friendly = switch ($step) {
+        "files"          { "app file update" }
+        "python_deps"    { "Python packages" }
+        "sam2"           { "SAM 2 install" }
+        "sam3"           { "SAM 3 install" }
+        "frontend_deps"  { "frontend packages" }
+        "frontend_build" { "frontend build" }
+        default          { "a previous step" }
+    }
+    return @{ Step = $step; Friendly = $friendly }
 }
 
 function Test-MissingGitPrereqs {
@@ -929,6 +1169,13 @@ function Get-LanUrls {
                     </DockPanel>
                 </Border>
 
+                <Border x:Name="IncompleteUpdateBanner" Visibility="Collapsed" Margin="0,0,0,12" Padding="11,9" CornerRadius="7"
+                        Background="#2a1f0c" BorderBrush="#6e501b" BorderThickness="1">
+                    <TextBlock x:Name="IncompleteUpdateText"
+                               Text="A previous update did not finish. Click Resume Update to complete it."
+                               FontSize="12" Foreground="#ebd09b" TextWrapping="Wrap"/>
+                </Border>
+
                 <Button x:Name="BtnStart" Content="Start Crucible" Style="{StaticResource PrimaryBtn}" Margin="0,0,0,10" Padding="16,12"/>
 
                 <Grid Margin="0,0,0,14">
@@ -939,7 +1186,7 @@ function Get-LanUrls {
                     </Grid.ColumnDefinitions>
                     <Button x:Name="BtnOpenUpdate" Grid.Column="0" Style="{StaticResource SecondaryBtn}" Padding="12,9">
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <TextBlock Text="Update"/>
+                            <TextBlock x:Name="BtnOpenUpdateLabel" Text="Update"/>
                             <Ellipse x:Name="ReadyUpdateDot" Width="7" Height="7" Fill="#34d399" Margin="7,0,0,0" Visibility="Collapsed"/>
                         </StackPanel>
                     </Button>
@@ -1127,10 +1374,13 @@ $BtnSetupBack     = Get-Ctrl "BtnSetupBack"
 $BtnDoInstall     = Get-Ctrl "BtnDoInstall"
 
 $ViewReady        = Get-Ctrl "ViewReady"
+$IncompleteUpdateBanner = Get-Ctrl "IncompleteUpdateBanner"
+$IncompleteUpdateText   = Get-Ctrl "IncompleteUpdateText"
 $ReadyUrlText     = Get-Ctrl "ReadyUrlText"
 $ReadyGpuBadge    = Get-Ctrl "ReadyGpuBadge"
 $BtnStart         = Get-Ctrl "BtnStart"
 $BtnOpenUpdate    = Get-Ctrl "BtnOpenUpdate"
+$BtnOpenUpdateLabel = Get-Ctrl "BtnOpenUpdateLabel"
 $ReadyUpdateDot   = Get-Ctrl "ReadyUpdateDot"
 $BtnOpenSetup     = Get-Ctrl "BtnOpenSetup"
 $ChkLan           = Get-Ctrl "ChkLan"
@@ -1179,9 +1429,10 @@ if (Test-Path $iconPath) {
 # ---------------------------------------------------------------------------
 # App State
 # ---------------------------------------------------------------------------
+Restore-InterruptedUpdateOnStartup
 $script:IsPortable     = Test-IsPortable
 $script:LocalVersion   = Get-LocalVersion
-$script:HasVenv        = Test-VenvPresent
+$script:HasVenv        = Test-VenvPresent -AllowRepair
 $script:MissingPrereqs = @(Test-MissingGitPrereqs)
 $script:BindInfo       = Get-BindHostInfo
 $script:BindHost       = $script:BindInfo.BindHost
@@ -1319,6 +1570,22 @@ function Refresh-SetupScreen {
     Update-SetupSizeEstimate
 }
 
+function Refresh-IncompleteUpdateBanner {
+    $inc = Get-IncompleteUpdateInfo
+    if ($null -ne $inc) {
+        $IncompleteUpdateText.Text = "A previous update stopped during $($inc.Friendly). Click Resume Update to finish updating packages, or click Start Crucible to launch anyway."
+        $IncompleteUpdateBanner.Visibility = "Visible"
+        $BtnOpenUpdateLabel.Text = "Resume Update"
+        $ReadyUpdateDot.Fill = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#f59e0b")
+        $ReadyUpdateDot.Visibility = "Visible"
+    } else {
+        $IncompleteUpdateBanner.Visibility = "Collapsed"
+        $BtnOpenUpdateLabel.Text = "Update"
+        $ReadyUpdateDot.Fill = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#34d399")
+        $ReadyUpdateDot.Visibility = if ($script:UpdateAvailable) { "Visible" } else { "Collapsed" }
+    }
+}
+
 function Show-View([string]$Name) {
     $script:CurrentView = $Name
     $ViewSetup.Visibility   = if ($Name -eq "setup")   { "Visible" } else { "Collapsed" }
@@ -1337,7 +1604,7 @@ function Show-View([string]$Name) {
     if ($Name -eq "ready") {
         $previewHost = if ($ChkLan.IsChecked) { $script:BrowseHost } else { "localhost" }
         $ReadyUrlText.Text = Format-HostUrl -HostName $previewHost -Port $script:ActivePort
-        $ReadyUpdateDot.Visibility = if ($script:UpdateAvailable) { "Visible" } else { "Collapsed" }
+        Refresh-IncompleteUpdateBanner
     }
 }
 
@@ -1582,7 +1849,7 @@ $BtnRestart.Add_Click({
 $BtnStop.Add_Click({ Stop-CrucibleServer })
 
 $BtnCancelTask.Add_Click({
-    if (-not $script:Runner.IsRunning -or $script:Stopping -or $script:SwapInProgress) { return }
+    if (-not $script:Runner.IsRunning -or $script:Stopping -or (Test-SwapLocked)) { return }
     $ans = [System.Windows.MessageBox]::Show("Cancel the current operation?", "Crucible", "YesNo", "Question")
     if ($ans -eq "Yes") {
         $script:Stopping = $true
@@ -1614,7 +1881,7 @@ $window.Add_Closing({
     param($sender, $e)
     if (-not $script:Runner.IsRunning) { return }
 
-    if ($script:SwapInProgress) {
+    if (Test-SwapLocked) {
         [System.Windows.MessageBox]::Show(
             "Crucible is replacing app files right now. Please wait a moment for the file swap to finish before closing.",
             "Update In Progress",
@@ -1717,6 +1984,18 @@ $timer.Add_Tick({
         if ($batch.Count -gt 0) {
             Append-LogBatch $batch.ToArray()
             if ($CopyLogBtn.Content -eq "Copied") { $CopyLogBtn.Content = "Copy log" }
+        }
+
+        # 1a. Keep Cancel button synced with file-backed swap.lock (closes stdout buffer race)
+        if ($script:Runner.IsRunning -and $script:Runner.ActiveAction -eq "update" -and -not $script:Stopping) {
+            $lockedNow = Test-SwapLocked
+            if ($lockedNow -and $BtnCancelTask.IsEnabled) {
+                $BtnCancelTask.IsEnabled = $false
+                $RunningHintText.Text = "Swapping app files - do not close or cancel until complete."
+            } elseif (-not $lockedNow -and -not $BtnCancelTask.IsEnabled) {
+                $BtnCancelTask.IsEnabled = $true
+                $RunningHintText.Text = "This may take a few minutes depending on download speed. See the activity log below for progress."
+            }
         }
 
         # 1b. Poll /api/v1/health asynchronously to decide Online (never trust log lines)
@@ -1864,6 +2143,10 @@ $timer.Add_Tick({
 })
 
 # Kick off initial state & background probes
+if ($script:StartupNotices.Count -gt 0) {
+    Append-LogBatch $script:StartupNotices.ToArray()
+    Set-LogOpen $true
+}
 if ($script:HasVenv) {
     Show-View "ready"
 } else {

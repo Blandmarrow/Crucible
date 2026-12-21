@@ -44,7 +44,11 @@ folder, so the sweep never touches it. A cifs sharing violation reaches Crucible
 ## Moving a database to another machine
 
 Every stored file path is absolute, written in the old machine's form (a Windows install
-writes backslashes). Rewrite them **before** the first start on the new machine:
+writes backslashes). Moving the install folder (or `DATASETS_DIR`) on the **same OS** is
+handled automatically on startup by `services/root_relocation.py` once all dataset folders
+and sampled files match on disk (`docs/dev/dataset-folders.md`). When moving **across
+operating systems** (or to a partial tree), rewrite them **before** the first start on the
+new machine:
 `datasets.folder_path`, `images.file_path`/`thumbnail_path`, `videos.file_path`/`poster_path`
 and `version_image_states.file_path`, swapping the old datasets-folder prefix for the new
 one. Until then the sweep refuses to run, so nothing is deleted, but every dataset points

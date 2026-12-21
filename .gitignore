@@ -27,6 +27,7 @@ Thumbs.db
 backend/_dev_reload_trigger.py
 .splash-ready
 .update-staging/
+.update-in-progress
 dist/
 *.egg-info/
 .pytest_cache/

@@ -156,3 +156,65 @@ def test_missing_database_file_is_not_an_error(tmp_path, monkeypatch):
     _point_settings_at(monkeypatch, db)
     dbm.run_startup_maintenance_sync()
     assert not (tmp_path / dbm.BACKUP_DIR_NAME).exists()
+
+
+# -- backup_before_migration_sync --------------------------------------------
+
+def _make_versioned_db(path, rev: str | None) -> None:
+    conn = sqlite3.connect(str(path))
+    conn.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)")
+    conn.execute("INSERT INTO t (v) VALUES ('before')")
+    if rev is not None:
+        conn.execute("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL)")
+        conn.execute("INSERT INTO alembic_version (version_num) VALUES (?)", (rev,))
+    conn.commit()
+    conn.close()
+
+
+def test_pre_migration_backup_runs_when_revisions_are_pending(tmp_path):
+    db = tmp_path / "dataset_manager.db"
+    _make_versioned_db(db, "rev_old")
+    url = f"sqlite:///{db}"
+
+    backup = dbm.backup_before_migration_sync(url, ["rev_new"], cmd_name="upgrade")
+    assert backup == tmp_path / dbm.BACKUP_DIR_NAME / "dataset_manager.pre-migration.db"
+    assert backup.is_file()
+    conn = sqlite3.connect(str(backup))
+    try:
+        assert conn.execute("SELECT v FROM t").fetchone()[0] == "before"
+    finally:
+        conn.close()
+
+
+def test_pre_migration_backup_skips_when_already_at_head_or_unversioned_or_readonly(tmp_path):
+    db = tmp_path / "dataset_manager.db"
+    _make_versioned_db(db, "rev_head")
+    url = f"sqlite:///{db}"
+
+    # Already at head
+    assert dbm.backup_before_migration_sync(url, ["rev_head"], cmd_name="upgrade") is None
+    # Read-only / revision commands skip even when behind head
+    for cmd in ("current", "heads", "history", "revision"):
+        assert dbm.backup_before_migration_sync(url, ["rev_next"], cmd_name=cmd) is None
+
+    # Brand-new DB without alembic_version table skips
+    fresh = tmp_path / "fresh.db"
+    _make_versioned_db(fresh, None)
+    assert dbm.backup_before_migration_sync(f"sqlite:///{fresh}", ["rev_head"], cmd_name="upgrade") is None
+
+    # Missing or in-memory DB skips
+    assert dbm.backup_before_migration_sync(f"sqlite:///{tmp_path / 'none.db'}", ["rev_head"]) is None
+    assert dbm.backup_before_migration_sync("sqlite:///:memory:", ["rev_head"]) is None
+    assert not (tmp_path / dbm.BACKUP_DIR_NAME).exists()
+
+
+def test_pre_migration_backup_raises_on_corrupt_database(tmp_path, monkeypatch):
+    import pytest
+
+    db = tmp_path / "dataset_manager.db"
+    _make_versioned_db(db, "rev_old")
+    monkeypatch.setattr(dbm, "_quick_check", lambda _p: False)
+
+    with pytest.raises(sqlite3.DatabaseError):
+        dbm.backup_before_migration_sync(f"sqlite:///{db}", ["rev_new"], cmd_name="upgrade")
+    assert not (tmp_path / dbm.BACKUP_DIR_NAME / "dataset_manager.pre-migration.db").exists()

@@ -51,7 +51,13 @@ Interrupted jobs do not auto-resume; they are marked failed with `"Interrupted b
 All Crucible metadata — captions, scores, detections, version history, and saved prompts — lives in one SQLite file (`dataset_manager.db`, beside `manage.ps1`/`manage.sh`). Shortly after startup, the server runs an integrity check in the background and, if healthy, saves a timestamped copy into `backups/`, keeping the **five most recent** backups.
 
 - **15-minute cooldown** — starting within 15 minutes of the newest backup skips the check and copy so rapid restarts do not push out your older backups. For on-demand restore points, use [Dataset Versioning](versioning.md).
+- **Pre-migration and relocation backups** — whenever an update adds new database migrations, Crucible takes an automatic integrity-checked copy at `backups/dataset_manager.pre-migration.db` before running them. Moving the installation folder to a new path similarly saves `backups/dataset_manager.pre-relocate.db` before rebasing dataset paths. These named backups stay outside the 5-slot rotation.
 - **Corrupted databases are skipped** — if the integrity check fails, Crucible logs the failure to the console and does not copy the damaged file into `backups/`.
 - **Same-disk copies only** — backups protect against bad edits or database corruption, not drive failure. Copy important backups to another drive.
 
 To restore a backup, stop the server, replace `dataset_manager.db` with the backup file, and start Crucible again. Image files are not included in database backups; use [Dataset Versioning](versioning.md) for image history.
+
+## Moving the install folder & update recovery
+
+- **Moving the Crucible folder** — stop the server, move the folder anywhere on the same machine, and launch Crucible again. The launcher repairs `venv` in place (keeping PyTorch and installed packages rather than re-downloading them), and the server backs up the database and updates stored dataset paths automatically when every dataset folder and sample media file matches on disk.
+- **Interrupted updates** — if power fails or an update is cancelled mid-way, launching `Crucible.bat` or running `manage start` restores any interrupted Windows portable file swap automatically. If an update stopped during Python or frontend package installation, the launcher shows an amber banner with a **Resume Update** button (and `manage start` prints a warning) until a clean update completes.

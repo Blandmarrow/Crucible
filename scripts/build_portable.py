@@ -47,6 +47,7 @@ ARCHIVE_TOP = "Crucible"
 RUNTIME_SCRIPTS = (
     "scripts/launcher.ps1",
     "scripts/bind_host.py",
+    "scripts/repair_venv.py",
     "scripts/splash_server.py",
     "scripts/splash.html",
 )
@@ -87,6 +88,7 @@ REQUIRED_ARCHIVE_MEMBERS = (
     f"{ARCHIVE_TOP}/frontend/public/favicon.svg",
     f"{ARCHIVE_TOP}/scripts/launcher.ps1",
     f"{ARCHIVE_TOP}/scripts/bind_host.py",
+    f"{ARCHIVE_TOP}/scripts/repair_venv.py",
     f"{ARCHIVE_TOP}/scripts/splash_server.py",
     f"{ARCHIVE_TOP}/scripts/splash.html",
     f"{ARCHIVE_TOP}/docs/images/Crucible Logo Animated.html",

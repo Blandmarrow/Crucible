@@ -19,6 +19,7 @@ import logging
 import os
 import sqlite3
 import time
+from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
 
@@ -40,13 +41,13 @@ BACKUP_DIR_NAME = "backups"
 BACKUP_MIN_AGE_SECONDS = 15 * 60
 
 
-def database_file_path() -> Path | None:
-    """The filesystem path behind `settings.database_url`, or None if there is none.
+def database_file_path(db_url: str | None = None) -> Path | None:
+    """The filesystem path behind `db_url` (default `settings.database_url`), or None.
 
     Returns None for a non-SQLite URL and for `:memory:` — both mean "nothing to
     back up" rather than an error.
     """
-    url = str(settings.database_url)
+    url = str(settings.database_url if db_url is None else db_url)
     if not url.startswith("sqlite"):
         return None
     _, sep, tail = url.partition(":///")
@@ -146,12 +147,13 @@ def _prune_backups(path: Path, keep: int = BACKUP_KEEP) -> int:
     return removed
 
 
-def write_named_backup_sync(tag: str) -> Path:
+def write_named_backup_sync(tag: str, db_path: Path | None = None) -> Path:
     """Integrity-check the database, then copy it to `<db dir>/backups/<stem>.pre-<tag>.db`.
 
-    For a startup step about to rewrite rows (`services/root_spelling.py`), which
-    wants a copy from *before* its change whatever the newest rotating copy's age.
-    Deliberately **outside the rotation**: the name does not match the
+    For a startup or migration step about to rewrite rows or schema
+    (`services/root_spelling.py`, `services/root_relocation.py`, `alembic/env.py`),
+    which wants a copy from *before* its change whatever the newest rotating copy's
+    age. Deliberately **outside the rotation**: the name does not match the
     `<stem>-*.db` glob that `_prune_backups` and `_newest_backup_age` read, so a
     step that fails and retries at every boot (or every `--reload`) overwrites its
     one copy instead of flushing the pre-session backups out of `BACKUP_KEEP`, and
@@ -162,9 +164,10 @@ def write_named_backup_sync(tag: str) -> Path:
     database is not copied, and its owner should not proceed), or when the copy
     does — so the caller can decline to go ahead. Synchronous — call in an executor.
     """
-    path = database_file_path()
+    path = database_file_path() if db_path is None else db_path
     if path is None or not path.exists():
-        raise FileNotFoundError(f"No database file to back up ({settings.database_url})")
+        ref = str(db_path) if db_path is not None else settings.database_url
+        raise FileNotFoundError(f"No database file to back up ({ref})")
     if not _quick_check(path):
         raise sqlite3.DatabaseError(f"Integrity check failed for {path}; not backing it up")
     backup_dir = path.parent / BACKUP_DIR_NAME
@@ -181,6 +184,72 @@ def write_named_backup_sync(tag: str) -> Path:
         tmp.unlink(missing_ok=True)
         raise
     return dest
+
+
+_MIGRATION_BACKUP_SKIP_CMDS = frozenset({
+    "branches",
+    "check",
+    "current",
+    "edit",
+    "heads",
+    "history",
+    "init",
+    "list_templates",
+    "merge",
+    "revision",
+    "show",
+    "stamp",
+})
+
+
+def backup_before_migration_sync(
+    db_url: str,
+    target_heads: Sequence[str],
+    *,
+    cmd_name: str | None = None,
+) -> Path | None:
+    """Take `backups/<stem>.pre-migration.db` before Alembic mutates an existing DB.
+
+    Returns the backup path when a backup was taken, or None when there is nothing
+    to protect (non-SQLite/`:memory:`, missing/empty DB file, brand-new DB without
+    an `alembic_version` row, read-only Alembic command, or an upgrade whose DB is
+    already at `target_heads`).
+
+    Raises if the database fails `PRAGMA quick_check` or the backup cannot be
+    written — refusing to run schema changes against a corrupt or unprotected DB.
+    """
+    if cmd_name in _MIGRATION_BACKUP_SKIP_CMDS:
+        return None
+    path = database_file_path(db_url)
+    if path is None or not path.is_file():
+        return None
+    try:
+        if path.stat().st_size == 0:
+            return None
+    except OSError:
+        return None
+
+    conn = sqlite3.connect(str(path), timeout=5.0)
+    try:
+        has_table = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='alembic_version'"
+        ).fetchone()
+        if not has_table:
+            return None
+        current_revs = {
+            row[0]
+            for row in conn.execute("SELECT version_num FROM alembic_version").fetchall()
+            if row and row[0]
+        }
+    finally:
+        conn.close()
+
+    if not current_revs:
+        return None
+    if (cmd_name is None or cmd_name == "upgrade") and target_heads and current_revs == set(target_heads):
+        return None
+
+    return write_named_backup_sync("migration", db_path=path)
 
 
 def run_startup_maintenance_sync() -> None:

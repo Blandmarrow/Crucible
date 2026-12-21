@@ -66,9 +66,11 @@ _background_tasks: set[asyncio.Task] = set()
 async def lifespan(app: FastAPI):
     settings.ensure_dirs()
     await init_db()
-    # Before anything reads a stored path: the orphan sweep and the queue must see
-    # every row under the root's one spelling (services/root_spelling.py).
+    # Before anything reads a stored path: settle the root's on-disk case, then
+    # rebase paths if the install/datasets folder was moved, before the orphan
+    # sweep and queue run.
     await _settle_root_spelling()
+    await _relocate_datasets_root()
     await _seed_secret_env()
     await mark_interrupted_jobs()
     # Right after: a run the shutdown left `running` is set `paused`, its child
@@ -110,6 +112,20 @@ async def _settle_root_spelling() -> None:
             await settle_root_spelling(session)
     except Exception:
         logging.getLogger(__name__).exception("Datasets-root spelling repair failed")
+
+
+async def _relocate_datasets_root() -> None:
+    """Rebase stored dataset paths if the install or datasets folder was moved.
+    Never fatal to startup; strict safety checks decline any mismatch so the
+    orphan sweep's refusals still fire (services/root_relocation.py)."""
+    from backend.database import AsyncSessionLocal
+    from backend.services.root_relocation import relocate_datasets_root
+
+    try:
+        async with AsyncSessionLocal() as session:
+            await relocate_datasets_root(session)
+    except Exception:
+        logging.getLogger(__name__).exception("Datasets-root relocation failed")
 
 
 async def _seed_secret_env() -> None:

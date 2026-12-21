@@ -449,3 +449,130 @@ def test_portable_updater_refuses_live_server_and_recovers_rollback(tmp_path: Pa
     assert res_recover.returncode != 0  # fails on bad.zip SHA-256 mismatch
     assert "restoring backed-up app files" in res_recover.stdout
     assert '1.2.3' in (tmp_path / "backend" / "version.py").read_text(encoding="ascii")
+
+
+def test_manage_scripts_invoke_pip_as_module() -> None:
+    """Hardcoded pip.exe / venv/bin/pip wrappers break when the install folder moves.
+    Both scripts must invoke pip via `<venv_python> -m pip` instead."""
+    ps_text = _strip_csharp_and_comments((ROOT / "manage.ps1").read_text(encoding="ascii"))
+    assert "Scripts\\pip.exe" not in ps_text, "manage.ps1 must call venv\\Scripts\\python.exe -m pip"
+
+    sh_lines = [
+        line
+        for line in (ROOT / "manage.sh").read_text(encoding="utf-8").splitlines()
+        if not line.lstrip().startswith("#")
+    ]
+    sh_text = "\n".join(sh_lines)
+    assert "venv/bin/pip" not in sh_text, "manage.sh must call venv/bin/python -m pip"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows portable start rollback recovery tests")
+def test_start_recovers_manifest_rollback_and_cleans_committed_staging(tmp_path: Path) -> None:
+    import json
+    import os
+    import shutil
+
+    shutil.copy2(ROOT / "manage.ps1", tmp_path / "manage.ps1")
+    (tmp_path / "python").mkdir()
+    (tmp_path / "python" / "python.exe").write_bytes(b"")
+    (tmp_path / ".portable").write_text('{"mode":"portable"}', encoding="ascii")
+    (tmp_path / "backend").mkdir()
+    (tmp_path / "backend" / "version.py").write_text('__version__ = "9.9.9"\n', encoding="ascii")
+    # Simulate a brand-new payload folder added mid-swap that was not in rollback/
+    (tmp_path / "extras").mkdir()
+    (tmp_path / "extras" / "partial_new.txt").write_text("partial", encoding="ascii")
+
+    staging = tmp_path / ".update-staging"
+    rb_backend = staging / "rollback" / "backend"
+    rb_backend.mkdir(parents=True)
+    (rb_backend / "version.py").write_text('__version__ = "1.4.0"\n', encoding="ascii")
+    (staging / "swap-state.json").write_text(
+        json.dumps({
+            "status": "swapping",
+            "phase": "installing",
+            "from_version": "1.4.0",
+            "to_version": "9.9.9",
+            "created_targets": ["extras"],
+        }),
+        encoding="ascii",
+    )
+    (staging / "swap.lock").write_text("swapping", encoding="ascii")
+    (tmp_path / ".update-in-progress").write_text('{"step":"files"}', encoding="ascii")
+
+    env = os.environ.copy()
+    env["CRUCIBLE_GUI_MODE"] = "1"  # exits cleanly when venv is missing, right after rollback check
+
+    # 1. `manage.ps1 start` recovers interrupted swap, removes partial new dir, clears marker
+    res = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(tmp_path / "manage.ps1"), "start"],
+        cwd=str(tmp_path),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert res.returncode != 0  # venv missing in GUI mode
+    assert "restoring backed-up app files" in res.stdout
+    assert '1.4.0' in (tmp_path / "backend" / "version.py").read_text(encoding="ascii")
+    assert not (tmp_path / "extras").exists(), "Partial new target should be removed during rollback"
+    assert not staging.exists()
+    assert not (tmp_path / ".update-in-progress").exists()
+
+    # 2. Phase-1a/1b crash (phase="backing_up"): untouched live dirs (e.g. frontend/dist)
+    #    and live self-scripts (e.g. scripts/launcher.ps1 when rollback/scripts is partial)
+    #    MUST survive recovery intact.
+    (tmp_path / "frontend" / "dist").mkdir(parents=True)
+    (tmp_path / "frontend" / "dist" / "index.html").write_text("<html>ok</html>", encoding="ascii")
+    (tmp_path / "scripts").mkdir(exist_ok=True)
+    (tmp_path / "scripts" / "launcher.ps1").write_text("# intact live launcher\n", encoding="ascii")
+    (tmp_path / "scripts" / "bind_host.py").write_text("# intact bind_host\n", encoding="ascii")
+    rb_scripts = staging / "rollback" / "scripts"
+    rb_scripts.mkdir(parents=True)
+    # Only 1 of 2 files made it into rollback/scripts before power loss
+    (rb_scripts / "bind_host.py").write_text("# partial backup\n", encoding="ascii")
+    rb_backend.mkdir(parents=True)
+    (rb_backend / "version.py").write_text('__version__ = "1.4.0"\n', encoding="ascii")
+    shutil.rmtree(tmp_path / "backend")
+    (staging / "swap-state.json").write_text(
+        json.dumps({
+            "status": "swapping",
+            "phase": "backing_up",
+            "from_version": "1.4.0",
+            "to_version": "9.9.9",
+            "created_targets": [],
+        }),
+        encoding="ascii",
+    )
+    res_p1 = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(tmp_path / "manage.ps1"), "start"],
+        cwd=str(tmp_path),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert res_p1.returncode != 0
+    assert '1.4.0' in (tmp_path / "backend" / "version.py").read_text(encoding="ascii")
+    assert (tmp_path / "frontend" / "dist" / "index.html").is_file(), "Untouched live target was wiped during Phase-1 recovery"
+    assert (tmp_path / "scripts" / "launcher.ps1").is_file(), "Live scripts/launcher.ps1 was pruned from a partial Phase-1b rollback"
+    assert not staging.exists()
+
+    # 3. `status: "committed"` cleans up staging without reverting the new version
+    rb_backend.mkdir(parents=True)
+    (rb_backend / "version.py").write_text('__version__ = "1.0.0"\n', encoding="ascii")
+    (tmp_path / "backend" / "version.py").write_text('__version__ = "2.0.0"\n', encoding="ascii")
+    (staging / "swap-state.json").write_text(
+        json.dumps({"status": "committed", "phase": "committed", "from_version": "1.0.0", "to_version": "2.0.0"}),
+        encoding="ascii",
+    )
+    res2 = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(tmp_path / "manage.ps1"), "start"],
+        cwd=str(tmp_path),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert res2.returncode != 0  # venv missing in GUI mode
+    assert '2.0.0' in (tmp_path / "backend" / "version.py").read_text(encoding="ascii")
+    assert not staging.exists()

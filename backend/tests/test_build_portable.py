@@ -50,6 +50,7 @@ def _make_fake_repo(tmp_path: Path, version: str = "1.6.1") -> tuple[Path, Path]
     (repo / "frontend" / "public" / "favicon.svg").write_text("<svg/>\n", encoding="utf-8")
     (repo / "scripts" / "launcher.ps1").write_text("# launcher\n", encoding="utf-8")
     (repo / "scripts" / "bind_host.py").write_text("# bind\n", encoding="utf-8")
+    (repo / "scripts" / "repair_venv.py").write_text("# repair\n", encoding="utf-8")
     (repo / "scripts" / "splash_server.py").write_text("# splash\n", encoding="utf-8")
     (repo / "scripts" / "splash.html").write_text("<html></html>\n", encoding="utf-8")
     (repo / "docs" / "server.md").write_text("# Server\n", encoding="utf-8")

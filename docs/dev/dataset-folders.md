@@ -38,3 +38,17 @@ The repair reads with the exact `sql_has_prefix` negated, so a healthy database 
 The repair writes only after `db_maintenance.write_named_backup_sync("root-spelling")` succeeds. That function refuses a database that fails `quick_check`, and refuses when there is no database file. It writes `backups/<stem>.pre-root-spelling.db`, a name outside the `<stem>-*.db` rotation, so a repair that fails at every boot overwrites its one copy rather than flushing the pre-session backups out of `BACKUP_KEEP` or postponing the next integrity check. If the backup fails, the repair logs a warning, returns None and changes nothing.
 
 On Linux a case variant is another folder, and nothing here runs. `backend/tests/test_root_spelling.py` covers it. The orphan sweep compares folded under `PATHS_FOLD_CASE` too: macOS's `resolve()` keeps the spelling it is given, so a row naming `foo` did not protect the folder `Foo`, renamed by case outside the app, from the sweep.
+
+## Automatic dataset-path relocation after moving the install folder
+
+When a user moves the Crucible folder (or moves `data/datasets` and updates `DATASETS_DIR`), every stored path across `PATH_COLUMNS` (`services/root_spelling.py`) still names the old root. `_relocate_datasets_root` in `main.py` runs immediately after `_settle_root_spelling` (so `settings.datasets_dir` already carries its on-disk case) and before the orphan sweep, calling `services/root_relocation.py::relocate_datasets_root`.
+
+To guarantee it never mutates a wrong database, an unmounted share, or a foreign-OS DB, all five gates must pass before any row is written:
+
+1. Every `Dataset.folder_path` is a native absolute path on this OS and shares one single parent directory `old_root`.
+2. `old_root` genuinely differs from `target_root` (not equal and not `os.path.samefile`, which belongs to `root_spelling.py`).
+3. Every dataset's `<slug>` directory and `<slug>/images` subdirectory exist under `target_root`.
+4. For every dataset with `Image` or `Video` rows, sampled files (up to 5 first + 5 last per table) exist on disk at their rebased paths (at least one file and ≥ 50% of the sample).
+5. `db_maintenance.write_named_backup_sync("relocate")` (`backups/<stem>.pre-relocate.db`, integrity-checked, outside rotation) succeeds first.
+
+If all five pass, all six `PATH_COLUMNS` rewrite atomically in one transaction with `updated_at` preserved. Any failed gate leaves every row untouched so the orphan sweep's refusals still fire. Covered by `backend/tests/test_root_relocation.py`.

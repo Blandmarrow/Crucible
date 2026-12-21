@@ -212,6 +212,151 @@ _activate() {
     source "$ROOT/venv/bin/activate"
 }
 
+_find_base_python_for_repair() {
+    local cfg="$ROOT/venv/pyvenv.cfg"
+    local cfg_mm=""
+    if [ -f "$cfg" ]; then
+        local cfg_exe cfg_home
+        cfg_exe=$(grep -E '^[[:space:]]*executable[[:space:]]*=' "$cfg" 2>/dev/null | head -1 | cut -d= -f2- | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' || true)
+        cfg_mm=$(grep -E '^[[:space:]]*version[[:space:]]*=' "$cfg" 2>/dev/null | head -1 | grep -oE '[0-9]+\.[0-9]+' | head -1 || true)
+        if [ -n "$cfg_exe" ] && [ -x "$cfg_exe" ] && _python_version_ok "$cfg_exe"; then
+            echo "$cfg_exe"
+            return 0
+        fi
+        cfg_home=$(grep -E '^[[:space:]]*home[[:space:]]*=' "$cfg" 2>/dev/null | head -1 | cut -d= -f2- | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' || true)
+        if [ -n "$cfg_home" ]; then
+            if [ -n "$cfg_mm" ] && [ -x "$cfg_home/python$cfg_mm" ] && _python_version_ok "$cfg_home/python$cfg_mm"; then
+                echo "$cfg_home/python$cfg_mm"
+                return 0
+            fi
+            for cand in "$cfg_home/python3.12" "$cfg_home/python3" "$cfg_home/python"; do
+                if [ -x "$cand" ] && _python_version_ok "$cand"; then
+                    echo "$cand"
+                    return 0
+                fi
+            done
+        fi
+    fi
+    if [ -n "$cfg_mm" ] && _python_version_ok "python$cfg_mm"; then
+        command -v "python$cfg_mm"
+        return 0
+    fi
+    for cmd in python3.12 python3 python; do
+        if _python_version_ok "$cmd"; then
+            command -v "$cmd"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# Returns: 0=healthy, 2=moved/repairable, 1=missing/broken
+_check_venv_status() {
+    if [ -f "$ROOT/scripts/repair_venv.py" ] && [ -f "$ROOT/venv/pyvenv.cfg" ]; then
+        local base_py
+        if base_py="$(_find_base_python_for_repair)"; then
+            local rc=0
+            "$base_py" "$ROOT/scripts/repair_venv.py" --check "$ROOT/venv" --quiet || rc=$?
+            return "$rc"
+        fi
+    fi
+    if [ -f "$ROOT/venv/bin/activate" ] && [ -x "$ROOT/venv/bin/python" ] && _python_version_ok "$ROOT/venv/bin/python"; then
+        return 0
+    fi
+    return 1
+}
+
+_repair_moved_venv() {
+    local status=0
+    _check_venv_status || status=$?
+    [ "$status" -eq 0 ] && return 0
+    [ "$status" -eq 2 ] || return 1
+
+    local base_py
+    base_py="$(_find_base_python_for_repair)" || return 1
+    echo "Detected moved or stale virtual environment — repairing in place (keeping installed packages)..."
+    if "$base_py" "$ROOT/scripts/repair_venv.py" --repair "$ROOT/venv"; then
+        echo "  Virtual environment repaired in place."
+        return 0
+    fi
+    echo "  In-place repair did not succeed — full setup will recreate the venv."
+    return 1
+}
+
+_set_update_marker() {
+    local step="$1"
+    local marker="$ROOT/.update-in-progress"
+    local started
+    started="$(date -u +"%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || echo "unknown")"
+    printf '{"step":"%s","started_at":"%s"}\n' "$step" "$started" > "$marker" 2>/dev/null || true
+}
+
+_clear_update_marker() {
+    rm -f "$ROOT/.update-in-progress"
+}
+
+_warn_if_incomplete_update() {
+    local marker="$ROOT/.update-in-progress"
+    [ -f "$marker" ] || return 0
+    local step
+    step=$(grep -oE '"step"[[:space:]]*:[[:space:]]*"[^"]+"' "$marker" 2>/dev/null | head -1 | sed 's/.*"step"[[:space:]]*:[[:space:]]*"//;s/"$//' || true)
+    [ -n "$step" ] || step="unknown step"
+    echo ""
+    echo "  WARNING: A previous update did not finish (stopped at: $step)."
+    echo "  Run ./manage.sh update to finish updating dependencies."
+    echo ""
+}
+
+_check_server_running() {
+    local py=""
+    if [ -x "$ROOT/venv/bin/python" ]; then
+        py="$ROOT/venv/bin/python"
+    elif command -v python3 &>/dev/null; then
+        py="python3"
+    elif command -v python &>/dev/null; then
+        py="python"
+    fi
+
+    local probe_host="127.0.0.1"
+    local probe_port="8000"
+    if [ -n "$py" ] && [ -f "$ROOT/scripts/bind_host.py" ]; then
+        local desc browse port
+        desc="$("$py" "$ROOT/scripts/bind_host.py" --describe 2>/dev/null || true)"
+        browse="$(printf '%s\n' "$desc" | sed -n 2p)"
+        port="$(printf '%s\n' "$desc" | sed -n 4p)"
+        if [ -n "$browse" ] && [ -n "$port" ]; then
+            if [ "$browse" = "localhost" ]; then
+                probe_host="127.0.0.1"
+            else
+                probe_host="$browse"
+            fi
+            probe_port="$port"
+        fi
+    fi
+
+    local url_host="$probe_host"
+    case "$url_host" in
+        *:*)
+            case "$url_host" in
+                \[*\]) ;;
+                *) url_host="[$url_host]" ;;
+            esac
+            ;;
+    esac
+    local base_url="http://${url_host}:${probe_port}"
+    local body=""
+    if command -v curl &>/dev/null; then
+        body=$(curl -fsS --noproxy '*' --max-time 2 "${base_url}/api/v1/health" 2>/dev/null || true)
+    elif [ -n "$py" ]; then
+        body=$("$py" -c "import sys, urllib.request; opener = urllib.request.build_opener(urllib.request.ProxyHandler({})); print(opener.open(sys.argv[1], timeout=2).read().decode('utf-8', 'ignore'))" "${base_url}/api/v1/health" 2>/dev/null || true)
+    fi
+    if printf '%s' "$body" | grep -q '"status"' && printf '%s' "$body" | grep -q '"ok"'; then
+        echo "ERROR: Crucible is currently running at ${base_url}." >&2
+        echo "  Stop the server before updating, then try again." >&2
+        exit 1
+    fi
+}
+
 _build_frontend() {
     _require_node
     echo "Building frontend..."
@@ -500,16 +645,16 @@ _install_torch_if_needed() {
                 # wheel never lands. Uninstall first so the install is real.
                 # torchvision goes too: a +cpu torchvision against a CUDA torch
                 # fails at runtime.
-                "$ROOT/venv/bin/pip" uninstall -y torch torchvision --quiet 2>/dev/null || true
-                "$ROOT/venv/bin/pip" install "torch>=2.7,<2.16" torchvision --index-url "$index_url" --quiet || true
+                "$ROOT/venv/bin/python" -m pip uninstall -y torch torchvision --quiet 2>/dev/null || true
+                "$ROOT/venv/bin/python" -m pip install "torch>=2.7,<2.16" torchvision --index-url "$index_url" --quiet || true
                 # Verify against the interpreter, not pip's exit code: pip exits 0
                 # in several cases where no usable CUDA build ended up installed.
                 if "$ROOT/venv/bin/python" -c "import torch; assert torch.cuda.is_available()" 2>/dev/null; then
                     echo "  CUDA-enabled PyTorch ($tag) installed."
                 else
                     echo "  WARNING: PyTorch is still CPU-only — ML features will be very slow."
-                    echo "  Retry: ./venv/bin/pip uninstall -y torch torchvision"
-                    echo "         ./venv/bin/pip install 'torch>=2.7,<2.16' torchvision --index-url $index_url"
+                    echo "  Retry: ./venv/bin/python -m pip uninstall -y torch torchvision"
+                    echo "         ./venv/bin/python -m pip install 'torch>=2.7,<2.16' torchvision --index-url $index_url"
                 fi
                 return
             else
@@ -566,14 +711,14 @@ _install_torch_if_needed() {
         esac
         echo "  Installing PyTorch ($rocm_tag) from PyTorch wheel index..."
         # Same already-satisfied no-op as the CUDA branch above - uninstall first.
-        "$ROOT/venv/bin/pip" uninstall -y torch torchvision --quiet 2>/dev/null || true
-        "$ROOT/venv/bin/pip" install "torch>=2.7,<2.16" torchvision --index-url "$index_url" --quiet || true
+        "$ROOT/venv/bin/python" -m pip uninstall -y torch torchvision --quiet 2>/dev/null || true
+        "$ROOT/venv/bin/python" -m pip install "torch>=2.7,<2.16" torchvision --index-url "$index_url" --quiet || true
         if "$ROOT/venv/bin/python" -c "import torch; assert torch.cuda.is_available()" 2>/dev/null; then
             echo "  ROCm-enabled PyTorch ($rocm_tag) installed."
         else
             echo "  WARNING: PyTorch is still CPU-only — ML features will be very slow."
-            echo "  Retry: ./venv/bin/pip uninstall -y torch torchvision"
-            echo "         ./venv/bin/pip install 'torch>=2.7,<2.16' torchvision --index-url $index_url"
+            echo "  Retry: ./venv/bin/python -m pip uninstall -y torch torchvision"
+            echo "         ./venv/bin/python -m pip install 'torch>=2.7,<2.16' torchvision --index-url $index_url"
         fi
         return
     fi
@@ -605,11 +750,16 @@ cmd_setup() {
     echo "[3/7] Creating Python virtual environment..."
     _do_create_venv=true
     if [ -d "$ROOT/venv" ]; then
-        _venv_py="$ROOT/venv/bin/python"
-        if [ -f "$_venv_py" ] && _python_version_ok "$_venv_py"; then
+        _venv_status=0
+        _check_venv_status || _venv_status=$?
+        if [ "$_venv_status" -eq 0 ]; then
             echo "  venv already exists, skipping creation."
             _do_create_venv=false
+        elif [ "$_venv_status" -eq 2 ] && _repair_moved_venv; then
+            echo "  Reusing repaired venv."
+            _do_create_venv=false
         else
+            _venv_py="$ROOT/venv/bin/python"
             _venv_ver=$("$_venv_py" --version 2>&1 || echo "unknown")
             echo "  Existing venv uses $_venv_ver -- recreating with $($PYTHON --version)..."
             rm -rf "$ROOT/venv"
@@ -621,7 +771,7 @@ cmd_setup() {
     fi
 
     echo "[4/7] Installing Python dependencies..."
-    "$ROOT/venv/bin/pip" install --upgrade pip --quiet
+    "$ROOT/venv/bin/python" -m pip install --upgrade pip --quiet
     # Pre-install a CUDA-enabled PyTorch before the rest of requirements so that
     # packages like open_clip_torch link against the GPU build, not the CPU fallback.
     _install_torch_if_needed
@@ -639,7 +789,7 @@ cmd_setup() {
     case "$_reply" in
         [Nn]*) echo "  Skipping Python dependencies." ;;
         *)
-            "$ROOT/venv/bin/pip" install -r "$ROOT/backend/requirements.txt"
+            "$ROOT/venv/bin/python" -m pip install -r "$ROOT/backend/requirements.txt"
             echo "  Python dependencies installed."
             ;;
     esac
@@ -650,11 +800,11 @@ cmd_setup() {
     case "$_reply" in
         [Nn]*) echo "  Skipping SAM2. Segmentation features will not be available." ;;
         *)
-            if "$ROOT/venv/bin/pip" install "git+https://github.com/facebookresearch/sam2.git" pycocotools --quiet; then
+            if "$ROOT/venv/bin/python" -m pip install "git+https://github.com/facebookresearch/sam2.git" pycocotools --quiet; then
                 echo "  SAM2 installed."
             else
                 echo "  WARNING: SAM2 install failed. Segmentation features will be unavailable."
-                echo "  To retry: ./venv/bin/pip install git+https://github.com/facebookresearch/sam2.git pycocotools"
+                echo "  To retry: ./venv/bin/python -m pip install git+https://github.com/facebookresearch/sam2.git pycocotools"
             fi
             ;;
     esac
@@ -667,12 +817,12 @@ cmd_setup() {
         *)
             # --no-deps: sam3 pins numpy<2 and ftfy==6.1.1, which conflict with
             # requirements.txt; its real runtime deps are installed explicitly.
-            if "$ROOT/venv/bin/pip" install "git+https://github.com/facebookresearch/sam3.git" --no-deps --quiet \
-                && "$ROOT/venv/bin/pip" install iopath ftfy pycocotools "setuptools<81" --quiet; then
+            if "$ROOT/venv/bin/python" -m pip install "git+https://github.com/facebookresearch/sam3.git" --no-deps --quiet \
+                && "$ROOT/venv/bin/python" -m pip install iopath ftfy pycocotools "setuptools<81" --quiet; then
                 echo "  SAM3 installed."
             else
                 echo "  WARNING: SAM3 install failed. SAM 3 text-prompt segmentation will be unavailable."
-                echo "  To retry: ./venv/bin/pip install git+https://github.com/facebookresearch/sam3.git --no-deps && ./venv/bin/pip install iopath ftfy pycocotools \"setuptools<81\""
+                echo "  To retry: ./venv/bin/python -m pip install git+https://github.com/facebookresearch/sam3.git --no-deps && ./venv/bin/python -m pip install iopath ftfy pycocotools \"setuptools<81\""
             fi
             ;;
     esac
@@ -694,6 +844,7 @@ cmd_setup() {
         echo "  or set it later from Settings -> API Keys in the running app."
     fi
 
+    _clear_update_marker
     echo ""
     echo "=== Setup complete! ==="
     echo "Run ./manage.sh start to launch the app."
@@ -701,8 +852,10 @@ cmd_setup() {
 }
 
 cmd_start() {
-    if [ ! -f "$ROOT/venv/bin/activate" ]; then
-        echo "Virtual environment not found. Running setup first..."
+    _warn_if_incomplete_update
+    _repair_moved_venv || true
+    if [ ! -f "$ROOT/venv/bin/activate" ] || ! _check_venv_status; then
+        echo "Virtual environment not found or broken. Running setup first..."
         cmd_setup
     fi
 
@@ -770,6 +923,10 @@ cmd_update() {
     echo "=== Crucible - Update ==="
     echo ""
 
+    if [ "${CRUCIBLE_SELF_UPDATED:-}" != "1" ]; then
+        _check_server_running
+    fi
+
     echo "[1/6] Pulling latest changes..."
     if ! command -v git &>/dev/null; then
         echo "  git not found - skipping pull. Update the files manually if needed."
@@ -790,6 +947,7 @@ cmd_update() {
             echo "ERROR: git pull failed. Resolve any conflicts and try again." >&2
             exit 1
         fi
+        _set_update_marker "files"
         echo "  Done."
         self_after="$(cksum < "$0")"
         if [ "$self_before" != "$self_after" ]; then
@@ -807,9 +965,11 @@ cmd_update() {
         fi
     fi
 
-    if [ ! -f "$ROOT/venv/bin/activate" ]; then
-        echo "Virtual environment not found. Running setup first..."
+    _repair_moved_venv || true
+    if [ ! -f "$ROOT/venv/bin/activate" ] || ! _check_venv_status; then
+        echo "Virtual environment not found or broken. Running setup first..."
         cmd_setup
+        _clear_update_marker
         echo ""
         echo "=== Update complete (full setup was run) ==="
         return
@@ -836,8 +996,9 @@ cmd_update() {
         fi
     fi
 
+    _set_update_marker "python_deps"
     echo "[2/6] Updating Python dependencies..."
-    "$ROOT/venv/bin/pip" install --upgrade pip --quiet
+    "$ROOT/venv/bin/python" -m pip install --upgrade pip --quiet
     _install_torch_if_needed
     if [ ! -f "$ROOT/backend/requirements.txt" ]; then
         echo "ERROR: requirements.txt not found at $ROOT/backend/requirements.txt" >&2
@@ -853,18 +1014,19 @@ cmd_update() {
     case "$_reply" in
         [Nn]*) echo "  Skipping Python dependencies." ;;
         *)
-            "$ROOT/venv/bin/pip" install -r "$ROOT/backend/requirements.txt"
+            "$ROOT/venv/bin/python" -m pip install -r "$ROOT/backend/requirements.txt"
             echo "  Done."
             ;;
     esac
 
+    _set_update_marker "sam2"
     echo "[3/6] Installing/updating SAM2..."
     printf "  Install or update SAM2 from GitHub? [Y/n] "
     read -r _reply || true
     case "$_reply" in
         [Nn]*) echo "  Skipping SAM2." ;;
         *)
-            if "$ROOT/venv/bin/pip" install "git+https://github.com/facebookresearch/sam2.git" pycocotools --quiet; then
+            if "$ROOT/venv/bin/python" -m pip install "git+https://github.com/facebookresearch/sam2.git" pycocotools --quiet; then
                 echo "  SAM2 up to date."
             else
                 echo "  WARNING: SAM2 install failed."
@@ -872,6 +1034,7 @@ cmd_update() {
             ;;
     esac
 
+    _set_update_marker "sam3"
     echo "[4/6] Installing/updating SAM3..."
     printf "  Install or update SAM3 from GitHub? [Y/n] "
     read -r _reply || true
@@ -880,8 +1043,8 @@ cmd_update() {
         *)
             # --no-deps: sam3 pins numpy<2 and ftfy==6.1.1, which conflict with
             # requirements.txt; its real runtime deps are installed explicitly.
-            if "$ROOT/venv/bin/pip" install "git+https://github.com/facebookresearch/sam3.git" --no-deps --quiet \
-                && "$ROOT/venv/bin/pip" install iopath ftfy pycocotools "setuptools<81" --quiet; then
+            if "$ROOT/venv/bin/python" -m pip install "git+https://github.com/facebookresearch/sam3.git" --no-deps --quiet \
+                && "$ROOT/venv/bin/python" -m pip install iopath ftfy pycocotools "setuptools<81" --quiet; then
                 echo "  SAM3 up to date."
             else
                 echo "  WARNING: SAM3 install failed."
@@ -890,6 +1053,7 @@ cmd_update() {
     esac
     echo "  NOTE: SAM3 also needs the checkpoint: download sam3.safetensors from https://huggingface.co/1038lab/sam3 into models/sam3/"
 
+    _set_update_marker "frontend_deps"
     echo "[5/6] Updating frontend dependencies..."
     _require_node
     cd "$ROOT/frontend"
@@ -901,9 +1065,11 @@ cmd_update() {
     _reset_lockfile quiet
     echo "  Done."
 
+    _set_update_marker "frontend_build"
     echo "[6/6] Building frontend..."
     _build_frontend
 
+    _clear_update_marker
     echo ""
     echo "=== Update complete! ==="
     echo "Database migrations will run automatically on next start."
@@ -911,7 +1077,9 @@ cmd_update() {
 }
 
 cmd_dev() {
-    if [ ! -f "$ROOT/venv/bin/activate" ]; then
+    _warn_if_incomplete_update
+    _repair_moved_venv || true
+    if [ ! -f "$ROOT/venv/bin/activate" ] || ! _check_venv_status; then
         echo "Virtual environment not found. Run ./manage.sh setup first." >&2
         exit 1
     fi

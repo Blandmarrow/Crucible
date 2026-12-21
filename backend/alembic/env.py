@@ -5,6 +5,7 @@ from logging.config import fileConfig
 from sqlalchemy import engine_from_config, pool
 
 from alembic import context
+from alembic.script import ScriptDirectory
 
 # Allow importing backend modules
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
@@ -38,9 +39,25 @@ def run_migrations_offline() -> None:
         context.run_migrations()
 
 
+def _alembic_cmd_name() -> str | None:
+    opts = getattr(config, "cmd_opts", None)
+    cmd = getattr(opts, "cmd", None)
+    if isinstance(cmd, tuple) and cmd and callable(cmd[0]):
+        return cmd[0].__name__
+    return None
+
+
 def run_migrations_online() -> None:
+    url = get_url()
+    from backend.services.db_maintenance import backup_before_migration_sync
+
+    heads = ScriptDirectory.from_config(config).get_heads()
+    backup_path = backup_before_migration_sync(url, heads, cmd_name=_alembic_cmd_name())
+    if backup_path is not None:
+        print(f"Pre-migration database backup written: {backup_path}")
+
     configuration = config.get_section(config.config_ini_section, {})
-    configuration["sqlalchemy.url"] = get_url()
+    configuration["sqlalchemy.url"] = url
     connectable = engine_from_config(
         configuration,
         prefix="sqlalchemy.",

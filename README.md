@@ -59,7 +59,7 @@ No Git, Python, or Node.js required.
 4. Choose the components you want (leave **PyTorch GPU support** checked if you have an NVIDIA GPU) and click **Install selected**. Nothing downloads until you confirm.
 5. Once setup finishes, click **Start Crucible**.
 
-To update later, open `Crucible.bat` and click **Update** — your datasets, settings, and downloaded models stay intact. If you move the Crucible folder somewhere else later, open `Crucible.bat` and run Setup again when prompted.
+To update later, open `Crucible.bat` and click **Update** — your datasets, settings, and downloaded models stay intact. If you move the Crucible folder somewhere else later, just open `Crucible.bat` from the new location: Crucible repairs its Python environment in place (without re-downloading PyTorch) and automatically updates dataset paths on the next start.
 
 ### Option 2: Git install (Windows, Linux, macOS)
 

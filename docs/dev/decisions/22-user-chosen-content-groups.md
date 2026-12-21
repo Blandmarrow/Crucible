@@ -78,3 +78,20 @@
     [decision 23](23-analyst-content-groups.md): both Auto and Custom groups are now readable
     by the analyst chat (framed as CLIP-estimated, with Custom names under `identity` and raw
     phrases omitted), while Health findings remain off.
+  - **2026-12-22, by the user:** Linked (exclusive) custom grouping stays the default so
+    competing groups separate lookalikes and global scaling preserves uneven sizes, while
+    four usability additions land on top:
+    1. **Master-detail editor** in `ContentGroupsModal.tsx`: pick one group from a compact
+       left-hand list to edit on the right, toggle individual groups on/off (`enabled`) with
+       checkboxes (paused groups stay saved and skip CLIP encoding), and use **Only selected**
+       / **Enable all** shortcuts.
+    2. **Delete/clear support**: removing the last custom group empties the draft list
+       (saving an empty draft clears an active `custom` grouping while leaving `auto`
+       untouched), and `DELETE /api/v1/content-groups/` (**Clear active groups**) clears the
+       active grouping directly (optional `clear_saved=true`).
+    3. **Optional Independent CLIP search mode** (`independent=True`): a **Linked / Independent**
+       toggle scores, z-scores, and thresholds each group on its own using `CUTOFF_SINGLE`, so
+       images can match multiple groups and editing/pausing one group never affects another
+       (`off` strictness is disallowed in independent mode).
+    4. **Raised cap**: `MAX_CUSTOM_GROUPS` increased from `20` to `100` so users can keep a
+       larger library of saved or paused custom groups.

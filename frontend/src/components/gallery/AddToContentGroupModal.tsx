@@ -11,7 +11,7 @@ import {
 import { apiErrorDetail } from "../../utils/apiError";
 import ModalShell from "../common/ModalShell";
 
-const MAX_GROUPS = 20;
+const MAX_GROUPS = 100;
 const MAX_EXAMPLES = 50;
 const NEW_GROUP_SENTINEL = "__new__";
 
@@ -80,13 +80,15 @@ export default function AddToContentGroupModal({
     : Math.max(0, newUniqueIds.length - roomLeft);
   const nothingToAdd = target !== NEW_GROUP_SENTINEL && ready && willAddCount === 0;
 
-  const buildNextPayload = (): {
+  const buildNextPayload = (enableTarget: boolean): {
     groups: CustomGroupSpec[];
     strictness: ContentStrictness;
+    independent: boolean;
     targetName: string;
     added: number;
   } | null => {
     const existing = cfg?.groups ?? [];
+    const independent = Boolean(cfg?.independent);
     let groups: CustomGroupSpec[];
     let targetName: string;
     let added: number;
@@ -119,6 +121,7 @@ export default function AddToContentGroupModal({
           phrases,
           exclude_phrases: [],
           example_image_ids: picked,
+          enabled: true,
         },
       ];
     } else {
@@ -139,25 +142,31 @@ export default function AddToContentGroupModal({
         return null;
       }
       targetName = prev.name;
-      groups = existing.map((g, i) => (i === idx ? { ...g, example_image_ids: merged } : g));
+      groups = existing.map((g, i) =>
+        i === idx
+          ? { ...g, example_image_ids: merged, ...(enableTarget ? { enabled: true } : {}) }
+          : g,
+      );
     }
 
     // Only inherit stored strictness when a config has actually been saved before;
-    // otherwise follow Decision 22's default (Balanced for 1 group, Loose for 2+).
+    // otherwise follow Decision 22's default (Balanced for 1 group or independent mode, Loose for 2+).
+    const enabledCount = groups.filter((g) => g.enabled !== false).length;
     const baseStrictness: ContentStrictness =
-      cfg?.updated_at != null ? cfg.strictness : groups.length === 1 ? "balanced" : "loose";
+      cfg?.updated_at != null ? cfg.strictness : (independent || enabledCount === 1) ? "balanced" : "loose";
     const strictness: ContentStrictness =
-      groups.length === 1 && baseStrictness === "off" ? "balanced" : baseStrictness;
+      (independent || enabledCount === 1) && baseStrictness === "off" ? "balanced" : baseStrictness;
     setError(null);
-    return { groups, strictness, targetName, added };
+    return { groups, strictness, independent, targetName, added };
   };
 
   const saveMutation = useMutation({
-    mutationFn: (payload: { groups: CustomGroupSpec[]; strictness: ContentStrictness; targetName: string; added: number }) =>
+    mutationFn: (payload: { groups: CustomGroupSpec[]; strictness: ContentStrictness; independent: boolean; targetName: string; added: number }) =>
       contentGroupsApi.saveCustomConfig({
         dataset_id: datasetId,
         groups: payload.groups,
         strictness: payload.strictness,
+        independent: payload.independent,
       }),
     onSuccess: (nextCfg, vars) => {
       qc.setQueryData(contentGroupKeys.customConfig(datasetId), nextCfg);
@@ -169,11 +178,12 @@ export default function AddToContentGroupModal({
   });
 
   const runMutation = useMutation({
-    mutationFn: (payload: { groups: CustomGroupSpec[]; strictness: ContentStrictness; targetName: string; added: number }) =>
+    mutationFn: (payload: { groups: CustomGroupSpec[]; strictness: ContentStrictness; independent: boolean; targetName: string; added: number }) =>
       contentGroupsApi.regroupCustom({
         dataset_id: datasetId,
         groups: payload.groups,
         strictness: payload.strictness,
+        independent: payload.independent,
       }),
     onSuccess: (summary, vars) => {
       qc.setQueryData(contentGroupKeys.summary(datasetId), summary);
@@ -234,13 +244,18 @@ export default function AddToContentGroupModal({
             >
               {(cfg?.groups ?? []).map((g) => (
                 <option key={g.name} value={g.name}>
-                  {g.name} ({g.example_image_ids.length}/{MAX_EXAMPLES} examples)
+                  {g.name} ({g.enabled === false ? "paused, " : ""}{g.example_image_ids.length}/{MAX_EXAMPLES} examples)
                 </option>
               ))}
               <option value={NEW_GROUP_SENTINEL}>+ New custom group…</option>
             </select>
           </label>
 
+          {selectedExisting?.enabled === false && !nothingToAdd && (
+            <div style={{ fontSize: 12, color: "var(--fg-mute)" }}>
+              This group is paused. <strong>Save</strong> keeps it paused; <strong>Save &amp; Regroup</strong> will enable it.
+            </div>
+          )}
           {willDropCount > 0 && (
             <div style={{ fontSize: 12, color: "var(--warn)" }}>
               Only {willAddCount} of {imageIds.length} selected images fit within the {MAX_EXAMPLES}-example limit; {willDropCount} will be skipped.
@@ -289,7 +304,7 @@ export default function AddToContentGroupModal({
           data-testid="add-examples-save"
           disabled={pending || !ready || nothingToAdd}
           onClick={() => {
-            const p = buildNextPayload();
+            const p = buildNextPayload(false);
             if (p) saveMutation.mutate(p);
           }}
         >
@@ -301,7 +316,7 @@ export default function AddToContentGroupModal({
           data-testid="add-examples-run"
           disabled={pending || !ready || nothingToAdd}
           onClick={() => {
-            const p = buildNextPayload();
+            const p = buildNextPayload(true);
             if (p) runMutation.mutate(p);
           }}
         >

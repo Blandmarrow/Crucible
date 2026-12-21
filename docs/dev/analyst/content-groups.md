@@ -4,7 +4,7 @@
 
 M12 batch H and [decision 22](../decisions/22-user-chosen-content-groups.md) in the app: a
 dataset's images grouped by what they show from their stored CLIP vectors — either
-automatically (spherical k-means) or into 1–20 user-chosen custom groups (match phrases
+automatically (spherical k-means) or into 1–100 user-chosen custom groups (match phrases
 and/or example images, with a scale-free `Other / Unmatched` bucket) — shared by the
 Gallery's pinnable Content group filter and the Health page's Content overview. What H1
 measured, and why CLIP's groups are shown to a person rather than stated as facts, is
@@ -53,7 +53,7 @@ which Warcraft was judged on), while the app groups every stored vector of the d
 
 ### Custom groups (`group_custom`, decision 22)
 
-Pure numpy in `backend/services/content_grouping.py` (`MIN_CUSTOM_VECTORS = 1`, `1` to `20`
+Pure numpy in `backend/services/content_grouping.py` (`MIN_CUSTOM_VECTORS = 1`, `1` to `100`
 groups, at most `MAX_PHRASES_PER_GROUP` (20) phrases and `MAX_EXAMPLES_PER_GROUP` (50)
 examples a group):
 
@@ -85,6 +85,11 @@ examples a group):
 - **Ordering**: custom groups keep user order and preserve 0-match groups (`kind = "custom"`),
   ranked highest-score-first. Non-empty `Other / Unmatched` (`kind = "other"`) is pinned last
   and ranked **lowest best-match score first** (`rank = 0` is clearest Other).
+- **Independent mode (`independent=True`, Decision 22 amendment)**: scores, z-scores, and
+  thresholds each enabled group independently via `CUTOFF_SINGLE[strictness]` (`off` is
+  refused; default `balanced`), so images can belong to multiple groups and adding, editing,
+  or pausing one group never changes another group's members or scores. `Other / Unmatched`
+  holds images matching no group, ranked by lowest best-match score first.
 
 ## Storage
 
@@ -92,8 +97,8 @@ Four tables, `backend/models/content_groups.py`:
 
 | Table | Holds |
 |---|---|
-| `content_custom_configs` | The dataset's saved custom group definitions (`groups` JSON of `{name, phrases, exclude_phrases, example_image_ids}`, `strictness`, `updated_at`; unique on `dataset_id`, cascade). Survives switching back to Auto; no FK to `images`; not mirrored on `VersionImageState`. An example id naming an image of **another** dataset is refused with a 400 on save (`_refuse_foreign_examples`): it could never match, yet would count toward the 50-example cap. An id naming no image is kept and reported `missing`, since a restore can bring the image back |
-| `content_groupings` | The dataset's one active grouping (unique index on `dataset_id`, cascade): `mode` (`auto` / `custom`), `strictness`, `k`, `image_total` and `vector_count` when grouped, `seconds`, `created_at` |
+| `content_custom_configs` | The dataset's saved custom group definitions (`groups` JSON of `{name, phrases, exclude_phrases, example_image_ids, enabled}`, `strictness`, `independent`, `updated_at`; unique on `dataset_id`, cascade). Survives switching back to Auto; no FK to `images`; not mirrored on `VersionImageState`. An example id naming an image of **another** dataset is refused with a 400 on save (`_refuse_foreign_examples`): it could never match, yet would count toward the 50-example cap. An id naming no image is kept and reported `missing`, since a restore can bring the image back |
+| `content_groupings` | The dataset's one active grouping (unique index on `dataset_id`, cascade): `mode` (`auto` / `custom`), `strictness`, `independent`, `k`, `image_total` and `vector_count` when grouped, `seconds`, `created_at` |
 | `content_groups` | One per group (cascade with the grouping): `index` (largest first for Auto; user order with Other last for Custom), `kind` (`auto` / `custom` / `other`), stored `size`, `name` (NULL for an Auto "Group N"), `category` (`Tags`, `Captions`, or `Custom`), `terms`, `phrases`, `exclude_phrases`, `example_image_ids` |
 | `content_group_members` | One per grouped image (cascade with the group): score (`cosine`) and `rank`, 0 most typical (or clearest Other) |
 
@@ -145,11 +150,12 @@ error, so they never show the pre-save copy.
 
 | Route | Does |
 |---|---|
-| `GET /?dataset_id=` | `summary`: coverage, `min_vectors` (30), `min_custom_vectors` (1), `has_custom_config`, `clip_text_available`, and once grouped the grouping (`mode`, `strictness`), `changed`, and the groups |
+| `GET /?dataset_id=` | `summary`: coverage, `live_grouped` (unique live grouped images), `min_vectors` (30), `min_custom_vectors` (1), `has_custom_config`, `clip_text_available`, and once grouped the grouping (`mode`, `strictness`, `independent`), `changed`, and the groups |
 | `POST /` `{dataset_id}` | Auto `regroup`, then `summary`; 409 under 30 vectors, 404 for no dataset; leaves `content_custom_configs` intact |
-| `GET /custom?dataset_id=` | `get_custom_config`: saved custom groups, strictness, and `example_states` (`ok` / `no_vector` / `missing`) |
-| `PUT /custom` | `save_custom_config`: validate and upsert `content_custom_configs` without running grouping; 400 for an example from another dataset |
-| `POST /custom` | `regroup_custom`: save and commit an inline config first (400 for an example from another dataset), encode phrases if needed (503 if `open_clip`/torch missing; skipped for example-only), run `group_custom`, swap `content_groupings` atomically, return `summary` (409 under 1 vector) |
+| `DELETE /?dataset_id=&clear_saved=` | `clear_grouping`: deletes the active `content_groupings` row (and `content_custom_configs` when `clear_saved=true`), returning the cleared `summary` |
+| `GET /custom?dataset_id=` | `get_custom_config`: saved custom groups (including `enabled`), `strictness`, `independent`, and `example_states` (`ok` / `no_vector` / `missing`) |
+| `PUT /custom` | `save_custom_config`: validate and upsert `content_custom_configs` without running grouping; saving an empty `groups: []` also clears an active `custom` grouping (leaving `auto` intact); 400 for an example from another dataset |
+| `POST /custom` | `regroup_custom`: save and commit an inline config (including paused groups) first (400 for an example from another dataset or if all groups are paused), encode phrases only for enabled groups (503 if `open_clip`/torch missing; skipped for example-only), run `group_custom` (linked or independent), swap `content_groupings` atomically, return `summary` (409 under 1 vector) |
 | `GET /candidates` | Paginated dataset images (`search`, `subfolder`, `vectors_only`, `offset`, `limit`) with `has_vector`, for the modal's example picker |
 | `GET /groups/{id}` | The group's dataset, index, kind and name, or 404 once replaced. No frontend caller since the gallery chip it served was replaced by the first-class filter (decision 22); kept for its tests and as a stable lookup |
 
@@ -192,12 +198,16 @@ without `content_group` it degrades cleanly to `created_at`.
 - **Shared modal (`frontend/src/components/content/ContentGroupsModal.tsx` + `ExamplePickerPanel.tsx`)**:
   opened from Gallery (**Edit groups…** on the default-pinned filter row, or inside
   **Filters → Content group** when unpinned) and Health (**Edit groups…** / **Custom
-  groups…**). Switches between **Auto** and **Custom** (`1–20` groups with name, match
-  phrases, optional exclude phrases, removable example thumbnails, paginated dataset example
-  picker, and `Off` / `Loose` / `Balanced` / `Strict` strictness).
+  groups…**). Switches between **Auto** and **Custom** (`1–100` groups in a master-detail
+  editor: left list with per-group include checkboxes, **Only selected** / **Enable all**,
+  and right pane for the selected group's name, match phrases, optional exclude phrases,
+  removable example thumbnails, paginated dataset example picker, and delete button including
+  the last group), a **Linked / Independent** matching toggle, `Off` / `Loose` / `Balanced` /
+  `Strict` cutoff/strictness, and **Clear active groups**.
 - **Health overview (`frontend/src/components/health/ContentSection.tsx`)**: stays a
-  lightweight balance overview (mode badge, share bars, 6-thumbnail strips, coverage,
-  one-click **Regroup** in the active mode, **Edit groups…**, and **Show in gallery**).
+  lightweight balance overview (mode badge including `Custom (Independent)` when active,
+  unique coverage via `live_grouped`, share bars, 6-thumbnail strips, one-click **Regroup**
+  in the active mode, **Edit groups…**, and **Show in gallery**).
   Custom rows show their match phrases, exclude phrases, and example thumbnails when opened;
   `Other / Unmatched` sits last with Clearest Other / Borderline ends; 0-match custom groups
   stay visible and non-expandable.

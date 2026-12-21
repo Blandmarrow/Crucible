@@ -187,9 +187,10 @@ function Grouped({ data, onOpenGroup, onOpenQuality }: {
   const [view, setView] = useState<ContentTypical>("most");
   const grouping = data.grouping!;
   const isCustom = grouping.mode === "custom";
+  const isIndependent = isCustom && Boolean(grouping.independent);
   const changed = data.changed ?? { added: 0, removed: 0, cleared: 0 };
   const changedTotal = changed.added + changed.removed + changed.cleared;
-  const live = data.groups.reduce((n, g) => n + g.live_size, 0);
+  const live = data.live_grouped ?? data.groups.reduce((n, g) => n + g.live_size, 0);
   // Images with no vector and not grouped: an edited member lost its vector but is still
   // in its group, and the changed-since line counts it as edited.
   const missing = data.image_total - data.with_vector - changed.cleared;
@@ -200,7 +201,9 @@ function Grouped({ data, onOpenGroup, onOpenQuality }: {
   ].filter(Boolean).join(", ");
 
   const modeLabel = isCustom
-    ? `Custom${grouping.strictness ? ` · Other: ${STRICTNESS_LABELS[grouping.strictness]}` : ""}`
+    ? isIndependent
+      ? `Custom (Independent)${grouping.strictness ? ` · Cutoff: ${STRICTNESS_LABELS[grouping.strictness]}` : ""}`
+      : `Custom${grouping.strictness ? ` · Other: ${STRICTNESS_LABELS[grouping.strictness]}` : ""}`
     : "Auto";
 
   return (
@@ -223,7 +226,12 @@ function Grouped({ data, onOpenGroup, onOpenQuality }: {
           )}
         </span>
         <span style={{ marginLeft: "auto" }}>
-          {plural(data.groups.length, "group", "groups")} · {isCustom ? "your group order" : "largest first when grouped"}
+          {plural(data.groups.length, "group", "groups")} ·{" "}
+          {isIndependent
+            ? "your group order · images may appear in multiple groups"
+            : isCustom
+              ? "your group order"
+              : "largest first when grouped"}
         </span>
       </div>
 
@@ -232,6 +240,7 @@ function Grouped({ data, onOpenGroup, onOpenQuality }: {
           <GroupRow
             key={g.id}
             g={g}
+            independent={isIndependent}
             open={open === g.id}
             view={view}
             onToggle={() => setOpen(open === g.id ? null : g.id)}
@@ -258,8 +267,9 @@ function Thumb({ id, size }: { id: string; size?: number }) {
   );
 }
 
-function GroupRow({ g, open, view, onToggle, onView, onOpen }: {
+function GroupRow({ g, independent, open, view, onToggle, onView, onOpen }: {
   g: ContentGroup;
+  independent: boolean;
   open: boolean;
   view: ContentTypical;
   onToggle: () => void;
@@ -389,7 +399,9 @@ function GroupRow({ g, open, view, onToggle, onView, onOpen }: {
             </div>
           ) : isOther ? (
             <p style={{ margin: 0, fontSize: 12.5, color: "var(--fg-mute)", maxWidth: 820 }}>
-              Images below the strictness cutoff or too close between two groups.
+              {independent
+                ? "Images that did not match any custom group."
+                : "Images below the strictness cutoff or too close between two groups."}
             </p>
           ) : (
             <p style={{ margin: 0, fontSize: 12.5, color: "var(--fg-mute)", maxWidth: 820 }}>{whyName(g)}</p>

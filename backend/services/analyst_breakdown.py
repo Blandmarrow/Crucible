@@ -326,8 +326,13 @@ async def breakdown(
 
         if mode == "custom":
             strict = grouping.strictness or "loose"
+            header = (
+                f"Content grouping: Custom (Match cutoff: {strict}; independent — images may appear in multiple groups), "
+                if getattr(grouping, "independent", False)
+                else f"Content grouping: Custom (Other cutoff: {strict}), "
+            )
             items.append(ContextItem("numbers", (
-                f"Content grouping: Custom (Other cutoff: {strict}), grouped {grouping.created_at:%Y-%m-%d %H:%M}. "
+                f"{header}grouped {grouping.created_at:%Y-%m-%d %H:%M}. "
                 "CLIP-estimated custom groups (approximate, not ground truth)."), own=True))
         else:
             items.append(ContextItem("numbers", (
@@ -373,9 +378,14 @@ async def breakdown(
             else:
                 items.append(ContextItem("numbers", f"Group {g['index'] + 1}: {counts_text}", own=True))
         if rest:
+            rest_msg = (
+                f"{len(rest)} more content groups."
+                if getattr(grouping, "independent", False)
+                else f"{len(rest)} more content groups covering {_n(sum(g['live_size'] for g in rest), 'image')}."
+            )
             items.append(ContextItem(
                 "numbers",
-                f"{len(rest)} more content groups covering {_n(sum(g['live_size'] for g in rest), 'image')}.",
+                rest_msg,
                 own=True,
             ))
         return items

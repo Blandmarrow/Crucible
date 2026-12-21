@@ -28,6 +28,7 @@ class CustomGroupSpec(BaseModel):
     phrases: list[str] = Field(default_factory=list)
     exclude_phrases: list[str] = Field(default_factory=list)
     example_image_ids: list[str] = Field(default_factory=list)
+    enabled: bool = True
 
     @field_validator("name")
     @classmethod
@@ -102,12 +103,17 @@ class ContentCustomConfigIn(BaseModel):
     dataset_id: str
     groups: list[CustomGroupSpec] = Field(default_factory=list, max_length=MAX_CUSTOM_GROUPS)
     strictness: Strictness | None = None
+    independent: bool = False
 
     @model_validator(mode="after")
     def _check_config(self) -> "ContentCustomConfigIn":
         _validate_unique_names(self.groups)
-        if len(self.groups) == 1 and self.strictness == "off":
-            raise ValueError("Strictness 'off' cannot be used with a single custom group")
+        enabled_count = sum(1 for g in self.groups if g.enabled)
+        if self.strictness == "off":
+            if self.independent:
+                raise ValueError("Strictness 'off' cannot be used in independent mode")
+            if enabled_count == 1:
+                raise ValueError("Strictness 'off' cannot be used with a single custom group")
         return self
 
 
@@ -115,6 +121,7 @@ class ContentCustomConfigOut(BaseModel):
     dataset_id: str
     groups: list[CustomGroupSpec]
     strictness: Strictness
+    independent: bool = False
     example_states: dict[str, ExampleState]
     updated_at: UtcDatetime | None
 
@@ -123,15 +130,20 @@ class ContentCustomRunRequest(BaseModel):
     dataset_id: str
     groups: list[CustomGroupSpec] | None = Field(default=None, max_length=MAX_CUSTOM_GROUPS)
     strictness: Strictness | None = None
+    independent: bool | None = None
 
     @model_validator(mode="after")
     def _check_run(self) -> "ContentCustomRunRequest":
         if self.groups is not None:
-            if len(self.groups) < 1:
-                raise ValueError("At least one custom group is required")
+            enabled_count = sum(1 for g in self.groups if g.enabled)
+            if enabled_count < 1:
+                raise ValueError("At least one enabled custom group is required")
             _validate_unique_names(self.groups)
-            if len(self.groups) == 1 and self.strictness == "off":
-                raise ValueError("Strictness 'off' cannot be used with a single custom group")
+            if self.strictness == "off":
+                if self.independent:
+                    raise ValueError("Strictness 'off' cannot be used in independent mode")
+                if not self.independent and enabled_count == 1:
+                    raise ValueError("Strictness 'off' cannot be used with a single custom group")
         return self
 
 
@@ -183,6 +195,7 @@ class ContentGroupingOut(BaseModel):
     id: str
     mode: GroupingMode = "auto"
     strictness: Strictness | None = None
+    independent: bool = False
     k: int
     image_total: int
     vector_count: int
@@ -213,6 +226,9 @@ class ContentSummaryOut(BaseModel):
     grouping: ContentGroupingOut | None
     changed: ContentChangedOut | None
     groups: list[ContentGroupOut]
+    # Unique live images present in the active grouping (equals sum of `live_size` in
+    # linked/auto mode, and the de-duplicated count in independent mode).
+    live_grouped: int = 0
 
 
 class ContentGroupRefOut(BaseModel):

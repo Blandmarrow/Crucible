@@ -21,14 +21,19 @@ Auto mode clusters CLIP embeddings automatically by visual similarity (using sph
 
 ## Custom mode
 
-Switch to **Custom** in the **Content groups** window (open via **Edit groups…** on the Gallery filter row—labeled **Set up groups…** before the first run—or **Edit groups…** / **Custom groups…** on Health) to define **1 to 20** custom groups:
+Switch to **Custom** in the **Content groups** window (open via **Edit groups…** on the Gallery filter row—labeled **Set up groups…** before the first run—or **Edit groups…** / **Custom groups…** on Health) to define **1 to 100** custom groups. Pick any group in the left-hand list to edit its settings on the right:
 
 - **Group name**: Label shown in the Gallery filter and Health overview.
+- **Pause or include**: Uncheck a group in the list to pause it when grouping—paused groups stay saved, are skipped during the run, and do not trigger CLIP text encoding. Use **Only selected** to run a single group quickly or **Enable all** to turn everything back on.
 - **CLIP match phrases** (optional): Up to 20 short visual descriptions per group (one per line or comma-separated). Describe visible traits rather than domain or character names CLIP does not know. Multiple phrases are averaged together.
 - **Exclude phrases** (optional): Up to 20 short visual phrases per group to push lookalikes away. Leave blank on your first run, then add only specific false matches you spot. Describe what unwanted images show without using "no" or "not" (for example, `character portrait, glasses` instead of `no glasses`), and avoid repeating words from your match phrases. Especially useful for a single group against **Other / Unmatched** or bleed-over between two groups.
 - **Example images** (optional): Pick up to 50 images per group from this dataset using **Examples** inside the modal, or select images in the Gallery and click **Group examples** on the selection bar. Multiple examples are averaged together.
 - **Blending and fallback**: When a group has both phrases and examples, Crucible aligns their score scales across the dataset and blends them 50/50 (preserving true group size differences). A group with neither falls back to matching its group name. Example-only groups require no GPU text encoding.
-- **Other / Unmatched strictness**: Controls how easily weak or ambiguous images fall into the **Other / Unmatched** bucket pinned at the bottom—**Off** (every image joins its closest group), **Loose** (default for 2+ groups), **Balanced** (default for 1 group, where **Off** is disabled), or **Strict**. The threshold adapts automatically to the dataset's score distribution.
+- **Matching mode**:
+  - **Linked** (default): Each image goes to its single best group (or **Other / Unmatched**). Best when separating similar groups (such as characters or styles) and keeping uneven group sizes balanced.
+  - **Independent**: Each group runs as a separate CLIP search, so images can match multiple groups and pausing or editing one group never affects another. Use this for overlapping traits (like `outdoor` and `close-up`) or one-off searches. **Off** is disabled in Independent mode because every group needs a match cutoff.
+- **Other / Unmatched strictness (Match cutoff)**: Controls how easily weak or ambiguous images fall into the **Other / Unmatched** bucket pinned at the bottom—**Off** (every image joins its closest group; linked 2+ groups only), **Loose** (default for 2+ linked groups), **Balanced** (default for 1 group or Independent mode), or **Strict**. The threshold adapts automatically to the dataset's score distribution.
+- **Deleting and clearing**: Use the trashcan button to remove any group, including the last one (saving an empty draft clears any active custom groups while leaving Auto groups intact). Click **Clear active groups** in the footer of either tab to remove the active grouping while keeping your saved custom drafts.
 - **Saved per dataset**: Custom definitions survive switching back to **Auto** and regrouping later. Deleted or edited example images are flagged and skipped cleanly. **Group images** saves your definitions first, so nothing is lost if regrouping fails (for example, missing CLIP embeddings or an uninstalled CLIP model for match phrases); use **Save draft** to save definitions without regrouping.
 
 ## In the gallery

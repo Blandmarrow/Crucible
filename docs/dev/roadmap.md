@@ -223,6 +223,9 @@ Each line links the record that holds the full text.
 - Additional low-friction install channels (Pinokio script, Stability Matrix, Docker);
   Windows portable `.zip` and WPF GUI launcher built in Step 4b
   ([details](roadmap-later.md#low-friction-install-pinokio-script-and-additional-channels)).
+- Let the dataset analyst create, edit, and remove custom content groups via confirmed
+  chat actions, requested by the user on 2026-12-22
+  ([details](roadmap-later.md#analyst-actions-for-custom-content-groups)).
 
 ## Landed
 

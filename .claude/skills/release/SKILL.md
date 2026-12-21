@@ -24,7 +24,12 @@ Windows backend job runs only on `main` (decision 11), so this is where its resu
 
 ## 2. Smoke test
 
-Run the `qa-smoke` skill and quote each stage's result line. Stop on a failure.
+Skip this step if Step 1 showed `main` is clean and matches `origin/main` **and** CI on
+that exact commit already passed (`backend-tests`, `frontend-build`, and `e2e-smoke` all
+green) — quote the green CI run instead of repeating the suite locally.
+
+Otherwise (local edits, missing/pending CI, or a failed check), run the `qa-smoke` skill
+and quote each stage's result line. Stop on a failure.
 
 ## 3. Gather what changed
 

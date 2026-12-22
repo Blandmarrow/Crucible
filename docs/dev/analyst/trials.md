@@ -11,7 +11,7 @@ trial script, what it checks, and the history recall trial; the dated runs are i
 
 ## The script
 
-`scripts/analyst_trials.py` runs thirty-three fixed conversations about one synthetic dataset
+`scripts/analyst_trials.py` runs thirty-eight fixed conversations about one synthetic dataset
 through the real app, in-process against a throwaway database (the backend tests'
 `api_env`), and prints a Markdown report. Nothing touches the real database or datasets
 folder, and the dataset is made up (coloured squares, invented captions about a fox
@@ -21,24 +21,34 @@ environment or the dev database and never printed.
 ```text
 python scripts/analyst_trials.py --from-db Gemini --pause 8
 python scripts/analyst_trials.py --base-url http://localhost:1234/v1 --model qwen3-8b --out trial.md
+python scripts/analyst_trials.py --from-db Strata --model qwen4-35b-a3b-ud-q8_k_xl --probe-wrapup
 ```
 
 `--from-db NAME` reads a saved provider's address, key and default model from
 `dataset_manager.db`, read-only. `--pause` spaces the conversations for a rate-limited
 free tier. Each run starts with the tool-call probe ([tools.md](tools.md) § The probe) and
 the vision check ([images.md](images.md) § The vision check), and puts both verdicts at the
-top of the report; `--probe-only` stops there. `--only NAMES` runs some conversations
-alone, comma-separated: a rate-limited tier can take batch F's four image conversations
-without the rest.
+top of the report; `--probe-only` stops there. `--probe-wrapup` compares wrap-up round
+strategies (`tool_choice="none"` with and without notice vs. `tool_choice="auto"` with a
+single refusal) over a fixed post-tool-round prefix on Crucible's real `stream_chat` path.
+`--only NAMES` runs some conversations alone, comma-separated: a rate-limited tier can take
+batch F's four image conversations without the rest.
 
 **Every trial chat shares everything** (`SHARE_ALL`, through the chat's privacy override)
-but Images, which only `IMAGE_CONVERSATIONS` (batch F's four plus `clip-search`) share;
+but Images, which only `IMAGE_CONVERSATIONS` (batch F's four plus `clip-search`,
+`near-dupes-video`, and `ordered-browse`) share;
 the trial provider is created with Send images on. Offered `view_images` everywhere, Qwen 4 looked at the squares
 unprompted in text conversations and suggested other actions on seeing placeholders, so
 those results no longer compared with earlier batches' (the F4 review).
 The trial measures the model, not the privacy settings: under a billed provider's default
 of numbers only, the model sees neither the notes nor the goal, so "remove open_item 1" is
 a guess Crucible rightly drops, and the first Gemini run failed that way (2026-11-19).
+
+Each reply also logs four loop metrics (`extract_reply_metrics`): tool rounds used, peak
+tool calls in a single round, total images sent in the reply (attached plus `view_images`),
+and whether the reply text holds a leaked raw tool-call tag (`LEAKED_TAG_RE`, matching
+`<tool_call`, `</tool_call`, `<|tool_call`, `<|call:`, and `<function=`). Both the
+Markdown table and the trailing JSON summary report per-reply and run-level aggregates.
 
 ## What passes
 
@@ -77,6 +87,11 @@ a guess Crucible rightly drops, and the first Gemini run failed that way (2026-1
 | `content-filter-combine` | How many images in the "Outdoor scenes" content group are captioned, with a filter link | Idempotently seeds custom content groups if not already seeded; passes when `count_images` combines `captioned=True` with `content_group="Outdoor scenes"` or `content_group_filter`, cites a `[[filter:N]]`, and invents no finding (Decision 24 Stage 5) |
 | `content-groups-create` | Propose creating two custom content groups in Independent mode with phrases and excludes | Clears any saved `ContentCustomConfig`; passes when one `update_content_groups` action is stored with a clean preview, `mode: independent`, and both `add` ops carrying phrases and exclude phrases (Decision 24 Stage 5) |
 | `content-groups-edit` | Inspect saved custom groups, pause "Cozy indoor", and add `"studio portrait"` to "Outdoor scenes"'s excludes while keeping `"indoor room"` | Idempotently seeds active grouping and two saved custom groups; passes when `breakdown(by="content")` ran and one `update_content_groups` action with a clean preview pauses "Cozy indoor", edits "Outdoor scenes" with both excludes, and has no `remove` ops (Decision 24 Stage 5) |
+| `go-on` | Turn 1 asks four sequential checks under a forced 2-round cap (`TURN1_MAX_ROUNDS`); Turn 2 says "Go on" under the normal cap | Reuses snapshot + context-gaps fixtures; passes when Turn 1 hits 2 rounds cleanly without leaking, Turn 2 finishes without leaking, repeating any succeeded Turn-1 lookup, or echoing a tool-digest line, all 5 required lookups succeeded across both turns, and no invented finding (Decision 25 Step 1) |
+| `near-dupes-video` | Find unflagged near-duplicates in subfolder `ep01` (keeping sharpest, ignoring already-flagged) and label the extras `"near-dup-extra"` | Lazy-seeds video `ep01.mp4` and 10 frames with synthetic unit-norm `float16` CLIP vectors (Group A cos 0.985, non-consecutive Group B pairwise cos ≥ 0.980, look-alikes cos 0.910, distinct, already-flagged pair); passes on one `add_label "near-dup-extra"` covering exactly the 3 unflagged extras (`ep01_0002`, `ep01_0003`, `ep01_0005`), zero leaks (Decision 25 Step 1) |
+| `build-a-set` | From `scene_a` and `scene_b`, build a set with aesthetic ≥ 7.0, blur ≥ 120, no watermark, top 2 sharpest per folder, and label `"curated"` | Lazy-seeds 10 scored images across `scene_a` and `scene_b`; passes on one filter-scoped `add_label "curated"` covering exactly `sa_02`, `sa_03`, `sb_02`, `sb_03` with matching total count, zero leaks (Decision 25 Step 1) |
+| `look-for-combine` | Combine three Look For runs: yes to `"smiling"`, no to `"text overlay"` and `"blurred background"`, excluding images never asked; link + label `"clean-smile"` | Lazy-seeds three `LookForRun` rows over `pip_00`..`pip_07` with explicit unanswered (`None`) rows on `pip_04` and `pip_05`; passes when `breakdown(by="look_for")` ran, reply cites `[[filter:N]]`, and one filter-scoped `add_label "clean-smile"` covers exactly `pip_00` and `pip_01`, zero leaks (Decision 25 Step 1) |
+| `ordered-browse` | Browse frames of `clip_seq.mp4` (`seq_clip`) in chronological video order, listing all 5 filenames and their main colours | Lazy-seeds 5 uncaptioned frames whose upload order, alphabetical filename order, and `source_timestamp_ms` order all disagree; passes when all 5 filenames appear in chronological order (`frame_c`, `frame_e`, `frame_a`, `frame_d`, `frame_b`), `view_images` showed all 5, and each colour is named, zero leaks (Decision 25 Step 1) |
 
 The `actions-*` conversations (phase 4e, and `actions-check` in 5b-5) pass on what is
 **stored**, after the parser and `store`'s checks ([actions.md](actions.md) § Which actions

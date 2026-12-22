@@ -82,10 +82,11 @@ class ToolCtx:
     tool may *query* by (its output goes through the filter whatever the handler does),
     and the chat, whose numbers a tool gives images and filters (`analyst_refs`).
     `images_left` is how many more images this reply may be shown (`VIEW_PER_REPLY`, batch
-    F3); only `view_images` reads it."""
+    F3, or less when the model's context window is tight); only `view_images` reads it."""
     privacy: dict
     chat_id: str
     images_left: int = 0
+    images_window_capped: bool = False
 
 
 # (db, dataset, validated args, the call's context).
@@ -1045,6 +1046,11 @@ async def _view_images(db: AsyncSession, ds: Dataset, args: ViewImagesArgs, ctx:
     through only while every image gate is open, and the loop sends after the results."""
     left = min(VIEW_PER_CALL, ctx.images_left)
     if left <= 0:
+        if ctx.images_window_capped:
+            return _fail(
+                "The model's context window has no room left for more images in this reply. "
+                "Answer from what you have, or start a new chat."
+            )
         return _fail(f"This reply has already been shown {VIEW_PER_REPLY} images, the most one reply may see. "
                      "Answer from what you saw; the user can ask you to look at more in their next message.")
     items: list = []
@@ -1094,16 +1100,24 @@ async def _view_images(db: AsyncSession, ds: Dataset, args: ViewImagesArgs, ctx:
         lead = (f"{got.total} images match {scope}; showing {len(shown)}, {got.order_note}."
                 f"{_paged(args.page, got.pages)}")
         if len(got.ids) > left:
-            lead += (f" This page has {len(got.ids)}, but this reply may be shown only {left} more "
-                     f"(at most {VIEW_PER_REPLY} in one reply).")
+            if ctx.images_window_capped:
+                lead += f" This page has {len(got.ids)}, but only {left} more fit in the model's context window."
+            else:
+                lead += (f" This page has {len(got.ids)}, but this reply may be shown only {left} more "
+                         f"(at most {VIEW_PER_REPLY} in one reply).")
     items.insert(0, ContextItem(
         "numbers", f"{lead} They follow in the next message, each after its number.", own=True))
     for n, image_id, filename in shown:
         items.append(ContextItem("numbers", f"[[image:{n}]]", own=True,
                                  label=base_name(filename or ""), label_category="file_names"))
     if held_ns:
+        why_cap = (
+            "no more fit in the model's context window"
+            if ctx.images_window_capped
+            else f"past the most one reply may see ({VIEW_PER_REPLY})"
+        )
         items.append(ContextItem("numbers", "Not shown: " + ", ".join(f"[[image:{n}]]" for n in held_ns)
-                                 + f", past the most one reply may see ({VIEW_PER_REPLY}).", own=True))
+                                 + f", {why_cap}.", own=True))
     items += [ImageItem(number=n, image_id=image_id) for n, image_id, _name in shown]
     return Outcome(items)
 
@@ -1815,6 +1829,7 @@ def _validation_message(exc: ValidationError) -> str:
 async def run_tool(
     db: AsyncSession, ds: Dataset, name: str, arguments: str, privacy: dict[str, bool],
     max_chars: int | None = None, *, chat_id: str, vision: bool = False, images_left: int = 0,
+    images_window_capped: bool = False,
 ) -> ToolRender:
     """Run one tool call and render its result through the privacy filter, at most
     `max_chars` (the send's `Sizing.tool_result_chars`). Never raises for anything the
@@ -1856,7 +1871,11 @@ async def run_tool(
     except ValidationError as exc:
         return render_tool_result(title, [], privacy, error="Invalid arguments: " + _validation_message(exc))
     try:
-        outcome = await tool.handler(db, ds, args, ToolCtx(privacy=privacy, chat_id=chat_id, images_left=images_left))
+        outcome = await tool.handler(
+            db, ds, args,
+            ToolCtx(privacy=privacy, chat_id=chat_id, images_left=images_left,
+                    images_window_capped=images_window_capped),
+        )
     except Exception:  # noqa: BLE001 — the model gets an error, the log gets the detail
         logger.error("Analyst tool %s failed for dataset %s", name, ds.id, exc_info=True)
         return render_tool_result(title, [], privacy, error="The tool failed inside Crucible; see the log.")

@@ -62,6 +62,7 @@ from backend.schemas.chat import (
 from backend.schemas.health import Finding, HealthReport
 from backend.schemas.openai_provider import default_privacy, provider_is_billed, provider_privacy
 from backend.services import health_service, notes_service
+from backend.services.tool_leak_guard import strip_leaked_tool_calls
 from backend.services.threshold_service import get_thresholds
 from backend.services.dataset_service import (
     _image_validator,
@@ -1045,10 +1046,17 @@ def _history(
     reply's manifest: an argument, not a fifth value, so no caller's unpacking changes.
     """
     now_off = {c for c, on in privacy.items() if not on}
+    # Clean leaked raw tool-call blocks from stored assistant rows before the "has content"
+    # test, so older chats from before Step 2 stay clean without a migration.
+    cleaned = {id(m): strip_leaked_tool_calls(m.content) for m in messages if m.role == "assistant"}
+
+    def clean_content(m: ChatMessage) -> str:
+        return cleaned[id(m)] if m.role == "assistant" else m.content
+
     usable = [
         m for m in messages
         if m.role in ("user", "assistant")
-        and m.content.strip()
+        and clean_content(m).strip()
         and (m.role == "user" or m.status in ("complete", "partial", "cancelled"))
     ]
     withheld_ids = {id(m) for m in usable if m.role == "assistant" and _sent_then(m) & now_off}
@@ -1056,8 +1064,9 @@ def _history(
     def text_of(m: ChatMessage) -> str:
         if id(m) in withheld_ids:
             return WITHHELD_REPLY
+        body = clean_content(m)
         line = (lines or {}).get(m.id)
-        return m.content + "\n\n" + line if line else m.content
+        return body + "\n\n" + line if line else body
 
     kept: list[ChatMessage] = []
     used = 0
@@ -1118,7 +1127,7 @@ async def _attachments(
     with_images = [m for m in rows if m.role == "user" and m.attachments]
     if not with_images and not draft_images:
         return {}, [], ""
-    replies = [m for m in rows if m.role == "assistant" and m.content.strip()
+    replies = [m for m in rows if m.role == "assistant" and strip_leaked_tool_calls(m.content).strip()
                and m.status in ("complete", "partial", "cancelled")]
     answered = max((m.seq for m in replies), default=-1)
     numbers = sorted({n for m in with_images for n in m.attachments if isinstance(n, int)})

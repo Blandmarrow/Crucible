@@ -32,17 +32,17 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-22, branch `feat/analyst-step-1-trials`)
+## Next session (updated 2026-12-22, branch `feat/analyst-step-2-loop-reliability`)
 
 1. **Build decision 25's analyst loop and image-sets plan** ([decision 25](decisions/25-analyst-tool-limits-and-near-duplicates.md);
    plan: [analyst-loop-plan/README.md](analyst-loop-plan/README.md)), 18 steps, about one
-   session and one PR each. Step 0 (plan + doc splits) is on `main`; Step 1 (5 new trial
-   conversations, loop metrics, `--probe-wrapup` finding, and 38-conversation "before"
-   baseline across Qwen 4 35B-A3B Q8, Gemma 4 12B, and Gemini 2.5 Flash) merged as
-   PR #291. **Next is step 2** (branching from `main`): loop reliability — wrap-up notice +
-   `tool_choice="auto"` with single refusal (settled by Step 1's `--probe-wrapup`), stream leak guard covering `<tool_call` and
-   `<|tool_call` / `<|call:` on every round, pre-round window check, and
-   `max(FIRST_TOKEN_S, cfg.timeout_s)`.
+   session and one PR each. Steps 0–1 are on `main`; Step 2 (loop reliability: wrap-up
+   notice + `tool_choice="auto"` single refusal, streaming + history leak guard, pre-round
+   window image cap, per-call round turn-cap safeguard, and `first_token_limit`) is built on
+   `feat/analyst-step-2-loop-reliability`. **Next is step 3** (branching from `main` once
+   Step 2 merges): memory and feedback — one-line tool-call digest under past replies in
+   `_history`, stored reasons for dropped action lines shown under the reply and in next
+   context, and reply-scoped ref resolution.
 2. **Split `docs/dev/gallery/drag-drop.md` or `docs/dev/analyst/action-kinds.md` first** when
    next appending to either (`pending-splits.md`).
 3. **M7's Stage 3 stays open in Now**: dense features for prompt-free subject masks

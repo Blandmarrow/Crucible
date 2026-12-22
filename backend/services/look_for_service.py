@@ -135,11 +135,11 @@ async def preview(db: AsyncSession, scope: LookForScope) -> LookForPreviewOut:
     return LookForPreviewOut(images=images, with_vector=with_vector, clip_available=clip_available())
 
 
-async def _encode(phrase: str) -> np.ndarray | None:
+async def _encode(phrase: str, *, on_cpu: bool = False) -> np.ndarray | None:
     from backend.ml import clip_text
 
     try:
-        return await clip_text.encode_text(phrase)
+        return await clip_text.encode_text(phrase, on_cpu=on_cpu)
     except Exception:  # noqa: BLE001 — no CLIP means an unordered run, never a refusal
         logger.warning("Look for: could not encode %r with CLIP; the run is unordered", phrase, exc_info=True)
         return None
@@ -179,7 +179,10 @@ async def start_run(db: AsyncSession, body: LookForRequest, *, chat_action_id: i
     run_id = str(uuid4())
     text_vec = None
     if clip_available() and any(e is not None and len(e) == VECTOR_BYTES for _, e in rows):
-        text_vec = await _encode(body.phrase)
+        from backend.services.threshold_service import get_thresholds
+
+        on_cpu = bool((await get_thresholds(db)).clip_text_on_cpu)
+        text_vec = await _encode(body.phrase, on_cpu=on_cpu)
     order = await asyncio.get_running_loop().run_in_executor(None, order_rows, rows, text_vec, run_id)
     del rows
 

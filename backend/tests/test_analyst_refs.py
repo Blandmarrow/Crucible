@@ -171,6 +171,11 @@ def test_describe_filter_says_what_it_opens():
     assert describe_filter({"content_group": "g1", "content_typical": "most"}, {},
                            content_groups={"g1": (0, "custom", "Portraits")}) == (
         'most typical 25% of content group "Portraits"')
+    assert describe_filter({"content_group": "g1", "content_typical": "least", "captioned": False}) == (
+        "uncaptioned · least typical 25% of a content group")
+    assert describe_filter({"content_group": "g1", "content_typical": "least", "captioned": False}, {},
+                           content_groups={"g1": (0, "custom", "Portraits")}) == (
+        'uncaptioned · least typical 25% of content group "Portraits"')
     assert describe_filter({"content_group": "g_gone"}, {}, content_groups={}) == "a replaced content group"
 
 

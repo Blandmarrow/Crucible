@@ -59,6 +59,7 @@ export default function AnalystPanel() {
         }
       />
       <ActionSnapshots />
+      <ClipTextOnCpu />
       <ProviderPrivacy />
       <div style={{ fontSize: 12, color: "var(--fg-mute)" }}>
         <strong style={{ color: "var(--fg)" }}>Tip for reasoning models:</strong>{" "}
@@ -315,6 +316,52 @@ function ActionSnapshots() {
           onChange={(e) => save.mutate(e.target.checked)}
         />
         Take a snapshot before each action
+      </label>
+    </section>
+  );
+}
+
+/** Opt-in CPU CLIP text encoding (Decision 24): runs QuickGELU ViT-L/14 text queries on
+ *  CPU so single-GPU setups avoid VRAM contention with a resident local LLM or ComfyUI. */
+function ClipTextOnCpu() {
+  const qc = useQueryClient();
+  const uid = useId();
+  const { data: thresholds } = useQuery({ queryKey: ["settings", "thresholds"], queryFn: settingsApi.getThresholds, staleTime: 60_000 });
+  const [pending, setPending] = useState<boolean | null>(null);
+  const save = useMutation({
+    mutationFn: (on: boolean) => settingsApi.updateThresholds({ clip_text_on_cpu: on }),
+    onSuccess: (data) => {
+      qc.setQueryData(["settings", "thresholds"], data);
+    },
+    onError: (err) => toast.error(apiErrorDetail(err, "Could not save the CPU CLIP setting")),
+    onSettled: () => setPending(null),
+  });
+  const checked = pending ?? thresholds?.clip_text_on_cpu ?? false;
+  return (
+    <section>
+      <h3 style={{ fontSize: 13, fontWeight: 600, margin: "0 0 4px" }}>CLIP text queries on CPU</h3>
+      <p style={{ fontSize: 12, color: "var(--fg-mute)", margin: "0 0 10px" }}>
+        Run CLIP text encoding on CPU (0 VRAM, ~1.7 GB RAM while running, freed when done).
+        Applies to analyst visual search, custom content groups, and Look For.
+        <HelpTip label="About CPU CLIP text queries" title="CLIP text queries on CPU">
+          Turn this on if you run a local LLM or ComfyUI on the same GPU and want CLIP text
+          queries to never use VRAM or trigger model swaps. Text encoding takes a few seconds on
+          CPU and frees its RAM once finished.
+        </HelpTip>
+      </p>
+      <label htmlFor={`${uid}-clip-cpu`} style={{ display: "flex", gap: 6, alignItems: "center", fontSize: 12.5 }}>
+        <input
+          id={`${uid}-clip-cpu`}
+          type="checkbox"
+          checked={checked}
+          disabled={!thresholds || save.isPending}
+          onChange={(e) => {
+            const next = e.target.checked;
+            setPending(next);
+            save.mutate(next);
+          }}
+        />
+        Run CLIP text queries on CPU
       </label>
     </section>
   );

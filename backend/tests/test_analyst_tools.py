@@ -17,6 +17,7 @@ from backend.models import (
     Chat,
     ChatAction,
     ChatMessage,
+    ContentCustomConfig,
     ContentGroup,
     ContentGroupMember,
     ContentGrouping,
@@ -50,13 +51,13 @@ ALL_ON = {c: True for c in PRIVACY_CATEGORIES}
 # Source names and custom licenses are `sources` (PROVSENT, LICSENT); source URLs and
 # attributions are never read by any tool. A subfolder is a file name (SUBSENT), sent by
 # `get_image` only.
-NEVER = ("URLSENT", "ATTRSENT", "PHRASESENT")
+NEVER = ("URLSENT", "ATTRSENT")
 # Each sentinel and the category that alone may carry it.
 SENTINELS = (("identsent", "identity"), ("notesent", "notes"), ("capsent", "captions"),
              ("filesent", "file_names"), ("subsent", "file_names"), ("provsent", "sources"),
              ("licsent", "sources"), ("labsent", "tags"), ("detsent", "tags"), ("promptsent", "prompts"),
-             ("vidsent", "file_names"), ("cgidentsent", "identity"), ("branchsent", "identity"),
-             ("glfsent", "identity"))
+             ("vidsent", "file_names"), ("cgidentsent", "identity"), ("cgpausedsent", "identity"),
+             ("phrasesent", "identity"), ("branchsent", "identity"), ("glfsent", "identity"))
 
 
 def _privacy(on: set[str]) -> dict[str, bool]:
@@ -127,11 +128,17 @@ async def _seed(env) -> tuple[str, str, str, str]:
     await upload_image(env, ds["id"], name="FILESENT_new.png", data=png_bytes((10, 90, 90)))
     second = await _snapshot(env, ds["id"], "IDENTSENT_head")
     # Seed a second branch with an identity sentinel name and a custom content grouping
-    # with an identity sentinel name + raw CLIP phrases that must never reach chat.
+    # + saved config with identity sentinel names and CLIP phrases (gated under identity).
     async with env.Session() as db:
+        import numpy as np
+
         imgs = (await db.execute(
             select(Image).where(Image.dataset_id == ds["id"]).order_by(Image.filename)
         )).scalars().all()
+        for idx, img in enumerate(imgs):
+            v = np.zeros(768, dtype=np.float32)
+            v[idx % 3] = 1.0
+            img.clip_embedding = v.astype(np.float16).tobytes()
         extra_branch = DatasetBranch(dataset_id=ds["id"], name="BRANCHSENT_exp", head_version_id=second)
         db.add(extra_branch)
         grouping = ContentGrouping(
@@ -144,12 +151,34 @@ async def _seed(env) -> tuple[str, str, str, str]:
             grouping_id=grouping.id, index=0, kind="custom", size=3,
             name="CGIDENTSENT_portraits", category="Custom", terms=[],
             phrases=["PHRASESENT_pos"], exclude_phrases=["PHRASESENT_neg"],
+            example_image_ids=[imgs[0].id],
         )
         g_other = ContentGroup(
             grouping_id=grouping.id, index=1, kind="other", size=2,
             name="Other / Unmatched", category="Custom", terms=[],
         )
         db.add_all([g_custom, g_other])
+        db.add(ContentCustomConfig(
+            dataset_id=ds["id"],
+            strictness="balanced",
+            independent=False,
+            groups=[
+                {
+                    "name": "CGIDENTSENT_portraits",
+                    "phrases": ["PHRASESENT_pos"],
+                    "exclude_phrases": ["PHRASESENT_neg"],
+                    "example_image_ids": [imgs[0].id],
+                    "enabled": True,
+                },
+                {
+                    "name": "CGPAUSEDSENT_draft",
+                    "phrases": ["PHRASESENT_paused"],
+                    "exclude_phrases": ["PHRASESENT_pexcl"],
+                    "example_image_ids": [],
+                    "enabled": False,
+                },
+            ],
+        ))
         await db.flush()
         for rank, img in enumerate(imgs[:3]):
             db.add(ContentGroupMember(group_id=g_custom.id, image_id=img.id, cosine=0.9 - rank * 0.1, rank=rank))
@@ -194,9 +223,11 @@ def _calls(first: str, second: str, filtered: str) -> list[tuple[str, dict]]:
         ("count_images", {"filter": {"subfolder": "SUBSENT"}}),
         ("count_images", {"filter": {"labels": ["labsent_LABEL"]}}),
         ("sample_captions", {"filter": {"detection_class": "DETSENT_class"}}),
-        # Part A widened filters gated on tags and sources.
+        # Part A widened filters gated on tags and sources, plus Stage 2 content_group filter.
         ("count_images", {"filter": {"detection_label": "DETSENT"}}),
         ("count_images", {"filter": {"licenses": ["other:LICSENT"]}}),
+        ("count_images", {"filter": {"content_group": "CGIDENTSENT_portraits"}}),
+        ("count_images", {"filter": {"content_group": "Other / Unmatched"}}),
         ("sample_captions", {"limit": 2, "page": 2}),
         # Batch B3's views + Part B's content view + Part C's look_for, scores, duplicates views.
         ("breakdown", {"by": "subfolder"}),
@@ -208,6 +239,8 @@ def _calls(first: str, second: str, filtered: str) -> list[tuple[str, dict]]:
         ("breakdown", {"by": "look_for"}),
         ("breakdown", {"by": "scores"}),
         ("breakdown", {"by": "duplicates"}),
+        # Stage 3: read-only example-only visual search (torch-free, tests file_names gating).
+        ("search_visual", {"example_images": [1], "strictness": "loose"}),
         # Batch F3: run with Images on and every image gate open (`_gated`).
         ("view_images", {}),
         ("view_images", {"images": [4]}),
@@ -263,16 +296,17 @@ def test_each_schema_names_its_models_fields():
             n for n, f in tool.args.model_fields.items() if f.is_required()}, tool.name
         text = json.dumps(tool.parameters)
         assert "anyOf" not in text and '"null"' not in text, tool.name
-    # The model names labels, a detection class and licenses in words; `resolve_filter`
-    # turns them into `label_filter`, `detection_label_exact` and `license_filter`. Nested
-    # `score_filters` and UUID-keyed filters (`source_video_id`, `look_for_*`, `content_*`)
-    # stay off `ToolFilter` — models use `[[filter:N]]` for those.
+    # The model names labels, a detection class, licenses and content groups in words (or
+    # `content_group_filter` by number); `resolve_filter` turns them into `label_filter`,
+    # `detection_label_exact`, `license_filter` and `content_group` IDs. Nested
+    # `score_filters` and UUID-keyed filters (`source_video_id`, `look_for_*`) stay off
+    # `ToolFilter` — models use `[[filter:N]]` for those.
     assert set(TOOLS["sample_captions"].parameters["properties"]["filter"]["properties"]) == (
         set(FilterSpec.model_fields) - {
             "label_filter", "detection_label_exact", "license_filter", "score_filters",
-            "source_video_id", "look_for_run", "look_for_answer", "content_group", "content_typical",
+            "source_video_id", "look_for_run", "look_for_answer",
         }
-        | {"labels", "detection_class", "licenses"})
+        | {"labels", "detection_class", "licenses", "content_group_filter"})
     # The filter's allowed values are the router's, which validates them.
     from backend.routers.images import _ALLOWED_SCORE_FIELDS
 
@@ -287,7 +321,7 @@ def test_each_schema_names_its_models_fields():
 def test_a_tool_is_offered_only_with_its_categories():
     assert [t.name for t in offered(_privacy({"numbers"}))] == [
         "list_snapshots", "get_finding", "count_images", "get_image", "compare_snapshot", "breakdown",
-        "source_stats"]
+        "source_stats", "search_visual"]
     assert [t.name for t in offered(_privacy({"captions"}))] == ["sample_captions"]
     assert [t.name for t in offered(_privacy({"tags"}))] == ["tag_stats"]
     assert offered(_privacy(set())) == []
@@ -374,6 +408,8 @@ def test_no_tool_sends_a_disabled_category(tmp_path):
                         assert out.error and "need tags" in text, (name, sorted(on))
                     elif "licenses" in flt and "sources" not in on:
                         assert out.error and "need sources" in text, (name, sorted(on))
+                    elif "content_group" in flt and flt["content_group"] != "Other / Unmatched" and "identity" not in on:
+                        assert out.error and ("identity" in text or "content group names" in text), (name, sorted(on))
                     elif "file_name" in args and "file_names" not in on:
                         assert out.error and "file names" in text, (name, on)
                     else:
@@ -741,7 +777,7 @@ def test_breakdown_counts_each_view(tmp_path):
             assert await line() == (
                 "Also here: 1 subfolder, 2 labels in use, 1 image with detections, "
                 "2 videos (1 unextracted), 2 video frames, at least 2 generated images, "
-                "content groups (custom, 2 groups, 0% covered, 5 changed since)."
+                "content groups (custom, 2 groups, 100% covered)."
             )
             async with env.Session() as db:
                 third = Label(name="third")
@@ -1068,10 +1104,11 @@ def test_content_breakdown_auto_custom_and_privacy_matrix(tmp_path):
                     continue
                 assert not out.error
                 assert ("CGIDENTSENT_custom" in out.text) == ("identity" in on), sorted(on)
+                assert ("PHRASESENT_match" in out.text) == ("identity" in on), sorted(on)
+                assert ("PHRASESENT_excl" in out.text) == ("identity" in on), sorted(on)
                 assert "Other / Unmatched" in out.text
                 assert "CLIP-estimated custom groups" in out.text and "Other cutoff: strict" in out.text
-                assert "PHRASESENT" not in out.text
-                # Custom name is identity (user's own words), so never inside <dataset-data>.
+                # Custom names and phrases are identity (user's own words), so never inside <dataset-data>.
                 assert DATA_OPEN not in out.text
 
             async with env.Session() as db:
@@ -1551,5 +1588,407 @@ def test_breakdown_and_version_edge_cases(tmp_path):
             cmp_bad = await _run(env, ds["id"], "compare_snapshot",
                                  {"version_id": v1_id, "other_version_id": other_v_id}, ALL_ON)
             assert cmp_bad.error
+
+    run(scenario())
+
+
+def test_content_breakdown_saved_config_toolfilter_and_rank_ordering(tmp_path):
+    """Stage 2 (Decision 24):
+    - breakdown(by='content') reports saved custom drafts (even on 0-image datasets or under
+      active Auto) and paused/edited custom groups under `identity` privacy.
+    - ToolFilter resolves content_group by name (privacy-gated without oracle leakage),
+      'Other / Unmatched', 'Group N', and content_group_filter (combining with other filters
+      even when identity is off), refusing raw UUIDs and conflicting keys.
+    - view_images and sample_captions order content-group filters by rank (asc for default/most,
+      desc for least) and state the rank ordering in their header."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            # 1) 0-image dataset with a saved custom draft still reports the draft in breakdown.
+            empty_ds = await env.create_dataset("empty-cg")
+            async with env.Session() as db:
+                db.add(ContentCustomConfig(
+                    dataset_id=empty_ds["id"],
+                    strictness="strict",
+                    independent=True,
+                    groups=[
+                        {"name": "Portraits", "phrases": ["close-up face"], "exclude_phrases": ["blur"],
+                         "example_image_ids": [], "enabled": True},
+                        {"name": "Landscapes", "phrases": ["mountain"], "exclude_phrases": [],
+                         "example_image_ids": [], "enabled": False},
+                    ],
+                ))
+                await db.commit()
+            empty_on = await _run(env, empty_ds["id"], "breakdown", {"by": "content"}, ALL_ON)
+            assert not empty_on.error
+            assert "Saved custom group draft: 1 enabled group, 1 paused group" in empty_on.text
+            assert "Portraits" in empty_on.text and "close-up face" in empty_on.text and "blur" in empty_on.text
+            assert "Landscapes [paused]" in empty_on.text and "mountain" in empty_on.text
+            assert DATA_OPEN not in empty_on.text
+
+            empty_off = await _run(env, empty_ds["id"], "breakdown", {"by": "content"}, _privacy({"numbers"}))
+            assert not empty_off.error
+            assert "Saved custom group draft: 1 enabled group, 1 paused group" in empty_off.text
+            assert "Portraits" not in empty_off.text and "close-up face" not in empty_off.text
+            assert "Landscapes" not in empty_off.text and empty_off.withheld.get("identity", 0) == 2
+
+            # 2) Seed 8 images with known ranks (0..7) in a custom group + paused saved group.
+            ds = await env.create_dataset("cg-rank")
+            img_ids = []
+            for i in range(8):
+                up = await upload_image(env, ds["id"], name=f"rank_{i}.png", data=png_bytes((10 + i * 20, 40, 80)))
+                img_ids.append(up["id"])
+            async with env.Session() as db:
+                for i, iid in enumerate(img_ids):
+                    img = await db.get(Image, iid)
+                    # Vary caption lengths inversely with rank so rank order != caption-length order.
+                    img.caption_text = f"cap_r{i} " + ("word " * (10 - i)) if i < 6 else ""
+                cg = ContentGrouping(
+                    dataset_id=ds["id"], mode="custom", strictness="balanced",
+                    independent=False, k=2, image_total=8, vector_count=8, seconds=0.02,
+                )
+                db.add(cg)
+                await db.flush()
+                g_main = ContentGroup(
+                    grouping_id=cg.id, index=0, kind="custom", size=6,
+                    name="Close-Ups", category="Custom", terms=[],
+                    phrases=["portrait"], exclude_phrases=["wide shot"],
+                    example_image_ids=[img_ids[0], img_ids[1]],
+                )
+                g_other = ContentGroup(
+                    grouping_id=cg.id, index=1, kind="other", size=2,
+                    name="Other / Unmatched", category="Custom", terms=[],
+                )
+                db.add_all([g_main, g_other])
+                await db.flush()
+                for rank in range(6):
+                    db.add(ContentGroupMember(group_id=g_main.id, image_id=img_ids[rank],
+                                              cosine=1.0 - rank * 0.1, rank=rank))
+                for rank in range(2):
+                    db.add(ContentGroupMember(group_id=g_other.id, image_id=img_ids[6 + rank],
+                                              cosine=0.1 + rank * 0.05, rank=rank))
+                db.add(ContentCustomConfig(
+                    dataset_id=ds["id"],
+                    strictness="balanced",
+                    independent=False,
+                    groups=[
+                        {"name": "Close-Ups", "phrases": ["portrait"], "exclude_phrases": ["wide shot"],
+                         "example_image_ids": [img_ids[0], img_ids[1]], "enabled": True},
+                        {"name": "PausedDraft", "phrases": ["rainy street"], "exclude_phrases": [],
+                         "example_image_ids": [], "enabled": False},
+                    ],
+                ))
+                await db.commit()
+                g_main_id = g_main.id
+
+            # Breakdown lists active definition + paused group under identity, withholds when off.
+            bd = await _run(env, ds["id"], "breakdown", {"by": "content"}, ALL_ON)
+            assert not bd.error
+            assert "phrases: portrait | exclude: wide shot | 2 examples" in bd.text
+            assert "Paused saved group: PausedDraft [paused] — phrases: rainy street" in bd.text
+            main_fnum = int(re.search(r"Close-Ups.*?\[\[filter:(\d+)\]\]", bd.text).group(1))
+
+            # ToolFilter: case-insensitive name match + combined filter (captioned=True).
+            c_name = await _run(env, ds["id"], "count_images",
+                                {"filter": {"content_group": "close-ups", "captioned": True}}, ALL_ON)
+            assert not c_name.error and "6 images match" in c_name.text
+
+            # ToolFilter: raw UUID is refused.
+            c_uuid = await _run(env, ds["id"], "count_images",
+                                {"filter": {"content_group": g_main_id}}, ALL_ON)
+            assert c_uuid.error and "raw content group id" in c_uuid.text.lower()
+
+            # ToolFilter: privacy oracle check — same refusal whether name exists or not when identity is off!
+            no_id = _privacy({"numbers", "tags", "captions"})
+            r_real = await _run(env, ds["id"], "count_images", {"filter": {"content_group": "Close-Ups"}}, no_id)
+            r_fake = await _run(env, ds["id"], "count_images", {"filter": {"content_group": "DoesNotExist"}}, no_id)
+            assert r_real.error and r_fake.error
+            assert r_real.text == r_fake.text
+
+            # ToolFilter: content_group_filter combines with another filter even with identity OFF!
+            c_fnum = await _run(
+                env, ds["id"], "count_images",
+                {"filter": {"content_group_filter": main_fnum, "content_typical": "least", "captioned": True}},
+                _privacy({"numbers"}),
+            )
+            assert not c_fnum.error and "2 images match" in c_fnum.text  # ceil(6/4) == 2 least typical
+            least_fnum = int(re.search(r"\[\[filter:(\d+)\]\]", c_fnum.text).group(1))
+
+            # ToolFilter: "Group 1" and "Other / Unmatched" work under numbers alone.
+            c_g1 = await _run(env, ds["id"], "count_images",
+                              {"filter": {"content_group": "Group 1"}}, _privacy({"numbers"}))
+            assert not c_g1.error and "6 images match" in c_g1.text
+            c_other = await _run(env, ds["id"], "count_images",
+                                 {"filter": {"content_group": "Other / Unmatched"}}, _privacy({"numbers"}))
+            assert not c_other.error and "2 images match" in c_other.text
+
+            # ToolFilter: unknown name when identity is ON returns close matches under identity.
+            c_near = await _run(env, ds["id"], "count_images",
+                                {"filter": {"content_group": "Close-Up"}}, ALL_ON)
+            assert not c_near.error and "No active content group is named" in c_near.text
+            assert "Close-Ups" in c_near.text and "identity" in c_near.categories
+
+            # ToolFilter: combining content_group and content_group_filter is rejected.
+            c_both = await _run(env, ds["id"], "count_images",
+                                {"filter": {"content_group": "Close-Ups", "content_group_filter": main_fnum}}, ALL_ON)
+            assert c_both.error
+
+            # ToolFilter: content_group_filter rejects combined filters (to avoid silently dropping predicates).
+            c_combo_ref = await _run(env, ds["id"], "count_images",
+                                     {"filter": {"content_group_filter": least_fnum, "captioned": False}}, ALL_ON)
+            assert c_combo_ref.error and "already combines other filters" in c_combo_ref.text
+
+            # Rank-ordered sample_captions: default (most typical first) across pages 1 and 2.
+            sc1 = await _run(env, ds["id"], "sample_captions",
+                             {"filter_number": main_fnum, "limit": 3, "page": 1}, ALL_ON)
+            sc2 = await _run(env, ds["id"], "sample_captions",
+                             {"filter_number": main_fnum, "limit": 3, "page": 2}, ALL_ON)
+            assert not sc1.error and "ordered most typical first" in sc1.text
+            assert re.findall(r"cap_r(\d+)", sc1.text) == ["0", "1", "2"]
+            assert re.findall(r"cap_r(\d+)", sc2.text) == ["3", "4", "5"]
+
+            # Rank-ordered sample_captions: content_typical='least' orders least typical (rank 5, 4) first!
+            sc_least = await _run(env, ds["id"], "sample_captions",
+                                  {"filter_number": least_fnum, "limit": 4, "page": 1}, ALL_ON)
+            assert not sc_least.error and "ordered least typical first" in sc_least.text
+            assert re.findall(r"cap_r(\d+)", sc_least.text) == ["5", "4"]
+
+            # Rank-ordered view_images: page 1 returns ranks 0, 1, 2; least filter returns ranks 5, 4.
+            vi_most = await _run(env, ds["id"], "view_images",
+                                 {"filter_number": main_fnum, "limit": 3, "page": 1},
+                                 {**ALL_ON, "images": True}, vision=True)
+            assert not vi_most.error and "ordered most typical first" in vi_most.text
+            assert [img_id for _n, img_id in vi_most.images] == [img_ids[0], img_ids[1], img_ids[2]]
+
+            vi_least = await _run(env, ds["id"], "view_images",
+                                  {"filter_number": least_fnum, "limit": 3, "page": 1},
+                                  {**ALL_ON, "images": True}, vision=True)
+            assert not vi_least.error and "ordered least typical first" in vi_least.text
+            assert [img_id for _n, img_id in vi_least.images] == [img_ids[5], img_ids[4]]
+
+            # Swapping an example in ContentCustomConfig (same count!) is detected as an unapplied edit.
+            async with env.Session() as db:
+                cfg = (await db.execute(
+                    select(ContentCustomConfig).where(ContentCustomConfig.dataset_id == ds["id"])
+                )).scalar_one()
+                cfg.groups = [
+                    {"name": "Close-Ups", "phrases": ["portrait"], "exclude_phrases": ["wide shot"],
+                     "example_image_ids": [img_ids[0], img_ids[2]], "enabled": True},
+                    {"name": "PausedDraft", "phrases": ["rainy street"], "exclude_phrases": [],
+                     "example_image_ids": [], "enabled": False},
+                ]
+                await db.commit()
+            bd_edited = await _run(env, ds["id"], "breakdown", {"by": "content"}, ALL_ON)
+            assert not bd_edited.error and "unapplied edits" in bd_edited.text
+
+            # Replaced content group: content_group_filter reports replacement instead of silent 0.
+            async with env.Session() as db:
+                await db.delete((await db.execute(
+                    select(ContentGrouping).where(ContentGrouping.dataset_id == ds["id"])
+                )).scalar_one())
+                await db.commit()
+            c_replaced = await _run(env, ds["id"], "count_images",
+                                    {"filter": {"content_group_filter": main_fnum}}, _privacy({"numbers"}))
+            assert c_replaced.error and "replaced by a regroup" in c_replaced.text
+
+    run(scenario())
+
+
+def test_search_visual_tool(tmp_path, monkeypatch):
+    """Stage 3 (Decision 24): read-only CLIP visual search via `search_visual`:
+    - phrase + exclude_phrases with mocked `encode_texts` and `clip_text_on_cpu` forwarding
+    - example-only search succeeds without CLIP (`clip_available() == False`)
+    - `filter_number` scoping, external same-dataset `example_images`, and privacy refusal
+    - disjoint top + borderline slices (0, 1, and 4 borderline hits)
+    - clean tool errors on 0 vectors, missing CLIP for phrases, invalid/vectorless examples,
+      empty query, and 1-vector edge case — with zero DB writes to content groups."""
+    import numpy as np
+    from backend.ml import clip_text
+    from backend.services import look_for_service
+
+    def _unit_blob(weights: dict[int, float]) -> bytes:
+        v = np.zeros(768, dtype=np.float32)
+        for ax, w in weights.items():
+            v[ax] = w
+        v /= np.linalg.norm(v)
+        return v.astype(np.float16).tobytes()
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            # 1) Dataset with 0 vectors returns clean tool error (never 500).
+            ds_empty = await env.create_dataset("sv-novec")
+            await upload_image(env, ds_empty["id"], name="novec.png", data=png_bytes((10, 20, 30)))
+            monkeypatch.setattr(look_for_service, "clip_available", lambda: True)
+            no_vec = await _run(env, ds_empty["id"], "search_visual", {"phrases": ["red sky"]}, ALL_ON)
+            assert no_vec.error and "CLIP vector" in no_vec.text
+
+            # 2) Validation: empty phrases + example_images refused.
+            bad_empty = await _run(env, ds_empty["id"], "search_visual", {}, ALL_ON)
+            assert bad_empty.error and "at least one phrase" in bad_empty.text.lower()
+
+            # 3) Main dataset: 14 images — 10 on axis 0 with descending scores, 3 on axis 1
+            #    (distractors so all 10 axis-0 images clear z >= 0.0), and 1 without a vector.
+            ds = await env.create_dataset("sv-main")
+            img_ids = []
+            for i in range(14):
+                up = await upload_image(env, ds["id"], name=f"sv_{i:02d}.png",
+                                        data=png_bytes((20 + i * 15, 50, 90)))
+                img_ids.append(up["id"])
+
+            async with env.Session() as db:
+                for i in range(10):
+                    img = await db.get(Image, img_ids[i])
+                    # Axis 0 dominates, decreasing smoothly from i=0 to i=9 so all 10 beat
+                    # the 3 axis-1 distractors with z > 0 and have distinct ranks.
+                    img.clip_embedding = _unit_blob({0: 1.0 - i * 0.03, 2: 0.05 + i * 0.04})
+                    img.caption_text = "group_a" if i < 6 else "group_b"
+                for d_idx, cap in ((10, "distractor_solo"), (11, "distractor_two"), (12, "distractor_three")):
+                    img_d = await db.get(Image, img_ids[d_idx])
+                    img_d.clip_embedding = _unit_blob({1: 1.0})
+                    img_d.caption_text = cap
+                # img 13: no CLIP vector
+                img13 = await db.get(Image, img_ids[13])
+                img13.clip_embedding = None
+                img13.caption_text = "no_vector"
+                await db.commit()
+
+            # Number all 14 images in this chat (1..14) via _chat helper so we can pass example_images.
+            chat_id = await _chat(env, ds["id"])
+            async with env.Session() as db:
+                nums = await analyst_refs.number_images(db, chat_id, img_ids)
+                await db.commit()
+            assert nums[img_ids[0]] == 1 and nums[img_ids[13]] == 14
+
+            # 3a) Example-only search succeeds even when CLIP is unavailable (zero encode calls).
+            monkeypatch.setattr(look_for_service, "clip_available", lambda: False)
+
+            async def fail_encode(*_a, **_kw):
+                raise AssertionError("Example-only search must not call encode_texts")
+
+            monkeypatch.setattr(clip_text, "encode_texts", fail_encode)
+            ex_only = await _run(
+                env, ds["id"], "search_visual",
+                {"example_images": [1, 14], "strictness": "loose", "limit": 4},
+                ALL_ON,
+            )
+            assert not ex_only.error
+            assert "13 of 14 images" in ex_only.text
+            assert "CLIP-estimated visual match (approximate, not ground truth)" in ex_only.text
+            assert "Skipped example images" in ex_only.text and "[[image:14]]" in ex_only.text
+            # 10 images pass loose cutoff -> 4 top + 4 borderline, disjoint!
+            top_nums = [int(m) for m in re.findall(r"Top #\d+: .*?\[\[image:(\d+)\]\]", ex_only.text)]
+            bord_nums = [int(m) for m in re.findall(r"Borderline #\d+: .*?\[\[image:(\d+)\]\]", ex_only.text)]
+            assert len(top_nums) == 4 and len(bord_nums) == 4
+            assert set(top_nums).isdisjoint(set(bord_nums))
+
+            # Borderline count when limit=9 on 10 matches -> 9 top + 1 borderline.
+            ex_one_b = await _run(
+                env, ds["id"], "search_visual",
+                {"example_images": [1], "strictness": "loose", "limit": 9},
+                ALL_ON,
+            )
+            assert not ex_one_b.error
+            assert len(re.findall(r"Top #\d+:", ex_one_b.text)) == 9
+            assert len(re.findall(r"Borderline #\d+:", ex_one_b.text)) == 1
+
+            # Borderline omitted when limit >= matched count.
+            ex_no_b = await _run(
+                env, ds["id"], "search_visual",
+                {"example_images": [1], "strictness": "loose", "limit": 12},
+                ALL_ON,
+            )
+            assert not ex_no_b.error and "Borderline #" not in ex_no_b.text
+
+            # Missing CLIP for phrase query returns clean tool error.
+            no_clip = await _run(env, ds["id"], "search_visual", {"phrases": ["red dress"]}, ALL_ON)
+            assert no_clip.error and "open_clip" in no_clip.text
+
+            # Vectorless-only example with no phrases returns clean tool error.
+            vec_err = await _run(env, ds["id"], "search_visual", {"example_images": [14]}, ALL_ON)
+            assert vec_err.error and "CLIP vectors" in vec_err.text
+
+            # 3b) Phrase + exclude_phrases with mocked encode_texts + clip_text_on_cpu=True forwarding.
+            seen_calls = []
+
+            async def fake_encode_texts(phrases: list[str], *, on_cpu: bool = False) -> np.ndarray:
+                seen_calls.append((list(phrases), on_cpu))
+                vecs = []
+                for p in phrases:
+                    v = np.zeros(768, dtype=np.float32)
+                    v[0 if p == "hero" else 1] = 1.0
+                    vecs.append(v)
+                return np.stack(vecs)
+
+            monkeypatch.setattr(look_for_service, "clip_available", lambda: True)
+            monkeypatch.setattr(clip_text, "encode_texts", fake_encode_texts)
+            await env.client.patch(f"{API}/settings/thresholds", json={"clip_text_on_cpu": True})
+
+            ph_out = await _run(
+                env, ds["id"], "search_visual",
+                {"phrases": ["hero"], "exclude_phrases": ["villain"], "strictness": "balanced", "limit": 5},
+                _privacy({"numbers"}),
+            )
+            assert not ph_out.error
+            assert seen_calls == [(["hero", "villain"], True)]
+            # With file_names off, filenames are never shown and no data block is emitted.
+            assert "sv_00.png" not in ph_out.text and DATA_OPEN not in ph_out.text
+
+            # 3c) filter_number scoping + external same-dataset example_images + privacy refusal.
+            # Number a filter matching only "group_b" (imgs 6..9, 4 images); example [1] is in "group_a"!
+            f_res = await _run(env, ds["id"], "count_images", {"filter": {"search": "group_b"}}, ALL_ON)
+            assert not f_res.error
+            fnum = int(re.search(r"\[\[filter:(\d+)\]\]", f_res.text).group(1))
+
+            # Privacy refusal: search filter refused when captions is off.
+            refused = await _run(
+                env, ds["id"], "search_visual",
+                {"example_images": [1], "filter_number": fnum, "strictness": "loose"},
+                _privacy({"numbers", "file_names"}),
+            )
+            assert refused.error and "no longer shares both" in refused.text.lower()
+
+            # With captions + file_names on, external example [1] (outside filter_number) works!
+            scoped = await _run(
+                env, ds["id"], "search_visual",
+                {"example_images": [1], "filter_number": fnum, "strictness": "loose", "limit": 10},
+                ALL_ON,
+            )
+            assert not scoped.error
+            assert f"[[filter:{fnum}]] (4 of 4 images" in scoped.text
+            # Returned image numbers must be strictly from group_b (7..10), never the external example 1!
+            returned_nums = [int(m) for m in re.findall(r"Top #\d+: .*?\[\[image:(\d+)\]\]", scoped.text)]
+            assert returned_nums and set(returned_nums) <= {7, 8, 9, 10}
+
+            # 3d) Single-vector candidate under balanced strictness -> 0 matches with helpful note.
+            f_one = await _run(env, ds["id"], "count_images", {"filter": {"search": "distractor_solo"}}, ALL_ON)
+            fnum_one = int(re.search(r"\[\[filter:(\d+)\]\]", f_one.text).group(1))
+            one_res = await _run(
+                env, ds["id"], "search_visual",
+                {"phrases": ["hero"], "filter_number": fnum_one, "strictness": "balanced"},
+                ALL_ON,
+            )
+            assert not one_res.error and "0 matches" in one_res.text and "Only 1 candidate" in one_res.text
+
+            # 3e) Nonexistent example ref formatted plainly (not as a broken [[image:9999]] chip),
+            #     and raw CLIP exception details are logged locally and never leaked to the LLM.
+            ex_missing = await _run(
+                env, ds["id"], "search_visual",
+                {"example_images": [1, 9999], "strictness": "loose", "limit": 4},
+                ALL_ON,
+            )
+            assert not ex_missing.error
+            assert "image 9999" in ex_missing.text and "[[image:9999]]" not in ex_missing.text
+
+            async def boom_encode(*_a, **_kw):
+                raise RuntimeError("secret path C:\\Users\\Alice\\.cache\\hf\\weights.bin")
+
+            monkeypatch.setattr(clip_text, "encode_texts", boom_encode)
+            err_out = await _run(env, ds["id"], "search_visual", {"phrases": ["hero"]}, ALL_ON)
+            assert err_out.error and "RuntimeError" in err_out.text
+            assert "Alice" not in err_out.text and "weights.bin" not in err_out.text
+
+            # Confirm read-only invariant: zero rows written to content_custom_configs or content_groupings.
+            async with env.Session() as db:
+                assert (await db.scalar(select(ContentCustomConfig).where(ContentCustomConfig.dataset_id == ds["id"]))) is None
+                assert (await db.scalar(select(ContentGrouping).where(ContentGrouping.dataset_id == ds["id"]))) is None
 
     run(scenario())

@@ -46,6 +46,9 @@ class ThresholdSettings(Base):
     # of 2026-12-10). Read and pinned at confirm by analyst_actions._snapshot_plan;
     # `delete_duplicate_copies` snapshots whatever it says.
     analyst_snapshot_before_action: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="1")
+    # Opt-in CPU CLIP text encoding (Decision 24): runs QuickGELU ViT-L/14 text queries on
+    # CPU (0 VRAM, never touches CUDA) across visual search, custom content groups, and Look For.
+    clip_text_on_cpu: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="0")
     # Not a setting: the ComfyUI parser version the startup metadata sweep last finished
     # at (services/generation_metadata_sweep.py). The sweep reads every ComfyUI row's JSON,
     # ~55 KB each, so it runs once per parser version rather than on every launch.

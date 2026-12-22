@@ -27,6 +27,7 @@ import difflib
 import json
 import logging
 import random
+import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from types import SimpleNamespace
@@ -266,10 +267,13 @@ class ToolFilter(FilterSpec):
     """A `FilterSpec` as a model may send it: flat, bounded numbers and capped strings, so
     a wild value is an error for the model, never an overflow in SQLite.
 
-    Labels go by name (`labels`), a detection class as `detection_class`, and licenses as
-    `licenses`; `resolve_filter` turns them into `label_filter`, `detection_label_exact`
-    and `license_filter`. Nested `score_filters` and UUID-keyed filters (`source_video_id`,
-    `look_for_run`, `content_group`) stay off `ToolFilter` — models use `[[filter:N]]`."""
+    Labels go by name (`labels`), a detection class as `detection_class`, licenses as
+    `licenses`, and active content groups by name (`content_group`) or a `[[filter:N]]`
+    number from `breakdown(by="content")` (`content_group_filter`), with optional
+    `content_typical` (`"most"` / `"least"`); `resolve_filter` turns them into
+    `label_filter`, `detection_label_exact`, `license_filter`, and `content_group` IDs.
+    Nested `score_filters` and UUID-keyed filters (`source_video_id`, `look_for_run`)
+    stay off `ToolFilter` — models use `[[filter:N]]`."""
     search: str | None = Field(default=None, min_length=1, max_length=200)
     # 500, the gallery link's own cap (`filterLink.ts`), so every stored filter opens.
     subfolder: str | None = Field(default=None, max_length=500)
@@ -278,6 +282,9 @@ class ToolFilter(FilterSpec):
     detection_class: str | None = Field(default=None, min_length=1, max_length=256)
     licenses: list[Annotated[str, Field(min_length=1, max_length=120)]] | None = Field(
         default=None, min_length=1, max_length=LABELS_MAX)
+    content_group: str | None = Field(default=None, min_length=1, max_length=120)
+    content_group_filter: int | None = Field(default=None, ge=1, le=IMAGE_NUMBER_MAX)
+    content_typical: Literal["most", "least"] | None = None
     caption_tokens_min: int | None = Field(default=None, ge=0, le=_BIG)
     caption_tokens_max: int | None = Field(default=None, ge=1, le=_BIG)
     caption_words_min: int | None = Field(default=None, ge=0, le=_BIG)
@@ -307,11 +314,19 @@ class ToolFilter(FilterSpec):
     @classmethod
     def _reject_disallowed_keys(cls, data):
         if isinstance(data, dict):
-            if data.get("content_group") is not None or data.get("content_typical") is not None:
-                raise ValueError("content groups are not offered directly in ToolFilter; use a filter number")
             if data.get("look_for_run") is not None or data.get("look_for_answer") is not None:
                 raise ValueError("a look-for run's images are named by their filter number")
         return data
+
+    @model_validator(mode="after")
+    def _check_spec(self):
+        if self.content_group is not None and not self.content_group.strip():
+            raise ValueError("content_group cannot be blank")
+        if self.content_group is not None and self.content_group_filter is not None:
+            raise ValueError("give content_group or content_group_filter, not both")
+        if self.content_typical is not None and not (self.content_group or self.content_group_filter):
+            raise ValueError("content_typical requires content_group or content_group_filter")
+        return self
 
     @model_validator(mode="after")
     def _score_rules(self):
@@ -348,9 +363,6 @@ class ToolFilter(FilterSpec):
         # the run's id (batch G).
         if self.look_for_run is not None or self.look_for_answer is not None:
             raise ValueError("a look-for run's images are named by their filter number")
-        # Content groups are named by filter number, never by raw group id.
-        if self.content_group is not None or self.content_typical is not None:
-            raise ValueError("content groups are not offered directly in ToolFilter; use a filter number")
         return self
 
 
@@ -369,6 +381,23 @@ class SampleCaptionsArgs(_Args):
         if sum(x is not None for x in (self.finding_id, self.filter, self.filter_number)) > 1:
             raise ValueError("give at most one of finding_id, filter, or filter_number")
         return self
+
+
+_GROUP_NUM_RE = re.compile(r"^group\s+(\d+)$", re.IGNORECASE)
+_UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE)
+
+
+def _is_constant_content_group(name: str) -> bool:
+    folded = name.strip().casefold()
+    return folded == "other / unmatched" or bool(_GROUP_NUM_RE.fullmatch(folded))
+
+
+def _group_privacy_category(kind: str, category: str | None, name: str | None) -> str:
+    if kind == "other" or not name:
+        return "numbers"
+    if kind == "custom":
+        return "identity"
+    return "tags" if category == "Tags" else "captions"
 
 
 def _filter_refusal(spec: ToolFilter | None, privacy: dict) -> str | None:
@@ -393,6 +422,11 @@ def _filter_refusal(spec: ToolFilter | None, privacy: dict) -> str | None:
     if spec.licenses is not None and not privacy.get("sources"):
         if any(_normalize_license_entry(x) not in licenses.LICENSE_IDS for x in spec.licenses):
             return "custom licenses need sources, which this chat does not share. Use vocabulary license ids or other filters."
+    if spec.content_group is not None and not _is_constant_content_group(spec.content_group):
+        if not (privacy.get("identity") or privacy.get("tags") or privacy.get("captions")):
+            return ("Filtering by a content group name needs Identity (for custom groups) or Tags/Captions "
+                    "(for auto groups). Use content_group_filter with a [[filter:N]] number from "
+                    "breakdown(by='content'), 'Group N', or 'Other / Unmatched' instead.")
     return None
 
 
@@ -419,19 +453,28 @@ def _stored_refusal(stored: dict, privacy: dict) -> str | None:
 
 
 async def resolve_filter(
-    db: AsyncSession, spec: ToolFilter | None,
+    db: AsyncSession,
+    spec: ToolFilter | None,
+    *,
+    dataset_id: str | None = None,
+    chat_id: str | None = None,
+    privacy: dict | None = None,
 ) -> tuple[FilterSpec | None, Outcome | None]:
     """The model's filter as a `FilterSpec` the filter builder takes: label names to ids,
     the detection class to `detection_label_exact`, licenses to canonical `license_filter`,
-    format normalized, and the subfolder normalized as stored folders are
+    content-group name or `content_group_filter` to active `content_group` id, format
+    normalized, and the subfolder normalized as stored folders are
     (`utils._subfolder_parts`). Returns (spec, None), or (None, the outcome to answer
     with instead). Call after `_filter_refusal`, so the categories an answer carries are
     ones the chat shares."""
-    from backend.models import Label
+    from backend.models import ContentGroup, ContentGrouping, Label
 
     if spec is None:
         return None, None
-    values = spec.model_dump(exclude_none=True, exclude={"labels", "detection_class", "licenses"})
+    values = spec.model_dump(
+        exclude_none=True,
+        exclude={"labels", "detection_class", "licenses", "content_group_filter"},
+    )
     if spec.subfolder is not None:
         parts = _subfolder_parts(spec.subfolder)
         if ".." in parts:
@@ -478,6 +521,131 @@ async def resolve_filter(
         if not cleaned:
             return None, _fail("The filter was refused: licenses cannot be blank.")
         values["license_filter"] = json.dumps(cleaned, separators=(",", ":"))
+    if spec.content_group_filter is not None:
+        if not chat_id:
+            return None, _fail("Cannot resolve content_group_filter without a chat context.")
+        stored = await analyst_refs.resolve_filter(db, chat_id, spec.content_group_filter)
+        if stored is None:
+            return None, _fail(
+                f"This chat has no filter {spec.content_group_filter}. "
+                "Use a [[filter:N]] number from breakdown(by='content')."
+            )
+        refusal = _stored_refusal(stored, privacy or {})
+        if refusal:
+            return None, _fail(refusal)
+        cg_id = stored.get("content_group")
+        if not cg_id:
+            return None, _fail(
+                f"[[filter:{spec.content_group_filter}]] is not a content-group filter. "
+                "Use a [[filter:N]] number from breakdown(by='content')."
+            )
+        extra_keys = set(stored) - {"content_group"}
+        if extra_keys:
+            return None, _fail(
+                f"[[filter:{spec.content_group_filter}]] already combines other filters; pass a "
+                "content-group [[filter:N]] from breakdown(by='content') and put the other filter "
+                "fields directly in filter."
+            )
+        if dataset_id:
+            live = await db.scalar(
+                select(ContentGroup.id)
+                .join(ContentGrouping, ContentGrouping.id == ContentGroup.grouping_id)
+                .where(ContentGroup.id == str(cg_id), ContentGrouping.dataset_id == dataset_id)
+                .limit(1)
+            )
+            if live is None:
+                return None, _fail(
+                    f"[[filter:{spec.content_group_filter}]] refers to a content group that was "
+                    "replaced by a regroup; call breakdown(by='content') to get current filter numbers."
+                )
+        values["content_group"] = str(cg_id)
+    elif spec.content_group is not None:
+        raw = spec.content_group.strip()
+        if _UUID_RE.fullmatch(raw):
+            return None, _fail(
+                "Do not pass a raw content group ID; use the group's name, 'Other / Unmatched', "
+                "'Group N', or content_group_filter with a [[filter:N]] number from breakdown(by='content')."
+            )
+        if not dataset_id:
+            return None, _fail("Cannot resolve content_group without a dataset.")
+        grouping = (await db.execute(
+            select(ContentGrouping).where(ContentGrouping.dataset_id == dataset_id)
+        )).scalar_one_or_none()
+        if grouping is None:
+            return None, _fail("This dataset has no active content grouping yet.")
+        active_groups = list((await db.execute(
+            select(ContentGroup)
+            .where(ContentGroup.grouping_id == grouping.id)
+            .order_by(ContentGroup.index)
+        )).scalars().all())
+        if not active_groups:
+            return None, _fail("This dataset has no active content grouping yet.")
+        priv = privacy or {}
+        folded = raw.casefold()
+        matched_group = None
+        if folded == "other / unmatched":
+            matched_group = next((g for g in active_groups if (g.kind or "auto") == "other"), None)
+            if matched_group is None:
+                return None, _fail("The active content grouping has no 'Other / Unmatched' group.")
+        else:
+            visible_matches = [
+                g for g in active_groups
+                if g.name
+                and priv.get(_group_privacy_category(g.kind or "auto", g.category, g.name))
+                and g.name.strip().casefold() == folded
+            ]
+            if len(visible_matches) > 1:
+                return None, _fail(
+                    f"More than one active content group is named {raw!r}; use 'Group N' or "
+                    "content_group_filter with a [[filter:N]] number from breakdown(by='content')."
+                )
+            if len(visible_matches) == 1:
+                matched_group = visible_matches[0]
+            if matched_group is None:
+                m = _GROUP_NUM_RE.fullmatch(folded)
+                if m:
+                    want_idx = int(m.group(1)) - 1
+                    matched_group = next(
+                        (g for g in active_groups if g.index == want_idx and (g.kind or "auto") != "other"),
+                        None,
+                    )
+                    if matched_group is None:
+                        return None, _fail(
+                            f"No active content group matches {raw!r}. "
+                            "Call breakdown(by='content') to see active groups."
+                        )
+        if matched_group is None:
+            hidden_cats = sorted({
+                _group_privacy_category(g.kind or "auto", g.category, g.name)
+                for g in active_groups
+                if g.name and not priv.get(_group_privacy_category(g.kind or "auto", g.category, g.name))
+            })
+            if hidden_cats:
+                return None, _fail(
+                    "Content group names are not shared in this chat ("
+                    + ", ".join(hidden_cats)
+                    + " is off). Use content_group_filter with a [[filter:N]] number from "
+                    "breakdown(by='content'), 'Group N', or 'Other / Unmatched' instead."
+                )
+            named_groups = [
+                (g.name, _group_privacy_category(g.kind or "auto", g.category, g.name))
+                for g in active_groups if g.name
+            ]
+            names = list(dict.fromkeys(n for n, _ in named_groups))
+            cat_by_name = {n: c for n, c in named_groups}
+            near = difflib.get_close_matches(raw, names, n=3, cutoff=0.4)
+            if not near:
+                near = names[:8]
+            items = [ContextItem(
+                "numbers",
+                f"No active content group is named {raw!r}. "
+                'Call breakdown(by="content") to see active groups.',
+            )]
+            if near:
+                items.append(ContextItem("numbers", "Active group names you may use:", own=True))
+                items += [ContextItem(cat_by_name[n], n) for n in near]
+            return None, Outcome(items)
+        values["content_group"] = matched_group.id
     return FilterSpec(**values), None
 
 
@@ -529,19 +697,22 @@ async def _finding_spec(db: AsyncSession, ds: Dataset, finding_id: str) -> tuple
 class _Page:
     total: int  # how many images match
     pages: int
-    ids: list[str]  # the page's image ids, shortest caption first
+    ids: list[str]  # the page's image ids, shortest caption first or rank-ordered
+    order_note: str = "spread across caption lengths"
 
 
 async def _sample_page(
     db: AsyncSession, ds: Dataset, spec: FilterSpec | None, scope: str, limit: int, page: int,
 ) -> "_Page | Outcome":
-    """One page of a fixed sample of the images `spec` selects (`stratified_page`),
-    or the outcome to answer with instead: no match, a page past the end, a filter the
-    builder refuses. The same call gives the same images. `sample_captions` and
-    `view_images` share it."""
+    """One page of images `spec` selects: ordered by `content_group_rank` when `spec`
+    carries `content_group` (most typical first by default, least typical first when
+    `content_typical == 'least'`), or a fixed stratified sample across caption lengths
+    otherwise. Returns `_Page` or an `Outcome` (no match, page past end, refused filter)."""
     from fastapi import HTTPException
+    from sqlalchemy import literal_column
 
     from backend.routers.images import _apply_image_filters
+    from backend.services import content_groups_service
 
     params, spec_values = await _filter_params(ds, spec)
     if params is None:
@@ -551,6 +722,25 @@ async def _sample_page(
         if not n:
             return Outcome([ContextItem("numbers", f"No images match {scope}.", own=True)])
         k = min(limit, n)
+        if spec is not None and spec.content_group:
+            pages = (n + k - 1) // k
+            if page > pages:
+                return _fail(f"{n} images match {scope}, {pages} page{'s' if pages != 1 else ''} of {k}; "
+                             f"page {page} is past the end.")
+            descending = spec.content_typical == "least"
+            rank_col = content_groups_service.rank_subquery(spec.content_group)
+            rowid_col = literal_column("images.rowid")
+            direction = rank_col.desc() if descending else rank_col.asc()
+            tie = rowid_col.desc() if descending else rowid_col.asc()
+            q = (
+                _apply_image_filters(select(Image.id), params)
+                .order_by(direction.nulls_last(), tie)
+                .offset((page - 1) * k)
+                .limit(k)
+            )
+            ids = list((await db.scalars(q)).all())
+            note = "ordered least typical first" if descending else "ordered most typical first"
+            return _Page(total=n, pages=pages, ids=ids, order_note=note)
         # `k` is in the seed, as the strata depend on it: a page is the same page only
         # for the same limit, which the tool's description asks the model to keep.
         picks, pages = stratified_page(n, k, page, f"{ds.id}:{k}:{json.dumps(spec_values, sort_keys=True)}")
@@ -596,7 +786,7 @@ async def _sample_captions(db: AsyncSession, ds: Dataset, args: SampleCaptionsAr
         refusal = _filter_refusal(spec, ctx.privacy)
         if refusal:
             return _fail(refusal)
-        spec, instead = await resolve_filter(db, spec)
+        spec, instead = await resolve_filter(db, spec, dataset_id=ds.id, chat_id=ctx.chat_id, privacy=ctx.privacy)
         if instead is not None:
             return instead
     got = await _sample_page(db, ds, spec, scope, args.limit, args.page)
@@ -608,7 +798,7 @@ async def _sample_captions(db: AsyncSession, ds: Dataset, args: SampleCaptionsAr
         key=lambda r: order[r[0]])
     numbers = await analyst_refs.number_images(db, ctx.chat_id, [r[0] for r in found])
     items = [ContextItem(
-        "numbers", f"{got.total} images match {scope}; {len(found)} sampled, spread across caption lengths."
+        "numbers", f"{got.total} images match {scope}; {len(found)} sampled, {got.order_note}."
                    f"{_paged(args.page, got.pages)}",
         own=True)]
     for image_id, filename, caption in found:
@@ -633,7 +823,7 @@ async def _count_images(db: AsyncSession, ds: Dataset, args: CountImagesArgs, ct
     refusal = _filter_refusal(args.filter, ctx.privacy)
     if refusal:
         return _fail(refusal)
-    spec, instead = await resolve_filter(db, args.filter)
+    spec, instead = await resolve_filter(db, args.filter, dataset_id=ds.id, chat_id=ctx.chat_id, privacy=ctx.privacy)
     if instead is not None:
         return instead
     params, spec_values = await _filter_params(ds, spec)
@@ -901,7 +1091,7 @@ async def _view_images(db: AsyncSession, ds: Dataset, args: ViewImagesArgs, ctx:
         numbers = await analyst_refs.number_images(db, ctx.chat_id, got.ids[:left])
         shown = [(numbers[i], i, names.get(i)) for i in got.ids[:left]]
         held_ns = []
-        lead = (f"{got.total} images match {scope}; showing {len(shown)}, spread across caption lengths."
+        lead = (f"{got.total} images match {scope}; showing {len(shown)}, {got.order_note}."
                 f"{_paged(args.page, got.pages)}")
         if len(got.ids) > left:
             lead += (f" This page has {len(got.ids)}, but this reply may be shown only {left} more "
@@ -1138,6 +1328,196 @@ async def _breakdown(db: AsyncSession, ds: Dataset, args: BreakdownArgs, ctx: To
     return Outcome(await analyst_breakdown.breakdown(db, ds, args.by, limit, chat_id=ctx.chat_id))
 
 
+# --- search_visual -----------------------------------------------------------------
+
+SEARCH_VISUAL_PHRASES_MAX = 20
+SEARCH_VISUAL_PHRASE_CHARS = 120
+SEARCH_VISUAL_EXAMPLES_MAX = 20
+SEARCH_VISUAL_LIMIT_MAX = 30
+SEARCH_VISUAL_BORDERLINE_MAX = 4
+
+
+def _clean_search_phrases(raw: list[str], field_name: str) -> list[str]:
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for p in raw:
+        s = p.strip()
+        if not s:
+            raise ValueError(f"{field_name} cannot contain blank phrases")
+        if len(s) > SEARCH_VISUAL_PHRASE_CHARS:
+            raise ValueError(f"{field_name} items must be at most {SEARCH_VISUAL_PHRASE_CHARS} characters")
+        if s not in seen:
+            seen.add(s)
+            cleaned.append(s)
+    return cleaned
+
+
+class SearchVisualArgs(_Args):
+    phrases: list[Annotated[str, Field(min_length=1, max_length=SEARCH_VISUAL_PHRASE_CHARS)]] = Field(
+        default_factory=list, max_length=SEARCH_VISUAL_PHRASES_MAX)
+    exclude_phrases: list[Annotated[str, Field(min_length=1, max_length=SEARCH_VISUAL_PHRASE_CHARS)]] = Field(
+        default_factory=list, max_length=SEARCH_VISUAL_PHRASES_MAX)
+    example_images: list[Annotated[int, Field(ge=1, le=IMAGE_NUMBER_MAX)]] = Field(
+        default_factory=list, max_length=SEARCH_VISUAL_EXAMPLES_MAX)
+    strictness: Literal["loose", "balanced", "strict"] = "balanced"
+    filter_number: int | None = Field(default=None, ge=1, le=IMAGE_NUMBER_MAX)
+    limit: int = Field(default=12, ge=1, le=SEARCH_VISUAL_LIMIT_MAX)
+
+    @model_validator(mode="after")
+    def _validate_query(self):
+        self.phrases = _clean_search_phrases(self.phrases, "phrases")
+        self.exclude_phrases = _clean_search_phrases(self.exclude_phrases, "exclude_phrases")
+        self.example_images = list(dict.fromkeys(self.example_images))
+        if not self.phrases and not self.example_images:
+            raise ValueError("provide at least one phrase or example_images number")
+        return self
+
+
+async def _search_visual(db: AsyncSession, ds: Dataset, args: SearchVisualArgs, ctx: ToolCtx) -> Outcome:
+    """Read-only ad-hoc CLIP visual search over stored vectors (`independent=True`,
+    single query) without modifying saved content groups or active groupings."""
+    from fastapi import HTTPException
+
+    from backend.services import content_groups_service
+    from backend.services.threshold_service import get_thresholds
+
+    filter_params = None
+    scope_desc = "this dataset"
+    if args.filter_number is not None:
+        stored = await analyst_refs.resolve_filter(db, ctx.chat_id, args.filter_number)
+        if stored is None:
+            return _fail(
+                f"This chat has no filter {args.filter_number}. "
+                "Use a [[filter:N]] number from this chat."
+            )
+        refusal = _stored_refusal(stored, ctx.privacy)
+        if refusal:
+            return _fail(refusal)
+        spec = FilterSpec(**stored)
+        filter_params, err = await _filter_params(ds, spec)
+        if filter_params is None:
+            return _fail(err)
+        scope_desc = f"[[filter:{args.filter_number}]]"
+
+    resolved_examples: list[tuple[int, str]] = []
+    missing_nums: list[int] = []
+    num_by_id: dict[str, int] = {}
+    if args.example_images:
+        resolved_examples = await analyst_refs.resolve_images(db, ctx.chat_id, ds.id, args.example_images)
+        found_nums = {n for n, _ in resolved_examples}
+        missing_nums = [n for n in args.example_images if n not in found_nums]
+        num_by_id = {iid: n for n, iid in resolved_examples}
+        if not args.phrases and not resolved_examples:
+            return _fail(
+                "None of the provided example_images exist in this dataset for this chat, "
+                "and no search phrases were given."
+            )
+
+    on_cpu = bool((await get_thresholds(db)).clip_text_on_cpu)
+    try:
+        res = await content_groups_service.search_visual(
+            db,
+            ds.id,
+            phrases=args.phrases,
+            exclude_phrases=args.exclude_phrases,
+            example_image_ids=[iid for _, iid in resolved_examples],
+            strictness=args.strictness,
+            filter_params=filter_params,
+            on_cpu=on_cpu,
+        )
+    except HTTPException as exc:
+        return _fail(f"The filter was refused: {exc.detail}")
+
+    if res.error:
+        return _fail(res.error)
+
+    pct = round(100 * res.with_vector / res.total_candidates) if res.total_candidates else 0
+    matched_n = len(res.matches)
+    items: list[ContextItem] = [
+        ContextItem(
+            "numbers",
+            f"Visual search over {scope_desc} ({res.with_vector} of {res.total_candidates} images "
+            f"[{pct}%] have CLIP vectors): {matched_n} match{'es' if matched_n != 1 else ''} at "
+            f"strictness={res.strictness}. CLIP-estimated visual match (approximate, not ground truth).",
+            own=True,
+        ),
+    ]
+
+    skipped_labels = [
+        *[f"image {n}" for n in missing_nums],
+        *[f"[[image:{num_by_id[eid]}]]" for eid in res.skipped_example_ids if eid in num_by_id],
+    ]
+    if skipped_labels:
+        items.append(ContextItem(
+            "numbers",
+            f"Skipped example images (missing, deleted, or without CLIP vectors): {', '.join(skipped_labels)}.",
+            own=True,
+        ))
+
+    if matched_n == 0:
+        extra = (
+            " Only 1 candidate has a CLIP vector, so z-scores are 0.0 (only strictness='loose' matches)."
+            if res.with_vector == 1 and res.strictness != "loose"
+            else ""
+        )
+        items.append(ContextItem(
+            "numbers",
+            f"No images passed the {res.strictness} cutoff. Try strictness='loose', broader phrases, "
+            f"or different example_images.{extra}",
+            own=True,
+        ))
+        return Outcome(items)
+
+    top = res.matches[:args.limit]
+    rest = res.matches[args.limit:]
+    borderline = rest[-SEARCH_VISUAL_BORDERLINE_MAX:] if rest else []
+
+    shown_ids = [img_id for img_id, _ in top + borderline]
+    numbers = await analyst_refs.number_images(db, ctx.chat_id, shown_ids)
+    names = {
+        row_id: fname
+        for row_id, fname in (await db.execute(
+            select(Image.id, Image.filename).where(Image.id.in_(shown_ids))
+        )).all()
+    }
+
+    items.append(ContextItem(
+        "numbers",
+        f"Top {len(top)} match{'es' if len(top) != 1 else ''} (highest CLIP z-score first; "
+        "use view_images on [[image:N]] to visually verify):",
+        own=True,
+    ))
+    for rank, (img_id, score) in enumerate(top, start=1):
+        items.append(ContextItem(
+            "numbers",
+            f"[[image:{numbers[img_id]}]] (score {score:+.2f})",
+            own=True,
+            label=base_name(names.get(img_id) or ""),
+            label_category="file_names",
+            prefix=f"Top #{rank}: ",
+        ))
+
+    if borderline:
+        start_rank = matched_n - len(borderline) + 1
+        items.append(ContextItem(
+            "numbers",
+            f"Borderline matches (lowest {len(borderline)} scores still above {res.strictness} cutoff; "
+            "inspect with view_images to check threshold accuracy):",
+            own=True,
+        ))
+        for offset, (img_id, score) in enumerate(borderline):
+            items.append(ContextItem(
+                "numbers",
+                f"[[image:{numbers[img_id]}]] (score {score:+.2f})",
+                own=True,
+                label=base_name(names.get(img_id) or ""),
+                label_category="file_names",
+                prefix=f"Borderline #{start_rank + offset}: ",
+            ))
+
+    return Outcome(items)
+
+
 # --- The registry ------------------------------------------------------------------
 
 _LIMIT = {"type": "integer", "minimum": 1}
@@ -1219,6 +1599,15 @@ _FILTER_SCHEMA = _object({
                                      "not match the image; unchecked = never checked; stale = the "
                                      "caption or image changed since its check; needs_check = "
                                      "unchecked or stale. Captioned images only."},
+    "content_group": {"type": "string", "minLength": 1, "maxLength": 120,
+                      "description": "Active content group by name (case-insensitive), 'Other / Unmatched', "
+                                     "or 'Group N' (never a raw group ID)."},
+    "content_group_filter": {"type": "integer", "minimum": 1, "maximum": IMAGE_NUMBER_MAX,
+                             "description": "A [[filter:N]] number from breakdown(by='content') to combine "
+                                            "that content group with other filters (works even when Identity is off)."},
+    "content_typical": {"type": "string", "enum": ["most", "least"],
+                        "description": "With content_group or content_group_filter: restrict to the most or "
+                                       "least typical 25% of that group."},
 })
 
 TOOLS: dict[str, Tool] = {t.name: t for t in (
@@ -1242,9 +1631,10 @@ TOOLS: dict[str, Tool] = {t.name: t for t in (
     ),
     Tool(
         name="sample_captions",
-        description="Read the captions of up to 20 images, spread across caption lengths: the images a finding "
-                    "is about (finding_id), a numbered filter from this chat (filter_number), a filter you "
-                    "specify (filter), or, with none, the whole dataset.",
+        description="Read the captions of up to 20 images (spread across caption lengths, or ordered by "
+                    "typicality when filtering a content group): the images a finding is about (finding_id), "
+                    "a numbered filter from this chat (filter_number), a filter you specify (filter), or, with "
+                    "none, the whole dataset.",
         parameters=_object({
             "finding_id": {"type": "string", "description": "A finding's id, as in [[finding:id]]."},
             "filter": _FILTER_SCHEMA,
@@ -1285,9 +1675,9 @@ TOOLS: dict[str, Tool] = {t.name: t for t in (
         name="view_images",
         description=f"Look at images: up to {VIEW_PER_CALL} at a time, {VIEW_PER_REPLY} in one reply. Name them by "
                     "number (images), or give a filter's number (filter_number) or a finding's id (finding_id) "
-                    "for a sample of its images; with none, a sample of the whole dataset. The images follow "
-                    "the result in the next message. A sample is the same on every call; a later page with "
-                    "the same limit shows others.",
+                    "for a sample of its images (ordered by typicality for content-group filters); with none, a "
+                    "sample of the whole dataset. The images follow the result in the next message. A sample is "
+                    "the same on every call; a later page with the same limit shows others.",
         parameters=_object({
             "images": {"type": "array", "items": {"type": "integer", "minimum": 1, "maximum": IMAGE_NUMBER_MAX},
                        "minItems": 1, "maxItems": VIEW_PER_CALL,
@@ -1327,12 +1717,13 @@ TOOLS: dict[str, Tool] = {t.name: t for t in (
         description="Image counts and summaries by one thing: subfolder, label, detection_class (detected objects), "
                     "edits (cropped, resized, upscaled...), captioned_by (the captioning model), video_frames "
                     "(frames per source video, including unextracted videos), generated (images showing signs of "
-                    "being AI-generated), content (CLIP-estimated content groups, approximate, not ground truth, "
-                    "with [[filter:N]] links), look_for (recent look-for runs with [[filter:N]] links), scores "
-                    "(min/p10/median/p90/max spread per score), or duplicates (duplicate groups with [[image:N]] "
-                    "links). Names found here can be used in a filter, except content groups and look-for runs "
-                    "(use their [[filter:N]] number with filter_number) and duplicates (use [[image:N]] with "
-                    "view_images or get_image).",
+                    "being AI-generated), content (CLIP-estimated content groups plus any saved/paused custom "
+                    "group definitions, approximate, not ground truth, with [[filter:N]] links), look_for "
+                    "(recent look-for runs with [[filter:N]] links), scores (min/p10/median/p90/max spread per "
+                    "score), or duplicates (duplicate groups with [[image:N]] links). Names found here can be "
+                    "used in a filter (including active content groups via content_group or content_group_filter), "
+                    "except look-for runs (use their [[filter:N]] number with filter_number) and duplicates "
+                    "(use [[image:N]] with view_images or get_image).",
         parameters=_object({
             "by": {"type": "string", "enum": list(_VIEWS), "description": "What to count or summarize by."},
             "limit": {**_LIMIT, "maximum": BREAKDOWN_MAX,
@@ -1351,6 +1742,51 @@ TOOLS: dict[str, Tool] = {t.name: t for t in (
         parameters=_object({"limit": {**_LIMIT, "maximum": SOURCES_MAX,
                                       "description": "How many sources and licenses to list (default 20)."}}),
         args=SourceStatsArgs, needs=frozenset({"numbers"}), handler=_source_stats,
+    ),
+    Tool(
+        name="search_visual",
+        description="Fast, read-only CLIP visual search over stored vectors (approximate, not ground truth; "
+                    "does not modify saved content groups). Supply match phrases, optional exclude_phrases, "
+                    "and/or example_images ([[image:N]] numbers from this chat), optionally narrowed to an "
+                    "existing filter_number. Returns coverage, match count, top hits, and up to 4 borderline "
+                    "hits to inspect with view_images.",
+        parameters=_object({
+            "phrases": {
+                "type": "array",
+                "items": {"type": "string", "minLength": 1, "maxLength": SEARCH_VISUAL_PHRASE_CHARS},
+                "maxItems": SEARCH_VISUAL_PHRASES_MAX,
+                "description": "Short visual descriptions to match (up to 20 phrases, max 120 chars each).",
+            },
+            "exclude_phrases": {
+                "type": "array",
+                "items": {"type": "string", "minLength": 1, "maxLength": SEARCH_VISUAL_PHRASE_CHARS},
+                "maxItems": SEARCH_VISUAL_PHRASES_MAX,
+                "description": "Optional visual traits to push away from (up to 20 phrases).",
+            },
+            "example_images": {
+                "type": "array",
+                "items": {"type": "integer", "minimum": 1, "maximum": IMAGE_NUMBER_MAX},
+                "maxItems": SEARCH_VISUAL_EXAMPLES_MAX,
+                "description": "Optional [[image:N]] numbers from this chat as visual examples (up to 20).",
+            },
+            "strictness": {
+                "type": "string",
+                "enum": ["loose", "balanced", "strict"],
+                "description": "Cutoff strictness: loose, balanced (default), or strict.",
+            },
+            "filter_number": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": IMAGE_NUMBER_MAX,
+                "description": "Optional [[filter:N]] number from this chat to restrict candidates.",
+            },
+            "limit": {
+                **_LIMIT,
+                "maximum": SEARCH_VISUAL_LIMIT_MAX,
+                "description": "How many top matches to list (default 12, max 30).",
+            },
+        }),
+        args=SearchVisualArgs, needs=frozenset({"numbers"}), handler=_search_visual,
     ),
 )}
 

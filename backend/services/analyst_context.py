@@ -161,7 +161,12 @@ that opens it, and a filter as a link that opens its images in the gallery. Use 
 numbers this chat gave you; never make one up. \
 Earlier tool results are not repeated in the chat's history, but a number an earlier \
 reply wrote still means the same image or filter: use it, or call the tool again to see \
-what it holds.\
+what it holds.
+
+For finding visual subsets, use search_visual for a fast, approximate CLIP search over \
+stored vectors (optionally narrowed with filter_number) and check top and borderline hits \
+with view_images; use the look_for action when you need a slower, per-image vision-LLM \
+yes/no check, ideally as a second stage on a narrowed filter.\
 """
 
 # Added to `TOOLS_PROMPT` only when `view_images` is offered (batch F3).

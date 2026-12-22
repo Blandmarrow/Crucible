@@ -49,6 +49,10 @@ ML_CPU_DISPATCHES = {
         "the GPU scorers' prepare_* halves: open_rgb + preprocess to a CPU tensor; "
         "test_prefetch_halves.py keeps the device out of them"
     ),
+    ("clip_text.py", "_run_with_clip_cpu"): (
+        "opt-in CPU CLIP text encoding (ThresholdSettings.clip_text_on_cpu, decision 24): "
+        "builds QuickGELU ViT-L-14 on CPU without touching CUDA or model_manager"
+    ),
 }
 
 # Rule B's exemptions: callables in a GPU module that run on the CPU.

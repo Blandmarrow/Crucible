@@ -267,8 +267,15 @@ def group_by_count(ids: list[str], x: np.ndarray, captions: list[str | None],
 EXCLUDE_WEIGHT = 0.25
 
 
-def resolve_custom_specs(ids: list[str], specs: list[dict]) -> list[dict]:
-    """Resolve each custom group spec against the dataset's valid vector-bearing `ids`.
+def resolve_custom_specs(
+    ids: list[str],
+    specs: list[dict],
+    *,
+    example_vecs: dict[str, np.ndarray] | None = None,
+) -> list[dict]:
+    """Resolve each custom group spec against the dataset's valid vector-bearing `ids`
+    (plus any external same-dataset vectors passed via `example_vecs`, e.g. when
+    `search_visual` scopes candidate `ids` to a `filter_number` subset).
 
     - Missing/vectorless example IDs are skipped cleanly.
     - If a group has explicit `phrases`, those are used.
@@ -277,6 +284,8 @@ def resolve_custom_specs(ids: list[str], specs: list[dict]) -> list[dict]:
     - If it has neither explicit `phrases` nor valid examples, it falls back to `[name]`.
     """
     valid_set = set(ids)
+    if example_vecs:
+        valid_set |= set(example_vecs)
     resolved: list[dict] = []
     for spec in specs:
         name = spec["name"]
@@ -318,6 +327,16 @@ def _unit_mean(vecs: list[np.ndarray]) -> np.ndarray:
     return proto / norm
 
 
+def _normalize_vec(v: np.ndarray) -> np.ndarray:
+    arr = np.asarray(v, dtype=np.float32)
+    if not np.isfinite(arr).all():
+        arr = np.nan_to_num(arr, nan=0.0, posinf=0.0, neginf=0.0)
+    norm = float(np.linalg.norm(arr))
+    if not np.isfinite(norm) or norm <= 1e-12:
+        return np.zeros_like(arr, dtype=np.float32)
+    return arr / norm
+
+
 def group_custom(
     ids: list[str],
     x: np.ndarray,
@@ -326,6 +345,7 @@ def group_custom(
     strictness: str,
     *,
     independent: bool = False,
+    example_vecs: dict[str, np.ndarray] | None = None,
 ) -> dict:
     """Assign each vector in `x` (normalised in place) to one of the user's custom groups or
     to `Other / Unmatched`, blending text phrases and example images 50/50 after global
@@ -353,8 +373,15 @@ def group_custom(
     norms = np.linalg.norm(x, axis=1, keepdims=True)
     x /= np.where(norms == 0, 1, norms)
     id_to_idx = {img_id: i for i, img_id in enumerate(ids)}
+    norm_examples = (
+        {eid: _normalize_vec(v) for eid, v in example_vecs.items()}
+        if example_vecs else {}
+    )
 
-    resolved = resolve_custom_specs(ids, specs)
+    def _example_vec(eid: str) -> np.ndarray:
+        return x[id_to_idx[eid]] if eid in id_to_idx else norm_examples[eid]
+
+    resolved = resolve_custom_specs(ids, specs, example_vecs=norm_examples or None)
 
     if independent:
         floor = CUTOFF_SINGLE[strictness]
@@ -384,7 +411,7 @@ def group_custom(
                 img_only_neg_protos.append(neg_proto)
             if spec["example_image_ids"]:
                 img_cols.append(gi)
-                img_protos.append(_unit_mean([x[id_to_idx[eid]] for eid in spec["example_image_ids"]]))
+                img_protos.append(_unit_mean([_example_vec(eid) for eid in spec["example_image_ids"]]))
 
         t_mat = x @ np.stack(text_protos).T if text_protos else None
         t_idx = {gi: col_i for col_i, gi in enumerate(text_cols)}
@@ -485,7 +512,7 @@ def group_custom(
             img_only_neg_protos[gi] = neg_proto
         if spec["example_image_ids"]:
             img_cols.append(gi)
-            img_protos.append(_unit_mean([x[id_to_idx[eid]] for eid in spec["example_image_ids"]]))
+            img_protos.append(_unit_mean([_example_vec(eid) for eid in spec["example_image_ids"]]))
 
     text_z_map: dict[int, np.ndarray] = {}
     if text_protos:

@@ -1,6 +1,7 @@
 import { memo, useMemo } from "react";
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import type { RefsCeiling } from "../../api/chats";
 import type { Finding } from "../../api/health";
 import { SEVERITY_CLASS } from "../health/severity";
 import { useChatRefs } from "./chatRefIndex";
@@ -20,18 +21,26 @@ const FILTER_HREF = "#crucible-filter-";
  *  out. A `[[finding:id]]` naming a known finding becomes a chip built from
  *  Crucible's own data; an unknown id stays plain text, so the model cannot invent
  *  one. `[[image:N]]` and `[[filter:N]]` work the same way, against the numbers the
- *  chat gave out (`ChatRefsProvider`). See docs/dev/analyst/chat-ui.md § Rendering a
- *  reply. */
-function ChatMarkdown({ text, findings }: { text: string; findings: Map<string, Finding> }) {
+ *  chat gave out (`ChatRefsProvider`), bounded by `refsCeiling` (the highest number
+ *  issued when this reply finished) so a made-up number never binds retroactively
+ *  once a later turn issues it. See docs/dev/analyst/chat-ui.md § Rendering a reply. */
+function ChatMarkdown({ text, findings, refsCeiling }: {
+  text: string;
+  findings: Map<string, Finding>;
+  refsCeiling?: RefsCeiling | null;
+}) {
   const refs = useChatRefs();
   const source = useMemo(
     () => text
       .replace(FINDING_REF, (whole, id: string) => (findings.has(id) ? `[${id}](${FINDING_HREF}${id})` : whole))
       .replace(NUMBER_REF, (whole, kind: string, n: string) => {
-        const known = kind === "image" ? refs?.images.has(+n) : refs?.filters.has(+n);
-        return known ? `[${kind} ${n}](${kind === "image" ? IMAGE_HREF : FILTER_HREF}${n})` : whole;
+        const num = +n;
+        const isImg = kind === "image";
+        const allowed = refsCeiling == null || num <= (isImg ? refsCeiling.image : refsCeiling.filter);
+        const known = allowed && (isImg ? refs?.images.has(num) : refs?.filters.has(num));
+        return known ? `[${kind} ${n}](${isImg ? IMAGE_HREF : FILTER_HREF}${n})` : whole;
       }),
-    [text, findings, refs],
+    [text, findings, refs, refsCeiling],
   );
 
   const components = useMemo<Components>(() => ({
@@ -42,11 +51,15 @@ function ChatMarkdown({ text, findings }: { text: string; findings: Map<string, 
         return <>{children}</>;
       }
       if (href?.startsWith(IMAGE_HREF)) {
-        const image = refs?.images.get(+href.slice(IMAGE_HREF.length));
+        const num = +href.slice(IMAGE_HREF.length);
+        const allowed = refsCeiling == null || num <= refsCeiling.image;
+        const image = allowed ? refs?.images.get(num) : undefined;
         return image && refs ? <ImageRefChip image={image} datasetId={refs.datasetId} /> : <>{children}</>;
       }
       if (href?.startsWith(FILTER_HREF)) {
-        const filter = refs?.filters.get(+href.slice(FILTER_HREF.length));
+        const num = +href.slice(FILTER_HREF.length);
+        const allowed = refsCeiling == null || num <= refsCeiling.filter;
+        const filter = allowed ? refs?.filters.get(num) : undefined;
         return filter && refs ? <FilterRefChip filter={filter} datasetId={refs.datasetId} /> : <>{children}</>;
       }
       return <a href={href} target="_blank" rel="noreferrer noopener">{children}</a>;
@@ -56,7 +69,7 @@ function ChatMarkdown({ text, findings }: { text: string; findings: Map<string, 
         [image not loaded{alt ? `: ${alt}` : ""}]
       </span>
     ),
-  }), [findings, refs]);
+  }), [findings, refs, refsCeiling]);
 
   return (
     <div className="chat-md">

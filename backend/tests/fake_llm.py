@@ -202,6 +202,7 @@ CONTENT_GROUPS_PHRASES_TEXT = (
     'add "Sunsets" | phrases: sunset sky\n'
     "```\n"
 )
+INVENTED_REF_TEXT = "Take a look at [[filter:1]] and [[image:99]] for those matches."
 ACTIONS_MALFORMED_TEXT = (
     "I would fix these.\n\n"
     "```crucible-actions\n"
@@ -371,6 +372,7 @@ PRESETS: dict[str, Callable[[dict], Reply]] = {
     "settings-malformed": lambda _b: Reply(text=SETTINGS_MALFORMED_TEXT),
     "actions": lambda _b: Reply(text=ACTIONS_TEXT),
     "actions-malformed": lambda _b: Reply(text=ACTIONS_MALFORMED_TEXT),
+    "invented-ref": lambda _b: Reply(text=INVENTED_REF_TEXT),
     "caption-action": lambda _b: Reply(text=CAPTION_ACTION_TEXT),
     "check-action": lambda _b: Reply(text=CHECK_ACTION_TEXT),
     "label-action": lambda _b: Reply(text=LABEL_ACTION_TEXT),

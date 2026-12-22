@@ -157,3 +157,77 @@ test('analyst refs: numbered images and filters become chips that open beside th
     await request.delete(`/api/v1/providers/${providerId}`)
   }
 })
+
+// Decision 25 Step 3 (memory and feedback): dropped action reasons and unissued ref
+// numbers show under the reply and reach the next request; an invented [[filter:1]]
+// stays plain text even after a later turn genuinely issues filter 1.
+test('analyst memory & feedback: dropped actions, reply-scoped chips, and history digest', async ({ page, request }) => {
+  const name = `e2e-step3-${Date.now()}`
+  const providerId = await fakeProvider(request, name)
+  try {
+    const ds = await createDatasetViaApi(request, name)
+    await uploadViaApi(request, ds.id, 's1.png')
+    const probe = await request.post(`/api/v1/providers/${providerId}/probe-tools`, { data: {} })
+    expect(probe.status(), await probe.text()).toBe(200)
+    expect((await probe.json()).ok).toBe(true)
+
+    await page.goto(`/datasets/${ds.id}/chat`)
+    await page.getByRole('button', { name: 'Start a chat' }).click()
+    await page.getByLabel('Provider').selectOption({ label: name })
+    await expect(page.getByLabel('Provider')).toHaveValue(providerId)
+    const box = page.getByLabel('Message')
+
+    // Turn 1: malformed actions block shows dropped reasons under the reply.
+    await box.fill('[[fake:actions-malformed]] Fix these.')
+    await box.press('Enter')
+    const reply1 = page.getByTestId('chat-reply').nth(0)
+    await expect(reply1).toHaveAttribute('data-status', 'complete')
+    await expect(reply1.getByTestId('action-card')).toHaveCount(0)
+    await expect(reply1.getByTestId('chat-dropped-actions')).toContainText('5 suggestions could not be used')
+    await expect(reply1.getByTestId('chat-dropped-actions')).toContainText('unknown action')
+
+    // Turn 2: invented [[filter:1]] and [[image:99]] stay unlinked and show warning.
+    const tag2 = `e2e-step3-t2-${Date.now()}`
+    await box.fill(`[[fake:invented-ref]] Show them ${tag2}`)
+    await box.press('Enter')
+    const reply2 = page.getByTestId('chat-reply').nth(1)
+    await expect(reply2).toHaveAttribute('data-status', 'complete')
+    await expect(reply2.getByTestId('filter-ref-1')).toHaveCount(0)
+    await expect(reply2.getByTestId('chat-invalid-refs')).toContainText('filter 1, image 99')
+
+    // Turn 3: [[fake:refs]] genuinely issues filter 1 and image 1.
+    const tag3 = `e2e-step3-t3-${Date.now()}`
+    await box.fill(`[[fake:refs]] Actually count them ${tag3}`)
+    await box.press('Enter')
+    const reply3 = page.getByTestId('chat-reply').nth(2)
+    await expect(reply3).toHaveAttribute('data-status', 'complete')
+    await expect(reply3.getByTestId('filter-ref-1').first()).toBeVisible()
+    // Reply 2 STILL has no filter-ref-1 chip (reply-scoped ref ceiling).
+    await expect(reply2.getByTestId('filter-ref-1')).toHaveCount(0)
+
+    // Turn 4: follow-up turn carries Turn 3's tool-call digest in history.
+    const tag4 = `e2e-step3-t4-${Date.now()}`
+    await box.fill(`Go on ${tag4}`)
+    await box.press('Enter')
+    await expect(page.getByTestId('chat-reply').nth(3)).toHaveAttribute('data-status', 'complete')
+
+    const recorded: Recorded[] = await (await request.get(`${LLM}/_fake/requests`)).json()
+    const req2 = recorded.find((q) => JSON.stringify(q.json ?? {}).includes(tag2))
+    const req3 = recorded.find((q) => JSON.stringify(q.json ?? {}).includes(tag3))
+    const req4 = recorded.find((q) => JSON.stringify(q.json ?? {}).includes(tag4))
+    expect(JSON.stringify(req2?.json?.messages)).toContain('5 action suggestions dropped')
+    expect(JSON.stringify(req3?.json?.messages)).toContain('[[filter:1]]')
+    expect(JSON.stringify(req3?.json?.messages)).toContain('unissued references')
+    expect(JSON.stringify(req4?.json?.messages)).toContain('[Tools used:')
+    expect(JSON.stringify(req4?.json?.messages)).toContain('count_images -> [[filter:1]]')
+
+    // Reload keeps dropped notice, invalid-ref notice, and reply-scoped chip isolation.
+    await page.reload()
+    await expect(page.getByTestId('chat-reply').nth(0).getByTestId('chat-dropped-actions')).toBeVisible()
+    await expect(page.getByTestId('chat-reply').nth(1).getByTestId('filter-ref-1')).toHaveCount(0)
+    await expect(page.getByTestId('chat-reply').nth(1).getByTestId('chat-invalid-refs')).toBeVisible()
+    await expect(page.getByTestId('chat-reply').nth(2).getByTestId('filter-ref-1').first()).toBeVisible()
+  } finally {
+    await request.delete(`/api/v1/providers/${providerId}`)
+  }
+})

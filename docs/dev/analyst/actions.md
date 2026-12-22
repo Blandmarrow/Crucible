@@ -117,6 +117,17 @@ hold half a block. A parsed line is stored as a pending action only when all of 
 `count_at_proposal` is the action's own count of its scope then, never `finding.count`: a
 duplicates finding counts groups, and its action deletes copies.
 
+**Dropped and adjusted lines are recorded, not silent (Decision 25 Step 3).**
+`parse_with_dropped` (and `analyst_content_groups.parse_and_prepare_with_dropped`) classify
+every malformed, unoffered, or unresolved line in linear time into privacy-safe fixed reasons
+(never echoing label names, caption strings, or group names) and `store` saves up to
+`MAX_DROPPED_ACTIONS` (10) on `ChatMessage.dropped_actions` — including blocks written when
+`numbers` or an action is off, and `partial: true` adjustment entries when an `images:` list
+or `examples:` field skipped unissued or gone image numbers alongside live ones.
+The frontend shows them under the reply (`chat-dropped-actions`, distinguishing "could not be
+used" from "was adjusted"), and `_history` includes them in a `[Crucible note: ...]` line on
+the next turn.
+
 **The stored reply keeps its block**, and the frontend's `stripBlocks` hides both fences
 from the displayed text, even mid-stream. The backend has no stripper: it shows no reply.
 
@@ -130,9 +141,12 @@ what this chat gave out ([refs.md](refs.md)).
 
 - **Stored only when it resolves.** A filter number the chat never gave out is dropped, and
   so is an image list none of which is still in the dataset. Of a list, only the numbers
-  that resolve are kept, sorted, so the card never names one the chat did not give out; one
-  gone later drops out of the ids then, and the card shows the count. A line that repeats
-  another once cleaned (`"Keep"` and `"keep"`, images 4,7 and 7,4) makes one card.
+  that resolve are kept, sorted, so the card never names one the chat did not give out; any
+  skipped unissued or gone image numbers are recorded as a `partial: true` adjustment note on
+  `dropped_actions` (via `analyst_refs.issued_image_numbers`, same for `examples:` in
+  `crucible-content-groups`), while one gone later drops out of the ids then and the card
+  shows the count. A line that repeats another once cleaned (`"Keep"` and `"keep"`, images
+  4,7 and 7,4) makes one card without duplicating the adjustment note.
 - **Out of date** when it no longer resolves: a finding gone, a filter number gone from
   the chat, or no image left. A filter that matches nothing is out of date the same way
   an empty finding is.
@@ -200,5 +214,6 @@ numbers; the label actions offered only with Tags on. The label actions' own tes
 [action-kinds.md](action-kinds.md) § Tests.
 
 Preview, confirm, snapshot and lifecycle tests are in
-[action-lifecycle.md](action-lifecycle.md) § Tests, and the tests for each action's own
-rules are in [action-kinds.md](action-kinds.md) § Tests.
+[action-lifecycle.md](action-lifecycle.md) § Tests, the tests for each action's own rules are
+in [action-kinds.md](action-kinds.md) § Tests, and dropped/adjusted action feedback is tested
+in `backend/tests/test_analyst_memory_feedback.py`.

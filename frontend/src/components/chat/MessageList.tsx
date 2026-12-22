@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
-import { stripBlocks, type ChatMessage } from "../../api/chats";
+import { stripBlocks, type ChatMessage, type DroppedAction } from "../../api/chats";
 import type { NoteItem } from "../../api/notes";
 import type { Finding, FilterSpec } from "../../api/health";
 import type { AttachedFilter, ChatStream } from "../../store/chatStore";
@@ -211,6 +211,8 @@ function Reply({ chatId, datasetId, liveNotes, onAskForNotes, row, stream, findi
   const text = stripBlocks(row.content, writing);
   const proposals = m?.proposals ?? [];
   const actions = m?.actions ?? [];
+  const droppedActions = m?.dropped_actions ?? [];
+  const invalidRefs = m?.invalid_refs ?? [];
   // The stream's calls while it is the live copy; the stored ones after.
   const toolCalls = stream ? (stream.toolCalls.length || !m ? stream.toolCalls : m.tool_calls ?? []) : m?.tool_calls ?? [];
   const running = stream && stream.phase !== "ended" ? stream.running : [];
@@ -219,7 +221,7 @@ function Reply({ chatId, datasetId, liveNotes, onAskForNotes, row, stream, findi
     <div className="chat-msg assistant" data-testid="chat-reply" data-status={writing ? "writing" : m?.status}>
       <ToolCalls calls={toolCalls} running={running} datasetId={datasetId} />
       {text ? (
-        <ChatMarkdown text={text} findings={findings} />
+        <ChatMarkdown text={text} findings={findings} refsCeiling={writing ? null : (m?.refs_ceiling ?? null)} />
       ) : writing ? (
         <span style={{ color: "var(--fg-mute)", fontSize: 12.5 }}>
           {stream?.phase === "connecting" ? "Sending…" : "Waiting for the first words…"}
@@ -227,15 +229,17 @@ function Reply({ chatId, datasetId, liveNotes, onAskForNotes, row, stream, findi
       ) : null}
       {writing && text && <span className="chat-cursor" aria-hidden />}
 
-      {!writing && !text && row.content && proposals.length === 0 && actions.length === 0 && (
+      {!writing && !text && row.content && proposals.length === 0 && actions.length === 0 && droppedActions.length === 0 && (
         <span style={{ color: "var(--fg-mute)", fontSize: 12.5 }}>
           The reply held only suggestions, and none of them could be read.
         </span>
       )}
       {!writing && m && <Ending message={m} />}
+      {!writing && <InvalidRefsNotice invalidRefs={invalidRefs} />}
 
       {!writing && <ProposalList chatId={chatId} datasetId={datasetId} proposals={proposals} liveNotes={liveNotes} findings={findings} />}
       {!writing && <ActionList chatId={chatId} datasetId={datasetId} actions={actions} onShowImages={onShowImages} onEditContentGroups={onEditContentGroups} />}
+      {!writing && <DroppedActionsNotice dropped={droppedActions} />}
       {!writing && onAskForNotes && m?.status === "complete" && proposals.length === 0 && (
         <button className="btn sm ghost" style={{ marginTop: 8 }} onClick={onAskForNotes} title="Ask the analyst to write what you agreed as suggested notes">
           Ask it to note this
@@ -307,5 +311,51 @@ function Ending({ message: m }: { message: ChatMessage }) {
         </div>
       )}
     </>
+  );
+}
+
+/** Reasons why suggested action lines in a reply were dropped or adjusted (Decision 25 Step 3). */
+function DroppedActionsNotice({ dropped }: { dropped: DroppedAction[] }) {
+  if (!dropped.length) return null;
+  const full = dropped.filter((d) => !d.partial);
+  const partial = dropped.filter((d) => d.partial);
+  const summarize = (items: DroppedAction[]) => {
+    const counts = new Map<string, number>();
+    for (const d of items) {
+      const reason = d.reason || "could not be used";
+      counts.set(reason, (counts.get(reason) ?? 0) + 1);
+    }
+    return Array.from(counts.entries())
+      .map(([reason, n]) => (n > 1 ? `${n}× ${reason}` : reason))
+      .join("; ");
+  };
+  return (
+    <div style={{ fontSize: 12, color: "var(--warn)", marginTop: 6 }} data-testid="chat-dropped-actions">
+      {full.length > 0 && (
+        <div>
+          {full.length === 1
+            ? `1 suggestion could not be used: ${summarize(full)}.`
+            : `${full.length} suggestions could not be used: ${summarize(full)}.`}
+        </div>
+      )}
+      {partial.length > 0 && (
+        <div>
+          {partial.length === 1
+            ? `1 suggestion was adjusted: ${summarize(partial)}.`
+            : `${partial.length} suggestions were adjusted: ${summarize(partial)}.`}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Made-up image or filter numbers cited in prose (Decision 25 Step 3). */
+function InvalidRefsNotice({ invalidRefs }: { invalidRefs: string[] }) {
+  if (!invalidRefs.length) return null;
+  const labels = invalidRefs.map((ref) => ref.replace(":", " "));
+  return (
+    <div style={{ fontSize: 12, color: "var(--warn)", marginTop: 6 }} data-testid="chat-invalid-refs">
+      Referenced numbers not issued by this chat (left unlinked): {labels.join(", ")}.
+    </div>
   );
 }

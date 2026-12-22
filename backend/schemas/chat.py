@@ -1,7 +1,7 @@
 """Analyst chats (M12 phase 2). See docs/dev/analyst/chat.md."""
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, computed_field, field_validator
+from pydantic import BaseModel, Field, computed_field, field_validator, model_serializer
 
 from backend.schemas import UtcDatetime
 from backend.schemas.health import FilterSpec
@@ -256,6 +256,29 @@ class ToolCallOut(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class DroppedActionOut(BaseModel):
+    """Why one suggested action line in a reply could not be used or was adjusted
+    (Decision 25 Step 3). Both fields are Crucible's own fixed words and never carry
+    dataset or user text. `partial` is omitted when False so full drops keep their
+    compact `{action, reason}` shape."""
+    action: str | None = None
+    reason: str
+    partial: bool = False
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler):
+        data = handler(self)
+        if not self.partial:
+            data.pop("partial", None)
+        return data
+
+
+class RefsCeilingOut(BaseModel):
+    """The highest committed `ChatRef.n` per kind when an assistant reply finished."""
+    image: int = 0
+    filter: int = 0
+
+
 class ChatMessageOut(BaseModel):
     id: int
     seq: int
@@ -277,6 +300,10 @@ class ChatMessageOut(BaseModel):
     attachments: list[int] | None = None
     # A user message's attached gallery filter, by its chat filter number.
     attached_filter: int | None = None
+    # Decision 25 Step 3: dropped action lines, unissued ref citations, and ref ceiling.
+    dropped_actions: list[DroppedActionOut] | None = None
+    invalid_refs: list[str] | None = None
+    refs_ceiling: RefsCeilingOut | None = None
     proposals: list[ProposalOut] = Field(default_factory=list)
     tool_calls: list[ToolCallOut] = Field(default_factory=list)
     actions: list[ActionOut] = Field(default_factory=list)

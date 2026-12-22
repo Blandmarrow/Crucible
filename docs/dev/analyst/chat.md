@@ -20,7 +20,10 @@ In `backend/models/chat.py`, migration `d4b8e2a6c1f9`:
   `partial`, `cancelled` or `error`; `error_kind` and `error_detail` explain an error and
   never hold the API key. An assistant row also stores `context_manifest` (what was sent),
   `findings_summary` and `image_count` (what its context showed, for the next reply's delta),
-  `related_findings` and the `model` that wrote it.
+  `related_findings`, `dropped_actions` (privacy-safe reasons why suggested action lines
+  could not be used), `invalid_refs` (unissued `image:N` / `filter:N` citations in prose),
+  `refs_ceiling` (highest committed `ChatRef.n` per kind when the reply finished, scoping
+  chips), and the `model` that wrote it (migration `b7e3f1a9c4d2`).
 - `llm_usage`: one row per call, the budgets' only source; they sum rows rather than keep a
   counter that can drift. `day` is the local calendar date. Its `chat_id` is `SET NULL`, not
   `CASCADE`: **deleting a chat must not give its tokens back to the daily budget.** `billed`
@@ -196,6 +199,24 @@ reply it copied was withheld (the final review of 2026-12-16). A withheld reply 
 carried, so it passes nothing on, and a reply stored before this has no list and is read as
 before.
 
+**Decision 25 Step 3 (memory and feedback).** Under each kept, non-withheld assistant reply,
+`_history` appends two pure, prompt-cache-stable lines when present: a one-line
+`[Tools used: ...]` digest (`format_tool_digest`, tool names, filter/image numbers and counts
+only — never reading `ChatToolCall.arguments`, and reading `<dataset-data>` lines only through
+strictly anchored `[[image:N]]`/`[[filter:N]]` patterns for `get_image` and `breakdown`) and
+a `[Crucible note: ...]` line naming any dropped or partially adjusted action suggestions
+(`dropped_actions`) or unissued ref citations (`invalid_refs`). A withheld reply gets neither.
+At the end of `parts.data` (inside `<dataset-data>`, still emitted when Tags, Captions and
+File names are off, and behind the steadier sections for prompt caching), `build_context` adds
+`## Look-for runs in this chat (newest first)` and `## Actions in this chat` (newest 20
+`ChatAction` rows with their current status, counts, and handed-on job status) under
+`numbers`. Label/tag names gate on `tags`, subfolder paths on `file_names`, caption edit texts
+on `captions`, and content-group details on `identity` (marking each exposed category
+`sent=True` in `manifest.categories`). A withheld parent reply hides every model-written
+argument, look-for phrase, and content-group summary across both sections; whenever any is
+shown, `_sent_then(msg)` is merged into `manifest.history_categories` (`carried`) so
+transitive withholding survives once that reply leaves the history budget.
+
 **"Since your last reply"** diffs the newest reply the model wrote (an `error` row is
 skipped) against now: "images 130 → 100; blurry 30 → 0 (resolved)". It reads that reply's
 `findings_summary` and `image_count`. They are a `numbers` fact, so a reply sent without
@@ -300,3 +321,8 @@ below the Settings limit read as a fixed cap until it did (2026-12-18). `_execut
 - `backend/tests/test_chats_http.py`: the routes, the cascades (dataset, provider, a chat's
   usage surviving it), the budget settings, the provider override, and the three paths that
   clear a chat's override.
+- `backend/tests/test_analyst_memory_feedback.py`: the `[Tools used: ...]` digest and spoof
+  guards, `[Crucible note: ...]` feedback, `## Actions in this chat` and `## Look-for runs in
+  this chat` privacy/withholding/`<dataset-data>`/`history_categories` rules, `dropped_actions`
+  (including partial image-number adjustments), and `refs_ceiling` / `invalid_refs` (including
+  `mark_interrupted` and `_finish_failed`).

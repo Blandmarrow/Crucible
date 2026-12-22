@@ -32,18 +32,20 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-22, branch `feat/analyst-step-2-loop-reliability`)
+## Next session (updated 2026-12-23, branch `feat/analyst-step-3-memory-feedback`)
 
 1. **Build decision 25's analyst loop and image-sets plan** ([decision 25](decisions/25-analyst-tool-limits-and-near-duplicates.md);
    plan: [analyst-loop-plan/README.md](analyst-loop-plan/README.md)), 18 steps, about one
-   session and one PR each. Steps 0–1 are on `main`; Step 2 (loop reliability: wrap-up
-   notice + `tool_choice="auto"` single refusal, streaming + history leak guard, pre-round
-   window image cap, per-call round turn-cap safeguard, and `first_token_limit`) merged as
-   PR #292. **Next is step 3** (branching from `main`): memory and feedback — one-line
-   tool-call digest under past replies in `_history`, stored reasons for dropped action
-   lines shown under the reply and in next context, and reply-scoped ref resolution.
-2. **Split `docs/dev/gallery/drag-drop.md` or `docs/dev/analyst/action-kinds.md` first** when
-   next appending to either (`pending-splits.md`).
+   session and one PR each. Steps 0–2 are on `main`; Step 3 (memory and feedback: pure
+   one-line `[Tools used: ...]` digest in `_history`, stored privacy-safe dropped/adjusted
+   action reasons + `<dataset-data>`-guarded `## Actions in this chat`, and reply-scoped
+   `refs_ceiling` + `invalid_refs`) is open as PR #293 on
+   `feat/analyst-step-3-memory-feedback`. **Next is step 4**
+   (branching from `main` once PR #293 merges): loop limits as settings (six
+   `ThresholdSettings` columns, Settings → Analyst "Tool loop limits" section, per-send
+   `Sizing` + `view_images` limits, and the Steps 2–4 trial re-run).
+2. **Split `docs/dev/gallery/drag-drop.md`, `docs/dev/analyst/action-kinds.md`, or
+   `docs/dev/analyst/chat.md` first** when next appending to any of them (`pending-splits.md`).
 3. **M7's Stage 3 stays open in Now**: dense features for prompt-free subject masks
    (untested, no design; starts with the user).
 4. **Gemma 4 31B has no result** in batch F's trials: retry at a 32k context only with the

@@ -268,6 +268,15 @@ namespace CrucibleLauncher {
         public string LatestTag = "";
         public string ReleaseUrl = "https://github.com/Blandmarrow/Crucible/releases";
 
+        public volatile bool GitDone = false;
+        public bool GitChecked = false;
+        public int GitBehindCount = 0;
+        public string GitBranch = "";
+
+        private readonly object _gitLock = new object();
+        private Process _gitActiveProc = null;
+        private int _gitGeneration = 0;
+
         public void StartGpuProbe() {
             Task.Run(() => {
                 try {
@@ -328,6 +337,143 @@ namespace CrucibleLauncher {
                     }
                 } catch { }
                 ReleaseDone = true;
+            });
+        }
+
+        private static void KillProcessTree(Process p) {
+            if (p == null) return;
+            int pid = 0;
+            try {
+                if (p.HasExited) return;
+                pid = p.Id;
+            } catch {
+                return;
+            }
+            if (pid > 0) {
+                try {
+                    var killer = new ProcessStartInfo("taskkill.exe", "/PID " + pid + " /T /F");
+                    killer.UseShellExecute = false;
+                    killer.CreateNoWindow = true;
+                    using (var kp = Process.Start(killer)) {
+                        if (kp != null) kp.WaitForExit(2000);
+                    }
+                } catch { }
+            }
+            try {
+                if (!p.HasExited) {
+                    p.Kill();
+                    p.WaitForExit(500);
+                }
+            } catch { }
+        }
+
+        public void CancelGitProbe() {
+            Interlocked.Increment(ref _gitGeneration);
+            Process p;
+            lock (_gitLock) { p = _gitActiveProc; }
+            KillProcessTree(p);
+        }
+
+        private string RunGitCommand(string rootDir, string args, int timeoutMs, int gen, out int exitCode) {
+            exitCode = -1;
+            if (Volatile.Read(ref _gitGeneration) != gen) return "";
+            var psi = new ProcessStartInfo("git", args);
+            psi.WorkingDirectory = rootDir;
+            psi.UseShellExecute = false;
+            psi.CreateNoWindow = true;
+            psi.RedirectStandardInput = true;
+            psi.RedirectStandardOutput = true;
+            psi.RedirectStandardError = true;
+            psi.StandardOutputEncoding = Encoding.UTF8;
+            psi.StandardErrorEncoding = Encoding.UTF8;
+            psi.EnvironmentVariables["GIT_TERMINAL_PROMPT"] = "0";
+            psi.EnvironmentVariables["GCM_INTERACTIVE"] = "never";
+            psi.EnvironmentVariables["GIT_ASKPASS"] = "";
+            psi.EnvironmentVariables["SSH_ASKPASS"] = "";
+            psi.EnvironmentVariables["SSH_ASKPASS_REQUIRE"] = "never";
+
+            Process p = null;
+            try {
+                p = Process.Start(psi);
+                if (p == null) return "";
+                bool cancelledEarly = false;
+                lock (_gitLock) {
+                    if (Volatile.Read(ref _gitGeneration) != gen) {
+                        cancelledEarly = true;
+                    } else {
+                        _gitActiveProc = p;
+                    }
+                }
+                if (cancelledEarly) {
+                    KillProcessTree(p);
+                    return "";
+                }
+                try { p.StandardInput.Close(); } catch { }
+                var outTask = p.StandardOutput.ReadToEndAsync();
+                var errTask = p.StandardError.ReadToEndAsync();
+                if (!p.WaitForExit(timeoutMs)) {
+                    KillProcessTree(p);
+                    return "";
+                }
+                if (Volatile.Read(ref _gitGeneration) != gen) return "";
+                try { outTask.Wait(1000); } catch { }
+                try { errTask.Wait(1000); } catch { }
+                if (Volatile.Read(ref _gitGeneration) != gen) return "";
+                exitCode = p.ExitCode;
+                return outTask.Status == TaskStatus.RanToCompletion ? (outTask.Result ?? "").Trim() : "";
+            } catch {
+                exitCode = -1;
+                return "";
+            } finally {
+                if (p != null) {
+                    lock (_gitLock) {
+                        if (object.ReferenceEquals(_gitActiveProc, p)) {
+                            _gitActiveProc = null;
+                        }
+                    }
+                    try { p.Dispose(); } catch { }
+                }
+            }
+        }
+
+        public void StartGitProbe(string rootDir, bool doFetch) {
+            CancelGitProbe();
+            int gen = Interlocked.Increment(ref _gitGeneration);
+            GitDone = false;
+            Task.Run(() => {
+                bool checkedOk = false;
+                int behind = 0;
+                string branch = "";
+                try {
+                    int code;
+                    string br = RunGitCommand(rootDir, "rev-parse --abbrev-ref HEAD", 3000, gen, out code);
+                    if (code == 0 && !string.IsNullOrEmpty(br) && br != "HEAD") {
+                        branch = br;
+                        string upstream = RunGitCommand(rootDir, "rev-parse --abbrev-ref --symbolic-full-name @{u}", 3000, gen, out code);
+                        if (code == 0 && !string.IsNullOrEmpty(upstream)) {
+                            bool fetchOk = true;
+                            if (doFetch) {
+                                RunGitCommand(rootDir, "-c gc.auto=0 -c maintenance.auto=0 -c core.askPass= fetch --no-tags --quiet", 10000, gen, out code);
+                                fetchOk = (code == 0);
+                            }
+                            if (Volatile.Read(ref _gitGeneration) == gen) {
+                                string countText = RunGitCommand(rootDir, "rev-list --count HEAD..@{u}", 3000, gen, out code);
+                                int parsed = 0;
+                                if (code == 0 && int.TryParse(countText, out parsed) && parsed >= 0) {
+                                    behind = parsed;
+                                    checkedOk = (fetchOk || !doFetch);
+                                }
+                            }
+                        }
+                    }
+                } catch { }
+
+                if (Volatile.Read(ref _gitGeneration) == gen) {
+                    GitBranch = branch;
+                    GitBehindCount = behind;
+                    GitChecked = checkedOk;
+                    GitDone = true;
+                }
             });
         }
 
@@ -1349,15 +1495,15 @@ function Get-LanUrls {
             <StackPanel x:Name="ViewUpdate" Visibility="Collapsed">
                 <Border Background="#0d1013" BorderBrush="#185c45" BorderThickness="1" CornerRadius="8" Padding="14,12" Margin="0,0,0,12">
                     <StackPanel>
-                        <DockPanel LastChildFill="False" Margin="0,0,0,6">
-                            <TextBlock x:Name="UpdateHeaderText" Text="Check for updates" FontSize="13.5" FontWeight="SemiBold" Foreground="#e6edec" DockPanel.Dock="Left"/>
-                            <Button x:Name="BtnReleaseNotes" Content="Release notes" DockPanel.Dock="Right" Cursor="Hand" Background="Transparent" BorderThickness="0">
+                        <DockPanel LastChildFill="True" Margin="0,0,0,6">
+                            <Button x:Name="BtnReleaseNotes" Content="Release notes" DockPanel.Dock="Right" VerticalAlignment="Top" Margin="10,2,0,0" Cursor="Hand" Background="Transparent" BorderThickness="0">
                                 <Button.Template>
                                     <ControlTemplate TargetType="Button">
                                         <TextBlock Text="{TemplateBinding Content}" FontSize="12" Foreground="#34d399" TextDecorations="Underline"/>
                                     </ControlTemplate>
                                 </Button.Template>
                             </Button>
+                            <TextBlock x:Name="UpdateHeaderText" Text="Check for updates" FontSize="13.5" FontWeight="SemiBold" Foreground="#e6edec" TextWrapping="Wrap"/>
                         </DockPanel>
                         <TextBlock x:Name="UpdateHowText" Text="" FontSize="12" Foreground="#9aa6a3" TextWrapping="Wrap"/>
                     </StackPanel>
@@ -1541,6 +1687,11 @@ $script:SwapInProgress = $false
 $script:LastTickError  = ""
 $script:GpuApplied     = $false
 $script:ReleaseApplied = $false
+$script:ReleaseUpdateAvailable = $false
+$script:GitApplied     = $false
+$script:GitChecked     = $false
+$script:GitBehindCount = 0
+$script:GitBranch      = ""
 $script:UpdateAvailable = $false
 $script:LatestTag      = ""
 $script:ReleaseUrl     = "https://github.com/Blandmarrow/Crucible/releases"
@@ -1605,13 +1756,53 @@ function Update-SetupSizeEstimate {
     }
 }
 
+function Format-CommitCountLabel([int]$Count) {
+    if ($Count -eq 1) { return "1 new commit" }
+    return "$Count new commits"
+}
+
+function Sync-UpdateAvailability {
+    $script:ReleaseUpdateAvailable = [bool]($script:LatestTag -and (Compare-SemVer $script:LocalVersion $script:LatestTag) -lt 0)
+    $gitBehind = (-not $script:IsPortable) -and ($script:GitBehindCount -gt 0)
+    $script:UpdateAvailable = $script:ReleaseUpdateAvailable -or $gitBehind
+
+    if ($script:ReleaseUpdateAvailable) {
+        $HeaderUpdateBadge.Content = "$($script:LatestTag) available"
+    } elseif ($gitBehind) {
+        $HeaderUpdateBadge.Content = Format-CommitCountLabel $script:GitBehindCount
+    }
+
+    if ($script:UpdateAvailable -and $script:CurrentView -ne "setup" -and $script:CurrentView -ne "running") {
+        $HeaderUpdateBadge.Visibility = "Visible"
+    } else {
+        $HeaderUpdateBadge.Visibility = "Collapsed"
+    }
+
+    if ($script:CurrentView -eq "ready") {
+        Refresh-IncompleteUpdateBanner
+    } elseif ($script:CurrentView -eq "update") {
+        Refresh-UpdateScreen -HeaderOnly:$script:UserTouchedUpdate
+    }
+}
+
 function Refresh-UpdateScreen {
     param([switch]$HeaderOnly)
     $script:LocalVersion = Get-LocalVersion
     $VersionBadgeText.Text = "v$($script:LocalVersion)"
 
-    if ($script:UpdateAvailable) {
+    $gitBehind = (-not $script:IsPortable) -and ($script:GitBehindCount -gt 0)
+    if ($script:ReleaseUpdateAvailable -and $gitBehind) {
+        $commitLabel = Format-CommitCountLabel $script:GitBehindCount
+        $UpdateHeaderText.Text = "Update available: v$($script:LocalVersion) -> $($script:LatestTag) ($commitLabel)"
+    } elseif ($script:ReleaseUpdateAvailable) {
         $UpdateHeaderText.Text = "Update available: v$($script:LocalVersion) -> $($script:LatestTag)"
+    } elseif ($gitBehind) {
+        $commitLabel = Format-CommitCountLabel $script:GitBehindCount
+        $branchSuffix = if ($script:GitBranch) { " on $($script:GitBranch)" } else { "" }
+        $UpdateHeaderText.Text = "Update available: $commitLabel$branchSuffix"
+    } elseif ((-not $script:IsPortable) -and $script:GitChecked) {
+        $branchSuffix = if ($script:GitBranch) { " on $($script:GitBranch)" } else { "" }
+        $UpdateHeaderText.Text = "Up to date$branchSuffix (v$($script:LocalVersion))"
     } else {
         $UpdateHeaderText.Text = "Update Crucible (current: v$($script:LocalVersion))"
     }
@@ -1950,6 +2141,8 @@ $BtnCancelTask.Add_Click({
 })
 
 $BtnDoUpdate.Add_Click({
+    # Cancel any in-flight background git fetch before git pull runs so ref locks never collide.
+    $script:Probes.CancelGitProbe()
     $extra = @{
         "CRUCIBLE_OPT_CORE" = if ($ChkUpdCore.IsChecked) { "1" } else { "0" }
         "CRUCIBLE_OPT_CUDA" = "0"
@@ -2145,18 +2338,17 @@ $timer.Add_Tick({
             if ($script:Probes.LatestTag) {
                 $script:LatestTag = $script:Probes.LatestTag
                 $script:ReleaseUrl = $script:Probes.ReleaseUrl
-                if ((Compare-SemVer $script:LocalVersion $script:LatestTag) -lt 0) {
-                    $script:UpdateAvailable = $true
-                    $HeaderUpdateBadge.Content = "$($script:LatestTag) available"
-                    if ($script:CurrentView -eq "ready") {
-                        $HeaderUpdateBadge.Visibility = "Visible"
-                        $ReadyUpdateDot.Visibility = "Visible"
-                    }
-                    if ($script:CurrentView -eq "update") {
-                        Refresh-UpdateScreen -HeaderOnly:$script:UserTouchedUpdate
-                    }
-                }
             }
+            Sync-UpdateAvailability
+        }
+
+        # 3b. Apply async Git upstream probe result once (Git installs only)
+        if (-not $script:GitApplied -and $script:Probes.GitDone) {
+            $script:GitApplied = $true
+            $script:GitChecked = [bool]$script:Probes.GitChecked
+            $script:GitBehindCount = [int]$script:Probes.GitBehindCount
+            $script:GitBranch = "$($script:Probes.GitBranch)"
+            Sync-UpdateAvailability
         }
 
         # 4. Handle child process exit
@@ -2189,11 +2381,19 @@ $timer.Add_Tick({
             $script:HasVenv = Test-VenvPresent
             $script:LocalVersion = Get-LocalVersion
             $VersionBadgeText.Text = "v$($script:LocalVersion)"
-            if ($script:LatestTag -and (Compare-SemVer $script:LocalVersion $script:LatestTag) -ge 0) {
-                $script:UpdateAvailable = $false
-                $HeaderUpdateBadge.Visibility = "Collapsed"
-                $ReadyUpdateDot.Visibility = "Collapsed"
+            if ($act -eq "update" -and (-not $script:IsPortable) -and (Test-Path -LiteralPath "$ROOT\.git")) {
+                if ($code -eq 0) {
+                    $script:GitBehindCount = 0
+                    $script:GitApplied = $false
+                    $script:Probes.StartGitProbe($ROOT, $false)
+                } elseif ($script:GitChecked) {
+                    # Preserve previously verified remote state and re-count locally
+                    # in case git pull succeeded before a later package step failed.
+                    $script:GitApplied = $false
+                    $script:Probes.StartGitProbe($ROOT, $false)
+                }
             }
+            Sync-UpdateAvailability
 
             if ($act -eq "setup") {
                 if ($code -eq 0 -and $script:HasVenv) {
@@ -2250,11 +2450,15 @@ if ($SelfTest) {
 
 $script:Probes.StartGpuProbe()
 $script:Probes.StartReleaseProbe()
+if ((-not $script:IsPortable) -and (Test-Path -LiteralPath "$ROOT\.git")) {
+    $script:Probes.StartGitProbe($ROOT, $true)
+}
 $timer.Start()
 try {
     $window.ShowDialog() | Out-Null
 } finally {
     $timer.Stop()
+    try { $script:Probes.CancelGitProbe() } catch { }
     if ($script:InstanceMutex) {
         if ($script:OwnsInstanceMutex) {
             try { $script:InstanceMutex.ReleaseMutex() } catch { }

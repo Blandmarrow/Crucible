@@ -728,3 +728,171 @@ def test_recovery_refuses_while_updater_pid_is_alive_and_recovers_after_exit(tmp
             sleeper2.wait(timeout=5)
         except subprocess.TimeoutExpired:
             sleeper2.kill()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows C# ProbeState Git check test")
+def test_launcher_git_probe_detects_behind_commits(tmp_path: Path) -> None:
+    import os
+    import shutil
+
+    if shutil.which("git") is None:
+        pytest.skip("git is not installed on PATH")
+
+    cs_file = tmp_path / "probes.cs"
+    cs_file.write_text(_extract_launcher_csharp(), encoding="ascii")
+
+    bare = tmp_path / "origin.git"
+    clone_uptodate = tmp_path / "clone_uptodate"
+    clone_behind = tmp_path / "clone_behind"
+    clone_diverged = tmp_path / "clone_diverged"
+    clone_ahead = tmp_path / "clone_ahead"
+    clone_no_upstream = tmp_path / "clone_no_upstream"
+    clone_detached = tmp_path / "clone_detached"
+    clone_offline = tmp_path / "clone_offline"
+    clone_pusher = tmp_path / "clone_pusher"
+    non_git = tmp_path / "non_git"
+    non_git.mkdir()
+
+    git_env = os.environ.copy()
+    git_env["GIT_CONFIG_GLOBAL"] = os.devnull
+    git_env["GIT_CONFIG_NOSYSTEM"] = "1"
+    git_env["GIT_TERMINAL_PROMPT"] = "0"
+    git_env["GCM_INTERACTIVE"] = "never"
+
+    def _git(args: list[str], cwd: Path) -> None:
+        r = subprocess.run(
+            ["git", *args],
+            cwd=str(cwd),
+            env=git_env,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        assert r.returncode == 0, f"git {' '.join(args)} failed:\n{r.stdout}\n{r.stderr}"
+
+    def _commit(repo: Path, filename: str, content: str, msg: str) -> None:
+        (repo / filename).write_text(content, encoding="utf-8")
+        _git(["add", filename], repo)
+        _git(
+            ["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", msg],
+            repo,
+        )
+
+    # Seed bare origin with initial commit on main
+    _git(["init", "--bare", "--initial-branch=main", str(bare)], tmp_path)
+    _git(["clone", str(bare), str(clone_pusher)], tmp_path)
+    _commit(clone_pusher, "file.txt", "v1\n", "init")
+    _git(["push", "-u", "origin", "main"], clone_pusher)
+
+    # Clones taken BEFORE pushing 2 new commits to origin
+    _git(["clone", str(bare), str(clone_behind)], tmp_path)
+    _git(["clone", str(bare), str(clone_diverged)], tmp_path)
+    _commit(clone_diverged, "local_div.txt", "ahead\n", "local diverged")
+
+    # Push 2 new commits to origin
+    _commit(clone_pusher, "file.txt", "v2\n", "c2")
+    _commit(clone_pusher, "file.txt", "v3\n", "c3")
+    _git(["push", "origin", "main"], clone_pusher)
+
+    # Clones taken AFTER pushing 2 new commits to origin
+    _git(["clone", str(bare), str(clone_uptodate)], tmp_path)
+    _git(["clone", str(bare), str(clone_ahead)], tmp_path)
+    _commit(clone_ahead, "local_only.txt", "ahead\n", "local ahead")
+
+    _git(["clone", str(bare), str(clone_no_upstream)], tmp_path)
+    _git(["checkout", "-b", "local-only"], clone_no_upstream)
+
+    _git(["clone", str(bare), str(clone_detached)], tmp_path)
+    _git(["checkout", "--detach", "HEAD"], clone_detached)
+
+    _git(["clone", str(bare), str(clone_offline)], tmp_path)
+    _git(["remote", "set-url", "origin", str(tmp_path / "missing-remote.git")], clone_offline)
+
+    def _psq(p: Path) -> str:
+        return str(p).replace("'", "''")
+
+    # Compile C# once and run all probe scenarios in a single PowerShell process.
+    driver = tmp_path / "git_probe_driver.ps1"
+    driver.write_text(
+        f"$cs = Get-Content -LiteralPath '{_psq(cs_file)}' -Raw\n"
+        "Add-Type -TypeDefinition $cs\n"
+        "$p = New-Object CrucibleLauncher.ProbeState\n"
+        "function Wait-GitProbe($probe, [string]$label) {\n"
+        "    $dl = (Get-Date).AddSeconds(15)\n"
+        "    while (-not $probe.GitDone -and (Get-Date) -lt $dl) { Start-Sleep -Milliseconds 30 }\n"
+        "    if (-not $probe.GitDone) { throw \"Git probe timed out ($label)\" }\n"
+        "}\n"
+        "\n"
+        "# 1. Up to date on main\n"
+        f"$p.StartGitProbe('{_psq(clone_uptodate)}', $true)\n"
+        "Wait-GitProbe $p 'uptodate'\n"
+        "if (-not $p.GitChecked) { throw 'Expected GitChecked=true when up to date' }\n"
+        "if ($p.GitBehindCount -ne 0) { throw \"Expected 0 behind, got $($p.GitBehindCount)\" }\n"
+        "if ($p.GitBranch -ne 'main') { throw \"Expected branch main, got $($p.GitBranch)\" }\n"
+        "\n"
+        "# 2. Behind by 2 commits after background fetch\n"
+        f"$p.StartGitProbe('{_psq(clone_behind)}', $true)\n"
+        "Wait-GitProbe $p 'behind'\n"
+        "if (-not $p.GitChecked) { throw 'Expected GitChecked=true when behind' }\n"
+        "if ($p.GitBehindCount -ne 2) { throw \"Expected 2 behind, got $($p.GitBehindCount)\" }\n"
+        "\n"
+        "# 3. Diverged branch (1 ahead, 2 behind) counts only behind commits\n"
+        f"$p.StartGitProbe('{_psq(clone_diverged)}', $true)\n"
+        "Wait-GitProbe $p 'diverged'\n"
+        "if (-not $p.GitChecked) { throw 'Expected GitChecked=true when diverged' }\n"
+        "if ($p.GitBehindCount -ne 2) { throw \"Expected 2 behind when diverged, got $($p.GitBehindCount)\" }\n"
+        "\n"
+        "# 4. Ahead of origin only + post-pull local re-check (doFetch=$false) -> 0 behind\n"
+        f"$p.StartGitProbe('{_psq(clone_ahead)}', $true)\n"
+        "Wait-GitProbe $p 'ahead-fetch'\n"
+        "if (-not $p.GitChecked) { throw 'Expected GitChecked=true when ahead' }\n"
+        "if ($p.GitBehindCount -ne 0) { throw \"Expected 0 behind when ahead, got $($p.GitBehindCount)\" }\n"
+        f"$p.StartGitProbe('{_psq(clone_ahead)}', $false)\n"
+        "Wait-GitProbe $p 'ahead-local'\n"
+        "if (-not $p.GitChecked) { throw 'Expected GitChecked=true on local re-check' }\n"
+        "if ($p.GitBehindCount -ne 0) { throw \"Expected 0 behind on local re-check, got $($p.GitBehindCount)\" }\n"
+        "\n"
+        "# 5. Unreachable remote (offline): GitChecked=false, does not falsely claim up to date\n"
+        f"$p.StartGitProbe('{_psq(clone_offline)}', $true)\n"
+        "Wait-GitProbe $p 'offline'\n"
+        "if ($p.GitChecked) { throw 'Expected GitChecked=false when fetch fails' }\n"
+        "if ($p.GitBehindCount -ne 0) { throw \"Expected 0 behind when offline, got $($p.GitBehindCount)\" }\n"
+        "\n"
+        "# 6. Branch without upstream fails softly\n"
+        f"$p.StartGitProbe('{_psq(clone_no_upstream)}', $true)\n"
+        "Wait-GitProbe $p 'no-upstream'\n"
+        "if ($p.GitChecked) { throw 'Expected GitChecked=false without upstream' }\n"
+        "if ($p.GitBehindCount -ne 0) { throw \"Expected 0 behind without upstream, got $($p.GitBehindCount)\" }\n"
+        "\n"
+        "# 7. Detached HEAD fails softly\n"
+        f"$p.StartGitProbe('{_psq(clone_detached)}', $true)\n"
+        "Wait-GitProbe $p 'detached'\n"
+        "if ($p.GitChecked) { throw 'Expected GitChecked=false on detached HEAD' }\n"
+        "if ($p.GitBehindCount -ne 0) { throw \"Expected 0 behind on detached HEAD, got $($p.GitBehindCount)\" }\n"
+        "\n"
+        "# 8. Non-git directory fails softly\n"
+        f"$p.StartGitProbe('{_psq(non_git)}', $true)\n"
+        "Wait-GitProbe $p 'non-git'\n"
+        "if ($p.GitChecked) { throw 'Expected GitChecked=false on non-git folder' }\n"
+        "if ($p.GitBehindCount -ne 0) { throw \"Expected 0 behind on non-git folder, got $($p.GitBehindCount)\" }\n"
+        "\n"
+        "# 9. CancelGitProbe suppresses stale completion and allows a clean subsequent probe\n"
+        f"$p.StartGitProbe('{_psq(clone_behind)}', $true)\n"
+        "$p.CancelGitProbe()\n"
+        "Start-Sleep -Milliseconds 150\n"
+        "if ($p.GitDone) { throw 'Expected cancelled probe not to set GitDone=true' }\n"
+        f"$p.StartGitProbe('{_psq(clone_uptodate)}', $false)\n"
+        "Wait-GitProbe $p 'after-cancel'\n"
+        "if (-not $p.GitChecked -or $p.GitBehindCount -ne 0) { throw 'Probe after cancel did not publish clean result' }\n"
+        "Write-Output 'ALL_GIT_PROBE_CASES_OK'\n",
+        encoding="ascii",
+    )
+    res = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(driver)],
+        env=git_env,
+        capture_output=True,
+        text=True,
+        timeout=45,
+    )
+    assert res.returncode == 0, f"Git probe test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ALL_GIT_PROBE_CASES_OK" in res.stdout

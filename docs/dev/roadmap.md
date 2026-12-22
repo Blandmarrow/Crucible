@@ -32,15 +32,16 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-22, branch `feat/analyst-step-3-memory-feedback`)
+## Next session (updated 2026-12-23, branch `feat/analyst-step-3-memory-feedback`)
 
 1. **Build decision 25's analyst loop and image-sets plan** ([decision 25](decisions/25-analyst-tool-limits-and-near-duplicates.md);
    plan: [analyst-loop-plan/README.md](analyst-loop-plan/README.md)), 18 steps, about one
    session and one PR each. Steps 0–2 are on `main`; Step 3 (memory and feedback: pure
-   one-line `[Tools used: ...]` digest in `_history`, stored privacy-safe dropped action
-   reasons + `## Actions in this chat` in context, and reply-scoped `refs_ceiling` +
-   `invalid_refs`) is built on `feat/analyst-step-3-memory-feedback`. **Next is step 4**
-   (branching from `main` once Step 3 merges): loop limits as settings (six
+   one-line `[Tools used: ...]` digest in `_history`, stored privacy-safe dropped/adjusted
+   action reasons + `<dataset-data>`-guarded `## Actions in this chat`, and reply-scoped
+   `refs_ceiling` + `invalid_refs`) is open as PR #293 on
+   `feat/analyst-step-3-memory-feedback`. **Next is step 4**
+   (branching from `main` once PR #293 merges): loop limits as settings (six
    `ThresholdSettings` columns, Settings → Analyst "Tool loop limits" section, per-send
    `Sizing` + `view_images` limits, and the Steps 2–4 trial re-run).
 2. **Split `docs/dev/gallery/drag-drop.md`, `docs/dev/analyst/action-kinds.md`, or

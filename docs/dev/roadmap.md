@@ -32,25 +32,19 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-22, analyst visual search & custom content-group actions complete)
+## Next session (updated 2026-12-22, PR #290 merged)
 
-1. **Review and merge `feat/analyst-custom-content-groups`**
-   ([decision 24](decisions/24-analyst-custom-content-groups.md)): all five stages landed
-   (CPU CLIP text encoding, saved-config visibility and `ToolFilter` content groups,
-   `search_visual`, confirmed `update_content_groups` action with Undo, 50/52 model trials
-   across all five tested models, Playwright E2E, and updated dev/user docs with plan folder
-   retired).
-2. **Split `docs/dev/gallery/drag-drop.md`, `docs/dev/analyst/sending.md`,
+1. **Split `docs/dev/gallery/drag-drop.md`, `docs/dev/analyst/sending.md`,
    `docs/dev/analyst/action-kinds.md`, `docs/dev/analyst/actions.md`, or
    `docs/dev/analyst/trial-runs.md` first** when next appending to any of them
    (`pending-splits.md`).
-3. **M7's Stage 3 stays open in Now**: dense features for prompt-free subject masks
+2. **M7's Stage 3 stays open in Now**: dense features for prompt-free subject masks
    (untested, no design; starts with the user).
-4. **Gemma 4 31B has no result** in batch F's trials: retry at a 32k context only with the
+3. **Gemma 4 31B has no result** in batch F's trials: retry at a 32k context only with the
    GPU free and the user's go, timing one request first. (The advisory `backend-tests-windows`
    run 50006541531 from #271 also remains to check if not already reviewed.)
 
-Earlier blocks: [roadmap-archive/handoff-2026-12-20.md](roadmap-archive/handoff-2026-12-20.md).
+Earlier blocks: [roadmap-archive/handoff-2026-12-22.md](roadmap-archive/handoff-2026-12-22.md).
 
 ## Now
 
@@ -269,7 +263,7 @@ Each line links the record that holds the full text.
   Independent matching (an image can match several groups), and the cap raised from 20 to
   100 groups. Topic file: `docs/dev/analyst/content-groups.md`.
 - **Analyst visual search and custom content-group actions** (2026-12-22,
-  `feat/analyst-custom-content-groups`,
+  `feat/analyst-custom-content-groups`, PR #290,
   [decision 24](decisions/24-analyst-custom-content-groups.md)): opt-in CPU CLIP text
   encoding (`ThresholdSettings.clip_text_on_cpu`), saved/paused custom-group visibility in
   `breakdown(by="content")`, `ToolFilter` content-group filtering with rank-ordered
@@ -281,3 +275,6 @@ Each line links the record that holds the full text.
 - **Handoff notes, 20 December 2026**: the closed Steps 1–4b of the 2026-12-20 Next session
   block, moved out on 2026-12-22 once shipped in `v1.7.0`. Record:
   [roadmap-archive/handoff-2026-12-20.md](roadmap-archive/handoff-2026-12-20.md).
+- **Handoff notes, 22 December 2026**: the closed item 1 of the 2026-12-22 Next session
+  block (PR #290). Record:
+  [roadmap-archive/handoff-2026-12-22.md](roadmap-archive/handoff-2026-12-22.md).

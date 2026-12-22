@@ -91,3 +91,9 @@
        confirms it, since flags decide what an export leaves out.
     8. **Safeguards are requirements.** The plan lists them per stage, and stages 1 to 3 run
        the model trials before and after.
+  - **2026-12-22 (approved by the user): 17 steps instead of six stages.** The order above
+    holds, but several stages were too big for one session. Each step is now about one
+    session and one PR, branching from `main`. The "before" trial run is a step of its own,
+    ahead of any code. `find_near_duplicates` comes before the tool that combines filters,
+    since it needs only stored sets. Trials run again after steps 4, 5 and 8, which end what
+    were stages 1 to 3.

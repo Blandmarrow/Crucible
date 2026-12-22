@@ -35,10 +35,10 @@ restates its stages.
 ## Next session (updated 2026-12-22, branch `feat/analyst-tool-limits-and-near-dupes`)
 
 1. **Build `feat/analyst-tool-limits-and-near-dupes`** ([decision 25](decisions/25-analyst-tool-limits-and-near-duplicates.md);
-   plan: [analyst-loop-plan/README.md](analyst-loop-plan/README.md)), re-ordered the same day
-   by the decision's amendment. One PR per stage, starting with **PR 1a, reliable replies**.
-   The plan's safeguards are requirements, and stages 1 to 3 need a model-trial run before
-   and after, so take the "before" run first.
+   plan: [analyst-loop-plan/README.md](analyst-loop-plan/README.md)), 17 steps, about one
+   session and one PR each. **Next is step 0**: merge the plan to `main` (the user's go),
+   then, in a fresh session, the three doc splits it names. Step 1, the "before" trial run,
+   comes ahead of any code and needs the GPU free.
 2. **Split `docs/dev/gallery/drag-drop.md`, `docs/dev/analyst/sending.md`,
    `docs/dev/analyst/action-kinds.md`, `docs/dev/analyst/actions.md`, or
    `docs/dev/analyst/trial-runs.md` first** when next appending to any of them

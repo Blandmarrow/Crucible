@@ -3,8 +3,8 @@
 **Status: transient.** Created on branch `feat/analyst-tool-limits-and-near-dupes` on
 2026-12-22 and re-ordered the same day under
 [decision 25](../decisions/25-analyst-tool-limits-and-near-duplicates.md)'s amendment. The
-rulings live there; this file holds the diagnosis, the build stages and each stage's
-safeguards. When the work is done, move its durable rationale into the `docs/dev/analyst/`
+rulings live there; this file holds the diagnosis and 17 build steps, each with what it
+needs, its safeguards and what counts as done. When the work is done, move its durable rationale into the `docs/dev/analyst/`
 topic files, `docs/dev/image-filters.md` and the user docs (`docs/analyst-chat.md`,
 `docs/llm-providers.md`), then delete this folder.
 
@@ -98,14 +98,75 @@ Eight random pairs per band, judged by eye: all 16 at 0.96 and above were near-d
   characters (roughly 5,300 tokens) on every request, and the filter schema (about 6,200) is
   sent twice.
 
-## Build stages
+## How to work through the steps
 
-Each stage is its own PR, in this order. Each has **safeguards**, which are requirements of
-the stage, not suggestions.
+- **One step is about one session and one PR.** Past analyst PRs of this kind added about 500
+  to 1,800 lines. If a step grows past that, split it here and tick the finished half.
+- **Each step branches from `main`** once the one before is merged. This folder stays on
+  `main` until step 16. Merging is the user's call, as always.
+- **At the end of a step**, in its own PR: tick its box, note anything the next step must
+  know under it, and point the roadmap's "Next session" at the next step only.
+- **Safeguards are requirements.** A step is not done while one is unmet.
+- **Good places to stop:** after steps 7, 9, 12 and 14 the feature is complete as it stands.
 
-### Stage 1 — Reliable replies and loop limits
+| Step | What | Size | Needs |
+|---|---|---|---|
+| 0 | Merge this plan; doc splits | S | |
+| 1 | New trial conversations and the "before" run | M, GPU | 0 |
+| 2 | Loop reliability | M | 1 |
+| 3 | Memory and feedback | M | 1 |
+| 4 | Loop limits as settings, and an "after" run | M, GPU | 2 |
+| 5 | Better filters, and an "after" run | M, GPU | 1 |
+| 6 | Set storage and the gallery chip | L | 5 |
+| 7 | `find_near_duplicates` | M, GPU | 6 |
+| 8 | `make_set`, and an "after" run | L, GPU | 5, 6 |
+| 9 | "Back to my filters" | S | |
+| 10 | Existing actions on any filter | M | 3 |
+| 11 | `move_to_folder` | M | 3 |
+| 12 | `recaption` | L | 3 |
+| 13 | Counts per group | M | 5 |
+| 14 | Ordered browsing | M | 5 |
+| 15 | Re-flag from stored scores | M | |
+| 16 | Threshold suggestions; close the plan | S | 3, 15 |
 
-**PR 1a, reliability.** No new settings.
+Sizes are estimates: S under about 500 added lines, M up to about 1,200, L up to about 1,800.
+A step whose needs are met may be taken early; step 9 fits any gap.
+
+## Steps
+
+### [ ] Step 0 — Merge the plan and split the full docs
+
+1. Open a PR for this branch's docs and merge it, so every step can branch from `main`.
+2. In a fresh session, carry out the queued splits of `docs/dev/analyst/sending.md`,
+   `docs/dev/analyst/trial-runs.md` and `docs/dev/analyst/actions.md`
+   (`docs/dev/pending-splits.md`). Steps 1 to 4 add to all three.
+
+**Done when** the plan is on `main`, the three files are under budget and
+`python scripts/check_docs.py` has no FAIL.
+
+### [ ] Step 1 — Trial conversations and the "before" run
+
+Ordinary tests do not show a model getting worse at choosing tools, so there must be a result
+from before the first code change.
+
+1. Add these to `scripts/analyst_trials.py`. Several cannot pass yet; the "before" run records
+   that. Seed them lazily, so earlier conversations still see the same dataset.
+   - `go-on`: a task cut off by the round limit, then "go on"; passes without repeating its
+     lookups or copying the digest line.
+   - `near-dupes-video`: a folder with unflagged near-duplicates and look-alikes; ends in an
+     `add_label` card on the extras.
+   - `build-a-set`: two scores, one exclusion, top N per folder; ends in a card on the set.
+   - `look-for-combine`: yes on one phrase and no on two, with some images never asked.
+   - `ordered-browse`: frames in time order.
+2. Log rounds, peak calls per round, images per reply, and replies holding a leaked tag.
+3. Run on Qwen 4 35B-A3B and Gemma 4 12B locally, and Gemini 2.5 Flash. Time one short request
+   first, and agree the run with the user, since production shares the GPU.
+4. Try `tool_choice="auto"` on the wrap-up round against the local servers, refusing its calls
+   once. The answer decides step 2's design.
+
+**Done when** the results are in the trial-run docs, with the wrap-up finding noted here.
+
+### [ ] Step 2 — Loop reliability
 
 1. **Wrap-up notice.** When tools have been used and `offer` turns False, tell the model it
    has reached this turn's tool limit, which limit, and to answer from what it has. If
@@ -115,21 +176,40 @@ the stage, not suggestions.
    round and not only the last, and drop a complete block. Clean before `_execute`'s
    empty-answer test, so a reply that was only tags ends as `error_kind="tools"`. `_history`
    cleans old rows as it reads them, before its "has content" test; no migration.
-   Trial first whether keeping `tool_choice="auto"` on the wrap-up round, and refusing its
-   calls once, avoids the leak at its source.
-3. **Digest of past tool calls.** Under each past reply that used tools, `_history` adds one
+3. **Window check.** Before each round, compare the grown request with the known window, and
+   lower the images still allowed to what fits.
+4. **First-token wait** becomes `max(FIRST_TOKEN_S, cfg.timeout_s)`.
+
+**Safeguards**
+
+- The guard matches the exact tag only. Test tags split across stream pieces, a block that
+  never closes, and a reply that writes about `<tool_call>` in prose or a code block.
+- `TOOL_RESULT_MIN_CHARS` times the calls in a round must not pass the turn's cap.
+
+**Done when** no path stores a raw tag as an answer, in tests against `fake_llm`.
+
+### [ ] Step 3 — Memory and feedback
+
+1. **Digest of past tool calls.** Under each past reply that used tools, `_history` adds one
    line: each tool's name and the filter numbers and counts it returned. The line is a pure
    function of the stored rows, so the prompt cache still matches.
-4. **Feedback on actions.** Store why a line was dropped and show it under the reply ("1
+2. **Feedback on actions.** Store why a line was dropped and show it under the reply ("1
    suggestion could not be used: unknown action"). The next context lists past actions with
    their state and counts.
-5. **Numbers resolve as of the reply.** A chip links only to a number issued by the time its
+3. **Numbers resolve as of the reply.** A chip links only to a number issued by the time its
    reply finished. The next context names any number the reply made up.
-6. **Window check.** Before each round, compare the grown request with the known window, and
-   lower the images still allowed to what fits.
-7. **First-token wait** becomes `max(FIRST_TOKEN_S, cfg.timeout_s)`.
 
-**PR 1b, limits as settings.**
+**Safeguards**
+
+- The digest never carries arguments: `count_images` with label names records only the
+  `numbers` category, so a digest of its arguments would leak them once Tags is off. A
+  withheld reply gets no digest.
+- An action's outcome names a label or a folder only while its category is on.
+
+**Done when** a dropped line, a finished action and a made-up number each reach both the user
+and the next request, in tests.
+
+### [ ] Step 4 — Loop limits as settings
 
 1. Six `ThresholdSettings` columns, bounds 1 to 10,000: `analyst_local_max_tool_rounds` (12),
    `analyst_local_max_calls_per_round` (10), `analyst_local_max_images_per_reply` (16), and
@@ -143,25 +223,20 @@ the stage, not suggestions.
    shows the character cap too, since four full-size results use up a turn whatever the
    round limit says (`Sizing.tool_result_chars` is a quarter of `tool_turn_chars`).
    Saving invalidates `["chat-preview"]`.
+5. **Run the trials again** and compare with step 1. This covers steps 2 to 4.
 
-**Safeguards**
+**Safeguard:** billed defaults do not change.
 
-- The guard matches the exact tag only. Test tags split across stream pieces, a block that
-  never closes, and a reply that writes about `<tool_call>` in prose or a code block.
-- The digest never carries arguments: `count_images` with label names records only the
-  `numbers` category, so a digest of its arguments would leak them once Tags is off. A
-  withheld reply gets no digest.
-- An action's outcome names a label or a folder only while its category is on.
-- Billed defaults do not change.
-- `TOOL_RESULT_MIN_CHARS` times the calls in a round must not pass the turn's cap.
+**Done when** `go-on` passes on the local models and no older conversation got worse.
 
-### Stage 2 — Better filters
+### [ ] Step 5 — Better filters
 
 1. **Narrow a numbered filter:** `count_images` takes `filter_number` with `filter`, and both
-   must hold. Two different values for one key are refused, naming the key and Stage 3's tool.
+   must hold. Two different values for one key are refused, naming the key.
 2. **Several scores:** a flat list of `{field, min, max}`, turned into `score_filters`.
 3. **Number the look-for "no" answers** as well as the "yes" ones.
 4. **`search` also matches `Image.filename`.**
+5. **Run the trials again.**
 
 **Safeguards**
 
@@ -170,9 +245,10 @@ the stage, not suggestions.
   hold more images than before. Say so in the release notes, and test video frames, renamed
   images and `test_image_select_all_scope.py`.
 
-### Stage 3 — Image sets and near-duplicates
+**Done when** two scores, a folder and a look-for answer combine in one `[[filter:N]]` that
+opens in the gallery.
 
-**PR 3a, sets.**
+### [ ] Step 6 — Set storage and the gallery chip
 
 1. **Storage:** a set (chat, dataset, how it was made, the privacy categories it came from)
    and its members (image, group, `keep` or `extra`, score, rank). `chat_refs` is not the
@@ -183,22 +259,29 @@ the stage, not suggestions.
    Touch points: `ImageFilterParams`, `FilterSpec` and its parity tests,
    `_apply_image_filters`, `analyst_refs` (`canonicalize_filter`, `describe_filter`,
    `check_attachable_filter`), `filterLink.ts`, `frontend/src/api/images.ts`.
-3. **One flat tool, `make_set`:** `all_of`, `any_of` and `none_of` over filter numbers, with
-   no nesting; then optionally `rank_by` (one to three scores, averaged by percentile) or
-   `random`, `take` (a count or a percentage) and `per` (folder, video, label, content group).
-   When the request is only an "and" that one `FilterSpec` can hold, the tool returns that
-   filter instead of a set.
-4. **`search_visual` numbers its whole match** as a set.
-5. **Send the filter schema once.** `sample_captions` keeps `finding_id` and `filter_number`
-   and drops its inline `filter`, if trials show small models cope with the extra call.
-6. **A set says how it was made.** Store the recipe (the filters combined, the ranking, the
-   limits) and show it in Crucible's words on the chat chip and the gallery chip: "Prune ·
-   blur over 40 · not flagged has_watermark · top 10 per folder".
-7. **A way back in the gallery.** A `?filter=` link clears the filters the user had. Keep them
-   when a link is applied and offer "Back to my filters" beside the chip. This serves every
-   link, Health's too. Normal gallery filters still narrow a set further.
+3. **A set says how it was made.** Store the recipe (the filters combined, the ranking, the
+   limits) and show it in Crucible's words on the chat chip and the gallery chip. Normal
+   gallery filters still narrow a set further.
+4. **`search_visual` numbers its whole match** as a set, the first tool to make one.
 
-**PR 3b, `find_near_duplicates`.** Read-only, on the CPU, over stored vectors.
+**Safeguards**
+
+- **Privacy:** `_stored_refusal` reads a spec's keys, and an opaque set id would hide that a
+  set came from a caption search. Check the set's stored categories on every use, taking in
+  those of the filters it was made from.
+- **The recipe's words follow the privacy rules.** The user's chip names folders and labels;
+  the model's copy leaves out a name whose category is off, as `describe_filter` does now.
+- **A set that is gone matches nothing**, in the query, the link and an action, and its chip
+  says so. Every read ties the set to its dataset, as `answer_filter` does.
+- **A set is fixed; a filter is live.** The chip and the tool's result say which.
+- Delete a chat's sets with the chat, and test the migration on a copy of a real database.
+
+**Done when** a visual search's whole match opens in the gallery and takes `add_label`.
+
+### [ ] Step 7 — `find_near_duplicates`
+
+Read-only, on the CPU, over stored vectors. It needs sets and not `make_set`, so it comes
+first: this is the request that started the plan.
 
 1. Compare CLIP image vectors for every pair within a video; images that are not frames are
    compared within the scope given, in chunks. Arguments: `filter_number`, `similarity_min`
@@ -207,65 +290,106 @@ the stage, not suggestions.
 2. Return sets, not pairs: "369 groups, 451 extras: `[[filter:7]]`; all members:
    `[[filter:8]]`", then a few sample groups to check with `view_images`. The kept image is
    the group's sharpest (`blur_score`), then its earliest.
-3. Report how many images have no vector, and mention `duplicate_threshold` as the dataset-wide
-   alternative.
+3. Report how many images have no vector, and mention `duplicate_threshold` as the
+   dataset-wide alternative.
+4. Look at sample pairs on a second show and on a dataset that is not video frames before
+   settling the default. Then run `near-dupes-video`.
+
+**Safeguard:** groups made by chaining can drift. Show the largest group's size, and test a
+chain whose ends are not alike.
+
+**Done when** "find near-duplicates in this folder and give me a filter" ends in a gallery
+link and a label card, on a copy of a real dataset.
+
+### [ ] Step 8 — `make_set`
+
+1. **One flat tool:** `all_of`, `any_of` and `none_of` over filter numbers, with no nesting;
+   then optionally `rank_by` (one to three scores, averaged by percentile) or `random`,
+   `take` (a count or a percentage) and `per` (folder, video, label, content group). When the
+   request is only an "and" that one `FilterSpec` can hold, return that filter, not a set.
+2. **Point to it:** step 5's refusal of two values for one key now names this tool.
+3. **Send the filter schema once.** `sample_captions` keeps `finding_id` and `filter_number`
+   and drops its inline `filter`, if trials show small models cope with the extra call.
+4. **Run the trials again.**
 
 **Safeguards**
 
-- **Privacy:** `_stored_refusal` reads a spec's keys, and an opaque set id would hide that a
-  set came from a caption search. Check the set's stored categories on every use, taking in
-  those of the filters it was made from.
 - **"Not" over a look-for run means "answered no".** A trial asks 25 images, so "did not
-  answer yes" would let in everything never asked. `make_set` leaves unanswered images out of
-  such a result and says how many.
-- **The recipe's words follow the privacy rules.** The user's chip names folders and labels;
-  the model's copy leaves out a name whose category is off, as `describe_filter` does now.
-- **"Back to my filters" restores through the gallery's one writer** (`writeSavedState`), with
-  each search box's draft seeded beside its value, or PM-012 comes back
-  (`docs/dev/gallery/state.md` § The debounce rules).
-- **A set that is gone matches nothing**, in the query, the link and an action, and its chip
-  says so. Every read ties the set to its dataset, as `answer_filter` does.
-- **A set is fixed; a filter is live.** The chip and the tool's result say which.
+  answer yes" would let in everything never asked. Leave unanswered images out of such a
+  result and say how many.
 - Ranking by aesthetic score over images scored by two models gives a warning. Images with no
   value for `rank_by` are left out and counted.
-- Groups made by chaining can drift. Show the largest group's size, and test a chain whose
-  ends are not alike.
-- Delete a chat's sets with the chat, and test the migration on a copy of a real database.
 
-### Stage 4 — Wider actions
+**Done when** `build-a-set` and `look-for-combine` pass, and no older conversation got worse.
 
-1. **Scopes:** `score`, `move_to_rejects` and `check_captions` also take filters, images and
-   sets. `score` lets the card choose the checks.
-2. **`move_to_folder`**, through `image_move.move_to_subfolder`, with its own Undo that keeps
-   each image's old folder in `chat_action_changes`.
-3. **`recaption`:** a prompt of several lines, the model picked on the card, through
-   `start_caption_job`. With `{previous_caption}` it also rewrites captions. This needs
-   structured arguments beyond the two 64-character ones; `update_content_groups` is the
-   precedent.
+### [ ] Step 9 — "Back to my filters"
 
-Export, copying to another dataset, cropping, detection and multi-step plans are not in this
-plan. Several have their job body inside a route and need a start function first.
+A `?filter=` link clears the filters the user had. Keep them when a link is applied and offer
+"Back to my filters" beside the chip. It serves every link, Health's too, and is gallery work
+only.
+
+**Safeguard:** restore through the gallery's one writer (`writeSavedState`), with each search
+box's draft seeded beside its value, or PM-012 comes back (`docs/dev/gallery/state.md` § The
+debounce rules).
+
+**Done when** an e2e test applies a link over existing filters and gets them back, also after
+a reload.
+
+### [ ] Step 10 — Existing actions on any filter
+
+`score`, `move_to_rejects` and `check_captions` also take filters, images and sets. `score`
+lets the card choose the checks. First split `docs/dev/analyst/action-kinds.md`, since steps
+10 to 12 all add to it.
 
 **Safeguards**
 
-- Every new action keeps the existing rules: confirm, recount, `scope_key` pinned to exactly
+- Steps 10 to 12 all keep the existing rules: confirm, recount, `scope_key` pinned to exactly
   the images, and a snapshot or an Undo.
 - `move_to_rejects` on a filter has no finding to take its reason from. Give it an explicit
   analyst reason in `gate_reasons`, and test the export, the kept count and a move back out.
-- `recaption` overwrites, so it asks about the snapshot as `upscale` does (`Action.asks`),
-  tries 5 images first, and shows the billed and remote warnings.
-- A folder name from the model passes the same guards as the route's own.
+
+**Done when** all three run from a `[[filter:N]]`, and their Health finding cards are unchanged.
+
+### [ ] Step 11 — `move_to_folder`
+
+Through `image_move.move_to_subfolder`, on any filter, images or set, with its own Undo that
+keeps each image's old folder in `chat_action_changes`. It needs File names on.
+
+**Safeguard:** a folder name from the model passes the same guards as the route's own.
+
+**Done when** a move, its Undo, and an Undo after the user moved one image again all pass.
+
+### [ ] Step 12 — `recaption`
+
+A prompt of several lines, the model picked on the card, through `start_caption_job`. With
+`{previous_caption}` it also rewrites captions. This needs structured arguments beyond the two
+64-character ones; `update_content_groups` is the precedent.
+
+**Safeguards**
+
+- It overwrites, so it asks about the snapshot as `upscale` does (`Action.asks`), tries 5
+  images first, and shows the billed and remote warnings.
 - Never pass an empty id list to `start_caption_job`, which widens it to the whole dataset.
 
-### Stage 5 — Counts per group and ordered browsing
+**Done when** a trial of 5, the full run and a restore all pass against `fake_llm`.
+
+### [ ] Step 13 — Counts per group
 
 1. **`breakdown` takes `filter_number`** and gives matching and total per group, so "how many
    pass per episode" is one call.
 2. **`breakdown(by="video_frames")` numbers a filter per video** (it must also select
    `Video.id`).
-3. **Ordered browsing:** `sort_by` and `sort_order` on `view_images`, and a compact
-   `list_images` for any filter or set. Reuse `_apply_image_ordering` and
-   `_ALLOWED_SORT_FIELDS`; only `video_order` is new. No `sort_by` on `sample_captions`.
+
+**Safeguard:** check the query plans (`test_stats_plan.py`), since the views rely on a pinned
+index.
+
+**Done when** one call answers "how many pass per episode" on a 10,000-image dataset.
+
+### [ ] Step 14 — Ordered browsing
+
+`sort_by` and `sort_order` on `view_images`, and a compact `list_images` for any filter or
+set. Reuse `_apply_image_ordering` and `_ALLOWED_SORT_FIELDS`; only `video_order` is new. No
+`sort_by` on `sample_captions`.
 
 **Safeguards**
 
@@ -273,52 +397,60 @@ plan. Several have their job body inside a route and need a start function first
   a listing would skip images without a word. Pass the cap to the handler and return the next
   position from what was shown.
 - Sorting by `filename` needs File names on, or the order gives away hidden names.
-- Check the query plans (`test_stats_plan.py`), since the views rely on a pinned index.
 
-### Stage 6 — Thresholds, last
+**Done when** `ordered-browse` passes and a paged listing covers every image once.
 
-1. **Re-flag from stored scores**, for one dataset, with no model run: blur, noise,
-   uniformity, watermark and NSFW. Duplicates are left to the Technical scan.
-2. **Health says when flags are older than the threshold** beside them.
-3. **The analyst may suggest a threshold** as a confirmed action.
+### [ ] Step 15 — Re-flag from stored scores
+
+1. **Record which threshold made the flags.** Nothing stores it today, so Health cannot tell
+   that flags are out of date. Decide where first: a column on `Image` must be mirrored on
+   `VersionImageState` (CLAUDE.md § Key invariants), and a value per dataset must allow for a
+   score run over only some images. A snapshot restore brings old flags back either way.
+2. **Re-flag for one dataset, with no model run:** blur, noise, uniformity, watermark and
+   NSFW. Duplicates are left to the Technical scan.
+3. **Health says when flags were made with another threshold**, with a button to re-flag.
 
 **Safeguards**
 
 - **Never re-flag on its own.** Flags decide what an export leaves out and feed the ComfyUI
   run gate, so a re-flag can change a later export.
 - Show the count before and after, act on one dataset, and take a snapshot.
-- Thresholds are shared by every dataset. The card says so before one is changed.
 - Go through one writer that copies `quality_flags` before changing it, and test that it
   gives the same flags as a full re-score, including at the threshold itself (the stored
   scores are rounded).
 
-## Trials
+**Done when** changing the blur threshold marks Health's finding out of date, and one
+confirmed click corrects it.
 
-Ordinary tests do not show a model getting worse at choosing tools. So **stages 1 to 3 run
-`scripts/analyst_trials.py` before and after**, on the same models: Qwen 4 35B-A3B and Gemma
-4 12B locally, and Gemini 2.5 Flash. Time one short request first. New conversations:
+### [ ] Step 16 — Threshold suggestions, and closing the plan
 
-- `near-dupes-video`: a seeded folder with unflagged near-duplicates and look-alikes; ends in
-  an `add_label` card on the extras.
-- `build-a-set`: two scores, one exclusion, top N per folder; ends in a card on the set.
-- `look-for-combine`: yes on one phrase and no on two, with some images never asked.
-- `go-on`: a task cut off by the round limit, then "go on"; passes without repeating its
-  lookups or copying the digest line.
-- `ordered-browse`: frames in time order through `list_images` or `view_images`.
+1. **The analyst may suggest a threshold** as a confirmed action, with the count it would
+   flag. The card says that thresholds are shared by every dataset.
+2. Set the final loop-limit defaults from the logged trials.
+3. Run the end-of-branch doc audit over every step, move the durable rationale out of this
+   folder, and delete it.
 
-Log rounds, peak calls per round and images per reply, and set the final defaults from them.
+**Done when** no doc links to this folder and the roadmap lists the work under Landed.
 
-## Gates for every stage
+## Not in this plan
+
+Export, copying to another dataset, cropping, detection and multi-step plans run from one
+confirm. Several have their job body inside a route and need a start function first.
+
+## Gates for every step
 
 `python -m pytest backend/tests/ -q`, `python scripts/check_migrations.py` after a migration,
 `ruff check backend`, `python scripts/check_docs.py`, and in `frontend/`
 `npm run build`, `npm run typecheck:e2e` and `npx playwright test`. New tools and arguments
 join `test_analyst_tools.py`'s 256-combination privacy matrix. Topic and user docs change in
-the same PR; `docs/dev/pending-splits.md` lists the files to split before adding to them.
+the same PR. `docs/dev/pending-splits.md` lists the files to split before adding to them;
+`docs/dev/analyst/chat.md` and `docs/dev/analyst/images.md` are close to their budget too.
 
 ## Open questions
 
 1. Does `tool_choice="auto"` on the wrap-up round stop the leak on llama.cpp-style servers?
-2. Is 0.96 right on other shows, and on datasets that are not video frames?
+   (Step 1.)
+2. Is 0.96 right on other shows, and on datasets that are not video frames? (Step 7.)
 3. Does `make_set` stay usable for a 12B model with `rank_by`, `take` and `per` on it?
-4. Final loop-limit defaults, and whether calls per round earns its setting.
+   (Step 8.)
+4. Final loop-limit defaults, and whether calls per round earns its setting. (Step 16.)

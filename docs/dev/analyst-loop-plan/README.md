@@ -3,7 +3,7 @@
 **Status: transient.** Created on branch `feat/analyst-tool-limits-and-near-dupes` on
 2026-12-22 and re-ordered the same day under
 [decision 25](../decisions/25-analyst-tool-limits-and-near-duplicates.md)'s amendment. The
-rulings live there; this file holds the diagnosis and 17 build steps, each with what it
+rulings live there; this file holds the diagnosis and 18 build steps, each with what it
 needs, its safeguards and what counts as done. When the work is done, move its durable rationale into the `docs/dev/analyst/`
 topic files, `docs/dev/image-filters.md` and the user docs (`docs/analyst-chat.md`,
 `docs/llm-providers.md`), then delete this folder.
@@ -116,7 +116,8 @@ Eight random pairs per band, judged by eye: all 16 at 0.96 and above were near-d
 | 2 | Loop reliability | M | 1 |
 | 3 | Memory and feedback | M | 1 |
 | 4 | Loop limits as settings, and an "after" run | M, GPU | 2 |
-| 5 | Better filters, and an "after" run | M, GPU | 1 |
+| 4b | Image filters into a service, tested before and after, and an import guard | M | |
+| 5 | Better filters, and an "after" run | M, GPU | 1, 4b |
 | 6 | Set storage and the gallery chip | L | 5 |
 | 7 | `find_near_duplicates` | M, GPU | 6 |
 | 8 | `make_set`, and an "after" run | L, GPU | 5, 6 |
@@ -252,6 +253,68 @@ and the next request, in tests.
 **Safeguard:** billed defaults do not change.
 
 **Done when** `go-on` passes on the local models and no older conversation got worse.
+
+### [ ] Step 4b — Image filters into a service
+
+Five analyst and content-group services import the gallery's filter code from
+`backend/routers/images.py`, inside functions. Steps 5, 6 and 14 all change or reuse that code,
+so it moves first. No behaviour changes.
+
+1. **Move to a new service module** (`image_filters.py` in `backend/services/`):
+   `_apply_image_filters`, `_apply_image_ordering`, `_ordered_ids_query`, `_page_ids_query`,
+   the score and sort field sets, `_ROWID` and `SELECT_ALL_ID_CAP`. The router and the services
+   import them from there. `_apply_bulk_filters` stays: M8's stage 8 owns it
+   ([cleanup-plan](../cleanup-plan/README.md)).
+2. **Add a guard test** that reads the imports in `backend/services/`, `backend/workers/` and
+   `backend/ml/`, including those inside functions, and fails on a new import of
+   `backend.routers`. It lists what is still allowed after the move, by file and router:
+   `analyst_actions`, `caption_setup`, `job_retry` and `run_service`, which mostly start jobs
+   through the routers, and `label_service`, for `guard_batch_datasets`. An entry no longer
+   needed also fails, so the list can only shrink. Moving what those five use is not part of
+   this step.
+
+**Safeguards**
+
+- **`SELECT_ALL_ID_CAP` is read through its module, never imported by name.** Tests patch it on
+  the router today. After the move they must patch the new module, or the patch does nothing
+  and the test may still pass.
+- `content_groups_service` keeps its import inside the function, since the new module imports
+  that service for `group_filter` and `rank_subquery`.
+- Update the names in `backend/scripts/bench_scaling.py`, the comments in
+  `backend/schemas/health.py` and `frontend/src/utils/filterLink.ts`, and the topic docs, starting
+  with `docs/dev/image-filters.md`.
+- The held `feat/m4-rating-port` branch adds a rating filter and sort to the moved code. Add a
+  line to the roadmap's M4 list saying where they now go.
+
+**Testing (required by the user, 2026-12-22):** everything the move touches, or could touch, is
+tested before and after it. Passing the existing suite is not enough. When this was written, 11
+fields of `ImageFilterParams` were named in one backend test file or none (`ar_*`,
+`detection_score_*`, `mask_coverage_*`, `detection_count_*`, `caption_words_*`,
+`caption_tokens_max`), and the branch for an unknown or malformed `score_filters` had no test.
+
+1. **Fill the gaps first, in their own commit, before any code moves.** Every field gets a test
+   that checks which images come back, and one test fails when a new field has none. Those tests
+   go through HTTP, so they need no edit when the code moves.
+2. **Prove the queries are identical.** Compile the statement and its bound values on `main` and
+   on the branch, for every field alone, a set of combinations, and every sort in both
+   directions. They must match exactly, as must every refusal's status and message.
+3. **Test every caller**, not only the moved functions: the image list, count and select-all
+   routes; bulk edits and label assignment at the select-all limit; the analyst's
+   `_filtered`, `_filter_ids`, `_cap`, `_sample_ids`, `_captions`, `_filter_attachments`,
+   `_sample_page` and `_count_images`; and content groups' `_read_filtered_vectors`. A caller with
+   no test gets one in the first commit.
+4. **Prove each patched limit still bites:** with the patch taken out, the test must fail.
+5. **Import each touched module alone in a fresh process**, so a new import loop cannot hide
+   behind the order the suite loads things in.
+6. **Compare real data:** on a copy of a real database, the counts and the ordered ids for a
+   list of filters and sorts are the same before and after, and the slowest are no slower.
+7. **Run every gate below, end-to-end tests included**, then the Windows job by hand on the
+   branch, since a PR does not run it.
+
+If any comparison differs, stop and explain it. Do not update the expected result to match.
+
+**Done when** all seven pass and their results are in the PR, existing tests changed only in
+imports and patch targets, and the guard fails on a seeded import.
 
 ### [ ] Step 5 — Better filters
 

@@ -97,3 +97,9 @@
     ahead of any code. `find_near_duplicates` comes before the tool that combines filters,
     since it needs only stored sets. Trials run again after steps 4, 5 and 8, which end what
     were stages 1 to 3.
+  - **2026-12-22 (approved by the user): step 4b added, 18 steps in all.** The gallery's filter
+    and ordering code moves from `backend/routers/images.py` into a service before step 5 changes
+    it, with a test that stops services importing more router code. The job starters stay in
+    their routers: the cleanup plan already rejected moving all job bodies as high churn.
+    The user requires that everything the move affects, or could affect, is rigorously tested
+    before and after it; the step lists the checks.

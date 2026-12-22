@@ -283,5 +283,7 @@ missing `Image.filename`; add ordered browsing (`sort_by` / compact listing) and
 filter links in `breakdown(by="video_frames")`; add a read-only `find_near_duplicates` tool
 over stored pHash/CLIP/DINO/video-order data; and tune defaults via complex multi-step
 runs of `scripts/analyst_trials.py`. **Leaning** on the Local vs. Billed split layout and
-initial defaults pending trial runs. Full record:
+initial defaults pending trial runs. **Amended 2026-12-22**: stored image sets that filters and
+actions can use, near-duplicates returned as sets, wider actions, a digest of past tool calls
+in history, confirmed re-flagging, a new build order and required safeguards. Full record:
 [decisions/25-analyst-tool-limits-and-near-duplicates.md](decisions/25-analyst-tool-limits-and-near-duplicates.md).

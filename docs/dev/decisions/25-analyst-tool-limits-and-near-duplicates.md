@@ -59,3 +59,35 @@
   `feat/analyst-tool-limits-and-near-dupes`; verification will cover backend pytest
   (including the 256-combination privacy sentinel matrix), migration drift, frontend build
   and Playwright E2E, and complex multi-step runs of `scripts/analyst_trials.py`.
+- **Amendments:**
+  - **2026-12-22 (approved by the user): wider scope, new order, and required safeguards.** A
+    review of three real chats, the code and 16 complex requests found that this decision
+    gave the analyst more ways to look but no way to build a set of images and act on it. It
+    now also covers:
+    1. **Order:** reliable replies and loop limits; better filters; image sets, with
+       near-duplicates built on them; wider actions; counts per group with ordered browsing;
+       thresholds last. Each stage is its own PR.
+    2. **Image sets:** a stored set of images behind an ordinary `[[filter:N]]`, made by one
+       tool that combines filters (all, any, none) and can take the top N, with a limit per
+       group. The analyst works in its own space and the gallery changes only when the user
+       clicks. A live filter is used wherever one can say it, a set shows how it was made,
+       and the gallery offers a way back to the filters a link replaced. A mock copy of the
+       gallery's filter panel was considered and rejected: it would have to be kept in step
+       with the real one and would share its limits.
+    3. **Replaces item 4's output and default mode:** `find_near_duplicates` returns sets
+       (extras, and all members) rather than up to 50 pairs, and compares CLIP image vectors
+       across a whole video rather than neighbouring frames or pHash alone. On 9,154 real
+       frames, pHash at 14 found 171 of the 507 pairs CLIP found at 0.96, and 104 of the 507
+       were more than 5 frames apart.
+    4. **Narrows item 3:** ordering goes on `view_images` and a compact listing, not on
+       `sample_captions`, to keep the tool schemas small.
+    5. **History carries a one-line digest of past tool calls**: tool names, numbers and
+       counts, never arguments or results. This amends decision 21's ruling that history
+       holds a reply's text only
+       ([tool-loop.md](../analyst/tool-loop.md) § What is stored, and what history sends).
+    6. **More actions:** moving to a folder, recaptioning with a given prompt, and filter,
+       image and set scopes for actions that today take only a Health finding.
+    7. **Re-flagging from stored scores** after a threshold change, only when the user
+       confirms it, since flags decide what an export leaves out.
+    8. **Safeguards are requirements.** The plan lists them per stage, and stages 1 to 3 run
+       the model trials before and after.

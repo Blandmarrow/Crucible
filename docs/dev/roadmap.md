@@ -35,11 +35,10 @@ restates its stages.
 ## Next session (updated 2026-12-22, branch `feat/analyst-tool-limits-and-near-dupes`)
 
 1. **Build `feat/analyst-tool-limits-and-near-dupes`** ([decision 25](decisions/25-analyst-tool-limits-and-near-duplicates.md);
-   plan: [analyst-loop-plan/README.md](analyst-loop-plan/README.md)): configurable
-   tool-loop limits (rounds, calls/round, images/reply with no low cap) + wrap-up notice &
-   `<tool_call>` leak guard, `search` matching `Image.filename`, ordered browsing +
-   `video_frames` filter links, read-only `find_near_duplicates`, and complex multi-step
-   model trials in `scripts/analyst_trials.py` to tune defaults.
+   plan: [analyst-loop-plan/README.md](analyst-loop-plan/README.md)), re-ordered the same day
+   by the decision's amendment. One PR per stage, starting with **PR 1a, reliable replies**.
+   The plan's safeguards are requirements, and stages 1 to 3 need a model-trial run before
+   and after, so take the "before" run first.
 2. **Split `docs/dev/gallery/drag-drop.md`, `docs/dev/analyst/sending.md`,
    `docs/dev/analyst/action-kinds.md`, `docs/dev/analyst/actions.md`, or
    `docs/dev/analyst/trial-runs.md` first** when next appending to any of them

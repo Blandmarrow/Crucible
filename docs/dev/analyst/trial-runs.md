@@ -218,7 +218,11 @@ Notes from the run:
 - Across all five models combined, `content-groups-create` and `content-groups-edit` passed
   13 of 13 runs each (emitting valid `crucible-content-groups` blocks with `refusals == []`
   on preview and preserving existing phrases/excludes on edit after calling
-  `breakdown(by="content")`).
+  `breakdown(by="content")`). After the review prompt update (making `edit`'s `examples:`
+  append while `phrases:`/`exclude:` replace, with full phrases in `breakdown(by="content")`),
+  all five models were re-run on `content-groups-create` and `content-groups-edit` and passed
+  **10 of 10** (Qwen 4 35B Q8 2/2, Qwen 3.8 Flash 2/2, Qwen 3.8 27B 2/2, Gemma 4 12B 2/2,
+  Gemini 2.5 Flash 2/2 after one transient 503 retry).
 - Qwen 3.8 Flash's single miss (`clip-search` pass 1) ran `search_visual` + `view_images`,
   correctly identified `[[image:1]]` as red, and then flagged that the red square did not
   match its fox caption by writing `[[finding:captions_unchecked]]` while stating that the

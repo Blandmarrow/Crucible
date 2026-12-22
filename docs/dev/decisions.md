@@ -273,3 +273,15 @@ add an opt-in CPU CLIP text-encoding setting (`ThresholdSettings.clip_text_on_cp
 and verify with the previously tested model trials. Amends decision 23; Health findings stay
 off. Full record:
 [decisions/24-analyst-custom-content-groups.md](decisions/24-analyst-custom-content-groups.md).
+
+## 25. Configurable analyst tool-loop limits, ordered browsing, and near-duplicate search
+
+**Decided** (2026-12-22, by the user) on scope and philosophy: expose max tool rounds, max
+calls per round, and max images viewed per reply in Settings → Analyst with no artificial
+low ceiling; fix the tool-loop wrap-up notice, raw `<tool_call>` leak guard, and `search`
+missing `Image.filename`; add ordered browsing (`sort_by` / compact listing) and video
+filter links in `breakdown(by="video_frames")`; add a read-only `find_near_duplicates` tool
+over stored pHash/CLIP/DINO/video-order data; and tune defaults via complex multi-step
+runs of `scripts/analyst_trials.py`. **Leaning** on the Local vs. Billed split layout and
+initial defaults pending trial runs. Full record:
+[decisions/25-analyst-tool-limits-and-near-duplicates.md](decisions/25-analyst-tool-limits-and-near-duplicates.md).

@@ -32,15 +32,21 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-22, PR #290 merged)
+## Next session (updated 2026-12-22, branch `feat/analyst-tool-limits-and-near-dupes`)
 
-1. **Split `docs/dev/gallery/drag-drop.md`, `docs/dev/analyst/sending.md`,
+1. **Build `feat/analyst-tool-limits-and-near-dupes`** ([decision 25](decisions/25-analyst-tool-limits-and-near-duplicates.md);
+   plan: [analyst-loop-plan/README.md](analyst-loop-plan/README.md)): configurable
+   tool-loop limits (rounds, calls/round, images/reply with no low cap) + wrap-up notice &
+   `<tool_call>` leak guard, `search` matching `Image.filename`, ordered browsing +
+   `video_frames` filter links, read-only `find_near_duplicates`, and complex multi-step
+   model trials in `scripts/analyst_trials.py` to tune defaults.
+2. **Split `docs/dev/gallery/drag-drop.md`, `docs/dev/analyst/sending.md`,
    `docs/dev/analyst/action-kinds.md`, `docs/dev/analyst/actions.md`, or
    `docs/dev/analyst/trial-runs.md` first** when next appending to any of them
    (`pending-splits.md`).
-2. **M7's Stage 3 stays open in Now**: dense features for prompt-free subject masks
+3. **M7's Stage 3 stays open in Now**: dense features for prompt-free subject masks
    (untested, no design; starts with the user).
-3. **Gemma 4 31B has no result** in batch F's trials: retry at a 32k context only with the
+4. **Gemma 4 31B has no result** in batch F's trials: retry at a 32k context only with the
    GPU free and the user's go, timing one request first. (The advisory `backend-tests-windows`
    run 50006541531 from #271 also remains to check if not already reviewed.)
 

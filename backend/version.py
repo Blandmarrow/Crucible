@@ -6,4 +6,4 @@ type or setting, MAJOR when updating needs a manual step beyond `manage update`.
 skill bumps this line in one commit to `main`, and the GitHub tag is `v` plus this value.
 """
 
-__version__ = "1.7.1"
+__version__ = "1.7.2"

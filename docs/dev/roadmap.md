@@ -278,3 +278,9 @@ Each line links the record that holds the full text.
 - **Handoff notes, 22 December 2026**: the closed item 1 of the 2026-12-22 Next session
   block (PR #290). Record:
   [roadmap-archive/handoff-2026-12-22.md](roadmap-archive/handoff-2026-12-22.md).
+- **v1.7.2** (2026-12-22): redesigned master-detail Custom content groups editor with
+  per-group pause, **Clear active groups**, optional **Independent** matching mode, and a
+  100-group limit (PR #289); Analyst read-only CLIP visual search, content-group filtering,
+  confirmed custom content-group patch actions with Undo, and opt-in CPU CLIP text queries
+  (PR #290); plus Windows **Crucible Launcher** upstream commit detection on Git installs
+  (`8042c6d0`).

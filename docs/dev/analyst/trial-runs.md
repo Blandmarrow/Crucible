@@ -215,9 +215,10 @@ models: **50 of 52** with no prompt changes needed.
 | Gemini 2.5 Flash (`models/gemini-2.5-flash`) | Hosted (`--pause 8`) | 4 of 4 | — | 17 s replies (57 s wall) |
 
 Notes from the run:
-- All five models passed 13 of 13 on both `content-groups-create` and `content-groups-edit`
-  (emitting valid `crucible-content-groups` blocks with `refusals == []` on preview and
-  preserving existing phrases/excludes on edit after calling `breakdown(by="content")`).
+- Across all five models combined, `content-groups-create` and `content-groups-edit` passed
+  13 of 13 runs each (emitting valid `crucible-content-groups` blocks with `refusals == []`
+  on preview and preserving existing phrases/excludes on edit after calling
+  `breakdown(by="content")`).
 - Qwen 3.8 Flash's single miss (`clip-search` pass 1) ran `search_visual` + `view_images`,
   correctly identified `[[image:1]]` as red, and then flagged that the red square did not
   match its fox caption by writing `[[finding:captions_unchecked]]` while stating that the

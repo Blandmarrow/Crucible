@@ -59,7 +59,10 @@ the block from the displayed reply, including mid-stream.
   - `phrases:` / `phrase:` / `match:` (`;`-separated, up to `MAX_PHRASES_PER_GROUP` = 20)
   - `exclude:` / `excludes:` / `exclude_phrases:` (`;`-separated, up to 20)
   - `examples:` / `example:` (chat image ref numbers: `images:1,4`, `image:1`, `1, 4`, or
-    `[[image:1]], [[image:4]]`, up to `MAX_EXAMPLES_PER_GROUP` = 50; never raw DB IDs)
+    `[[image:1]], [[image:4]]`, up to `MAX_EXAMPLES_PER_GROUP` = 50; never raw DB IDs). In
+    `edit`, `examples:` **appends** to the group's existing examples (deduplicating and
+    enforcing the 50-example cap), while `phrases:` and `exclude:` replace the group's full
+    list; `examples: none` clears all examples.
   - `paused` / `disabled` / `enabled` standalone flags
   - `none` or `""` clears `phrases`, `exclude`, or `examples` on both `add` and `edit`
     (preventing small models that write `add "X" | exclude: none` from encoding literal
@@ -83,18 +86,26 @@ memory against the dataset's live `ContentCustomConfig` using case-insensitive g
 matching (`casefold()`):
 
 - At **`store` time (`parse_and_prepare`)**, example ref numbers are resolved via
-  `analyst_refs.resolve_images`, ops whose explicit `examples:` resolved to zero live
-  images are pruned (never turning an example-only `add` into a name-fallback group or
-  wiping existing examples on `edit`), and `simulate_patch(..., drop_invalid=True)` drops
-  no-ops, unknown targets, duplicates, over-cap adds (> `MAX_CUSTOM_GROUPS` = 100),
-  standalone `mode`/`strictness` with no groups, and invalid explicit `strictness: off`
-  (when `independent` or 1 enabled group). If at least one effective op survives, `store`
-  writes one `ChatAction` row with `scope_refs={"ops": ops}`.
+  `analyst_refs.resolve_images`. When an op's explicit `examples:` resolves to zero live
+  images, an example-only `add` (no phrases) is dropped so it never becomes a name-fallback
+  group, an `add` with phrases is kept without its examples, and an `edit` drops only its
+  `examples` field (and is dropped as a whole only if no other edited fields remain).
+  `simulate_patch(..., drop_invalid=True)` then drops no-ops, unknown targets, duplicates,
+  over-cap adds (> `MAX_CUSTOM_GROUPS` = 100), over-cap example appends
+  (> `MAX_EXAMPLES_PER_GROUP` = 50), standalone `mode`/`strictness` with no groups, and
+  invalid explicit `strictness: off` (when `independent` or 1 enabled group). If at least
+  one effective op survives, `store` writes one `ChatAction` row with
+  `scope_refs={"ops": ops}`.
 - At **`preview` and `confirm` time (`drop_invalid=False`)**, invalid ops produce
   human-readable messages in `plan.errors` (shown as card refusals). If a prior `strictness`
   of `"off"` becomes invalid because the patch switches to Independent mode or leaves 1
   enabled group (without explicitly setting `strictness: off`), `simulate_patch` adjusts it
   to `"balanced"` and adds a note.
+- **Moved (foreign) example images:** `_classify_examples` partitions every example ID across
+  all `target_groups` (enabled and paused) into `valid_with_vec`, `no_vector`, `foreign`
+  (now in another dataset), and `missing` (deleted). `_prepare` strips `foreign` IDs from
+  `target_groups` so an untouched group's moved example never blocks saving or regrouping,
+  and `detail` reports moved, vectorless, and missing saved examples with distinct notes.
 
 ## Preview, choices, and stale checks
 
@@ -131,10 +142,15 @@ caption job, matching the modal's `POST /api/v1/content-groups/custom`.
   the `pending → running` claim first (`committed_claim = True`), releasing SQLite's write
   lock before calling `execute`.
 - Inside `execute`, `async with content_groups_service.dataset_lock(dataset_id)` re-reads
-  live state (`use_cache=False`), re-checks `config_fingerprint` and `grouping_id`
-  atomically, and passes `_locked=True` to `save_custom_config` or `regroup_custom`. If
-  pre-mutation checks fail, `_run_inline` reverts the row to `pending` and returns 409; on
-  an unexpected exception it marks the row `failed` so a card is never wedged at `running`.
+  live state (`use_cache=False`, with `.execution_options(populate_existing=True)` on the
+  `ContentCustomConfig` and `ContentGrouping` queries so `expire_on_commit=False` never
+  returns stale identity-map rows loaded earlier in `_confirm`), re-checks
+  `config_fingerprint` and `grouping_id` atomically, and passes `_locked=True` to
+  `save_custom_config` or `regroup_custom`. If pre-mutation checks fail, `_run_inline`
+  reverts the row to `pending` and returns 409; on an unexpected exception it marks the row
+  `failed` so a card is never wedged at `running`. On the frontend, `ActionList.tsx`'s
+  `RunningLine` polls the chat every 2 s while a `running` card has no `job_id`, so a page
+  reload or second tab never sticks on `"Running…"`.
 - **Save-first `partial` outcome:** `regroup_custom` saves and commits
   `content_custom_configs` before reading vectors or running CLIP encoding. If regrouping
   then fails (e.g. CLIP encoding error or 0 vectors) after the config fingerprint changed,
@@ -147,25 +163,33 @@ caption job, matching the modal's `POST /api/v1/content-groups/custom`.
 ## Undo
 
 `execute` records one `ChatActionChange` row (`kind="content_groups"`, `after_hash=after_fp`,
-and `before` JSON holding `had_config`, `config`, `grouping_mode`, `grouping_id`,
-`grouping_changed`, and `after_grouping_id`).
+and `before` JSON holding `had_config`, `config_changed`, `config`, `grouping_mode`,
+`grouping_id`, `active_custom` — snapshotted from active `ContentGroup` rows when the prior
+grouping was custom — `grouping_changed`, and `after_grouping_id`).
 
 `analyst_actions.undo` claims `done`/`partial → undone`, commits the claim first under the
 same `committed_claim` lock-order rule, and calls `analyst_content_groups.undo`:
 
-1. Inside `dataset_lock(dataset_id)`, verifies live `config_fingerprint` still equals
-   `after_hash`, and (when `grouping_changed` is true) that live `ContentGrouping.id` still
-   equals `after_grouping_id`. Any manual edit or regroup since the action raises 409
+1. Inside `dataset_lock(dataset_id)`, re-reads `ContentCustomConfig` and `ContentGrouping`
+   with `populate_existing=True` and verifies live `config_fingerprint` still equals
+   `after_hash` (and, when `grouping_changed` is true, that live `ContentGrouping.id` still
+   equals `after_grouping_id`). Any manual edit or regroup since the action raises 409
    before mutating anything, and `analyst_actions.undo` restores the card's previous status.
-2. Restores the prior saved config first (`save_custom_config(..., _locked=True)` if
-   `had_config`, else `delete_custom_config(..., _locked=True)`).
+2. When `config_changed` is true, restores the prior saved config first
+   (`save_custom_config(..., _locked=True)` if `had_config`, dropping any example images
+   that have since moved to another dataset, else `delete_custom_config(..., _locked=True)`).
 3. If `grouping_changed` is true, restores the prior active grouping (`None` →
    `clear_grouping(..., clear_saved=False, _locked=True)`, `"auto"` → `regroup(..., _locked=True)`,
-   `"custom"` → `regroup_custom(..., _locked=True)` or `clear_grouping` if no prior groups
-   were enabled). Any error in step 3 (such as CLIP unavailable at Undo time) is caught and
-   rolled back without losing step 2's restored saved config, persisting a clear
-   `undo_summary` explaining that the saved groups were restored while the active grouping
-   could not be re-run.
+   `"custom"` → `regroup_custom(..., _locked=True, _save_config=False)` using the recorded
+   `active_custom` snapshot, with foreign examples stripped, so restoring an active grouping
+   that differed from saved drafts never overwrites `content_custom_configs`). When Step 3
+   creates a new `ContentGrouping` row to replace `grouping_id`, `_rebind_grouping_id`
+   updates earlier undoable `content_groups` change rows on that dataset whose
+   `after_grouping_id` matched `grouping_id`, so stacked Save & Regroup cards can be undone
+   in LIFO order while still refusing Undo if a manual regroup intervened. Any error in
+   Step 3 (such as CLIP unavailable or a DB error at Undo time) is caught and rolled back
+   without losing Step 2's restored saved config, logging the pre-captured `action_id`
+   scalar and persisting a clear `undo_summary`.
 
 ## Tests
 

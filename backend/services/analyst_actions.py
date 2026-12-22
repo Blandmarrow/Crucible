@@ -2559,7 +2559,9 @@ async def undo(db: AsyncSession, chat: Chat, a: ChatAction) -> ChatAction:
                                 from backend.models import ContentCustomConfig
 
                                 live_cfg = (await db.execute(
-                                    select(ContentCustomConfig).where(ContentCustomConfig.dataset_id == dataset_id)
+                                    select(ContentCustomConfig)
+                                    .where(ContentCustomConfig.dataset_id == dataset_id)
+                                    .execution_options(populate_existing=True)
                                 )).scalar_one_or_none()
                                 should_revert = content_group_actions.config_fingerprint(live_cfg) == after_fp
                         if should_revert:
@@ -2575,7 +2577,7 @@ async def undo(db: AsyncSession, chat: Chat, a: ChatAction) -> ChatAction:
                             # persist a clear fallback `undo_summary` on the undone row.
                             fallback = {
                                 **prev_result,
-                                "undo_summary": "Restored your previous saved custom content groups, "
+                                "undo_summary": "Reverted the saved custom content-group changes, "
                                                 "but Undo was interrupted before restoring the active grouping.",
                                 "undo_restored_grouping": False,
                             }

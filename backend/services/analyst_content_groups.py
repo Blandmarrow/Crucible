@@ -36,7 +36,9 @@ from backend.models import (
     Chat,
     ChatAction,
     ChatActionChange,
+    ChatMessage,
     ContentCustomConfig,
+    ContentGroup,
     ContentGrouping,
     Image,
 )
@@ -364,7 +366,8 @@ def prompt_section(*, tools: bool = True) -> str:
     ex_part = " | examples: images:1,4" if tools else ""
     ex_rule = (
         "- Optional `examples:` uses chat image numbers from this chat (such as `images:1,4`), "
-        "never file names or IDs; use `examples: none` in `edit` to clear them.\n"
+        "never file names or IDs; in `edit`, `examples:` **adds** to the group's existing "
+        "examples, and `examples: none` clears them.\n"
         if tools else ""
     )
     return (
@@ -385,7 +388,10 @@ def prompt_section(*, tools: bool = True) -> str:
         + " | paused` (all pipe fields are optional)\n"
         '- `edit "Name" | rename: "New name" | phrases: p1; p2 | exclude: e1; e2'
         + (" | examples: images:1,4" if tools else "")
-        + "` (unspecified fields stay untouched; use `phrases: none`, `exclude: none`"
+        + "` (unspecified fields stay untouched; `phrases:` and `exclude:` replace the group's "
+        "full list, so repeat any existing phrases you want to keep; "
+        + ("`examples:` adds to existing examples; " if tools else "")
+        + "use `phrases: none`, `exclude: none`"
         + (", or `examples: none`" if tools else "")
         + " to clear a field)\n"
         '- `pause "Name"`, `enable "Name"`, `remove "Name"`\n'
@@ -703,25 +709,41 @@ def simulate_patch(
 
             if "example_refs" in raw_op:
                 refs = list(raw_op["example_refs"] or [])
-                ex_ids, missing = _resolve_op_examples(refs, ref_map)
-                plan.missing_ref_count += missing
-                if refs and not ex_ids:
-                    # Explicit example refs were all deleted since the reply: never silently
-                    # wipe existing examples as if the model wrote `examples: none`.
-                    if not drop_invalid:
-                        plan.errors.append(
-                            f'Cannot replace examples for "{cur_name}": none of the referenced example images are still in this dataset.'
-                        )
-                    continue
-                if ex_ids != candidate["example_image_ids"]:
-                    old_n = len(candidate["example_image_ids"])
-                    candidate["example_image_ids"] = ex_ids
-                    clean_op["example_refs"] = [n for n in refs if n in ref_map]
-                    if not ex_ids:
+                if not refs:
+                    if candidate["example_image_ids"]:
+                        old_n = len(candidate["example_image_ids"])
+                        candidate["example_image_ids"] = []
+                        clean_op["example_refs"] = []
                         diffs.append(f"examples cleared (was {old_n})")
-                    else:
-                        diffs.append(f"examples: {old_n} \u2192 {len(ex_ids)}")
-                    examples_to_record = ex_ids
+                else:
+                    ex_ids, missing = _resolve_op_examples(refs, ref_map)
+                    plan.missing_ref_count += missing
+                    if not ex_ids:
+                        # Explicit example refs were all deleted since the reply: never silently
+                        # mutate `groups[idx]` or wipe existing examples.
+                        if not drop_invalid:
+                            plan.errors.append(
+                                f'Cannot add examples to "{cur_name}": none of the referenced example images are still in this dataset.'
+                            )
+                        continue
+                    existing = candidate["example_image_ids"]
+                    existing_set = set(existing)
+                    added_ids = [eid for eid in ex_ids if eid not in existing_set]
+                    if len(existing) + len(added_ids) > content_grouping.MAX_EXAMPLES_PER_GROUP:
+                        if not drop_invalid:
+                            plan.errors.append(
+                                f'Cannot add examples to "{cur_name}": a group can have at most '
+                                f'{content_grouping.MAX_EXAMPLES_PER_GROUP} example images.'
+                            )
+                        continue
+                    if added_ids:
+                        old_n = len(existing)
+                        merged = [*existing, *added_ids]
+                        added_set = set(added_ids)
+                        candidate["example_image_ids"] = merged
+                        clean_op["example_refs"] = [n for n in refs if ref_map.get(n) in added_set]
+                        diffs.append(f"examples: +{len(added_ids)} ({old_n} \u2192 {len(merged)})")
+                        examples_to_record = added_ids
 
             if "enabled" in raw_op:
                 new_en = bool(raw_op["enabled"])
@@ -901,6 +923,14 @@ async def parse_and_prepare(
 
 
 @dataclass
+class _ExampleBuckets:
+    valid_with_vec: set[str] = field(default_factory=set)
+    no_vector: set[str] = field(default_factory=set)
+    foreign: set[str] = field(default_factory=set)
+    missing: set[str] = field(default_factory=set)
+
+
+@dataclass
 class _Prepared:
     cfg: ContentCustomConfig | None
     cfg_fp: str
@@ -911,34 +941,49 @@ class _Prepared:
     can_regroup: bool
     regroup_reason: str | None
     vectorless_examples: int
+    missing_saved_examples: int = 0
+    foreign_examples: int = 0
 
 
-async def _needs_clip_text(
-    db: AsyncSession, dataset_id: str, enabled_groups: list[dict]
-) -> tuple[bool, int]:
-    """Check whether any enabled group requires CLIP phrase encoding, and count referenced
-    example images that currently lack a stored CLIP vector."""
-    all_ex = list(dict.fromkeys(
-        eid for g in enabled_groups for eid in (g.get("example_image_ids") or [])
-    ))
-    valid_ex: set[str] = set()
-    if all_ex:
-        from backend.utils import chunked
+async def _classify_examples(
+    db: AsyncSession, dataset_id: str, example_ids: list[str]
+) -> _ExampleBuckets:
+    """Partition example image IDs into: in this dataset with a CLIP vector, in this
+    dataset without a vector, moved to another dataset (`foreign`), or deleted (`missing`)."""
+    unique = list(dict.fromkeys(example_ids))
+    buckets = _ExampleBuckets()
+    if not unique:
+        return buckets
+    from backend.utils import chunked
 
-        for batch in chunked(all_ex, 900):
-            rows = (await db.execute(
-                select(Image.id, Image.dataset_id, case((_HAS_VECTOR, 1), else_=0))
-                .where(Image.id.in_(batch))
-            )).all()
-            valid_ex.update(img_id for img_id, ds_id, has_v in rows if ds_id == dataset_id and has_v)
-    vectorless = sum(1 for eid in all_ex if eid not in valid_ex)
+    seen: set[str] = set()
+    for batch in chunked(unique, 900):
+        rows = (await db.execute(
+            select(Image.id, Image.dataset_id, case((_HAS_VECTOR, 1), else_=0))
+            .where(Image.id.in_(batch))
+        )).all()
+        for img_id, ds_id, has_v in rows:
+            seen.add(img_id)
+            if ds_id != dataset_id:
+                buckets.foreign.add(img_id)
+            elif has_v:
+                buckets.valid_with_vec.add(img_id)
+            else:
+                buckets.no_vector.add(img_id)
+    buckets.missing.update(eid for eid in unique if eid not in seen)
+    return buckets
+
+
+def _needs_clip_text_from_buckets(
+    enabled_groups: list[dict], valid_with_vec: set[str]
+) -> bool:
     for g in enabled_groups:
         if g.get("phrases") or g.get("exclude_phrases"):
-            return True, vectorless
+            return True
         # Example-only group falls back to `[name]` (needs CLIP) if none of its examples has a vector.
-        if not any(eid in valid_ex for eid in (g.get("example_image_ids") or [])):
-            return True, vectorless
-    return False, vectorless
+        if not any(eid in valid_with_vec for eid in (g.get("example_image_ids") or [])):
+            return True
+    return False
 
 
 async def _prepare(db: AsyncSession, dataset_id: str, s: Scope, *, use_cache: bool = True) -> _Prepared:
@@ -958,12 +1003,16 @@ async def _prepare(db: AsyncSession, dataset_id: str, s: Scope, *, use_cache: bo
     if all_nums and s.chat_id:
         ref_map = dict(await analyst_refs.resolve_images(db, s.chat_id, dataset_id, all_nums))
 
-    cfg = (await db.execute(
-        select(ContentCustomConfig).where(ContentCustomConfig.dataset_id == dataset_id)
-    )).scalar_one_or_none()
-    grouping = (await db.execute(
-        select(ContentGrouping).where(ContentGrouping.dataset_id == dataset_id)
-    )).scalar_one_or_none()
+    cfg_stmt = select(ContentCustomConfig).where(ContentCustomConfig.dataset_id == dataset_id)
+    grp_stmt = select(ContentGrouping).where(ContentGrouping.dataset_id == dataset_id)
+    if not use_cache:
+        # `AsyncSessionLocal` uses `expire_on_commit=False`, and `_confirm` already loaded
+        # these rows into the session's identity map before acquiring `dataset_lock`.
+        # `populate_existing=True` forces a fresh DB read so concurrent edits are never missed.
+        cfg_stmt = cfg_stmt.execution_options(populate_existing=True)
+        grp_stmt = grp_stmt.execution_options(populate_existing=True)
+    cfg = (await db.execute(cfg_stmt)).scalar_one_or_none()
+    grouping = (await db.execute(grp_stmt)).scalar_one_or_none()
     total_row = (await db.execute(indexed_by(
         select(func.count(Image.id), func.coalesce(func.sum(case((_HAS_VECTOR, 1), else_=0)), 0))
         .where(Image.dataset_id == dataset_id),
@@ -972,8 +1021,31 @@ async def _prepare(db: AsyncSession, dataset_id: str, s: Scope, *, use_cache: bo
     image_total, with_vector = int(total_row[0] or 0), int(total_row[1] or 0)
 
     plan = simulate_patch(cfg, ops, ref_map, drop_invalid=False)
+
+    # Strip any example image moved to another dataset from all target groups (enabled and
+    # paused) so an untouched group's moved example never blocks saving or regrouping.
+    all_target_ex = [
+        eid for g in plan.target_groups for eid in (g.get("example_image_ids") or [])
+    ]
+    buckets = await _classify_examples(db, dataset_id, all_target_ex)
+    if buckets.foreign:
+        for g in plan.target_groups:
+            if g.get("example_image_ids"):
+                g["example_image_ids"] = [
+                    eid for eid in g["example_image_ids"] if eid not in buckets.foreign
+                ]
+        if plan.example_image_ids:
+            plan.example_image_ids = [
+                eid for eid in plan.example_image_ids if eid not in buckets.foreign
+            ]
+
     enabled_groups = [g for g in plan.target_groups if g["enabled"]]
-    needs_clip, vectorless_ex = await _needs_clip_text(db, dataset_id, enabled_groups)
+    enabled_ex = list(dict.fromkeys(
+        eid for g in enabled_groups for eid in (g.get("example_image_ids") or [])
+    ))
+    vectorless_ex = sum(1 for eid in enabled_ex if eid in buckets.no_vector)
+    missing_saved_ex = sum(1 for eid in enabled_ex if eid in buckets.missing)
+    needs_clip = _needs_clip_text_from_buckets(enabled_groups, buckets.valid_with_vec)
 
     can_regroup = True
     regroup_reason: str | None = None
@@ -1006,6 +1078,8 @@ async def _prepare(db: AsyncSession, dataset_id: str, s: Scope, *, use_cache: bo
         can_regroup=can_regroup,
         regroup_reason=regroup_reason,
         vectorless_examples=vectorless_ex,
+        missing_saved_examples=missing_saved_ex,
+        foreign_examples=len(buckets.foreign),
     )
     if use_cache:
         s.cache[cache_key] = prep
@@ -1119,11 +1193,27 @@ async def detail(db: AsyncSession, dataset_id: str, s: Scope) -> dict:
             f"Note: {_plural(n, 'referenced example image')} "
             f"{'is' if n == 1 else 'are'} no longer in this dataset and will be skipped."
         )
+    if prep.foreign_examples:
+        n = prep.foreign_examples
+        action_word = (
+            "will be removed from the saved groups"
+            if prep.plan.has_config_changes
+            else "will be skipped when grouping"
+        )
+        notes.append(
+            f"Note: {_plural(n, 'example image')} moved to another dataset and {action_word}."
+        )
     if prep.vectorless_examples:
         n = prep.vectorless_examples
         notes.append(
             f"Note: {_plural(n, 'example image')} "
             f"{'has' if n == 1 else 'have'} no CLIP vector yet and will be skipped when grouping."
+        )
+    if prep.missing_saved_examples:
+        n = prep.missing_saved_examples
+        notes.append(
+            f"Note: {_plural(n, 'saved example image')} "
+            f"{'is' if n == 1 else 'are'} no longer in this dataset and will be skipped when grouping."
         )
     return {
         "config_fingerprint": prep.cfg_fp,
@@ -1139,6 +1229,74 @@ async def refusals(db: AsyncSession, dataset_id: str, s: Scope) -> list[str]:
     if prep.plan.wants_regroup and not prep.plan.has_config_changes and not prep.can_regroup and not out:
         out.append(f"Cannot regroup right now: {prep.regroup_reason}")
     return out
+
+
+async def _active_custom_snapshot(
+    db: AsyncSession, grouping: ContentGrouping | None
+) -> dict | None:
+    """Capture the active custom grouping's own definition from `ContentGroup` rows so Undo
+    can restore what was actually active even when saved drafts differed."""
+    if grouping is None or grouping.mode != "custom":
+        return None
+    rows = (await db.execute(
+        select(ContentGroup)
+        .where(ContentGroup.grouping_id == grouping.id, ContentGroup.kind == "custom")
+        .order_by(ContentGroup.index)
+    )).scalars().all()
+    ind = bool(grouping.independent)
+    strict = (
+        grouping.strictness
+        if grouping.strictness in content_grouping.STRICTNESS_VALUES
+        else _default_strictness(len(rows), ind)
+    )
+    return {
+        "groups": [
+            {
+                "name": g.name,
+                "phrases": list(g.phrases or []),
+                "exclude_phrases": list(g.exclude_phrases or []),
+                "example_image_ids": list(g.example_image_ids or []),
+                "enabled": True,
+            }
+            for g in rows
+        ],
+        "strictness": strict,
+        "independent": ind,
+    }
+
+
+async def _rebind_grouping_id(
+    db: AsyncSession, dataset_id: str, *, old_gid: str, new_gid: str
+) -> None:
+    """After Undo re-runs a prior grouping (creating a new `ContentGrouping.id`), rebind
+    any earlier still-undoable action on this dataset whose `after_grouping_id` pointed to
+    `old_gid` so LIFO Undo of stacked Save & Regroup cards succeeds."""
+    rows = (await db.execute(
+        select(ChatActionChange)
+        .join(ChatAction, ChatAction.id == ChatActionChange.action_id)
+        .join(ChatMessage, ChatMessage.id == ChatAction.message_id)
+        .join(Chat, Chat.id == ChatMessage.chat_id)
+        .where(
+            Chat.dataset_id == dataset_id,
+            ChatActionChange.kind == "content_groups",
+            ChatAction.status.in_(("done", "partial")),
+        )
+        .execution_options(populate_existing=True)
+    )).scalars().all()
+    changed = False
+    for row in rows:
+        if not row.before:
+            continue
+        try:
+            payload = json.loads(row.before)
+        except ValueError:
+            continue
+        if payload.get("after_grouping_id") == old_gid:
+            payload["after_grouping_id"] = new_gid
+            row.before = json.dumps(payload, separators=(",", ":"))
+            changed = True
+    if changed:
+        await db.commit()
 
 
 async def execute(
@@ -1182,6 +1340,7 @@ async def execute(
         before_snap = _config_snapshot(prep.cfg)
         before_grouping_mode = prep.grouping.mode if prep.grouping is not None else None
         before_grouping_id = live_gid
+        before_active_custom = await _active_custom_snapshot(db, prep.grouping)
 
         apply_mode = choice.get("apply") or ("save_and_regroup" if prep.can_regroup else "save_only")
         specs = [CustomGroupSpec.model_validate(g) for g in prep.plan.target_groups]
@@ -1224,11 +1383,15 @@ async def execute(
                 async def _check_partial() -> tuple[str, str | None]:
                     await db.rollback()
                     new_cfg = (await db.execute(
-                        select(ContentCustomConfig).where(ContentCustomConfig.dataset_id == dataset_id)
+                        select(ContentCustomConfig)
+                        .where(ContentCustomConfig.dataset_id == dataset_id)
+                        .execution_options(populate_existing=True)
                     )).scalar_one_or_none()
                     after_fp = config_fingerprint(new_cfg)
                     after_grouping = (await db.execute(
-                        select(ContentGrouping).where(ContentGrouping.dataset_id == dataset_id)
+                        select(ContentGrouping)
+                        .where(ContentGrouping.dataset_id == dataset_id)
+                        .execution_options(populate_existing=True)
                     )).scalar_one_or_none()
                     return after_fp, (after_grouping.id if after_grouping is not None else None)
 
@@ -1244,6 +1407,7 @@ async def execute(
                     # never stuck at `running`) and remains Undoable.
                     before_payload = {
                         "had_config": before_snap["had_config"],
+                        "config_changed": True,
                         "config": {
                             "groups": before_snap["groups"],
                             "strictness": before_snap["strictness"],
@@ -1251,6 +1415,7 @@ async def execute(
                         },
                         "grouping_mode": before_grouping_mode,
                         "grouping_id": before_grouping_id,
+                        "active_custom": before_active_custom,
                         "grouping_changed": before_grouping_id != after_gid,
                         "after_grouping_id": after_gid,
                     }
@@ -1284,17 +1449,23 @@ async def execute(
                 raise
 
         after_cfg = (await db.execute(
-            select(ContentCustomConfig).where(ContentCustomConfig.dataset_id == dataset_id)
+            select(ContentCustomConfig)
+            .where(ContentCustomConfig.dataset_id == dataset_id)
+            .execution_options(populate_existing=True)
         )).scalar_one_or_none()
         after_grouping = (await db.execute(
-            select(ContentGrouping).where(ContentGrouping.dataset_id == dataset_id)
+            select(ContentGrouping)
+            .where(ContentGrouping.dataset_id == dataset_id)
+            .execution_options(populate_existing=True)
         )).scalar_one_or_none()
         after_fp = config_fingerprint(after_cfg)
         after_gid = after_grouping.id if after_grouping is not None else None
         grouping_changed = did_regroup or (before_grouping_id != after_gid)
+        config_changed = after_fp != prep.cfg_fp
 
         before_payload = {
             "had_config": before_snap["had_config"],
+            "config_changed": config_changed,
             "config": {
                 "groups": before_snap["groups"],
                 "strictness": before_snap["strictness"],
@@ -1302,6 +1473,7 @@ async def execute(
             },
             "grouping_mode": before_grouping_mode,
             "grouping_id": before_grouping_id,
+            "active_custom": before_active_custom,
             "grouping_changed": grouping_changed,
             "after_grouping_id": after_gid,
         }
@@ -1345,22 +1517,48 @@ async def execute(
         )
 
 
+def _format_undo_msg(
+    cfg_msg: str | None, group_msg: str | None, *, dropped_foreign: int = 0, is_error: bool = False
+) -> str:
+    if cfg_msg and group_msg:
+        sep = ", " if is_error else " and "
+        base = f"{cfg_msg}{sep}{group_msg}"
+    elif cfg_msg:
+        base = cfg_msg
+    elif group_msg:
+        base = group_msg[0].upper() + group_msg[1:]
+    else:
+        base = "Undone"
+    if dropped_foreign:
+        base += f" (dropped {_plural(dropped_foreign, 'example image')} now in another dataset)"
+    return base if base.endswith(".") else base + "."
+
+
 async def undo(db: AsyncSession, chat: Chat, a: ChatAction) -> dict:
     """Undo a confirmed `update_content_groups` action:
 
     1. Inside `dataset_lock`, verify live `content_custom_configs` still matches
        `after_hash` (and active `ContentGrouping.id` still matches `after_grouping_id`
        when grouping changed); otherwise refuse with 409 before mutating anything.
-    2. Restore `before_config` first (or delete `content_custom_configs` if none existed).
+    2. Restore `before_config` first when saved config changed (or delete
+       `content_custom_configs` if none existed), dropping any example images that have
+       since moved to another dataset.
     3. If grouping changed, restore the prior active grouping (`None` -> clear,
-       `auto` -> re-run Auto, `custom` -> re-run Custom), falling back cleanly to the
-       restored saved config if any error occurs at Undo time.
+       `auto` -> re-run Auto, `custom` -> re-run the recorded prior active custom grouping
+       without overwriting saved config), rebinding earlier undoable actions'
+       `after_grouping_id` to the newly created grouping ID, and falling back cleanly if
+       any error occurs at Undo time.
     """
     from backend.services import content_groups_service
 
+    # Capture scalar IDs before any commit/rollback so error-path logging never touches
+    # expired ORM attributes outside the greenlet context.
+    action_id = a.id
+    dataset_id = chat.dataset_id
+
     change = (await db.execute(
         select(ChatActionChange).where(
-            ChatActionChange.action_id == a.id,
+            ChatActionChange.action_id == action_id,
             ChatActionChange.kind == "content_groups",
         )
     )).scalar_one_or_none()
@@ -1368,11 +1566,12 @@ async def undo(db: AsyncSession, chat: Chat, a: ChatAction) -> dict:
         return {"undo_summary": "No saved content-group change record was found to undo."}
 
     before_data = json.loads(change.before)
-    dataset_id = chat.dataset_id
 
     async with content_groups_service.dataset_lock(dataset_id):
         live_cfg = (await db.execute(
-            select(ContentCustomConfig).where(ContentCustomConfig.dataset_id == dataset_id)
+            select(ContentCustomConfig)
+            .where(ContentCustomConfig.dataset_id == dataset_id)
+            .execution_options(populate_existing=True)
         )).scalar_one_or_none()
         if config_fingerprint(live_cfg) != change.after_hash:
             raise HTTPException(
@@ -1384,7 +1583,9 @@ async def undo(db: AsyncSession, chat: Chat, a: ChatAction) -> dict:
         grouping_changed = bool(before_data.get("grouping_changed"))
         if grouping_changed:
             live_grouping = (await db.execute(
-                select(ContentGrouping).where(ContentGrouping.dataset_id == dataset_id)
+                select(ContentGrouping)
+                .where(ContentGrouping.dataset_id == dataset_id)
+                .execution_options(populate_existing=True)
             )).scalar_one_or_none()
             live_gid = live_grouping.id if live_grouping is not None else None
             if live_gid != before_data.get("after_grouping_id"):
@@ -1394,16 +1595,39 @@ async def undo(db: AsyncSession, chat: Chat, a: ChatAction) -> dict:
                     "cannot be undone automatically. Edit them in the Content groups dialog instead.",
                 )
 
-        # Step 1: Restore prior saved custom config first.
+        # Step 1: Restore prior saved custom config first (when this action changed it).
         had_config = bool(before_data.get("had_config"))
+        config_changed = bool(before_data.get("config_changed", True))
         prev_cfg = before_data.get("config") or {}
-        prev_groups = [CustomGroupSpec.model_validate(g) for g in (prev_cfg.get("groups") or [])]
+        prev_raw_groups = [
+            {
+                **g,
+                "example_image_ids": list(g.get("example_image_ids") or []),
+            }
+            for g in (prev_cfg.get("groups") or [])
+        ]
         prev_strict: Strictness = prev_cfg.get("strictness") or "loose"
         prev_ind = bool(prev_cfg.get("independent", False))
+
+        dropped_foreign: set[str] = set()
+        if config_changed and had_config:
+            prev_ex = [eid for g in prev_raw_groups for eid in g["example_image_ids"]]
+            prev_buckets = await _classify_examples(db, dataset_id, prev_ex)
+            if prev_buckets.foreign:
+                dropped_foreign.update(prev_buckets.foreign)
+                for g in prev_raw_groups:
+                    g["example_image_ids"] = [
+                        eid for eid in g["example_image_ids"] if eid not in prev_buckets.foreign
+                    ]
+
+        prev_groups = [CustomGroupSpec.model_validate(g) for g in prev_raw_groups]
         if prev_strict == "off" and (prev_ind or sum(1 for g in prev_groups if g.enabled) == 1):
             prev_strict = "balanced"
 
-        if had_config:
+        cfg_msg: str | None
+        if not config_changed:
+            cfg_msg = None
+        elif had_config:
             await content_groups_service.save_custom_config(
                 db,
                 ContentCustomConfigIn(
@@ -1420,81 +1644,169 @@ async def undo(db: AsyncSession, chat: Chat, a: ChatAction) -> dict:
             cfg_msg = "Removed the saved custom content groups added by this action"
 
         if not grouping_changed:
-            return {"undo_summary": f"{cfg_msg}.", "undo_restored_grouping": False}
+            return {
+                "undo_summary": _format_undo_msg(cfg_msg, None, dropped_foreign=len(dropped_foreign)),
+                "undo_restored_grouping": False,
+            }
 
         # Step 2: Restore prior active grouping (with safe fallback on any non-cancel error
         # so the already-restored saved config always persists a clear `undo_summary`).
         prev_mode = before_data.get("grouping_mode")
+        restored_from_gid = before_data.get("grouping_id")
+
+        async def _maybe_rebind() -> None:
+            if not restored_from_gid:
+                return
+            new_gid = (await db.execute(
+                select(ContentGrouping.id)
+                .where(ContentGrouping.dataset_id == dataset_id)
+                .execution_options(populate_existing=True)
+            )).scalar_one_or_none()
+            if new_gid and new_gid != restored_from_gid:
+                await _rebind_grouping_id(db, dataset_id, old_gid=restored_from_gid, new_gid=new_gid)
+
         if prev_mode is None:
             try:
                 await content_groups_service.clear_grouping(
                     db, dataset_id, clear_saved=False, _locked=True
                 )
                 return {
-                    "undo_summary": f"{cfg_msg} and cleared the active grouping.",
+                    "undo_summary": _format_undo_msg(
+                        cfg_msg, "cleared the active grouping", dropped_foreign=len(dropped_foreign)
+                    ),
                     "undo_restored_grouping": True,
                 }
             except Exception as exc:  # noqa: BLE001 — keep Step 1 restored, persist summary
                 await db.rollback()
                 err = str(exc.detail) if isinstance(exc, HTTPException) else (str(exc) or type(exc).__name__)
-                logger.warning("Undo clear_grouping failed for action %s", a.id, exc_info=True)
+                logger.warning("Undo clear_grouping failed for action %s", action_id, exc_info=True)
                 return {
-                    "undo_summary": f"{cfg_msg}, but could not clear the active grouping ({err}).",
+                    "undo_summary": _format_undo_msg(
+                        cfg_msg,
+                        f"but could not clear the active grouping ({err})",
+                        dropped_foreign=len(dropped_foreign),
+                        is_error=True,
+                    ),
                     "undo_restored_grouping": False,
                 }
 
         if prev_mode == "auto":
             try:
                 await content_groups_service.regroup(db, dataset_id, _locked=True)
+                await _maybe_rebind()
                 return {
-                    "undo_summary": f"{cfg_msg} and restored the previous automatic grouping.",
+                    "undo_summary": _format_undo_msg(
+                        cfg_msg, "restored the previous automatic grouping", dropped_foreign=len(dropped_foreign)
+                    ),
                     "undo_restored_grouping": True,
                 }
             except Exception as exc:  # noqa: BLE001 — keep Step 1 restored, persist summary
                 await db.rollback()
                 err = str(exc.detail) if isinstance(exc, HTTPException) else (str(exc) or type(exc).__name__)
                 if not isinstance(exc, HTTPException):
-                    logger.warning("Undo Auto regroup failed for action %s", a.id, exc_info=True)
+                    logger.warning("Undo Auto regroup failed for action %s", action_id, exc_info=True)
                 return {
-                    "undo_summary": f"{cfg_msg}, but could not restore the previous automatic grouping ({err}).",
+                    "undo_summary": _format_undo_msg(
+                        cfg_msg,
+                        f"but could not restore the previous automatic grouping ({err})",
+                        dropped_foreign=len(dropped_foreign),
+                        is_error=True,
+                    ),
                     "undo_restored_grouping": False,
                 }
 
         if prev_mode == "custom":
-            has_enabled = had_config and any(g.enabled for g in prev_groups)
-            if not has_enabled:
+            active_custom = before_data.get("active_custom")
+            if active_custom is not None:
+                active_raw = [
+                    {**g, "example_image_ids": list(g.get("example_image_ids") or []), "enabled": True}
+                    for g in (active_custom.get("groups") or [])
+                ]
+                active_ind = bool(active_custom.get("independent", False))
+                active_strict: Strictness = active_custom.get("strictness") or _default_strictness(
+                    len(active_raw), active_ind
+                )
+            else:
+                # Fallback for action rows created before `active_custom` was recorded.
+                active_raw = [g.model_dump() for g in prev_groups if g.enabled] if had_config else []
+                active_ind = prev_ind
+                active_strict = prev_strict
+
+            if active_raw:
+                active_ex = [eid for g in active_raw for eid in g["example_image_ids"]]
+                active_buckets = await _classify_examples(db, dataset_id, active_ex)
+                if active_buckets.foreign:
+                    dropped_foreign.update(active_buckets.foreign)
+                    for g in active_raw:
+                        g["example_image_ids"] = [
+                            eid for eid in g["example_image_ids"] if eid not in active_buckets.foreign
+                        ]
+
+            active_specs = [CustomGroupSpec.model_validate(g) for g in active_raw]
+            if active_strict == "off" and (active_ind or len(active_specs) == 1):
+                active_strict = "balanced"
+
+            if not active_specs:
                 try:
                     await content_groups_service.clear_grouping(
                         db, dataset_id, clear_saved=False, _locked=True
                     )
                     return {
-                        "undo_summary": f"{cfg_msg} and cleared the active grouping (no enabled prior custom groups to re-run).",
+                        "undo_summary": _format_undo_msg(
+                            cfg_msg,
+                            "cleared the active grouping (no enabled prior custom groups to re-run)",
+                            dropped_foreign=len(dropped_foreign),
+                        ),
                         "undo_restored_grouping": False,
                     }
                 except Exception as exc:  # noqa: BLE001
                     await db.rollback()
                     err = str(exc.detail) if isinstance(exc, HTTPException) else (str(exc) or type(exc).__name__)
-                    logger.warning("Undo clear_grouping failed for action %s", a.id, exc_info=True)
+                    logger.warning("Undo clear_grouping failed for action %s", action_id, exc_info=True)
                     return {
-                        "undo_summary": f"{cfg_msg}, but could not clear the active grouping ({err}).",
+                        "undo_summary": _format_undo_msg(
+                            cfg_msg,
+                            f"but could not clear the active grouping ({err})",
+                            dropped_foreign=len(dropped_foreign),
+                            is_error=True,
+                        ),
                         "undo_restored_grouping": False,
                     }
             try:
                 await content_groups_service.regroup_custom(
-                    db, ContentCustomRunRequest(dataset_id=dataset_id), _locked=True
+                    db,
+                    ContentCustomRunRequest(
+                        dataset_id=dataset_id,
+                        groups=active_specs,
+                        strictness=active_strict,
+                        independent=active_ind,
+                    ),
+                    _locked=True,
+                    _save_config=False,
                 )
+                await _maybe_rebind()
                 return {
-                    "undo_summary": f"{cfg_msg} and restored the previous custom grouping.",
+                    "undo_summary": _format_undo_msg(
+                        cfg_msg, "restored the previous custom grouping", dropped_foreign=len(dropped_foreign)
+                    ),
                     "undo_restored_grouping": True,
                 }
             except Exception as exc:  # noqa: BLE001 — keep Step 1 restored, persist summary
                 await db.rollback()
                 err = str(exc.detail) if isinstance(exc, HTTPException) else (str(exc) or type(exc).__name__)
                 if not isinstance(exc, HTTPException):
-                    logger.warning("Undo custom regroup failed for action %s", a.id, exc_info=True)
+                    logger.warning("Undo custom regroup failed for action %s", action_id, exc_info=True)
                 return {
-                    "undo_summary": f"{cfg_msg}, but could not re-run the previous custom grouping ({err}).",
+                    "undo_summary": _format_undo_msg(
+                        cfg_msg,
+                        f"but could not re-run the previous custom grouping ({err})",
+                        dropped_foreign=len(dropped_foreign),
+                        is_error=True,
+                    ),
                     "undo_restored_grouping": False,
                 }
 
-        return {"undo_summary": f"{cfg_msg}.", "undo_restored_grouping": False}
+        return {
+            "undo_summary": _format_undo_msg(cfg_msg, None, dropped_foreign=len(dropped_foreign)),
+            "undo_restored_grouping": False,
+        }

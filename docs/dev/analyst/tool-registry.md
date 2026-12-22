@@ -142,8 +142,9 @@ tests are listed in [tool-catalog.md](tool-catalog.md) § Tests):
   attribution, or raw metadata sentinels, and its `categories` are all on. With everything
   on, every sentinel arrives somewhere.
 - **Registry and filter:** the schemas against their pydantic models, what each privacy
-  offers, the action-called-as-tool error (naming `crucible-actions` or
-  `crucible-content-groups`), and `render_tool_result` on its own (withheld counts, dropped
+  offers, the action-called-as-tool error (naming `crucible-actions`; the
+  `crucible-content-groups` case is tested in `test_chat_content_groups_action.py`), and
+  `render_tool_result` on its own (withheld counts, dropped
   labels, `<dataset-data>`, delimiter tricks, size cap, `own` outside numbers refused,
   cleaned errors, and bad arguments such as deep nesting, unbounded numbers, NaN, or
   unknown image numbers).

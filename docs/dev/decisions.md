@@ -255,7 +255,10 @@ analyst chat via `breakdown(by="content")`, a compact `numbers`-only base-contex
 user-attached gallery filters, always framed as CLIP-estimated (not ground truth) with coverage
 and staleness counts, while Health findings stay off. Custom group names go under `identity`,
 Auto names under `tags` or `captions`, `Other / Unmatched` and `Group N` under `numbers`, and
-raw CLIP match phrases stay omitted. Supersedes the chat-exclusion clauses of decision 21's
+raw CLIP match phrases stay omitted (amended 2026-12-22 by decision 24: `ToolFilter` now
+accepts active content groups by name or filter number while refusing raw IDs, and
+`breakdown(by="content")` exposes saved custom definitions and phrases under `identity`).
+Supersedes the chat-exclusion clauses of decision 21's
 batch H rulings 16 and 18 and decision 22. Full record:
 [decisions/23-analyst-content-groups.md](decisions/23-analyst-content-groups.md).
 

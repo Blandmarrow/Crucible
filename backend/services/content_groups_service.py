@@ -332,7 +332,9 @@ async def _upsert_custom_config(
     independent: bool = False,
 ) -> ContentCustomConfig:
     cfg = (await db.execute(
-        select(ContentCustomConfig).where(ContentCustomConfig.dataset_id == dataset_id)
+        select(ContentCustomConfig)
+        .where(ContentCustomConfig.dataset_id == dataset_id)
+        .execution_options(populate_existing=True)
     )).scalar_one_or_none()
     payload = [
         {
@@ -460,13 +462,19 @@ async def delete_custom_config(
 
 
 async def regroup_custom(
-    db: AsyncSession, body: ContentCustomRunRequest, *, _locked: bool = False
+    db: AsyncSession,
+    body: ContentCustomRunRequest,
+    *,
+    _locked: bool = False,
+    _save_config: bool = True,
 ) -> ContentSummaryOut:
     """Group the dataset's images into user-chosen custom groups (+ optional Other).
 
-    If `body.groups` is provided (or a new strictness / independent flag), that config is
-    saved and committed **before** anything fallible runs, so a 409 (no vectors) or 503
-    (CLIP unavailable or failing) still keeps the user's edits; the error says so.
+    If `body.groups` is provided (or a new strictness / independent flag) and `_save_config`
+    is True, that config is saved and committed **before** anything fallible runs, so a 409
+    (no vectors) or 503 (CLIP unavailable or failing) still keeps the user's edits; the error
+    says so. Pass `_save_config=False` (used by analyst Undo) to run an explicit grouping
+    definition without modifying `content_custom_configs`.
     Otherwise uses the dataset's saved `content_custom_configs` row. Paused groups
     (`enabled=False`) stay saved but are excluded from scoring and CLIP text encoding.
     Example-only runs never load CLIP; phrase runs encode all unique phrases in one batched
@@ -481,7 +489,9 @@ async def regroup_custom(
                 independent = bool(body.independent)
             else:
                 existing_cfg = (await db.execute(
-                    select(ContentCustomConfig).where(ContentCustomConfig.dataset_id == body.dataset_id)
+                    select(ContentCustomConfig)
+                    .where(ContentCustomConfig.dataset_id == body.dataset_id)
+                    .execution_options(populate_existing=True)
                 )).scalar_one_or_none()
                 independent = bool(existing_cfg.independent) if existing_cfg is not None else False
             active_specs = [s for s in specs if s.get("enabled", True)]
@@ -492,10 +502,12 @@ async def regroup_custom(
                 )
             strictness = _resolve_strictness(len(active_specs), body.strictness, independent)
             await _refuse_foreign_examples(db, body.dataset_id, specs)
-            save_config = True
+            save_config = _save_config
         else:
             cfg = (await db.execute(
-                select(ContentCustomConfig).where(ContentCustomConfig.dataset_id == body.dataset_id)
+                select(ContentCustomConfig)
+                .where(ContentCustomConfig.dataset_id == body.dataset_id)
+                .execution_options(populate_existing=True)
             )).scalar_one_or_none()
             if cfg is None or not cfg.groups:
                 raise HTTPException(
@@ -512,8 +524,9 @@ async def regroup_custom(
             independent = bool(cfg.independent) if body.independent is None else bool(body.independent)
             requested = body.strictness or cfg.strictness
             strictness = _resolve_strictness(len(active_specs), requested, independent)
-            if (body.strictness is not None and body.strictness != cfg.strictness) or (
-                body.independent is not None and bool(body.independent) != bool(cfg.independent)
+            if _save_config and (
+                (body.strictness is not None and body.strictness != cfg.strictness)
+                or (body.independent is not None and bool(body.independent) != bool(cfg.independent))
             ):
                 save_config = True
 

@@ -131,3 +131,18 @@ deletes its entry below and adds a paragraph to the top of that record.
   `trial-runs.md § Batch G` and `§ Batch F, images`; grep for `trial-runs.md` across
   `docs/dev/analyst/` and `scripts/analyst_trials.py` comments to repoint moved batch
   anchors.
+
+## docs/dev/analyst/actions.md
+
+- **Moves:** § Preview, confirm, reject and undo (including § The snapshot setting, about
+  1,000 words) and § Tests (about 370 words, or the preview/confirm/undo half of it) — about
+  1,350 words
+- **New file:** docs/dev/analyst/action-lifecycle.md, with a row in `docs/dev/analyst.md`'s
+  routing table (the analyst family is hubbed, so no CLAUDE.md row)
+- **Why here:** 3,566 words on 2026-12-22 after clarifying `content_groups`'s `committed_claim`
+  and detail-before-choice rules. What stays is the action definition model (the block grammar,
+  registry contract, scopes, and store-time filtering, ~2,200 words); what moves is the runtime
+  request lifecycle (preview, confirm order, reject, undo, and the snapshot setting, ~1,350 words).
+- **Watch for:** `docs/dev/analyst/chat-settings.md` cites `actions.md § The snapshot setting`,
+  and `docs/dev/analyst/action-job.md` / `action-card.md` / `content-group-actions.md` link to
+  `actions.md`; grep `actions.md` across `docs/dev/analyst/` to repoint lifecycle anchors.

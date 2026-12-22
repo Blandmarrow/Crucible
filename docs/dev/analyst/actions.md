@@ -186,8 +186,12 @@ parallel path.
   tag, so the label actions need Tags, and the caption edits Captions or Tags
   (`offered(privacy)`).
 - **`inline`** runs the action inside confirm's request, with no job and no snapshot
-  (`snapshot="never"`): the claim, the work, its change records and the outcome commit
-  together, and a failure rolls all of it back and leaves the card pending. For work of
+  (`snapshot="never"`): for label and caption actions, the claim, the work, its change
+  records and the outcome commit together, so a failure rolls all of it back and leaves the
+  card pending; for `content_groups`, `_run_inline` commits the claim first
+  (`committed_claim`) to release SQLite's write lock before `execute` acquires
+  `dataset_lock` ([content-group-actions.md](content-group-actions.md) § Inline execution,
+  lock order, and save-first `partial`). For work of
   milliseconds that the one-worker queue would hold behind a long caption job. Files go
   last (batch E): `Outcome.sidecars` are written after every row is staged and flushed,
   just before the commit, so a failed write still leaves the card pending; then
@@ -195,10 +199,7 @@ parallel path.
   outside the transaction, since `refresh_stats` commits on its own. A failure after the
   write puts the files back (`_put_back`, from `Outcome.sidecars_before`). `invalidates`
   ("labels", "captions", or "content_groups", on `ActionOut`) is also what the card
-  refreshes. For `content_groups`, `_run_inline` and `undo` commit the claim first
-  (`committed_claim`) to release SQLite's write lock before `execute`/`undo` acquires
-  `dataset_lock` ([content-group-actions.md](content-group-actions.md) § Inline execution,
-  lock order, and save-first `partial`). A resolved `Scope` carries `cache`, so work one
+  refreshes. A resolved `Scope` carries `cache`, so work one
   request repeats (the count, the detail, the ids) is done once.
 - **`undo`** reverses exactly what the action recorded in `chat_action_changes` (ruling 4):
   one row per change, with no foreign key to the image or the label, as the labels mirror
@@ -225,13 +226,18 @@ two that make it `stale`:
    gone since the card was shown (Keep best after the last scored group went). The status
    makes no difference to the card, which reloads its preview after any answer
    (`onSettled` in `ActionList.tsx`), so the M12 review's request for a 409 here was dropped.
+   Exception: for `content_groups`, a changed `detail` (fingerprint or grouping ID) is
+   checked and returned as 409 **before** the choice check, so a concurrent manual edit
+   never surfaces as 422.
 3. The snapshot plan (§ The snapshot setting): a `snapshot` other than the one the card
    sent is a 409 (`SNAPSHOT_CHANGED_MSG`). With a snapshot planned, versioning off is a 409
    (`VERSIONING_OFF_MSG`, or `VERSIONING_OFF_ALWAYS_MSG` for the action that always takes
    one); so is a busy dataset (`ensure_not_busy`), and so is an earlier action like this one
    still in flight (`IN_FLIGHT_MSG`, [action-job.md](action-job.md) § Two actions on one finding). The preview lists all
    three.
-4. The recount: none left makes the row `stale`; over `SELECT_ALL_ID_CAP` is refused, never
+4. The recount: none left makes the row `stale` (except `content_groups`, where a zero
+   count returns 409 and leaves the card `pending` so the refreshed preview explains why);
+   over `SELECT_ALL_ID_CAP` is refused, never
    cut short; **a count other than `expected_count` is a 409** naming both, so the user never
    confirms a number that is no longer true. Then the action's own `refusals`. **So is a `detail` other than the one the card
    sent** (the checks a score runs): a count can stay the same while the scope gains the
@@ -245,9 +251,11 @@ two that make it `stale`:
    or "Analyst: " and the card's title; the card sends none.
 
 **Reject** marks a pending action `rejected`. **Undo** puts a rejected one back to pending.
-On a `done` action with its own `undo`, it claims the row `done` to `undone` and runs that
-undo in the same transaction, once, behind the busy guard. Any other action that ran has
-no undo in the chat: its snapshot on the Versions page is the undo.
+On a `done` or `partial` action with its own `undo`, it claims the row to `undone` and runs
+that undo once behind the busy guard (in the same transaction for label and caption actions;
+for `content_groups`, the claim commits first under `committed_claim` and the saved-config
+restore and regrouping commit in separate steps inside `dataset_lock`). Any other action that
+ran has no undo in the chat: its snapshot on the Versions page is the undo.
 
 **Preview** also returns the card's thumbnails (`sample_ids`: the first 12 images, or all of
 an image scope, which "Show images" cannot open), `scope_words` for a filter or image scope

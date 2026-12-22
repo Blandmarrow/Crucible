@@ -9,7 +9,7 @@ as `numbers`, and any name in its own category (a subfolder, video file name or 
 member file name under `file_names`, a label or class under `tags`, custom content groups or
 gallery/other-chat look-for phrases under `identity`), left out and counted when that is off.
 `summary_line` is the one line the context carries, so a model knows a breakdown is worth
-calling. See docs/dev/analyst/tool-registry.md.
+calling. See docs/dev/analyst/tool-catalog.md.
 """
 from datetime import datetime
 
@@ -138,24 +138,15 @@ def _fmt_score(value: float) -> str:
     return f"{value:.4g}"
 
 
-def _join_short(values: list[str], max_items: int, max_each: int = 24) -> str:
-    shown = [s[:max_each] + ("…" if len(s) > max_each else "") for s in values[:max_items]]
-    extra = len(values) - len(shown)
-    text = "; ".join(shown)
-    if extra > 0:
-        text += f" (+{extra} more)"
-    return text
-
-
 def _format_custom_detail(g: dict) -> str:
     parts: list[str] = []
     phrases = g.get("phrases") or []
     excludes = g.get("exclude_phrases") or []
     ex_count = int(g.get("example_count") or 0)
     if phrases:
-        parts.append("phrases: " + _join_short(phrases, 4, 24))
+        parts.append("phrases: " + "; ".join(phrases))
     if excludes:
-        parts.append("exclude: " + _join_short(excludes, 2, 24))
+        parts.append("exclude: " + "; ".join(excludes))
     if ex_count:
         parts.append(_n(ex_count, "example"))
     if not parts:

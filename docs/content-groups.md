@@ -10,7 +10,7 @@ CLIP groups images by many visual traits at once: subject, framing, color, and s
 
 ## Before you start
 
-Every image you want grouped needs a stored CLIP embedding from **Score images → Style embeddings · CLIP** (runs on your GPU). Images without an embedding are skipped and counted. If you run a local LLM or ComfyUI on the same GPU, enable **CLIP text queries on CPU** in Settings → [Analyst](llm-providers.md#analyst) (`0 VRAM, ~1.7 GB RAM while running, freed when done`) so custom-group phrase encoding never contends for VRAM.
+Every image you want grouped needs a stored CLIP embedding from **Score images → Style embeddings · CLIP** (runs on your GPU). Images without an embedding are skipped and counted. If you run a local LLM or ComfyUI on the same GPU, enable **CLIP text queries on CPU** in Settings → [Analyst](llm-providers.md#analyst) (`0 VRAM, ~3–4 GB RAM peak while running, ~1.5–2 GB kept in process afterwards`) so custom-group phrase encoding never contends for VRAM.
 
 - **Auto mode** requires at least **30** images with CLIP embeddings.
 - **Custom mode** works with **1 or more** images that have CLIP embeddings.
@@ -33,7 +33,7 @@ Switch to **Custom** in the **Content groups** window (open via **Edit groups…
   - **Linked** (default): Each image goes to its single best group (or **Other / Unmatched**). Best when separating similar groups (such as characters or styles) and keeping uneven group sizes balanced.
   - **Independent**: Each group runs as a separate CLIP search, so images can match multiple groups and pausing or editing one group never affects another. Use this for overlapping traits (like `outdoor` and `close-up`) or one-off searches. **Off** is disabled in Independent mode because every group needs a match cutoff.
 - **Other / Unmatched strictness (Match cutoff)**: Controls how easily weak or ambiguous images fall into the **Other / Unmatched** bucket pinned at the bottom—**Off** (every image joins its closest group; linked 2+ groups only), **Loose** (default for 2+ linked groups), **Balanced** (default for 1 group or Independent mode), or **Strict**. The threshold adapts automatically to the dataset's score distribution.
-- **Deleting and clearing**: Use the trashcan button to remove any group, including the last one (saving an empty draft clears any active custom groups while leaving Auto groups intact). Click **Clear active groups** in the footer of either tab to remove the active grouping while keeping your saved custom drafts.
+- **Deleting and clearing**: Use the trashcan button to remove any group, including the last one (saving an empty draft—or removing all custom groups via an Analyst Chat action—clears any active custom groups while leaving Auto groups intact). Click **Clear active groups** in the footer of either tab to remove the active grouping while keeping your saved custom drafts.
 - **Saved per dataset**: Custom definitions survive switching back to **Auto** and regrouping later. Deleted or edited example images are flagged and skipped cleanly. **Group images** saves your definitions first, so nothing is lost if regrouping fails (for example, missing CLIP embeddings or an uninstalled CLIP model for match phrases); use **Save draft** to save definitions without regrouping.
 
 ## In the gallery

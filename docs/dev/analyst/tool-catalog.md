@@ -44,17 +44,20 @@ numbering live in [refs.md](refs.md), content-group storage and algorithms in
   itself), and a name shared by two folded labels keeps both. An unknown label or visible
   content-group name is answered, not refused, with close matches emitted under their own
   privacy category (`tags`, `identity`, or `captions`), so the reply's manifest records
-  what it was shown. A subfolder is normalized via `utils._subfolder_parts` and refused
-  with `..`; `format_filter` uppercases and maps `"JPG"` → `"JPEG"`.
+  what it was shown — except when any content-group names are hidden by privacy, in which
+  case an unmatched `content_group` returns a uniform refusal so a guess never leaks
+  whether a hidden group name exists. A subfolder is normalized via `utils._subfolder_parts`
+  and refused with `..`; `format_filter` uppercases and maps `"JPG"` → `"JPEG"`.
 - **Privacy gates (`_filter_refusal` and `_stored_refusal`):** run before resolution.
   `subfolder` and `source_video_id` need `file_names`; `labels`, `detection_class`, and
   `detection_label` need `tags`; custom `other:` licenses need `sources` (built-in
   `LICENSE_IDS` need only `numbers`); `search` needs both `file_names` and `captions`
   because it matches original file names as well as captions (`LIKE`, so `%` and `_` match
-  any text); and non-constant `content_group` names need `identity`, `tags`, or `captions`
-  (with per-group privacy enforced inside `resolve_filter`). `count_images`'s line of words
-  leaves redacted names out (`describe_filter` without `label_names`), while the chip names
-  them ([refs.md](refs.md) § The filter's words).
+  any text) — with either toggle off, a model could otherwise spell out hidden text one
+  guess at a time from match counts; and non-constant `content_group` names need `identity`,
+  `tags`, or `captions` (with per-group privacy enforced inside `resolve_filter`).
+  `count_images`'s line of words leaves redacted names out (`describe_filter` without
+  `label_names`), while the chip names them ([refs.md](refs.md) § The filter's words).
 - **Sampling (`_sample_page`, shared by `sample_captions` and `view_images`):** uses the
   images router's `_apply_image_filters` (imported late inside the handler so it does not
   clash with `feat/m4-rating-port`; M8 stage 8 moves it to a service). A filter the builder
@@ -66,9 +69,10 @@ numbering live in [refs.md](refs.md), content-group storage and algorithms in
   - Otherwise it uses `stratified_page`: each caption-length stratum is shuffled once,
     seeded on the dataset, `limit`, filter spec, and stratum, and page *p* takes the *p*-th
     item of each. Pages never repeat an image, every page spans short and long captions,
-    and repeating a call returns the same images; strata depend on `limit`, so pages align
-    only at the same limit and reshuffle if counts change. A page past the end returns an
-    error naming the count.
+    and repeating a call returns the same images; strata depend on `limit` (which is in the
+    seed), so pages align only at the same limit (the tool tells the model to keep the
+    limit unchanged) and reshuffle if counts change. Strata can differ in size by one, so
+    the last page can be short; a page past the end returns an error naming the count.
 - **`view_images` takes a filter by number, not an inline `ToolFilter`**, keeping its
   schema small. `_stored_refusal` re-checks the stored spec against the current chat
   privacy in case privacy narrowed since `count_images` numbered it. With no scope it
@@ -155,13 +159,15 @@ its own privacy category so with Numbers alone it still answers with counts:
   real and explains why `has_ai_artifacts` is not counted (it marks captioner leftovers in
   caption text, not image pixels; decision 21 batch B amendment, item 7).
 - **`summary_line` is the context's "Also here: …" line** ([chat.md](chat.md) § The
-  categories). Cached whole on `_summary_validator` (the image validator, default licence,
-  active `ContentGrouping` id/timestamp, and count/max over `image_labels`, `detections`,
-  and `videos`). A miss scans through `_stats_scan`, reports total videos (with unextracted
-  count when any have 0 frames) beside video frames, and appends a compact `numbers`-only
-  content-groups cue (`content groups (custom, N groups, P% covered, …)`) with zero group
-  names. `build_context` also appends a chat-scoped count cue when the dataset has Look For
-  runs outside the current chat (`_other_look_for_count`).
+  categories). It runs on every context build (each send and each preview), so it is cached
+  whole on `_summary_validator` (the image validator, default licence, active
+  `ContentGrouping` id/timestamp, and count/max over `image_labels`, `detections`, and
+  `videos`, whose rows do not touch the image rows). A miss scans through `_stats_scan`,
+  reports total videos (with unextracted count when any have 0 frames) beside video frames,
+  and appends a compact `numbers`-only content-groups cue
+  (`content groups (custom, N groups, P% covered, …)`) with zero group names. `build_context`
+  also appends a chat-scoped count cue when the dataset has Look For runs outside the
+  current chat (`_other_look_for_count`).
 
 ## Other tools
 
@@ -177,18 +183,24 @@ its own privacy category so with Numbers alone it still answers with counts:
   `diff_versions`. Example file names are sorted because the diff builds them from sets.
 - **`get_image` needs only `numbers`; every other detail is an item in its own category**,
   so with Numbers alone it still answers with the number, size, and scores and reports what
-  was withheld. A subfolder goes under `file_names`. File-name lookup is refused while
-  `file_names` is off (exact match first, case-insensitive only if unique). Caption style
-  is cleaned text, and `source: unknown` metadata is labelled "a text comment". It never
-  reads `generation_metadata.raw`, workflow JSON, `source_url`, `attribution`, or
-  `source_meta` (passing only the four provenance columns to `resolve_provenance` so an
-  async session never triggers a deferred lazy load).
+  was withheld. A subfolder is part of an image's path, so it goes under `file_names` (the
+  user's ruling of 2026-12-11). File-name lookup is refused while `file_names` is off (exact
+  match first, case-insensitive only if unique). Caption style is cleaned text, and
+  `source: unknown` metadata is labelled "a text comment". It never reads
+  `generation_metadata.raw`, workflow JSON, `source_url`, `attribution`, or `source_meta`
+  (passing only the four provenance columns to `resolve_provenance` so an async session
+  never triggers a deferred lazy load).
 - **`source_stats` needs only `numbers`, and sends names under `sources`.** Built-in
   `licenses.LICENSE_IDS` go out as `numbers`; custom `other:` licenses and source names are
-  `sources` items prefixed with `"Source: "` / `"Custom license: "`. It coalesces NULL and
-  `""` to the dataset default via one `_stats_scan` query (checked by `test_stats_plan.py`),
-  normalizes legacy spellings with `licenses.normalize_license`, includes `rejects/` (and
-  says so), and never reads `source_url` or `attribution`.
+  `sources` items prefixed with `"Source: "` / `"Custom license: "`. It counts using the
+  same coalesce as the Stats page's license breakdown (`dataset_service._stats_license_stmt`,
+  matching `licenses.resolve_provenance`: NULL and `""` inherit the dataset default) via one
+  `_stats_scan` query grouping by `(source, license)` pair (checked by `test_stats_plan.py`),
+  then sums both lists in Python—normalizing legacy spellings with
+  `licenses.normalize_license` and stripping blank source names—includes `rejects/` (and
+  says so), and never reads `source_url` or `attribution` (a URL can carry a token or
+  private path, an attribution is often a person's name, and neither helps advice on
+  sourcing).
 
 ## Tests
 

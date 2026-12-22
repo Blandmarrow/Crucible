@@ -1,6 +1,6 @@
 # Analyst Chat
 
-The **Analyst** page gives you an AI chat scoped to one dataset. The model reads the dataset's health findings, your goal, and your notes, helps prioritize fixes, and proposes concrete next steps. It never modifies your dataset on its own: every [suggested action](analyst-suggestions.md#suggested-actions) runs only after you click **Confirm**, and takes a snapshot first unless you disable snapshots.
+The **Analyst** page gives you an AI chat scoped to one dataset. The model reads the dataset's health findings, your goal, and your notes, helps prioritize fixes, and proposes concrete next steps. It never modifies your dataset on its own: every [suggested action](analyst-suggestions.md#suggested-actions) runs only after you click **Confirm** (snapshot-backed actions take a snapshot first unless you disable snapshots, while label, caption, Look for, and custom content-group actions never take one).
 
 The findings and notes it reads live on the Health page ([Dataset Analyst: Health and Notes](analyst.md)). Click **`? Guide`** in the header anytime for a quick page summary.
 

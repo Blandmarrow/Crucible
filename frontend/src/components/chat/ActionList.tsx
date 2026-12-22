@@ -409,6 +409,14 @@ function RunningLine({ chatId, jobId, snapshot }: { chatId: string; jobId: strin
       setTimeout(() => void qc.invalidateQueries({ queryKey: chatKey(chatId) }), ms));
     return () => timers.forEach(clearTimeout);
   }, [ended, qc, chatId]);
+  // Inline actions that commit `running` with no `job_id` (such as `update_content_groups`)
+  // emit no job SSE events; if the page reloads or another tab opens mid-flight, poll the
+  // chat until the row settles out of `running`.
+  useEffect(() => {
+    if (jobId) return;
+    const id = setInterval(() => void qc.invalidateQueries({ queryKey: chatKey(chatId) }), 2000);
+    return () => clearInterval(id);
+  }, [jobId, qc, chatId]);
   const percent = live?.status === "running" && live.total > 0 ? ` ${Math.round(live.percent)}%` : "";
   return (
     <div style={{ color: "var(--fg-mute)" }} data-testid="action-running">

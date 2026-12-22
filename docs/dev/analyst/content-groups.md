@@ -195,14 +195,17 @@ measured the whole `summary` at about 0.2 s of SQL on 20,000 images, warm.
 ## The gallery filter
 
 `content_group` and `content_typical` on `ImageFilterParams`, built by
-`content_groups_service.group_filter` as a correlated EXISTS, so `/images/`, `/images/count`
-and `/images/ids` agree. The clause ties the grouping to the image's dataset, as look-for's
-does. **`content_typical`** is `most` (rank below ceil(size / 4)) or `least` (the last
-ceil(size / 4) ranks), cut from the size and ranks stored when grouped, so the quarters stay
-put as images come and go: a deleted image leaves a gap rather than pulling in the next one
-(ruling 9). A bad value, or `content_typical` without a group, is a 400 from the shared
-builder. Both keys are on `FilterSpec`, so a group opens as a gallery link and can be attached
-from Gallery to chat, while `ToolFilter` still refuses both (§ What it is not).
+`content_groups_service.group_filter` as an uncorrelated `Image.id IN (SELECT ...)` when
+given `dataset_id` (falling back to a correlated `EXISTS` otherwise), so `/images/`,
+`/images/count` and `/images/ids` agree. The clause ties the grouping to the image's dataset,
+as look-for's does. **`content_typical`** is `most` (rank below ceil(size / 4)) or `least`
+(the last ceil(size / 4) ranks), cut from the size and ranks stored when grouped, so the
+quarters stay put as images come and go: a deleted image leaves a gap rather than pulling in
+the next one (ruling 9). A bad value, or `content_typical` without a group, is a 400 from the
+shared builder. Both keys are on `FilterSpec`, so a group opens as a gallery link and can be
+attached from Gallery to chat, while `ToolFilter` accepts active content groups by name or
+`content_group_filter` number (plus `content_typical`) and refuses raw group UUIDs
+([tool-catalog.md](tool-catalog.md) § `ToolFilter` and sampling).
 
 **Rank sorting (`sort=content_group_rank`)**: when `content_group` is set,
 `_apply_image_ordering` orders by `content_groups_service.rank_subquery(content_group)`
@@ -271,10 +274,10 @@ paging and `/images/ids` alignment (plus the PM-036 tie-breaker guard in
 `test_image_sort_plan.py`), 0-match custom groups, `Other / Unmatched` pinned last and
 ranked lowest-score-first, 1-group strictness rules, custom config survival across Auto
 regroups, `example_states` for deleted and vectorless examples, the 1-vector custom minimum
-vs 30-vector Auto minimum, 503 when CLIP is absent for phrases, `/candidates` filtering,
-dataset cascade, `search_visual` (example-only, filtered external examples, `on_cpu`), and
-`ToolFilter`'s raw-UUID refusal. Chat action tests live in
-`backend/tests/test_chat_content_groups_action.py`
+vs 30-vector Auto minimum, 503 when CLIP is absent for phrases, `/candidates` filtering, and
+dataset cascade. Analyst `search_visual` and `ToolFilter`'s raw-UUID refusal are tested in
+`backend/tests/test_analyst_tools.py` ([tool-catalog.md](tool-catalog.md) § Tests), chat
+action tests live in `backend/tests/test_chat_content_groups_action.py`
 ([content-group-actions.md](content-group-actions.md)) and chat e2e journeys in
 `frontend/e2e/chat-content-groups.spec.ts`. The harness keeps its own tests
 (`test_content_groups_script.py`), which patch the app module for `FIT_CAP` and the

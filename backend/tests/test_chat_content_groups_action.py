@@ -748,7 +748,7 @@ def test_undo_refused_after_manual_regroup_and_deleted_examples_and_standalone_m
                 await db.commit()
 
             prev_edit = await _preview(env, chat_id, act_edit[0]["id"])
-            assert any("Cannot replace examples" in m for m in prev_edit["refusals"])
+            assert any("Cannot add examples to" in m for m in prev_edit["refusals"])
             prev_add = await _preview(env, chat_id, act_add[0]["id"])
             assert any('Cannot add "ExOnly"' in m for m in prev_add["refusals"])
             # Existing examples on "Red" stayed untouched.
@@ -829,7 +829,7 @@ def test_edit_missing_examples_does_not_half_mutate_and_empty_config_rejects_sta
             prev = await _preview(env, chat_id, aid)
             # `edit` fails on missing examples, while `pause "Alpha"` must STILL find "Alpha"
             # (proving `edit` did not half-mutate "Alpha" to "Beta").
-            assert any("Cannot replace examples" in m for m in prev["refusals"])
+            assert any("Cannot add examples to" in m for m in prev["refusals"])
             assert not any('Cannot pause "Alpha"' in m for m in prev["refusals"])
 
             # Clear all groups via PUT (retains ContentCustomConfig row with groups=[]).
@@ -950,5 +950,367 @@ def test_undo_cancelled_before_mutation_reverts_undone_to_done(fake_llm, tmp_pat
             async with env.Session() as db:
                 row = await db.get(ChatAction, aid)
                 assert row is not None and row.status == "done"
+
+    run(scenario())
+
+
+# --- Review finding regression tests (2026-12-22) -----------------------------
+
+
+def test_concurrent_confirms_and_queued_manual_edit_do_not_lose_groups(
+    fake_llm, tmp_path, monkeypatch
+):
+    """Finding 1: `populate_existing=True` inside `dataset_lock` prevents stale identity-map
+    reads from overwriting a concurrent Confirm or a manual PUT queued ahead on the lock."""
+    import asyncio
+
+    _mock_clip_encoder(monkeypatch, {"a": 0, "b": 1, "c": 2, "manual": 3})
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds, _prov, chat_id = await _setup(env)
+            d = ds["id"]
+            await _seed_vectors(env, d, (6, 6, 6))
+
+            # 1) Two cards confirmed concurrently: exactly one succeeds, the other gets 409
+            #    and stays `pending`, and no saved group is silently overwritten.
+            r_put = await env.client.put(f"{API}/content-groups/custom", json={
+                "dataset_id": d, "strictness": "loose", "independent": False,
+                "groups": [{"name": "A", "phrases": ["a"], "example_image_ids": [], "enabled": True}],
+            })
+            assert r_put.status_code == 200, r_put.text
+
+            a_card = (await _propose_cg(env, fake_llm, chat_id, 'add "B" | phrases: b'))[0]
+            b_card = (await _propose_cg(env, fake_llm, chat_id, 'add "C" | phrases: c'))[0]
+            pa = await _preview(env, chat_id, a_card["id"])
+            pb = await _preview(env, chat_id, b_card["id"])
+
+            ra, rb = await asyncio.gather(
+                _confirm(env, chat_id, a_card["id"], pa, choice={"apply": "save_only"}),
+                _confirm(env, chat_id, b_card["id"], pb, choice={"apply": "save_only"}),
+            )
+            statuses = sorted([ra.status_code, rb.status_code])
+            assert statuses == [200, 409], (ra.status_code, rb.status_code, ra.text, rb.text)
+            names = [g["name"] for g in (await _custom_cfg(env, d))["groups"]]
+            assert names in (["A", "B"], ["A", "C"])
+
+            loser_id = b_card["id"] if rb.status_code == 409 else a_card["id"]
+            async with env.Session() as db:
+                loser = await db.get(ChatAction, loser_id)
+                assert loser is not None and loser.status == "pending"
+
+            # 2) Manual PUT committed while Confirm waits on `dataset_lock`: Confirm gets 409
+            #    and the manual edit survives.
+            r_reset = await env.client.put(f"{API}/content-groups/custom", json={
+                "dataset_id": d, "strictness": "loose", "independent": False,
+                "groups": [{"name": "A", "phrases": ["a"], "example_image_ids": [], "enabled": True}],
+            })
+            assert r_reset.status_code == 200, r_reset.text
+
+            c_card = (await _propose_cg(env, fake_llm, chat_id, 'add "Beta" | phrases: b'))[0]
+            pc = await _preview(env, chat_id, c_card["id"])
+            lock = content_groups_service.dataset_lock(d)
+            await lock.acquire()
+            try:
+                conf_task = asyncio.create_task(
+                    _confirm(env, chat_id, c_card["id"], pc, choice={"apply": "save_only"})
+                )
+                for _ in range(200):
+                    await asyncio.sleep(0.01)
+                    if lock._waiters:
+                        break
+                assert lock._waiters, "Confirm did not block on dataset_lock"
+
+                async with env.Session() as db:
+                    from backend.schemas.content_groups import ContentCustomConfigIn
+                    await content_groups_service.save_custom_config(
+                        db,
+                        ContentCustomConfigIn(
+                            dataset_id=d,
+                            strictness="loose",
+                            independent=False,
+                            groups=[
+                                {"name": "A", "phrases": ["a"], "example_image_ids": [], "enabled": True},
+                                {"name": "ManualEdit", "phrases": ["manual"], "example_image_ids": [], "enabled": True},
+                            ],
+                        ),
+                        _locked=True,
+                    )
+            finally:
+                lock.release()
+
+            rc = await conf_task
+            assert rc.status_code == 409, rc.text
+            assert [g["name"] for g in (await _custom_cfg(env, d))["groups"]] == ["A", "ManualEdit"]
+
+    run(scenario())
+
+
+def test_undo_of_regroup_restores_prior_active_grouping_without_overwriting_saved_draft(
+    fake_llm, tmp_path, monkeypatch
+):
+    """Finding 2: when active custom groups differed from saved drafts before `regroup`,
+    Undo restores the prior *active* grouping while keeping the saved draft intact."""
+    _mock_clip_encoder(monkeypatch, {"red": 0, "blue": 1, "green": 2})
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds, _prov, chat_id = await _setup(env)
+            d = ds["id"]
+            await _seed_vectors(env, d, (12, 10, 8))
+
+            # Active custom grouping = [Red] (+ Other).
+            r0 = await env.client.post(f"{API}/content-groups/custom", json={
+                "dataset_id": d, "strictness": "loose", "independent": False,
+                "groups": [{"name": "Red", "phrases": ["red"], "example_image_ids": [], "enabled": True}],
+            })
+            assert r0.status_code == 200, r0.text
+            assert [g["name"] for g in (await _summary(env, d))["groups"] if g["kind"] == "custom"] == ["Red"]
+
+            # Save only: add "Blue" to saved draft while active stays [Red].
+            a = (await _propose_cg(env, fake_llm, chat_id, 'add "Blue" | phrases: blue'))[0]
+            pa = await _preview(env, chat_id, a["id"])
+            ra = await _confirm(env, chat_id, a["id"], pa, choice={"apply": "save_only"})
+            assert ra.status_code == 200, ra.text
+            assert [g["name"] for g in (await _custom_cfg(env, d))["groups"]] == ["Red", "Blue"]
+            assert [g["name"] for g in (await _summary(env, d))["groups"] if g["kind"] == "custom"] == ["Red"]
+
+            # Regroup: active becomes [Red, Blue].
+            b = (await _propose_cg(env, fake_llm, chat_id, "regroup"))[0]
+            pb = await _preview(env, chat_id, b["id"])
+            rb = await _confirm(env, chat_id, b["id"], pb, choice={"apply": "save_and_regroup"})
+            assert rb.status_code == 200, rb.text
+            assert [g["name"] for g in (await _summary(env, d))["groups"] if g["kind"] == "custom"] == ["Red", "Blue"]
+
+            # Undo `regroup`: active returns to [Red] ONLY, while saved draft keeps [Red, Blue].
+            ru = await _undo(env, chat_id, b["id"])
+            assert ru.status_code == 200, ru.text
+            assert ru.json()["result"]["undo_restored_grouping"] is True
+            assert [g["name"] for g in (await _summary(env, d))["groups"] if g["kind"] == "custom"] == ["Red"]
+            assert [g["name"] for g in (await _custom_cfg(env, d))["groups"]] == ["Red", "Blue"]
+
+    run(scenario())
+
+
+def test_lifo_undo_of_stacked_save_and_regroup_cards_and_manual_regroup_guard(
+    fake_llm, tmp_path, monkeypatch
+):
+    """Finding 6: undoing card B rebinds card A's `after_grouping_id` to the restored
+    grouping so LIFO Undo (B then A) succeeds, while a manual regroup between A and B
+    still causes Undo A to fail with 409."""
+    _mock_clip_encoder(monkeypatch, {"a": 0, "b": 1, "c": 2})
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds, _prov, chat_id = await _setup(env)
+            d = ds["id"]
+            await _seed_vectors(env, d, (10, 10, 10))
+
+            # 1) Stacked Save & Regroup: Confirm A -> Confirm B -> Undo B -> Undo A.
+            card_a = (await _propose_cg(env, fake_llm, chat_id, 'add "A" | phrases: a'))[0]
+            pa = await _preview(env, chat_id, card_a["id"])
+            assert (await _confirm(env, chat_id, card_a["id"], pa, choice={"apply": "save_and_regroup"})).status_code == 200
+
+            card_b = (await _propose_cg(env, fake_llm, chat_id, 'add "B" | phrases: b'))[0]
+            pb = await _preview(env, chat_id, card_b["id"])
+            assert (await _confirm(env, chat_id, card_b["id"], pb, choice={"apply": "save_and_regroup"})).status_code == 200
+
+            ru_b = await _undo(env, chat_id, card_b["id"])
+            assert ru_b.status_code == 200, ru_b.text
+            assert [g["name"] for g in (await _summary(env, d))["groups"] if g["kind"] == "custom"] == ["A"]
+
+            ru_a = await _undo(env, chat_id, card_a["id"])
+            assert ru_a.status_code == 200, ru_a.text
+            assert (await _summary(env, d))["grouping"] is None
+            assert (await _custom_cfg(env, d))["groups"] == []
+
+            # 2) Confirm A -> manual regroup to Auto -> Confirm B -> Undo B -> Undo A must 409.
+            card_a2 = (await _propose_cg(env, fake_llm, chat_id, 'add "A" | phrases: a'))[0]
+            pa2 = await _preview(env, chat_id, card_a2["id"])
+            assert (await _confirm(env, chat_id, card_a2["id"], pa2, choice={"apply": "save_and_regroup"})).status_code == 200
+
+            r_auto = await env.client.post(f"{API}/content-groups/", json={"dataset_id": d})
+            assert r_auto.status_code == 200, r_auto.text
+
+            card_b2 = (await _propose_cg(env, fake_llm, chat_id, 'add "B" | phrases: b'))[0]
+            pb2 = await _preview(env, chat_id, card_b2["id"])
+            assert (await _confirm(env, chat_id, card_b2["id"], pb2, choice={"apply": "save_and_regroup"})).status_code == 200
+
+            ru_b2 = await _undo(env, chat_id, card_b2["id"])
+            assert ru_b2.status_code == 200, ru_b2.text
+            assert (await _summary(env, d))["grouping"]["mode"] == "auto"
+
+            ru_a2 = await _undo(env, chat_id, card_a2["id"])
+            assert ru_a2.status_code == 409, ru_a2.text
+            assert "regrouped or cleared" in ru_a2.json()["detail"]
+
+    run(scenario())
+
+
+def test_moved_example_image_does_not_block_edits_or_undo(fake_llm, tmp_path, monkeypatch):
+    """Finding 3: an example image moved to another dataset is reported distinctly in
+    preview and dropped cleanly on Confirm and Undo rather than blocking with 400/409."""
+    from sqlalchemy import update
+
+    _mock_clip_encoder(monkeypatch, {"red": 0, "blue": 1, "green": 2})
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds, _prov, chat_id = await _setup(env)
+            d = ds["id"]
+            other = await env.create_dataset("other_ds")
+            ids = await _seed_vectors(env, d, (8, 8, 8))
+
+            r_put = await env.client.put(f"{API}/content-groups/custom", json={
+                "dataset_id": d, "strictness": "loose", "independent": False,
+                "groups": [
+                    {"name": "Red", "phrases": ["red"], "example_image_ids": ids[0][:2], "enabled": True},
+                    {"name": "Blue", "phrases": ["blue"], "example_image_ids": [], "enabled": True},
+                ],
+            })
+            assert r_put.status_code == 200, r_put.text
+
+            # Confirm edit to Blue (Save only), then move one of Red's examples to another dataset.
+            a = (await _propose_cg(env, fake_llm, chat_id, 'edit "Blue" | phrases: green'))[0]
+            pa = await _preview(env, chat_id, a["id"])
+            assert (await _confirm(env, chat_id, a["id"], pa, choice={"apply": "save_only"})).status_code == 200
+
+            moved_id = ids[0][0]
+            async with env.Session() as db:
+                await db.execute(update(Image).where(Image.id == moved_id).values(dataset_id=other["id"]))
+                await db.commit()
+
+            # Undo must succeed and drop the moved example with a clear note.
+            ru = await _undo(env, chat_id, a["id"])
+            assert ru.status_code == 200, ru.text
+            assert "another dataset" in ru.json()["result"]["undo_summary"]
+            cfg_after_undo = await _custom_cfg(env, d)
+            assert cfg_after_undo["groups"][0]["example_image_ids"] == [ids[0][1]]
+
+            # Re-plant a moved example on Red (simulate move happening after a prior save), then
+            # confirm an unrelated edit (pause Blue): preview distinguishes moved vs vectorless
+            # and Confirm succeeds cleanly.
+            moved_id2 = ids[0][1]
+            async with env.Session() as db:
+                await db.execute(update(Image).where(Image.id == moved_id2).values(dataset_id=other["id"]))
+                await db.commit()
+
+            b = (await _propose_cg(env, fake_llm, chat_id, 'pause "Blue"'))[0]
+            pb = await _preview(env, chat_id, b["id"])
+            assert pb["refusals"] == []
+            notes = pb["detail"]["notes"]
+            assert any("moved to another dataset" in n for n in notes), notes
+            assert not any("no CLIP vector yet" in n for n in notes), notes
+
+            rb = await _confirm(env, chat_id, b["id"], pb, choice={"apply": "save_and_regroup"})
+            assert rb.status_code == 200, rb.text
+            cfg_final = await _custom_cfg(env, d)
+            assert cfg_final["groups"][0]["example_image_ids"] == []
+            assert cfg_final["groups"][1]["enabled"] is False
+
+    run(scenario())
+
+
+def test_edit_examples_appends_and_breakdown_shows_full_phrases(fake_llm, tmp_path, monkeypatch):
+    """Finding 4: `edit ... | examples:` appends to existing examples (`examples: none`
+    clears, duplicates ignored, 50-example cap enforced) and `breakdown(by="content")`
+    renders full phrases/excludes without truncation."""
+    from backend.services import analyst_breakdown
+
+    _mock_clip_encoder(monkeypatch, {})
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds, _prov, chat_id = await _setup(env)
+            d = ds["id"]
+            ids = await _seed_vectors(env, d, (12, 4))
+            long_phrases = [f"a fairly long phrase number {i} of the night sky" for i in range(6)]
+            long_excludes = [f"unwanted studio background number {i} with bright lights" for i in range(4)]
+
+            r_put = await env.client.put(f"{API}/content-groups/custom", json={
+                "dataset_id": d, "strictness": "loose", "independent": False,
+                "groups": [{
+                    "name": "Night",
+                    "phrases": long_phrases,
+                    "exclude_phrases": long_excludes,
+                    "example_image_ids": ids[0],
+                    "enabled": True,
+                }],
+            })
+            assert r_put.status_code == 200, r_put.text
+
+            # 1) `breakdown(by="content")` emits every phrase and exclude in full.
+            async with env.Session() as db:
+                ds_row = await db.get(Dataset, d)
+                bd_items = await analyst_breakdown.breakdown(db, ds_row, "content", 20, chat_id=chat_id)
+                nums = await analyst_refs.number_images(db, chat_id, [ids[0][0], ids[1][0], ids[1][1]])
+                await db.commit()
+            bd_text = "\n".join(it.text for it in bd_items)
+            for p in long_phrases:
+                assert p in bd_text, f"truncated phrase: {p}"
+            for e in long_excludes:
+                assert e in bd_text, f"truncated exclude: {e}"
+            assert "+2 more" not in bd_text and "…" not in bd_text
+
+            # 2) `edit "Night" | examples: images:<dup>,<new>` appends only the new image (12 -> 13).
+            n_dup, n_new = nums[ids[0][0]], nums[ids[1][0]]
+            a = (await _propose_cg(env, fake_llm, chat_id, f'edit "Night" | examples: images:{n_dup},{n_new}'))[0]
+            pa = await _preview(env, chat_id, a["id"])
+            assert any("examples: +1 (12 → 13)" in n for n in pa["detail"]["notes"]), pa["detail"]["notes"]
+            assert pa["sample_ids"] == [ids[1][0]]
+
+            ra = await _confirm(env, chat_id, a["id"], pa, choice={"apply": "save_only"})
+            assert ra.status_code == 200, ra.text
+            ex_after = (await _custom_cfg(env, d))["groups"][0]["example_image_ids"]
+            assert len(ex_after) == 13
+            assert ex_after[:12] == ids[0]
+            assert ex_after[12] == ids[1][0]
+
+            # 3) Adding an already-present example alone is a no-op (dropped at store).
+            assert await _propose_cg(env, fake_llm, chat_id, f'edit "Night" | examples: images:{n_dup}') == []
+
+            # 4) `examples: none` explicitly clears all examples.
+            b = (await _propose_cg(env, fake_llm, chat_id, 'edit "Night" | examples: none'))[0]
+            pb = await _preview(env, chat_id, b["id"])
+            assert any("examples cleared (was 13)" in n for n in pb["detail"]["notes"]), pb["detail"]["notes"]
+            rb = await _confirm(env, chat_id, b["id"], pb, choice={"apply": "save_only"})
+            assert rb.status_code == 200, rb.text
+            assert (await _custom_cfg(env, d))["groups"][0]["example_image_ids"] == []
+
+    run(scenario())
+
+
+def test_undo_non_http_error_returns_clean_summary_without_missing_greenlet(
+    fake_llm, tmp_path, monkeypatch
+):
+    """Finding 7: a non-HTTPException raised in Step 2 of Undo (after `db.rollback()`)
+    logs the pre-captured `action_id` scalar instead of touching expired `a.id`, returning
+    200 with a clear `undo_summary` rather than a 500 `MissingGreenlet`."""
+    _mock_clip_encoder(monkeypatch, {"blue": 0})
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds, _prov, chat_id = await _setup(env)
+            d = ds["id"]
+            await _seed_vectors(env, d, (12, 10, 10))
+            assert (await env.client.post(f"{API}/content-groups/", json={"dataset_id": d})).status_code == 200
+
+            a = (await _propose_cg(env, fake_llm, chat_id, 'add "Blue" | phrases: blue'))[0]
+            pa = await _preview(env, chat_id, a["id"])
+            assert (await _confirm(env, chat_id, a["id"], pa, choice={"apply": "save_and_regroup"})).status_code == 200
+
+            async def _boom(db, *_a, **_kw):
+                await db.execute(select(ContentGrouping))
+                raise RuntimeError("database is locked")
+
+            monkeypatch.setattr(content_groups_service, "regroup", _boom)
+            ru = await _undo(env, chat_id, a["id"])
+            assert ru.status_code == 200, ru.text
+            body = ru.json()
+            assert body["status"] == "undone"
+            assert body["result"]["undo_restored_grouping"] is False
+            assert "database is locked" in body["result"]["undo_summary"]
+            assert "Removed the saved custom content groups" in body["result"]["undo_summary"]
+            assert (await _custom_cfg(env, d))["groups"] == []
 
     run(scenario())

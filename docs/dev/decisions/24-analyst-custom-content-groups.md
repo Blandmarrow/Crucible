@@ -46,6 +46,10 @@
        `chat_actions` row per reply using simple, forgiving patch lines (`add`, `edit`,
        `pause`, `enable`, `remove`, `mode`, `strictness`, `regroup`) so small local models
        never need to write JSON or repeat untouched groups (up to the 100-group cap).
+       *(Amended 2026-12-22, by the user: in `edit`, `examples:` adds to the group's
+       existing examples and `examples: none` clears them, while `phrases:` and `exclude:`
+       still replace the full list; `breakdown(by="content")` shows phrases and excludes in
+       full.)*
      - Offered only when `identity` privacy is on. Runs inline on Confirm (matching the
        modal's `POST /api/v1/content-groups/custom`), takes no dataset snapshot
        (`changes_images=False`, `snapshot="never"`), pins a config fingerprint against

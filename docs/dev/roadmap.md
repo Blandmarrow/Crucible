@@ -40,8 +40,9 @@ restates its stages.
    `search_visual`, confirmed `update_content_groups` action with Undo, 50/52 model trials
    across all five tested models, Playwright E2E, and updated dev/user docs with plan folder
    retired).
-2. **Split `docs/dev/gallery/drag-drop.md`, `docs/dev/analyst/sending.md`, or
-   `docs/dev/analyst/action-kinds.md` first** when next appending to any of them
+2. **Split `docs/dev/gallery/drag-drop.md`, `docs/dev/analyst/sending.md`,
+   `docs/dev/analyst/action-kinds.md`, `docs/dev/analyst/actions.md`, or
+   `docs/dev/analyst/trial-runs.md` first** when next appending to any of them
    (`pending-splits.md`).
 3. **M7's Stage 3 stays open in Now**: dense features for prompt-free subject masks
    (untested, no design; starts with the user).
@@ -187,9 +188,10 @@ Each line links the record that holds the full text.
   ([throughput-plan/README.md § T6](throughput-plan/README.md#t6--fetch-model-weights-off-the-gpu-thread-parked)),
   and the plan's untimed
   [open questions](throughput-plan/README.md#open-questions-for-later).
-- Three docs seams are queued in [pending-splits.md](pending-splits.md):
-  `docs/dev/gallery/drag-drop.md`, `docs/dev/analyst/sending.md`, and
-  `docs/dev/analyst/action-kinds.md`.
+- Five docs seams are queued in [pending-splits.md](pending-splits.md):
+  `docs/dev/gallery/drag-drop.md`, `docs/dev/analyst/sending.md`,
+  `docs/dev/analyst/action-kinds.md`, `docs/dev/analyst/actions.md`, and
+  `docs/dev/analyst/trial-runs.md`.
 - `model_manager._load_aesthetic_sync`'s first-run check looks for CLIP in
   `openai/clip-vit-large-patch14`, but open_clip loads it from
   `timm/vit_large_patch14_clip_224.openai`. Only the "Downloading…" progress message is

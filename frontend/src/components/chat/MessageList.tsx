@@ -314,23 +314,37 @@ function Ending({ message: m }: { message: ChatMessage }) {
   );
 }
 
-/** Reasons why suggested action lines in a reply were dropped (Decision 25 Step 3). */
+/** Reasons why suggested action lines in a reply were dropped or adjusted (Decision 25 Step 3). */
 function DroppedActionsNotice({ dropped }: { dropped: DroppedAction[] }) {
   if (!dropped.length) return null;
-  const counts = new Map<string, number>();
-  for (const d of dropped) {
-    const reason = d.reason || "could not be used";
-    counts.set(reason, (counts.get(reason) ?? 0) + 1);
-  }
-  const summary = Array.from(counts.entries())
-    .map(([reason, n]) => (n > 1 ? `${n}× ${reason}` : reason))
-    .join("; ");
-  const n = dropped.length;
+  const full = dropped.filter((d) => !d.partial);
+  const partial = dropped.filter((d) => d.partial);
+  const summarize = (items: DroppedAction[]) => {
+    const counts = new Map<string, number>();
+    for (const d of items) {
+      const reason = d.reason || "could not be used";
+      counts.set(reason, (counts.get(reason) ?? 0) + 1);
+    }
+    return Array.from(counts.entries())
+      .map(([reason, n]) => (n > 1 ? `${n}× ${reason}` : reason))
+      .join("; ");
+  };
   return (
     <div style={{ fontSize: 12, color: "var(--warn)", marginTop: 6 }} data-testid="chat-dropped-actions">
-      {n === 1
-        ? `1 suggestion could not be used: ${summary}.`
-        : `${n} suggestions could not be used: ${summary}.`}
+      {full.length > 0 && (
+        <div>
+          {full.length === 1
+            ? `1 suggestion could not be used: ${summarize(full)}.`
+            : `${full.length} suggestions could not be used: ${summarize(full)}.`}
+        </div>
+      )}
+      {partial.length > 0 && (
+        <div>
+          {partial.length === 1
+            ? `1 suggestion was adjusted: ${summarize(partial)}.`
+            : `${partial.length} suggestions were adjusted: ${summarize(partial)}.`}
+        </div>
+      )}
     </div>
   );
 }

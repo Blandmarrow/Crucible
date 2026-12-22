@@ -256,17 +256,22 @@ and the next request, in tests.
 *Completed 2026-12-22* on `feat/analyst-step-3-memory-feedback`: added Alembic migration
 `b7e3f1a9c4d2` (`dropped_actions`, `invalid_refs`, `refs_ceiling` nullable JSON columns on
 `chat_messages`); added pure `format_tool_digest` (`[Tools used: ...]`, capped at 600 chars,
-never reading `ChatToolCall.arguments` or `<dataset-data>`, omitted on withheld replies) and
-`_format_reply_feedback` (`[Crucible note: ...]`) in `analyst_context._history`, plus updated
-`TOOLS_PROMPT` so models use the digest without echoing it; added `_past_actions_section`
-(`## Actions in this chat` in `parts.tail`, privacy-gating label/tag names on `tags`,
-subfolders on `file_names`, caption edits on `captions`, and content-group details on
-`identity`, marking exposed categories in `manifest.categories`, and batch-loading handed-on
-job status); added linear-time `parse_with_dropped` in `analyst_actions.py` and
+never reading `ChatToolCall.arguments`, and scanning `<dataset-data>` lines only through
+strictly anchored `[[image:N]]`/`[[filter:N]]` patterns for `get_image` and `breakdown`,
+omitted on withheld replies) and `_format_reply_feedback` (`[Crucible note: ...]`) in
+`analyst_context._history`, plus updated `TOOLS_PROMPT` so models use the digest without
+echoing it; added `_past_actions_section` (`## Actions in this chat`, placed with
+`## Look-for runs in this chat` at the end of `parts.data` inside `<dataset-data>`,
+privacy-gating label/tag names on `tags`, subfolders on `file_names`, caption edits on
+`captions`, and content-group details on `identity`, hiding all model-written arguments,
+look-for phrases, and summaries when the parent reply is withheld, carrying `_sent_then(msg)`
+into `manifest.history_categories` whenever any is shown, and batch-loading handed-on job
+status); added linear-time `parse_with_dropped` in `analyst_actions.py` and
 `parse_and_prepare_with_dropped` in `analyst_content_groups.py` recording privacy-safe fixed
-drop reasons; added `chat_runner._record_ref_state` in `_finish` recording committed
-`refs_ceiling` and prose `invalid_refs` (excluding suggestion blocks); updated
-`ChatMarkdown.tsx` to gate `[[image:N]]`/`[[filter:N]]` chips on `refsCeiling` and
+drop reasons and `partial: true` adjustment notices for skipped image numbers; added
+`chat_runner._record_ref_state` in `_finish`, `_finish_failed`, and `mark_interrupted`
+recording committed `refs_ceiling` and prose `invalid_refs` (excluding suggestion blocks);
+updated `ChatMarkdown.tsx` to gate `[[image:N]]`/`[[filter:N]]` chips on `refsCeiling` and
 `MessageList.tsx` to render `chat-dropped-actions` and `chat-invalid-refs` notices. Note for
 Step 4: `[Tools used: ...]` matches `scripts/analyst_trials.py::DIGEST_ECHO_RE` directly, so
 Step 4's trial re-run exercises Steps 2–3 together (`go-on` no-repeat + no-digest-echo checks).

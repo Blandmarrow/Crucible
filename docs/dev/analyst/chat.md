@@ -202,13 +202,20 @@ before.
 **Decision 25 Step 3 (memory and feedback).** Under each kept, non-withheld assistant reply,
 `_history` appends two pure, prompt-cache-stable lines when present: a one-line
 `[Tools used: ...]` digest (`format_tool_digest`, tool names, filter/image numbers and counts
-only — never reading `ChatToolCall.arguments` or `<dataset-data>`) and a `[Crucible note: ...]`
-line naming any dropped action suggestions (`dropped_actions`) or unissued ref citations
-(`invalid_refs`). A withheld reply gets neither. In `parts.tail` ahead of "Since your last
-reply", `build_context` adds `## Actions in this chat` (newest 20 `ChatAction` rows with their
-current status, counts, and handed-on job status) under `numbers`, gating label/tag names on
-`tags`, subfolder paths on `file_names`, caption edit texts on `captions`, and content-group
-details on `identity` (marking each exposed category `sent=True` in `manifest.categories`).
+only — never reading `ChatToolCall.arguments`, and reading `<dataset-data>` lines only through
+strictly anchored `[[image:N]]`/`[[filter:N]]` patterns for `get_image` and `breakdown`) and
+a `[Crucible note: ...]` line naming any dropped or partially adjusted action suggestions
+(`dropped_actions`) or unissued ref citations (`invalid_refs`). A withheld reply gets neither.
+At the end of `parts.data` (inside `<dataset-data>`, still emitted when Tags, Captions and
+File names are off, and behind the steadier sections for prompt caching), `build_context` adds
+`## Look-for runs in this chat (newest first)` and `## Actions in this chat` (newest 20
+`ChatAction` rows with their current status, counts, and handed-on job status) under
+`numbers`. Label/tag names gate on `tags`, subfolder paths on `file_names`, caption edit texts
+on `captions`, and content-group details on `identity` (marking each exposed category
+`sent=True` in `manifest.categories`). A withheld parent reply hides every model-written
+argument, look-for phrase, and content-group summary across both sections; whenever any is
+shown, `_sent_then(msg)` is merged into `manifest.history_categories` (`carried`) so
+transitive withholding survives once that reply leaves the history budget.
 
 **"Since your last reply"** diffs the newest reply the model wrote (an `error` row is
 skipped) against now: "images 130 → 100; blurry 30 → 0 (resolved)". It reads that reply's
@@ -314,3 +321,8 @@ below the Settings limit read as a fixed cap until it did (2026-12-18). `_execut
 - `backend/tests/test_chats_http.py`: the routes, the cascades (dataset, provider, a chat's
   usage surviving it), the budget settings, the provider override, and the three paths that
   clear a chat's override.
+- `backend/tests/test_analyst_memory_feedback.py`: the `[Tools used: ...]` digest and spoof
+  guards, `[Crucible note: ...]` feedback, `## Actions in this chat` and `## Look-for runs in
+  this chat` privacy/withholding/`<dataset-data>`/`history_categories` rules, `dropped_actions`
+  (including partial image-number adjustments), and `refs_ceiling` / `invalid_refs` (including
+  `mark_interrupted` and `_finish_failed`).

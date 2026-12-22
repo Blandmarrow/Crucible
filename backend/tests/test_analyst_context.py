@@ -836,7 +836,10 @@ def test_context_versioning_off_and_empty_and_chat_owned_look_for_excluded(tmp_p
             #    "outside this chat" must still report 1 (not 2).
             async with env.Session() as db:
                 img = (await db.execute(select(Image).where(Image.dataset_id == ds["id"]).limit(1))).scalar_one()
-                msg = ChatMessage(chat_id=chat_id, seq=99, role="assistant", content="done", status="complete")
+                msg = ChatMessage(
+                    chat_id=chat_id, seq=99, role="assistant", content="done", status="complete",
+                    context_manifest={"categories": {"numbers": {"sent": True}}},
+                )
                 db.add(msg)
                 await db.flush()
                 act = ChatAction(message_id=msg.id, seq=0, action="look_for", arg="fox", scope_kind="all", status="done")

@@ -589,13 +589,17 @@ def _action_scope_text(a: ChatAction) -> str:
 def _format_past_action(
     a: ChatAction, privacy: dict[str, bool], jobs: dict[str, tuple[str, dict | None]],
     *, parent_withheld: bool = False,
-) -> tuple[str, set[str]]:
+) -> tuple[str, set[str], bool]:
     """One privacy-safe line for a past `ChatAction` in this chat (Decision 25 Step 3).
 
     **Safeguard:** label names require `tags`, subfolder names require `file_names`,
     caption edit texts require `captions`, and content-group details require `identity`.
-    Raw `result["summary"]` is never emitted without gating on its category."""
+    When `parent_withheld` is True, every model-written argument and summary is hidden
+    regardless of its own category toggle, since it may derive from a category that is
+    now off. Raw `result["summary"]` is never emitted without gating on its category.
+    Returns `(line, used_categories, exposed_model_text)`."""
     used: set[str] = set()
+    exposed_model_text = False
     r = a.result if isinstance(a.result, dict) else {}
     scope = _action_scope_text(a)
 
@@ -603,27 +607,31 @@ def _format_past_action(
     arg_part = ""
     if a.action in ("add_label", "remove_label"):
         label = str(r.get("label") or a.arg or "").strip()
-        if label and privacy.get("tags"):
+        if label and privacy.get("tags") and not parent_withheld:
             arg_part = f' "{_clean(label, 64)}"'
             used.add("tags")
+            exposed_model_text = True
         else:
             arg_part = " (label not shared)"
     elif a.action == "merge_tags":
-        if a.arg and privacy.get("tags"):
+        if a.arg and privacy.get("tags") and not parent_withheld:
             arg_part = f' "{_clean(a.arg, 64)}" -> "{_clean(a.arg2 or "", 64)}"'
             used.add("tags")
+            exposed_model_text = True
         else:
             arg_part = " (tags not shared)"
     elif a.action == "replace_text":
-        if a.arg and privacy.get("captions"):
+        if a.arg and privacy.get("captions") and not parent_withheld:
             arg_part = f' "{_clean(a.arg, 64)}" -> "{_clean(a.arg2 or "", 64)}"'
             used.add("captions")
+            exposed_model_text = True
         else:
             arg_part = " (text not shared)"
     elif a.action in ("add_trigger_word", "remove_trigger_word"):
-        if a.arg and privacy.get("captions"):
+        if a.arg and privacy.get("captions") and not parent_withheld:
             arg_part = f' "{_clean(a.arg, 64)}"'
             used.add("captions")
+            exposed_model_text = True
         else:
             arg_part = " (word not shared)"
     elif a.action == "look_for" and a.arg:
@@ -633,6 +641,7 @@ def _format_past_action(
             arg_part = f' "{_clean(a.arg, 64)}"'
             if a.arg2:
                 arg_part += f' (not "{_clean(a.arg2, 64)}")'
+            exposed_model_text = True
 
     # Status + counts.
     status = a.status or "pending"
@@ -685,9 +694,10 @@ def _format_past_action(
             if status == "undone" and r.get("undo_restored") is not None:
                 detail_parts.append(f"restored {_n_word(int(r['undo_restored']), 'caption')}")
         elif a.action == "update_content_groups":
-            if privacy.get("identity") and r.get("summary"):
+            if privacy.get("identity") and r.get("summary") and not parent_withheld:
                 detail_parts.append(_clean(str(r["summary"]), 160))
                 used.add("identity")
+                exposed_model_text = True
             else:
                 mode_note = "regrouped" if r.get("did_regroup") else "saved"
                 detail_parts.append(f"{_n_word(int(a.count_at_proposal or 0), 'change')} ({mode_note})")
@@ -708,14 +718,16 @@ def _format_past_action(
                     detail_parts.append(f"job {jstatus}")
                 break
 
-    return f"- {a.action}{arg_part} ({scope}): {'; '.join(detail_parts)}.", used
+    return f"- {a.action}{arg_part} ({scope}): {'; '.join(detail_parts)}.", used, exposed_model_text
 
 
 async def _past_actions_section(
     db: AsyncSession, chat: Chat, privacy: dict[str, bool],
-) -> tuple[_Section | None, set[str]]:
+) -> tuple[_Section | None, set[str], set[str]]:
     """Past actions proposed in this chat, with their current state and counts,
-    privacy-filtered per action category."""
+    privacy-filtered per action category and parent-reply withholding. Returns
+    `(section, used_cats, carried_cats)` where `carried_cats` holds `_sent_then(msg)` for
+    every reply whose model-written argument or summary was emitted."""
     rows = list((await db.execute(
         select(ChatAction, ChatMessage)
         .join(ChatMessage, ChatMessage.id == ChatAction.message_id)
@@ -724,7 +736,7 @@ async def _past_actions_section(
         .limit(PAST_ACTIONS_SHOWN)
     )).all())
     if not rows:
-        return None, set()
+        return None, set(), set()
     rows.reverse()
 
     job_ids: set[str] = set()
@@ -745,18 +757,22 @@ async def _past_actions_section(
     now_off = {c for c, on in privacy.items() if not on}
     lines = ["## Actions in this chat"]
     used_cats: set[str] = set()
+    carried_cats: set[str] = set()
     for a, msg in rows:
-        withheld = bool(_sent_then(msg) & now_off)
-        line, cats = _format_past_action(a, privacy, jobs, parent_withheld=withheld)
+        sent_then = _sent_then(msg)
+        withheld = bool(sent_then & now_off)
+        line, cats, exposed = _format_past_action(a, privacy, jobs, parent_withheld=withheld)
         lines.append(line)
         used_cats |= cats
-    return _Section("numbers", "\n".join(lines), items=len(rows)), used_cats
+        if exposed:
+            carried_cats |= sent_then
+    return _Section("numbers", "\n".join(lines), items=len(rows)), used_cats, carried_cats
 
 
 async def _look_for_lines(
-    db: AsyncSession, chat: Chat, assign: bool = True, *,
+    db: AsyncSession, chat: Chat, privacy: dict[str, bool], assign: bool = True, *,
     peeked: dict[str, int] | None = None, ahead: int = 0,
-) -> list[str]:
+) -> tuple[list[str], set[str]]:
     """The look-for runs this chat's actions started (batch G2c), newest first, each with
     its counts and its yeses as a filter number the chat gives out here, so `add_label` or
     a tool can name them. Numbered in the build, as a tool numbers a filter: the send
@@ -768,13 +784,18 @@ async def _look_for_lines(
     A run is this chat's when the action that started it is a `look_for` row of this chat
     whose result names the run: `chat_action_id` has no foreign key and outlives a deleted
     chat, and SQLite reuses the highest ids, so the id alone could name another chat's
-    action (the G2c review)."""
+    action (the G2c review).
+
+    Privacy: when the proposing reply is withheld under `privacy`, the run's phrase and
+    exclusion are redacted (`(phrase not shared)`), keeping counts and filter numbers.
+    Whenever a phrase is emitted, the proposing reply's `_sent_then` categories are
+    returned in `carried_cats` so the new reply records them in `history_categories`."""
     from backend.models import LookForRun
     from backend.services import analyst_refs
     from backend.services.look_for_service import runs_out
 
-    runs = list((await db.execute(
-        select(LookForRun)
+    pairs = list((await db.execute(
+        select(LookForRun, ChatMessage)
         .join(ChatAction, ChatAction.id == LookForRun.chat_action_id)
         .join(ChatMessage, ChatMessage.id == ChatAction.message_id)
         .where(ChatMessage.chat_id == chat.id, LookForRun.dataset_id == chat.dataset_id,
@@ -782,14 +803,22 @@ async def _look_for_lines(
                func.json_extract(ChatAction.result, "$.look_for_run_id") == LookForRun.id)
         .order_by(LookForRun.created_at.desc())
         .limit(LOOK_FOR_RUNS_SHOWN)
-    )).scalars().all())
+    )).all())
+    runs = [run for run, _msg in pairs]
     outs = await runs_out(db, runs, include_sample=False)
-    lines = []
+    now_off = {c for c, on in privacy.items() if not on}
+    lines: list[str] = []
+    carried_cats: set[str] = set()
     seen = dict(peeked) if peeked else {}
-    for run, out in zip(runs, outs):
-        what = f'"{_clean(run.phrase, 64)}"'
-        if run.exclude:
-            what += f', not counting "{_clean(run.exclude, 64)}"'
+    for (run, msg), out in zip(pairs, outs):
+        sent_then = _sent_then(msg)
+        if sent_then & now_off:
+            what = "(phrase not shared)"
+        else:
+            what = f'"{_clean(run.phrase, 64)}"'
+            if run.exclude:
+                what += f', not counting "{_clean(run.exclude, 64)}"'
+            carried_cats |= sent_then
         counts = f"{out.yes} yes, {out.no} no of {out.total}"
         if out.running:
             counts += ", still running"
@@ -810,7 +839,7 @@ async def _look_for_lines(
                     ahead += new
             line += f" Its yeses: [[filter:{n}]]."
         lines.append(line)
-    return lines
+    return lines, carried_cats
 
 
 def _n_word(count: int, singular: str, plural: str | None = None) -> str:
@@ -903,7 +932,7 @@ async def _versioning_summary(db: AsyncSession, ds: Dataset, mode: str) -> tuple
 
 def _numbers_section(
     ds: Dataset, report: HealthReport, stats: dict, extras: str | None = None,
-    look_for: list[str] | None = None, versioning_line: str | None = None,
+    versioning_line: str | None = None,
     thresholds_line: str | None = None, style_run_label: str | None = None,
 ) -> _Section:
     lines: list[str] = []
@@ -969,8 +998,6 @@ def _numbers_section(
     if report.dismissed:
         lines.append("Dismissed by the user (their reasons, when notes are shared, are under Notes):")
         lines += [f"- [[finding:{f.id}]] {f.title}: {f.count} {f.unit}" for f in report.dismissed]
-    if look_for:
-        lines += ["", "## Look-for runs in this chat (newest first)", *look_for]
     return _Section("numbers", "\n".join(lines), items=len(report.findings) + len(report.dismissed))
 
 
@@ -1221,8 +1248,10 @@ _DIGEST_BREAKDOWN_RES: tuple[tuple[re.Pattern, str], ...] = (
 
 def _split_tool_result_sections(result_text: str) -> tuple[list[str], list[str]]:
     """Split a rendered tool result into `(facts_lines, data_lines)` while dropping the
-    leading `Result of ...` header and any footer notices. Splitting at `<dataset-data>`
-    keeps untrusted dataset text out of digest extraction."""
+    leading `Result of ...` header and any footer notices. Most tools scan `facts_lines`
+    only; `get_image` (first line) and `breakdown` (end-anchored ref patterns) read only
+    strictly matched `[[image:N]]` / `[[filter:N]]` numbers from `data_lines`, never
+    echoing dataset text."""
     facts: list[str] = []
     data: list[str] = []
     in_data = False
@@ -1372,18 +1401,31 @@ def format_tool_digest(tool_calls: list[ChatToolCall] | None) -> str | None:
 
 def _format_reply_feedback(m: ChatMessage) -> str | None:
     """One-line note under a past reply in `_history` naming any action lines Crucible
-    dropped and any unissued ref numbers the reply cited (Decision 25 Step 3). Pure
-    function of stored post-reply columns; omitted on withheld replies."""
+    dropped or adjusted and any unissued ref numbers the reply cited (Decision 25 Step 3).
+    Pure function of stored post-reply columns; omitted on withheld replies."""
     notes: list[str] = []
     dropped = m.dropped_actions if isinstance(m.dropped_actions, list) else []
     if dropped:
-        counts: dict[str, int] = {}
-        for item in dropped:
-            reason = str((item or {}).get("reason") or "could not be used")
-            counts[reason] = counts.get(reason, 0) + 1
-        reasons = "; ".join(f"{c}× {r}" if c > 1 else r for r, c in counts.items())
-        n = len(dropped)
-        notes.append(f"{n} action suggestion{'s' if n != 1 else ''} dropped ({reasons})")
+        full_drops = [item for item in dropped if not (item or {}).get("partial")]
+        partial_skips = [item for item in dropped if (item or {}).get("partial")]
+
+        def _summarize_reasons(items: list[dict]) -> str:
+            counts: dict[str, int] = {}
+            for item in items:
+                reason = str((item or {}).get("reason") or "could not be used")
+                counts[reason] = counts.get(reason, 0) + 1
+            return "; ".join(f"{c}× {r}" if c > 1 else r for r, c in counts.items())
+
+        if full_drops:
+            n = len(full_drops)
+            notes.append(
+                f"{n} action suggestion{'s' if n != 1 else ''} dropped ({_summarize_reasons(full_drops)})"
+            )
+        if partial_skips:
+            n = len(partial_skips)
+            notes.append(
+                f"{n} action suggestion{'s' if n != 1 else ''} adjusted ({_summarize_reasons(partial_skips)})"
+            )
     invalid = m.invalid_refs if isinstance(m.invalid_refs, list) else []
     if invalid:
         refs = ", ".join(f"[[{r}]]" for r in invalid[:10])
@@ -1725,12 +1767,16 @@ async def build_context(
         peek_ahead = int(is_new)
 
     action_cats: set[str] = set()
+    action_carried: set[str] = set()
+    lf_carried: set[str] = set()
+    lf_lines: list[str] = []
+    actions_sec: _Section | None = None
     if privacy["numbers"]:
         # Late: `analyst_breakdown` builds its items from this module.
         from backend.services.analyst_breakdown import summary_line
 
-        lf_lines = await _look_for_lines(
-            db, chat, assign_numbers, peeked=peeked_filters, ahead=peek_ahead,
+        lf_lines, lf_carried = await _look_for_lines(
+            db, chat, privacy, assign_numbers, peeked=peeked_filters, ahead=peek_ahead,
         )
         extras = await summary_line(db, ds)
         other_lf = await _other_look_for_count(db, chat)
@@ -1743,16 +1789,12 @@ async def build_context(
             select(StyleSimilarityRun).where(StyleSimilarityRun.dataset_id == ds.id)
         )
         parts.sections.append(_numbers_section(
-            ds, report, stats, extras, lf_lines,
+            ds, report, stats, extras,
             versioning_line=versioning_line,
             thresholds_line=_thresholds_line(thresholds),
             style_run_label=_style_run_label(style_run),
         ))
-        # Past actions in this chat (state + counts, privacy-filtered per category) sit in
-        # `parts.tail` ahead of "Since your last reply" so steady sections stay cache-warm.
-        actions_sec, action_cats = await _past_actions_section(db, chat, privacy)
-        if actions_sec is not None:
-            parts.tail.append(actions_sec)
+        actions_sec, action_cats, action_carried = await _past_actions_section(db, chat, privacy)
         # Last of all: it is there on the send after a change and gone on the next, so
         # anywhere earlier it would move everything behind it both times.
         delta = _delta_text(prev_reply, summary, image_count)
@@ -1765,6 +1807,18 @@ async def build_context(
     if privacy["captions"] or privacy["file_names"]:
         rows = await _sample(db, ds, privacy["captions"], stats)
         parts.data += _sample_section(rows, privacy["captions"], privacy["file_names"])
+    # Look-for runs and past actions carry model-written arguments, phrases, and subfolder
+    # names, so they sit inside `<dataset-data>` at the end of `parts.data` — after the
+    # steadier tag/caption samples for prompt-cache stability, and emitted even when
+    # `tags`, `captions`, and `file_names` are all off.
+    if lf_lines:
+        parts.data.append(_Section(
+            "numbers",
+            "## Look-for runs in this chat (newest first)\n" + "\n".join(lf_lines),
+            items=len(lf_lines),
+        ))
+    if actions_sec is not None:
+        parts.data.append(actions_sec)
 
     # Tools, only for a model that passed the probe. Imported here: analyst_tools builds
     # on this module.
@@ -1848,6 +1902,10 @@ async def build_context(
         floor=HISTORY_FLOOR_MESSAGES - (1 if pending else 0), lines=lines, carried=carried,
         step=int(step_basis * HISTORY_STEP_SHARE),
     )
+    # Record the source replies' categories for any echoed past-action arguments or
+    # look-for phrases so transitive withholding still fires even after the originating
+    # reply drops out of the history budget.
+    carried |= action_carried | lf_carried
     messages = [ContextMessage(role="system", content=system), *history]
     if draft.strip():
         if messages[-1].role == "user":

@@ -1009,24 +1009,44 @@ async def _execute(
 
 
 async def _finish_failed(run: _Run) -> None:
-    """The reply could not be stored: mark the row an error if possible, and send every
-    listener a final `error` so none waits forever."""
+    """The reply could not be stored: mark the row an error if possible, record
+    `refs_ceiling` / `invalid_refs` so flushed partial text cannot bind retroactively,
+    and send every listener a final `error` so none waits forever."""
     from backend.database import AsyncSessionLocal
 
     detail = "Crucible could not save this reply; see the log."
+    refs_ceiling: dict[str, int] | None = None
+    invalid_refs: list[str] | None = None
     try:
         async with AsyncSessionLocal() as s:
-            await s.execute(
-                update(ChatMessage).where(ChatMessage.id == run.message_id)
-                .values(status="error", error_kind="fatal", error_detail=detail, content=run.text)
-            )
-            await s.commit()
+            msg = await s.get(ChatMessage, run.message_id)
+            if msg is not None:
+                msg.status = "error"
+                msg.error_kind = "fatal"
+                msg.error_detail = detail
+                msg.content = run.text
+                try:
+                    with s.no_autoflush:
+                        await _record_ref_state(s, msg, run.text)
+                    refs_ceiling = msg.refs_ceiling
+                    invalid_refs = msg.invalid_refs
+                except Exception:  # noqa: BLE001 — ref feedback must not block marking failed
+                    logger.warning(
+                        "Could not record ref state in _finish_failed for chat %s",
+                        run.chat_id, exc_info=True,
+                    )
+                await s.commit()
     except Exception:  # noqa: BLE001 — the startup sweep catches a row left partial
         logger.error("Analyst chat %s: could not mark the reply failed", run.chat_id, exc_info=True)
-    run.final = ("error", {
+    payload: dict = {
         "id": run.message_id, "status": "error", "error_kind": "fatal",
         "error_detail": detail, "content": run.text,
-    })
+    }
+    if refs_ceiling is not None:
+        payload["refs_ceiling"] = refs_ceiling
+    if invalid_refs is not None:
+        payload["invalid_refs"] = invalid_refs
+    run.final = ("error", payload)
     run.emit(*run.final)
 
 
@@ -1240,14 +1260,28 @@ async def stop_all() -> None:
 
 
 async def mark_interrupted() -> int:
-    """At startup: a `partial` row left by a crash becomes `error: interrupted`."""
+    """At startup: a `partial` row left by a crash becomes `error: interrupted`, recording
+    `refs_ceiling` / `invalid_refs` so flushed partial text citing unissued numbers cannot
+    bind retroactively once a later turn issues them."""
     from backend.database import AsyncSessionLocal
 
     async with AsyncSessionLocal() as s:
-        result = await s.execute(
-            update(ChatMessage)
-            .where(ChatMessage.status == "partial")
-            .values(status="error", error_kind="interrupted", error_detail=INTERRUPTED_DETAIL)
-        )
+        rows = list((await s.execute(
+            select(ChatMessage).where(ChatMessage.status == "partial")
+        )).scalars().all())
+        if not rows:
+            return 0
+        for msg in rows:
+            msg.status = "error"
+            msg.error_kind = "interrupted"
+            msg.error_detail = INTERRUPTED_DETAIL
+            try:
+                with s.no_autoflush:
+                    await _record_ref_state(s, msg, msg.content or "")
+            except Exception:  # noqa: BLE001 — ref feedback must not stop the startup sweep
+                logger.warning(
+                    "Could not record ref state while sweeping chat %s message %s",
+                    msg.chat_id, msg.id, exc_info=True,
+                )
         await s.commit()
-        return result.rowcount or 0
+        return len(rows)

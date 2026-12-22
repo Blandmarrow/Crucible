@@ -122,8 +122,10 @@ an exact version (the user's ruling of 2026-11-18). Four rules:
   post-reply number stays plain text.
   - Under a finished reply, `MessageList` renders compact warning notices when
     `invalid_refs` (`data-testid="chat-invalid-refs"`) or `dropped_actions`
-    (`data-testid="chat-dropped-actions"`) is non-empty, suppressing the generic
-    all-suggestions-unreadable fallback when `dropped_actions` already explains why.
+    (`data-testid="chat-dropped-actions"`, separating dropped lines `"could not be used"` from
+    `partial: true` image-number adjustments `"was adjusted"` / `"were adjusted"`) is
+    non-empty, suppressing the generic all-suggestions-unreadable fallback when
+    `dropped_actions` already explains why.
   - The image chip's thumbnail is Crucible's own `<img>` from `thumbnailUrl`, not a markdown
     image, so the rule above still holds. It opens the detail view beside the chat
     (`useOpenBeside` with `split`); an image that has left the dataset reads "gone" and

@@ -1,7 +1,7 @@
 """Analyst chats (M12 phase 2). See docs/dev/analyst/chat.md."""
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, computed_field, field_validator
+from pydantic import BaseModel, Field, computed_field, field_validator, model_serializer
 
 from backend.schemas import UtcDatetime
 from backend.schemas.health import FilterSpec
@@ -257,10 +257,20 @@ class ToolCallOut(BaseModel):
 
 
 class DroppedActionOut(BaseModel):
-    """Why one suggested action line in a reply could not be used (Decision 25 Step 3).
-    Both fields are Crucible's own fixed words and never carry dataset or user text."""
+    """Why one suggested action line in a reply could not be used or was adjusted
+    (Decision 25 Step 3). Both fields are Crucible's own fixed words and never carry
+    dataset or user text. `partial` is omitted when False so full drops keep their
+    compact `{action, reason}` shape."""
     action: str | None = None
     reason: str
+    partial: bool = False
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler):
+        data = handler(self)
+        if not self.partial:
+            data.pop("partial", None)
+        return data
 
 
 class RefsCeilingOut(BaseModel):

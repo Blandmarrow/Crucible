@@ -117,7 +117,9 @@ decision 21's prose-only history ruling, `analyst_context._history` appends a pu
 `[Tools used: ...]` summary (`format_tool_digest`, capped at 600 chars) under each kept,
 non-withheld assistant reply that made tool calls: each tool's name plus the filter/image
 numbers and counts it returned, never its `arguments` (so a `count_images` label filter
-cannot leak once Tags is off) and never reading untrusted `<dataset-data>` lines. Full
+cannot leak once Tags is off) and scanning `<dataset-data>` lines only through strictly
+anchored `[[image:N]]`/`[[filter:N]]` patterns for `get_image` and `breakdown`, never echoing
+names or captions. Full
 results are still not resent; the model calls a tool again only when it needs data it does
 not have. `TOOLS_PROMPT` explains the digest line and instructs the model not to copy
 `[Tools used: ...]` or `[Crucible note: ...]` into replies. The images and filters a result

@@ -231,10 +231,11 @@ export function stripBlocks(text: string, writing = false): string {
 export const ASK_FOR_NOTES =
   "Please write the crucible-notes block for what we agreed, and nothing else.";
 
-/** Why one suggested action line in a reply could not be used (Decision 25 Step 3). */
+/** Why one suggested action line in a reply could not be used or was adjusted (Decision 25 Step 3). */
 export interface DroppedAction {
   action: string | null;
   reason: string;
+  partial?: boolean;
 }
 
 /** Highest committed `ChatRef.n` per kind when an assistant reply finished. */

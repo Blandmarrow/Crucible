@@ -2017,9 +2017,12 @@ async def store(db: AsyncSession, msg: ChatMessage, dataset_id: str) -> None:
     offered_now = set(((msg.context_manifest or {}).get("actions_offered")) or [])
     dropped: list[dict] = []
 
-    def _drop(action_name: str | None, reason: str) -> None:
+    def _drop(action_name: str | None, reason: str, *, partial: bool = False) -> None:
         if len(dropped) < MAX_DROPPED_ACTIONS:
-            dropped.append({"action": action_name, "reason": reason})
+            entry: dict = {"action": action_name, "reason": reason}
+            if partial:
+                entry["partial"] = True
+            dropped.append(entry)
 
     has_cg_lines = any(
         _LIST_MARKER.sub("", raw).strip()
@@ -2112,6 +2115,20 @@ async def store(db: AsyncSession, msg: ChatMessage, dataset_id: str) -> None:
         if key in stored:
             continue
         stored.add(key)
+        if p.scope_kind == "images":
+            requested = list(dict.fromkeys(p.numbers))
+            resolved = set(scope.refs.get("images") or [])
+            missing = [n for n in requested if n not in resolved]
+            if missing:
+                from backend.services import analyst_refs
+
+                issued = await analyst_refs.issued_image_numbers(db, msg.chat_id, missing)
+                reason = (
+                    "some image numbers were not issued by this chat"
+                    if any(n not in issued for n in missing)
+                    else "some image numbers are no longer in this dataset"
+                )
+                _drop(p.action, reason, partial=True)
         n = await action.count(db, dataset_id, scope)
         msg.actions.append(ChatAction(
             seq=seq, action=p.action, scope_kind=p.scope_kind, finding_id=p.finding_id, scope_refs=scope.refs,
@@ -2129,8 +2146,8 @@ async def store(db: AsyncSession, msg: ChatMessage, dataset_id: str) -> None:
             cg_ops, cg_dropped = await content_group_actions.parse_and_prepare_with_dropped(
                 db, msg.chat_id, dataset_id, text
             )
-            for reason in cg_dropped:
-                _drop("update_content_groups", reason)
+            for reason, is_partial in cg_dropped:
+                _drop("update_content_groups", reason, partial=is_partial)
             if cg_ops:
                 msg.actions.append(ChatAction(
                     seq=seq,

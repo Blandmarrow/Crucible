@@ -14,8 +14,9 @@ finding ids already follow. The tools that hand numbers out are
   `ChatMessage.attached_filter` (migration `e9a3c5f1b8d2`).
 - `backend/services/analyst_refs.py`: `canonicalize_filter`, `number_images`,
   `number_filter`, `peek_filter`, `resolve_image`, `resolve_filter`, `resolve_images`,
-  `number_of`, `describe_filter`, `describe_filter_for_db`, `describe_filter_for_privacy`,
-  `attached_filter_categories`, `check_attachable_filter`, and `chat_refs`.
+  `issued_image_numbers`, `number_of`, `describe_filter`, `describe_filter_for_db`,
+  `describe_filter_for_privacy`, `attached_filter_categories`, `check_attachable_filter`, and
+  `chat_refs`.
 - `ChatDetail.refs` on `GET /chats/{id}` (`backend/routers/chats.py`), read by
   `frontend/src/components/chat/chatRefIndex.ts` (the index) and `chatRefs.tsx` (the chips).
 
@@ -116,14 +117,15 @@ chat (`GET /chats/{id}`) and again on each `tool_result` event, so a number is k
 the reply text that cites it arrives. The chips are in [chat-ui.md](chat-ui.md).
 
 **Reply-scoped ceilings and made-up numbers (Decision 25 Step 3).** At `_finish`,
-`chat_runner._record_ref_state` records the highest committed `ChatRef.n` per kind on
-`ChatMessage.refs_ceiling` (`{"image": int, "filter": int}`) and scans prose outside
-suggestion blocks for any `[[image:N]]` or `[[filter:N]]` not issued yet, storing up to
-`MAX_INVALID_REFS` (20) on `ChatMessage.invalid_refs`. `ChatMarkdown` only links numbers
-within `refs_ceiling` (so an invented `[[filter:8]]` never binds retroactively once a later
-turn issues filter 8), `MessageList` shows a compact notice under the reply
+`_finish_failed` (including its final `error` SSE event), and `mark_interrupted` (the startup
+sweep over flushed `partial` rows), `chat_runner._record_ref_state` records the highest
+committed `ChatRef.n` per kind on `ChatMessage.refs_ceiling` (`{"image": int, "filter": int}`)
+and scans prose outside suggestion blocks for any `[[image:N]]` or `[[filter:N]]` not issued
+yet, storing up to `MAX_INVALID_REFS` (20) on `ChatMessage.invalid_refs`. `ChatMarkdown` only
+links numbers within `refs_ceiling` (so an invented `[[filter:8]]` never binds retroactively
+once a later turn issues filter 8), `MessageList` shows a compact notice under the reply
 (`chat-invalid-refs`), and `_history` names the unissued numbers in `[Crucible note: ...]` on
-the next turn. Legacy rows with `refs_ceiling = NULL` remain unbounded.
+the next turn. Only legacy pre-Step-3 rows keep `refs_ceiling = NULL` (unbounded).
 
 ## The live check (2026-12-11)
 
@@ -144,4 +146,6 @@ repeat, a filter in another key order, an image moved away and one deleted and r
 under its old id, the cascade, the tools numbering what they show, the `refs` on
 `GET /chats/{id}`, and `describe_filter`'s words. `test_chat_tools.py`'s
 `test_a_rounds_numbers_are_stored_for_the_page` runs a round through the loop and reads the
-numbers back. The e2e journey is the second test in `frontend/e2e/chat-tools.spec.ts`.
+numbers back. `backend/tests/test_analyst_memory_feedback.py` tests `refs_ceiling` and
+`invalid_refs` across `_finish`, `_finish_failed`, and `mark_interrupted`. The e2e journey is
+the second test in `frontend/e2e/chat-tools.spec.ts`.

@@ -915,14 +915,16 @@ def simulate_patch(
 
 async def parse_and_prepare_with_dropped(
     db: AsyncSession, chat_id: str, dataset_id: str, content: str
-) -> tuple[list[dict], list[str]]:
+) -> tuple[list[dict], list[tuple[str, bool]]]:
     """Parse `crucible-content-groups` blocks from `content`, resolve `images:...` refs
     through `analyst_refs.resolve_images`, validate against current `content_custom_configs`,
-    and return `(effective_ops, dropped_reasons)` where `dropped_reasons` are privacy-safe
-    fixed explanations."""
+    and return `(effective_ops, dropped_items)` where each item in `dropped_items` is
+    `(reason, partial)` — a privacy-safe fixed explanation and whether it describes a
+    partial adjustment (`True`) rather than a dropped line (`False`)."""
     from backend.services import analyst_refs
 
-    raw_ops, dropped = parse_content_groups_with_dropped(content)
+    raw_ops, parse_dropped = parse_content_groups_with_dropped(content)
+    dropped: list[tuple[str, bool]] = [(r, False) for r in parse_dropped]
     if not raw_ops:
         return [], dropped
 
@@ -934,27 +936,36 @@ async def parse_and_prepare_with_dropped(
     found = await analyst_refs.resolve_images(db, chat_id, dataset_id, all_nums) if all_nums else []
     ref_map = dict(found)
 
-    # Filter ops whose explicit `examples:` field resolved to zero live dataset images.
+    # Filter ops whose explicit `examples:` field resolved to zero live dataset images,
+    # while tracking any skipped example numbers on surviving ops.
     filtered: list[dict] = []
+    missing_examples: list[int] = []
     for op in raw_ops:
         if op.get("op") == "add":
             had_examples = bool(op.pop("_had_examples", False))
-            refs = [n for n in (op.get("example_refs") or []) if n in ref_map]
+            raw_refs = list(op.get("example_refs") or [])
+            refs = [n for n in raw_refs if n in ref_map]
             if had_examples and not refs and not op.get("phrases"):
                 # Model intended an example-only group, but none of its image refs resolved.
-                dropped.append("example image numbers are not in this dataset")
+                dropped.append(("example image numbers are not in this dataset", False))
                 continue
+            if len(refs) < len(raw_refs):
+                missing_examples.extend(n for n in raw_refs if n not in ref_map)
             op["example_refs"] = refs
             filtered.append(op)
         elif op.get("op") == "edit":
             if "example_refs" in op and op["example_refs"]:
-                refs = [n for n in op["example_refs"] if n in ref_map]
+                raw_refs = list(op["example_refs"])
+                refs = [n for n in raw_refs if n in ref_map]
                 if not refs:
                     op = {k: v for k, v in op.items() if k != "example_refs"}
                     if set(op) <= {"op", "name"}:
-                        dropped.append("example image numbers are not in this dataset")
+                        dropped.append(("example image numbers are not in this dataset", False))
                         continue
+                    missing_examples.extend(raw_refs)
                 else:
+                    if len(refs) < len(raw_refs):
+                        missing_examples.extend(n for n in raw_refs if n not in ref_map)
                     op = {**op, "example_refs": refs}
             filtered.append(op)
         else:
@@ -968,11 +979,19 @@ async def parse_and_prepare_with_dropped(
     )).scalar_one_or_none()
     plan = simulate_patch(cfg, filtered, ref_map, drop_invalid=True)
     for _ in range(plan.dropped_invalid):
-        dropped.append("content-group change could not be applied")
+        dropped.append(("content-group change could not be applied", False))
     # Harmless no-ops (e.g. `mode: linked` alongside a valid `add`) stay silent; only note
     # when the entire block produced no effective changes and no invalid drops already spoke.
     if not plan.effective_ops and not dropped:
-        dropped.append("content-group changes were already in effect")
+        dropped.append(("content-group changes were already in effect", False))
+    if plan.effective_ops and missing_examples:
+        issued = await analyst_refs.issued_image_numbers(db, chat_id, missing_examples)
+        reason = (
+            "some example image numbers were not issued by this chat"
+            if any(n not in issued for n in missing_examples)
+            else "some example image numbers are no longer in this dataset"
+        )
+        dropped.append((reason, True))
     return plan.effective_ops, dropped
 
 

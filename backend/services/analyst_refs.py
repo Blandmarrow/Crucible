@@ -215,6 +215,17 @@ async def resolve_images(db: AsyncSession, chat_id: str, dataset_id: str, ns: li
     return [(n, rows[n]) for n in want if n in rows and rows[n] in live]
 
 
+async def issued_image_numbers(db: AsyncSession, chat_id: str, ns: list[int]) -> set[int]:
+    """Subset of `ns` that this chat has ever issued as image numbers (whether or not
+    the image is still in the dataset)."""
+    want = list(dict.fromkeys(ns))
+    if not want:
+        return set()
+    return set((await db.execute(select(ChatRef.n).where(
+        ChatRef.chat_id == chat_id, ChatRef.kind == "image", ChatRef.n.in_(want)
+    ))).scalars().all())
+
+
 async def number_of(db: AsyncSession, chat_id: str, image_id: str) -> int | None:
     """The image's number in this chat, if it has one; never gives a new one."""
     n = await db.scalar(select(ChatRef.n).where(

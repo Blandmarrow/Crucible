@@ -53,6 +53,7 @@ export default function ContentSection({ datasetId }: { datasetId: string }) {
       qc.setQueryData(contentGroupKeys.summaryLite(datasetId), summary);
       // Invalidate gallery queries so the 30 s staleTime never keeps replaced groups' tiles live.
       qc.invalidateQueries({ queryKey: ["images", datasetId] });
+      qc.invalidateQueries({ queryKey: ["chat-action-preview"] });
     },
     onError: (err) => toast.error(apiErrorDetail(err, "Could not group the images")),
   });

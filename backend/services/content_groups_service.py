@@ -24,6 +24,7 @@ custom groups over stored CLIP vectors, for both the Gallery filter and Health o
 See docs/dev/analyst/content-groups.md.
 """
 import asyncio
+import contextlib
 import logging
 import time
 from dataclasses import dataclass
@@ -78,6 +79,15 @@ _HAS_VECTOR = and_(Image.clip_embedding.is_not(None),
 # One regroup per dataset at a time in this process; the unique index on
 # `content_groupings.dataset_id` is the backstop.
 _locks: dict[str, asyncio.Lock] = {}
+
+
+def dataset_lock(dataset_id: str) -> asyncio.Lock:
+    """Per-dataset lock serializing custom-config writes and regroups in this process."""
+    return _locks.setdefault(dataset_id, asyncio.Lock())
+
+
+def _lock_ctx(dataset_id: str, locked: bool):
+    return contextlib.nullcontext() if locked else dataset_lock(dataset_id)
 
 
 def _now() -> datetime:
@@ -241,12 +251,11 @@ async def _write_grouping(
             ])
 
 
-async def regroup(db: AsyncSession, dataset_id: str) -> ContentSummaryOut:
+async def regroup(db: AsyncSession, dataset_id: str, *, _locked: bool = False) -> ContentSummaryOut:
     """Auto-group the dataset's images afresh, replacing its grouping (never touches saved
     custom config). A 409 under `MIN_VECTORS` vectors leaves any old grouping as it was."""
     await _require_dataset(db, dataset_id)
-    lock = _locks.setdefault(dataset_id, asyncio.Lock())
-    async with lock:
+    async with _lock_ctx(dataset_id, _locked):
         ids, blobs, captions, total = await _read_vectors(db, dataset_id)
         if len(ids) < content_grouping.MIN_VECTORS:
             raise HTTPException(status_code=409, detail=(
@@ -386,14 +395,15 @@ async def get_custom_config(db: AsyncSession, dataset_id: str) -> ContentCustomC
     )
 
 
-async def save_custom_config(db: AsyncSession, body: ContentCustomConfigIn) -> ContentCustomConfigOut:
+async def save_custom_config(
+    db: AsyncSession, body: ContentCustomConfigIn, *, _locked: bool = False
+) -> ContentCustomConfigOut:
     await _require_dataset(db, body.dataset_id)
     enabled_count = sum(1 for g in body.groups if g.enabled)
     strictness = _resolve_strictness(enabled_count, body.strictness, body.independent)
     groups_dicts = [g.model_dump() for g in body.groups]
     await _refuse_foreign_examples(db, body.dataset_id, groups_dicts)
-    lock = _locks.setdefault(body.dataset_id, asyncio.Lock())
-    async with lock:
+    async with _lock_ctx(body.dataset_id, _locked):
         await _upsert_custom_config(
             db, body.dataset_id, groups_dicts, strictness, independent=body.independent
         )
@@ -411,12 +421,11 @@ async def save_custom_config(db: AsyncSession, body: ContentCustomConfigIn) -> C
 
 
 async def clear_grouping(
-    db: AsyncSession, dataset_id: str, *, clear_saved: bool = False
+    db: AsyncSession, dataset_id: str, *, clear_saved: bool = False, _locked: bool = False
 ) -> ContentSummaryOut:
     """Delete the dataset's active grouping (and optionally its saved custom config)."""
     await _require_dataset(db, dataset_id)
-    lock = _locks.setdefault(dataset_id, asyncio.Lock())
-    async with lock:
+    async with _lock_ctx(dataset_id, _locked):
         await db.execute(delete(ContentGrouping).where(ContentGrouping.dataset_id == dataset_id))
         if clear_saved:
             await db.execute(
@@ -426,7 +435,29 @@ async def clear_grouping(
     return await summary(db, dataset_id)
 
 
-async def regroup_custom(db: AsyncSession, body: ContentCustomRunRequest) -> ContentSummaryOut:
+async def delete_custom_config(
+    db: AsyncSession, dataset_id: str, *, clear_active_custom: bool = False, _locked: bool = False
+) -> None:
+    """Delete only the dataset's saved `content_custom_configs` row (optionally clearing an
+    active custom grouping, while leaving any active Auto grouping untouched)."""
+    await _require_dataset(db, dataset_id)
+    async with _lock_ctx(dataset_id, _locked):
+        await db.execute(
+            delete(ContentCustomConfig).where(ContentCustomConfig.dataset_id == dataset_id)
+        )
+        if clear_active_custom:
+            await db.execute(
+                delete(ContentGrouping).where(
+                    ContentGrouping.dataset_id == dataset_id,
+                    ContentGrouping.mode == "custom",
+                )
+            )
+        await db.commit()
+
+
+async def regroup_custom(
+    db: AsyncSession, body: ContentCustomRunRequest, *, _locked: bool = False
+) -> ContentSummaryOut:
     """Group the dataset's images into user-chosen custom groups (+ optional Other).
 
     If `body.groups` is provided (or a new strictness / independent flag), that config is
@@ -438,8 +469,7 @@ async def regroup_custom(db: AsyncSession, body: ContentCustomRunRequest) -> Con
     GPU call before touching the grouping, so a failure leaves the old grouping as it was.
     """
     await _require_dataset(db, body.dataset_id)
-    lock = _locks.setdefault(body.dataset_id, asyncio.Lock())
-    async with lock:
+    async with _lock_ctx(body.dataset_id, _locked):
         save_config = False
         if body.groups is not None:
             specs = [g.model_dump() for g in body.groups]

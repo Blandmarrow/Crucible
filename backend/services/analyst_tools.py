@@ -1832,8 +1832,9 @@ async def run_tool(
         from backend.services import analyst_actions
 
         if privacy.get("numbers") and name in analyst_actions.offered(privacy):
+            block = "crucible-content-groups" if name == "update_content_groups" else "crucible-actions"
             return render_tool_result(title, [], privacy, error=(
-                f"{name} is an action, not a tool. Write it as a line in a crucible-actions block at the "
+                f"{name} is an action, not a tool. Write it in a {block} block at the "
                 "end of your reply, as your instructions show; it runs only once the user confirms it."))
         return render_tool_result(title, [], privacy, error=(
             f"There is no tool called {name[:60]!r}. The tools are: "

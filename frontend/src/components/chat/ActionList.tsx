@@ -1,7 +1,8 @@
 import { useEffect, useId, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import toast from "react-hot-toast";
-import { actionPreviewKey, chatKey, chatsApi, type Action, type ActionChoice, type ActionPreview } from "../../api/chats";
+import { actionPreviewKey, chatKey, chatPreviewKey, chatsApi, type Action, type ActionChoice, type ActionPreview } from "../../api/chats";
+import { contentGroupKeys } from "../../api/contentGroups";
 import type { FilterSpec } from "../../api/health";
 import { imagesApi } from "../../api/images";
 import { jobsApi } from "../../api/jobs";
@@ -24,11 +25,12 @@ const ENDED: Partial<Record<Action["status"], string>> = {
 
 /** A reply's proposed actions, each a card that runs nothing until the user confirms,
  *  and says first whether it takes a snapshot. See docs/dev/analyst/action-card.md § The card. */
-export default function ActionList({ chatId, datasetId, actions, onShowImages }: {
+export default function ActionList({ chatId, datasetId, actions, onShowImages, onEditContentGroups }: {
   chatId: string;
   datasetId: string;
   actions: Action[];
   onShowImages: (title: string, spec: FilterSpec) => void;
+  onEditContentGroups?: () => void;
 }) {
   if (!actions.length) return null;
   return (
@@ -38,18 +40,26 @@ export default function ActionList({ chatId, datasetId, actions, onShowImages }:
       </div>
       <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: 6 }}>
         {actions.map((a) => (
-          <ActionCard key={a.id} chatId={chatId} datasetId={datasetId} action={a} onShowImages={onShowImages} />
+          <ActionCard
+            key={a.id}
+            chatId={chatId}
+            datasetId={datasetId}
+            action={a}
+            onShowImages={onShowImages}
+            onEditContentGroups={onEditContentGroups}
+          />
         ))}
       </ul>
     </section>
   );
 }
 
-function ActionCard({ chatId, datasetId, action: a, onShowImages }: {
+function ActionCard({ chatId, datasetId, action: a, onShowImages, onEditContentGroups }: {
   chatId: string;
   datasetId: string;
   action: Action;
   onShowImages: (title: string, spec: FilterSpec) => void;
+  onEditContentGroups?: () => void;
 }) {
   const qc = useQueryClient();
   const pending = a.status === "pending";
@@ -77,6 +87,12 @@ function ActionCard({ chatId, datasetId, action: a, onShowImages }: {
   const inlineChanged = () => {
     if (a.invalidates === "labels") invalidateLabelScope(qc);
     if (a.invalidates === "captions") invalidateCaptionScope(qc, datasetId);
+    if (a.invalidates === "content_groups") {
+      qc.invalidateQueries({ queryKey: contentGroupKeys.summary(datasetId) });
+      qc.invalidateQueries({ queryKey: contentGroupKeys.customConfig(datasetId) });
+      qc.invalidateQueries({ queryKey: ["images", datasetId] });
+      qc.invalidateQueries({ queryKey: chatPreviewKey(chatId) });
+    }
     void qc.invalidateQueries({ queryKey: ["chat-action-preview"] });
   };
   const confirm = useMutation({
@@ -175,9 +191,21 @@ function ActionCard({ chatId, datasetId, action: a, onShowImages }: {
             <button className="btn sm ghost" aria-describedby={titleId} disabled={busy} onClick={() => act.mutate("undo")}>Undo</button>
           </>
         )}
-        {/* A label action takes no snapshot: its own Undo reverses exactly what it did. */}
+        {/* A label, caption, or content-groups action takes no snapshot: its own Undo reverses what it did. */}
         {a.undoable && (
           <button className="btn sm ghost" aria-describedby={titleId} disabled={busy} onClick={() => act.mutate("undo")}>Undo</button>
+        )}
+        {a.action === "update_content_groups" && onEditContentGroups
+          && (a.status === "pending" || a.status === "done" || a.status === "partial" || a.status === "undone") && (
+          <button
+            className="btn sm ghost"
+            aria-describedby={titleId}
+            data-testid="action-edit-content-groups"
+            disabled={busy}
+            onClick={onEditContentGroups}
+          >
+            Edit groups…
+          </button>
         )}
       </div>
     </li>
@@ -204,8 +232,8 @@ function PendingBody({ preview: p, picked, onPick }: {
           {checks.includes("technical") && " A technical score also re-checks duplicates across the whole dataset."}
         </div>
       )}
-      {notes.map((n) => (
-        <div key={n} style={{ color: "var(--fg-mute)" }} data-testid="action-note">{n}</div>
+      {notes.map((n, i) => (
+        <div key={`${i}-${n}`} style={{ color: "var(--fg-mute)" }} data-testid="action-note">{n}</div>
       ))}
       <Examples detail={p.detail} />
       {p.choices.map((c) => {
@@ -323,6 +351,8 @@ function SnapshotPlan({ preview: p, picked }: { preview: ActionPreview; picked: 
   } else if (plans[0]) {
     words = `A snapshot is taken first, so you can restore what it changes.${
       p.versioning_mode === "manual" ? " It reads every file first, so a large dataset waits on it." : ""}`;
+  } else if (!p.changes_images && p.undo) {
+    words = "No snapshot needed (does not modify images). You can undo this action from this card after it runs.";
   } else if (!p.changes_images) {
     words = "No snapshot needed (does not modify images).";
   } else if (p.undo) {

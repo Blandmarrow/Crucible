@@ -127,16 +127,3 @@ GUI launcher (`Crucible.bat` → `scripts/launcher.ps1`, `scripts/build_portable
   Crucible has broader adoption) or a **Docker** image for Linux/macOS and studio setups.
   If a standalone `.exe` is ever desired, free signing options to look at are SignPath.io
   (for qualifying open-source projects) or a free Microsoft Store MSIX package.
-
-## Analyst actions for custom content groups
-
-Requested by the user on 2026-12-22. Today [decision 23](decisions/23-analyst-content-groups.md)
-makes custom content groups read-only in chat (`breakdown(by="content")` plus `[[filter:N]]`
-links to inspect or act on the images inside active groups), so the analyst cannot create,
-edit, pause, remove, or regroup custom groups itself.
-
-When picked up, keep the analyst invariants in force: mutations go through confirmed
-`chat_actions` cards (never from read-only tools) so the user reviews proposed group names,
-match/exclude phrases, example images, pause/include state, matching mode (`linked` or
-`independent`), and cutoff before applying, while preserving `identity` privacy gating for
-existing group names and `content_groups_service`'s save-before-regroup guarantees.

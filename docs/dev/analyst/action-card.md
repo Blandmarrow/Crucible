@@ -61,15 +61,30 @@ against the `caption-action` reply, and there the job runs for real, since its m
 same fake provider: the card starts on the saved model, the caption is written, and the
 snapshot's restore takes it away.
 
-**Thumbnails and Undo** (batch D2): a pending card shows its images' thumbnails
-(`action-thumbnails`, the preview's `sample_ids`) under Crucible's words for a filter or
-image scope (`action-scope`). An image scope has no filter for "Show images", so it gets
-"Show all N" when it holds more than 12. A label action's snapshot line says Undo stands
-in for one; once it is `done` the card offers **Undo** (`ActionOut.undoable`), and an
-`undone` card shows the result's `undo_summary` (`action-undone`) beside what it did. A
-label action's Confirm and Undo refresh the label views themselves (`invalidateLabelScope`)
-and every pending preview, since no job's end does it for them; a caption edit's refresh the
-caption views (`invalidateCaptionScope`), by `ActionOut.invalidates`.
+**Thumbnails and Undo** (batch D2; extended for custom content groups in Decision 24 Stage 4):
+a pending card shows its images' thumbnails (`action-thumbnails`, the preview's
+`sample_ids`) under Crucible's words for a filter, image, or `content_groups` scope
+(`action-scope`). An image scope has no filter for "Show images", so it gets "Show all N"
+when it holds more than 12. `SnapshotPlan` distinguishes actions that change no images and
+offer Undo (`!changes_images && undo`: "No snapshot needed (does not modify images). You
+can undo this action from this card after it runs."). Once an undoable action is `done` or
+`partial` (`ActionOut.undoable`), the card offers **Undo**, and an `undone` card shows
+`undo_summary` (`action-undone`) beside what it did. Because inline actions run no job,
+Confirm and Undo invalidate directly by `ActionOut.invalidates`: `"labels"` calls
+`invalidateLabelScope`, `"captions"` calls `invalidateCaptionScope`, and `"content_groups"`
+invalidates `contentGroupKeys.summary(datasetId)` (prefix-matching `customConfig` and
+`summaryLite`), `["images", datasetId]`, and calls `invalidateContentGroupChatQueries`
+with `groupingChanged: true` (invalidating `["chat-action-preview"]`, `["chat-preview"]`,
+and `["chat"]`).
+
+**Content-group cards and button wrap**: for `update_content_groups` (`pending`, `done`,
+`partial`, or `undone`), `ActionCard` renders **Edit groups…**
+(`data-testid="action-edit-content-groups"`), opening `ContentGroupsModal` on the Custom
+tab via `onEditContentGroups` from `ChatPage`. The card's footer button row sets
+`flexWrap: "wrap"` so **Reject**, **Edit groups…**, and **Confirm** stay inside narrow
+split panes. `frontend/e2e/chat-content-groups.spec.ts` drives `search_visual`, Confirm
+with stale-config refusal, Gallery filter sync, Undo, stale-Undo refusal, Save-only
+fallback, and the CPU CLIP text setting.
 
 **Examples** (batch E): a caption edit's `detail.examples`, up to three captions before and
 after, show under the notes (`action-examples`), each with the changed middle marked: struck

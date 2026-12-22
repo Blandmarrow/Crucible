@@ -13,6 +13,8 @@ import pytest
 
 from backend.ml import openai_compat_captioner
 from backend.tests.fake_llm import (
+    CONTENT_GROUPS_PHRASES_TEXT,
+    CONTENT_GROUPS_TEXT,
     FAKE_REPLY,
     LENGTH_TEXT,
     NOTES_MALFORMED_TEXT,
@@ -111,6 +113,8 @@ def test_usage_counts_message_text_not_image_bytes():
     ("context-full", LENGTH_TEXT, "length"),
     ("notes", NOTES_TEXT, "stop"),
     ("notes-malformed", NOTES_MALFORMED_TEXT, "stop"),
+    ("content-groups", CONTENT_GROUPS_TEXT, "stop"),
+    ("content-groups-phrases", CONTENT_GROUPS_PHRASES_TEXT, "stop"),
 ])
 def test_text_presets_plain_and_streamed(marker, text, finish):
     fake = FakeLLM()
@@ -186,6 +190,28 @@ def test_the_tool_marker_calls_the_first_tool_plain_and_streamed():
     assert deltas[0].function.name == "get_findings"
     assert "".join(d.function.arguments or "" for d in deltas) == "{}"
     assert chunks[-1].choices[0].finish_reason == "tool_calls"
+
+
+def test_the_search_visual_marker_calls_search_visual_when_offered():
+    fake = FakeLLM()
+    visual_tools = [{"type": "function", "function": {"name": "search_visual", "parameters": {"type": "object"}}}]
+    expected_args = '{"example_images": [1], "strictness": "balanced"}'
+
+    resp = asyncio.run(_complete(fake.openai_client(), _say("[[fake:search-visual]]"), tools=visual_tools))
+    call = resp.choices[0].message.tool_calls[0]
+    assert (call.function.name, call.function.arguments) == ("search_visual", expected_args)
+    assert resp.choices[0].finish_reason == "tool_calls"
+
+    chunks, _ = asyncio.run(_stream(fake.openai_client(), _say("[[fake:search-visual]]"), tools=visual_tools))
+    deltas = [tc for c in chunks if c.choices for tc in (c.choices[0].delta.tool_calls or [])]
+    assert deltas[0].function.name == "search_visual"
+    assert "".join(d.function.arguments or "" for d in deltas) == expected_args
+    assert chunks[-1].choices[0].finish_reason == "tool_calls"
+
+    # Without `search_visual` offered, it returns a clear fallback message instead of calling it.
+    fallback = asyncio.run(_complete(fake.openai_client(), _say("[[fake:search-visual]]"), tools=TOOLS))
+    assert not fallback.choices[0].message.tool_calls
+    assert "search_visual" in (fallback.choices[0].message.content or "")
 
 
 def test_a_scripted_tool_call_streams_its_arguments_in_fragments():

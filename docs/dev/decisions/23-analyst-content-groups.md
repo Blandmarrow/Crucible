@@ -22,7 +22,10 @@
        with zero group names, prompting the model to call `breakdown(by="content")` when relevant.
     3. **User-attached gallery filters**: `content_group` and `content_typical` remain refused
        on `ToolFilter` (so the model never guesses raw group IDs), while users can attach a
-       gallery content-group filter to a chat message.
+       gallery content-group filter to a chat message. *(Amended 2026-12-22 by
+       [decision 24](24-analyst-custom-content-groups.md): `ToolFilter` now accepts active
+       content groups by name or `content_group_filter` number plus `content_typical`, while
+       still refusing raw group UUIDs.)*
   - **Keep Health findings off:** `content_dominant` and `content_thin` stay withdrawn.
   - **Frame every group as CLIP-estimated, never ground truth:** `breakdown(by="content")`
     explicitly labels Custom groups as CLIP-estimated (approximate, not ground truth) and adds
@@ -38,6 +41,9 @@
     - `Other / Unmatched` (`kind="other"`) and unnamed Auto groups (`Group N`) are Crucible's
       own constants under **`numbers`**.
     - Raw CLIP match phrases (`phrases` and `exclude_phrases`) are omitted from chat outputs.
+      *(Amended 2026-12-22 by [decision 24](24-analyst-custom-content-groups.md):
+      `breakdown(by="content")` now emits saved and active custom match phrases, exclude
+      phrases, paused state, and example counts under `identity` privacy.)*
 - **Rationale:**
   - With Custom groups ([decision 22](22-user-chosen-content-groups.md)) live on both Health
     and Gallery, hiding content groups from the analyst created a blind spot whenever users

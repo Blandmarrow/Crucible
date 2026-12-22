@@ -1,8 +1,9 @@
 # Action kinds
 
-**Status: living.** What eight of the analyst's thirteen actions do (M12 phases 4 and 5b, batches D2 and D3;
-the four caption edits are in [caption-edits.md](caption-edits.md) and `look_for` in
-[look-for.md](look-for.md)): the
+**Status: living.** What eight of the analyst's fourteen actions do (M12 phases 4 and 5b, batches D2 and D3;
+the four caption edits are in [caption-edits.md](caption-edits.md), `look_for` in
+[look-for.md](look-for.md), and `update_content_groups` in
+[content-group-actions.md](content-group-actions.md)): the
 findings it takes, its scope and count, its choices, its refusals and warnings, what
 `execute` calls and how its status follows the counts. The machinery every action shares,
 the block and its parser, the registry, preview and confirm, the `analyst_action` job and the
@@ -223,6 +224,11 @@ once the job is queued, and `result.upscale_job_id` is what the card follows.
 ## `look_for`
 
 Its rules live with the run it starts: `docs/dev/analyst/look-for.md` § The chat action.
+
+## `update_content_groups`
+
+Its block grammar, patch simulation, inline `committed_claim` execution, save-first
+`partial` outcome, and Undo live in [content-group-actions.md](content-group-actions.md).
 
 ## `add_label` and `remove_label`
 

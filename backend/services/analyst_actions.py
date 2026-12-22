@@ -32,6 +32,7 @@ from backend.models import BackgroundJob, Chat, ChatAction, ChatActionChange, Ch
 from backend.schemas.chat import ActionConfirm, ChoiceOptionOut, ChoiceOut
 from backend.schemas.health import Finding
 from backend.services import analyst_caption_edits as caption_edits
+from backend.services import analyst_content_groups as content_group_actions
 from backend.services import health_service
 from backend.services.dataset_busy import busy, ensure_not_busy
 from backend.services.gate_flags import REJECTS_FOLDER
@@ -118,6 +119,9 @@ class Outcome:
     # What those files held before, rewritten as a best effort when the write or the
     # commit fails partway, so a file left ahead of its rolled-back row goes back.
     sidecars_before: list[tuple[str, str]] = field(default_factory=list)
+    # `ChatActionChange` rows staged by an inline action, added only after the action's
+    # owned row update succeeds (PM-039 guard for `committed_claim` actions).
+    changes: list[ChatActionChange] = field(default_factory=list)
 
 
 @dataclass
@@ -129,7 +133,7 @@ class Scope:
 
     Built from a row without resolving (`from_row`) it names itself for a title; only a
     resolved one carries the finding, the spec or the image ids."""
-    kind: str  # finding | filter | images | all
+    kind: str  # finding | filter | images | all | content_groups
     finding_id: str | None = None
     refs: dict | None = None
     arg: str | None = None
@@ -137,6 +141,7 @@ class Scope:
     finding: Finding | None = None
     spec: dict | None = None
     image_ids: list[str] | None = None
+    chat_id: str | None = None
     # Work an action did on this resolved scope in this request, reused by the count, the
     # detail, the ids and the thumbnails (a caption edit's changes, batch E). Never stored.
     cache: dict = field(default_factory=dict, repr=False, compare=False)
@@ -148,6 +153,8 @@ class Scope:
 
     def words(self) -> str:
         """Crucible's words for the scope, never the model's: "filter 3", "images 4, 7 and 12"."""
+        if self.kind == "content_groups":
+            return "Example images"
         if self.kind == "filter":
             return f"filter {(self.refs or {}).get('filter')}"
         if self.kind == "images":
@@ -1677,6 +1684,28 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
         fold_args=False,
         invalidates="captions",
     ),
+    # Custom content groups (Decision 24 Stage 4): dedicated `crucible-content-groups`
+    # patch block, inline at Confirm, no snapshot, one-click Undo.
+    Action(
+        name="update_content_groups",
+        findings=frozenset(),
+        prompt="create, edit, pause, enable, remove, or regroup custom CLIP content groups; "
+               "written in its own crucible-content-groups block",
+        title=content_group_actions.action_title,
+        execute=content_group_actions.execute,
+        choices=content_group_actions.choices,
+        detail=content_group_actions.detail,
+        refusals=content_group_actions.refusals,
+        scope_count=content_group_actions.scope_count,
+        scope_ids=content_group_actions.scope_ids,
+        scopes=frozenset({"content_groups"}),
+        needs=frozenset({"numbers", "identity"}),
+        inline=True,
+        snapshot="never",
+        undo=content_group_actions.undo,
+        invalidates="content_groups",
+        changes_images=False,
+    ),
 )}
 
 
@@ -1702,7 +1731,11 @@ def prompt_section(names: list[str] | None = None, tools: bool = True) -> str:
     `tools` is whether the reply is offered tools. Without them nothing gives out a filter
     or image number, so the section offers findings alone: Qwen 4, told of numbers it had
     no way to get, sent the user to the gallery for one (D4's live check, 2026-12-11)."""
-    actions = [ACTIONS[n] for n in (names if names is not None else list(ACTIONS)) if n in ACTIONS]
+    all_actions = [ACTIONS[n] for n in (names if names is not None else list(ACTIONS)) if n in ACTIONS]
+    has_content_groups = any(a.name == "update_content_groups" for a in all_actions)
+    actions = [a for a in all_actions if "content_groups" not in a.scopes]
+    if not actions:
+        return content_group_actions.prompt_section(tools=tools) if has_content_groups else ""
     first = actions[0]
     if first.findings:
         example = f"{first.name} {sorted(first.findings)[0]}"
@@ -1757,7 +1790,10 @@ def prompt_section(names: list[str] | None = None, tools: bool = True) -> str:
         f"at most {MAX_ACTIONS} per reply. Nothing runs until the user confirms it. Suggest an "
         "action only when the user wants that done.",
     ]
-    return "\n".join(lines)
+    out = "\n".join(lines)
+    if has_content_groups:
+        out += "\n\n" + content_group_actions.prompt_section(tools=tools)
+    return out
 
 
 # --- The parser --------------------------------------------------------------------------
@@ -1776,7 +1812,9 @@ class ParsedAction:
 
 def _names() -> str:
     # An action's `_` also matches a space or a hyphen ("move to rejects").
-    return "|".join(n.replace("_", "[ _-]+") for n in sorted(ACTIONS, key=len, reverse=True))
+    # Actions with their own fenced block (`content_groups`) are parsed separately.
+    block_actions = [n for n, a in ACTIONS.items() if "content_groups" not in a.scopes]
+    return "|".join(n.replace("_", "[ _-]+") for n in sorted(block_actions, key=len, reverse=True))
 
 
 def _line_re() -> re.Pattern:
@@ -1895,10 +1933,16 @@ async def _scope_from(db: AsyncSession, chat_id: str, dataset_id: str, kind: str
 async def _resolve(db: AsyncSession, chat: Chat, a: ChatAction) -> Scope | None:
     """The row's scope as it is now, or None (the card is out of date)."""
     kind = a.scope_kind or "finding"
-    active = await _active(db, chat.dataset_id) if kind == "finding" else {}
     refs = a.scope_refs or {}
+    if kind == "content_groups":
+        ops = refs.get("ops")
+        return Scope("content_groups", refs=refs, chat_id=chat.id) if ops else None
+    active = await _active(db, chat.dataset_id) if kind == "finding" else {}
     numbers = [refs["filter"]] if kind == "filter" else list(refs.get("images") or [])
-    return await _scope_from(db, chat.id, chat.dataset_id, kind, a.finding_id, numbers, a.arg, active, a.arg2)
+    s = await _scope_from(db, chat.id, chat.dataset_id, kind, a.finding_id, numbers, a.arg, active, a.arg2)
+    if s is not None:
+        s.chat_id = chat.id
+    return s
 
 
 async def store(db: AsyncSession, msg: ChatMessage, dataset_id: str) -> None:
@@ -1918,8 +1962,6 @@ async def store(db: AsyncSession, msg: ChatMessage, dataset_id: str) -> None:
     if not offered_now or msg.findings_summary is None:
         return
     parsed = parse(msg.content or "")
-    if not parsed:
-        return
     seen = {s.get("id") for s in msg.findings_summary if isinstance(s, dict)}
     # A repeat after cleaning ("Keep" and "keep", images 4,7 and 7,4) is one card, as a
     # repeated line is in `parse`.
@@ -1966,6 +2008,20 @@ async def store(db: AsyncSession, msg: ChatMessage, dataset_id: str) -> None:
             arg=arg, arg2=arg2, count_at_proposal=n,
         ))
         seq += 1
+
+    if "update_content_groups" in offered_now:
+        cg_ops = await content_group_actions.parse_and_prepare(db, msg.chat_id, dataset_id, msg.content or "")
+        if cg_ops:
+            msg.actions.append(ChatAction(
+                seq=seq,
+                action="update_content_groups",
+                scope_kind="content_groups",
+                finding_id=None,
+                scope_refs={"ops": cg_ops},
+                arg=None,
+                arg2=None,
+                count_at_proposal=len(cg_ops),
+            ))
 
 
 # --- Preview, confirm, reject, undo ------------------------------------------------------
@@ -2086,6 +2142,8 @@ async def _sample_ids(db: AsyncSession, dataset_id: str, action: Action, s: Scop
 def _gone_msg(a: ChatAction) -> str:
     """Why a card is out of date, by what it named."""
     kind = a.scope_kind or "finding"
+    if kind == "content_groups":
+        return "This content-group update has no valid changes left, so there is nothing to do."
     if kind == "filter":
         return "The filter this names is gone from the chat, so there is nothing to do."
     if kind == "images":
@@ -2131,7 +2189,12 @@ async def _preview(db: AsyncSession, chat: Chat, a: ChatAction) -> dict:
         refusals.append(IN_FLIGHT_MSG)
     if n > _cap():
         refusals.append(f"{n} images is more than one action can take ({_cap()}).")
-    if n == 0:
+    if s.kind == "content_groups":
+        own_refusals = await action.refusals_for(db, chat.dataset_id, s)
+        refusals += own_refusals
+        if n == 0 and not own_refusals:
+            refusals.append("Nothing in this update would change your current content groups.")
+    elif n == 0:
         refusals.append("No images match any more, so there is nothing to do.")
     else:
         refusals += await action.refusals_for(db, chat.dataset_id, s)
@@ -2141,7 +2204,7 @@ async def _preview(db: AsyncSession, chat: Chat, a: ChatAction) -> dict:
         "count": n,
         # "Show images": a finding's or a filter's own spec; an image scope is shown by
         # its thumbnails, all of them (at most MAX_SCOPE_IMAGES).
-        "filter_spec": _spec(s) if s.kind != "images" else None,
+        "filter_spec": _spec(s) if s.kind not in ("images", "content_groups") else None,
         "sample_ids": await _sample_ids(db, chat.dataset_id, action, s, n),
         "scope_words": None if s.kind == "finding" else s.words(),
         "choices": choices,
@@ -2201,6 +2264,13 @@ async def _confirm(db: AsyncSession, chat: Chat, a: ChatAction, body: ActionConf
     if action is None or f is None:
         await _mark_stale(db, a.id)
         raise HTTPException(409, _gone_msg(a).replace(", so there is nothing to do.", "; this suggestion is out of date."))
+    if f.kind == "content_groups" and body.detail is not None:
+        # Check pinned config fingerprint before `_check_choice` so a manual edit that
+        # removed available choices answers 409 (stale preview) rather than 422.
+        live_detail = await action.detail_for(db, chat.dataset_id, f)
+        if body.detail != live_detail:
+            raise HTTPException(409, "Your custom content groups changed since the card was shown. "
+                                     "Check the updated preview and confirm again.")
     choice = _check_choice(await action.choices_for(db, chat.dataset_id, f), body.choice)
     # The plan the card showed, or none: an action never runs with or without a snapshot
     # the card did not say. Where the card asks, the user's button is the plan.
@@ -2221,7 +2291,13 @@ async def _confirm(db: AsyncSession, chat: Chat, a: ChatAction, body: ActionConf
     if action.queues_job and await _in_flight(db, chat.dataset_id, a):
         raise HTTPException(409, IN_FLIGHT_MSG)
     n = await action.count(db, chat.dataset_id, f)
-    if n == 0:
+    if f.kind == "content_groups":
+        own = await action.refusals_for(db, chat.dataset_id, f)
+        if own:
+            raise HTTPException(409, own[0])
+        if n == 0:
+            raise HTTPException(409, "Nothing in this update would change your current content groups.")
+    elif n == 0:
         await _mark_stale(db, a.id)
         raise HTTPException(409, "No images match any more, so there is nothing to do.")
     if n > _cap():
@@ -2229,9 +2305,10 @@ async def _confirm(db: AsyncSession, chat: Chat, a: ChatAction, body: ActionConf
     if n != body.expected_count:
         raise HTTPException(409, f"The images changed since the card was shown: {n} now, not "
                                  f"{body.expected_count}. Check them and confirm again.")
-    own = await action.refusals_for(db, chat.dataset_id, f)
-    if own:
-        raise HTTPException(409, own[0])
+    if f.kind != "content_groups":
+        own = await action.refusals_for(db, chat.dataset_id, f)
+        if own:
+            raise HTTPException(409, own[0])
     # What the card showed, pinned in the job: the job refuses to run anything else.
     detail = await action.detail_for(db, chat.dataset_id, f)
     if body.detail is not None and body.detail != detail:
@@ -2263,6 +2340,18 @@ async def reject(db: AsyncSession, a: ChatAction) -> ChatAction:
     return a
 
 
+def _owned_action_where(action_id: int, message_id: int, chat_id: str, expected_status: str):
+    """PM-039 guard for updates after a `committed_claim`: SQLite can reuse a freed
+    `chat_actions.id` if a chat is deleted mid-flight, so gate every post-claim update
+    on `(id, message_id, chat_id, status)` (`chat_id` is a UUID and never reused)."""
+    return (
+        ChatAction.id == action_id,
+        ChatAction.message_id == message_id,
+        ChatAction.message_id.in_(select(ChatMessage.id).where(ChatMessage.chat_id == chat_id)),
+        ChatAction.status == expected_status,
+    )
+
+
 async def _run_inline(db: AsyncSession, chat: Chat, a: ChatAction, action: Action, s: Scope,
                       choice: dict, detail: dict) -> ChatAction:
     """An `inline` action, inside confirm's request (batch D, ruling 3): the claim, the
@@ -2276,20 +2365,54 @@ async def _run_inline(db: AsyncSession, chat: Chat, a: ChatAction, action: Actio
     files already written go back to what they held (`_put_back`)."""
     outcome = None
     writing = False
+    action_id = a.id
+    message_id = a.message_id
+    chat_id = chat.id
+    committed_claim = s.kind == "content_groups"
     try:
         ids = await action.ids(db, chat.dataset_id, s)
-        if not ids:
+        if not ids and s.kind != "content_groups":
             raise HTTPException(409, "No images match any more, so there is nothing to do.")
-        outcome = await action.execute(db, chat.dataset_id, action._x(s), ids, choice, action_id=a.id,
+        if committed_claim:
+            # Release SQLite's write lock before `execute` acquires
+            # `content_groups_service.dataset_lock` or runs CLIP encoding (avoids AB-BA
+            # deadlock with concurrent modal writes and long DB write-lock holds).
+            await db.commit()
+        outcome = await action.execute(db, chat.dataset_id, action._x(s), ids, choice, action_id=action_id,
                                        confirmed=detail)
         if outcome.status == "failed":
+            if committed_claim:
+                # Failed before mutating content_custom_configs: revert owned claim to pending.
+                await db.execute(
+                    update(ChatAction)
+                    .where(*_owned_action_where(action_id, message_id, chat_id, "running"))
+                    .values(status="pending", choice=None, snapshot=None, updated_at=datetime.utcnow())
+                    .execution_options(synchronize_session=False)
+                )
+                await db.commit()
             raise HTTPException(409, outcome.error or "The action could not run.")
-        await db.execute(
-            update(ChatAction).where(ChatAction.id == a.id)
-            .values(status=outcome.status, result=outcome.result or None, error=outcome.error,
-                    updated_at=datetime.utcnow())
-            .execution_options(synchronize_session=False)
-        )
+        if committed_claim:
+            res = await db.execute(
+                update(ChatAction)
+                .where(*_owned_action_where(action_id, message_id, chat_id, "running"))
+                .values(status=outcome.status, result=outcome.result or None, error=outcome.error,
+                        updated_at=datetime.utcnow())
+                .execution_options(synchronize_session=False)
+            )
+            if res.rowcount != 1:
+                await db.rollback()
+                raise HTTPException(404, "This chat or action was deleted while the action was running.")
+            for ch in outcome.changes:
+                db.add(ch)
+        else:
+            for ch in outcome.changes:
+                db.add(ch)
+            await db.execute(
+                update(ChatAction).where(ChatAction.id == action_id)
+                .values(status=outcome.status, result=outcome.result or None, error=outcome.error,
+                        updated_at=datetime.utcnow())
+                .execution_options(synchronize_session=False)
+            )
         await db.flush()
         if outcome.sidecars:
             from backend.services.caption_service import _write_sidecars_async
@@ -2297,12 +2420,45 @@ async def _run_inline(db: AsyncSession, chat: Chat, a: ChatAction, action: Actio
             writing = True
             await _write_sidecars_async(outcome.sidecars)
         await db.commit()
-    except BaseException:
+    except BaseException as exc:
         await db.rollback()
         if writing and outcome is not None:
             await _put_back(outcome.sidecars_before)
+        if committed_claim:
+            # Never leave an inline action wedged at `running` after an error or disconnect.
+            # On HTTPException (before mutation) or CancelledError (after `execute` handled
+            # any save-first partial commit), revert `running -> pending`; on unexpected
+            # runtime errors, mark `failed`.
+            async def _cleanup_claim(err: BaseException) -> None:
+                try:
+                    if isinstance(err, (HTTPException, asyncio.CancelledError)):
+                        await db.execute(
+                            update(ChatAction)
+                            .where(*_owned_action_where(action_id, message_id, chat_id, "running"))
+                            .values(status="pending", choice=None, snapshot=None, updated_at=datetime.utcnow())
+                            .execution_options(synchronize_session=False)
+                        )
+                    else:
+                        msg = str(err) or type(err).__name__
+                        await db.execute(
+                            update(ChatAction)
+                            .where(*_owned_action_where(action_id, message_id, chat_id, "running"))
+                            .values(status="failed", error=msg[:500], updated_at=datetime.utcnow())
+                            .execution_options(synchronize_session=False)
+                        )
+                    await db.commit()
+                except Exception:
+                    await db.rollback()
+
+            try:
+                await asyncio.shield(_cleanup_claim(exc))
+            except BaseException:
+                pass
         raise
-    a.status, a.result, a.error = outcome.status, outcome.result or None, outcome.error
+    if committed_claim:
+        await db.refresh(a)
+    else:
+        a.status, a.result, a.error = outcome.status, outcome.result or None, outcome.error
     await _after_inline(db, chat, action)
     return a
 
@@ -2344,19 +2500,42 @@ async def undo(db: AsyncSession, chat: Chat, a: ChatAction) -> ChatAction:
     Any other action that ran has no undo here: its snapshot on the Versions page is the
     undo, where it took one."""
     action = ACTIONS.get(a.action)
-    if a.status == "done" and action is not None and action.undo is not None:
+    if a.status in ("done", "partial") and action is not None and action.undo is not None:
         ensure_not_busy(chat.dataset_id)
-        await _claim(db, a, "done", "undone")
+        action_id = a.id
+        message_id = a.message_id
+        chat_id = chat.id
+        dataset_id = chat.dataset_id
+        prev_status = a.status
+        prev_result = dict(a.result or {})
+        await _claim(db, a, prev_status, "undone")
+        committed_claim = a.scope_kind == "content_groups"
+        if committed_claim:
+            # Release SQLite's write lock before `undo` acquires `dataset_lock` or runs
+            # regrouping. `analyst_content_groups.undo` raises `HTTPException` only before
+            # mutating `content_custom_configs`, and catches Step 2 errors into a summary.
+            await db.commit()
         writing, before = False, None
         try:
             undone = dict(await action.undo(db, chat, a))
             sidecars = undone.pop("_sidecars", None)
             before = undone.pop("_sidecars_before", None)
-            result = {**dict(a.result or {}), **undone}
-            await db.execute(
-                update(ChatAction).where(ChatAction.id == a.id)
-                .values(result=result, updated_at=datetime.utcnow()).execution_options(synchronize_session=False)
-            )
+            result = {**prev_result, **undone}
+            if committed_claim:
+                res = await db.execute(
+                    update(ChatAction)
+                    .where(*_owned_action_where(action_id, message_id, chat_id, "undone"))
+                    .values(result=result, updated_at=datetime.utcnow())
+                    .execution_options(synchronize_session=False)
+                )
+                if res.rowcount != 1:
+                    await db.rollback()
+                    raise HTTPException(404, "This chat or action was deleted while Undo was running.")
+            else:
+                await db.execute(
+                    update(ChatAction).where(ChatAction.id == action_id)
+                    .values(result=result, updated_at=datetime.utcnow()).execution_options(synchronize_session=False)
+                )
             await db.flush()
             if sidecars:
                 from backend.services.caption_service import _write_sidecars_async
@@ -2364,12 +2543,65 @@ async def undo(db: AsyncSession, chat: Chat, a: ChatAction) -> ChatAction:
                 writing = True
                 await _write_sidecars_async(sidecars)
             await db.commit()
-        except BaseException:
+        except BaseException as exc:
             await db.rollback()
+            if committed_claim:
+                # Revert `undone -> prev_status` whenever Step 1 did not mutate
+                # `content_custom_configs` (all 409 refusals, or a CancelledError/error
+                # before Step 1 ran such as waiting on `dataset_lock`).
+                async def _cleanup_undo(err: BaseException) -> None:
+                    try:
+                        is_404 = isinstance(err, HTTPException) and err.status_code == 404
+                        should_revert = isinstance(err, HTTPException) and not is_404
+                        if not should_revert and not is_404:
+                            after_fp = prev_result.get("after_fingerprint")
+                            if after_fp:
+                                from backend.models import ContentCustomConfig
+
+                                live_cfg = (await db.execute(
+                                    select(ContentCustomConfig)
+                                    .where(ContentCustomConfig.dataset_id == dataset_id)
+                                    .execution_options(populate_existing=True)
+                                )).scalar_one_or_none()
+                                should_revert = content_group_actions.config_fingerprint(live_cfg) == after_fp
+                        if should_revert:
+                            await db.execute(
+                                update(ChatAction)
+                                .where(*_owned_action_where(action_id, message_id, chat_id, "undone"))
+                                .values(status=prev_status, updated_at=datetime.utcnow())
+                                .execution_options(synchronize_session=False)
+                            )
+                            await db.commit()
+                        elif not is_404:
+                            # Step 1 already restored config before a cancel/error in Step 2:
+                            # persist a clear fallback `undo_summary` on the undone row.
+                            fallback = {
+                                **prev_result,
+                                "undo_summary": "Reverted the saved custom content-group changes, "
+                                                "but Undo was interrupted before restoring the active grouping.",
+                                "undo_restored_grouping": False,
+                            }
+                            await db.execute(
+                                update(ChatAction)
+                                .where(*_owned_action_where(action_id, message_id, chat_id, "undone"))
+                                .values(result=fallback, updated_at=datetime.utcnow())
+                                .execution_options(synchronize_session=False)
+                            )
+                            await db.commit()
+                    except Exception:
+                        await db.rollback()
+
+                try:
+                    await asyncio.shield(_cleanup_undo(exc))
+                except BaseException:
+                    pass
             if writing:
                 await _put_back(before or [])
             raise
-        a.status, a.result = "undone", result
+        if committed_claim:
+            await db.refresh(a)
+        else:
+            a.status, a.result = "undone", result
         await _after_inline(db, chat, action)
         return a
     if a.status != "rejected":

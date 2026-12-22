@@ -1232,7 +1232,7 @@ def build_pass2_cases(groups: set[str], n: int, sim_image_id: str | None, exampl
             ]
             body = ContentCustomRunRequest(dataset_id=DATASET_ID, groups=specs, strictness="loose")
 
-            async def _fake_encode(phrases: list[str]) -> np.ndarray:
+            async def _fake_encode(phrases: list[str], *, on_cpu: bool = False) -> np.ndarray:
                 rng_np = np.random.default_rng(42)
                 m = rng_np.standard_normal((len(phrases), EMBED_DIM)).astype(np.float32)
                 m /= np.linalg.norm(m, axis=1, keepdims=True)

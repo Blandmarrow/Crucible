@@ -7,12 +7,16 @@ The tokenizer and `encode_text` follow the watermark prompts' template
 (`aesthetic_scorer._precompute_watermark_text_features`). The phrase goes in bare: G1 found
 "a photo of …" no better (docs/dev/analyst/look-for-measurement.md).
 
-The encode runs on the GPU thread under a lease, like every other CUDA call (PM-035).
+The encode runs on the GPU thread under a lease by default, like every other CUDA call
+(PM-035). When `on_cpu=True` (`ThresholdSettings.clip_text_on_cpu`, Decision 24), it builds
+QuickGELU CLIP ViT-L/14 explicitly on CPU on the default CPU executor (zero VRAM, never
+touching CUDA or `model_manager`) and frees it once overlapping encodes finish.
 """
 from __future__ import annotations
 
 import asyncio
 import functools
+import gc
 
 import numpy as np
 
@@ -22,12 +26,14 @@ from backend.ml import device as _device
 _BATCH_SIZE = 128
 
 
-def _encode_batch_sync(phrases: list[str], model_entry: dict) -> np.ndarray:
+def _encode_batch_sync(
+    phrases: list[str], model_entry: dict, *, device: str | None = None
+) -> np.ndarray:
     import open_clip
     import torch
 
     tokenizer = open_clip.get_tokenizer("ViT-L-14")
-    dev = _device.get_device()
+    dev = device if device is not None else _device.get_device()
     chunks: list[np.ndarray] = []
     with torch.no_grad():
         for start in range(0, len(phrases), _BATCH_SIZE):
@@ -39,8 +45,10 @@ def _encode_batch_sync(phrases: list[str], model_entry: dict) -> np.ndarray:
     return np.concatenate(chunks, axis=0)
 
 
-def _encode_sync(phrase: str, model_entry: dict) -> np.ndarray:
-    return _encode_batch_sync([phrase], model_entry)[0]
+def _encode_sync(
+    phrase: str, model_entry: dict, *, device: str | None = None
+) -> np.ndarray:
+    return _encode_batch_sync([phrase], model_entry, device=device)[0]
 
 
 # Encodes in flight, and whether one of them loaded the model. Two starts at once share
@@ -61,6 +69,38 @@ def _get_state_lock() -> asyncio.Lock:
         _state_lock = asyncio.Lock()
         _state_lock_loop = loop
     return _state_lock
+
+
+# Parallel refcounted lifecycle for opt-in CPU text encoding (`on_cpu=True`): builds one
+# fp32 QuickGELU ViT-L-14 on CPU, shares it across overlapping CPU encodes, and frees it
+# with `gc.collect()` once the last overlapping encode finishes.
+_cpu_in_flight = 0
+_cpu_model: dict | None = None
+_cpu_state_lock: asyncio.Lock | None = None
+_cpu_state_lock_loop: asyncio.AbstractEventLoop | None = None
+
+
+def _get_cpu_state_lock() -> asyncio.Lock:
+    global _cpu_state_lock, _cpu_state_lock_loop
+    loop = asyncio.get_running_loop()
+    if _cpu_state_lock is None or _cpu_state_lock_loop is not loop:
+        _cpu_state_lock = asyncio.Lock()
+        _cpu_state_lock_loop = loop
+    return _cpu_state_lock
+
+
+def _load_clip_cpu_sync() -> dict:
+    from backend.ml.aesthetic_scorer import build_clip_vit_l14
+
+    model, _ = build_clip_vit_l14()
+    return {"clip": model}
+
+
+def _unload_clip_cpu_sync(model_entry: dict) -> None:
+    # Do not mutate `model_entry`: a cancelled encode may still hold a local reference to
+    # `model_entry["clip"]` on another worker thread until its current batch finishes.
+    del model_entry
+    gc.collect()
 
 
 async def _run_with_clip(fn) -> np.ndarray:
@@ -89,7 +129,33 @@ async def _run_with_clip(fn) -> np.ndarray:
                     pass  # a scoring job took it meanwhile: it is that job's to unload
 
 
-async def encode_text(phrase: str) -> np.ndarray:
+async def _run_with_clip_cpu(fn) -> np.ndarray:
+    """Load QuickGELU CLIP ViT-L-14 on CPU on the default CPU executor, run
+    `fn(model_dict, device='cpu')`, and free the CPU model once the last overlapping
+    encode finishes. Never touches CUDA, `_device.get_device()`, or `model_manager`."""
+    global _cpu_in_flight, _cpu_model
+    loop = asyncio.get_running_loop()
+    lock = _get_cpu_state_lock()
+    async with lock:
+        if _cpu_model is None:
+            _cpu_model = await loop.run_in_executor(None, _load_clip_cpu_sync)
+        model_entry = _cpu_model
+        _cpu_in_flight += 1
+    try:
+        return await loop.run_in_executor(None, functools.partial(fn, model_entry, device="cpu"))
+    finally:
+        # Decrement and pop synchronously (no await) so a CancelledError cannot leak
+        # `_cpu_in_flight` or pin `_cpu_model`, and run GC outside `lock`.
+        _cpu_in_flight -= 1
+        to_free: dict | None = None
+        if _cpu_in_flight == 0 and _cpu_model is not None:
+            to_free = _cpu_model
+            _cpu_model = None
+        if to_free is not None:
+            await asyncio.shield(loop.run_in_executor(None, _unload_clip_cpu_sync, to_free))
+
+
+async def encode_text(phrase: str, *, on_cpu: bool = False) -> np.ndarray:
     """The phrase's L2-normalised CLIP vector, float32, shape (768,). Raises whatever loading
     the model raises (torch or open_clip missing, weights unavailable); the caller decides
     what an unordered run means.
@@ -97,20 +163,23 @@ async def encode_text(phrase: str) -> np.ndarray:
     **A model these calls loaded is unloaded again** once the last encode in flight ends,
     unless something else holds it by then: the run that follows sends its images to a
     vision model, often on the same GPU, and ruling 18 keeps CLIP out of its way. A model
-    that was already resident stays, as its loader left it."""
-    return await _run_with_clip(functools.partial(_encode_sync, phrase))
+    that was already resident stays, as its loader left it. When `on_cpu=True`, runs
+    purely on CPU (zero VRAM)."""
+    runner = _run_with_clip_cpu if on_cpu else _run_with_clip
+    return await runner(functools.partial(_encode_sync, phrase))
 
 
-async def encode_texts(phrases: list[str]) -> np.ndarray:
+async def encode_texts(phrases: list[str], *, on_cpu: bool = False) -> np.ndarray:
     """Batched L2-normalised CLIP text vectors, float32, shape (len(phrases), 768).
 
-    Deduplicates repeated phrases before running on the GPU thread under one model lease,
-    and returns an empty (0, 768) array without touching `model_manager` when `phrases` is
-    empty (so example-only custom content groups need no GPU at all)."""
+    Deduplicates repeated phrases before running on the GPU thread (or CPU executor when
+    `on_cpu=True`), and returns an empty (0, 768) array without loading any model when
+    `phrases` is empty (so example-only custom content groups need no CLIP at all)."""
     if not phrases:
         return np.empty((0, 768), dtype=np.float32)
     unique = list(dict.fromkeys(phrases))
-    vecs = await _run_with_clip(functools.partial(_encode_batch_sync, unique))
+    runner = _run_with_clip_cpu if on_cpu else _run_with_clip
+    vecs = await runner(functools.partial(_encode_batch_sync, unique))
     if len(unique) == len(phrases):
         return vecs
     idx_map = {p: i for i, p in enumerate(unique)}

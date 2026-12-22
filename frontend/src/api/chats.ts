@@ -128,21 +128,21 @@ export interface Action {
   id: number;
   seq: number;
   action: string;
-  /** What it acts on: a finding, a filter number or image numbers (batch D), or every
-   *  image (`all`, batch E). */
-  scope_kind: "finding" | "filter" | "images" | "all";
+  /** What it acts on: a finding, a filter number or image numbers (batch D), every
+   *  image (`all`, batch E), or custom content groups (`content_groups`, Decision 24). */
+  scope_kind: "finding" | "filter" | "images" | "all" | "content_groups";
   finding_id: string | null;
-  scope_refs: { filter?: number; images?: number[] } | null;
+  scope_refs: { filter?: number; images?: number[]; ops?: Record<string, unknown>[] } | null;
   /** A label action's label name; a caption edit's text to find, or tag to merge. */
   arg: string | null;
   /** A caption edit's replacement (`""` deletes), or the tag to keep (batch E). */
   arg2: string | null;
-  /** Done, by an action with its own Undo (the label actions, the caption edits). */
+  /** Done (or partial with saved changes), by an action with its own Undo. */
   undoable: boolean;
-  /** False for an action that changes no image (look_for): no snapshot, for that reason. */
+  /** False for an action that changes no image (look_for, update_content_groups). */
   changes_images: boolean;
   /** What the card refreshes after an action with no job runs or is undone. */
-  invalidates: "labels" | "captions" | null;
+  invalidates: "labels" | "captions" | "content_groups" | null;
   /** The heading at the count the reply proposed; a pending card's preview has the
    *  count as it is now. */
   title: string;
@@ -191,7 +191,7 @@ export interface ActionPreview {
   scope_words: string | null;
   /** The action has its own Undo on the card, and takes no snapshot. */
   undo: boolean;
-  /** False for an action that changes no image (look_for), and so takes no snapshot. */
+  /** False for an action that changes no image (look_for, update_content_groups), and so takes no snapshot. */
   changes_images: boolean;
   /** An action that asks about the snapshot (an in-place upscale with the setting off):
    *  the choice it depends on, and per value the plans Confirm may send; two means both
@@ -212,12 +212,11 @@ export interface ActionPreview {
   stale: boolean;
 }
 
-/** A reply's `crucible-notes` and `crucible-actions` blocks, closed or not, as
- *  `backend/services/note_proposals.py::BLOCK_RE` and `analyst_actions.BLOCK_RE`:
- *  hidden from the displayed text, which shows the parsed proposals and action cards
- *  instead. A closing fence counts only at the start of a line; the end of the text
- *  closes an unclosed block. */
-const BLOCKS = /```[ \t]*crucible-(?:notes|actions)[ \t]*\r?\n[\s\S]*?(?:^[ \t]*```|(?![\s\S]))/gim;
+/** A reply's `crucible-notes`, `crucible-actions`, and `crucible-content-groups` blocks,
+ *  closed or not: hidden from the displayed text, which shows the parsed proposals and
+ *  action cards instead. A closing fence counts only at the start of a line; the end of
+ *  the text closes an unclosed block. */
+const BLOCKS = /```[ \t]*crucible-(?:notes|actions|content-groups)[ \t]*\r?\n[\s\S]*?(?:^[ \t]*```|(?![\s\S]))/gim;
 /** A fence line still arriving at the end of a reply being written, such as
  *  "```crucible-no": hidden until its newline shows what it opens. */
 const PARTIAL_FENCE = /(^|\n)[ \t]*```[^\n]*$/;

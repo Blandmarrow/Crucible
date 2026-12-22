@@ -8,6 +8,7 @@ import {
   type ContentSummary,
   type CustomGroupSpec,
 } from "../../api/contentGroups";
+import { invalidateContentGroupChatQueries } from "../../constants/queryKeys";
 import { apiErrorDetail } from "../../utils/apiError";
 import ModalShell from "../common/ModalShell";
 
@@ -171,6 +172,7 @@ export default function AddToContentGroupModal({
     onSuccess: (nextCfg, vars) => {
       qc.setQueryData(contentGroupKeys.customConfig(datasetId), nextCfg);
       qc.invalidateQueries({ queryKey: contentGroupKeys.summary(datasetId) });
+      invalidateContentGroupChatQueries(qc, { groupingChanged: false });
       toast.success(`Added ${vars.added} ${vars.added === 1 ? "example" : "examples"} to "${vars.targetName}"`);
       onClose();
     },
@@ -192,6 +194,7 @@ export default function AddToContentGroupModal({
       // next modal open always fetches fresh groups.
       qc.removeQueries({ queryKey: contentGroupKeys.customConfig(datasetId) });
       qc.invalidateQueries({ queryKey: ["images", datasetId] });
+      invalidateContentGroupChatQueries(qc, { groupingChanged: true });
       onGrouped?.(summary);
       toast.success(`Added ${vars.added} ${vars.added === 1 ? "example" : "examples"} to "${vars.targetName}" and regrouped`);
       onClose();
@@ -201,6 +204,7 @@ export default function AddToContentGroupModal({
       // saved them (its message says so): refetch rather than trust the cached copy.
       qc.invalidateQueries({ queryKey: contentGroupKeys.customConfig(datasetId) });
       qc.invalidateQueries({ queryKey: contentGroupKeys.summary(datasetId) });
+      invalidateContentGroupChatQueries(qc, { groupingChanged: false });
       setError(apiErrorDetail(err, "Could not regroup images"));
     },
   });

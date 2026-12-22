@@ -51,14 +51,18 @@ reads it too, `ui.md` § The notes rail) against `GET /providers/{id}/context-wi
 `["provider-context-window", id, model]` key the LLM Providers tab invalidates on save. Past a
 quarter it warns. An unknown or unloaded window, or no default model, says so instead.
 
-Three more sections each save one thresholds field. **History for local providers** and
+Four more sections each save one thresholds field. **History for local providers** and
 **History for billed providers** are one component, `HistoryLimit`, rendered for
 `analyst_local_history_chars` and `analyst_billed_history_chars`, each on its own **Save**
 ([chat.md](chat.md) § Sizing to the window). Its field is in tokens: it shows the column ÷ 4,
 clamps to the schema's bounds ÷ 4, and saves tokens × 4. Each section is a region named by
 its heading, since the two share the field's label and the button's name. **Snapshots before actions**
 (`ActionSnapshots`) saves `analyst_snapshot_before_action` as the box is ticked
-([actions.md](actions.md) § The snapshot setting).
+([actions.md](actions.md) § The snapshot setting). **CLIP text queries on CPU**
+(`ClipTextOnCpu`) saves `clip_text_on_cpu` using `ProviderRow`'s optimistic
+`pending`-checkbox pattern (`0 VRAM, ~3–4 GB RAM peak while running, ~1.5–2 GB kept in process afterwards`), applying
+to analyst visual search, custom content groups, and Look For
+([decision 24](../decisions/24-analyst-custom-content-groups.md)).
 
 Each row also has `ToolSupport`: `ToolCheck` for the provider's default model, and the
 other models checked on it (`OtherModelsChecked`, shared with the vision and logprobs rows
@@ -84,4 +88,5 @@ The Settings → Analyst provider check is in `frontend/e2e/chat-tools.spec.ts` 
 Settings → Analyst: a provider's privacy and its reset, and a budget.
 `frontend/e2e/notes-limits.spec.ts` raises the dataset notes limit there, sees a typed
 context's bar move past a quarter and warn, then adds a 2,500-character note on the Health
-page against the new limit.
+page against the new limit. `frontend/e2e/chat-content-groups.spec.ts` toggles **CLIP text
+queries on CPU** and verifies persistence across reloads.

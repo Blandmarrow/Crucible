@@ -57,6 +57,7 @@ class ThresholdsOut(BaseModel):
     analyst_billed_history_chars: int = BILLED_HISTORY_DEFAULT_CHARS
     analyst_local_history_chars: int = LOCAL_HISTORY_DEFAULT_CHARS
     analyst_snapshot_before_action: bool = True
+    clip_text_on_cpu: bool = False
 
     model_config = {"from_attributes": True}
 
@@ -91,6 +92,8 @@ class ThresholdsUpdate(BaseModel):
         default=None, ge=HISTORY_SETTING_MIN_CHARS, le=HISTORY_SETTING_MAX_CHARS)
     # Whether an analyst action takes a snapshot first (analyst_actions._snapshot_plan).
     analyst_snapshot_before_action: bool | None = Field(default=None)
+    # Opt-in CPU CLIP text encoding (Decision 24, backend/ml/clip_text.py).
+    clip_text_on_cpu: bool | None = Field(default=None)
 
     @field_validator("versioning_mode")
     @classmethod

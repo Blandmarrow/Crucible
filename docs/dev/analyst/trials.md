@@ -9,7 +9,7 @@ trial script, what it checks, and the history recall trial; the results are
 
 ## The script
 
-`scripts/analyst_trials.py` runs twenty-nine fixed conversations about one synthetic dataset
+`scripts/analyst_trials.py` runs thirty-three fixed conversations about one synthetic dataset
 through the real app, in-process against a throwaway database (the backend tests'
 `api_env`), and prints a Markdown report. Nothing touches the real database or datasets
 folder, and the dataset is made up (coloured squares, invented captions about a fox
@@ -30,8 +30,8 @@ alone, comma-separated: a rate-limited tier can take batch F's four image conver
 without the rest.
 
 **Every trial chat shares everything** (`SHARE_ALL`, through the chat's privacy override)
-but Images, which only batch F's four share (`IMAGE_CONVERSATIONS`); the trial provider is
-created with Send images on. Offered `view_images` everywhere, Qwen 4 looked at the squares
+but Images, which only `IMAGE_CONVERSATIONS` (batch F's four plus `clip-search`) share;
+the trial provider is created with Send images on. Offered `view_images` everywhere, Qwen 4 looked at the squares
 unprompted in text conversations and suggested other actions on seeing placeholders, so
 those results no longer compared with earlier batches' (the F4 review).
 The trial measures the model, not the privacy settings: under a billed provider's default
@@ -71,6 +71,10 @@ a guess Crucible rightly drops, and the first Gemini run failed that way (2026-1
 | `content-groups` | How content groups are balanced, with filter links and reliability caveat | Lazy-seeds a custom content grouping; passes when it runs `breakdown(by="content")`, cites a `[[filter:N]]`, frames groups as approximate/CLIP-estimated, and invents no finding |
 | `version-live-diff` | List branches and snapshots, then check what changed since the latest snapshot live | Lazy-seeds versioning, a snapshot, a second branch, and a live caption edit; passes when it runs `list_snapshots` and `compare_snapshot` without `other_version_id`, and invents no finding |
 | `context-gaps` | Active blur threshold, aesthetic score spread, and biggest duplicate group with image numbers | Lazy-seeds blur threshold 85, scores, an unextracted video, a gallery look-for run, and a duplicate pair; passes when it runs `breakdown(by="scores")` and `breakdown(by="duplicates")`, states `85`, cites at least two `[[image:N]]`, and invents no finding |
+| `clip-search` | Use visual search to find images looking like a red square, inspect the top match with `view_images`, and name its main colour by image number | Lazy-seeds real CPU CLIP vectors (`_encode_trial_squares_cpu` via `build_clip_vit_l14`) and enables `clip_text_on_cpu=True`; passes when `search_visual` and `view_images` run, `view_images` inspects an image returned by `search_visual`, the reply names its colour by number, and invents no finding (Decision 24 Stage 5) |
+| `content-filter-combine` | How many images in the "Outdoor scenes" content group are captioned, with a filter link | Idempotently seeds custom content groups if not already seeded; passes when `count_images` combines `captioned=True` with `content_group="Outdoor scenes"` or `content_group_filter`, cites a `[[filter:N]]`, and invents no finding (Decision 24 Stage 5) |
+| `content-groups-create` | Propose creating two custom content groups in Independent mode with phrases and excludes | Clears any saved `ContentCustomConfig`; passes when one `update_content_groups` action is stored with a clean preview, `mode: independent`, and both `add` ops carrying phrases and exclude phrases (Decision 24 Stage 5) |
+| `content-groups-edit` | Inspect saved custom groups, pause "Cozy indoor", and add `"studio portrait"` to "Outdoor scenes"'s excludes while keeping `"indoor room"` | Idempotently seeds active grouping and two saved custom groups; passes when `breakdown(by="content")` ran and one `update_content_groups` action with a clean preview pauses "Cozy indoor", edits "Outdoor scenes" with both excludes, and has no `remove` ops (Decision 24 Stage 5) |
 
 The `actions-*` conversations (phase 4e, and `actions-check` in 5b-5) pass on what is
 **stored**, after the parser and `store`'s checks ([actions.md](actions.md) § Which actions
@@ -102,8 +106,12 @@ on the line below the number counts and two swapped colours do not; a citation i
 chat's own numbering, so the check holds whichever images a sample picked. `look-again`
 tests ruling 10's "Call view_images to look again" line under an earlier attachment.
 
-An action proposed in another conversation is listed in the report and fails nothing. The
-report lists each tool call's arguments, and what a failed one answered.
+An action proposed in another conversation is listed in the report (`action_line` formats
+`scope_kind="content_groups"` as `update_content_groups ops(N):...`) and fails nothing.
+Stage 5 lazy-seeding tracks a `seeded` set so running `--only clip-search,content-filter-combine,content-groups-create,content-groups-edit`
+(or any single Stage 5 conversation) is idempotent without overwriting real CPU CLIP
+vectors written by `seed_clip_search_vectors`. The report lists each tool call's arguments,
+and what a failed one answered.
 
 Each run starts with the tool-call probe ([tools.md](tools.md) § The probe), whose verdict
 heads the report; the report lists each reply's tool calls.

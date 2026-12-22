@@ -14,6 +14,7 @@ import { apiErrorDetail } from "../utils/apiError";
 import { forgetStream, resumeReply, sendMessage, stopReply, unforgetStream, useChatStore } from "../store/chatStore";
 import ConfirmDialog from "../components/common/ConfirmDialog";
 import FilteredImagesModal from "../components/common/FilteredImagesModal";
+import ContentGroupsModal from "../components/content/ContentGroupsModal";
 import ModelPicker from "../components/providers/ModelPicker";
 import Composer from "../components/chat/Composer";
 import { imagesReasonWords } from "../components/chat/imagesReason";
@@ -166,6 +167,7 @@ function ChatView({ chat, datasetId, providers, onDeleted }: {
   const clearAttachedFilter = useChatStore((s) => s.clearAttachedFilter);
   const [showContext, setShowContext] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [showContentGroups, setShowContentGroups] = useState(false);
   // A finding's images, or an action card's scope as it is now.
   const [showing, setShowing] = useState<{ title: string; filter_spec: FilterSpec | null } | null>(null);
 
@@ -316,6 +318,7 @@ function ChatView({ chat, datasetId, providers, onDeleted }: {
         findings={findings}
         onShowFinding={setShowing}
         onShowImages={(title, filter_spec) => setShowing({ title, filter_spec })}
+        onEditContentGroups={() => setShowContentGroups(true)}
         onOpenGallery={openInGallery}
         onFix={openFix}
       />
@@ -383,6 +386,13 @@ function ChatView({ chat, datasetId, providers, onDeleted }: {
           params={filterSpecParams(showing.filter_spec)}
           datasetId={datasetId}
           onClose={() => setShowing(null)}
+        />
+      )}
+      {showContentGroups && (
+        <ContentGroupsModal
+          datasetId={datasetId}
+          initialMode="custom"
+          onClose={() => setShowContentGroups(false)}
         />
       )}
     </>

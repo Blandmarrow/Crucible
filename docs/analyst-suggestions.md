@@ -27,7 +27,7 @@ These cards behave like suggested notes: old values appear struck out, **Undo** 
 
 ## Suggested actions
 
-When **Numbers** is enabled in [What gets sent](analyst-context.md#what-gets-sent), the analyst can propose batch actions for a Health finding, a filter it counted, images it referenced by number, or the whole dataset. Actions that edit labels or tags also require **Tags**; actions that edit caption text or trigger words require **Captions**.
+When **Numbers** is enabled in [What gets sent](analyst-context.md#what-gets-sent), the analyst can propose batch actions for a Health finding, a filter it counted, images it referenced by number, or the whole dataset. Actions that edit labels or tags also require **Tags**; actions that edit caption text or trigger words require **Captions**; custom content-group actions require **Name and goal**.
 
 ### Available actions
 
@@ -42,12 +42,13 @@ When **Numbers** is enabled in [What gets sent](analyst-context.md#what-gets-sen
 - **Replace or delete text in captions** (requires **Captions**): Finds whole-word, case-sensitive matches (`cat` ignores `category` and `Cat`) and replaces or deletes them, cleaning up leftover commas on deletion. The card counts only captions that change and previews up to three before/after examples. Runs immediately without a snapshot; **Undo** restores every caption not edited manually since and reports how many were left untouched.
 - **Add or remove a trigger word** (requires **Captions**): Places the trigger word at the start of each caption (moving it to the front if a tag-style caption already contains it), skipping uncaptioned images so Health still flags them. Removing deletes the word wherever it appears. Runs immediately without a snapshot, with **Undo** for unedited captions.
 - **Merge one tag into another** (requires **Tags**): Replaces the first tag with the second in tag-style captions without duplicating it. Prose captions are left untouched (the card notes how many mention the tag). Runs immediately without a snapshot, with **Undo** for unedited captions.
+- **Update custom content groups** (requires **Name and goal**): Proposes creating, editing, pausing, enabling, removing, or regrouping custom [Content groups](content-groups.md)—including match phrases, exclude phrases, numbered example images, Linked/Independent matching mode, and cutoff strictness—bundled into a single confirmation card. Untouched saved groups stay intact. Choose **Save & Regroup** or **Save only** (or **Regroup now** for a regroup-only card), or click **Edit groups…** to inspect or tweak them in the Content groups window. Runs immediately without a snapshot (nothing modifies image files). If saving succeeds but regrouping fails, the card reports a partial result with your saved groups kept and **Undo** still available. One-click **Undo** restores your previous saved custom groups first and then re-runs the prior active grouping (unless edited or regrouped manually since); if re-running the grouping fails, the restored saved groups stay in place and the card explains what happened.
 
 ### What each action card shows
 
 Before you confirm, each card previews:
 
-- **Scope**: Current affected image count, thumbnail previews, and **Show images** (**Show all** for numbered images), or before/after caption diffs for caption edits.
+- **Scope**: Current affected image count, thumbnail previews, and **Show images** (**Show all** for numbered images), or before/after caption diffs for caption edits. A custom content-group card counts changes rather than images, shows example thumbnails only, and has no **Show images** button.
 - **Checks and side effects**: Which models load (technical scoring also re-checks duplicates dataset-wide), destination folders for rejects, warnings for duplicate groups containing video frames (held shots can look identical), or images edited since duplicates were detected.
 - **Blockers**: Reasons an action cannot run right now—versioning disabled, dataset busy, changed image count, or a duplicate group missing its kept image (re-run technical scoring to rebuild duplicate groups).
 - **Required choices** when applicable:
@@ -58,10 +59,11 @@ Before you confirm, each card previews:
 | **Delete duplicates** | **Keep best** vs. **Keep first**, showing how many files each choice deletes. |
 | **Caption** | Model picker starting on the last-used Captioning model (lists local models, WD14 taggers, running Ollama models, and each provider's default model), active style, and warnings when a provider sends images off your machine or charges per image. |
 | **Check captions** | Vision model picker listing providers with **Allow sending images in Analyst chat and Caption check** enabled and models that passed **Check logprobs**. Defaults to the model behind most existing answers (or the **`· recommended`** model), with the same external/paid warnings. |
+| **Update custom content groups** | **Save & Regroup** (default) vs. **Save only** (falls back to **Save only** when all groups are paused/removed, no CLIP vectors exist, or CLIP text encoding is unavailable for phrase groups); a `regroup`-only card offers **Regroup now** alone. |
 
 ### Snapshots, confirming, and undoing
 
-By default, **Take a snapshot before each action** is on in Settings → [Analyst](llm-providers.md#analyst), which requires versioning enabled ([Settings → Versioning](settings.md#versioning)). Turn that setting off to run actions without snapshots (and with versioning off). **Delete duplicates** always requires a snapshot, while label edits, caption edits, and **Look for** never take one.
+By default, **Take a snapshot before each action** is on in Settings → [Analyst](llm-providers.md#analyst), which requires versioning enabled ([Settings → Versioning](settings.md#versioning)). Turn that setting off to run actions without snapshots (and with versioning off). **Delete duplicates** always requires a snapshot, while label edits, caption edits, custom content-group updates, and **Look for** never take one.
 
 Each card states whether a snapshot will be taken before you confirm. If the setting changes after the card appears, **Confirm** is blocked until you review the updated state.
 

@@ -133,11 +133,11 @@ class ActionOut(BaseModel):
     @computed_field
     @property
     def undoable(self) -> bool:
-        """Done, by an action with its own Undo (the label actions): the card offers it."""
+        """Done (or partial with saved changes), by an action with its own Undo."""
         from backend.services.analyst_actions import ACTIONS
 
         action = ACTIONS.get(self.action)
-        return self.status == "done" and action is not None and action.undo is not None
+        return self.status in ("done", "partial") and action is not None and action.undo is not None
 
     @computed_field
     @property
@@ -153,7 +153,7 @@ class ActionOut(BaseModel):
     @property
     def invalidates(self) -> str | None:
         """What the card refreshes after an action with no job runs or is undone:
-        "labels" or "captions" (batch E), else None (a job's end refreshes the rest)."""
+        "labels", "captions", or "content_groups", else None (a job's end refreshes the rest)."""
         from backend.services.analyst_actions import ACTIONS
 
         action = ACTIONS.get(self.action)

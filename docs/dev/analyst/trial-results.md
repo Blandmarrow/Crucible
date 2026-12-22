@@ -107,4 +107,13 @@ and the history recall trial. The family hub is [../analyst.md](../analyst.md).
   a look-alike, named as the thing that should not count, no model misused it. Splitting the
   hint into two sentences, the second for the optional argument, made Gemma fold "but not …"
   into the phrase instead, so the hint stays one sentence.
+- **Line-oriented patch grammar (`crucible-content-groups`) works out of the box from 12B up.**
+  Across 13 runs on five models (Gemma 4 12B through Qwen 4 35B-A3B Q8 and Gemini 2.5 Flash),
+  every model passed 100% of `content-groups-create` and `content-groups-edit` (26 of 26)
+  with zero preview refusals and no prompt tuning, validating Decision 24's choice of a
+  pipe-separated patch block over raw JSON.
+- **A model can cite a real finding id inside a disclaimer.** On `clip-search` pass 1, Qwen
+  3.8 Flash noticed the red square did not match its fox caption and wrote
+  `"([[finding:captions_unchecked]] isn't listed…)"`, which tripped the invented-ref check
+  even though its visual search and colour identification were right. Counted as variance.
 

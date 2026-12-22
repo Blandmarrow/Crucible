@@ -13,6 +13,28 @@ Splits executed before 2026-11-14 are in
 
 ## December 2026
 
+Two splits ran on 2026-12-22 on `feat/analyst-custom-content-groups`, before Stage 5c
+appended the visual-search and custom content-group action docs.
+`docs/dev/analyst/tool-registry.md` (3,742 words) → `docs/dev/analyst/tool-catalog.md`:
+the seam held as recorded — `ContextItem`, `ImageItem`, `render_tool_result`, the `TOOLS`
+registry contract, the 11-tool summary table, `Adding a tool`, and the sentinel-matrix
+tests stayed in `tool-registry.md` (1,841 words, 53% of budget), while per-tool notes,
+`ToolFilter`, `search_visual`, and `analyst_breakdown.py`'s eleven views and `summary_line`
+moved to `tool-catalog.md` (1,921 words, 55% of budget), registered in `docs/dev/analyst.md`
+(hubbed family). Inbound references in `docs/dev/analyst/chat.md` (`sources` row) and
+`docs/dev/analyst/health.md` (`FilterSpec` filters) were repointed to `tool-catalog.md`.
+`docs/dev/roadmap.md` (3,787 words) → `docs/dev/roadmap-archive/landed-2026-10-to-12.md`:
+re-cut slightly past v1.6.1 to include the 2026-12-18 to 2026-12-19 pre-v1.7.0 entries
+because v1.7.0, v1.7.1, PR #289, and the Decision 24 `Now` block had landed after the seam
+was queued; the archive took ~1,615 words (46% of budget) and `roadmap.md` dropped to
+~2,270 words (65% of budget, keeping the living Executed doc splits pointer, compact links
+to the archived records required by `SPLIT_INDEXES`, and post-v1.7.0 entries inline), with
+relative links inside the archived entries rewritten to sibling / `../decisions/` /
+`../postmortems/` paths and `CLAUDE.md`'s Map word count refreshed. What Watch-for missed:
+`docs/dev/roadmap-archive/` is a `SPLIT_INDEXES` folder indexed by `docs/dev/roadmap.md`,
+so the archive pointer line must still link every archived file not linked elsewhere in
+`roadmap.md`.
+
 `docs/gallery.md` was split on 2026-12-19 on `feat/custom-content-groups`, before adding user
 docs for the Gallery's Content group filter. As the entry recorded, the "Per-image detail
 view" bullet (with its five sub-bullets) and the "Generation Metadata" bullet (with its three

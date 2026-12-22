@@ -255,6 +255,21 @@ analyst chat via `breakdown(by="content")`, a compact `numbers`-only base-contex
 user-attached gallery filters, always framed as CLIP-estimated (not ground truth) with coverage
 and staleness counts, while Health findings stay off. Custom group names go under `identity`,
 Auto names under `tags` or `captions`, `Other / Unmatched` and `Group N` under `numbers`, and
-raw CLIP match phrases stay omitted. Supersedes the chat-exclusion clauses of decision 21's
+raw CLIP match phrases stay omitted (amended 2026-12-22 by decision 24: `ToolFilter` now
+accepts active content groups by name or filter number while refusing raw IDs, and
+`breakdown(by="content")` exposes saved custom definitions and phrases under `identity`).
+Supersedes the chat-exclusion clauses of decision 21's
 batch H rulings 16 and 18 and decision 22. Full record:
 [decisions/23-analyst-content-groups.md](decisions/23-analyst-content-groups.md).
+
+## 24. Analyst visual search and custom content-group actions
+
+**Decided** (2026-12-22, by the user): give the analyst both a read-only `search_visual`
+CLIP search tool and a confirmed Custom-only `update_content_groups` patch action
+(`crucible-content-groups` block, inline, no snapshot, with Undo restoring both saved config
+and prior active grouping with a safe fallback), expose saved custom-group definitions under
+`identity` privacy and allow `ToolFilter` content-group filters with rank-ordered sampling,
+add an opt-in CPU CLIP text-encoding setting (`ThresholdSettings.clip_text_on_cpu`, 0 VRAM),
+and verify with the previously tested model trials. Amends decision 23; Health findings stay
+off. Full record:
+[decisions/24-analyst-custom-content-groups.md](decisions/24-analyst-custom-content-groups.md).

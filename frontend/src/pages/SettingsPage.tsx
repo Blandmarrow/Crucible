@@ -63,6 +63,7 @@ const DEFAULTS: Thresholds = {
   analyst_billed_history_chars: 24_000,
   analyst_local_history_chars: 96_000,
   analyst_snapshot_before_action: true,
+  clip_text_on_cpu: false,
 };
 
 interface ThresholdField {

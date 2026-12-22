@@ -61,7 +61,7 @@ function mergeRows(messages: ChatMessage[], stream: ChatStream | undefined): Row
   return rows;
 }
 
-export default function MessageList({ chatId, datasetId, messages, stream, findings, liveNotes, onAskForNotes, onShowFinding, onShowImages, onOpenGallery, onFix }: {
+export default function MessageList({ chatId, datasetId, messages, stream, findings, liveNotes, onAskForNotes, onShowFinding, onShowImages, onEditContentGroups, onOpenGallery, onFix }: {
   chatId: string;
   datasetId: string;
   messages: ChatMessage[];
@@ -73,6 +73,8 @@ export default function MessageList({ chatId, datasetId, messages, stream, findi
   onShowFinding: (f: Finding) => void;
   /** An action card's "Show images": its scope as it is now. */
   onShowImages: (title: string, spec: FilterSpec) => void;
+  /** Open ContentGroupsModal from a custom content-groups action card. */
+  onEditContentGroups?: () => void;
   onOpenGallery: (f: Finding) => void;
   onFix: (f: Finding) => void;
 }) {
@@ -124,6 +126,7 @@ export default function MessageList({ chatId, datasetId, messages, stream, findi
             stripOpen={r.key === lastReply}
             onShowFinding={onShowFinding}
             onShowImages={onShowImages}
+            onEditContentGroups={onEditContentGroups}
             onOpenGallery={onOpenGallery}
             onFix={onFix}
           />
@@ -184,7 +187,7 @@ function UserFilter({ filterNumber, pending, datasetId }: {
   return null;
 }
 
-function Reply({ chatId, datasetId, liveNotes, onAskForNotes, row, stream, findings, stripOpen, onShowFinding, onShowImages, onOpenGallery, onFix }: {
+function Reply({ chatId, datasetId, liveNotes, onAskForNotes, row, stream, findings, stripOpen, onShowFinding, onShowImages, onEditContentGroups, onOpenGallery, onFix }: {
   chatId: string;
   datasetId: string;
   liveNotes: Map<string, NoteItem> | null;
@@ -195,6 +198,7 @@ function Reply({ chatId, datasetId, liveNotes, onAskForNotes, row, stream, findi
   stripOpen: boolean;
   onShowFinding: (f: Finding) => void;
   onShowImages: (title: string, spec: FilterSpec) => void;
+  onEditContentGroups?: () => void;
   onOpenGallery: (f: Finding) => void;
   onFix: (f: Finding) => void;
 }) {
@@ -231,7 +235,7 @@ function Reply({ chatId, datasetId, liveNotes, onAskForNotes, row, stream, findi
       {!writing && m && <Ending message={m} />}
 
       {!writing && <ProposalList chatId={chatId} datasetId={datasetId} proposals={proposals} liveNotes={liveNotes} findings={findings} />}
-      {!writing && <ActionList chatId={chatId} datasetId={datasetId} actions={actions} onShowImages={onShowImages} />}
+      {!writing && <ActionList chatId={chatId} datasetId={datasetId} actions={actions} onShowImages={onShowImages} onEditContentGroups={onEditContentGroups} />}
       {!writing && onAskForNotes && m?.status === "complete" && proposals.length === 0 && (
         <button className="btn sm ghost" style={{ marginTop: 8 }} onClick={onAskForNotes} title="Ask the analyst to write what you agreed as suggested notes">
           Ask it to note this

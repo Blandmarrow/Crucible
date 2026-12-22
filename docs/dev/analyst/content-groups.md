@@ -15,16 +15,24 @@ measured, and why CLIP's groups are shown to a person rather than stated as fact
 ## What it is not
 
 Health findings remain off (`content_dominant` and `content_thin` were withdrawn with batch H's
-ruling 16) and `ToolFilter` still refuses `content_group` and `content_typical` so a model
-cannot guess raw group IDs. By [decision 23](../decisions/23-analyst-content-groups.md),
-both Auto and Custom groupings are now readable by the analyst chat through
-`breakdown(by="content")` (backed by `content_groups_service.summary_for_analyst`, which skips
-the `2 * k` `_ends()` thumbnail queries and custom-config/example lookups), a compact
-`numbers`-only cue in `analyst_breakdown.summary_line`, and user-attached gallery filters.
-Every chat output frames groups as CLIP-estimated (approximate, not ground truth) with
-coverage and staleness counts, gates Custom names under `identity` and Auto names under
-`tags`/`captions`, keeps `Other / Unmatched` and unnamed `Group N` under `numbers`, and omits
-raw CLIP `phrases`/`exclude_phrases`.
+ruling 16) and `ToolFilter` still refuses raw UUID content-group IDs so a model cannot guess
+or probe internal keys. By [decision 23](../decisions/23-analyst-content-groups.md) and
+[decision 24](../decisions/24-analyst-custom-content-groups.md), both Auto and Custom
+groupings are readable by the analyst chat through `breakdown(by="content")` (backed by
+`content_groups_service.summary_for_analyst`, which skips the `2 * k` `_ends()` thumbnail
+queries while returning active Custom definitions and saved/paused `content_custom_configs`
+drafts), a compact `numbers`-only cue in `analyst_breakdown.summary_line`, `ToolFilter`
+content-group filtering (by active group name under its privacy category, `"Other / Unmatched"`,
+`"Group N"`, or a `content_group_filter` `[[filter:N]]` number from `breakdown(by="content")`,
+plus optional `content_typical`), user-attached gallery filters, and the read-only
+`search_visual` tool ([tool-catalog.md](tool-catalog.md)). Confirmed custom group creation,
+editing, pausing, removing, and regrouping go through `update_content_groups`
+([content-group-actions.md](content-group-actions.md)); Auto regroup and Clear active groups
+stay in the Health/Gallery modal. Every chat output frames groups as CLIP-estimated
+(approximate, not ground truth) with coverage and staleness counts, gates Custom names and
+saved/paused phrases, exclude phrases, and example counts under `identity` (outside
+`<dataset-data>`), gates Auto names under `tags`/`captions`, and keeps `Other / Unmatched`
+and unnamed `Group N` under `numbers`.
 
 ## The algorithm
 
@@ -58,13 +66,17 @@ groups, at most `MAX_PHRASES_PER_GROUP` (20) phrases and `MAX_EXAMPLES_PER_GROUP
 examples a group):
 
 - **Resolution (`resolve_custom_specs`)**: missing or vectorless `example_image_ids` are
-  skipped cleanly. A group with explicit `phrases` uses them; with no phrases and valid
-  examples it is example-only (zero GPU text encoding unless `exclude_phrases` are set);
-  with neither it falls back to `[name]`.
+  skipped cleanly; an optional `example_vecs` dict supplies same-dataset vectors outside the
+  candidate `ids` pool (used by `search_visual` when scoped to a `filter_number`). A group
+  with explicit `phrases` uses them; with no phrases and valid examples it is example-only
+  (zero CLIP text encoding unless `exclude_phrases` are set); with neither it falls back to
+  `[name]`.
 - **Batched text encoding (`backend/ml/clip_text.py::encode_texts`)**: deduplicates unique
-  positive and exclude phrases and encodes them in one GPU call (chunks of 128) under one
-  `aesthetic` model lease, unloading afterward if loaded here; empty phrase lists never
-  touch `model_manager`.
+  positive and exclude phrases and encodes them in one call (chunks of 128). By default it
+  runs on the GPU thread under one `aesthetic` model lease, unloading afterward if loaded
+  here; when `ThresholdSettings.clip_text_on_cpu` is enabled (`on_cpu=True`), it runs
+  QuickGELU CLIP ViT-L/14 on CPU (`0 VRAM`, freed when done) without touching CUDA or
+  `model_manager`. Empty phrase lists never load CLIP.
 - **Optional exclude phrases (`EXCLUDE_WEIGHT = 0.25`)**: when a text-bearing group has
   `exclude_phrases`, its unit text prototype shifts gently away from the mean negative
   vector (`normalize(v_pos - 0.25 * v_neg)`, measured offline as `vecsub_0.25` to improve
@@ -130,19 +142,25 @@ worker would hold it behind a caption job (ruling 5):
   2.4 s and 615 MB for 100,000. Memory grows with the vectors, about twice their float32
   size; the fit itself is capped at a seeded sample of 20,000 (`FIT_CAP`).
 - The old grouping is deleted (FK cascade) and the new one inserted, members in chunks of
-  2,000, in one commit. A per-dataset `asyncio.Lock` serialises two regroups in this process;
-  the unique index is the backstop.
+  2,000, in one commit. A per-dataset `asyncio.Lock` (`dataset_lock(dataset_id)`) serialises
+  concurrent modal writes, regroups, and confirmed chat actions in this process (mutators
+  accept `_locked=True` when the caller already holds `dataset_lock`, as
+  `analyst_content_groups` does to keep its fingerprint check and mutation atomic); the
+  unique index is the backstop.
 - **No busy guard**: a regroup during a restore groups whatever rows it reads, which the
   next Regroup puts right; it changes no image, so it does not wait for `dataset_busy`.
 
-**A custom run (`regroup_custom`) follows the same shape** under the same per-dataset lock,
-with two differences. Its phrases are encoded on the GPU thread (`clip_text.encode_texts`,
-§ Custom groups), while the assignment (`group_custom`) runs on the default pool like
-k-means. And a run that brings its own config (or a new strictness) **saves and commits
-that config first**, before reading vectors or encoding: a 409 (no vectors) or 503 (CLIP
-missing or failing) then keeps the user's edits, its message ends "Your group settings were
-saved.", and the old grouping stays as it was. Both modals refetch the config on such an
-error, so they never show the pre-save copy.
+**A custom run (`regroup_custom`) follows the same shape** under the same `dataset_lock`,
+with two differences. Its phrases are encoded via `clip_text.encode_texts(..., on_cpu=...)`
+honoring `ThresholdSettings.clip_text_on_cpu` (§ Custom groups), while the assignment
+(`group_custom`) runs on the default pool like k-means. And a run that brings its own config
+(or a new strictness) **saves and commits that config first**, before reading vectors or
+encoding: a 409 (no vectors) or 503 (CLIP missing or failing) then keeps the user's edits,
+its message ends "Your group settings were saved.", and the old grouping stays as it was.
+Both modals refetch the config on such an error, so they never show the pre-save copy.
+Read-only `content_groups_service.search_visual` reuses `_compute_visual_search` /
+`group_custom(..., independent=True, example_vecs=...)` with the same `on_cpu` setting
+without mutating either table ([tool-catalog.md](tool-catalog.md) § Visual search (`search_visual`)).
 
 ## The routes
 
@@ -177,14 +195,17 @@ measured the whole `summary` at about 0.2 s of SQL on 20,000 images, warm.
 ## The gallery filter
 
 `content_group` and `content_typical` on `ImageFilterParams`, built by
-`content_groups_service.group_filter` as a correlated EXISTS, so `/images/`, `/images/count`
-and `/images/ids` agree. The clause ties the grouping to the image's dataset, as look-for's
-does. **`content_typical`** is `most` (rank below ceil(size / 4)) or `least` (the last
-ceil(size / 4) ranks), cut from the size and ranks stored when grouped, so the quarters stay
-put as images come and go: a deleted image leaves a gap rather than pulling in the next one
-(ruling 9). A bad value, or `content_typical` without a group, is a 400 from the shared
-builder. Both keys are on `FilterSpec`, so a group opens as a gallery link and can be attached
-from Gallery to chat, while `ToolFilter` still refuses both (§ What it is not).
+`content_groups_service.group_filter` as an uncorrelated `Image.id IN (SELECT ...)` when
+given `dataset_id` (falling back to a correlated `EXISTS` otherwise), so `/images/`,
+`/images/count` and `/images/ids` agree. The clause ties the grouping to the image's dataset,
+as look-for's does. **`content_typical`** is `most` (rank below ceil(size / 4)) or `least`
+(the last ceil(size / 4) ranks), cut from the size and ranks stored when grouped, so the
+quarters stay put as images come and go: a deleted image leaves a gap rather than pulling in
+the next one (ruling 9). A bad value, or `content_typical` without a group, is a 400 from the
+shared builder. Both keys are on `FilterSpec`, so a group opens as a gallery link and can be
+attached from Gallery to chat, while `ToolFilter` accepts active content groups by name or
+`content_group_filter` number (plus `content_typical`) and refuses raw group UUIDs
+([tool-catalog.md](tool-catalog.md) § `ToolFilter` and sampling).
 
 **Rank sorting (`sort=content_group_rank`)**: when `content_group` is set,
 `_apply_image_ordering` orders by `content_groups_service.rank_subquery(content_group)`
@@ -232,7 +253,13 @@ without `content_group` it degrades cleanly to `created_at`.
   **Save & Regroup**.
 - **Cache keys (`contentGroupKeys`)**: `summary(id)` is `["content-groups", id]` and
   `customConfig(id)` is `["content-groups", id, "custom"]`, so both ride
-  `DATASET_CONTENT_SCOPE` together.
+  `DATASET_CONTENT_SCOPE` together. Every content-group writer (`ContentGroupsModal`,
+  `AddToContentGroupModal`, `ContentSection`, and `ActionList`) calls the shared helper
+  `invalidateContentGroupChatQueries` (`frontend/src/constants/queryKeys.ts`), which
+  always invalidates `["chat-action-preview"]` and `["chat-preview"]` and also invalidates
+  `["chat"]` when `groupingChanged` is true, so pending `update_content_groups` action
+  cards, open chat previews, and replaced content-group `FilterRefChip`s refresh
+  immediately after any edit or regroup.
 
 ## Tests
 
@@ -247,8 +274,12 @@ paging and `/images/ids` alignment (plus the PM-036 tie-breaker guard in
 `test_image_sort_plan.py`), 0-match custom groups, `Other / Unmatched` pinned last and
 ranked lowest-score-first, 1-group strictness rules, custom config survival across Auto
 regroups, `example_states` for deleted and vectorless examples, the 1-vector custom minimum
-vs 30-vector Auto minimum, 503 when CLIP is absent for phrases, `/candidates` filtering,
-dataset cascade, and `ToolFilter`'s refusal. The harness keeps its own tests
+vs 30-vector Auto minimum, 503 when CLIP is absent for phrases, `/candidates` filtering, and
+dataset cascade. Analyst `search_visual` and `ToolFilter`'s raw-UUID refusal are tested in
+`backend/tests/test_analyst_tools.py` ([tool-catalog.md](tool-catalog.md) § Tests), chat
+action tests live in `backend/tests/test_chat_content_groups_action.py`
+([content-group-actions.md](content-group-actions.md)) and chat e2e journeys in
+`frontend/e2e/chat-content-groups.spec.ts`. The harness keeps its own tests
 (`test_content_groups_script.py`), which patch the app module for `FIT_CAP` and the
 k-means++ start.
 

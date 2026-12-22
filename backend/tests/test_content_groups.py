@@ -370,14 +370,20 @@ def test_deleting_the_dataset_takes_its_grouping(tmp_path):
     run(scenario())
 
 
-# --- Never the chat ----------------------------------------------------------------------
+# --- ToolFilter validation for content groups (Decision 24) ------------------------------
 
 
-@pytest.mark.parametrize("extra", [{"content_group": "g"}, {"content_typical": "most"}])
-def test_the_chat_may_not_send_a_content_group(extra):
-    # Ruling 16: a loose group would read as a fact in the chat.
-    with pytest.raises(ValidationError, match="content groups"):
-        ToolFilter(**extra)
+def test_tool_filter_content_group_validation():
+    # Valid: by name, by content_group_filter number, and with content_typical.
+    assert ToolFilter(content_group="Portraits").content_group == "Portraits"
+    assert ToolFilter(content_group_filter=3, content_typical="most").content_group_filter == 3
+    # Invalid: content_typical without group, blank content_group, or both keys together.
+    with pytest.raises(ValidationError, match="content_typical requires"):
+        ToolFilter(content_typical="most")
+    with pytest.raises(ValidationError, match="not both"):
+        ToolFilter(content_group="Portraits", content_group_filter=3)
+    with pytest.raises(ValidationError, match="blank"):
+        ToolFilter(content_group="   ")
 
 
 # --- User-chosen custom content groups (Decision 22) -------------------------------------
@@ -480,7 +486,7 @@ def test_custom_phrases_name_fallback_blend_and_mixed_modalities(tmp_path, monke
         "dark knight": _axis_vec(2),
     }
 
-    async def fake_encode_texts(phrases: list[str]) -> np.ndarray:
+    async def fake_encode_texts(phrases: list[str], *, on_cpu: bool = False) -> np.ndarray:
         return np.stack([phrase_map[p] for p in phrases])
 
     monkeypatch.setattr(clip_text, "encode_texts", fake_encode_texts)
@@ -523,7 +529,7 @@ def test_custom_zero_match_group_and_other_pinned_last_lowest_score_first(tmp_pa
         "axis ninety nine": _axis_vec(99),  # matches nothing
     }
 
-    async def fake_encode_texts(phrases: list[str]) -> np.ndarray:
+    async def fake_encode_texts(phrases: list[str], *, on_cpu: bool = False) -> np.ndarray:
         return np.stack([phrase_map[p] for p in phrases])
 
     monkeypatch.setattr(clip_text, "encode_texts", fake_encode_texts)
@@ -937,7 +943,7 @@ def test_custom_exclude_phrases_push_away_lookalikes_and_persist(tmp_path, monke
         "glasses": _axis_vec(1),
     }
 
-    async def fake_encode_texts(phrases: list[str]) -> np.ndarray:
+    async def fake_encode_texts(phrases: list[str], *, on_cpu: bool = False) -> np.ndarray:
         calls.append(list(phrases))
         return np.stack([phrase_map[p] for p in phrases])
 
@@ -1104,7 +1110,7 @@ def test_custom_exclude_phrases_edge_cases_and_validation(tmp_path, monkeypatch)
             monkeypatch.setattr(look_for_service, "clip_available", lambda: True)
             vec_map = {"magic": _axis_vec(0), "other": _axis_vec(1)}
 
-            async def fake_encode(phrases: list[str]) -> np.ndarray:
+            async def fake_encode(phrases: list[str], *, on_cpu: bool = False) -> np.ndarray:
                 return np.stack([vec_map[p] for p in phrases])
 
             monkeypatch.setattr(clip_text, "encode_texts", fake_encode)
@@ -1266,7 +1272,7 @@ def test_paused_groups_round_trip_and_skip_clip_encoding(tmp_path, monkeypatch):
             # Mixed: paused group has phrases, active group is example-only -> zero CLIP calls.
             monkeypatch.setattr(look_for_service, "clip_available", lambda: False)
 
-            async def fail_encode(_phrases):
+            async def fail_encode(_phrases, **_kw):
                 raise AssertionError("Paused group must not trigger CLIP text encoding")
 
             monkeypatch.setattr(clip_text, "encode_texts", fail_encode)
@@ -1534,4 +1540,52 @@ def test_independent_mode_overlap_invariance_stats_and_analyst(tmp_path):
             assert r_tiny.status_code == 200, r_tiny.text
             assert r_tiny.json()["live_grouped"] == 1
             assert not any(g["kind"] == "other" for g in r_tiny.json()["groups"])  # all matched
+    run(scenario())
+
+
+def test_group_custom_external_example_vecs_and_regroup_cpu_setting(tmp_path, monkeypatch):
+    """External `example_vecs` shape the prototype without entering candidate `ids` (used by
+    `search_visual` with `filter_number`), and `regroup_custom` forwards `clip_text_on_cpu`."""
+    from backend.ml import clip_text
+    from backend.services import content_grouping, look_for_service
+
+    # Pure-numpy check: 3 candidates on axes 0, 1, 2; external example "ext-0" on axis 0.
+    ids = ["c0", "c1", "c2"]
+    x = np.stack([_axis_vec(0), _axis_vec(1), _axis_vec(2)])
+    res = content_grouping.group_custom(
+        ids,
+        x.copy(),
+        [{"name": "Search", "phrases": [], "exclude_phrases": [], "example_image_ids": ["ext-0"]}],
+        {},
+        "balanced",
+        independent=True,
+        example_vecs={"ext-0": _axis_vec(0)},
+    )
+    members = res["groups"][0]["members"]
+    assert [m[0] for m in members] == ["c0"]
+    assert all(m[0] != "ext-0" for g in res["groups"] for m in g["members"])
+
+    # Service check: regroup_custom reads ThresholdSettings.clip_text_on_cpu and forwards on_cpu=True.
+    seen_on_cpu: list[bool] = []
+
+    async def fake_encode(phrases: list[str], *, on_cpu: bool = False) -> np.ndarray:
+        seen_on_cpu.append(on_cpu)
+        return np.stack([_axis_vec(0) for _ in phrases])
+
+    monkeypatch.setattr(look_for_service, "clip_available", lambda: True)
+    monkeypatch.setattr(clip_text, "encode_texts", fake_encode)
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = (await env.create_dataset("cpu-flag"))["id"]
+            await _seed(env, ds, (4, 4, 4))
+            await env.client.patch(f"{API}/settings/thresholds", json={"clip_text_on_cpu": True})
+            r = await env.client.post(f"{API}/content-groups/custom", json={
+                "dataset_id": ds,
+                "strictness": "balanced",
+                "groups": [{"name": "Alpha", "phrases": ["red"], "example_image_ids": []}],
+            })
+            assert r.status_code == 200, r.text
+            assert seen_on_cpu == [True]
+
     run(scenario())

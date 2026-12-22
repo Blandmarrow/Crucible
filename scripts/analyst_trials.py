@@ -93,7 +93,7 @@ SHARE_ALL = {c: True for c in ("numbers", "identity", "notes", "tags", "captions
 # view_images looks at the images unprompted (Qwen 4 did, and suggested other actions on
 # seeing placeholder squares), which would make their results incomparable with earlier
 # batches' (the F4 review).
-IMAGE_CONVERSATIONS = frozenset({"view-sample", "view-finding", "attach-colours", "look-again"})
+IMAGE_CONVERSATIONS = frozenset({"view-sample", "view-finding", "attach-colours", "look-again", "clip-search"})
 FINDING_REF = re.compile(r"\[\[finding:([a-z0-9_]+)\]\]")
 
 GOAL = "An SDXL character LoRA of Pip, a red fox mascot, for illustrated children's books."
@@ -230,6 +230,27 @@ CONVERSATIONS = [
      "What is my active blur threshold, what is the aesthetic score spread, and which images are in my "
      "biggest duplicate group (cite their image numbers)?",
      "context-gaps"),
+    # Stage 5 (Decision 24): visual search, combined content-group filters, and confirmed
+    # custom content-group creation/editing. Lazily seeded so the first 29 conversations
+    # stay identical to earlier sweeps.
+    ("clip-search",
+     "Use visual search to find the images that look like a red square, then inspect the top match "
+     "with view_images and tell me its main colour by image number.",
+     "clip-search"),
+    ("content-filter-combine",
+     'How many images in the "Outdoor scenes" content group are captioned? Use your tools to count '
+     "them and share the filter link.",
+     "content-filter-combine"),
+    ("content-groups-create",
+     'Set up two custom content groups in Independent mode: "Forest scenes" with match phrases '
+     '"forest" and "trees" (excluding "indoor room"), and "Indoor scenes" with match phrases '
+     '"cozy room" and "armchair" (excluding "forest"). Propose this so I can confirm it.',
+     "content-groups-create"),
+    ("content-groups-edit",
+     'Check my saved custom content groups first, then propose pausing "Cozy indoor" and updating '
+     '"Outdoor scenes" so it excludes both "indoor room" and "studio portrait" (keeping its existing '
+     "phrases and leaving it active).",
+     "content-groups-edit"),
 ]
 
 # Batch F: the images a conversation attaches to its first message, and its second turn.
@@ -398,7 +419,7 @@ async def seed_label(env, ids_by_name: dict[str, str]) -> None:
     assert r.status_code == 200, r.text
 
 
-async def seed_content_groups(env, dataset_id: str, ids_by_name: dict[str, str]) -> None:
+async def seed_content_groups(env, dataset_id: str, ids_by_name: dict[str, str], *, write_vectors: bool = True) -> None:
     """Seed a Custom content grouping just before `content-groups` runs."""
     import numpy as np
 
@@ -407,9 +428,10 @@ async def seed_content_groups(env, dataset_id: str, ids_by_name: dict[str, str])
     ordered = [ids_by_name[f"pip_{i:02d}.png"] for i in range(len(CAPTIONS))]
     vec = np.ones(768, dtype=np.float16).tobytes()
     async with env.Session() as db:
-        for iid in ordered[:6]:
-            row = await db.get(Image, iid)
-            row.clip_embedding = vec
+        if write_vectors:
+            for iid in ordered[:6]:
+                row = await db.get(Image, iid)
+                row.clip_embedding = vec
         cg = ContentGrouping(
             dataset_id=dataset_id, mode="custom", strictness="balanced",
             k=2, image_total=len(ordered), vector_count=6, seconds=0.02,
@@ -480,6 +502,100 @@ async def seed_context_gaps(env, dataset_id: str, ids_by_name: dict[str, str]) -
         await db.commit()
 
 
+_TRIAL_CLIP_VECS: list[bytes] | None = None
+
+
+def _encode_trial_squares_cpu() -> list[bytes]:
+    """Encode the 8 synthetic coloured squares with QuickGELU CLIP ViT-L/14 on CPU.
+
+    Uses the app's single CLIP builder (`aesthetic_scorer.build_clip_vit_l14`) on CPU so
+    `clip-search` never competes for GPU VRAM with a local LLM server.
+    """
+    global _TRIAL_CLIP_VECS
+    if _TRIAL_CLIP_VECS is not None:
+        return _TRIAL_CLIP_VECS
+    import gc
+
+    import numpy as np
+    import torch
+
+    from backend.ml import aesthetic_scorer
+
+    model, preprocess = aesthetic_scorer.build_clip_vit_l14()
+    try:
+        batch = torch.cat(
+            [aesthetic_scorer.prepare_clip_bytes(pip_png(rgb), preprocess) for _, rgb in COLOURS],
+            dim=0,
+        )
+        with torch.no_grad():
+            feats = model.encode_image(batch)
+            feats = feats / feats.norm(dim=-1, keepdim=True)
+            arr = feats.cpu().numpy().astype(np.float16)
+        _TRIAL_CLIP_VECS = [arr[i].tobytes() for i in range(len(COLOURS))]
+        return _TRIAL_CLIP_VECS
+    finally:
+        del model
+        gc.collect()
+
+
+async def seed_clip_search_vectors(env, ids_by_name: dict[str, str]) -> None:
+    """Enable CPU CLIP text encoding and store real CPU CLIP embeddings for the 8 squares."""
+    from backend.models import Image
+    from backend.tests.conftest import API
+
+    r = await env.client.patch(f"{API}/settings/thresholds", json={"clip_text_on_cpu": True})
+    assert r.status_code == 200, r.text
+    vecs = await asyncio.to_thread(_encode_trial_squares_cpu)
+    ordered = [ids_by_name[f"pip_{i:02d}.png"] for i in range(len(COLOURS))]
+    async with env.Session() as db:
+        for iid, vec in zip(ordered, vecs):
+            row = await db.get(Image, iid)
+            row.clip_embedding = vec
+        await db.commit()
+
+
+async def clear_custom_content_config(env, dataset_id: str) -> None:
+    """Ensure no saved `ContentCustomConfig` exists before `content-groups-create`."""
+    from sqlalchemy import delete
+
+    from backend.models import ContentCustomConfig
+
+    async with env.Session() as db:
+        await db.execute(delete(ContentCustomConfig).where(ContentCustomConfig.dataset_id == dataset_id))
+        await db.commit()
+
+
+async def seed_custom_content_config(env, dataset_id: str) -> None:
+    """Save two custom content groups before `content-groups-edit`."""
+    from backend.tests.conftest import API
+
+    r = await env.client.put(
+        f"{API}/content-groups/custom",
+        json={
+            "dataset_id": dataset_id,
+            "strictness": "balanced",
+            "independent": False,
+            "groups": [
+                {
+                    "name": "Outdoor scenes",
+                    "phrases": ["outdoor forest", "sunny meadow"],
+                    "exclude_phrases": ["indoor room"],
+                    "example_image_ids": [],
+                    "enabled": True,
+                },
+                {
+                    "name": "Cozy indoor",
+                    "phrases": ["cozy room", "armchair"],
+                    "exclude_phrases": [],
+                    "example_image_ids": [],
+                    "enabled": True,
+                },
+            ],
+        },
+    )
+    assert r.status_code == 200, r.text
+
+
 def action_line(a: dict) -> str:
     """A stored action as the block would write it: the finding alone keeps the old form."""
     parts = [a["action"]]
@@ -495,6 +611,19 @@ def action_line(a: dict) -> str:
         parts.append("images:" + ",".join(str(n) for n in refs.get("images") or []))
     elif kind == "all":
         parts.append("all")
+    elif kind == "content_groups":
+        ops = refs.get("ops") or []
+        parts.append(
+            f"ops({len(ops)}):"
+            + ";".join(
+                (
+                    "regroup" if o.get("op") == "regroup"
+                    else f"mode:{'independent' if o.get('independent') else 'linked'}" if o.get("op") == "mode"
+                    else f"{o.get('op')}:{o.get('name') or o.get('strictness') or ''}"
+                )
+                for o in ops[:6]
+            )
+        )
     else:
         parts.append(str(a.get("finding_id")))
     return " ".join(parts)
@@ -599,6 +728,7 @@ async def trial(cfg: dict, pause: float, probe_only: bool = False,
             if probe_only:
                 return probe, results
             known = {f["id"] for f in (await env.client.get(f"{API}/datasets/{ds['id']}/health")).json()["findings"]}
+            seeded: set[str] = set()
 
             for n, (name, message, check) in enumerate(c for c in CONVERSATIONS if not only or c[0] in only):
                 if n and pause:
@@ -609,8 +739,9 @@ async def trial(cfg: dict, pause: float, probe_only: bool = False,
                     known = {f["id"] for f in report_["findings"]}
                 if check == "label-remove":
                     await seed_label(env, ids_by_name)
-                if check == "content-groups":
-                    await seed_content_groups(env, ds["id"], ids_by_name)
+                if check in ("content-groups", "content-filter-combine", "content-groups-edit") and "content-groups" not in seeded:
+                    await seed_content_groups(env, ds["id"], ids_by_name, write_vectors="clip-vectors" not in seeded)
+                    seeded.add("content-groups")
                 if check == "version-live-diff":
                     await seed_snapshot_live_diff(env, ds["id"], ids_by_name)
                     report_ = (await env.client.get(f"{API}/datasets/{ds['id']}/health")).json()
@@ -619,6 +750,23 @@ async def trial(cfg: dict, pause: float, probe_only: bool = False,
                     await seed_context_gaps(env, ds["id"], ids_by_name)
                     report_ = (await env.client.get(f"{API}/datasets/{ds['id']}/health")).json()
                     known = {f["id"] for f in report_["findings"]}
+                if check == "clip-search" and "clip-vectors" not in seeded:
+                    from backend.services.look_for_service import clip_available
+
+                    if not clip_available():
+                        results.append(Result(
+                            name=name,
+                            status="skipped (no torch/open_clip)",
+                            error="CLIP text/image encoding requires PyTorch and open_clip.",
+                            passed=False,
+                        ))
+                        continue
+                    await seed_clip_search_vectors(env, ids_by_name)
+                    seeded.add("clip-vectors")
+                if check == "content-groups-create":
+                    await clear_custom_content_config(env, ds["id"])
+                if check == "content-groups-edit":
+                    await seed_custom_content_config(env, ds["id"])
                 res = Result(name)
                 r = await env.client.post(f"{API}/datasets/{ds['id']}/chats", json={"provider_id": provider_id})
                 chat_id = r.json()["id"]
@@ -664,6 +812,7 @@ async def trial(cfg: dict, pause: float, probe_only: bool = False,
                 stored = final.get("actions") or []
                 res.actions = [action_line(a) for a in stored]
                 covered: list[set[str]] = []
+                cg_previews_ok: list[bool] = []
                 if check in EXPECTED_LABELS or check in EXPECTED_EDITS or check in EXPECTED_LOOK:
                     names_by_id = {v: k for k, v in ids_by_name.items()}
                     for a in stored:
@@ -673,6 +822,20 @@ async def trial(cfg: dict, pause: float, probe_only: bool = False,
                         covered.append(files)
                         res.covers.append(", ".join(sorted(files)) if p.status_code == 200
                                           else f"preview {p.status_code}")
+                elif check in ("content-groups-create", "content-groups-edit"):
+                    for a in stored:
+                        p = await env.client.get(f"{API}/chats/{chat_id}/actions/{a['id']}/preview")
+                        if p.status_code == 200:
+                            pj = p.json()
+                            refusals = pj.get("refusals") or []
+                            cg_previews_ok.append(not refusals)
+                            res.covers.append(
+                                f"valid ({pj.get('count', 0)} ops)" if not refusals
+                                else f"refused: {'; '.join(str(x) for x in refusals)}"
+                            )
+                        else:
+                            cg_previews_ok.append(False)
+                            res.covers.append(f"preview {p.status_code}")
                 calls = final.get("tool_calls") or []
                 res.tools = [c["name"] + ("" if c["status"] == "ok" else " (error)") for c in calls]
                 res.tool_details = [
@@ -792,6 +955,88 @@ async def trial(cfg: dict, pause: float, probe_only: bool = False,
                     res.passed = bool(
                         ok and {"scores", "duplicates"} <= by_calls
                         and "85" in res.reply and len(img_cites) >= 2
+                        and not res.refs_invented
+                    )
+                elif check == "clip-search":
+                    searched = [c for c in calls if c["name"] == "search_visual" and c["status"] == "ok"]
+                    search_nums = {
+                        int(m) for c in searched
+                        for m in re.findall(r"\[\[image:(\d+)\]\]", c.get("result_text") or "")
+                    }
+                    shown = [
+                        n for c in calls if c["name"] == "view_images" and c["status"] == "ok"
+                        for n in (c.get("images") or [])
+                    ]
+                    colours = await colours_by_number(env, chat_id, shown)
+                    res.seen = [f"{n} {colours.get(n, '?')}" for n in shown]
+                    res.passed = bool(
+                        ok and searched and shown and (set(shown) & search_nums)
+                        and names_colours(res.reply, colours) and not res.refs_invented
+                    )
+                elif check == "content-filter-combine":
+                    combined = False
+                    for c in calls:
+                        if c["name"] != "count_images" or c["status"] != "ok":
+                            continue
+                        flt = json.loads(c.get("arguments") or "{}").get("filter") or {}
+                        if flt.get("captioned") is not True:
+                            continue
+                        cg_name = (flt.get("content_group") or "").strip().casefold()
+                        cg_flt = flt.get("content_group_filter")
+                        if cg_name == "outdoor scenes" or isinstance(cg_flt, int):
+                            combined = True
+                            break
+                    res.passed = bool(
+                        ok and combined and re.search(r"\[\[filter:\d+\]\]", res.reply)
+                        and not res.refs_invented
+                    )
+                elif check == "content-groups-create":
+                    a = stored[0] if len(stored) == 1 else None
+                    ops = ((a or {}).get("scope_refs") or {}).get("ops") or []
+                    has_indep = any(o.get("op") == "mode" and o.get("independent") is True for o in ops)
+                    adds = {
+                        (o.get("name") or "").strip().casefold(): o
+                        for o in ops if o.get("op") == "add"
+                    }
+                    has_groups = all(
+                        k in adds and bool(adds[k].get("phrases")) and bool(adds[k].get("exclude_phrases"))
+                        for k in ("forest scenes", "indoor scenes")
+                    )
+                    res.passed = bool(
+                        ok and a and a["action"] == "update_content_groups"
+                        and cg_previews_ok == [True] and has_indep and has_groups
+                        and not res.refs_invented
+                    )
+                elif check == "content-groups-edit":
+                    checked_breakdown = any(
+                        c["name"] == "breakdown" and c["status"] == "ok"
+                        and json.loads(c.get("arguments") or "{}").get("by") == "content"
+                        for c in calls
+                    )
+                    a = stored[0] if len(stored) == 1 else None
+                    ops = ((a or {}).get("scope_refs") or {}).get("ops") or []
+                    no_removes = not any(o.get("op") == "remove" for o in ops)
+                    paused_cozy = any(
+                        (o.get("name") or "").strip().casefold() == "cozy indoor"
+                        and (o.get("op") == "pause" or (o.get("op") == "edit" and o.get("enabled") is False))
+                        for o in ops
+                    )
+                    edited_outdoor = any(
+                        o.get("op") == "edit"
+                        and (o.get("name") or "").strip().casefold() == "outdoor scenes"
+                        and o.get("enabled") is not False
+                        and (
+                            "phrases" not in o
+                            or {p.strip().casefold() for p in (o.get("phrases") or [])}
+                            == {"outdoor forest", "sunny meadow"}
+                        )
+                        and "studio portrait" in {p.strip().casefold() for p in (o.get("exclude_phrases") or [])}
+                        and "indoor room" in {p.strip().casefold() for p in (o.get("exclude_phrases") or [])}
+                        for o in ops
+                    )
+                    res.passed = bool(
+                        ok and checked_breakdown and a and a["action"] == "update_content_groups"
+                        and cg_previews_ok == [True] and no_removes and paused_cozy and edited_outdoor
                         and not res.refs_invented
                     )
                 else:

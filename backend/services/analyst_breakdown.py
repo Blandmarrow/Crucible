@@ -9,7 +9,7 @@ as `numbers`, and any name in its own category (a subfolder, video file name or 
 member file name under `file_names`, a label or class under `tags`, custom content groups or
 gallery/other-chat look-for phrases under `identity`), left out and counted when that is off.
 `summary_line` is the one line the context carries, so a model knows a breakdown is worth
-calling. See docs/dev/analyst/tool-registry.md.
+calling. See docs/dev/analyst/tool-catalog.md.
 """
 from datetime import datetime
 
@@ -138,13 +138,36 @@ def _fmt_score(value: float) -> str:
     return f"{value:.4g}"
 
 
+def _format_custom_detail(g: dict) -> str:
+    parts: list[str] = []
+    phrases = g.get("phrases") or []
+    excludes = g.get("exclude_phrases") or []
+    ex_count = int(g.get("example_count") or 0)
+    if phrases:
+        parts.append("phrases: " + "; ".join(phrases))
+    if excludes:
+        parts.append("exclude: " + "; ".join(excludes))
+    if ex_count:
+        parts.append(_n(ex_count, "example"))
+    if not parts:
+        parts.append("uses group name as phrase")
+    return " | ".join(parts)
+
+
+def _format_custom_spec(g: dict) -> str:
+    raw_name = g.get("name") or "(unnamed)"
+    name = raw_name[:60] + ("…" if len(raw_name) > 60 else "")
+    paused = " [paused]" if not g.get("enabled", True) else ""
+    return f"{name}{paused} — {_format_custom_detail(g)}"
+
+
 async def breakdown(
     db: AsyncSession, ds: Dataset, by: str, limit: int, *, chat_id: str | None = None,
 ) -> list[ContextItem]:
     in_ds = Image.dataset_id == ds.id
     total = await _count(db, ds)
     items = [ContextItem("numbers", f"Images in the dataset: {total}, those under rejects/ included.", own=True)]
-    if not total and by not in ("video_frames", "look_for"):
+    if not total and by not in ("video_frames", "look_for", "content"):
         return items
 
     if by == "subfolder":
@@ -303,13 +326,27 @@ async def breakdown(
 
         info = await content_groups_service.summary_for_analyst(db, ds.id)
         grouping = info["grouping"]
+        saved_custom = info.get("saved_custom")
         with_vec = info["with_vector"]
         img_total = info["image_total"]
         if grouping is None:
             items.append(ContextItem("numbers", (
                 f"No content grouping exists yet ({with_vec} of {img_total} images have CLIP vectors). "
-                "Tools are read-only; the user can create Auto or Custom content groups on the Health or "
-                "Gallery page."), own=True))
+                "Auto or Custom content groups can be created on the Health or Gallery page, or "
+                "proposed via a crucible-content-groups action when Identity is shared."), own=True))
+            if saved_custom:
+                sg_all = saved_custom["groups"]
+                enabled_n = sum(1 for sg in sg_all if sg.get("enabled", True))
+                paused_n = len(sg_all) - enabled_n
+                mode_str = "independent" if saved_custom.get("independent") else "linked"
+                items.append(ContextItem("numbers", (
+                    f"Saved custom group draft: {_n(enabled_n, 'enabled group')}, "
+                    f"{_n(paused_n, 'paused group')} (mode: {mode_str}, cutoff: {saved_custom['strictness']})."),
+                    own=True))
+                for sg in sg_all[:limit]:
+                    items.append(ContextItem("identity", _format_custom_spec(sg), prefix="Saved group: "))
+                if len(sg_all) > limit:
+                    items.append(ContextItem("numbers", f"{len(sg_all) - limit} more saved custom groups.", own=True))
             return items
 
         mode = grouping.mode or "auto"
@@ -346,8 +383,10 @@ async def breakdown(
             f"{_n(len(groups), 'group')}{stale_text}."), own=True))
         if chat_id:
             items.append(ContextItem("numbers", (
-                "Each group has a [[filter:N]] link; cite it in your reply or pass filter_number=N to "
-                "sample_captions or view_images to inspect it."), own=True))
+                "Each group has a [[filter:N]] link; cite it in your reply, pass filter_number=N to "
+                "sample_captions or view_images (ordered by typicality), or combine it with other filters "
+                "using content_group or content_group_filter=N (and optional content_typical) in "
+                "count_images / sample_captions."), own=True))
 
         shown = groups[:limit]
         rest = groups[limit:]
@@ -367,6 +406,10 @@ async def breakdown(
                     "numbers", counts_text, own=True,
                     label=gname, label_category="identity",
                     prefix=f"Group {g['index'] + 1} · ",
+                ))
+                items.append(ContextItem(
+                    "identity", _format_custom_detail(g),
+                    prefix=f"Group {g['index'] + 1} definition: ",
                 ))
             elif gname:
                 cat = "tags" if g["category"] == "Tags" else "captions"
@@ -388,6 +431,37 @@ async def breakdown(
                 rest_msg,
                 own=True,
             ))
+
+        if saved_custom:
+            sg_all = saved_custom["groups"]
+            enabled_n = sum(1 for sg in sg_all if sg.get("enabled", True))
+            paused = [sg for sg in sg_all if not sg.get("enabled", True)]
+            mode_str = "independent" if saved_custom.get("independent") else "linked"
+            if mode == "auto":
+                items.append(ContextItem("numbers", (
+                    f"Saved custom group config (inactive while Auto is active): {_n(enabled_n, 'enabled group')}, "
+                    f"{_n(len(paused), 'paused group')} (mode: {mode_str}, cutoff: {saved_custom['strictness']})."),
+                    own=True))
+                for sg in sg_all[:limit]:
+                    items.append(ContextItem("identity", _format_custom_spec(sg), prefix="Saved custom group: "))
+                if len(sg_all) > limit:
+                    items.append(ContextItem("numbers", f"{len(sg_all) - limit} more saved custom groups.", own=True))
+            elif saved_custom.get("has_unapplied_edits"):
+                items.append(ContextItem("numbers", (
+                    f"Saved custom group config has unapplied edits since the last regroup "
+                    f"({_n(enabled_n, 'enabled group')}, {_n(len(paused), 'paused group')}; "
+                    f"mode: {mode_str}, cutoff: {saved_custom['strictness']}):"), own=True))
+                for sg in sg_all[:limit]:
+                    items.append(ContextItem("identity", _format_custom_spec(sg), prefix="Saved group: "))
+                if len(sg_all) > limit:
+                    items.append(ContextItem("numbers", f"{len(sg_all) - limit} more saved custom groups.", own=True))
+            elif paused:
+                items.append(ContextItem("numbers", (
+                    f"Saved custom group config also has {_n(len(paused), 'paused group')}:"), own=True))
+                for sg in paused[:limit]:
+                    items.append(ContextItem("identity", _format_custom_spec(sg), prefix="Paused saved group: "))
+                if len(paused) > limit:
+                    items.append(ContextItem("numbers", f"{len(paused) - limit} more paused custom groups.", own=True))
         return items
 
     if by == "look_for":

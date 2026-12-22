@@ -15,15 +15,19 @@ custom groups over stored CLIP vectors, for both the Gallery filter and Health o
 - **The filter** (`group_filter`) emits an uncorrelated `Image.id IN (SELECT ...)` when
   `dataset_id` is passed (falling back to a correlated `EXISTS` otherwise), tied to the
   image's dataset as look-for's is, with the Typical quarters cut from the stored size and ranks.
-- **Chat access (Decision 23)**: both Auto and Custom groupings are exposed to the analyst
-  via `breakdown(by="content")`, a compact `numbers`-only base-context cue, and user-attached
-  gallery filters (framed as CLIP-estimated, with Health findings still off). `ToolFilter`
-  still refuses raw group keys so models use `[[filter:N]]`.
+- **Chat access (Decisions 23 and 24)**: both Auto and Custom groupings (plus saved/paused
+  custom definitions under `identity` privacy) are readable by the analyst via
+  `breakdown(by="content")`, a compact `numbers`-only base-context cue, `ToolFilter`
+  content-group filtering, read-only `search_visual` queries, and user-attached gallery
+  filters (framed as CLIP-estimated, with Health findings still off).
 
 See docs/dev/analyst/content-groups.md.
 """
 import asyncio
+import contextlib
+import logging
 import time
+from dataclasses import dataclass
 from datetime import datetime, timezone
 
 import numpy as np
@@ -59,6 +63,8 @@ from backend.schemas.content_groups import (
 )
 from backend.services import content_grouping, look_for_service
 from backend.services.dataset_service import STATS_SCAN_INDEX
+
+logger = logging.getLogger(__name__)
 from backend.utils import sql_subtree
 
 PAGE_SIZE = 2000
@@ -73,6 +79,15 @@ _HAS_VECTOR = and_(Image.clip_embedding.is_not(None),
 # One regroup per dataset at a time in this process; the unique index on
 # `content_groupings.dataset_id` is the backstop.
 _locks: dict[str, asyncio.Lock] = {}
+
+
+def dataset_lock(dataset_id: str) -> asyncio.Lock:
+    """Per-dataset lock serializing custom-config writes and regroups in this process."""
+    return _locks.setdefault(dataset_id, asyncio.Lock())
+
+
+def _lock_ctx(dataset_id: str, locked: bool):
+    return contextlib.nullcontext() if locked else dataset_lock(dataset_id)
 
 
 def _now() -> datetime:
@@ -236,12 +251,11 @@ async def _write_grouping(
             ])
 
 
-async def regroup(db: AsyncSession, dataset_id: str) -> ContentSummaryOut:
+async def regroup(db: AsyncSession, dataset_id: str, *, _locked: bool = False) -> ContentSummaryOut:
     """Auto-group the dataset's images afresh, replacing its grouping (never touches saved
     custom config). A 409 under `MIN_VECTORS` vectors leaves any old grouping as it was."""
     await _require_dataset(db, dataset_id)
-    lock = _locks.setdefault(dataset_id, asyncio.Lock())
-    async with lock:
+    async with _lock_ctx(dataset_id, _locked):
         ids, blobs, captions, total = await _read_vectors(db, dataset_id)
         if len(ids) < content_grouping.MIN_VECTORS:
             raise HTTPException(status_code=409, detail=(
@@ -296,10 +310,14 @@ async def _refuse_foreign_examples(db: AsyncSession, dataset_id: str, groups: li
     all_ids = list(dict.fromkeys(eid for g in groups for eid in (g.get("example_image_ids") or [])))
     if not all_ids:
         return
-    rows = (await db.execute(
-        select(Image.dataset_id).where(Image.id.in_(all_ids))
-    )).scalars().all()
-    foreign = sum(1 for ds_id in rows if ds_id != dataset_id)
+    from backend.utils import chunked
+
+    foreign = 0
+    for batch in chunked(all_ids, 900):
+        rows = (await db.execute(
+            select(Image.dataset_id).where(Image.id.in_(batch))
+        )).scalars().all()
+        foreign += sum(1 for ds_id in rows if ds_id != dataset_id)
     if foreign:
         raise HTTPException(status_code=400, detail=(
             f"{foreign} example {'image belongs' if foreign == 1 else 'images belong'} to another "
@@ -314,7 +332,9 @@ async def _upsert_custom_config(
     independent: bool = False,
 ) -> ContentCustomConfig:
     cfg = (await db.execute(
-        select(ContentCustomConfig).where(ContentCustomConfig.dataset_id == dataset_id)
+        select(ContentCustomConfig)
+        .where(ContentCustomConfig.dataset_id == dataset_id)
+        .execution_options(populate_existing=True)
     )).scalar_one_or_none()
     payload = [
         {
@@ -381,14 +401,15 @@ async def get_custom_config(db: AsyncSession, dataset_id: str) -> ContentCustomC
     )
 
 
-async def save_custom_config(db: AsyncSession, body: ContentCustomConfigIn) -> ContentCustomConfigOut:
+async def save_custom_config(
+    db: AsyncSession, body: ContentCustomConfigIn, *, _locked: bool = False
+) -> ContentCustomConfigOut:
     await _require_dataset(db, body.dataset_id)
     enabled_count = sum(1 for g in body.groups if g.enabled)
     strictness = _resolve_strictness(enabled_count, body.strictness, body.independent)
     groups_dicts = [g.model_dump() for g in body.groups]
     await _refuse_foreign_examples(db, body.dataset_id, groups_dicts)
-    lock = _locks.setdefault(body.dataset_id, asyncio.Lock())
-    async with lock:
+    async with _lock_ctx(body.dataset_id, _locked):
         await _upsert_custom_config(
             db, body.dataset_id, groups_dicts, strictness, independent=body.independent
         )
@@ -406,12 +427,11 @@ async def save_custom_config(db: AsyncSession, body: ContentCustomConfigIn) -> C
 
 
 async def clear_grouping(
-    db: AsyncSession, dataset_id: str, *, clear_saved: bool = False
+    db: AsyncSession, dataset_id: str, *, clear_saved: bool = False, _locked: bool = False
 ) -> ContentSummaryOut:
     """Delete the dataset's active grouping (and optionally its saved custom config)."""
     await _require_dataset(db, dataset_id)
-    lock = _locks.setdefault(dataset_id, asyncio.Lock())
-    async with lock:
+    async with _lock_ctx(dataset_id, _locked):
         await db.execute(delete(ContentGrouping).where(ContentGrouping.dataset_id == dataset_id))
         if clear_saved:
             await db.execute(
@@ -421,20 +441,47 @@ async def clear_grouping(
     return await summary(db, dataset_id)
 
 
-async def regroup_custom(db: AsyncSession, body: ContentCustomRunRequest) -> ContentSummaryOut:
+async def delete_custom_config(
+    db: AsyncSession, dataset_id: str, *, clear_active_custom: bool = False, _locked: bool = False
+) -> None:
+    """Delete only the dataset's saved `content_custom_configs` row (optionally clearing an
+    active custom grouping, while leaving any active Auto grouping untouched)."""
+    await _require_dataset(db, dataset_id)
+    async with _lock_ctx(dataset_id, _locked):
+        await db.execute(
+            delete(ContentCustomConfig).where(ContentCustomConfig.dataset_id == dataset_id)
+        )
+        if clear_active_custom:
+            await db.execute(
+                delete(ContentGrouping).where(
+                    ContentGrouping.dataset_id == dataset_id,
+                    ContentGrouping.mode == "custom",
+                )
+            )
+        await db.commit()
+
+
+async def regroup_custom(
+    db: AsyncSession,
+    body: ContentCustomRunRequest,
+    *,
+    _locked: bool = False,
+    _save_config: bool = True,
+) -> ContentSummaryOut:
     """Group the dataset's images into user-chosen custom groups (+ optional Other).
 
-    If `body.groups` is provided (or a new strictness / independent flag), that config is
-    saved and committed **before** anything fallible runs, so a 409 (no vectors) or 503
-    (CLIP unavailable or failing) still keeps the user's edits; the error says so.
+    If `body.groups` is provided (or a new strictness / independent flag) and `_save_config`
+    is True, that config is saved and committed **before** anything fallible runs, so a 409
+    (no vectors) or 503 (CLIP unavailable or failing) still keeps the user's edits; the error
+    says so. Pass `_save_config=False` (used by analyst Undo) to run an explicit grouping
+    definition without modifying `content_custom_configs`.
     Otherwise uses the dataset's saved `content_custom_configs` row. Paused groups
     (`enabled=False`) stay saved but are excluded from scoring and CLIP text encoding.
     Example-only runs never load CLIP; phrase runs encode all unique phrases in one batched
     GPU call before touching the grouping, so a failure leaves the old grouping as it was.
     """
     await _require_dataset(db, body.dataset_id)
-    lock = _locks.setdefault(body.dataset_id, asyncio.Lock())
-    async with lock:
+    async with _lock_ctx(body.dataset_id, _locked):
         save_config = False
         if body.groups is not None:
             specs = [g.model_dump() for g in body.groups]
@@ -442,7 +489,9 @@ async def regroup_custom(db: AsyncSession, body: ContentCustomRunRequest) -> Con
                 independent = bool(body.independent)
             else:
                 existing_cfg = (await db.execute(
-                    select(ContentCustomConfig).where(ContentCustomConfig.dataset_id == body.dataset_id)
+                    select(ContentCustomConfig)
+                    .where(ContentCustomConfig.dataset_id == body.dataset_id)
+                    .execution_options(populate_existing=True)
                 )).scalar_one_or_none()
                 independent = bool(existing_cfg.independent) if existing_cfg is not None else False
             active_specs = [s for s in specs if s.get("enabled", True)]
@@ -453,10 +502,12 @@ async def regroup_custom(db: AsyncSession, body: ContentCustomRunRequest) -> Con
                 )
             strictness = _resolve_strictness(len(active_specs), body.strictness, independent)
             await _refuse_foreign_examples(db, body.dataset_id, specs)
-            save_config = True
+            save_config = _save_config
         else:
             cfg = (await db.execute(
-                select(ContentCustomConfig).where(ContentCustomConfig.dataset_id == body.dataset_id)
+                select(ContentCustomConfig)
+                .where(ContentCustomConfig.dataset_id == body.dataset_id)
+                .execution_options(populate_existing=True)
             )).scalar_one_or_none()
             if cfg is None or not cfg.groups:
                 raise HTTPException(
@@ -473,8 +524,9 @@ async def regroup_custom(db: AsyncSession, body: ContentCustomRunRequest) -> Con
             independent = bool(cfg.independent) if body.independent is None else bool(body.independent)
             requested = body.strictness or cfg.strictness
             strictness = _resolve_strictness(len(active_specs), requested, independent)
-            if (body.strictness is not None and body.strictness != cfg.strictness) or (
-                body.independent is not None and bool(body.independent) != bool(cfg.independent)
+            if _save_config and (
+                (body.strictness is not None and body.strictness != cfg.strictness)
+                or (body.independent is not None and bool(body.independent) != bool(cfg.independent))
             ):
                 save_config = True
 
@@ -508,8 +560,11 @@ async def regroup_custom(db: AsyncSession, body: ContentCustomRunRequest) -> Con
                         f"You can still group using example images alone.{saved_note}"
                     ),
                 )
+            from backend.services.threshold_service import get_thresholds
+
+            on_cpu = bool((await get_thresholds(db)).clip_text_on_cpu)
             try:
-                encoded = await clip_text.encode_texts(unique_phrases)
+                encoded = await clip_text.encode_texts(unique_phrases, on_cpu=on_cpu)
             except Exception as exc:
                 raise HTTPException(
                     status_code=503,
@@ -689,15 +744,69 @@ async def _grouping_stats(
     return int(total), int(with_vector), grouping, groups, live_sizes, changed, live_total
 
 
+async def _saved_config_has_unapplied_edits(
+    db: AsyncSession,
+    dataset_id: str,
+    saved_groups: list[dict],
+    saved_strict: str,
+    saved_independent: bool,
+    grouping: ContentGrouping | None,
+    active_groups: list[dict],
+) -> bool:
+    if grouping is None or (grouping.mode or "auto") != "custom":
+        return False
+    saved_enabled = [sg for sg in saved_groups if sg.get("enabled", True)]
+    active_custom = [g for g in active_groups if g.get("kind") == "custom"]
+    if saved_independent != bool(getattr(grouping, "independent", False)):
+        return True
+    active_strict = grouping.strictness if grouping.strictness in content_grouping.STRICTNESS_VALUES else "loose"
+    if saved_strict != active_strict:
+        return True
+    if len(saved_enabled) != len(active_custom):
+        return True
+    extra_example_ids: set[str] = set()
+    for sg, ag in zip(saved_enabled, active_custom):
+        ag_ex = list(ag.get("example_image_ids") or [])
+        sg_ex = list(sg.get("example_image_ids") or [])
+        sg_phrases = tuple(sg["phrases"]) if (sg["phrases"] or ag_ex) else (sg["name"],)
+        if (
+            sg["name"] != (ag.get("name") or "")
+            or sg_phrases != tuple(ag.get("phrases") or ())
+            or tuple(sg["exclude_phrases"]) != tuple(ag.get("exclude_phrases") or ())
+        ):
+            return True
+        ag_ex_set = set(ag_ex)
+        sg_ex_set = set(sg_ex)
+        # An active example was removed or swapped out of the saved config.
+        if not ag_ex_set <= sg_ex_set:
+            return True
+        extra_example_ids |= (sg_ex_set - ag_ex_set)
+    if extra_example_ids:
+        # Saved examples absent from active `ContentGroup.example_image_ids` are unapplied
+        # edits only when at least one of them belongs to this dataset and has a finite vector
+        # (vectorless/missing saved examples were intentionally skipped by resolve_custom_specs).
+        from backend.utils import chunked
+
+        for batch in chunked(list(extra_example_ids), 900):
+            rows = (await db.execute(
+                select(Image.id, Image.dataset_id, Image.clip_embedding)
+                .where(Image.id.in_(batch))
+            )).all()
+            if any(r[1] == dataset_id and _is_finite_blob(r[2]) for r in rows):
+                return True
+    return False
+
+
 async def summary_for_analyst(db: AsyncSession, dataset_id: str) -> dict:
     """Lightweight grouping summary for the analyst (`breakdown(by="content")` and
-    `summary_line`): coverage, active grouping metadata, staleness, and per-group live
-    counts/shares without running the `2 * k` `_ends()` thumbnail queries or custom
-    config / example lookups."""
+    `summary_line`): coverage, active grouping metadata, staleness, per-group live
+    counts/shares with custom definitions, and any saved `ContentCustomConfig` draft,
+    without running the `2 * k` `_ends()` thumbnail queries or full example-state lookups."""
     total, with_vector, grouping, groups, live_sizes, changed, live_total = await _grouping_stats(db, dataset_id)
     group_rows = []
     for g in groups:
         n = live_sizes.get(g.id, 0)
+        ex_ids = list(g.example_image_ids or [])
         group_rows.append({
             "id": g.id,
             "index": g.index,
@@ -707,13 +816,54 @@ async def summary_for_analyst(db: AsyncSession, dataset_id: str) -> dict:
             "size": g.size,
             "live_size": n,
             "share": round(n / live_total, 4) if live_total else 0.0,
+            "phrases": list(g.phrases or []),
+            "exclude_phrases": list(g.exclude_phrases or []),
+            "example_image_ids": ex_ids,
+            "example_count": len(ex_ids),
         })
+    cfg = (await db.execute(
+        select(ContentCustomConfig).where(ContentCustomConfig.dataset_id == dataset_id)
+    )).scalar_one_or_none()
+    saved_custom: dict | None = None
+    if cfg is not None and cfg.groups:
+        saved_groups = []
+        for raw in cfg.groups:
+            if not isinstance(raw, dict):
+                continue
+            ex_ids = [str(eid).strip() for eid in (raw.get("example_image_ids") or []) if str(eid).strip()]
+            saved_groups.append({
+                "name": str(raw.get("name") or "").strip(),
+                "phrases": [s for p in (raw.get("phrases") or []) if (s := str(p).strip())],
+                "exclude_phrases": [s for p in (raw.get("exclude_phrases") or []) if (s := str(p).strip())],
+                "example_image_ids": ex_ids,
+                "example_count": len(ex_ids),
+                "enabled": bool(raw.get("enabled", True)),
+            })
+        if saved_groups:
+            saved_ind = bool(cfg.independent)
+            enabled_count = sum(1 for sg in saved_groups if sg["enabled"])
+            saved_strict = (
+                cfg.strictness if cfg.strictness in content_grouping.STRICTNESS_VALUES else "loose"
+            )
+            if (saved_ind or enabled_count == 1) and saved_strict == "off":
+                saved_strict = "balanced"
+            has_unapplied = await _saved_config_has_unapplied_edits(
+                db, dataset_id, saved_groups, saved_strict, saved_ind, grouping, group_rows,
+            )
+            saved_custom = {
+                "strictness": saved_strict,
+                "independent": saved_ind,
+                "updated_at": cfg.updated_at,
+                "has_unapplied_edits": has_unapplied,
+                "groups": saved_groups,
+            }
     return {
         "image_total": total,
         "with_vector": with_vector,
         "grouping": grouping,
         "changed": changed,
         "groups": group_rows,
+        "saved_custom": saved_custom,
     }
 
 
@@ -837,4 +987,192 @@ def rank_subquery(group_id: str):
         select(ContentGroupMember.rank)
         .where(ContentGroupMember.group_id == group_id, ContentGroupMember.image_id == Image.id)
         .scalar_subquery()
+    )
+
+
+# ── Read-only visual search (Decision 24, Stage 3) ────────────────────────────
+
+
+@dataclass(frozen=True)
+class VisualSearchResult:
+    total_candidates: int
+    with_vector: int
+    strictness: str
+    matches: list[tuple[str, float]]       # (image_id, z_score), descending
+    skipped_example_ids: list[str]         # resolved IDs lacking valid CLIP vectors
+    error: str | None = None
+
+
+def _compute_visual_search(
+    ids: list[str],
+    blobs: list[bytes],
+    spec: dict,
+    phrase_vecs: dict[str, np.ndarray],
+    example_vecs: dict[str, np.ndarray],
+    strictness: str,
+) -> dict:
+    x = _decode_blobs(blobs)
+    return content_grouping.group_custom(
+        ids, x, [spec], phrase_vecs, strictness,
+        independent=True,
+        example_vecs=example_vecs or None,
+    )
+
+
+async def _read_filtered_vectors(db: AsyncSession, filter_params) -> tuple[list[str], list[bytes], int]:
+    """Stream `(id, clip_embedding)` for a filtered candidate subset without pinning
+    `STATS_SCAN_INDEX` (the filter may join Dataset or use a selective index)."""
+    from backend.routers.images import _apply_image_filters
+
+    q = _apply_image_filters(select(Image.id, Image.clip_embedding), filter_params)
+    stream = await db.stream(q.execution_options(yield_per=PAGE_SIZE))
+    rows: list[tuple[str, bytes]] = []
+    total = 0
+    try:
+        async for partition in stream.partitions(PAGE_SIZE):
+            for img_id, blob in partition:
+                total += 1
+                if _is_finite_blob(blob):
+                    rows.append((img_id, blob))
+    finally:
+        await stream.close()
+    rows.sort(key=lambda r: r[0])
+    ids = [r[0] for r in rows]
+    blobs = [r[1] for r in rows]
+    return ids, blobs, total
+
+
+async def search_visual(
+    db: AsyncSession,
+    dataset_id: str,
+    *,
+    phrases: list[str],
+    exclude_phrases: list[str],
+    example_image_ids: list[str],
+    strictness: str = "balanced",
+    filter_params=None,
+    on_cpu: bool = False,
+) -> VisualSearchResult:
+    """Read-only in-memory CLIP visual search over stored vectors (`independent=True`,
+    single query group). Never acquires `_locks` or writes to `content_custom_configs`
+    or `content_groupings`.
+
+    Returns a `VisualSearchResult` with `error` set for user-facing failure cases (0
+    vectors, missing CLIP for phrase queries, or no valid example vectors with no phrases)
+    rather than raising HTTP exceptions.
+    """
+    if filter_params is not None:
+        ids, blobs, total = await _read_filtered_vectors(db, filter_params)
+    else:
+        ids, blobs, _, total = await _read_vectors(db, dataset_id, include_captions=False)
+
+    if total == 0:
+        return VisualSearchResult(
+            total_candidates=0,
+            with_vector=0,
+            strictness=strictness,
+            matches=[],
+            skipped_example_ids=[],
+            error=(
+                "No images match that filter."
+                if filter_params is not None
+                else "This dataset has no images yet."
+            ),
+        )
+
+    if len(ids) < content_grouping.MIN_CUSTOM_VECTORS:
+        scope_text = "matching that filter" if filter_params is not None else "in this dataset"
+        return VisualSearchResult(
+            total_candidates=total,
+            with_vector=0,
+            strictness=strictness,
+            matches=[],
+            skipped_example_ids=[],
+            error=(
+                f"None of the {total} images {scope_text} have a stored CLIP vector yet. "
+                "The Quality page's CLIP embeddings check computes them."
+            ),
+        )
+
+    cand_set = set(ids)
+    dedup_examples = list(dict.fromkeys(example_image_ids))
+    external_ids = [eid for eid in dedup_examples if eid not in cand_set]
+    example_vecs: dict[str, np.ndarray] = {}
+    valid_examples: list[str] = [eid for eid in dedup_examples if eid in cand_set]
+    skipped_example_ids: list[str] = []
+
+    if external_ids:
+        ext_rows = (await db.execute(
+            select(Image.id, Image.dataset_id, Image.clip_embedding).where(Image.id.in_(external_ids))
+        )).all()
+        by_id = {r[0]: (r[1], r[2]) for r in ext_rows}
+        for eid in external_ids:
+            rec = by_id.get(eid)
+            if rec is not None and rec[0] == dataset_id and _is_finite_blob(rec[1]):
+                vec = np.frombuffer(rec[1], dtype=np.float16).astype(np.float32)
+                example_vecs[eid] = vec
+                valid_examples.append(eid)
+            else:
+                skipped_example_ids.append(eid)
+
+    if not phrases and not valid_examples:
+        return VisualSearchResult(
+            total_candidates=total,
+            with_vector=len(ids),
+            strictness=strictness,
+            matches=[],
+            skipped_example_ids=skipped_example_ids,
+            error=(
+                "None of the provided example images have stored CLIP vectors, and no search "
+                "phrases were given. Compute CLIP embeddings on Quality or provide phrases."
+            ),
+        )
+
+    unique_phrases = list(dict.fromkeys([*phrases, *exclude_phrases]))
+    phrase_vecs: dict[str, np.ndarray] = {}
+    if unique_phrases:
+        if not look_for_service.clip_available():
+            return VisualSearchResult(
+                total_candidates=total,
+                with_vector=len(ids),
+                strictness=strictness,
+                matches=[],
+                skipped_example_ids=skipped_example_ids,
+                error=(
+                    "CLIP text encoding requires PyTorch and open_clip, which are not installed "
+                    "on this server. Example-image-only searches still work without CLIP."
+                ),
+            )
+        try:
+            encoded = await clip_text.encode_texts(unique_phrases, on_cpu=on_cpu)
+        except Exception as exc:  # noqa: BLE001 — logged locally, never leak raw paths to LLM
+            logger.warning("Visual search: failed to encode CLIP phrases", exc_info=True)
+            return VisualSearchResult(
+                total_candidates=total,
+                with_vector=len(ids),
+                strictness=strictness,
+                matches=[],
+                skipped_example_ids=skipped_example_ids,
+                error=f"Failed to encode CLIP search phrases ({type(exc).__name__}); see the Crucible log.",
+            )
+        phrase_vecs = {p: encoded[i] for i, p in enumerate(unique_phrases)}
+
+    spec = {
+        "name": "Visual search",
+        "phrases": list(phrases),
+        "exclude_phrases": list(exclude_phrases),
+        "example_image_ids": valid_examples,
+    }
+    grouped = await asyncio.get_running_loop().run_in_executor(
+        None, _compute_visual_search, ids, blobs, spec, phrase_vecs, example_vecs, strictness,
+    )
+    del blobs
+
+    matches = [(str(img_id), float(score)) for img_id, score in grouped["groups"][0]["members"]]
+    return VisualSearchResult(
+        total_candidates=total,
+        with_vector=len(ids),
+        strictness=strictness,
+        matches=matches,
+        skipped_example_ids=skipped_example_ids,
     )

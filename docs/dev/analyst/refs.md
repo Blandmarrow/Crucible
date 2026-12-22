@@ -63,8 +63,13 @@ Where numbers come from:
   `view_images` numbers what it shows ([images.md](images.md) § Attachments,
   § view_images).
 - `breakdown(by="content")` numbers each shown content group (`{"content_group": id}`) via
-  `number_filter` so the model can cite `[[filter:N]]` or pass `filter_number=N` to
-  `sample_captions`, `view_images`, or an action ([content-groups.md](content-groups.md)).
+  `number_filter` so the model can cite `[[filter:N]]`, pass `filter_number=N` to
+  `sample_captions`, `view_images`, or an action, or combine it with other filters via
+  `ToolFilter.content_group_filter` ([tool-catalog.md](tool-catalog.md) § `ToolFilter` and
+  sampling, [content-groups.md](content-groups.md)).
+- `search_visual` numbers its top and borderline hits via `number_images` so the model can
+  cite `[[image:N]]`, inspect them with `view_images`, or attach them as `examples:` in
+  `update_content_groups` ([tool-catalog.md](tool-catalog.md) § Visual search (`search_visual`)).
 - A look-for run's line in the context numbers the run's filter (`number_filter` in
   `analyst_context`, [look-for.md](look-for.md)). The preview only looks: it calls
   `peek_numbers` and `peek_filter`, which hand out nothing.
@@ -97,7 +102,9 @@ later regroup so `FilterRefChip` renders muted instead of opening an unfiltered 
 
 Batch D2's filter and image scopes ([actions.md](actions.md) § Scopes) resolve through
 `resolve_filter`, a filter number to the spec the chat stored, and `resolve_images`, image
-numbers to the ids still in the dataset, in the order given and once each. Both answer
+numbers to the ids still in the dataset, in the order given and once each.
+`update_content_groups` also resolves `examples: images:...` patch tokens through
+`resolve_images` ([content-group-actions.md](content-group-actions.md)). Both answer
 only for numbers this chat gave out, and a number gone since drops out, so an action can
 name images the model met in a tool result and still write no id.
 

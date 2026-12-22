@@ -195,7 +195,7 @@ of the chat's dataset to a message; the model sees their pixels with that messag
 
 F3; rulings 6, 7, 8, 11 and 12, and two choices the user made with the F3 plan on
 2026-12-12. The model asks to see images; the tool's own rules, as a row among the others,
-are in [tool-registry.md](tool-registry.md).
+are in [tool-catalog.md](tool-catalog.md).
 
 - **Offered only past every gate.** `build_context` reads `image_gate` once; the tool is a
   `vision` tool, which `analyst_tools.offered(privacy, vision)` keeps only when the gate is

@@ -251,7 +251,7 @@ def test_clip_orders_the_trial_and_images_without_a_vector_go_last(fake_llm, tmp
             text[0] = 1.0
             encoded = []
 
-            async def encode(phrase):
+            async def encode(phrase, **_kw):
                 encoded.append(phrase)
                 return text
 
@@ -274,7 +274,7 @@ def test_no_vector_in_scope_never_loads_clip(fake_llm, tmp_path, monkeypatch):
             pid = await _provider(env)
             ds, _ = await _dataset(env, 2)
 
-            async def encode(phrase):
+            async def encode(phrase, **_kw):
                 raise AssertionError("CLIP was loaded for a scope with no vectors")
 
             monkeypatch.setattr(look_for_service, "clip_available", lambda: True)
@@ -540,6 +540,150 @@ def test_two_overlapping_encodes_unload_once_after_the_last(monkeypatch):
 
     run(both())
     assert unloaded == ["aesthetic"]
+
+
+def test_clip_text_on_cpu_never_touches_gpu_or_model_manager(monkeypatch):
+    from backend.ml import clip_text
+    from backend.ml import device as _device
+    from backend.ml.model_manager import model_manager
+
+    loads = []
+    unloads = []
+    devices_seen = []
+
+    def fake_load():
+        loads.append(1)
+        return {"clip": object()}
+
+    def fake_unload(entry):
+        unloads.append(len(entry))
+        entry.clear()
+
+    def fake_batch(phrases, model_entry, *, device=None):
+        devices_seen.append((list(phrases), device))
+        out = np.zeros((len(phrases), 768), dtype=np.float32)
+        for i in range(len(phrases)):
+            out[i, i % 768] = 1.0
+        return out
+
+    async def fail_gpu(*_a, **_kw):
+        raise AssertionError("GPU executor must not be called when on_cpu=True")
+
+    monkeypatch.setattr(clip_text, "_load_clip_cpu_sync", fake_load)
+    monkeypatch.setattr(clip_text, "_unload_clip_cpu_sync", fake_unload)
+    monkeypatch.setattr(clip_text, "_encode_batch_sync", fake_batch)
+    monkeypatch.setattr(_device, "run_on_gpu", fail_gpu)
+    monkeypatch.setattr(_device, "get_device", lambda: (_ for _ in ()).throw(AssertionError("get_device called")))
+    monkeypatch.setattr(model_manager, "is_loaded", lambda _m: (_ for _ in ()).throw(AssertionError("model_manager touched")))
+
+    # Empty phrases short-circuits without loading CPU CLIP
+    empty = run(clip_text.encode_texts([], on_cpu=True))
+    assert empty.shape == (0, 768)
+    assert loads == [] and unloads == []
+
+    # Single text encode
+    vec = run(clip_text.encode_text("a red cape", on_cpu=True))
+    assert vec.shape == (768,)
+    assert loads == [1] and unloads == [1]
+    assert devices_seen == [(["a red cape"], "cpu")]
+
+    # Batched with deduplication
+    vecs = run(clip_text.encode_texts(["alpha", "beta", "alpha"], on_cpu=True))
+    assert vecs.shape == (3, 768)
+    assert np.allclose(vecs[0], vecs[2])
+    assert not np.allclose(vecs[0], vecs[1])
+    assert devices_seen[-1] == (["alpha", "beta"], "cpu")
+    assert len(loads) == 2 and len(unloads) == 2
+
+
+def test_overlapping_cpu_encodes_load_and_unload_once(monkeypatch):
+    import asyncio
+    import threading
+
+    from backend.ml import clip_text
+
+    loads = []
+    unloads = []
+    entered = threading.Barrier(2, timeout=5)
+
+    def fake_load():
+        loads.append(1)
+        return {"clip": object()}
+
+    def fake_unload(entry):
+        unloads.append(1)
+        entry.clear()
+
+    def fake_batch(phrases, model_entry, *, device=None):
+        assert device == "cpu"
+        entered.wait()
+        return np.ones((len(phrases), 768), dtype=np.float32)
+
+    monkeypatch.setattr(clip_text, "_load_clip_cpu_sync", fake_load)
+    monkeypatch.setattr(clip_text, "_unload_clip_cpu_sync", fake_unload)
+    monkeypatch.setattr(clip_text, "_encode_batch_sync", fake_batch)
+
+    async def both():
+        a = asyncio.create_task(clip_text.encode_text("first", on_cpu=True))
+        b = asyncio.create_task(clip_text.encode_text("second", on_cpu=True))
+        r1, r2 = await asyncio.gather(a, b)
+        assert r1.shape == (768,) and r2.shape == (768,)
+
+    run(both())
+    assert loads == [1]
+    assert unloads == [1]
+    assert clip_text._cpu_in_flight == 0
+    assert clip_text._cpu_model is None
+
+
+def test_clip_text_on_cpu_setting_defaults_and_round_trip(tmp_path):
+    from backend.services.threshold_service import DEFAULTS
+
+    assert DEFAULTS["clip_text_on_cpu"] is False
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            r0 = await env.client.get(f"{API}/settings/thresholds")
+            assert r0.status_code == 200
+            assert r0.json()["clip_text_on_cpu"] is False
+
+            r1 = await env.client.patch(f"{API}/settings/thresholds", json={"clip_text_on_cpu": True})
+            assert r1.status_code == 200
+            assert r1.json()["clip_text_on_cpu"] is True
+
+            r2 = await env.client.get(f"{API}/settings/thresholds")
+            assert r2.json()["clip_text_on_cpu"] is True
+
+            r3 = await env.client.patch(f"{API}/settings/thresholds", json={"clip_text_on_cpu": False})
+            assert r3.status_code == 200
+            assert r3.json()["clip_text_on_cpu"] is False
+    run(scenario())
+
+
+def test_look_for_forwards_clip_text_on_cpu_setting(fake_llm, tmp_path, monkeypatch):
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            pid = await _provider(env)
+            ds, ids = await _dataset(env, 2)
+            async with env.Session() as db:
+                (await db.get(Image, ids[0])).clip_embedding = _vec(1, 0)
+                await db.commit()
+            seen = []
+
+            async def fake_encode(phrase, *, on_cpu=False):
+                seen.append((phrase, on_cpu))
+                v = np.zeros(768, dtype=np.float32)
+                v[0] = 1.0
+                return v
+
+            monkeypatch.setattr(look_for_service, "clip_available", lambda: True)
+            monkeypatch.setattr(look_for_service, "_encode", fake_encode)
+            _answer_no_for(monkeypatch, set())
+
+            await env.client.patch(f"{API}/settings/thresholds", json={"clip_text_on_cpu": True})
+            await _started(env, ds, pid, trial_size=1)
+            assert seen == [("a red cape", True)]
+    run(scenario())
 
 
 def test_a_question_mark_in_the_phrase_keeps_the_exclusion_in_place():

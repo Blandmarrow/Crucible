@@ -235,8 +235,12 @@ are in [tool-catalog.md](tool-catalog.md).
   right after the model looks (the F3 review). History never carries tool results, so they leave with the reply (ruling 10).
 - **The caps.** A call shows at most `VIEW_PER_CALL` (4); `_execute` counts the images a
   reply was sent and passes the rest of `VIEW_PER_REPLY` (8) to each call as
-  `ToolCtx.images_left`. A sample page larger than what is left shows its first images and
-  says so; a call with none left is an error asking the model to answer from what it saw.
+  `ToolCtx.images_left`, lowered to what a known context window still holds
+  (`images_fitting_window`, [tool-loop.md](tool-loop.md) § One turn, several calls). That
+  check takes the provider's whole Max tokens as used, so a large Max tokens on a small
+  window leaves room for few images or none. A sample page larger than what is left shows its first images and
+  says so; a call with none left is an error asking the model to answer from what it saw. Both name
+  the window instead when that is what lowered the number (`ToolCtx.images_window_capped`).
 - **The page** shows the images as thumbnail chips in the call's details
   ([chat-ui.md](chat-ui.md) § Tool calls), from `ToolCallOut.images`.
 

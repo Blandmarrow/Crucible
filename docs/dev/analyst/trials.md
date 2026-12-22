@@ -49,6 +49,10 @@ tool calls in a single round, total images sent in the reply (attached plus `vie
 and whether the reply text holds a leaked raw tool-call tag (`LEAKED_TAG_RE`, matching
 `<tool_call`, `</tool_call`, `<|tool_call`, `<|call:`, and `<function=`). Both the
 Markdown table and the trailing JSON summary report per-reply and run-level aggregates.
+**The leak metric reads the stored reply**, which the leak guard has cleaned since decision
+25's step 2 ([tool-loop.md](tool-loop.md) § One turn, several calls). A later run's count is
+what got past the guard, not how often the model leaked, so it does not compare with the
+4 of 40 in the "before" baseline.
 
 ## What passes
 

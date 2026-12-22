@@ -45,8 +45,8 @@ the model is a **round**:
    with the grown request and a full-length reply, for a billed provider only. A round that
    could pass a budget does not run: the reply ends with `error_kind="budget"`, keeping its
    text (so `complete` when it has some, as a `length` ending does).
-2. **The round streams** with the tools, under `tool_choice="auto"` while it may still use
-   them. Its text streams into the reply as before; the text of a round after a tool round
+2. **The round streams** with the tools, always under `tool_choice="auto"`: past the caps a
+   notice tells the model to stop, not the request (below). Its text streams into the reply as before; the text of a round after a tool round
    starts after a blank line.
 3. **A round that ends in tool calls is a tool round.** Its usage is committed at once
    (`_record_round`), before any tool runs, so a crash or a Stop later in the turn cannot
@@ -58,7 +58,7 @@ the model is a **round**:
    user message with their pixels follows the `tool` messages: many servers take only text
    in a tool message ([images.md](images.md) § view_images). It stays for the turn's later
    rounds.
-4. **Any other ending ends the turn**, and the last call's usage and the reply are stored
+4. **Any other ending ends the turn** (but for the one refusal on the wrap-up round, below), and the last call's usage and the reply are stored
    by `_finish`, as in phase 2. The message's tokens are the sum of every round. The
    endings read the last call's text, not the turn's: an earlier round's "Let me look."
    followed by an empty answer is `error: empty`, its text kept.

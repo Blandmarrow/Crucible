@@ -77,7 +77,7 @@ numbering live in [refs.md](refs.md), content-group storage and algorithms in
   schema small. `_stored_refusal` re-checks the stored spec against the current chat
   privacy in case privacy narrowed since `count_images` numbered it. With no scope it
   samples the whole dataset, matching `sample_captions`. A sample page is sliced at
-  `limit`; past the reply's allowance (`VIEW_PER_REPLY`) it shows only the page's first
+  `limit`; past the reply's allowance (`VIEW_PER_REPLY`, or what the window holds) it shows only the page's first
   images so a follow-up call can still request the next page. The rest is in
   [images.md](images.md) § view_images.
 - **`count_images` is how a reply links to a set of images.** It numbers the resolved

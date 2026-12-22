@@ -258,3 +258,16 @@ Auto names under `tags` or `captions`, `Other / Unmatched` and `Group N` under `
 raw CLIP match phrases stay omitted. Supersedes the chat-exclusion clauses of decision 21's
 batch H rulings 16 and 18 and decision 22. Full record:
 [decisions/23-analyst-content-groups.md](decisions/23-analyst-content-groups.md).
+
+## 24. Analyst visual search and custom content-group actions
+
+**Decided** (2026-12-22, by the user) on the core design: give the analyst both a read-only
+`search_visual` CLIP search tool and a confirmed `update_content_groups` patch action
+(`crucible-content-groups` block, inline, no snapshot), expose saved custom-group
+definitions under `identity` privacy and allow `ToolFilter` content-group filters with
+rank-ordered sampling, add an opt-in CPU CLIP text-encoding setting
+(`ThresholdSettings.clip_text_on_cpu`, 0 VRAM), and verify with the previously tested model
+trials; **Leaning** on keeping the confirmed action strictly Custom-only and having Undo
+restore both saved config and prior active grouping with a safe fallback. Amends decision 23;
+Health findings stay off. Full record:
+[decisions/24-analyst-custom-content-groups.md](decisions/24-analyst-custom-content-groups.md).

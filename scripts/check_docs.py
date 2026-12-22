@@ -192,6 +192,7 @@ GENERATED_DOCS: set[str] = set()
 # Each one's README states its lifecycle: durable rationale moves into a topic file,
 # then the folder is deleted.
 TRANSIENT_DIRS: set[str] = {
+    "docs/dev/analyst-content-groups-plan",
     "docs/dev/cleanup-plan",
     "docs/dev/gpt-review",
     "docs/dev/rating-plan",

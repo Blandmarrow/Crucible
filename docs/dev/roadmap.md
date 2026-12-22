@@ -32,21 +32,17 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-20, Step 4 quick-win fixes implemented)
+## Next session (updated 2026-12-22, analyst visual search & custom content-group actions planned)
 
-1. **Continue the pre-advertising sequence (agreed 2026-12-20):**
-   - Steps 1–3 merged to `main`: **Analyst expansion** (PR #283, PR #284), **Scale &
-     performance pass 2** (PR #285), and **Keyboard navigation** (#16, PR #286).
-   - Step 4a (**Quick-win fixes**) landed (lazy `aesthetic_scorer` imports so
-     technical-only scoring runs without `torch`, plus `tokenColor()` in
-     `tailwind.config.js` so `bg-accent/10`, `bg-accent/30`, and all CSS-variable token
-     opacity utilities emit `color-mix()` CSS).
-   - Step 4b (**Windows GUI launcher & portable zip**) built on
-     `feat/windows-launcher-and-portable-zip` (PR #288: shared PowerShell WPF launcher via
-     `Crucible.bat`, portable-mode `manage.ps1` + SHA-256 updater, automated
-     `release-portable.yml` builder); Pinokio parked in `roadmap-later.md`.
-   - Next up: Step 5 (**Cross-dataset duplicates**, #9, optional before launch or first
-     post-launch feature).
+1. **Start building Analyst visual search and custom content-group actions**
+   ([decision 24](decisions/24-analyst-custom-content-groups.md); five-stage plan in
+   [analyst-content-groups-plan/README.md](analyst-content-groups-plan/README.md)):
+   ask the user for go-ahead to cut a feature branch (e.g.
+   `feat/analyst-custom-content-groups`) and begin Stage 1 (opt-in CPU CLIP text encoding
+   setting `clip_text_on_cpu`), followed by Stage 2 (`breakdown` saved-config visibility +
+   `ToolFilter` content groups + rank-ordered sampling), Stage 3 (`search_visual` read-only
+   tool), Stage 4 (`update_content_groups` confirmed action + Undo), and Stage 5 (model
+   trials on the previously tested models, Playwright e2e, and docs).
 2. **Split `docs/dev/gallery/drag-drop.md` or `docs/dev/analyst/sending.md` first** when
    next appending to either (`pending-splits.md`).
 3. **M7's Stage 3 stays open in Now**: dense features for prompt-free subject masks
@@ -55,9 +51,28 @@ restates its stages.
    GPU free and the user's go, timing one request first. (The advisory `backend-tests-windows`
    run 50006541531 from #271 also remains to check if not already reviewed.)
 
-Earlier blocks: [roadmap-archive/handoff-2026-12-19.md](roadmap-archive/handoff-2026-12-19.md).
+Earlier blocks: [roadmap-archive/handoff-2026-12-20.md](roadmap-archive/handoff-2026-12-20.md).
 
 ## Now
+
+### Analyst visual search and custom content-group actions
+
+Design and five-stage implementation plan ready in
+[analyst-content-groups-plan/README.md](analyst-content-groups-plan/README.md); rulings in
+[decision 24](decisions/24-analyst-custom-content-groups.md) (amends
+[decision 23](decisions/23-analyst-content-groups.md)). Gate: all five stages landed with
+unit tests (256-combination privacy sentinel matrix and GPU executor guard), Playwright e2e,
+model trials on the previously tested models, and updated dev/user docs.
+
+- [ ] Stage 1: Opt-in CPU CLIP text encoding (`ThresholdSettings.clip_text_on_cpu`) and
+  Settings → Analyst toggle.
+- [ ] Stage 2: Saved-config visibility in `breakdown(by="content")`, `ToolFilter`
+  content-group filtering, and rank-ordered `view_images` / `sample_captions`.
+- [ ] Stage 3: Read-only `search_visual` CLIP search tool.
+- [ ] Stage 4: Confirmed `update_content_groups` patch action (`crucible-content-groups`),
+  card choices (**Save & Regroup** / **Save only**), and Undo.
+- [ ] Stage 5: Model trials (`scripts/analyst_trials.py`), Playwright e2e journey, and docs
+  update + plan folder retirement.
 
 ### M7 — Style embedding
 
@@ -223,9 +238,6 @@ Each line links the record that holds the full text.
 - Additional low-friction install channels (Pinokio script, Stability Matrix, Docker);
   Windows portable `.zip` and WPF GUI launcher built in Step 4b
   ([details](roadmap-later.md#low-friction-install-pinokio-script-and-additional-channels)).
-- Let the dataset analyst create, edit, and remove custom content groups via confirmed
-  chat actions, requested by the user on 2026-12-22
-  ([details](roadmap-later.md#analyst-actions-for-custom-content-groups)).
 
 ## Landed
 
@@ -411,3 +423,6 @@ Each line links the record that holds the full text.
   `ContentGroupsModal` with per-group pause, delete and **Clear active groups**, optional
   Independent matching (an image can match several groups), and the cap raised from 20 to
   100 groups. Topic file: `docs/dev/analyst/content-groups.md`.
+- **Handoff notes, 20 December 2026**: the closed Steps 1–4b of the 2026-12-20 Next session
+  block, moved out on 2026-12-22 once shipped in `v1.7.0`. Record:
+  [roadmap-archive/handoff-2026-12-20.md](roadmap-archive/handoff-2026-12-20.md).

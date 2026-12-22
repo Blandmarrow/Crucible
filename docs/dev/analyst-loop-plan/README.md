@@ -134,7 +134,7 @@ A step whose needs are met may be taken early; step 9 fits any gap.
 
 ## Steps
 
-### [ ] Step 0 — Merge the plan and split the full docs
+### [x] Step 0 — Merge the plan and split the full docs
 
 1. Open a PR for this branch's docs and merge it, so every step can branch from `main`.
 2. In a fresh session, carry out the queued splits of `docs/dev/analyst/sending.md`,
@@ -143,6 +143,12 @@ A step whose needs are met may be taken early; step 9 fits any gap.
 
 **Done when** the plan is on `main`, the three files are under budget and
 `python scripts/check_docs.py` has no FAIL.
+
+*Completed 2026-12-22:* plan merged to `main` (`3cb24e7a`); splits executed on
+`docs/analyst-step-0-splits` (`sending.md` 2,021w + `context-window.md` 974w + `budgets.md`
+952w; `trial-runs.md` 946w + `trial-runs-m12.md` 2,741w; `actions.md` 2,070w +
+`action-lifecycle.md` 1,640w). Step 1 (`scripts/analyst_trials.py` additions and the
+"before" baseline run) is next.
 
 ### [ ] Step 1 — Trial conversations and the "before" run
 

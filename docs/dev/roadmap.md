@@ -32,17 +32,17 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-22, branch `feat/analyst-tool-limits-and-near-dupes`)
+## Next session (updated 2026-12-22, branch `docs/analyst-step-0-splits`)
 
-1. **Build `feat/analyst-tool-limits-and-near-dupes`** ([decision 25](decisions/25-analyst-tool-limits-and-near-duplicates.md);
+1. **Build decision 25's analyst loop and image-sets plan** ([decision 25](decisions/25-analyst-tool-limits-and-near-duplicates.md);
    plan: [analyst-loop-plan/README.md](analyst-loop-plan/README.md)), 17 steps, about one
-   session and one PR each. **Next is step 0**: merge the plan to `main` (the user's go),
-   then, in a fresh session, the three doc splits it names. Step 1, the "before" trial run,
-   comes ahead of any code and needs the GPU free.
-2. **Split `docs/dev/gallery/drag-drop.md`, `docs/dev/analyst/sending.md`,
-   `docs/dev/analyst/action-kinds.md`, `docs/dev/analyst/actions.md`, or
-   `docs/dev/analyst/trial-runs.md` first** when next appending to any of them
-   (`pending-splits.md`).
+   session and one PR each. Step 0 (plan merged to `main` + the three analyst doc splits) is
+   done on `docs/analyst-step-0-splits`. **Next is step 1** (branching from `main` once Step 0
+   merges): add the five new multi-step trial conversations to `scripts/analyst_trials.py`,
+   run the "before" baseline ahead of any code (needs the GPU free and the user's go), and
+   check `tool_choice="auto"` on the wrap-up round against the local servers.
+2. **Split `docs/dev/gallery/drag-drop.md` or `docs/dev/analyst/action-kinds.md` first** when
+   next appending to either (`pending-splits.md`).
 3. **M7's Stage 3 stays open in Now**: dense features for prompt-free subject masks
    (untested, no design; starts with the user).
 4. **Gemma 4 31B has no result** in batch F's trials: retry at a 32k context only with the
@@ -187,10 +187,8 @@ Each line links the record that holds the full text.
   ([throughput-plan/README.md § T6](throughput-plan/README.md#t6--fetch-model-weights-off-the-gpu-thread-parked)),
   and the plan's untimed
   [open questions](throughput-plan/README.md#open-questions-for-later).
-- Five docs seams are queued in [pending-splits.md](pending-splits.md):
-  `docs/dev/gallery/drag-drop.md`, `docs/dev/analyst/sending.md`,
-  `docs/dev/analyst/action-kinds.md`, `docs/dev/analyst/actions.md`, and
-  `docs/dev/analyst/trial-runs.md`.
+- Two docs seams are queued in [pending-splits.md](pending-splits.md):
+  `docs/dev/gallery/drag-drop.md` and `docs/dev/analyst/action-kinds.md`.
 - `model_manager._load_aesthetic_sync`'s first-run check looks for CLIP in
   `openai/clip-vit-large-patch14`, but open_clip loads it from
   `timm/vit_large_patch14_clip_224.openai`. Only the "Downloading…" progress message is

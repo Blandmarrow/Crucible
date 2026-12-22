@@ -190,7 +190,7 @@ scope a filter, image numbers or `all`, never a finding (ruling 17).
   the job's end refreshes it.
 - **The e2e step** is `frontend/e2e/chat-look-for-action.spec.ts`, on the fake LLM's
   `[[fake:look-for-action]]` reply (`look_for "red" all`).
-- **The prompt's lines came from G2d's trials** (`trial-runs.md` § Batch G, look for): the
+- **The prompt's lines came from G2d's trials** (`trial-runs-m12.md` § Batch G, look for): the
   card asks for the model, so the model never asks; the hint's example names a look-alike as
   the "not this".
 

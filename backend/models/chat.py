@@ -241,7 +241,7 @@ class ChatProposal(Base):
 class ChatAction(Base):
     """One action a reply proposed in its `crucible-actions` block, run only once the
     user confirms it, after a snapshot unless the user's setting says not
-    (docs/dev/analyst/actions.md).
+    (docs/dev/analyst/actions.md and docs/dev/analyst/action-lifecycle.md).
 
     The row is the idempotency key: confirming claims it `pending` to `running` with a
     conditional update, so a double click runs it once. `count_at_proposal` is the

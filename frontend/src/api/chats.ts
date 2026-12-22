@@ -123,7 +123,8 @@ export const SETTING_FIELD_LABELS: Record<SettingField, string> = {
 export type ActionStatus = "pending" | "rejected" | "running" | "done" | "partial" | "failed" | "stale" | "undone";
 
 /** One action a reply proposed, run only when the user confirms it, after a snapshot
- *  unless the user's setting says not (docs/dev/analyst/actions.md). */
+ *  unless the user's setting says not (docs/dev/analyst/actions.md and
+ *  docs/dev/analyst/action-lifecycle.md). */
 export interface Action {
   id: number;
   seq: number;

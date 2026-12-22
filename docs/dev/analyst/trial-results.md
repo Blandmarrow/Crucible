@@ -1,11 +1,13 @@
 # Model trial results
 
 **Status: living.** What the analyst trials taught: the observations that changed the
-prompt, each with the runs behind it. The dated run records, the results table per model
-and date and each batch's runs, are [trial-runs.md](trial-runs.md), split out on 2026-12-15
-when this file outgrew its word budget. It was itself moved word for word out of
-[trials.md](trials.md) on 2026-12-11; that file keeps how the trial script runs, what passes
-and the history recall trial. The family hub is [../analyst.md](../analyst.md).
+prompt, each with the runs behind it. The dated run records live in
+[trial-runs.md](trial-runs.md) (from 2026-12-20 onward) and
+[trial-runs-m12.md](trial-runs-m12.md) (earlier M12 runs, 2026-11 through Batch G,
+originally split out of this file on 2026-12-15 when it outgrew its word budget). This file
+was itself moved word for word out of [trials.md](trials.md) on 2026-12-11; that file keeps
+how the trial script runs, what passes and the history recall trial. The family hub is
+[../analyst.md](../analyst.md).
 
 ## Observations
 
@@ -97,7 +99,7 @@ and the history recall trial. The family hub is [../analyst.md](../analyst.md).
   Gemma 4 12B called `look_for` as a tool in most of its first runs, and on the plain unknown-
   tool error apologised and offered to search the captions instead: `look-for-not` passed one
   of four. The error now says the name is an action and how to write it; with the card line
-  below as well, eight of eight (G2d's trials, [trial-runs.md](trial-runs.md) § Batch G).
+  below as well, eight of eight (G2d's trials, [trial-runs-m12.md](trial-runs-m12.md) § Batch G).
 - **"A model the user picks" reads as a question for the user.** With the action's prompt
   saying so, Gemma 4 12B asked which vision model to use instead of writing the line. "The
   card asks the user which vision model, so never ask it yourself" ended it. This is narrower

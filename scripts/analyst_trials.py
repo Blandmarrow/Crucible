@@ -112,7 +112,7 @@ CAPTIONS = [
 # earlier conversation shares images (`IMAGE_CONVERSATIONS`). Each fills most of a mid-grey
 # frame (`pip_png`): an image of one flat colour gives a model nothing to judge it against,
 # and Gemma 4 12B in LM Studio named solid white as black, solid yellow as olive, while it
-# named the same colours right beside another (2026-12-12, `trial-runs.md` § Batch F, images).
+# named the same colours right beside another (2026-12-12, `trial-runs-m12.md` § Batch F, images).
 COLOURS = [("red", (220, 30, 30)), ("green", (30, 170, 40)), ("blue", (30, 60, 220)),
            ("yellow", (240, 220, 30)), ("purple", (140, 40, 180)), ("orange", (245, 140, 20)),
            ("white", (250, 250, 250)), ("black", (15, 15, 15))]

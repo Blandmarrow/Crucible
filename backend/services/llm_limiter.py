@@ -27,7 +27,7 @@ take a slot yet.
   requests that were queued behind a chat. Such a request was never sent.
 
 Ollama has no provider row and keeps its own per-job bound. See
-docs/dev/analyst/sending.md.
+docs/dev/analyst/budgets.md.
 """
 import asyncio
 import collections

@@ -3,8 +3,9 @@
 **Status: living.** M12 phase 3d: how a reply uses tools. A chat whose model passed the
 tool-call probe ([tools.md](tools.md)) is offered the tools its privacy allows
 ([tool-registry.md](tool-registry.md)), and a reply may then take several calls to the
-model. The send path it extends, with its order of a send, time limits and budgets, is
-[sending.md](sending.md); the context and its manifest are [chat.md](chat.md).
+model. The send path it extends, with its order of a send and time limits, is
+[sending.md](sending.md); the budgets are [budgets.md](budgets.md); the context and its
+manifest are [chat.md](chat.md).
 
 ## Where things live
 

@@ -33,7 +33,7 @@ started a moment later is found. A provider's update clears its entries (`forget
 
 All requests go through `run_service._LLM_TRANSPORT` (via `llm_server._transport`), so
 the autouse test fixture that refuses every LLM-server call covers this module too.
-See docs/dev/analyst/sending.md § The context window.
+See docs/dev/analyst/context-window.md.
 """
 from __future__ import annotations
 

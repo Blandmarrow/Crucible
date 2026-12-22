@@ -3,7 +3,8 @@
 **Status: living.** The analyst's caption-edit actions (M12 follow-up batch E): what each
 one changes, how it counts, the card's examples, the shared Undo by caption hash, and the
 Bulk Edit page's "Whole words only", which shares their text edit. The machinery they run
-on (the block, scopes, inline actions, `chat_action_changes`) is [actions.md](actions.md);
+on (the block, parser and scopes) is [actions.md](actions.md), and inline execution and
+`chat_action_changes` live in [action-lifecycle.md](action-lifecycle.md);
 the card is [action-card.md](action-card.md). The rulings are
 [decision 21](../decisions/21-dataset-analyst-followup-actions.md)'s batch E amendment,
 building on rulings 7 and 8 of 2026-12-10. The family hub is [../analyst.md](../analyst.md).
@@ -114,7 +115,7 @@ those that mention `old` as a whole word. Its needle is `old`.
 `apply_caption_edits` on the pinned ids. Each change is a `chat_action_changes` row,
 `kind="caption"`, with the caption before and `after_hash`, the `caption_hash` of the text
 written. The sidecars come back in `Outcome.sidecars`; `_run_inline` writes them after every
-row is staged and flushed, just before its commit ([actions.md](actions.md) § The registry),
+row is staged and flushed, just before its commit ([action-lifecycle.md](action-lifecycle.md) § Inline execution and Undo),
 and refreshes the dataset's stats after the commit, as the Bulk Edit route does. A write or
 commit that fails partway rolls the rows back and rewrites every file with what it held
 before (`Outcome.sidecars_before`, best effort), so no file is left ahead of its row for a
@@ -143,5 +144,5 @@ prose caption about a fox in a forest), one chat per edit. Each reply proposed o
 with the `all` scope: replace "forest" with "woodland" (2 captions), add "pipfox" (3) and
 merge "blond hair" into "blonde hair" (1, the prose caption left alone). Each preview
 showed the right examples; Confirm wrote captions and sidecars that matched; Undo put every
-caption and sidecar back. The trials are [trial-runs.md](trial-runs.md) § Batch E,
+caption and sidecar back. The trials are [trial-runs-m12.md](trial-runs-m12.md) § Batch E,
 four runs each.

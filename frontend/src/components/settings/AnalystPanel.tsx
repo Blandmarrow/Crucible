@@ -19,7 +19,7 @@ const clampBudget = (n: number) => Math.min(MAX_BUDGET, Math.max(MIN_BUDGET, Mat
 
 /** Settings → Analyst: the two token budgets, what each provider may be sent by
  *  default, and whether its model may call tools. The rules behind them are
- *  docs/dev/analyst/chat.md § Privacy: three layers, docs/dev/analyst/sending.md
+ *  docs/dev/analyst/chat.md § Privacy: three layers, docs/dev/analyst/budgets.md
  *  § Budgets and docs/dev/analyst/tools.md § The probe. */
 export default function AnalystPanel() {
   return (
@@ -281,8 +281,8 @@ function HistoryLimit({ field, fallback, title, text }: {
   );
 }
 
-/** Whether an analyst action takes a snapshot before it runs (docs/dev/analyst/actions.md
- *  § Preview, confirm, reject and undo). Saved at once, like a provider's switches. */
+/** Whether an analyst action takes a snapshot before it runs (docs/dev/analyst/action-lifecycle.md
+ *  § The snapshot setting). Saved at once, like a provider's switches. */
 function ActionSnapshots() {
   const qc = useQueryClient();
   const uid = useId();

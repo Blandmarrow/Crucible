@@ -58,7 +58,7 @@ Four more sections each save one thresholds field. **History for local providers
 clamps to the schema's bounds ÷ 4, and saves tokens × 4. Each section is a region named by
 its heading, since the two share the field's label and the button's name. **Snapshots before actions**
 (`ActionSnapshots`) saves `analyst_snapshot_before_action` as the box is ticked
-([actions.md](actions.md) § The snapshot setting). **CLIP text queries on CPU**
+([action-lifecycle.md](action-lifecycle.md) § The snapshot setting). **CLIP text queries on CPU**
 (`ClipTextOnCpu`) saves `clip_text_on_cpu` using `ProviderRow`'s optimistic
 `pending`-checkbox pattern (`0 VRAM, ~3–4 GB RAM peak while running, ~1.5–2 GB kept in process afterwards`), applying
 to analyst visual search, custom content groups, and Look For

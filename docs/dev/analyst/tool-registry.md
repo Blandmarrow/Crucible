@@ -95,7 +95,7 @@ raise is also logged. **An offered action called as a tool** gets its own error 
 that it is an action and naming its fenced block (`crucible-content-groups` for
 `update_content_groups`, `crucible-actions` for every other action), not "There is no tool
 called…", which Gemma 4 12B read as "it cannot be done" (G2d's trials,
-[trial-runs.md](trial-runs.md) § Batch G, look for). **The one thing a tool writes is the
+[trial-runs-m12.md](trial-runs-m12.md) § Batch G, look for). **The one thing a tool writes is the
 chat's numbering** (`analyst_refs`), flushed by the tool and committed by the loop with the
 call's row ([refs.md](refs.md) § Written by tools, committed by the loop).
 

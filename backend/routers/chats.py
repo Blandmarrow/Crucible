@@ -282,7 +282,7 @@ async def _get_action(db: AsyncSession, chat: Chat, action_id: int) -> ChatActio
 @router.get("/chats/{chat_id}/actions/{action_id}/preview", response_model=ActionPreviewOut)
 async def preview_action(chat_id: str, action_id: int, db: AsyncSession = Depends(get_db)):
     """What confirming an action would do now: its count, choices and refusals. Changes
-    nothing. See docs/dev/analyst/actions.md."""
+    nothing. See docs/dev/analyst/action-lifecycle.md."""
     chat = await _get_chat(db, chat_id)
     a = await _get_action(db, chat, action_id)
     return ActionPreviewOut(**await analyst_actions.preview(db, chat, a))

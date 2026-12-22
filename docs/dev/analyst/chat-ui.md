@@ -5,8 +5,8 @@ components, routing, open beside, how a reply is rendered and the tool calls it 
 stream that `chatStore` owns and the context meter are in [chat-stream.md](chat-stream.md);
 the Settings → Analyst tab and the controls that save as you use them are in
 [chat-settings.md](chat-settings.md). The routes it calls are [chat.md](chat.md) (chats,
-privacy, `build_context`, the preview) and [sending.md](sending.md) (sending, the events,
-cancel, budgets); the family hub is [../analyst.md](../analyst.md). How a user reads the page
+privacy, `build_context`, the preview), [sending.md](sending.md) (sending, the events,
+cancel) and [budgets.md](budgets.md) (budgets); the family hub is [../analyst.md](../analyst.md). How a user reads the page
 is `docs/analyst-chat.md`, and what it sends `docs/analyst-context.md`.
 
 ## Files and query keys

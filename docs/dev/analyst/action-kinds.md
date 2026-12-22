@@ -6,8 +6,9 @@ the four caption edits are in [caption-edits.md](caption-edits.md), `look_for` i
 [content-group-actions.md](content-group-actions.md)): the
 findings it takes, its scope and count, its choices, its refusals and warnings, what
 `execute` calls and how its status follows the counts. The machinery every action shares,
-the block and its parser, the registry, preview and confirm, the `analyst_action` job and the
-card, is [actions.md](actions.md); the user's rulings are
+the block and its parser, the registry, the `analyst_action` job and the card, is
+[actions.md](actions.md) and its companion [action-lifecycle.md](action-lifecycle.md)
+(preview, confirm, inline execution, undo and snapshots); the user's rulings are
 [decision 21](../decisions/21-dataset-analyst-phases.md)'s amendment of 2026-12-05; the family hub is
 [../analyst.md](../analyst.md).
 
@@ -54,7 +55,7 @@ action cannot end `partial`. `detail.folders` names where they go, with counts.
 ## `delete_duplicate_copies`
 
 It takes `duplicates`, and **takes a snapshot whatever the setting says**
-(`snapshot="always"`, [actions.md](actions.md) § The snapshot setting), as the one action
+(`snapshot="always"`, [action-lifecycle.md](action-lifecycle.md) § The snapshot setting), as the one action
 that deletes files. Its count is the flagged copies, never the finding's groups. The
 groups come from `quality.get_duplicates`, the Quality page's read, and the delete goes
 through `quality.resolve_duplicates`, the route both of its bulk buttons call, with each
@@ -213,8 +214,8 @@ once the job is queued, and `result.upscale_job_id` is what the card follows.
   trip. As a second guard the upscaler never shrinks below the source's own short side, so
   no upscale ends smaller than it began. Both from the Opus review of PR #240, which found a
   1500 px image in a filter overwritten at 1024 px.
-- **The card asks about the snapshot** (`asks=("mode", "replace")`, [actions.md](actions.md)
-  § The snapshot setting): with the setting off and versioning on, an in-place upscale
+- **The card asks about the snapshot** (`asks=("mode", "replace")`,
+  [action-lifecycle.md](action-lifecycle.md) § The snapshot setting): with the setting off and versioning on, an in-place upscale
   offers "Snapshot, then upscale" and "Upscale without a snapshot", neither a default, and
   confirm refuses a request that picks neither. With versioning off, only the second, and
   the card warns that the originals cannot be recovered. With the setting on it snapshots
@@ -265,7 +266,8 @@ offered only while the chat's Tags category is on, since a label name is a tag.
 
 ## Tests
 
-The shared machinery's tests are in [actions.md](actions.md) § Tests.
+The shared machinery's tests are in [actions.md](actions.md) § Tests and
+[action-lifecycle.md](action-lifecycle.md) § Tests.
 
 `backend/tests/test_chat_file_actions.py` covers 4c: the flag findings leaving out `rejects/`
 (and `Rejects/`, which is not the gate's folder) while their filter still selects their count;

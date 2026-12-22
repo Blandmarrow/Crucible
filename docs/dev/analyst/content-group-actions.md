@@ -13,7 +13,8 @@ valid patch lines in a reply collapse into one `ChatAction` row
 This file covers `backend/services/analyst_content_groups.py`: the block grammar and parser,
 prompt section, in-memory patch simulation, fingerprinting, preview and choices, inline
 execution with `committed_claim` and `dataset_lock`, save-first `partial` handling, and
-Undo. Shared action machinery lives in [actions.md](actions.md), the confirm card in
+Undo. Shared action machinery lives in [actions.md](actions.md) and
+[action-lifecycle.md](action-lifecycle.md), the confirm card in
 [action-card.md](action-card.md), the underlying content-group algorithms and tables in
 [content-groups.md](content-groups.md), and the family hub is [../analyst.md](../analyst.md).
 

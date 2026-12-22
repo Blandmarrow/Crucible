@@ -5,8 +5,9 @@ system prompt, the context and the history again, and a reply that uses tools se
 to five times. This file covers the three things that keep that cheap (the user's call of
 2026-12-17, [decision 21's amendment](../decisions/21-dataset-analyst-followups.md)): the
 cached input Crucible records, the history cut in steps, and the order of the context. The
-context itself is [chat.md](chat.md); the send, its usage rows and the budgets are
-[sending.md](sending.md); the family hub is [../analyst.md](../analyst.md).
+context itself is [chat.md](chat.md); the send and its usage rows are
+[sending.md](sending.md); the budgets are [budgets.md](budgets.md); the family hub is
+[../analyst.md](../analyst.md).
 
 ## Where things live
 

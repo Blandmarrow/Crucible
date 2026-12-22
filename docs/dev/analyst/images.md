@@ -81,7 +81,7 @@ triangle, picked at random (`_pick`). It asks the model to name both in two word
 combinations, so a model that cannot see passes by guessing one time in nine. A logprobs
 pass does not count: a model that cannot see can still answer "yes". A third word, the
 background's colour, was tried and dropped on 2026-12-12: the model it was meant to fail
-sees colours fine wherever an image has contrast ([trial-runs.md](trial-runs.md)
+sees colours fine wherever an image has contrast ([trial-runs-m12.md](trial-runs-m12.md)
 § Batch F, images).
 
 - **The chat's request shape.** One user turn whose content is the image part, then the
@@ -271,7 +271,7 @@ sends straight after a drop must wait about 50 ms**: for that long after a drag 
 swallows clicks (a capture-phase `click` listener on the document) and clears the text
 selection, which can drop the composer's caret, so an instant click or Enter does nothing.
 No person types that fast; the first attempts of this check did. The local models' image
-results are [trial-runs.md](trial-runs.md) § Batch F, images.
+results are [trial-runs-m12.md](trial-runs-m12.md) § Batch F, images.
 
 ## Tests
 

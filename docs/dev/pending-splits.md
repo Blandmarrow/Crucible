@@ -78,27 +78,6 @@ deletes its entry below and adds a paragraph to the top of that record.
   and those pointers become cross-file. The hub's `GalleryPage.tsx` row names
   `drag-drop.md` "for the `DndContext` and every drop".
 
-## docs/dev/analyst/sending.md
-
-- **Moves:** § The context window (about 840 words) to one new file; § Budgets and § One
-  limit per provider, shared with captioning (about 750 words together) to another. That
-  leaves about 2,100.
-- **New file:** docs/dev/analyst/context-window.md and docs/dev/analyst/budgets.md, each with
-  a row in `docs/dev/analyst.md`'s routing table (the analyst family is hubbed, so no CLAUDE.md
-  row)
-- **While there:** § Events' `usage` line lists three keys; the event has carried
-  `tokens_cached` too since 2026-12-17 (`docs/dev/analyst/request-cost.md`). It was left out
-  of this file so that nothing was added to it before the split.
-- **Why here:** 3,711 words on 2026-12-16, after the final review's fixes added the budget
-  hold and the usage row that outlives its provider to § Budgets. The window is
-  `context_window.py`, a module of its own that the preview and the notes rail also read;
-  what a send may spend and how many run at once is `budget_status`, `_hold` and
-  `llm_limiter`. What stays is the send itself: its order, the call, events, cancel.
-- **Watch for:** `docs/dev/analyst/chat.md` points at § The context window three times, and
-  `docs/dev/captioning/jobs.md` § Requests in flight at § One limit per provider; the hub's
-  rows for `context_window.py` and `llm_limiter.py` move with them. § The order of a send
-  refers to "a provider slot (below)" and "a budget (409, below)", which become cross-file.
-  § Tests lists the budget and limiter tests in one bullet list: split it by file.
 
 ## docs/dev/analyst/action-kinds.md
 
@@ -117,32 +96,3 @@ deletes its entry below and adds a paragraph to the top of that record.
   `docs/dev/analyst/` and `docs/dev/roadmap-archive/` to repoint any citations of `score`,
   `move_to_rejects`, `delete_duplicate_copies`, or `upscale`.
 
-## docs/dev/analyst/trial-runs.md
-
-- **Moves:** the pre-2026-12-20 dated M12 batch runs (2026-11 through Batch G, before the
-  2026-12-20 expansion and full sweep) — about 2,100 words
-- **New file:** docs/dev/analyst/trial-runs-m12.md, with a row in `docs/dev/analyst.md`'s
-  routing table (the analyst family is hubbed, so no CLAUDE.md row)
-- **Why here:** 3,580 words on 2026-12-22 after adding Stage 5's 50/52 runs across five
-  models. Moving the earlier M12 batch runs leaves the recent full sweep and post-M12 runs
-  (~1,480 words, 42%) in `trial-runs.md` while keeping the historical M12 records in one
-  sibling file (~2,100 words, 60%).
-- **Watch for:** `docs/dev/analyst/trial-results.md` and `docs/dev/analyst/trials.md` cite
-  `trial-runs.md § Batch G` and `§ Batch F, images`; grep for `trial-runs.md` across
-  `docs/dev/analyst/` and `scripts/analyst_trials.py` comments to repoint moved batch
-  anchors.
-
-## docs/dev/analyst/actions.md
-
-- **Moves:** § Preview, confirm, reject and undo (including § The snapshot setting, about
-  1,000 words) and § Tests (about 370 words, or the preview/confirm/undo half of it) — about
-  1,350 words
-- **New file:** docs/dev/analyst/action-lifecycle.md, with a row in `docs/dev/analyst.md`'s
-  routing table (the analyst family is hubbed, so no CLAUDE.md row)
-- **Why here:** 3,566 words on 2026-12-22 after clarifying `content_groups`'s `committed_claim`
-  and detail-before-choice rules. What stays is the action definition model (the block grammar,
-  registry contract, scopes, and store-time filtering, ~2,200 words); what moves is the runtime
-  request lifecycle (preview, confirm order, reject, undo, and the snapshot setting, ~1,350 words).
-- **Watch for:** `docs/dev/analyst/chat-settings.md` cites `actions.md § The snapshot setting`,
-  and `docs/dev/analyst/action-job.md` / `action-card.md` / `content-group-actions.md` link to
-  `actions.md`; grep `actions.md` across `docs/dev/analyst/` to repoint lifecycle anchors.

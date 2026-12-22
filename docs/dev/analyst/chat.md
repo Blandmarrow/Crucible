@@ -4,8 +4,9 @@ Phase 2 of the analyst (M12): a chat about one dataset with an OpenAI-compatible
 no tool calls. This file covers the tables, the privacy settings and `build_context`, the one
 place the LLM's context is built. The family hub is [../analyst.md](../analyst.md); the
 findings the context lists are [health.md](health.md); the notes it numbers are
-[notes.md](notes.md). Sending, streaming, budgets and cancel are
-[sending.md](sending.md).
+[notes.md](notes.md). Sending, streaming and cancel are [sending.md](sending.md);
+budgets and the shared provider limit are [budgets.md](budgets.md); the context window is
+[context-window.md](context-window.md).
 
 ## The tables
 
@@ -213,7 +214,7 @@ of the reply that made it (phase 2d), not against the notes as they are later.
 
 Follow-up batch A; rulings in decision 21's batch A amendment. `size_budgets` decides how
 much history, and with tools a turn's tool results, one send carries, from the model's
-context window (`context_window.detect`, [sending.md](sending.md) § The context window).
+context window (`context_window.detect`, [context-window.md](context-window.md)).
 The preview and the send both detect the window **before** `build_context` and pass it in,
 so the two size alike; the window is cached for 30 s, and if it changed between them, the
 stored manifest says what the send used.
@@ -247,7 +248,7 @@ stored manifest says what the send used.
   `TOOL_RESULT_MIN_CHARS` (1,500) however small the room, and history its floor of five
   messages, whatever their size: three long questions can carry a billed send past its
   setting. A small window can therefore still overflow: sizing never refuses a send, and
-  the overflow wording names it ([sending.md](sending.md) § The context window).
+  the overflow wording names it ([context-window.md](context-window.md)).
 - **What the turn can add**: the turn's cap is checked before each round, and a round's
   calls share what the turn has left (`chat_runner.result_cap`): each result gets the
   smaller of its cap and its share, never under the floor. A round can then pass the turn's
@@ -275,7 +276,7 @@ below the Settings limit read as a fixed cap until it did (2026-12-18). `_execut
   `tight` reads Max tokens alone (`reply_reserve`). `tool_reserve`, the send's tool turn
   (§ Sizing to the window) ÷ 4 when tools are offered, is what later tool rounds may add; it is shown, not counted, since
   on an 8k model it would make every chat `tight` from the first message. See
-  [sending.md](sending.md) § The context window. It also takes the draft's `image_ids` and
+  [context-window.md](context-window.md). It also takes the draft's `image_ids` and
   answers with `images` and `dropped_images` ([images.md](images.md) § Attachments).
 - Sending, resuming and cancelling a reply: [sending.md](sending.md) § Events and § Cancel,
   delete and shutdown.

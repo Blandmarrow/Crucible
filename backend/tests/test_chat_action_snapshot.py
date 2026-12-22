@@ -2,7 +2,7 @@
 action" in Settings -> Analyst, pinned at confirm. Off, an action runs without one and
 the versioning-off refusal lifts; `delete_duplicate_copies` snapshots whatever it says.
 The rulings are decision 21's batch D amendment; the record is
-docs/dev/analyst/actions.md § Preview, confirm, reject and undo.
+docs/dev/analyst/action-lifecycle.md § Preview, confirm, reject and undo.
 """
 import asyncio
 

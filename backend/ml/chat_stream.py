@@ -14,7 +14,8 @@ one step of the stream with `asyncio.wait_for`.
 
 Errors are sorted by `prompt_generator._classify` (`transient`, `rejected`, `fatal`), plus
 `timeout` for the two limits here and `context` for a request the server refused as too
-big for the model's context (`is_context_overflow`). See docs/dev/analyst/sending.md.
+big for the model's context (`is_context_overflow`, see
+docs/dev/analyst/context-window.md). See docs/dev/analyst/sending.md.
 
 **Tool calls (M12 phase 3).** With `tools`, the request offers them and the stream's
 `tool_calls` deltas are put back together by `ToolCallBuffer`; a tool-call piece counts as

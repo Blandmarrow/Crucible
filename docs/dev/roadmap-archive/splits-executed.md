@@ -13,6 +13,31 @@ Splits executed before 2026-11-14 are in
 
 ## December 2026
 
+Three analyst doc splits ran on 2026-12-22 on `docs/analyst-step-0-splits` as Step 0 of
+[analyst-loop-plan/README.md](../analyst-loop-plan/README.md), ahead of Steps 1–4 appending
+to all three.
+`docs/dev/analyst/sending.md` (3,711 words) → `docs/dev/analyst/context-window.md` (974
+words, 28%) and `docs/dev/analyst/budgets.md` (952 words, 27%), leaving `sending.md` at
+2,021 words (58%): the recorded three-way seam held cleanly, `context-window.md`'s four bold
+lead-ins were promoted to `##` headings, `sending.md § Events` gained the deferred
+`tokens_cached` key note, and `§ Tests` split cleanly across all three files.
+`docs/dev/analyst/trial-runs.md` (3,639 words) → `docs/dev/analyst/trial-runs-m12.md` (2,741
+words, 78% — frozen historical M12 record, 2026-11 through Batch G), leaving `trial-runs.md`
+at 946 words (27%) for 2026-12-20 onward: the chronological seam held despite markdown table
+pipes inflating `trial-runs-m12.md` past the ~2,100-word estimate, because nothing appends to
+the finished M12 archive; both files also dropped the single umbrella `## Results` nesting by
+promoting batch `###` headings to `##`.
+`docs/dev/analyst/actions.md` (3,566 words) → `docs/dev/analyst/action-lifecycle.md` (1,640
+words, 47%), leaving `actions.md` at 2,070 words (59%): **the seam was re-cut** because the
+recorded seam left `actions.md` around 2,250 words (64%); moving `inline` and `undo` (~236
+words) out of `§ The registry` into `action-lifecycle.md § Inline execution and Undo` put
+runtime execution beside preview/confirm/reject/undo and brought both halves under 60%.
+What Watch-for missed: adding four hub rows to `docs/dev/analyst.md` pushed it past
+`CLAUDE.md`'s `~2100` `MAP_WORDS` tolerance, `docs/dev/backend-infrastructure.md` still had a
+stale `actions.md` pointer for `mark_interrupted` (repointed to `action-job.md` and
+`action-lifecycle.md`), and ten backend/frontend comments and docstrings carried moved `§`
+pointers.
+
 Two splits ran on 2026-12-22 on `feat/analyst-custom-content-groups`, before Stage 5c
 appended the visual-search and custom content-group action docs.
 `docs/dev/analyst/tool-registry.md` (3,742 words) → `docs/dev/analyst/tool-catalog.md`:

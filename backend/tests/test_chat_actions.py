@@ -1,6 +1,6 @@
 """Analyst actions (M12 phase 4a): the `crucible-actions` block parsed into actions the
 user confirms, each run behind a snapshot, against the fake LLM server. See
-docs/dev/analyst/actions.md.
+docs/dev/analyst/actions.md and docs/dev/analyst/action-lifecycle.md.
 
 The score job itself is replaced by a recorder (`_record_score_jobs`): what is under
 test is that the action calls it with the right request, after its snapshot, and never

@@ -65,7 +65,7 @@
 - **Amendments:**
   - **2026-11-19, 2026-12-05 to 06 and 2026-12-06 to 08, by the user: phases 3 to 5** (tool calls, actions, the caption check) are in [21-dataset-analyst-phases.md](21-dataset-analyst-phases.md).
   - **2026-12-08, by the user: the chat's context meter.** Four rulings made while planning
-    it, before the final PR; the record is `docs/dev/analyst/sending.md` § The context window
+    it, before the final PR; the record is `docs/dev/analyst/context-window.md`
     and `chat-stream.md` § The context meter:
     1. **The meter warns and never blocks.** It goes red, and Send still works: the estimate
        is characters ÷ 4, and a typed size can be stale, so a refusal would stop sends that

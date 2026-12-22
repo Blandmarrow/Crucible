@@ -1,7 +1,8 @@
 """Analyst actions (M12 phase 4): the `crucible-actions` block at the end of a reply,
 parsed into actions the user confirms one by one. A confirmed action takes a snapshot
 first, so a bad one is a restore away, unless the user turned that off in Settings ->
-Analyst; the one that deletes files always does. See docs/dev/analyst/actions.md.
+Analyst; the one that deletes files always does. See docs/dev/analyst/actions.md and
+docs/dev/analyst/action-lifecycle.md.
 
 The model names an action and a finding, nothing else: never a path, a filter or SQL
 (decision 21). The action's scope is the finding's own `filter_spec`, and the action

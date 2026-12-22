@@ -4,7 +4,8 @@
 phase 4): the `analyst_action` job's steps, stopping it, two actions on one finding, the
 settle after a job that ends without an outcome, and the startup sweep. Split from
 [actions.md](actions.md) on 2026-12-11; that file holds the contract an action is written
-against (the block, the registry, preview and confirm, the snapshot setting), and
+against (the block, scopes and the registry), [action-lifecycle.md](action-lifecycle.md)
+covers preview, confirm, inline execution, undo and the snapshot setting, and
 [action-card.md](action-card.md) how the chat shows it. The family hub is
 [../analyst.md](../analyst.md).
 

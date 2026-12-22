@@ -191,7 +191,7 @@ Step 4: in `go-on`, `compare_snapshot` counts `1 caption changed` among 4 modifi
 without naming which single image changed its caption; confirm whether `go-on` step 2 should
 target a named file or `compare_snapshot` should name caption-changed examples.
 
-### [ ] Step 2 — Loop reliability
+### [x] Step 2 — Loop reliability
 
 1. **Wrap-up notice.** When tools have been used and `offer` turns False, tell the model it
    has reached this turn's tool limit, which limit, and to answer from what it has. If
@@ -212,6 +212,25 @@ target a named file or `compare_snapshot` should name caption-changed examples.
 - `TOOL_RESULT_MIN_CHARS` times the calls in a round must not pass the turn's cap.
 
 **Done when** no path stores a raw tag as an answer, in tests against `fake_llm`.
+
+*Completed 2026-12-22* on `feat/analyst-step-2-loop-reliability`: added
+`backend/services/tool_leak_guard.py` (`ToolCallLeakFilter` + `strip_leaked_tool_calls`,
+linear-time, Markdown fence/inline-backtick aware, covering `<tool_call>`, `<|tool_call>`,
+and `<|call:` with payload confirmation so prose passes through, logging a `WARNING` with
+chat id, model, round, and count when blocks are stripped); switched wrap-up in
+`chat_runner._execute` to a notice appended to the trailing `tool` message (or merged into
+`view_images`'s `user` message when present, keeping strict `assistant → tool → assistant`
+role order) + `tool_choice="auto"` with single `WRAPUP_REFUSAL` fallback when the wrap-up
+round wrote no text; added pre-round `images_fitting_window` (reserving at most 4,000 tokens
+of `max_tokens`, with honest context-window messages in `_view_images` via
+`ToolCtx.images_window_capped`); enforced remaining turn characters per call in `_run_tools`
+so executed results never pass `sizing.tool_turn_chars`; added `first_token_limit(cfg)` =
+`max(FIRST_TOKEN_S, cfg.timeout_s)` for both chat sends (`_execute`) and probes
+(`probe_round.round_trip`); and cleaned stored assistant rows in `_history` and
+`_attachments` before their non-empty checks. Note for Step 4: `_execute` now reads
+`first_token_limit(cfg)` and `images_fitting_window(...)`, so Step 4 only needs to pass the
+per-send `Sizing` loop limits (`max_tool_rounds`, `max_calls_per_round`,
+`max_images_per_reply`) into those same sites.
 
 ### [ ] Step 3 — Memory and feedback
 

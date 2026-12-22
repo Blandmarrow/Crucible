@@ -361,3 +361,32 @@ def test_the_cap_across_pending_messages_says_what_it_held_back(fake_llm, tmp_pa
             assert (await _rows(env, chat_id))[-1].context_manifest["images_sent"] == list(range(5, 13))
 
     run(scenario())
+
+
+def test_leaked_only_stored_reply_leaves_attached_images_pending(fake_llm, tmp_path):
+    """Test gap (`_attachments` cleaning): a stored assistant reply whose entire content was
+    a leaked raw tool-call tag does not count as having answered earlier attached images."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            _ds, _p, chat_id, ids = await _setup(env, images=2)
+            # First turn attaches image 1; simulate a pre-Step-2 stored row containing only a raw tag.
+            fake_llm.replies.append(Reply(text="Placeholder"))
+            await _send(env, chat_id, "Look at this.", image_ids=ids[:1])
+            async with env.Session() as db:
+                reply = (await db.execute(
+                    select(ChatMessage).where(ChatMessage.chat_id == chat_id, ChatMessage.role == "assistant")
+                )).scalar_one()
+                reply.content = "<tool_call><function=view_images></function></tool_call>"
+                await db.commit()
+            preview = (await env.client.post(
+                f"{API}/chats/{chat_id}/preview-context", json={"draft": "Try again"},
+            )).json()
+            assert preview["manifest"]["images_sent"] == [1]
+            user_text = "\n".join(
+                m["content"] if isinstance(m["content"], str)
+                else " ".join(p.get("text", "") for p in m["content"] if p.get("type") == "text")
+                for m in preview["messages"] if m["role"] == "user"
+            )
+            assert "[[image:1]] (shown below)" in user_text
+
+    run(scenario())

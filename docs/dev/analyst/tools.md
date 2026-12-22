@@ -13,8 +13,9 @@ the loop extends is [sending.md](sending.md); the provider rows are
 
 `backend/ml/chat_stream.py::stream_chat(..., tools=None)`, which also takes `tool_choice`
 (`"auto"` by default). With `tools`, the request offers them with that choice; the loop passes
-`"none"` on its last round, once `MAX_TOOL_ROUNDS` or the send's tool turn cap is reached, and
-still sends the tools. Without `tools`, the request carries neither key, so a provider
+`"auto"` on every round, its wrap-up round included, since two local servers leak raw
+tool-call tags under `"none"` ([tool-loop.md](tool-loop.md) § One turn, several calls).
+Without `tools`, the request carries neither key, so a provider
 that was never probed sees exactly the phase 2 request.
 
 The OpenAI stream sends a call in pieces: the id and name first, then the arguments in
@@ -52,7 +53,7 @@ refuses a tool answer whose request drops it. Every request that answers a tool 
 builds its entry through `as_message_call()`.
 
 **A tool-call piece ends the first-token limit**, as text does. A reply that is only tool
-calls would otherwise run on `FIRST_TOKEN_S` (180 s) throughout instead of switching to
+calls would otherwise run on the first-token limit (180 s or more) throughout instead of switching to
 `IDLE_S` once it has started.
 
 ## The probe
@@ -105,7 +106,9 @@ else says nothing about tool support and is a 502 that stores nothing:
 **It is a real call, so it follows the chat's rules.**
 
 - Each call holds one of the provider's shared slots (`llm_limiter`) and gets its client from
-  `make_client`. The time limits are the chat's (`chat_runner.FIRST_TOKEN_S` and `IDLE_S`).
+  `make_client`. The time limits are the chat's (`chat_runner.first_token_limit(cfg)` and
+  `IDLE_S`), so a slow model with a longer provider `timeout_s` gets the same first-token
+  wait during probes as during a chat reply.
   The provider snapshot is `chat_runner.provider_snapshot`.
 - Each call is recorded in `llm_usage` under the rule a reply follows: once the server
   accepted it, once text arrived, or, for a billed provider, once it was sent and not

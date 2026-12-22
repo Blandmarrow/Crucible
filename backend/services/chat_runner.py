@@ -22,8 +22,9 @@ The order of a send, each step for a reason:
 take several calls to the model: each round that ends in tool calls has its usage
 committed at once, its calls run through `analyst_tools.run_tool` and stored as
 `ChatToolCall` rows, and the results go back in the next call. A cap on rounds and on
-result characters ends with one last call that may not use tools; the budget is checked
-again before every round. See docs/dev/analyst/tool-loop.md.
+result characters injects a wrap-up notice and keeps `tool_choice="auto"`, refusing a
+further tool call at most once; the budget is checked again before every round. See
+docs/dev/analyst/tool-loop.md.
 
 Live events go to whoever is listening, through one queue per listener: `start` (with
 the text so far, and the tool calls so far, so a reconnect resumes), `delta`,
@@ -71,12 +72,14 @@ from backend.services import (
 from backend.services.analyst_context import (
     CHARS_PER_TOKEN,
     TOOL_RESULT_MIN_CHARS,
+    USABLE_WINDOW_SHARE,
     Sizing,
     build_context,
     default_sizing,
     render_tool_result,
 )
 from backend.services.threshold_service import get_thresholds
+from backend.services.tool_leak_guard import ToolCallLeakFilter
 
 logger = logging.getLogger(__name__)
 
@@ -91,12 +94,17 @@ FLUSH_EVERY_S = 1.0
 RELATED_MIN = 3
 RELATED_MAX = 6
 TITLE_MAX = 60
-# The tool loop (phase 3d). Rounds that may call tools, then one that may not; that last
-# one also comes once the turn's tool results reach the send's `Sizing.tool_turn_chars`
-# (`analyst_context.size_budgets`). Calls past `MAX_CALLS_PER_ROUND` in one round are
-# answered with an error, not run. Module constants so a test can shorten them.
+# The tool loop (phase 3d, Decision 25 Step 2). Rounds that may call tools, then a wrap-up
+# round telling the model which limit was hit (still under `tool_choice="auto"`, with a
+# single tool-refusal fallback so local servers do not disable tool-call parsing and leak
+# raw tags). Calls past `MAX_CALLS_PER_ROUND` in one round are answered with an error, not
+# run. Module constants so a test can shorten them.
 MAX_TOOL_ROUNDS = 4
 MAX_CALLS_PER_ROUND = 5
+WRAPUP_REFUSAL = (
+    "Tool limit reached for this turn. Do not call any more tools; "
+    "write your final answer now from the results above."
+)
 # The most of a call's raw arguments stored on its row.
 ARGUMENTS_MAX_CHARS = 20_000
 
@@ -576,17 +584,78 @@ async def _record_round(
                        "tokens_cached": run.tokens_cached})
 
 
+def first_token_limit(cfg: _Provider) -> float:
+    """How long the first text or tool-call piece may take: at least `FIRST_TOKEN_S`
+    (covering prompt evaluation on a slow local model) and never shorter than the
+    provider's own `timeout_s`."""
+    return max(FIRST_TOKEN_S, float(cfg.timeout_s))
+
+
+# Cap the output-token reserve used when sizing remaining `view_images` room:
+# reasoning models often configure `max_tokens` to 16,000+ as a ceiling for occasional
+# long thinking, while `USABLE_WINDOW_SHARE` (0.85) already holds back 15% of the window.
+IMAGE_WINDOW_OUTPUT_RESERVE_MAX = 4_000
+
+
+def images_fitting_window(
+    window: int | None, prompt_chars: int, max_tokens: int, remaining_limit: int,
+) -> int:
+    """How many more images `view_images` may add in the upcoming round without pushing
+    the grown request past `USABLE_WINDOW_SHARE` of a known context window (reserving at
+    most `IMAGE_WINDOW_OUTPUT_RESERVE_MAX` of `max_tokens`). Never raises
+    `remaining_limit`; when `window` is unknown, returns `remaining_limit` unchanged."""
+    if remaining_limit <= 0 or not window or window <= 0:
+        return max(0, remaining_limit)
+    usable_tokens = int(window * USABLE_WINDOW_SHARE)
+    output_reserve = min(int(max_tokens), IMAGE_WINDOW_OUTPUT_RESERVE_MAX)
+    used_tokens = estimate_tokens(prompt_chars) + output_reserve
+    room_tokens = usable_tokens - used_tokens
+    if room_tokens <= 0:
+        return 0
+    return min(remaining_limit, room_tokens // analyst_images.IMAGE_TOKENS)
+
+
+def _wrapup_notice(hit_rounds: bool) -> str:
+    if hit_rounds:
+        limit_words = f"the tool-step limit ({MAX_TOOL_ROUNDS} steps)"
+    else:
+        limit_words = "the tool-result size limit"
+    return (
+        f"You have reached {limit_words} for this reply. "
+        "Do not call any more tools; answer the user now from the results you already have."
+    )
+
+
+def _append_wrapup_notice(messages: list[dict], notice: str) -> None:
+    """Add the wrap-up notice without breaking strict role order:
+    - Merge into a trailing `user` message (e.g. when `view_images` just sent pictures)
+      so strict chat templates never see consecutive `user` turns.
+    - Append to a trailing `tool` message so strict servers (e.g. Mistral) never see a
+      `user` message straight after a `tool` message.
+    - Otherwise append a new `user` message."""
+    if messages and messages[-1].get("role") in ("user", "tool"):
+        content = messages[-1].get("content")
+        if isinstance(content, list):
+            content.append({"type": "text", "text": notice})
+        else:
+            messages[-1]["content"] = f"{content}\n\n{notice}" if content else notice
+    else:
+        messages.append({"role": "user", "content": notice})
+
+
 def result_cap(sizing: Sizing, tool_chars: int, calls: int) -> int:
     """One result's cap in a round of `calls`: at most its share of what the turn has left,
-    so a round of several calls cannot carry the turn far past its cap. Only the floor a
-    result always keeps can, `MAX_CALLS_PER_ROUND` of them at most."""
+    so a round of several calls cannot carry the turn far past its cap. `_run_tools` also
+    stops running calls in a round once less than `TOOL_RESULT_MIN_CHARS` remains."""
     share = (sizing.tool_turn_chars - tool_chars) // max(1, min(calls, MAX_CALLS_PER_ROUND))
     return max(min(sizing.tool_result_chars, share), TOOL_RESULT_MIN_CHARS)
 
 
 async def _run_tools(run: _Run, rnd: int, calls: list, privacy: dict[str, bool],
                      max_chars: int | None = None, *, cfg: _Provider | None = None,
-                     images_ok: bool = False, images_left: int = 0) -> list[tuple]:
+                     images_ok: bool = False, images_left: int = 0,
+                     images_window_capped: bool = False, sizing: Sizing | None = None,
+                     tool_chars: int = 0, first_round: bool = False) -> list[tuple]:
     """Run one round's calls, store each as a `ChatToolCall` row, and merge the
     categories their results carried into the reply's manifest in the same commit, so
     the history rule withholds this reply once one of them is turned off. Returns
@@ -596,12 +665,15 @@ async def _run_tools(run: _Run, rnd: int, calls: list, privacy: dict[str, bool],
     row's `images` and the manifest record only the images that really go: each is its
     `[[image:N]]` and its pixels at `cfg.max_image_px` (`analyst_images.materialize`), or a
     line saying it could not be read. `images_left` is the reply's remaining allowance;
-    each call lowers it by the images it sent."""
+    each call lowers it by the images it sent. When `sizing` is given, each call is capped
+    against the turn's remaining characters and stops once under `TOOL_RESULT_MIN_CHARS`,
+    so `TOOL_RESULT_MIN_CHARS` times a round's calls never passes `sizing.tool_turn_chars`."""
     from backend.database import AsyncSessionLocal
 
     out: list[tuple] = []
     rows: list[ChatToolCall] = []
     sent: dict[str, int] = {}
+    round_chars = 0
     async with AsyncSessionLocal() as s:
         ds = await s.get(Dataset, run.dataset_id)
         for i, call in enumerate(calls):
@@ -614,22 +686,40 @@ async def _run_tools(run: _Run, rnd: int, calls: list, privacy: dict[str, bool],
             elif ds is None:
                 render = render_tool_result(title, [], privacy, error="The dataset no longer exists.")
             else:
-                render = await analyst_tools.run_tool(
-                    s, ds, call.name, call.arguments, privacy, max_chars, chat_id=run.chat_id,
-                    vision=images_ok, images_left=images_left)
-                # The numbers a call gave out (`analyst_refs`), committed now rather than
-                # with the round's rows: a flush holds SQLite's write lock, and a slower
-                # call later in the round would keep every job waiting on it. A commit
-                # that fails (a chat deleted mid-turn, or a handler that broke the
-                # session) is rolled back and loses only those numbers; a cited number
-                # nobody has resolves to plain text.
-                try:
-                    await s.commit()
-                except Exception:  # noqa: BLE001 — the round goes on without the numbers
-                    logger.warning("Chat %s: the numbers from %s were not stored", run.chat_id, call.name,
-                                   exc_info=True)
-                    await s.rollback()
-                    ds = await s.get(Dataset, run.dataset_id)
+                call_cap = max_chars
+                over_budget = False
+                if sizing is not None:
+                    used = tool_chars + round_chars
+                    left = sizing.tool_turn_chars - used
+                    if left < TOOL_RESULT_MIN_CHARS and not (first_round and i == 0 and used == 0):
+                        over_budget = True
+                    else:
+                        rem_calls = min(len(calls), MAX_CALLS_PER_ROUND) - i
+                        call_cap = result_cap(sizing, used, rem_calls)
+                        if left >= TOOL_RESULT_MIN_CHARS:
+                            call_cap = min(call_cap, left)
+                if over_budget:
+                    render = render_tool_result(title, [], privacy, error=(
+                        "This reply reached its tool-result size limit; this call did not run."))
+                else:
+                    render = await analyst_tools.run_tool(
+                        s, ds, call.name, call.arguments, privacy, call_cap, chat_id=run.chat_id,
+                        vision=images_ok, images_left=images_left,
+                        images_window_capped=images_window_capped)
+                    round_chars += len(render.text)
+                    # The numbers a call gave out (`analyst_refs`), committed now rather than
+                    # with the round's rows: a flush holds SQLite's write lock, and a slower
+                    # call later in the round would keep every job waiting on it. A commit
+                    # that fails (a chat deleted mid-turn, or a handler that broke the
+                    # session) is rolled back and loses only those numbers; a cited number
+                    # nobody has resolves to plain text.
+                    try:
+                        await s.commit()
+                    except Exception:  # noqa: BLE001 — the round goes on without the numbers
+                        logger.warning("Chat %s: the numbers from %s were not stored", run.chat_id, call.name,
+                                       exc_info=True)
+                        await s.rollback()
+                        ds = await s.get(Dataset, run.dataset_id)
             parts: list[dict] = []
             went: list[int] = []
             categories = list(render.categories)
@@ -703,6 +793,10 @@ async def _execute(
     tool_chars = 0
     viewed = 0  # images `view_images` sent this reply (`VIEW_PER_REPLY`)
     gap = False  # the next text starts a new round's: separate it from the last
+    wrapup_notified = False
+    wrapup_refused = False
+    round_leaked = False
+    leak_guard: ToolCallLeakFilter | None = None
 
     def on_send() -> None:
         nonlocal sent
@@ -725,7 +819,11 @@ async def _execute(
     flusher = asyncio.create_task(_flush_loop(run))
     try:
         while True:
-            offer = bool(tools) and rnd < MAX_TOOL_ROUNDS and tool_chars < sizing.tool_turn_chars
+            has_result_room = (rnd == 0) or (sizing.tool_turn_chars - tool_chars >= TOOL_RESULT_MIN_CHARS)
+            offer = bool(tools) and rnd < MAX_TOOL_ROUNDS and tool_chars < sizing.tool_turn_chars and has_result_room
+            if bool(tools) and rnd > 0 and not offer and not wrapup_notified:
+                _append_wrapup_notice(messages, _wrapup_notice(rnd >= MAX_TOOL_ROUNDS))
+                wrapup_notified = True
             prompt_chars = _request_chars(messages, tools)
             if rnd:
                 stop = await _budget_stop(run, cfg, prompt_chars)
@@ -734,36 +832,58 @@ async def _execute(
                     if not run.text.strip():
                         status = "error"
                     break
+            reply_images_left = max(0, analyst_images.VIEW_PER_REPLY - viewed)
+            round_images_left = images_fitting_window(window, prompt_chars, cfg.max_tokens, reply_images_left)
+            round_images_capped = round_images_left < reply_images_left
             opened = sent = refused = False
             result = None
             round_start = len(run.parts)
+            round_leaked = False
+            leak_guard = ToolCallLeakFilter(on_text)
+            wait_s = first_token_limit(cfg)
             async with llm_limiter.slot(cfg.id, cfg.max_concurrent):
-                client = openai_compat_captioner.make_client(cfg.base_url, cfg.api_key, cfg.timeout_s)
+                client = openai_compat_captioner.make_client(cfg.base_url, cfg.api_key, wait_s)
                 if client is None:
                     raise ChatStreamError("fatal", "The openai package is not installed on this server.", opened=False)
                 try:
-                    # Past the caps the tools are still sent, as "none": some servers refuse
-                    # tool messages in a request that offers no tools.
+                    # Keep `tool_choice="auto"` on the wrap-up round too: local servers
+                    # (Strata/Qwen, LM Studio/Gemma) disable tool-call parsing under "none"
+                    # and leak raw tags instead (Decision 25 Step 1 `--probe-wrapup`).
                     result = await stream_chat(
                         client, model=model, messages=messages, max_tokens=cfg.max_tokens,
-                        first_token_s=FIRST_TOKEN_S, idle_s=IDLE_S, on_text=on_text, on_open=on_open,
-                        on_send=on_send, tools=tools or None, tool_choice="auto" if offer else "none",
+                        first_token_s=wait_s, idle_s=IDLE_S, on_text=leak_guard.feed, on_open=on_open,
+                        on_send=on_send, tools=tools or None, tool_choice="auto",
                     )
                 finally:
                     await client.close()
+            leak_guard.flush()
+            round_leaked = leak_guard.stripped > 0
+            if round_leaked:
+                logger.warning(
+                    "Analyst chat %s: stripped %d leaked raw tool-call block(s) (model=%s, round=%d)",
+                    run.chat_id, leak_guard.stripped, model, rnd,
+                )
             calls = [c for c in result.tool_calls if c.name]
-            if not (offer and calls and result.finish_reason != "length"):
-                break
-            # A tool round: its usage first, then its tools.
             round_text = "".join(run.parts[round_start:])
+            is_tool_round = offer and calls and result.finish_reason != "length"
+            is_wrapup_retry = (
+                bool(tools)
+                and (not offer)
+                and (not wrapup_refused)
+                and bool(calls)
+                and result.finish_reason != "length"
+                and not round_text.strip()
+            )
+            if not (is_tool_round or is_wrapup_retry):
+                break
+            # Record this round's usage first (shielded so a Stop cannot cut it short).
+            round_raw = max(len(round_text), leak_guard.raw_chars)
             tokens = (
                 result.tokens_in if result.tokens_in is not None else estimate_tokens(prompt_chars),
                 result.tokens_out if result.tokens_out is not None
-                else estimate_tokens(len(round_text) + sum(len(c.arguments) for c in calls)),
+                else estimate_tokens(round_raw + sum(len(c.arguments) for c in calls)),
                 result.tokens_in is None or result.tokens_out is None,
             )
-            # Shielded, so a Stop cannot cut the commit short; and on a Stop, wait for it
-            # and mark the round recorded when it landed, or `_finish` would record it again.
             recording = asyncio.ensure_future(_record_round(run, cfg, tokens, totals, result.tokens_cached))
             try:
                 await asyncio.shield(recording)
@@ -773,13 +893,29 @@ async def _execute(
                     opened = sent = refused = False
                     result = None
                     round_start = len(run.parts)
+                    leak_guard = None
                 raise
             opened = sent = refused = False
             result = None
             round_start = len(run.parts)
+            leak_guard = None
+            if is_wrapup_retry:
+                # Refuse stubborn wrap-up tool calls once without running or storing them.
+                messages.append({
+                    "role": "assistant",
+                    "content": round_text.strip() or None,
+                    "tool_calls": [c.as_message_call() for c in calls],
+                })
+                for call in calls:
+                    messages.append({"role": "tool", "tool_call_id": call.id, "content": WRAPUP_REFUSAL})
+                wrapup_refused = True
+                gap = True
+                continue
             answers = await _run_tools(
-                run, rnd, calls, privacy, result_cap(sizing, tool_chars, len(calls)), cfg=cfg,
-                images_ok=images_ok, images_left=analyst_images.VIEW_PER_REPLY - viewed)
+                run, rnd, calls, privacy, cfg=cfg,
+                images_ok=images_ok, images_left=round_images_left,
+                images_window_capped=round_images_capped,
+                sizing=sizing, tool_chars=tool_chars, first_round=(rnd == 0))
             messages.append({
                 "role": "assistant",
                 "content": round_text.strip() or None,
@@ -808,9 +944,13 @@ async def _execute(
                 error_kind, detail = length_ending(result.tokens_in, result.tokens_out, cfg.max_tokens, window)
                 if not run.text.strip():
                     status = "error"
-            elif not answer.strip() and result.tool_calls:
+            elif not answer.strip() and (result.tool_calls or round_leaked):
                 status, error_kind = "error", "tools"
-                detail = "The model kept asking for tools after its limit and wrote no answer."
+                detail = (
+                    "The model kept asking for tools after its limit and wrote no answer."
+                    if wrapup_notified else
+                    "The model wrote only a raw tool call and no answer."
+                )
             elif not answer.strip():
                 status, error_kind, detail = "error", "empty", "The model sent back an empty reply."
     except ChatStreamError as exc:
@@ -840,14 +980,15 @@ async def _execute(
     # provider, once it was sent and not refused (it may have been billed). Only an HTTP
     # refusal is known to have run nothing. Tool rounds were recorded as they ended.
     last_text = "".join(run.parts[round_start:])
-    record = opened or bool(last_text) or (cfg.billed and sent and not refused)
+    last_raw = leak_guard.raw_chars if leak_guard is not None else len(last_text)
+    record = opened or bool(last_text) or last_raw > 0 or (cfg.billed and sent and not refused)
     tokens_in = result.tokens_in if result is not None else None
     tokens_out = result.tokens_out if result is not None else None
     cached = result.tokens_cached if result is not None else None
     estimated = tokens_in is None or tokens_out is None
     if record:
         tokens_in = tokens_in if tokens_in is not None else estimate_tokens(prompt_chars)
-        tokens_out = tokens_out if tokens_out is not None else estimate_tokens(len(last_text))
+        tokens_out = tokens_out if tokens_out is not None else estimate_tokens(max(len(last_text), last_raw))
     try:
         # Shielded: nothing that cancels this task can leave the row `partial` and the
         # listeners waiting. `_stop` no longer cancels once `ending` is set.

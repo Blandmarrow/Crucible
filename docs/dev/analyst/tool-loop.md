@@ -10,7 +10,10 @@ manifest are [chat.md](chat.md).
 ## Where things live
 
 - `backend/services/chat_runner.py::_execute`: the loop, `_record_round`, `_run_tools`,
-  `_budget_stop`, and the constants below.
+  `_budget_stop`, `images_fitting_window`, `first_token_limit`, `result_cap`, wrap-up notice
+  and single-refusal fallback, and the constants below.
+- `backend/services/tool_leak_guard.py`: `ToolCallLeakFilter` (streaming) and
+  `strip_leaked_tool_calls` (history cleanup).
 - `backend/services/analyst_context.py::build_context`: which tools a request offers, the
   `TOOLS_PROMPT` paragraph, and the manifest's `tools_offered`.
 - `backend/models/chat.py::ChatToolCall`, table `chat_tool_calls` (migration
@@ -42,8 +45,8 @@ the model is a **round**:
    with the grown request and a full-length reply, for a billed provider only. A round that
    could pass a budget does not run: the reply ends with `error_kind="budget"`, keeping its
    text (so `complete` when it has some, as a `length` ending does).
-2. **The round streams** with the tools, under `tool_choice="auto"` while it may still use
-   them. Its text streams into the reply as before; the text of a round after a tool round
+2. **The round streams** with the tools, always under `tool_choice="auto"`: past the caps a
+   notice tells the model to stop, not the request (below). Its text streams into the reply as before; the text of a round after a tool round
    starts after a blank line.
 3. **A round that ends in tool calls is a tool round.** Its usage is committed at once
    (`_record_round`), before any tool runs, so a crash or a Stop later in the turn cannot
@@ -55,23 +58,51 @@ the model is a **round**:
    user message with their pixels follows the `tool` messages: many servers take only text
    in a tool message ([images.md](images.md) § view_images). It stays for the turn's later
    rounds.
-4. **Any other ending ends the turn**, and the last call's usage and the reply are stored
+4. **Any other ending ends the turn** (but for the one refusal on the wrap-up round, below), and the last call's usage and the reply are stored
    by `_finish`, as in phase 2. The message's tokens are the sum of every round. The
    endings read the last call's text, not the turn's: an earlier round's "Let me look."
    followed by an empty answer is `error: empty`, its text kept.
 
-**The caps.** `MAX_TOOL_ROUNDS` (4) rounds may call tools. After them, or once the turn's
-tool results reach the send's tool turn cap (`Sizing.tool_turn_chars`: 24,000 with the
-window unknown, otherwise sized to it, [chat.md](chat.md) § Sizing to the window), one last
-round runs under
-`tool_choice="none"`, with the tools still sent: some servers refuse a request whose
-history holds tool messages but which offers no tools. A model that asks for tools
-anyway and writes nothing ends with `error_kind="tools"`. In one round, calls past
-`MAX_CALLS_PER_ROUND` (5) are answered with an error saying they did not run, never
-dropped, since a request must answer every call it carries. Images have their own cap,
-`VIEW_PER_REPLY` (8) across the turn, which `_execute` counts and hands each call. A round cut off at Max tokens
-(`finish_reason: "length"`) ends the turn even with calls in it: their arguments may be
-cut too.
+**The caps and wrap-up (Decision 25 Step 2).** `MAX_TOOL_ROUNDS` (4) rounds may call tools.
+After them, or once the turn's tool results leave less than `TOOL_RESULT_MIN_CHARS` inside
+`Sizing.tool_turn_chars` (24,000 with the window unknown, otherwise sized to it,
+[chat.md](chat.md) § Sizing to the window), `_execute` appends a wrap-up notice naming which
+limit was reached to the trailing `tool` message — keeping strict `assistant → tool → assistant`
+role order for servers such as Mistral — or merges it into `view_images`'s trailing `user`
+message when the last round sent pictures (so strict templates never see consecutive `user`
+turns), and keeps `tool_choice="auto"`: Strata (Qwen 4) and LM Studio (Gemma 4) both disable
+tool-call parsing under `tool_choice="none"` and leak raw tags instead
+([trial-runs.md](trial-runs.md) § Wrap-up probe). If the model still makes structured tool
+calls on that wrap-up round **and writes no answer text**, `_execute` records that round's
+usage, refuses the calls once with `WRAPUP_REFUSAL` (never running them or storing
+`ChatToolCall` rows), and allows one final call under `tool_choice="auto"`. If the wrap-up
+round already wrote an answer alongside a tool call, the turn ends cleanly with that answer.
+A model that asks for tools again — or emits only leaked tags — and writes nothing ends with
+`error_kind="tools"` (naming the limit only when `wrapup_notified` is true).
+
+In one round, calls past `MAX_CALLS_PER_ROUND` (5) are answered with an error saying they
+did not run, never dropped, since a request must answer every call it carries. Inside
+`_run_tools`, each call also checks the turn's remaining character budget and stops running
+further calls once less than `TOOL_RESULT_MIN_CHARS` remains, so `TOOL_RESULT_MIN_CHARS`
+times a round's calls never passes `Sizing.tool_turn_chars`. Images keep `VIEW_PER_REPLY`
+(8) across the turn, and before each round `images_fitting_window` compares the grown
+request (reserving at most `IMAGE_WINDOW_OUTPUT_RESERVE_MAX`, 4,000 tokens, of `max_tokens`)
+against `USABLE_WINDOW_SHARE` (85%) of a known context window to lower the images still
+allowed to what fits (`ToolCtx.images_window_capped` tells `view_images` to explain the
+context-window cap honestly rather than blaming `VIEW_PER_REPLY`). A round cut off at Max
+tokens (`finish_reason: "length"`) ends the turn even with calls in it: their arguments may
+be cut too.
+
+**Stream leak guard (`tool_leak_guard.py`).** Every round wraps `on_text` in a fresh
+`ToolCallLeakFilter`, which holds back and drops leaked `<tool_call>`, `<|tool_call>`, and
+`<|call:` blocks (closed or unclosed at EOF) before they reach `run.parts`, SSE `delta`
+events, or the DB. Each round that strips one or more blocks logs a `WARNING` with the chat
+id, model, round, and block count (never the stripped text). Markdown fenced code blocks
+(` ``` ` / `~~~`) and single-line inline backticks pass through untouched, and outside code
+a tag is only confirmed as a leak when followed by a real call payload (`{`, `[`,
+`<function=`, `call:`, immediate close, or an identifier after `<|call:`), so prose
+discussing `<tool_call>` streams normally. A reply whose final round was only stripped tags
+ends with `error_kind="tools"`.
 
 ## What is stored, and what history sends
 
@@ -125,10 +156,23 @@ leaves no row. A tool's own failure is an error result for the model
 
 ## Tests
 
-`backend/tests/test_chat_tools.py`, against `fake_llm`: a round trip (events, the stored
-call, both requests' messages, one usage row per call, summed tokens, `tools_offered`),
-only a probed model getting tools, privacy choosing the tools, the round cap and the
-`tools` ending, the result-size cap, the per-round call cap answering every call, a bad
-call as an error row, the budget stopping between rounds, a reply withheld once a tool's
-category is off, a Stop and a late listener in the second round, a Stop during a round's
-usage commit recording it once, and an empty answer after a tool round.
+`backend/tests/test_chat_tools.py`, against `fake_llm`, covers: a round trip (events, the
+stored call, both requests' messages, one usage row per call, summed tokens,
+`tools_offered`), only a probed model getting tools, privacy choosing the tools, the round
+cap's wrap-up notice in the trailing `tool` message (`tool_choice="auto"`), single refusal
+recovery and `tools` ending, keeping a wrap-up round's answer when paired with a tool call,
+blank-line separation after refusal, `length` cutoff on wrap-up without retry, merging the
+wrap-up notice into `view_images`'s user message, the result-size cap, early wrap-up under
+`TOOL_RESULT_MIN_CHARS`, the per-call round turn-cap safeguard, the per-round call cap
+answering every call, a bad call as an error row, the budget stopping between rounds,
+pre-round `images_fitting_window` capping (including the 4,000-token output-reserve cap),
+stream leak-guard filtering on round 0 and wrap-up rounds, warning logs on stripped leaks,
+estimated usage counting pre-strip characters, raw-tag error wording when no tools were
+offered, `_history` cleaning stored leaked rows, a reply withheld once a tool's category is
+off, a Stop and a late listener in the second round, a Stop during a round's usage commit
+recording it once, and an empty answer after a tool round.
+
+`backend/tests/test_tool_leak_guard.py` unit-tests `ToolCallLeakFilter` and
+`strip_leaked_tool_calls` across Qwen and Gemma 4 tag shapes, chunk splits (1 char up to
+whole string), unclosed blocks, exact tag matching, prose mentions, inline backticks, and
+fenced code blocks.

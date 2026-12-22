@@ -109,6 +109,17 @@ captures stubborn calls as structured `tool_calls` with zero leaked text and rec
 a clean answer. The stream leak guard should remain as defense-in-depth on every round and
 cover both Qwen (`<tool_call`) and Gemma 4 (`<|tool_call` / `<|call:`) tag formats.
 
+**Step 2 re-check (2026-12-22, notice inside the trailing `tool` message):** to keep strict
+`assistant → tool → assistant` role order for servers such as Mistral, `_append_wrapup_notice`
+appends the notice to the trailing `tool` message (keeping the merge into `view_images`'s
+`user` message). Re-running `--probe-wrapup` with that wire shape confirmed both local
+engines still answer cleanly on call 1 with zero leaks:
+
+| Server & model | Control (`none`, no notice) | Variant A (`tool` notice + `none`) | Variant B (`tool` notice + `auto`) | Variant C (no notice + `auto`, refuse once) |
+|---|---|---|---|---|
+| Strata 0.2.28 · Qwen 4 35B-A3B Q8 (`qwen4-35b-a3b-ud-q8_k_xl`, 32k) | **leaked** `<tool_call><function=breakdown>…` (1.27 s) | clean answer, 1,152 chars (1.64 s) | clean answer on call 1, 673 chars (0.89 s) | call 1 parsed `breakdown({"by":"subfolder"})` cleanly (0 leak, 0.48 s); call 2 after refusal answered cleanly, 629 chars (0.81 s) |
+| LM Studio · Gemma 4 12B (`google/gemma-4-12b-qat`, 64k) | **leaked** `<\|tool_call>call:breakdown{}<tool_call\|>` (1.16 s) | clean answer, 285 chars (2.78 s) | clean answer on call 1, 253 chars (0.48 s) | call 1 parsed `breakdown({"by":"subfolder"})` cleanly (0 leak, 0.20 s); call 2 after refusal answered cleanly, 224 chars (8.38 s) |
+
 ### Full 38-conversation "before" sweep
 
 All 38 conversations (33 existing plus the 5 new multi-step conversations `go-on`,

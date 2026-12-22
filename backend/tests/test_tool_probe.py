@@ -431,3 +431,39 @@ def test_tools_ok_reads_only_a_pass():
     assert tools_ok(row, "a")
     assert not tools_ok(row, "b") and not tools_ok(row, "c") and not tools_ok(row, "d")
     assert not tools_ok(row, None) and not tools_ok(NS(tools_probe=None), "a")
+
+
+def test_probe_round_honors_first_token_limit(monkeypatch):
+    """Finding 6: `probe_round.round_trip` passes `first_token_limit(cfg)` to both
+    `make_client` and `stream_chat` so slow models with a longer Timeout match chat sends."""
+    from backend.ml import openai_compat_captioner
+    from backend.ml.chat_stream import StreamResult
+    from backend.services import chat_runner, probe_round
+
+    seen: list[tuple[float, float]] = []
+
+    class _FakeClient:
+        async def close(self):
+            pass
+
+    def fake_make_client(_url, _key, timeout_s):
+        seen.append(("client", timeout_s))
+        return _FakeClient()
+
+    async def fake_stream_chat(_client, **kwargs):
+        seen.append(("stream", kwargs["first_token_s"]))
+        return StreamResult(finish_reason="stop", tokens_in=1, tokens_out=1)
+
+    async def noop_record(*_args, **_kwargs):
+        pass
+
+    monkeypatch.setattr(openai_compat_captioner, "make_client", fake_make_client)
+    monkeypatch.setattr(probe_round, "stream_chat", fake_stream_chat)
+    monkeypatch.setattr(probe_round, "_record_usage", noop_record)
+
+    for timeout_s, want in ((420, 420.0), (60, float(chat_runner.FIRST_TOKEN_S))):
+        seen.clear()
+        cfg = NS(id="p1", base_url="http://localhost:9/v1", api_key="k",
+                 max_tokens=64, max_concurrent=1, timeout_s=timeout_s, billed=False)
+        run(probe_round.round_trip(cfg, "m", [{"role": "user", "content": "hi"}]))
+        assert seen == [("client", want), ("stream", want)]

@@ -82,12 +82,13 @@ provider's `timeout_s` is tuned for one caption, and a healthy chat reply can st
 minutes, so the chat has two limits of its own instead of one total:
 
 - **`FIRST_TOKEN_S`** (180 s): until the first text **or tool-call piece** arrives, covering
-  a long prompt on a slow local model.
+  a long prompt on a slow local model. `_execute` uses `first_token_limit(cfg)` =
+  `max(FIRST_TOKEN_S, cfg.timeout_s)` for both `make_client` and `stream_chat`, so a longer
+  provider timeout is honoured and a shorter one never cuts prompt evaluation short.
 - **`IDLE_S`** (60 s): the longest the stream may then go quiet.
 
 Each limit is an `asyncio.wait_for` around one step of the stream; a test shortens them by
-monkeypatching `chat_runner`. The client still gets the provider's `timeout_s`, which the
-SDK applies per read.
+monkeypatching `chat_runner`.
 
 How a reply ends:
 
@@ -99,7 +100,7 @@ How a reply ends:
 | Finished with no text | `error` | `empty` |
 | The server refused a request too big for its context | `error` | `context` ([context-window.md](context-window.md)) |
 | A later tool round (after the first) whose next call could pass a budget is not started | `complete`, or `error` with no text yet | `budget`, with the stop message as the detail |
-| The answer is empty and the model still asked for tool calls after the limit | `error` | `tools` ("The model kept asking for tools after its limit and wrote no answer.") |
+| The answer is empty and the model still asked for tool calls after the limit, or wrote only leaked raw tool-call tags | `error` | `tools` ("The model kept asking for tools after its limit and wrote no answer." / "The model wrote only a raw tool call and no answer.") |
 | A failure | `error` | `prompt_generator._classify`'s `transient`, `rejected` or `fatal` |
 | A time limit | `error` | `timeout`; the text so far is kept |
 | The user's Stop | `cancelled` | none; the text so far is kept |

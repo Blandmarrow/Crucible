@@ -169,10 +169,13 @@ The history keeps the newest messages within the send's history budget (§ Sizin
 window), and always its newest `HISTORY_FLOOR_MESSAGES` (5: the new question and the two
 exchanges before it) whatever their size. What does not fit goes a block at a time, not a
 message per send, so the history starts on the same message for many sends in a row
-([request-cost.md](request-cost.md) § History in steps). It skips failed and empty replies, never opens on
-an assistant turn, and merges two same-role turns in a row (a user message whose reply
-failed sits next to the next one, which strict templates refuse). The preview's draft is the
-send's newest stored message, so it counts against the budget and the floor there too.
+([request-cost.md](request-cost.md) § History in steps). Stored assistant replies are cleaned
+with `tool_leak_guard.strip_leaked_tool_calls` before the non-empty check (no migration), so
+older tags-only rows are skipped and prose-plus-tag rows carry only their prose. It skips
+failed and empty replies, never opens on an assistant turn, and merges two same-role turns
+in a row (a user message whose reply failed sits next to the next one, which strict
+templates refuse). The preview's draft is the send's newest stored message, so it counts
+against the budget and the floor there too.
 
 **An earlier reply written while a category now off was shared is withheld**: its text is
 replaced by `WITHHELD_REPLY` and counted in the manifest's `history_withheld`. A reply quotes
@@ -249,11 +252,11 @@ stored manifest says what the send used.
   messages, whatever their size: three long questions can carry a billed send past its
   setting. A small window can therefore still overflow: sizing never refuses a send, and
   the overflow wording names it ([context-window.md](context-window.md)).
-- **What the turn can add**: the turn's cap is checked before each round, and a round's
-  calls share what the turn has left (`chat_runner.result_cap`): each result gets the
-  smaller of its cap and its share, never under the floor. A round can then pass the turn's
-  cap only by five floor-sized results (7,500 characters). Before this, one round of five
-  full results could add 1.25 turns on top of a turn just under its cap.
+- **What the turn can add**: the turn's cap is checked before each round and before each
+  call inside `_run_tools`, sharing what the turn has left (`chat_runner.result_cap`): each
+  result gets the smaller of its cap and its share, never under the floor, and `_run_tools`
+  refuses further calls in a round once less than `TOOL_RESULT_MIN_CHARS` remains so
+  executed tool results never pass `Sizing.tool_turn_chars`.
 
 The manifest records `history_budget_chars`, `tool_turn_chars`, `tool_result_chars` (null
 without tools) and `sizing`: `default`, `window`, `billed cap` or `local ceiling`. "What gets

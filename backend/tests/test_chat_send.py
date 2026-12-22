@@ -537,7 +537,7 @@ def test_a_billed_request_cut_short_before_any_answer_is_recorded(tmp_path, monk
     from backend.ml import openai_compat_captioner
 
     monkeypatch.setattr(openai_compat_captioner, "make_client", lambda *a, **k: _HangingClient())
-    monkeypatch.setattr(chat_runner, "FIRST_TOKEN_S", 0.2)
+    monkeypatch.setattr(chat_runner, "first_token_limit", lambda _cfg: 0.2)
 
     async def scenario():
         async with api_env(tmp_path) as env:
@@ -559,7 +559,7 @@ def test_a_billed_request_cut_short_before_any_answer_is_recorded(tmp_path, monk
             assert (usage.billed, usage.estimated) == (True, True) and usage.tokens_in > 0
 
             # A Stop while the request is out counts the same way.
-            monkeypatch.setattr(chat_runner, "FIRST_TOKEN_S", 30.0)
+            monkeypatch.setattr(chat_runner, "first_token_limit", lambda _cfg: 30.0)
             run_ = await _start_direct(env, chat["id"])
             await asyncio.sleep(0.1)
             await chat_runner.cancel(run_.message_id)
@@ -590,6 +590,37 @@ def test_startup_sweep_and_dataset_delete_mid_reply(fake_llm, tmp_path):
             # The usage outlives the chat, unattached.
             (usage,) = await _usage(env)
             assert usage.chat_id is None and usage.tokens_out > 0
+
+    run(scenario())
+
+
+def test_first_token_limit_honors_provider_timeout(fake_llm, tmp_path, monkeypatch):
+    """First-token wait is `max(FIRST_TOKEN_S, cfg.timeout_s)`, passed to both client and stream."""
+    seen: list[tuple[float, float]] = []
+    orig_stream = chat_runner.stream_chat
+
+    async def spy_stream(client, *args, **kwargs):
+        seen.append((client.timeout, kwargs["first_token_s"]))
+        return await orig_stream(client, *args, **kwargs)
+
+    monkeypatch.setattr(chat_runner, "stream_chat", spy_stream)
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            _ds, prov, chat_id = await _setup(env)
+            # Provider timeout_s < FIRST_TOKEN_S -> uses FIRST_TOKEN_S (180 s)
+            r = await env.client.patch(f"{API}/providers/{prov['id']}", json={"timeout_s": 60})
+            assert r.status_code == 200
+            _r, events = await _send(env, chat_id, "Short timeout")
+            assert events[-1][1]["status"] == "complete"
+            assert seen[-1] == (chat_runner.FIRST_TOKEN_S, chat_runner.FIRST_TOKEN_S)
+
+            # Provider timeout_s > FIRST_TOKEN_S -> uses cfg.timeout_s (600 s)
+            r = await env.client.patch(f"{API}/providers/{prov['id']}", json={"timeout_s": 600})
+            assert r.status_code == 200
+            _r, events = await _send(env, chat_id, "Long timeout")
+            assert events[-1][1]["status"] == "complete"
+            assert seen[-1] == (600.0, 600.0)
 
     run(scenario())
 

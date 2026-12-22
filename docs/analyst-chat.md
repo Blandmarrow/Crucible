@@ -70,7 +70,7 @@ Images are transmitted only when all three conditions are met ([details](analyst
 
 If any condition is off, the message box explains why. The analyst still receives the image numbers so it can look up non-visual metadata or suggest labels.
 
-When image access is enabled and the model has also passed **Check tool support**, the analyst can fetch images on its own—either by image number, a sample from a finding or filter, or a sample of the whole dataset. It views up to **4 images per lookup** and **8 per reply**, for that reply only. The tool call header above the reply lists which images it viewed; click any thumbnail to open it.
+When image access is enabled and the model has also passed **Check tool support**, the analyst can fetch images on its own—either by image number, a sample from a finding or filter, or a sample of the whole dataset. It views up to **4 images per lookup** and **8 per reply**, for that reply only, and fewer when the model's context size is known and has less room left (reserving up to 4,000 tokens of **Max tokens** for the reply). The tool call header above the reply lists which images it viewed; click any thumbnail to open it.
 
 ## Attaching a gallery filter
 
@@ -91,7 +91,8 @@ Replies can attach cards proposing note edits, a new goal, target resolution, ca
 - **Cut off when the context filled up**: Output stopped well before **Max tokens** because the model ran out of context window. Raising **Max tokens** will not help—start a new chat or turn off categories in **What gets sent**.
 - **Cut off before Max tokens, well inside the context**: The server's own output cap stopped generation. Check your server configuration or the model's maximum output limit.
 - **Too big for the model's context**: The provider rejected the request as too large (Crucible reports the sizes when known). Start a new chat or disable categories in **What gets sent**.
-- **The provider went quiet**: No tokens arrived for 1 minute (or nothing arrived for 3 minutes), so Crucible stopped waiting and kept what was received.
+- **The provider went quiet**: The reply stalled for 1 minute, or never started within the provider's **Timeout** (default 300 seconds, and never less than 3 minutes here), so Crucible stopped waiting and kept what was received. For a slow local model, raise **Timeout** in Settings → [LLM Providers](llm-providers.md#llm-providers).
 - **Provider error**: Errors such as rate limits or an invalid API key appear beneath the message. Retry or check your provider settings.
 - **Stopped by a budget**: A reply using tool lookups stops before its next step if that step could exceed a token budget. Everything written so far is kept.
-- **Kept asking for tools**: The model hit the lookup-step limit without writing a final answer. Rephrase with a narrower question.
+- **Kept asking for tools**: The model hit the lookup limit without writing a final answer, even after being told to stop looking things up. Rephrase with a narrower question.
+- **Wrote only a raw tool call**: The model typed a lookup as plain text instead of running it, so Crucible removed it and nothing was left to show. Send the question again.

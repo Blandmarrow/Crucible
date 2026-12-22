@@ -30,7 +30,8 @@ free tier. Each run starts with the tool-call probe ([tools.md](tools.md) § The
 the vision check ([images.md](images.md) § The vision check), and puts both verdicts at the
 top of the report; `--probe-only` stops there. `--probe-wrapup` compares wrap-up round
 strategies (`tool_choice="none"` with and without notice vs. `tool_choice="auto"` with a
-single refusal) over a fixed post-tool-round prefix on Crucible's real `stream_chat` path.
+notice appended to the trailing `tool` message and a single refusal) over a fixed
+post-tool-round prefix on Crucible's real `stream_chat` path.
 `--only NAMES` runs some conversations alone, comma-separated: a rate-limited tier can take
 batch F's four image conversations without the rest.
 
@@ -49,6 +50,11 @@ tool calls in a single round, total images sent in the reply (attached plus `vie
 and whether the reply text holds a leaked raw tool-call tag (`LEAKED_TAG_RE`, matching
 `<tool_call`, `</tool_call`, `<|tool_call`, `<|call:`, and `<function=`). Both the
 Markdown table and the trailing JSON summary report per-reply and run-level aggregates.
+**The leak metric reads the stored reply**, which the leak guard has cleaned since decision
+25's step 2 ([tool-loop.md](tool-loop.md) § One turn, several calls). A later run's count is
+what got past the guard, not how often the model leaked, so it does not compare with the
+4 of 40 in the "before" baseline; stripped blocks are recorded in the server log as a
+`WARNING` with chat id, model, round, and count.
 
 ## What passes
 

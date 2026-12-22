@@ -1833,27 +1833,31 @@ async def wrapup_probe(cfg: dict, pause: float = 0.0) -> list[dict]:
         finally:
             await client.close()
 
+    from backend.services import chat_runner
+
     rows: list[dict] = []
     # 1. Control: tool_choice="none", no notice
-    c1 = await _one_call(list(base_messages), "none")
+    c1 = await _one_call([dict(m) for m in base_messages], "none")
     c1.pop("raw_calls", None)
     rows.append({"variant": "control: tool_choice=none (no notice)", **c1})
     if pause:
         await asyncio.sleep(pause)
 
-    # 2. Variant A: wrap-up notice + tool_choice="none"
-    msgs_a = [*base_messages, {"role": "user", "content": WRAPUP_NOTICE}]
+    # 2. Variant A: wrap-up notice (in tool msg) + tool_choice="none"
+    msgs_a = [dict(m) for m in base_messages]
+    chat_runner._append_wrapup_notice(msgs_a, WRAPUP_NOTICE)
     c2 = await _one_call(msgs_a, "none")
     c2.pop("raw_calls", None)
-    rows.append({"variant": "variant A: notice + tool_choice=none", **c2})
+    rows.append({"variant": "variant A: notice in tool msg + tool_choice=none", **c2})
     if pause:
         await asyncio.sleep(pause)
 
-    # 3. Variant B: wrap-up notice + tool_choice="auto", refusing tool calls once
-    msgs_b = [*base_messages, {"role": "user", "content": WRAPUP_NOTICE}]
+    # 3. Variant B: wrap-up notice (in tool msg) + tool_choice="auto", refusing tool calls once
+    msgs_b = [dict(m) for m in base_messages]
+    chat_runner._append_wrapup_notice(msgs_b, WRAPUP_NOTICE)
     c3 = await _one_call(msgs_b, "auto")
     raw_calls = c3.pop("raw_calls", [])
-    rows.append({"variant": "variant B (call 1): notice + tool_choice=auto", **c3})
+    rows.append({"variant": "variant B (call 1): notice in tool msg + tool_choice=auto", **c3})
     if raw_calls:
         if pause:
             await asyncio.sleep(pause)

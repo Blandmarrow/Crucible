@@ -1049,7 +1049,8 @@ async def _view_images(db: AsyncSession, ds: Dataset, args: ViewImagesArgs, ctx:
         if ctx.images_window_capped:
             return _fail(
                 "The model's context window has no room left for more images in this reply. "
-                "Answer from what you have, or start a new chat."
+                "Answer from what you have; to view more images, raise the model's context "
+                "window, lower Max tokens, or start a new chat."
             )
         return _fail(f"This reply has already been shown {VIEW_PER_REPLY} images, the most one reply may see. "
                      "Answer from what you saw; the user can ask you to look at more in their next message.")

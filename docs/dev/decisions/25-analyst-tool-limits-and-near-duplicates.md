@@ -103,3 +103,14 @@
     their routers: the cleanup plan already rejected moving all job bodies as high churn.
     The user requires that everything the move affects, or could affect, is rigorously tested
     before and after it; the step lists the checks.
+  - **2026-12-22 (approved by the user): item 2 uses `tool_choice="auto"` with a `tool`-message
+    wrap-up notice and single refusal.** Step 1's `--probe-wrapup` runs on Strata (Qwen 4) and
+    LM Studio (Gemma 4) showed that `tool_choice="none"` disables server tool-call parsing and
+    leaks raw tags when a model still tries to call a tool, whereas keeping `tool_choice="auto"`
+    captures stubborn calls cleanly and recovers after one refusal. Item 2's wrap-up call
+    therefore keeps `tool_choice="auto"`, appends the wrap-up notice to the trailing `tool`
+    message (or merges it into `view_images`'s trailing `user` message) so strict chat templates
+    such as Mistral never see a `user` turn straight after a `tool` turn, and refuses further
+    calls at most once when the wrap-up round wrote no answer text. Step 2's re-run of
+    `--probe-wrapup` confirmed both local engines answer cleanly on call 1 with the notice inside
+    the `tool` message.

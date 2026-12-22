@@ -70,7 +70,7 @@ Images are transmitted only when all three conditions are met ([details](analyst
 
 If any condition is off, the message box explains why. The analyst still receives the image numbers so it can look up non-visual metadata or suggest labels.
 
-When image access is enabled and the model has also passed **Check tool support**, the analyst can fetch images on its own—either by image number, a sample from a finding or filter, or a sample of the whole dataset. It views up to **4 images per lookup** and **8 per reply**, for that reply only, and fewer when the model's context size is known and has less room left (**Max tokens** counts as used). The tool call header above the reply lists which images it viewed; click any thumbnail to open it.
+When image access is enabled and the model has also passed **Check tool support**, the analyst can fetch images on its own—either by image number, a sample from a finding or filter, or a sample of the whole dataset. It views up to **4 images per lookup** and **8 per reply**, for that reply only, and fewer when the model's context size is known and has less room left (reserving up to 4,000 tokens of **Max tokens** for the reply). The tool call header above the reply lists which images it viewed; click any thumbnail to open it.
 
 ## Attaching a gallery filter
 

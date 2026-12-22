@@ -22,8 +22,9 @@ The order of a send, each step for a reason:
 take several calls to the model: each round that ends in tool calls has its usage
 committed at once, its calls run through `analyst_tools.run_tool` and stored as
 `ChatToolCall` rows, and the results go back in the next call. A cap on rounds and on
-result characters ends with one last call that may not use tools; the budget is checked
-again before every round. See docs/dev/analyst/tool-loop.md.
+result characters injects a wrap-up notice and keeps `tool_choice="auto"`, refusing a
+further tool call at most once; the budget is checked again before every round. See
+docs/dev/analyst/tool-loop.md.
 
 Live events go to whoever is listening, through one queue per listener: `start` (with
 the text so far, and the tool calls so far, so a reconnect resumes), `delta`,
@@ -590,16 +591,24 @@ def first_token_limit(cfg: _Provider) -> float:
     return max(FIRST_TOKEN_S, float(cfg.timeout_s))
 
 
+# Cap the output-token reserve used when sizing remaining `view_images` room:
+# reasoning models often configure `max_tokens` to 16,000+ as a ceiling for occasional
+# long thinking, while `USABLE_WINDOW_SHARE` (0.85) already holds back 15% of the window.
+IMAGE_WINDOW_OUTPUT_RESERVE_MAX = 4_000
+
+
 def images_fitting_window(
     window: int | None, prompt_chars: int, max_tokens: int, remaining_limit: int,
 ) -> int:
     """How many more images `view_images` may add in the upcoming round without pushing
-    the grown request past `USABLE_WINDOW_SHARE` of a known context window. Never raises
+    the grown request past `USABLE_WINDOW_SHARE` of a known context window (reserving at
+    most `IMAGE_WINDOW_OUTPUT_RESERVE_MAX` of `max_tokens`). Never raises
     `remaining_limit`; when `window` is unknown, returns `remaining_limit` unchanged."""
     if remaining_limit <= 0 or not window or window <= 0:
         return max(0, remaining_limit)
     usable_tokens = int(window * USABLE_WINDOW_SHARE)
-    used_tokens = estimate_tokens(prompt_chars) + int(max_tokens)
+    output_reserve = min(int(max_tokens), IMAGE_WINDOW_OUTPUT_RESERVE_MAX)
+    used_tokens = estimate_tokens(prompt_chars) + output_reserve
     room_tokens = usable_tokens - used_tokens
     if room_tokens <= 0:
         return 0
@@ -618,9 +627,13 @@ def _wrapup_notice(hit_rounds: bool) -> str:
 
 
 def _append_wrapup_notice(messages: list[dict], notice: str) -> None:
-    """Add the wrap-up notice without putting two `user` messages in a row: strict chat
-    templates refuse consecutive user turns (e.g. when `view_images` just sent pictures)."""
-    if messages and messages[-1].get("role") == "user":
+    """Add the wrap-up notice without breaking strict role order:
+    - Merge into a trailing `user` message (e.g. when `view_images` just sent pictures)
+      so strict chat templates never see consecutive `user` turns.
+    - Append to a trailing `tool` message so strict servers (e.g. Mistral) never see a
+      `user` message straight after a `tool` message.
+    - Otherwise append a new `user` message."""
+    if messages and messages[-1].get("role") in ("user", "tool"):
         content = messages[-1].get("content")
         if isinstance(content, list):
             content.append({"type": "text", "text": notice})
@@ -845,13 +858,25 @@ async def _execute(
                     await client.close()
             leak_guard.flush()
             round_leaked = leak_guard.stripped > 0
+            if round_leaked:
+                logger.warning(
+                    "Analyst chat %s: stripped %d leaked raw tool-call block(s) (model=%s, round=%d)",
+                    run.chat_id, leak_guard.stripped, model, rnd,
+                )
             calls = [c for c in result.tool_calls if c.name]
+            round_text = "".join(run.parts[round_start:])
             is_tool_round = offer and calls and result.finish_reason != "length"
-            is_wrapup_retry = bool(tools) and (not offer) and (not wrapup_refused) and calls and result.finish_reason != "length"
+            is_wrapup_retry = (
+                bool(tools)
+                and (not offer)
+                and (not wrapup_refused)
+                and bool(calls)
+                and result.finish_reason != "length"
+                and not round_text.strip()
+            )
             if not (is_tool_round or is_wrapup_retry):
                 break
             # Record this round's usage first (shielded so a Stop cannot cut it short).
-            round_text = "".join(run.parts[round_start:])
             round_raw = max(len(round_text), leak_guard.raw_chars)
             tokens = (
                 result.tokens_in if result.tokens_in is not None else estimate_tokens(prompt_chars),
@@ -923,7 +948,7 @@ async def _execute(
                 status, error_kind = "error", "tools"
                 detail = (
                     "The model kept asking for tools after its limit and wrote no answer."
-                    if not offer else
+                    if wrapup_notified else
                     "The model wrote only a raw tool call and no answer."
                 )
             elif not answer.strip():

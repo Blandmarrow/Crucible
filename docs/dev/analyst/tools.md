@@ -106,9 +106,9 @@ else says nothing about tool support and is a 502 that stores nothing:
 **It is a real call, so it follows the chat's rules.**
 
 - Each call holds one of the provider's shared slots (`llm_limiter`) and gets its client from
-  `make_client`. The time limits are `chat_runner.FIRST_TOKEN_S` and `IDLE_S`. A chat reply
-  waits longer for its first token when the provider's `timeout_s` is longer
-  (`first_token_limit`); a probe does not.
+  `make_client`. The time limits are the chat's (`chat_runner.first_token_limit(cfg)` and
+  `IDLE_S`), so a slow model with a longer provider `timeout_s` gets the same first-token
+  wait during probes as during a chat reply.
   The provider snapshot is `chat_runner.provider_snapshot`.
 - Each call is recorded in `llm_usage` under the rule a reply follows: once the server
   accepted it, once text arrived, or, for a billed provider, once it was sent and not

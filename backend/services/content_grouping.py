@@ -23,7 +23,7 @@ N_INIT = 4                    # k-means++ starts; the best total cosine wins
 MAX_ITER = 50
 MIN_VECTORS = 30              # an auto grouping needs at least this many vectors
 MIN_CUSTOM_VECTORS = 1        # a custom grouping works from 1 vector upwards
-MAX_CUSTOM_GROUPS = 20
+MAX_CUSTOM_GROUPS = 100
 MAX_PHRASES_PER_GROUP = 20
 MAX_EXAMPLES_PER_GROUP = 50
 
@@ -324,16 +324,25 @@ def group_custom(
     specs: list[dict],
     phrase_vecs: dict[str, np.ndarray],
     strictness: str,
+    *,
+    independent: bool = False,
 ) -> dict:
     """Assign each vector in `x` (normalised in place) to one of the user's custom groups or
     to `Other / Unmatched`, blending text phrases and example images 50/50 after global
-    modality z-scoring (Decision 22). Pure numpy and CPU-bound."""
+    modality z-scoring (Decision 22).
+
+    When `independent=True`, each group is scored, z-scored, and thresholded on its own
+    (`CUTOFF_SINGLE[strictness]`) so images can belong to multiple groups and adding,
+    editing, or pausing one group never changes another group's members or scores.
+    Pure numpy and CPU-bound."""
     n = len(ids)
     g = len(specs)
     if n < MIN_CUSTOM_VECTORS:
         raise ValueError("At least one vector is required for custom grouping")
     if g < 1 or g > MAX_CUSTOM_GROUPS:
         raise ValueError(f"Custom grouping requires 1 to {MAX_CUSTOM_GROUPS} groups")
+    if independent and strictness == "off":
+        raise ValueError("Strictness 'off' is not allowed in independent mode")
     if g == 1 and strictness == "off":
         raise ValueError("Strictness 'off' is not allowed with a single custom group")
     if strictness not in STRICTNESS_VALUES:
@@ -346,6 +355,110 @@ def group_custom(
     id_to_idx = {img_id: i for i, img_id in enumerate(ids)}
 
     resolved = resolve_custom_specs(ids, specs)
+
+    if independent:
+        floor = CUTOFF_SINGLE[strictness]
+        text_cols: list[int] = []
+        text_protos: list[np.ndarray] = []
+        img_cols: list[int] = []
+        img_protos: list[np.ndarray] = []
+        img_only_neg_cols: list[int] = []
+        img_only_neg_protos: list[np.ndarray] = []
+
+        for gi, spec in enumerate(resolved):
+            neg_proto = (
+                _unit_mean([phrase_vecs[p] for p in spec["exclude_phrases"]])
+                if spec["exclude_phrases"]
+                else None
+            )
+            if spec["phrases"]:
+                pos_proto = _unit_mean([phrase_vecs[p] for p in spec["phrases"]])
+                if neg_proto is not None:
+                    shifted = pos_proto - EXCLUDE_WEIGHT * neg_proto
+                    s_norm = float(np.linalg.norm(shifted))
+                    pos_proto = (shifted / s_norm) if (np.isfinite(s_norm) and s_norm > 1e-12) else pos_proto
+                text_cols.append(gi)
+                text_protos.append(pos_proto)
+            elif neg_proto is not None:
+                img_only_neg_cols.append(gi)
+                img_only_neg_protos.append(neg_proto)
+            if spec["example_image_ids"]:
+                img_cols.append(gi)
+                img_protos.append(_unit_mean([x[id_to_idx[eid]] for eid in spec["example_image_ids"]]))
+
+        t_mat = x @ np.stack(text_protos).T if text_protos else None
+        t_idx = {gi: col_i for col_i, gi in enumerate(text_cols)}
+        i_mat = x @ np.stack(img_protos).T if img_protos else None
+        i_idx = {gi: col_i for col_i, gi in enumerate(img_cols)}
+        neg_mat = x @ np.stack(img_only_neg_protos).T if img_only_neg_protos else None
+        neg_idx = {gi: col_i for col_i, gi in enumerate(img_only_neg_cols)}
+
+        matched_any = np.zeros(n, dtype=bool)
+        best_z = np.full(n, -np.inf, dtype=np.float32)
+        groups: list[dict] = []
+        for gi, spec in enumerate(resolved):
+            t_z: np.ndarray | None = None
+            if gi in t_idx:
+                assert t_mat is not None
+                ti = t_idx[gi]
+                t_z = _global_z(t_mat[:, ti:ti + 1])[:, 0]
+
+            i_z: np.ndarray | None = None
+            if gi in i_idx:
+                assert i_mat is not None
+                ii = i_idx[gi]
+                i_z = _global_z(i_mat[:, ii:ii + 1])[:, 0]
+                if t_z is None and gi in neg_idx:
+                    assert neg_mat is not None
+                    ni = neg_idx[gi]
+                    neg_z = _global_z(neg_mat[:, ni:ni + 1])[:, 0]
+                    i_z = i_z - EXCLUDE_WEIGHT * neg_z
+
+            if t_z is not None and i_z is not None:
+                col = 0.5 * t_z + 0.5 * i_z
+            elif t_z is not None:
+                col = t_z
+            else:
+                assert i_z is not None
+                col = i_z
+
+            z_col = _global_z(col[:, None])[:, 0]
+            idx = np.flatnonzero(z_col >= floor)
+            ranked = sorted(idx.tolist(), key=lambda i: (-float(z_col[i]), ids[i]))
+            matched_any[idx] = True
+            best_z = np.maximum(best_z, z_col)
+            groups.append({
+                "index": gi,
+                "kind": "custom",
+                "size": len(ranked),
+                "name": spec["name"],
+                "category": "Custom",
+                "terms": [],
+                "phrases": spec["phrases"],
+                "exclude_phrases": spec["exclude_phrases"],
+                "example_image_ids": spec["example_image_ids"],
+                "members": [[ids[i], round(float(z_col[i]), 5)] for i in ranked],
+            })
+
+        other_idx = np.flatnonzero(~matched_any)
+        if len(other_idx) > 0:
+            # Lowest best-match score first: rank 0 is the clearest unmatched image.
+            other_ranked = sorted(other_idx.tolist(), key=lambda i: (float(best_z[i]), ids[i]))
+            groups.append({
+                "index": g,
+                "kind": "other",
+                "size": len(other_ranked),
+                "name": OTHER_GROUP_NAME,
+                "category": "Custom",
+                "terms": [],
+                "phrases": [],
+                "exclude_phrases": [],
+                "example_image_ids": [],
+                "members": [[ids[i], round(float(best_z[i]), 5)] for i in other_ranked],
+            })
+
+        return {"k": len(groups), "groups": groups}
+
     text_cols: list[int] = []
     text_protos: list[np.ndarray] = []
     img_cols: list[int] = []

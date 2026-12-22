@@ -79,17 +79,25 @@ def _now() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
-def _default_strictness(group_count: int) -> Strictness:
-    return "balanced" if group_count == 1 else "loose"
+def _default_strictness(group_count: int, independent: bool = False) -> Strictness:
+    return "balanced" if (independent or group_count == 1) else "loose"
 
 
-def _resolve_strictness(group_count: int, requested: Strictness | None) -> Strictness:
-    strictness: Strictness = requested or _default_strictness(group_count)
-    if group_count == 1 and strictness == "off":
-        raise HTTPException(
-            status_code=400,
-            detail="Strictness 'off' cannot be used with a single custom group.",
-        )
+def _resolve_strictness(
+    group_count: int, requested: Strictness | None, independent: bool = False
+) -> Strictness:
+    strictness: Strictness = requested or _default_strictness(group_count, independent)
+    if strictness == "off":
+        if independent:
+            raise HTTPException(
+                status_code=400,
+                detail="Strictness 'off' cannot be used in independent mode.",
+            )
+        if group_count == 1:
+            raise HTTPException(
+                status_code=400,
+                detail="Strictness 'off' cannot be used with a single custom group.",
+            )
     return strictness
 
 
@@ -126,10 +134,11 @@ def _compute_custom(
     specs: list[dict],
     phrase_vecs: dict[str, np.ndarray],
     strictness: str,
+    independent: bool = False,
 ) -> dict:
     """Decode and assign custom groups: pure numpy, CPU-bound, run on the default pool."""
     x = _decode_blobs(blobs)
-    return content_grouping.group_custom(ids, x, specs, phrase_vecs, strictness)
+    return content_grouping.group_custom(ids, x, specs, phrase_vecs, strictness, independent=independent)
 
 
 def _is_finite_blob(blob: bytes | None) -> bool:
@@ -188,6 +197,7 @@ async def _write_grouping(
     image_total: int,
     vector_count: int,
     seconds: float,
+    independent: bool = False,
 ) -> None:
     """Replace the dataset's grouping, groups, and members in the active transaction."""
     await db.execute(delete(ContentGrouping).where(ContentGrouping.dataset_id == dataset_id))
@@ -195,6 +205,7 @@ async def _write_grouping(
         dataset_id=dataset_id,
         mode=mode,
         strictness=strictness,
+        independent=bool(independent),
         k=grouped["k"],
         image_total=image_total,
         vector_count=vector_count,
@@ -251,6 +262,7 @@ async def regroup(db: AsyncSession, dataset_id: str) -> ContentSummaryOut:
             image_total=total,
             vector_count=len(ids),
             seconds=seconds,
+            independent=False,
         )
         await db.commit()
     return await summary(db, dataset_id)
@@ -295,7 +307,11 @@ async def _refuse_foreign_examples(db: AsyncSession, dataset_id: str, groups: li
 
 
 async def _upsert_custom_config(
-    db: AsyncSession, dataset_id: str, groups: list[dict], strictness: Strictness
+    db: AsyncSession,
+    dataset_id: str,
+    groups: list[dict],
+    strictness: Strictness,
+    independent: bool = False,
 ) -> ContentCustomConfig:
     cfg = (await db.execute(
         select(ContentCustomConfig).where(ContentCustomConfig.dataset_id == dataset_id)
@@ -306,6 +322,7 @@ async def _upsert_custom_config(
             "phrases": list(g.get("phrases") or []),
             "exclude_phrases": list(g.get("exclude_phrases") or []),
             "example_image_ids": list(g.get("example_image_ids") or []),
+            "enabled": bool(g.get("enabled", True)),
         }
         for g in groups
     ]
@@ -315,6 +332,7 @@ async def _upsert_custom_config(
             dataset_id=dataset_id,
             groups=payload,
             strictness=strictness,
+            independent=bool(independent),
             updated_at=now,
         )
         db.add(cfg)
@@ -322,6 +340,7 @@ async def _upsert_custom_config(
         # Always assign a fresh list so SQLAlchemy detects JSON mutation.
         cfg.groups = payload
         cfg.strictness = strictness
+        cfg.independent = bool(independent)
         cfg.updated_at = now
     await db.flush()
     return cfg
@@ -337,18 +356,26 @@ async def get_custom_config(db: AsyncSession, dataset_id: str) -> ContentCustomC
             dataset_id=dataset_id,
             groups=[],
             strictness="loose",
+            independent=False,
             example_states={},
             updated_at=None,
         )
     parsed = [CustomGroupSpec.model_validate(g) for g in (cfg.groups or [])]
-    strictness: Strictness = cfg.strictness if cfg.strictness in content_grouping.STRICTNESS_VALUES else _default_strictness(len(parsed))
-    if len(parsed) == 1 and strictness == "off":
+    independent = bool(cfg.independent)
+    enabled_count = sum(1 for g in parsed if g.enabled)
+    strictness: Strictness = (
+        cfg.strictness
+        if cfg.strictness in content_grouping.STRICTNESS_VALUES
+        else _default_strictness(enabled_count, independent)
+    )
+    if strictness == "off" and (independent or enabled_count == 1):
         strictness = "balanced"
     states = await _example_states(db, dataset_id, parsed)
     return ContentCustomConfigOut(
         dataset_id=dataset_id,
         groups=parsed,
         strictness=strictness,
+        independent=independent,
         example_states=states,
         updated_at=cfg.updated_at,
     )
@@ -356,25 +383,54 @@ async def get_custom_config(db: AsyncSession, dataset_id: str) -> ContentCustomC
 
 async def save_custom_config(db: AsyncSession, body: ContentCustomConfigIn) -> ContentCustomConfigOut:
     await _require_dataset(db, body.dataset_id)
-    strictness = _resolve_strictness(len(body.groups), body.strictness)
+    enabled_count = sum(1 for g in body.groups if g.enabled)
+    strictness = _resolve_strictness(enabled_count, body.strictness, body.independent)
     groups_dicts = [g.model_dump() for g in body.groups]
     await _refuse_foreign_examples(db, body.dataset_id, groups_dicts)
     lock = _locks.setdefault(body.dataset_id, asyncio.Lock())
     async with lock:
-        await _upsert_custom_config(db, body.dataset_id, groups_dicts, strictness)
+        await _upsert_custom_config(
+            db, body.dataset_id, groups_dicts, strictness, independent=body.independent
+        )
+        if len(groups_dicts) == 0:
+            # Clearing all saved custom groups also clears an active custom grouping so no
+            # zombie group remains visible (while leaving an active Auto grouping untouched).
+            await db.execute(
+                delete(ContentGrouping).where(
+                    ContentGrouping.dataset_id == body.dataset_id,
+                    ContentGrouping.mode == "custom",
+                )
+            )
         await db.commit()
     return await get_custom_config(db, body.dataset_id)
+
+
+async def clear_grouping(
+    db: AsyncSession, dataset_id: str, *, clear_saved: bool = False
+) -> ContentSummaryOut:
+    """Delete the dataset's active grouping (and optionally its saved custom config)."""
+    await _require_dataset(db, dataset_id)
+    lock = _locks.setdefault(dataset_id, asyncio.Lock())
+    async with lock:
+        await db.execute(delete(ContentGrouping).where(ContentGrouping.dataset_id == dataset_id))
+        if clear_saved:
+            await db.execute(
+                delete(ContentCustomConfig).where(ContentCustomConfig.dataset_id == dataset_id)
+            )
+        await db.commit()
+    return await summary(db, dataset_id)
 
 
 async def regroup_custom(db: AsyncSession, body: ContentCustomRunRequest) -> ContentSummaryOut:
     """Group the dataset's images into user-chosen custom groups (+ optional Other).
 
-    If `body.groups` is provided (or a new strictness), that config is saved and committed
-    **before** anything fallible runs, so a 409 (no vectors) or 503 (CLIP unavailable or
-    failing) still keeps the user's edits; the error says so. Otherwise uses the dataset's
-    saved `content_custom_configs` row. Example-only runs never load CLIP; phrase runs
-    encode all unique phrases in one batched GPU call before touching the grouping, so a
-    failure leaves the old grouping as it was.
+    If `body.groups` is provided (or a new strictness / independent flag), that config is
+    saved and committed **before** anything fallible runs, so a 409 (no vectors) or 503
+    (CLIP unavailable or failing) still keeps the user's edits; the error says so.
+    Otherwise uses the dataset's saved `content_custom_configs` row. Paused groups
+    (`enabled=False`) stay saved but are excluded from scoring and CLIP text encoding.
+    Example-only runs never load CLIP; phrase runs encode all unique phrases in one batched
+    GPU call before touching the grouping, so a failure leaves the old grouping as it was.
     """
     await _require_dataset(db, body.dataset_id)
     lock = _locks.setdefault(body.dataset_id, asyncio.Lock())
@@ -382,7 +438,20 @@ async def regroup_custom(db: AsyncSession, body: ContentCustomRunRequest) -> Con
         save_config = False
         if body.groups is not None:
             specs = [g.model_dump() for g in body.groups]
-            strictness = _resolve_strictness(len(specs), body.strictness)
+            if body.independent is not None:
+                independent = bool(body.independent)
+            else:
+                existing_cfg = (await db.execute(
+                    select(ContentCustomConfig).where(ContentCustomConfig.dataset_id == body.dataset_id)
+                )).scalar_one_or_none()
+                independent = bool(existing_cfg.independent) if existing_cfg is not None else False
+            active_specs = [s for s in specs if s.get("enabled", True)]
+            if not active_specs:
+                raise HTTPException(
+                    status_code=400,
+                    detail="At least one enabled custom group is required.",
+                )
+            strictness = _resolve_strictness(len(active_specs), body.strictness, independent)
             await _refuse_foreign_examples(db, body.dataset_id, specs)
             save_config = True
         else:
@@ -395,14 +464,25 @@ async def regroup_custom(db: AsyncSession, body: ContentCustomRunRequest) -> Con
                     detail="No custom content groups are saved for this dataset yet.",
                 )
             specs = [CustomGroupSpec.model_validate(g).model_dump() for g in cfg.groups]
+            active_specs = [s for s in specs if s.get("enabled", True)]
+            if not active_specs:
+                raise HTTPException(
+                    status_code=400,
+                    detail="All saved custom content groups are paused. Enable at least one group to regroup.",
+                )
+            independent = bool(cfg.independent) if body.independent is None else bool(body.independent)
             requested = body.strictness or cfg.strictness
-            strictness = _resolve_strictness(len(specs), requested)
-            if body.strictness is not None and body.strictness != cfg.strictness:
+            strictness = _resolve_strictness(len(active_specs), requested, independent)
+            if (body.strictness is not None and body.strictness != cfg.strictness) or (
+                body.independent is not None and bool(body.independent) != bool(cfg.independent)
+            ):
                 save_config = True
 
         saved_note = ""
         if save_config:
-            await _upsert_custom_config(db, body.dataset_id, specs, strictness)
+            await _upsert_custom_config(
+                db, body.dataset_id, specs, strictness, independent=independent
+            )
             await db.commit()
             saved_note = " Your group settings were saved."
 
@@ -413,7 +493,7 @@ async def regroup_custom(db: AsyncSession, body: ContentCustomRunRequest) -> Con
                 f"The Quality page's CLIP embeddings check adds them.{saved_note}"))
 
         started = time.perf_counter()
-        resolved = content_grouping.resolve_custom_specs(ids, specs)
+        resolved = content_grouping.resolve_custom_specs(ids, active_specs)
         unique_phrases = list(dict.fromkeys(
             p for s in resolved for p in (*s["phrases"], *s["exclude_phrases"])
         ))
@@ -438,7 +518,7 @@ async def regroup_custom(db: AsyncSession, body: ContentCustomRunRequest) -> Con
             phrase_vecs = {p: encoded[i] for i, p in enumerate(unique_phrases)}
 
         grouped = await asyncio.get_running_loop().run_in_executor(
-            None, _compute_custom, ids, blobs, specs, phrase_vecs, strictness
+            None, _compute_custom, ids, blobs, active_specs, phrase_vecs, strictness, independent
         )
         seconds = time.perf_counter() - started
         del blobs
@@ -452,6 +532,7 @@ async def regroup_custom(db: AsyncSession, body: ContentCustomRunRequest) -> Con
             image_total=total,
             vector_count=len(ids),
             seconds=seconds,
+            independent=independent,
         )
         await db.commit()
     return await summary(db, body.dataset_id)
@@ -524,6 +605,28 @@ async def _ends(db: AsyncSession, group_id: str, dataset_id: str, farthest: bool
     )).scalars().all())
 
 
+def _independent_unique_stats_stmt(dataset_id: str, group_ids):
+    """Single member-driven `GROUP BY image_id` pass for independent-mode unique counts,
+    avoiding three separate `COUNT(DISTINCT ...)` temp B-trees."""
+    per_image = (
+        select(
+            ContentGroupMember.image_id.label("image_id"),
+            func.max(case((Image.id.is_not(None), 1), else_=0)).label("is_live"),
+            func.max(case((and_(Image.id.is_not(None), _HAS_VECTOR), 1), else_=0)).label("is_live_vec"),
+        )
+        .select_from(ContentGroupMember)
+        .outerjoin(Image, and_(Image.id == ContentGroupMember.image_id, Image.dataset_id == dataset_id))
+        .where(ContentGroupMember.group_id.in_(group_ids))
+        .group_by(ContentGroupMember.image_id)
+        .subquery()
+    )
+    return select(
+        func.count().label("stored_u"),
+        func.coalesce(func.sum(per_image.c.is_live), 0).label("live_u"),
+        func.coalesce(func.sum(per_image.c.is_live_vec), 0).label("live_vec_u"),
+    )
+
+
 async def _grouping_stats(
     db: AsyncSession, dataset_id: str,
 ) -> tuple[int, int, ContentGrouping | None, list[ContentGroup], dict[str, int], dict[str, int] | None, int]:
@@ -563,12 +666,26 @@ async def _grouping_stats(
         .group_by(ContentGroupMember.group_id)
     )).all()
     live_sizes = {gid: int(live or 0) for gid, live, _ in counted}
-    live_with_vector = sum(int(vec or 0) for _, _, vec in counted)
-    cleared = sum(int(live or 0) - int(vec or 0) for _, live, vec in counted)
-    added = max(0, int(with_vector) - live_with_vector)
-    stored = sum(g.size for g in groups)
-    live_total = sum(live_sizes.values())
-    changed = {"added": added, "removed": stored - live_total, "cleared": cleared}
+    if grouping.independent:
+        # Independent groups overlap, so unique counts come from one member-driven
+        # GROUP BY image_id pass rather than summing per-group totals.
+        stored_u, live_u, live_vec_u = (await db.execute(
+            _independent_unique_stats_stmt(dataset_id, group_ids)
+        )).one()
+        live_total = int(live_u or 0)
+        live_with_vector = int(live_vec_u or 0)
+        stored_unique = int(stored_u or 0)
+        cleared = live_total - live_with_vector
+        added = max(0, int(with_vector) - live_with_vector)
+        removed = max(0, stored_unique - live_total)
+        changed = {"added": added, "removed": removed, "cleared": cleared}
+    else:
+        live_with_vector = sum(int(vec or 0) for _, _, vec in counted)
+        cleared = sum(int(live or 0) - int(vec or 0) for _, live, vec in counted)
+        added = max(0, int(with_vector) - live_with_vector)
+        stored = sum(g.size for g in groups)
+        live_total = sum(live_sizes.values())
+        changed = {"added": added, "removed": stored - live_total, "cleared": cleared}
     return int(total), int(with_vector), grouping, groups, live_sizes, changed, live_total
 
 
@@ -627,6 +744,7 @@ async def summary(db: AsyncSession, dataset_id: str, *, include_examples: bool =
 
     out.grouping = ContentGroupingOut.model_validate(grouping, from_attributes=True)
     out.changed = ContentChangedOut(**changed)
+    out.live_grouped = live_total
     live_ex_ids: set[str] = set()
     if include_examples:
         all_ex_ids = list(dict.fromkeys(eid for g in groups for eid in (g.example_image_ids or [])))

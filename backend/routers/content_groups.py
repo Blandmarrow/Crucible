@@ -35,6 +35,16 @@ async def group_content(body: ContentGroupsRequest, db: AsyncSession = Depends(g
     return await content_groups_service.regroup(db, body.dataset_id)
 
 
+@router.delete("/", response_model=ContentSummaryOut)
+async def clear_content_groups(
+    dataset_id: str,
+    clear_saved: bool = Query(False),
+    db: AsyncSession = Depends(get_db),
+):
+    """Delete the dataset's active content grouping (and optionally its saved custom config)."""
+    return await content_groups_service.clear_grouping(db, dataset_id, clear_saved=clear_saved)
+
+
 @router.get("/custom", response_model=ContentCustomConfigOut)
 async def get_custom_config(dataset_id: str, db: AsyncSession = Depends(get_db)):
     """The dataset's saved custom content group definitions and example image availability."""

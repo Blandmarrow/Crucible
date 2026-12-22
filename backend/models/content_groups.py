@@ -20,7 +20,7 @@ See docs/dev/analyst/content-groups.md.
 from datetime import datetime
 from uuid import uuid4
 
-from sqlalchemy import JSON, DateTime, Float, ForeignKey, Index, Integer, String
+from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Index, Integer, String, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from backend.database import Base
@@ -40,10 +40,12 @@ class ContentCustomConfig(Base):
     dataset_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("datasets.id", ondelete="CASCADE"), nullable=False
     )
-    # List of {"name": str, "phrases": list[str], "exclude_phrases": list[str], "example_image_ids": list[str]}.
+    # List of {"name": str, "phrases": list[str], "exclude_phrases": list[str], "example_image_ids": list[str], "enabled": bool}.
     groups: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
     # "off" | "loose" | "balanced" | "strict"
     strictness: Mapped[str] = mapped_column(String(16), nullable=False, default="loose")
+    # False: linked exclusive partition; True: independent per-group CLIP searches (images can overlap).
+    independent: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("0"))
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False
     )
@@ -62,6 +64,8 @@ class ContentGrouping(Base):
     mode: Mapped[str] = mapped_column(String(16), nullable=False, default="auto", server_default="auto")
     # NULL for auto; "off" | "loose" | "balanced" | "strict" for custom.
     strictness: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    # False: linked exclusive partition; True: independent per-group CLIP searches (images can overlap).
+    independent: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("0"))
     # The number of groups made; the count rule's k (auto), or custom groups + optional Other.
     k: Mapped[int] = mapped_column(Integer, nullable=False)
     # The dataset's images, and those of them with a vector, when it was grouped.

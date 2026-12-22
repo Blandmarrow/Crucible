@@ -92,6 +92,7 @@ export default function ExamplePickerPanel({
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
         <input
           className="input"
+          autoFocus
           placeholder="Search filename or caption…"
           value={searchInput}
           onChange={(e) => setSearchInput(e.target.value)}

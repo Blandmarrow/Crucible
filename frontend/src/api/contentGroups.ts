@@ -22,12 +22,14 @@ export interface CustomGroupSpec {
   phrases: string[];
   exclude_phrases?: string[];
   example_image_ids: string[];
+  enabled?: boolean;
 }
 
 export interface ContentCustomConfig {
   dataset_id: string;
   groups: CustomGroupSpec[];
   strictness: ContentStrictness;
+  independent: boolean;
   example_states: Record<string, ExampleState>;
   updated_at: string | null;
 }
@@ -71,6 +73,7 @@ export interface ContentGrouping {
   id: string;
   mode: ContentGroupingMode;
   strictness: ContentStrictness | null;
+  independent: boolean;
   k: number;
   image_total: number;
   vector_count: number;
@@ -91,6 +94,8 @@ export interface ContentSummary {
   grouping: ContentGrouping | null;
   changed: { added: number; removed: number; cleared: number } | null;
   groups: ContentGroup[];
+  /** Unique live images in the active grouping (de-duplicated in independent mode). */
+  live_grouped: number;
 }
 
 
@@ -117,11 +122,18 @@ export const contentGroupsApi = {
   /** Auto-group in the request: a few seconds, longer on a large dataset. */
   regroup: (datasetId: string) =>
     client.post<ContentSummary>("/content-groups/", { dataset_id: datasetId }).then((r) => r.data),
+  clear: (datasetId: string, opts?: { clearSaved?: boolean }) =>
+    client.delete<ContentSummary>("/content-groups/", {
+      params: {
+        dataset_id: datasetId,
+        ...(opts?.clearSaved ? { clear_saved: true } : {}),
+      },
+    }).then((r) => r.data),
   getCustomConfig: (datasetId: string) =>
     client.get<ContentCustomConfig>("/content-groups/custom", { params: { dataset_id: datasetId } }).then((r) => r.data),
-  saveCustomConfig: (body: { dataset_id: string; groups: CustomGroupSpec[]; strictness?: ContentStrictness }) =>
+  saveCustomConfig: (body: { dataset_id: string; groups: CustomGroupSpec[]; strictness?: ContentStrictness; independent?: boolean }) =>
     client.put<ContentCustomConfig>("/content-groups/custom", body).then((r) => r.data),
-  regroupCustom: (body: { dataset_id: string; groups?: CustomGroupSpec[]; strictness?: ContentStrictness }) =>
+  regroupCustom: (body: { dataset_id: string; groups?: CustomGroupSpec[]; strictness?: ContentStrictness; independent?: boolean }) =>
     client.post<ContentSummary>("/content-groups/custom", body).then((r) => r.data),
   candidates: (params: {
     dataset_id: string;

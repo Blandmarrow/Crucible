@@ -5,14 +5,15 @@ functional tests prove results are right, while plan guards prove the queries ke
 the covering indexes, table-order pins, and streaming paths that keep them fast at scale.
 """
 import pytest
-from sqlalchemy import create_engine, event, text
+from sqlalchemy import create_engine, event, select, text
 
 import backend.models  # noqa: F401 — register every model on Base
 from backend.database import Base
-from backend.models import Image
+from backend.models import ContentGroup, Image
 from backend.routers.images import _page_ids_query
 from backend.schemas.image import ImageListParams
 from backend.services import (
+    content_groups_service,
     dataset_service,
     look_for_service,
     similar_captions_service,
@@ -130,6 +131,20 @@ def test_content_groups_summary_lite_skips_ends_and_not_exists(tmp_path):
     # Neither full nor lite should run a `NOT EXISTS` against `content_group_members`.
     assert not any("NOT (EXISTS" in s and "content_group_members" in s for s in sent_full), sent_full
     assert not any("NOT (EXISTS" in s and "content_group_members" in s for s in sent_lite), sent_lite
+
+
+def test_content_groups_independent_unique_stats_plan_single_group_by(conn):
+    """Independent-mode unique counts use one member-driven `GROUP BY image_id` pass,
+    never scanning `images`, never running `NOT EXISTS`, and avoiding three separate
+    `COUNT(DISTINCT ...)` temp B-trees."""
+    group_ids = select(ContentGroup.id).where(ContentGroup.grouping_id == "g1")
+    stmt = content_groups_service._independent_unique_stats_stmt("d", group_ids)
+    plan = _plan(conn, stmt)
+    assert any("sqlite_autoindex_content_group_members_1" in step for step in plan), plan
+    assert any("sqlite_autoindex_images_1" in step for step in plan), plan
+    assert not any(step.startswith("SCAN images") for step in plan), plan
+    assert not any("NOT EXISTS" in step for step in plan), plan
+    assert sum("TEMP B-TREE" in step for step in plan) <= 1, plan
 
 
 def test_live_diff_heavy_json_key_order_is_semantically_unchanged(tmp_path):

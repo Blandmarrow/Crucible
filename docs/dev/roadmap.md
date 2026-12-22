@@ -223,6 +223,9 @@ Each line links the record that holds the full text.
 - Additional low-friction install channels (Pinokio script, Stability Matrix, Docker);
   Windows portable `.zip` and WPF GUI launcher built in Step 4b
   ([details](roadmap-later.md#low-friction-install-pinokio-script-and-additional-channels)).
+- Let the dataset analyst create, edit, and remove custom content groups via confirmed
+  chat actions, requested by the user on 2026-12-22
+  ([details](roadmap-later.md#analyst-actions-for-custom-content-groups)).
 
 ## Landed
 
@@ -402,3 +405,9 @@ Each line links the record that holds the full text.
   pre-migration SQLite backups, single-instance Windows launcher guard, Linux Python 3.12+
   venv check fix, and in-app skipped-relocation warnings; plus Gallery toolbar menu order
   and **Filters** button polish (`dcf5c997`).
+- **Custom content group editor and Independent mode** (2026-12-22,
+  `feat/custom-content-groups-editor`, PR #289,
+  [decision 22](decisions/22-user-chosen-content-groups.md)): master-detail
+  `ContentGroupsModal` with per-group pause, delete and **Clear active groups**, optional
+  Independent matching (an image can match several groups), and the cap raised from 20 to
+  100 groups. Topic file: `docs/dev/analyst/content-groups.md`.

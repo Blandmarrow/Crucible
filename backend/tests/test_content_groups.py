@@ -1146,3 +1146,392 @@ def test_custom_exclude_phrases_edge_cases_and_validation(tmp_path, monkeypatch)
             assert r_one.status_code == 200, r_one.text
             assert sum(g["size"] for g in r_one.json()["groups"]) == 1
     run(scenario())
+
+
+# --- Clear / delete, paused groups, and independent CLIP search mode --------------------
+
+
+def test_clear_endpoint_and_empty_draft_clear_rules(tmp_path):
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = (await env.create_dataset("clear-ds"))["id"]
+            clusters = await _seed(env, ds, (16, 16))
+
+            # Unknown dataset -> 404.
+            r_404 = await env.client.delete(f"{API}/content-groups/", params={"dataset_id": "missing"})
+            assert r_404.status_code == 404
+
+            # Start with a custom grouping + saved draft.
+            r_custom = await env.client.post(f"{API}/content-groups/custom", json={
+                "dataset_id": ds,
+                "strictness": "loose",
+                "groups": [
+                    {"name": "Alpha", "phrases": [], "example_image_ids": clusters[0][:2]},
+                    {"name": "Beta", "phrases": [], "example_image_ids": clusters[1][:2]},
+                ],
+            })
+            assert r_custom.status_code == 200, r_custom.text
+            assert r_custom.json()["grouping"]["mode"] == "custom"
+            assert r_custom.json()["live_grouped"] == 32
+
+            # DELETE without clear_saved drops active grouping but keeps saved custom config.
+            r_del = await env.client.delete(f"{API}/content-groups/", params={"dataset_id": ds})
+            assert r_del.status_code == 200, r_del.text
+            assert r_del.json()["grouping"] is None
+            assert r_del.json()["groups"] == []
+            assert r_del.json()["live_grouped"] == 0
+            assert r_del.json()["has_custom_config"] is True
+
+            cfg = (await env.client.get(f"{API}/content-groups/custom", params={"dataset_id": ds})).json()
+            assert [g["name"] for g in cfg["groups"]] == ["Alpha", "Beta"]
+
+            # Re-run from saved config, then PUT groups=[] clears the active custom grouping.
+            r_rerun = await env.client.post(f"{API}/content-groups/custom", json={"dataset_id": ds})
+            assert r_rerun.status_code == 200, r_rerun.text
+            assert r_rerun.json()["grouping"]["mode"] == "custom"
+
+            r_empty = await env.client.put(f"{API}/content-groups/custom", json={
+                "dataset_id": ds,
+                "groups": [],
+                "strictness": "loose",
+            })
+            assert r_empty.status_code == 200, r_empty.text
+            s_after_empty = await _summary(env, ds)
+            assert s_after_empty["grouping"] is None
+            assert s_after_empty["has_custom_config"] is False
+
+            # PUT groups=[] leaves an active Auto grouping untouched.
+            r_auto = await _group(env, ds)
+            assert r_auto["grouping"]["mode"] == "auto"
+            r_save_auto = await env.client.put(f"{API}/content-groups/custom", json={
+                "dataset_id": ds,
+                "groups": [{"name": "KeepMe", "phrases": [], "example_image_ids": clusters[0][:1]}],
+            })
+            assert r_save_auto.status_code == 200
+            r_empty_auto = await env.client.put(f"{API}/content-groups/custom", json={
+                "dataset_id": ds,
+                "groups": [],
+            })
+            assert r_empty_auto.status_code == 200
+            s_auto = await _summary(env, ds)
+            assert s_auto["grouping"]["mode"] == "auto"
+            assert s_auto["has_custom_config"] is False
+
+            # DELETE with clear_saved=true removes both active grouping and saved custom config.
+            await env.client.put(f"{API}/content-groups/custom", json={
+                "dataset_id": ds,
+                "groups": [{"name": "Temp", "phrases": [], "example_image_ids": clusters[0][:1]}],
+            })
+            r_del_all = await env.client.delete(
+                f"{API}/content-groups/", params={"dataset_id": ds, "clear_saved": "true"}
+            )
+            assert r_del_all.status_code == 200, r_del_all.text
+            assert r_del_all.json()["grouping"] is None
+            assert r_del_all.json()["has_custom_config"] is False
+    run(scenario())
+
+
+def test_paused_groups_round_trip_and_skip_clip_encoding(tmp_path, monkeypatch):
+    from backend.ml import clip_text
+    from backend.services import look_for_service
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = (await env.create_dataset("paused-ds"))["id"]
+            clusters = await _seed(env, ds, (6, 6))
+
+            # All paused inline -> 422.
+            r_all_paused = await env.client.post(f"{API}/content-groups/custom", json={
+                "dataset_id": ds,
+                "groups": [
+                    {"name": "A", "phrases": [], "example_image_ids": clusters[0][:1], "enabled": False},
+                ],
+            })
+            assert r_all_paused.status_code == 422, r_all_paused.text
+
+            # Save all paused as draft -> allowed, then POST without inline groups -> 400.
+            r_save_paused = await env.client.put(f"{API}/content-groups/custom", json={
+                "dataset_id": ds,
+                "groups": [
+                    {"name": "A", "phrases": ["unused phrase"], "example_image_ids": [], "enabled": False},
+                ],
+            })
+            assert r_save_paused.status_code == 200, r_save_paused.text
+            assert r_save_paused.json()["groups"][0]["enabled"] is False
+
+            r_run_paused = await env.client.post(f"{API}/content-groups/custom", json={"dataset_id": ds})
+            assert r_run_paused.status_code == 400, r_run_paused.text
+            assert "paused" in r_run_paused.json()["detail"].lower()
+
+            # Mixed: paused group has phrases, active group is example-only -> zero CLIP calls.
+            monkeypatch.setattr(look_for_service, "clip_available", lambda: False)
+
+            async def fail_encode(_phrases):
+                raise AssertionError("Paused group must not trigger CLIP text encoding")
+
+            monkeypatch.setattr(clip_text, "encode_texts", fail_encode)
+
+            r_run = await env.client.post(f"{API}/content-groups/custom", json={
+                "dataset_id": ds,
+                "strictness": "balanced",
+                "groups": [
+                    {"name": "ActiveEx", "phrases": [], "example_image_ids": clusters[0][:2], "enabled": True},
+                    {"name": "PausedText", "phrases": ["red armor"], "example_image_ids": [], "enabled": False},
+                ],
+            })
+            assert r_run.status_code == 200, r_run.text
+            custom_names = [g["name"] for g in r_run.json()["groups"] if g["kind"] == "custom"]
+            assert custom_names == ["ActiveEx"]
+
+            # Saved config keeps both groups with their enabled flags.
+            cfg = (await env.client.get(f"{API}/content-groups/custom", params={"dataset_id": ds})).json()
+            assert [(g["name"], g["enabled"]) for g in cfg["groups"]] == [
+                ("ActiveEx", True),
+                ("PausedText", False),
+            ]
+
+            # Raised cap: saving 25 groups succeeds, 101 groups is rejected (422).
+            r_25 = await env.client.put(f"{API}/content-groups/custom", json={
+                "dataset_id": ds,
+                "groups": [
+                    {"name": f"G{i}", "phrases": [], "example_image_ids": [], "enabled": i == 0}
+                    for i in range(25)
+                ],
+            })
+            assert r_25.status_code == 200, r_25.text
+            assert len(r_25.json()["groups"]) == 25
+
+            r_101 = await env.client.put(f"{API}/content-groups/custom", json={
+                "dataset_id": ds,
+                "groups": [
+                    {"name": f"G{i}", "phrases": [], "example_image_ids": [], "enabled": False}
+                    for i in range(101)
+                ],
+            })
+            assert r_101.status_code == 422, r_101.text
+    run(scenario())
+
+
+def test_independent_mode_overlap_invariance_stats_and_analyst(tmp_path):
+    from backend.models import Dataset
+    from backend.services import analyst_breakdown, content_groups_service
+
+    def _vec(values: dict[int, float], rng: np.random.Generator) -> bytes:
+        v = np.zeros(768, np.float32)
+        for idx, val in values.items():
+            v[idx] = val
+        v[10:] = rng.normal(0, 0.005, 758)
+        v /= np.linalg.norm(v)
+        return v.astype(np.float16).tobytes()
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = (await env.create_dataset("indep-ds"))["id"]
+            rng = np.random.default_rng(42)
+            ids_a, ids_b, ids_both, ids_orth = [], [], [], []
+            async with env.Session() as db:
+                for i in range(6):
+                    img = Image(dataset_id=ds, filename=f"a{i}.png", file_path=f"/nowhere/a{i}.png",
+                                clip_embedding=_vec({0: 1.0}, rng))
+                    db.add(img)
+                    await db.flush()
+                    ids_a.append(img.id)
+                for i in range(6):
+                    img = Image(dataset_id=ds, filename=f"b{i}.png", file_path=f"/nowhere/b{i}.png",
+                                clip_embedding=_vec({1: 1.0}, rng))
+                    db.add(img)
+                    await db.flush()
+                    ids_b.append(img.id)
+                for i in range(2):
+                    img = Image(dataset_id=ds, filename=f"ab{i}.png", file_path=f"/nowhere/ab{i}.png",
+                                clip_embedding=_vec({0: 1.0, 1: 1.0}, rng))
+                    db.add(img)
+                    await db.flush()
+                    ids_both.append(img.id)
+                for i in range(6):
+                    img = Image(dataset_id=ds, filename=f"o{i}.png", file_path=f"/nowhere/o{i}.png",
+                                clip_embedding=_vec({2: 1.0}, rng))
+                    db.add(img)
+                    await db.flush()
+                    ids_orth.append(img.id)
+                await db.commit()
+
+            # strictness="off" is rejected in independent mode (inline 422 and save 422).
+            r_off_run = await env.client.post(f"{API}/content-groups/custom", json={
+                "dataset_id": ds,
+                "independent": True,
+                "strictness": "off",
+                "groups": [
+                    {"name": "A", "phrases": [], "example_image_ids": ids_a[:2]},
+                    {"name": "B", "phrases": [], "example_image_ids": ids_b[:2]},
+                ],
+            })
+            assert r_off_run.status_code == 422, r_off_run.text
+            r_off_save = await env.client.put(f"{API}/content-groups/custom", json={
+                "dataset_id": ds,
+                "independent": True,
+                "strictness": "off",
+                "groups": [
+                    {"name": "A", "phrases": [], "example_image_ids": ids_a[:2]},
+                    {"name": "B", "phrases": [], "example_image_ids": ids_b[:2]},
+                ],
+            })
+            assert r_off_save.status_code == 422, r_off_save.text
+
+            # Independence invariant: Group A alone produces exact same members & scores as A + B.
+            r_solo = await env.client.post(f"{API}/content-groups/custom", json={
+                "dataset_id": ds,
+                "independent": True,
+                "strictness": "loose",
+                "groups": [{"name": "A", "phrases": [], "example_image_ids": ids_a[:2]}],
+            })
+            assert r_solo.status_code == 200, r_solo.text
+            solo_a_id = next(g["id"] for g in r_solo.json()["groups"] if g["name"] == "A")
+            async with env.Session() as db:
+                solo_members = (await db.execute(
+                    select(ContentGroupMember.image_id, ContentGroupMember.cosine)
+                    .where(ContentGroupMember.group_id == solo_a_id)
+                    .order_by(ContentGroupMember.rank)
+                )).all()
+
+            r_both = await env.client.post(f"{API}/content-groups/custom", json={
+                "dataset_id": ds,
+                "independent": True,
+                "strictness": "loose",
+                "groups": [
+                    {"name": "A", "phrases": [], "example_image_ids": ids_a[:2]},
+                    {"name": "B", "phrases": [], "example_image_ids": ids_b[:2]},
+                ],
+            })
+            assert r_both.status_code == 200, r_both.text
+            body = r_both.json()
+            assert body["grouping"]["independent"] is True
+            assert body["live_grouped"] == 20  # 20 unique images, NOT sum of overlapping sizes.
+
+            by_name = {g["name"]: g for g in body["groups"]}
+            assert by_name["A"]["id"] != solo_a_id
+            async with env.Session() as db:
+                both_a_members = (await db.execute(
+                    select(ContentGroupMember.image_id, ContentGroupMember.cosine)
+                    .where(ContentGroupMember.group_id == by_name["A"]["id"])
+                    .order_by(ContentGroupMember.rank)
+                )).all()
+            assert both_a_members == solo_members
+
+            # Overlapping images land in BOTH A and B; orthogonal images land in Other / Unmatched.
+            set_a, _, _ = await _filtered(env, ds, content_group=by_name["A"]["id"])
+            set_b, _, _ = await _filtered(env, ds, content_group=by_name["B"]["id"])
+            set_o, _, _ = await _filtered(env, ds, content_group=by_name["Other / Unmatched"]["id"])
+            assert set(ids_both) <= set_a
+            assert set(ids_both) <= set_b
+            assert set(ids_orth) == set_o
+
+            # Shares divide by unique live_grouped (20), not the sum of sizes.
+            assert math.isclose(by_name["A"]["share"], by_name["A"]["live_size"] / 20, abs_tol=1e-3)
+
+            # Deleting one overlapping image increments changed.removed by 1 (not 2).
+            async with env.Session() as db:
+                await db.delete(await db.get(Image, ids_both[0]))
+                await db.commit()
+            s_after_del = await _summary(env, ds)
+            assert s_after_del["live_grouped"] == 19
+            assert s_after_del["changed"]["removed"] == 1
+            assert s_after_del["changed"]["added"] == 0
+            assert s_after_del["changed"]["cleared"] == 0
+
+            # Analyst summary & breakdown report independent mode without double-counting.
+            async with env.Session() as db:
+                ds_obj = await db.get(Dataset, ds)
+                an_info = await content_groups_service.summary_for_analyst(db, ds)
+                assert an_info["grouping"].independent is True
+                items = await analyst_breakdown.breakdown(db, ds_obj, "content", limit=1)
+                texts = " ".join(it.text for it in items)
+                assert "independent" in texts.lower()
+                assert "Match cutoff: loose" in texts
+                assert "more content groups." in texts
+                assert any(it.label_category == "identity" for it in items)
+
+            # Overlapping image pixel-edited (vector cleared) -> changed.cleared == 1 (not 2).
+            async with env.Session() as db:
+                img_clear = await db.get(Image, ids_both[1])
+                img_clear.clip_embedding = None
+                await db.commit()
+            s_cleared = await _summary(env, ds)
+            assert s_cleared["live_grouped"] == 19
+            assert s_cleared["changed"]["cleared"] == 1
+            assert s_cleared["changed"]["removed"] == 1
+            assert s_cleared["changed"]["added"] == 0
+
+            # Add one new vector image -> changed.added == 1.
+            async with env.Session() as db:
+                db.add(Image(dataset_id=ds, filename="new_vec.png", file_path="/nowhere/new_vec.png",
+                             clip_embedding=_vec({0: 1.0}, rng)))
+                await db.commit()
+            s_added = await _summary(env, ds)
+            assert s_added["changed"]["added"] == 1
+
+            # Move one overlapping image to another dataset -> removed increments by 1 (not 2).
+            other_ds = (await env.create_dataset("indep-other"))["id"]
+            async with env.Session() as db:
+                moved = await db.get(Image, ids_both[1])
+                moved.dataset_id = other_ds
+                await db.commit()
+            s_moved = await _summary(env, ds)
+            assert s_moved["live_grouped"] == 18
+            assert s_moved["changed"]["removed"] == 2
+            assert s_moved["changed"]["cleared"] == 0
+
+            # Service-level 400 checks for strictness="off" vs saved independent=True.
+            r_off_saved_ind = await env.client.post(f"{API}/content-groups/custom", json={
+                "dataset_id": ds,
+                "strictness": "off",
+                "groups": [
+                    {"name": "A", "phrases": [], "example_image_ids": ids_a[:2]},
+                    {"name": "B", "phrases": [], "example_image_ids": ids_b[:2]},
+                ],
+            })
+            assert r_off_saved_ind.status_code == 400, r_off_saved_ind.text
+
+            # Legacy JSON lacking "enabled" defaults cleanly to True.
+            async with env.Session() as db:
+                cfg = (await db.execute(
+                    select(ContentCustomConfig).where(ContentCustomConfig.dataset_id == ds)
+                )).scalar_one()
+                cfg.groups = [{"name": "Legacy", "phrases": [], "example_image_ids": ids_a[:1]}]
+                cfg.strictness = "off"
+                cfg.independent = False
+                await db.commit()
+            cfg_out = (await env.client.get(f"{API}/content-groups/custom", params={"dataset_id": ds})).json()
+            assert cfg_out["groups"][0]["enabled"] is True
+
+            # Switching saved strictness="off" config to independent=True without strictness -> 400.
+            async with env.Session() as db:
+                cfg = (await db.execute(
+                    select(ContentCustomConfig).where(ContentCustomConfig.dataset_id == ds)
+                )).scalar_one()
+                cfg.groups = [
+                    {"name": "A", "phrases": [], "example_image_ids": ids_a[:1]},
+                    {"name": "B", "phrases": [], "example_image_ids": ids_b[:1]},
+                ]
+                cfg.strictness = "off"
+                cfg.independent = False
+                await db.commit()
+            r_ind_vs_off = await env.client.post(f"{API}/content-groups/custom", json={
+                "dataset_id": ds,
+                "independent": True,
+            })
+            assert r_ind_vs_off.status_code == 400, r_ind_vs_off.text
+
+            # Single-image and identical-vector independent runs stay finite with no NaN.
+            ds_tiny = (await env.create_dataset("indep-tiny"))["id"]
+            tiny_ids = await _seed(env, ds_tiny, (1,))
+            r_tiny = await env.client.post(f"{API}/content-groups/custom", json={
+                "dataset_id": ds_tiny,
+                "independent": True,
+                "strictness": "loose",
+                "groups": [{"name": "Solo", "phrases": [], "example_image_ids": tiny_ids[0]}],
+            })
+            assert r_tiny.status_code == 200, r_tiny.text
+            assert r_tiny.json()["live_grouped"] == 1
+            assert not any(g["kind"] == "other" for g in r_tiny.json()["groups"])  # all matched
+    run(scenario())

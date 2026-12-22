@@ -38,11 +38,10 @@ restates its stages.
    plan: [analyst-loop-plan/README.md](analyst-loop-plan/README.md)), 18 steps, about one
    session and one PR each. Steps 0–1 are on `main`; Step 2 (loop reliability: wrap-up
    notice + `tool_choice="auto"` single refusal, streaming + history leak guard, pre-round
-   window image cap, per-call round turn-cap safeguard, and `first_token_limit`) is built on
-   `feat/analyst-step-2-loop-reliability`. **Next is step 3** (branching from `main` once
-   Step 2 merges): memory and feedback — one-line tool-call digest under past replies in
-   `_history`, stored reasons for dropped action lines shown under the reply and in next
-   context, and reply-scoped ref resolution.
+   window image cap, per-call round turn-cap safeguard, and `first_token_limit`) merged as
+   PR #292. **Next is step 3** (branching from `main`): memory and feedback — one-line
+   tool-call digest under past replies in `_history`, stored reasons for dropped action
+   lines shown under the reply and in next context, and reply-scoped ref resolution.
 2. **Split `docs/dev/gallery/drag-drop.md` or `docs/dev/analyst/action-kinds.md` first** when
    next appending to either (`pending-splits.md`).
 3. **M7's Stage 3 stays open in Now**: dense features for prompt-free subject masks

@@ -324,18 +324,25 @@ def _parse_verb_line(verb: str, name: str, rest: str) -> dict | None:
     return op
 
 
-def parse_content_groups(text: str) -> list[dict]:
-    """Parse every valid op from all `crucible-content-groups` blocks in `text`.
+def parse_content_groups_with_dropped(text: str) -> tuple[list[dict], list[str]]:
+    """Parse every valid op from all `crucible-content-groups` blocks in `text`,
+    returning `(ops, dropped_reasons)` where `dropped_reasons` are privacy-safe fixed
+    explanations (never echoing group names or phrases).
 
     Linear time in input length; drops malformed lines strictly; returns at most `MAX_OPS`.
     """
     ops: list[dict] = []
+    dropped: list[str] = []
     for block in BLOCK_RE.findall(text):
         for raw_line in block.splitlines():
             if len(raw_line) > MAX_LINE_LEN:
+                dropped.append("content-group line was too long")
                 continue
             line = _LIST_MARKER.sub("", raw_line).strip()
             if not line:
+                continue
+            if len(ops) >= MAX_OPS:
+                dropped.append(f"past the limit of {MAX_OPS} content-group changes")
                 continue
             parsed: dict | None = None
             if m := _MODE_RE.match(line):
@@ -349,9 +356,17 @@ def parse_content_groups(text: str) -> list[dict]:
                 parsed = _parse_verb_line(verb, m.group("name"), m.group("rest"))
             if parsed is not None:
                 ops.append(parsed)
-                if len(ops) >= MAX_OPS:
-                    return ops
-    return ops
+            else:
+                dropped.append("could not read content-group change")
+    return ops, dropped
+
+
+def parse_content_groups(text: str) -> list[dict]:
+    """Parse every valid op from all `crucible-content-groups` blocks in `text`.
+
+    Linear time in input length; drops malformed lines strictly; returns at most `MAX_OPS`.
+    """
+    return parse_content_groups_with_dropped(text)[0]
 
 
 # --- Prompt section ----------------------------------------------------------------------
@@ -478,6 +493,9 @@ class PatchPlan:
     wants_regroup: bool = False
     example_image_ids: list[str] = field(default_factory=list)
     missing_ref_count: int = 0
+    # Count of genuinely invalid ops dropped under `drop_invalid=True` (excludes harmless
+    # no-ops such as `mode: linked` when already linked).
+    dropped_invalid: int = 0
 
 
 def _fmt_phrases(phrases: list[str]) -> str:
@@ -570,7 +588,9 @@ def simulate_patch(
         if kind == "strictness":
             new_s = str(raw_op.get("strictness") or "")
             if new_s not in content_grouping.STRICTNESS_VALUES:
-                if not drop_invalid:
+                if drop_invalid:
+                    plan.dropped_invalid += 1
+                else:
                     plan.errors.append(f"Invalid strictness: {new_s!r}.")
                 continue
             strictness_explicit = True
@@ -597,15 +617,21 @@ def simulate_patch(
         if kind == "add":
             name = str(raw_op.get("name") or "").strip()
             if not name or len(name) > MAX_NAME_LEN:
-                if not drop_invalid:
+                if drop_invalid:
+                    plan.dropped_invalid += 1
+                else:
                     plan.errors.append("A group name in this update is invalid.")
                 continue
             if _find_group_idx(groups, name) is not None:
-                if not drop_invalid:
+                if drop_invalid:
+                    plan.dropped_invalid += 1
+                else:
                     plan.errors.append(f'Cannot add "{name}" because a custom group with that name already exists.')
                 continue
             if len(groups) >= content_grouping.MAX_CUSTOM_GROUPS:
-                if not drop_invalid:
+                if drop_invalid:
+                    plan.dropped_invalid += 1
+                else:
                     plan.errors.append(f"Cannot add \"{name}\": you can have at most {content_grouping.MAX_CUSTOM_GROUPS} custom groups.")
                 continue
             phrases = list(raw_op.get("phrases") or [])
@@ -616,7 +642,9 @@ def simulate_patch(
             if refs and not ex_ids and not phrases:
                 # Every referenced example image was deleted since the reply: never silently
                 # convert an example-only group into a name-fallback CLIP phrase query.
-                if not drop_invalid:
+                if drop_invalid:
+                    plan.dropped_invalid += 1
+                else:
                     plan.errors.append(
                         f'Cannot add "{name}": none of its referenced example images are still in this dataset.'
                     )
@@ -658,7 +686,9 @@ def simulate_patch(
             name = str(raw_op.get("name") or "").strip()
             idx = _find_group_idx(groups, name)
             if idx is None:
-                if not drop_invalid:
+                if drop_invalid:
+                    plan.dropped_invalid += 1
+                else:
                     plan.errors.append(f'Cannot edit "{name}" because no saved custom group has that name.')
                 continue
             cur = groups[idx]
@@ -676,12 +706,16 @@ def simulate_patch(
             if "rename" in raw_op:
                 new_name = str(raw_op["rename"]).strip()
                 if not new_name or len(new_name) > MAX_NAME_LEN:
-                    if not drop_invalid:
+                    if drop_invalid:
+                        plan.dropped_invalid += 1
+                    else:
                         plan.errors.append(f'Invalid new name for "{cur_name}".')
                     continue
                 other = _find_group_idx(groups, new_name)
                 if other is not None and other != idx:
-                    if not drop_invalid:
+                    if drop_invalid:
+                        plan.dropped_invalid += 1
+                    else:
                         plan.errors.append(f'Cannot rename "{cur_name}" to "{new_name}" because that name is already in use.')
                     continue
                 if new_name != cur_name:
@@ -721,7 +755,9 @@ def simulate_patch(
                     if not ex_ids:
                         # Explicit example refs were all deleted since the reply: never silently
                         # mutate `groups[idx]` or wipe existing examples.
-                        if not drop_invalid:
+                        if drop_invalid:
+                            plan.dropped_invalid += 1
+                        else:
                             plan.errors.append(
                                 f'Cannot add examples to "{cur_name}": none of the referenced example images are still in this dataset.'
                             )
@@ -730,7 +766,9 @@ def simulate_patch(
                     existing_set = set(existing)
                     added_ids = [eid for eid in ex_ids if eid not in existing_set]
                     if len(existing) + len(added_ids) > content_grouping.MAX_EXAMPLES_PER_GROUP:
-                        if not drop_invalid:
+                        if drop_invalid:
+                            plan.dropped_invalid += 1
+                        else:
                             plan.errors.append(
                                 f'Cannot add examples to "{cur_name}": a group can have at most '
                                 f'{content_grouping.MAX_EXAMPLES_PER_GROUP} example images.'
@@ -768,7 +806,9 @@ def simulate_patch(
             name = str(raw_op.get("name") or "").strip()
             idx = _find_group_idx(groups, name)
             if idx is None:
-                if not drop_invalid:
+                if drop_invalid:
+                    plan.dropped_invalid += 1
+                else:
                     plan.errors.append(f'Cannot pause "{name}" because no saved custom group has that name.')
                 continue
             if not groups[idx]["enabled"]:
@@ -785,7 +825,9 @@ def simulate_patch(
             name = str(raw_op.get("name") or "").strip()
             idx = _find_group_idx(groups, name)
             if idx is None:
-                if not drop_invalid:
+                if drop_invalid:
+                    plan.dropped_invalid += 1
+                else:
                     plan.errors.append(f'Cannot enable "{name}" because no saved custom group has that name.')
                 continue
             if groups[idx]["enabled"]:
@@ -802,7 +844,9 @@ def simulate_patch(
             name = str(raw_op.get("name") or "").strip()
             idx = _find_group_idx(groups, name)
             if idx is None:
-                if not drop_invalid:
+                if drop_invalid:
+                    plan.dropped_invalid += 1
+                else:
                     plan.errors.append(f'Cannot remove "{name}" because no saved custom group has that name.')
                 continue
             removed = groups.pop(idx)
@@ -817,6 +861,8 @@ def simulate_patch(
     # ContentCustomConfig row after all groups were removed) and none added: reject/drop.
     if not snap["groups"] and not groups and any(o.get("op") in ("mode", "strictness") for o in plan.effective_ops):
         if drop_invalid:
+            removed_n = sum(1 for o in plan.effective_ops if o.get("op") in ("mode", "strictness"))
+            plan.dropped_invalid += removed_n
             plan.effective_ops = [o for o in plan.effective_ops if o.get("op") not in ("mode", "strictness")]
             plan.has_config_changes = any(
                 o.get("op") in ("add", "edit", "pause", "enable", "remove", "mode", "strictness")
@@ -834,6 +880,7 @@ def simulate_patch(
             if drop_invalid:
                 # Drop the invalid explicit `strictness: off` op and fall back cleanly if other ops remain,
                 # or reject the whole patch if `strictness: off` was the only op.
+                plan.dropped_invalid += sum(1 for o in plan.effective_ops if o.get("op") == "strictness")
                 plan.effective_ops = [o for o in plan.effective_ops if o.get("op") != "strictness"]
                 strictness = "balanced"
                 if not plan.effective_ops:
@@ -849,6 +896,7 @@ def simulate_patch(
     if plan.wants_regroup and not plan.has_config_changes:
         if not groups or enabled_count == 0:
             if drop_invalid:
+                plan.dropped_invalid += sum(1 for o in plan.effective_ops if o.get("op") == "regroup")
                 plan.effective_ops = [o for o in plan.effective_ops if o.get("op") != "regroup"]
                 plan.wants_regroup = False
             else:
@@ -865,17 +913,18 @@ def simulate_patch(
 # --- Store-time preparation --------------------------------------------------------------
 
 
-async def parse_and_prepare(
+async def parse_and_prepare_with_dropped(
     db: AsyncSession, chat_id: str, dataset_id: str, content: str
-) -> list[dict]:
+) -> tuple[list[dict], list[str]]:
     """Parse `crucible-content-groups` blocks from `content`, resolve `images:...` refs
     through `analyst_refs.resolve_images`, validate against current `content_custom_configs`,
-    and return the cleaned op list (or `[]` if nothing valid remains)."""
+    and return `(effective_ops, dropped_reasons)` where `dropped_reasons` are privacy-safe
+    fixed explanations."""
     from backend.services import analyst_refs
 
-    raw_ops = parse_content_groups(content)
+    raw_ops, dropped = parse_content_groups_with_dropped(content)
     if not raw_ops:
-        return []
+        return [], dropped
 
     all_nums: list[int] = []
     for op in raw_ops:
@@ -893,6 +942,7 @@ async def parse_and_prepare(
             refs = [n for n in (op.get("example_refs") or []) if n in ref_map]
             if had_examples and not refs and not op.get("phrases"):
                 # Model intended an example-only group, but none of its image refs resolved.
+                dropped.append("example image numbers are not in this dataset")
                 continue
             op["example_refs"] = refs
             filtered.append(op)
@@ -902,6 +952,7 @@ async def parse_and_prepare(
                 if not refs:
                     op = {k: v for k, v in op.items() if k != "example_refs"}
                     if set(op) <= {"op", "name"}:
+                        dropped.append("example image numbers are not in this dataset")
                         continue
                 else:
                     op = {**op, "example_refs": refs}
@@ -910,13 +961,29 @@ async def parse_and_prepare(
             filtered.append(op)
 
     if not filtered:
-        return []
+        return [], dropped
 
     cfg = (await db.execute(
         select(ContentCustomConfig).where(ContentCustomConfig.dataset_id == dataset_id)
     )).scalar_one_or_none()
     plan = simulate_patch(cfg, filtered, ref_map, drop_invalid=True)
-    return plan.effective_ops
+    for _ in range(plan.dropped_invalid):
+        dropped.append("content-group change could not be applied")
+    # Harmless no-ops (e.g. `mode: linked` alongside a valid `add`) stay silent; only note
+    # when the entire block produced no effective changes and no invalid drops already spoke.
+    if not plan.effective_ops and not dropped:
+        dropped.append("content-group changes were already in effect")
+    return plan.effective_ops, dropped
+
+
+async def parse_and_prepare(
+    db: AsyncSession, chat_id: str, dataset_id: str, content: str
+) -> list[dict]:
+    """Parse `crucible-content-groups` blocks from `content`, resolve `images:...` refs
+    through `analyst_refs.resolve_images`, validate against current `content_custom_configs`,
+    and return the cleaned op list (or `[]` if nothing valid remains)."""
+    ops, _dropped = await parse_and_prepare_with_dropped(db, chat_id, dataset_id, content)
+    return ops
 
 
 # --- Live state & cached preview helper --------------------------------------------------

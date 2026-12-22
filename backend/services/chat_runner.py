@@ -48,7 +48,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.ml import openai_compat_captioner
 from backend.ml.chat_stream import ChatStreamError, stream_chat
-from backend.models import Chat, ChatMessage, ChatToolCall, Dataset, LlmUsage, OpenAIProvider
+from backend.models import Chat, ChatMessage, ChatRef, ChatToolCall, Dataset, LlmUsage, OpenAIProvider
 from backend.schemas.chat import (
     BudgetOut,
     CategoryManifest,
@@ -108,8 +108,14 @@ WRAPUP_REFUSAL = (
 # The most of a call's raw arguments stored on its row.
 ARGUMENTS_MAX_CHARS = 20_000
 
-# A fixed pattern, so stdlib `re` is safe (CLAUDE.md § client-supplied regex).
+# Fixed patterns, so stdlib `re` is safe (CLAUDE.md § client-supplied regex).
 FINDING_REF_RE = re.compile(r"\[\[finding:([a-z0-9_]+)\]\]")
+NUMBER_REF_RE = re.compile(r"\[\[(image|filter):(\d{1,7})\]\]")
+_SUGGESTION_BLOCKS_RE = re.compile(
+    r"```[ \t]*crucible-(?:notes|actions|content-groups)[ \t]*\r?\n.*?(?:^[ \t]*```|\Z)",
+    re.DOTALL | re.IGNORECASE | re.MULTILINE,
+)
+MAX_INVALID_REFS = 20
 
 INTERRUPTED_DETAIL = "Crucible stopped before the reply finished."
 TERMINAL_EVENTS = ("done", "error")
@@ -1041,6 +1047,34 @@ async def _related(db: AsyncSession, dataset_id: str, text: str) -> list[str]:
     return out[:RELATED_MAX]
 
 
+async def _record_ref_state(db: AsyncSession, msg: ChatMessage, text: str) -> None:
+    """Record the highest committed `ChatRef.n` per kind when `msg` finished, and any
+    `[[image:N]]` / `[[filter:N]]` citations in prose that had not been issued yet
+    (Decision 25 Step 3). Chips on the frontend link only within `refs_ceiling`, so a
+    made-up number never binds retroactively once a later turn issues it."""
+    rows = (await db.execute(
+        select(ChatRef.kind, ChatRef.n).where(ChatRef.chat_id == msg.chat_id)
+    )).all()
+    issued_images = {int(n) for kind, n in rows if kind == "image"}
+    issued_filters = {int(n) for kind, n in rows if kind == "filter"}
+    msg.refs_ceiling = {
+        "image": max(issued_images, default=0),
+        "filter": max(issued_filters, default=0),
+    }
+    prose = _SUGGESTION_BLOCKS_RE.sub("", text or "")
+    invalid: list[str] = []
+    for kind, raw_n in NUMBER_REF_RE.findall(prose):
+        n = int(raw_n)
+        ok = (n in issued_images) if kind == "image" else (n in issued_filters)
+        if not ok:
+            tag = f"{kind}:{n}"
+            if tag not in invalid:
+                invalid.append(tag)
+                if len(invalid) >= MAX_INVALID_REFS:
+                    break
+    msg.invalid_refs = invalid or None
+
+
 async def _finish(
     run: _Run, cfg: _Provider, status: str, error_kind: str | None, detail: str | None,
     tokens_in: int | None, tokens_out: int | None, estimated: bool, record: bool,
@@ -1089,6 +1123,10 @@ async def _finish(
                     msg.related_findings = await _related(s, run.dataset_id, text)
                 except Exception:  # noqa: BLE001 — the strip is a nicety
                     logger.warning("Could not pick related findings for chat %s", run.chat_id, exc_info=True)
+                try:
+                    await _record_ref_state(s, msg, text)
+                except Exception:  # noqa: BLE001 — ref feedback must not lose the reply
+                    logger.warning("Could not record ref state for chat %s", run.chat_id, exc_info=True)
             # Only a reply that finished: a stopped or cut-off one may hold half a block.
             if status == "complete" and error_kind is None:
                 try:
@@ -1101,6 +1139,7 @@ async def _finish(
                 except Exception:  # noqa: BLE001 — a reply without its actions still stands
                     logger.warning("Could not read the actions of chat %s", run.chat_id, exc_info=True)
                     msg.actions.clear()
+                    msg.dropped_actions = None
             await s.commit()
             payload = ChatMessageOut.model_validate(msg).model_dump(mode="json")
     run.final = ("error" if status == "error" else "done", payload)

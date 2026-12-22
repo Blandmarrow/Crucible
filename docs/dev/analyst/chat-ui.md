@@ -113,11 +113,17 @@ an exact version (the user's ruling of 2026-11-18). Four rules:
   becomes a link to `#crucible-finding-id`, which the `a` component renders as a badge built
   from the report's data. An unknown id stays as typed. A model that writes that link
   itself only gets the same chip, since the chip's text is Crucible's.
-- **An image or filter number is a chip only if the chat gave it out** (batch B,
-  [refs.md](refs.md)). `[[image:N]]` and `[[filter:N]]` are looked up in the chat's `refs`,
-  provided by `ChatPage` through `ChatRefsProvider` (`chatRefIndex.ts`), and become
-  `#crucible-image-N` and `#crucible-filter-N` links that the `a` component renders as
-  `ImageRefChip` and `FilterRefChip` (`chatRefs.tsx`). An unknown number stays as typed.
+- **An image or filter number is a chip only if the chat gave it out by the time that reply finished** (batch B,
+  Decision 25 Step 3, [refs.md](refs.md)). `[[image:N]]` and `[[filter:N]]` are looked up in the chat's `refs`,
+  provided by `ChatPage` through `ChatRefsProvider` (`chatRefIndex.ts`), and bounded by the
+  reply's `refs_ceiling` (`ChatMarkdown`'s `refsCeiling` prop; unbounded while streaming or on
+  pre-Step-3 rows), becoming `#crucible-image-N` and `#crucible-filter-N` links that the `a`
+  component renders as `ImageRefChip` and `FilterRefChip` (`chatRefs.tsx`). An unknown or
+  post-reply number stays plain text.
+  - Under a finished reply, `MessageList` renders compact warning notices when
+    `invalid_refs` (`data-testid="chat-invalid-refs"`) or `dropped_actions`
+    (`data-testid="chat-dropped-actions"`) is non-empty, suppressing the generic
+    all-suggestions-unreadable fallback when `dropped_actions` already explains why.
   - The image chip's thumbnail is Crucible's own `<img>` from `thumbnailUrl`, not a markdown
     image, so the rule above still holds. It opens the detail view beside the chat
     (`useOpenBeside` with `split`); an image that has left the dataset reads "gone" and

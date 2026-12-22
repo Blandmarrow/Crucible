@@ -117,6 +117,14 @@ hold half a block. A parsed line is stored as a pending action only when all of 
 `count_at_proposal` is the action's own count of its scope then, never `finding.count`: a
 duplicates finding counts groups, and its action deletes copies.
 
+**Dropped lines are recorded, not silent (Decision 25 Step 3).** `parse_with_dropped` (and
+`analyst_content_groups.parse_and_prepare_with_dropped`) classify every malformed, unoffered,
+or unresolved line in linear time into privacy-safe fixed reasons (never echoing label names,
+caption strings, or group names) and `store` saves up to `MAX_DROPPED_ACTIONS` (10) on
+`ChatMessage.dropped_actions` — including blocks written when `numbers` or an action is off.
+The frontend shows them under the reply (`chat-dropped-actions`), and `_history` includes them
+in a `[Crucible note: ...]` line on the next turn.
+
 **The stored reply keeps its block**, and the frontend's `stripBlocks` hides both fences
 from the displayed text, even mid-stream. The backend has no stripper: it shows no reply.
 

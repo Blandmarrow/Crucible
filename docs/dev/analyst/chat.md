@@ -20,7 +20,10 @@ In `backend/models/chat.py`, migration `d4b8e2a6c1f9`:
   `partial`, `cancelled` or `error`; `error_kind` and `error_detail` explain an error and
   never hold the API key. An assistant row also stores `context_manifest` (what was sent),
   `findings_summary` and `image_count` (what its context showed, for the next reply's delta),
-  `related_findings` and the `model` that wrote it.
+  `related_findings`, `dropped_actions` (privacy-safe reasons why suggested action lines
+  could not be used), `invalid_refs` (unissued `image:N` / `filter:N` citations in prose),
+  `refs_ceiling` (highest committed `ChatRef.n` per kind when the reply finished, scoping
+  chips), and the `model` that wrote it (migration `b7e3f1a9c4d2`).
 - `llm_usage`: one row per call, the budgets' only source; they sum rows rather than keep a
   counter that can drift. `day` is the local calendar date. Its `chat_id` is `SET NULL`, not
   `CASCADE`: **deleting a chat must not give its tokens back to the daily budget.** `billed`
@@ -195,6 +198,17 @@ prompt with no `prompts` of its own, and went out after Prompts was turned off w
 reply it copied was withheld (the final review of 2026-12-16). A withheld reply is not
 carried, so it passes nothing on, and a reply stored before this has no list and is read as
 before.
+
+**Decision 25 Step 3 (memory and feedback).** Under each kept, non-withheld assistant reply,
+`_history` appends two pure, prompt-cache-stable lines when present: a one-line
+`[Tools used: ...]` digest (`format_tool_digest`, tool names, filter/image numbers and counts
+only — never reading `ChatToolCall.arguments` or `<dataset-data>`) and a `[Crucible note: ...]`
+line naming any dropped action suggestions (`dropped_actions`) or unissued ref citations
+(`invalid_refs`). A withheld reply gets neither. In `parts.tail` ahead of "Since your last
+reply", `build_context` adds `## Actions in this chat` (newest 20 `ChatAction` rows with their
+current status, counts, and handed-on job status) under `numbers`, gating label/tag names on
+`tags`, subfolder paths on `file_names`, caption edit texts on `captions`, and content-group
+details on `identity` (marking each exposed category `sent=True` in `manifest.categories`).
 
 **"Since your last reply"** diffs the newest reply the model wrote (an `error` row is
 skipped) against now: "images 130 → 100; blurry 30 → 0 (resolved)". It reads that reply's

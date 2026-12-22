@@ -112,12 +112,17 @@ privacy categories it carried, its length, and the numbers of the images whose p
 (`images`, batch F3). The rows cascade with their reply, and a
 listener that joins mid-reply gets the calls so far in its `start` event.
 
-**Later turns do not resend them.** History carries the reply's text only (the user's
-ruling); the model calls a tool again if it needs the data. The images and filters a result
-showed keep their numbers, though, which `_run_tools` commits after each call, so a
-later reply can still cite `[[image:12]]` ([refs.md](refs.md)). `TOOLS_PROMPT` says so
-(D4): a model that saw its own earlier number with no result behind it said it had made
-the number up ([trial-results.md](trial-results.md) § Observations).
+**Later turns carry a one-line digest, not full results (Decision 25 Step 3).** Amending
+decision 21's prose-only history ruling, `analyst_context._history` appends a pure one-line
+`[Tools used: ...]` summary (`format_tool_digest`, capped at 600 chars) under each kept,
+non-withheld assistant reply that made tool calls: each tool's name plus the filter/image
+numbers and counts it returned, never its `arguments` (so a `count_images` label filter
+cannot leak once Tags is off) and never reading untrusted `<dataset-data>` lines. Full
+results are still not resent; the model calls a tool again only when it needs data it does
+not have. `TOOLS_PROMPT` explains the digest line and instructs the model not to copy
+`[Tools used: ...]` or `[Crucible note: ...]` into replies. The images and filters a result
+showed keep their numbers, which `_run_tools` commits after each call, so a later reply can
+still cite `[[image:12]]` ([refs.md](refs.md)).
 
 **But the reply's manifest learns what its tools sent.** `_run_tools` merges each result's
 categories into the reply's `context_manifest` (`sent`, `chars`, `items`, and the

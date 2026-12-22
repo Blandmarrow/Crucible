@@ -27,7 +27,7 @@ These cards behave like suggested notes: old values appear struck out, **Undo** 
 
 ## Suggested actions
 
-When **Numbers** is enabled in [What gets sent](analyst-context.md#what-gets-sent), the analyst can propose batch actions for a Health finding, a filter it counted, images it referenced by number, or the whole dataset. Actions that edit labels or tags also require **Tags**; actions that edit caption text or trigger words require **Captions**; custom content-group actions require **Name and goal**.
+When **Numbers** is enabled in [What gets sent](analyst-context.md#what-gets-sent), the analyst can propose batch actions for a Health finding, a filter it counted, images it referenced by number, or the whole dataset. Actions that edit labels or tags also require **Tags**; actions that edit caption text or trigger words require **Captions**; custom content-group actions require **Name and goal**. If a suggested action line cannot be used (for example, an unknown action name or a filter number the chat has not issued), Crucible shows the reason beneath the reply and includes it—along with the status and counts of earlier actions in the chat—on the next turn.
 
 ### Available actions
 

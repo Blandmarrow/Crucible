@@ -231,6 +231,18 @@ export function stripBlocks(text: string, writing = false): string {
 export const ASK_FOR_NOTES =
   "Please write the crucible-notes block for what we agreed, and nothing else.";
 
+/** Why one suggested action line in a reply could not be used (Decision 25 Step 3). */
+export interface DroppedAction {
+  action: string | null;
+  reason: string;
+}
+
+/** Highest committed `ChatRef.n` per kind when an assistant reply finished. */
+export interface RefsCeiling {
+  image: number;
+  filter: number;
+}
+
 export interface ChatMessage {
   id: number;
   seq: number;
@@ -253,6 +265,12 @@ export interface ChatMessage {
   context_manifest: ContextManifest | null;
   /** Finding ids for the strip under a reply, chosen by Crucible. */
   related_findings: string[] | null;
+  /** Why suggested action lines in this reply could not be used (Decision 25 Step 3). */
+  dropped_actions?: DroppedAction[] | null;
+  /** Unissued image/filter ref tags cited in prose (e.g. "filter:8"), left unlinked. */
+  invalid_refs?: string[] | null;
+  /** Highest committed ref numbers per kind when this reply finished, scoping chips. */
+  refs_ceiling?: RefsCeiling | null;
   /** The reply's note proposals; empty on a user message. */
   proposals: Proposal[];
   /** The reply's proposed actions; empty on a user message. */

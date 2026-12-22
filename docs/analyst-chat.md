@@ -21,7 +21,7 @@ Type in the bottom box and press **Enter** to send (**Shift+Enter** adds a new l
 
 Under each reply, **Related findings** shows up to six finding cards with the same **Show images**, **Open in gallery**, and fix buttons as the Health page. Clicking those buttons opens the target page beside the chat so the conversation stays visible.
 
-Crucible selects these cards itself—starting with findings mentioned in the reply—so buttons work reliably even if a model formats mentions loosely. Real finding names mentioned in reply text appear as small badges; invented names stay plain text and never create fake buttons.
+Crucible selects these cards itself—starting with findings mentioned in the reply—so buttons work reliably even if a model formats mentions loosely. Real finding names mentioned in reply text appear as small badges; invented names stay plain text and never create fake buttons. Likewise, image and filter numbers (`[[image:N]]`, `[[filter:N]]`) only turn into clickable links when the chat had already issued them by the time that reply finished; if a model cites an unissued number, Crucible leaves it unlinked, notes it under the reply, and tells the analyst on the next turn. Earlier replies that used tools also carry a compact one-line summary of the tools, filter numbers, and counts they returned so follow-up turns do not need to repeat lookups.
 
 Replies support headings, lists, tables, and links. External images in markdown replies are never loaded, so image URLs cannot leak data.
 

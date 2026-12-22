@@ -96,3 +96,19 @@ deletes its entry below and adds a paragraph to the top of that record.
   `docs/dev/analyst/` and `docs/dev/roadmap-archive/` to repoint any citations of `score`,
   `move_to_rejects`, `delete_duplicate_copies`, or `upscale`.
 
+
+## docs/dev/analyst/chat.md
+
+- **Moves:** § History, § Sizing to the window — about 1,300 words
+- **New file:** docs/dev/analyst/chat-history.md, with a row in `docs/dev/analyst.md`'s
+  routing table (the analyst family is hubbed, so no CLAUDE.md row)
+- **Why here:** 3,515 words on 2026-12-22 after adding Decision 25 Step 3's tool-call digest,
+  Crucible feedback notes, and past-actions context summary. Moving history assembly
+  (withholding, steps, tool digest, reply feedback) and window sizing (~1,300 words, 37%) into
+  `chat-history.md` leaves the chat tables, privacy layers, `build_context` categories, routes,
+  and tests (~2,215 words, 63% — or move § Routes + § Tests to land under 60%) cleanly separated.
+- **Watch for:** `docs/dev/analyst/tool-loop.md`, `docs/dev/analyst/request-cost.md`, and
+  `docs/dev/analyst/trials.md` cite `chat.md § History` and `chat.md § Sizing to the window`
+  by heading name; repoint those cross-file `§` pointers when executing the split.
+
+

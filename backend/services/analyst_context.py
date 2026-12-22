@@ -47,7 +47,17 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.licenses import LICENSE_IDS, license_label
-from backend.models import Chat, ChatAction, ChatMessage, Dataset, Image, OpenAIProvider, StyleSimilarityRun
+from backend.models import (
+    BackgroundJob,
+    Chat,
+    ChatAction,
+    ChatMessage,
+    ChatToolCall,
+    Dataset,
+    Image,
+    OpenAIProvider,
+    StyleSimilarityRun,
+)
 from backend.models.notes import AppNoteItem, DatasetNoteItem
 from backend.models.versioning import DatasetBranch, DatasetVersion
 from backend.schemas.chat import (
@@ -160,9 +170,11 @@ numbers, written [[image:12]] and [[filter:3]]. They keep their numbers for the 
 chat. Write them exactly like that in your reply: Crucible shows an image as a thumbnail \
 that opens it, and a filter as a link that opens its images in the gallery. Use only \
 numbers this chat gave you; never make one up. \
-Earlier tool results are not repeated in the chat's history, but a number an earlier \
-reply wrote still means the same image or filter: use it, or call the tool again to see \
-what it holds.
+Earlier tool results are not repeated in the chat's history, but each earlier reply that \
+used tools ends with a [Tools used: ...] line listing what it ran and the filter numbers \
+and counts it got back. Do not copy [Tools used: ...] or [Crucible note: ...] lines into \
+your reply. Numbers from earlier turns still mean the same image or filter: use them, or \
+call a tool again only if you need data you do not already have.
 
 For finding visual subsets, use search_visual for a fast, approximate CLIP search over \
 stored vectors (optionally narrowed with filter_number) and check top and borderline hits \
@@ -542,8 +554,203 @@ def _default_license(value: str | None) -> str:
     return "a custom licence (its text is not shared)"
 
 
-# How many of the chat's look-for runs the context lists, newest first.
+# How many of the chat's look-for runs and past actions the context lists, newest first.
 LOOK_FOR_RUNS_SHOWN = 10
+PAST_ACTIONS_SHOWN = 20
+
+_HANDED_ON_JOB_KEYS = (
+    "score_job_id",
+    "caption_job_id",
+    "check_job_id",
+    "upscale_job_id",
+    "look_for_job_id",
+)
+
+
+def _action_scope_text(a: ChatAction) -> str:
+    kind = a.scope_kind or "finding"
+    refs = a.scope_refs or {}
+    if kind == "finding":
+        return a.finding_id or "finding"
+    if kind == "filter":
+        return f"[[filter:{refs.get('filter')}]]"
+    if kind == "images":
+        ns = [int(n) for n in (refs.get("images") or []) if isinstance(n, int)]
+        if len(ns) <= 3 and ns:
+            return ", ".join(f"[[image:{n}]]" for n in ns)
+        return _n_word(len(ns), "image")
+    if kind == "all":
+        return "all images"
+    if kind == "content_groups":
+        return "content groups"
+    return kind
+
+
+def _format_past_action(
+    a: ChatAction, privacy: dict[str, bool], jobs: dict[str, tuple[str, dict | None]],
+    *, parent_withheld: bool = False,
+) -> tuple[str, set[str]]:
+    """One privacy-safe line for a past `ChatAction` in this chat (Decision 25 Step 3).
+
+    **Safeguard:** label names require `tags`, subfolder names require `file_names`,
+    caption edit texts require `captions`, and content-group details require `identity`.
+    Raw `result["summary"]` is never emitted without gating on its category."""
+    used: set[str] = set()
+    r = a.result if isinstance(a.result, dict) else {}
+    scope = _action_scope_text(a)
+
+    # Action head + privacy-gated arguments.
+    arg_part = ""
+    if a.action in ("add_label", "remove_label"):
+        label = str(r.get("label") or a.arg or "").strip()
+        if label and privacy.get("tags"):
+            arg_part = f' "{_clean(label, 64)}"'
+            used.add("tags")
+        else:
+            arg_part = " (label not shared)"
+    elif a.action == "merge_tags":
+        if a.arg and privacy.get("tags"):
+            arg_part = f' "{_clean(a.arg, 64)}" -> "{_clean(a.arg2 or "", 64)}"'
+            used.add("tags")
+        else:
+            arg_part = " (tags not shared)"
+    elif a.action == "replace_text":
+        if a.arg and privacy.get("captions"):
+            arg_part = f' "{_clean(a.arg, 64)}" -> "{_clean(a.arg2 or "", 64)}"'
+            used.add("captions")
+        else:
+            arg_part = " (text not shared)"
+    elif a.action in ("add_trigger_word", "remove_trigger_word"):
+        if a.arg and privacy.get("captions"):
+            arg_part = f' "{_clean(a.arg, 64)}"'
+            used.add("captions")
+        else:
+            arg_part = " (word not shared)"
+    elif a.action == "look_for" and a.arg:
+        if parent_withheld:
+            arg_part = " (phrase not shared)"
+        else:
+            arg_part = f' "{_clean(a.arg, 64)}"'
+            if a.arg2:
+                arg_part += f' (not "{_clean(a.arg2, 64)}")'
+
+    # Status + counts.
+    status = a.status or "pending"
+    detail_parts: list[str] = []
+    if status == "pending":
+        unit = "change" if a.action == "update_content_groups" else "image"
+        detail_parts.append(f"pending ({_n_word(int(a.count_at_proposal or 0), unit)} at proposal)")
+    elif status == "rejected":
+        detail_parts.append("rejected by user")
+    elif status == "running":
+        detail_parts.append("running")
+    elif status == "stale":
+        detail_parts.append("out of date, nothing done")
+    elif status == "failed":
+        # Never echo raw `a.error`: unhandled job exceptions can carry host OS paths or
+        # filenames, violating `file_names=False` and the no-absolute-path invariant.
+        detail_parts.append("failed")
+    else:
+        # `done`, `partial`, or `undone`
+        detail_parts.append(status)
+        if a.action == "move_to_rejects":
+            moved = r.get("moved")
+            if moved is not None:
+                where = "to rejects/"
+                folders = [str(f) for f in (r.get("folders") or []) if f]
+                if folders and privacy.get("file_names"):
+                    shown = ", ".join(f"{_clean(f, 80)}/" for f in folders[:3])
+                    if len(folders) > 3:
+                        shown += f" (+{len(folders) - 3} more)"
+                    where = f"to {shown}"
+                    used.add("file_names")
+                detail_parts.append(f"moved {_n_word(int(moved), 'image')} {where}")
+        elif a.action == "delete_duplicate_copies":
+            deleted = r.get("deleted")
+            groups = r.get("groups")
+            if deleted is not None:
+                s = f"deleted {_n_word(int(deleted), 'image')}"
+                if groups is not None:
+                    s += f" in {_n_word(int(groups), 'group')}"
+                detail_parts.append(s)
+        elif a.action == "add_label":
+            if r.get("added") is not None:
+                detail_parts.append(f"labeled {_n_word(int(r['added']), 'image')}")
+        elif a.action == "remove_label":
+            if r.get("removed") is not None:
+                detail_parts.append(f"unlabeled {_n_word(int(r['removed']), 'image')}")
+        elif a.action in ("replace_text", "add_trigger_word", "remove_trigger_word", "merge_tags"):
+            if r.get("changed") is not None:
+                detail_parts.append(f"changed {_n_word(int(r['changed']), 'caption')}")
+            if status == "undone" and r.get("undo_restored") is not None:
+                detail_parts.append(f"restored {_n_word(int(r['undo_restored']), 'caption')}")
+        elif a.action == "update_content_groups":
+            if privacy.get("identity") and r.get("summary"):
+                detail_parts.append(_clean(str(r["summary"]), 160))
+                used.add("identity")
+            else:
+                mode_note = "regrouped" if r.get("did_regroup") else "saved"
+                detail_parts.append(f"{_n_word(int(a.count_at_proposal or 0), 'change')} ({mode_note})")
+        elif r.get("images") is not None:
+            s = _n_word(int(r["images"]), "image")
+            if a.action == "score" and r.get("checks"):
+                s += " (" + ", ".join(str(c) for c in r["checks"]) + ")"
+            detail_parts.append(s)
+        # Handed-on job state when available.
+        for jkey in _HANDED_ON_JOB_KEYS:
+            jid = r.get(jkey)
+            if isinstance(jid, str) and jid in jobs:
+                jstatus, jdata = jobs[jid]
+                failed_n = int((jdata or {}).get("failed_count") or 0)
+                if jstatus == "completed" and failed_n > 0:
+                    detail_parts.append(f"job completed with {failed_n} failed")
+                else:
+                    detail_parts.append(f"job {jstatus}")
+                break
+
+    return f"- {a.action}{arg_part} ({scope}): {'; '.join(detail_parts)}.", used
+
+
+async def _past_actions_section(
+    db: AsyncSession, chat: Chat, privacy: dict[str, bool],
+) -> tuple[_Section | None, set[str]]:
+    """Past actions proposed in this chat, with their current state and counts,
+    privacy-filtered per action category."""
+    rows = list((await db.execute(
+        select(ChatAction, ChatMessage)
+        .join(ChatMessage, ChatMessage.id == ChatAction.message_id)
+        .where(ChatMessage.chat_id == chat.id)
+        .order_by(ChatMessage.seq.desc(), ChatAction.seq.desc())
+        .limit(PAST_ACTIONS_SHOWN)
+    )).all())
+    if not rows:
+        return None, set()
+    rows.reverse()
+
+    job_ids: set[str] = set()
+    for a, _msg in rows:
+        if isinstance(a.result, dict):
+            for jkey in _HANDED_ON_JOB_KEYS:
+                jid = a.result.get(jkey)
+                if isinstance(jid, str) and jid:
+                    job_ids.add(jid)
+    jobs: dict[str, tuple[str, dict | None]] = {}
+    if job_ids:
+        job_rows = (await db.execute(
+            select(BackgroundJob.id, BackgroundJob.status, BackgroundJob.result_data)
+            .where(BackgroundJob.id.in_(job_ids))
+        )).all()
+        jobs = {jid: (jstatus, jdata) for jid, jstatus, jdata in job_rows}
+
+    now_off = {c for c, on in privacy.items() if not on}
+    lines = ["## Actions in this chat"]
+    used_cats: set[str] = set()
+    for a, msg in rows:
+        withheld = bool(_sent_then(msg) & now_off)
+        line, cats = _format_past_action(a, privacy, jobs, parent_withheld=withheld)
+        lines.append(line)
+        used_cats |= cats
+    return _Section("numbers", "\n".join(lines), items=len(rows)), used_cats
 
 
 async def _look_for_lines(
@@ -982,6 +1189,214 @@ def render_tool_result(
 
 # --- History -----------------------------------------------------------------------
 
+# Cap the one-line tool-call digest added under a past reply in `_history` (Decision 25 Step 3).
+TOOL_DIGEST_MAX_CHARS = 600
+_DIGEST_FILTER_RE = re.compile(r"\[\[filter:(\d{1,7})\]\]")
+_DIGEST_COUNT_RE = re.compile(r"^- (\d+)\s+images?\s+match\s+\[\[filter:(\d{1,7})\]\]\.", re.MULTILINE)
+_DIGEST_SAMPLE_RE = re.compile(r"(\d+)\s+images?\s+match\b[^;\n]*;\s*(\d+)\s+sampled")
+_DIGEST_VIEW_RE = re.compile(r"showing\s+(\d+)\b", re.IGNORECASE)
+_DIGEST_GET_IMG_RE = re.compile(r"\[\[image:(\d{1,7})\]\]: (?:\d+[×x]\d+ px|size in pixels unknown), ")
+_DIGEST_SNAPS_RE = re.compile(r"(\d+)\s+snapshots?\s+in\s+all")
+_DIGEST_DIFF_RE = re.compile(r"(\d+)\s+images?\s+added,\s*(\d+)\s+removed,\s*(\d+)\s+changed")
+_DIGEST_FINDING_RE = re.compile(r"\[\[finding:([a-z0-9_]+)\]\][^:\n]*:\s*(\d+)\s+of\s+(\d+)")
+_DIGEST_FINDING_ID_RE = re.compile(r"\[\[finding:([a-z0-9_]+)\]\]")
+_DIGEST_TAGS_RE = re.compile(r"(\d+)\s+distinct\s+tags?")
+_DIGEST_SOURCES_RE = re.compile(r"(\d+)\s+distinct\s+sources?,\s*(\d+)\s+distinct\s+licenses?")
+_DIGEST_VISUAL_RE = re.compile(r":\s*(\d+)\s+match(?:es)?\s+at\s+strictness=")
+_DIGEST_CG_DATA_FILTER_RE = re.compile(r"\b\d+\s+images?\s+\(\d+(?:\.\d+)?%\)\s+\[\[filter:(\d{1,7})\]\]$")
+_DIGEST_LF_FILTER_RE = re.compile(r" · yeses: \[\[filter:(\d{1,7})\]\]$")
+_DIGEST_BREAKDOWN_RES: tuple[tuple[re.Pattern, str], ...] = (
+    (re.compile(r"(\d+)\s+duplicate\s+groups?"), "{0} duplicate groups"),
+    (re.compile(r"(\d+)\s+subfolders?"), "{0} subfolders"),
+    (re.compile(r"(\d+)\s+labels?\s+in\s+use"), "{0} labels"),
+    (re.compile(r"(\d+)\s+detection\s+class(?:es)?"), "{0} detection classes"),
+    (re.compile(r"Images edited in place[^:]*:\s*(\d+)"), "{0} edited"),
+    (re.compile(r"Captioned images:\s*(\d+)"), "{0} captioned"),
+    (re.compile(r"Frames taken from videos:\s*(\d+)"), "{0} video frames"),
+    (re.compile(r"Images that show they were generated:\s*at least\s*(\d+)"), "{0} generated"),
+    (re.compile(r"(\d+)\s+look-for\s+runs?"), "{0} look-for runs"),
+    (re.compile(r";\s*(\d+)\s+groups?"), "{0} content groups"),
+)
+
+
+def _split_tool_result_sections(result_text: str) -> tuple[list[str], list[str]]:
+    """Split a rendered tool result into `(facts_lines, data_lines)` while dropping the
+    leading `Result of ...` header and any footer notices. Splitting at `<dataset-data>`
+    keeps untrusted dataset text out of digest extraction."""
+    facts: list[str] = []
+    data: list[str] = []
+    in_data = False
+    for idx, line in enumerate((result_text or "").splitlines()):
+        if idx == 0 and line.startswith("Result of "):
+            continue
+        if line == DATA_OPEN:
+            in_data = True
+            continue
+        if line == DATA_CLOSE:
+            in_data = False
+            continue
+        if not in_data and (line.startswith("Not shared in this chat:") or line.startswith("(")):
+            continue
+        (data if in_data else facts).append(line)
+    return facts, data
+
+
+def _fmt_filter_refs(nums: list[int], max_shown: int = 5) -> str:
+    unique = list(dict.fromkeys(nums))
+    if not unique:
+        return ""
+    shown = ", ".join(f"[[filter:{n}]]" for n in unique[:max_shown])
+    if len(unique) > max_shown:
+        shown += f" (+{len(unique) - max_shown} more)"
+    return shown
+
+
+def _digest_one_call(c: ChatToolCall) -> str:
+    """Compact summary of one stored `ChatToolCall`: tool name, filter/image numbers, and
+    counts only. **Never reads `c.arguments`** (Decision 25 Step 3 safeguard)."""
+    name = c.name or "tool"
+    if c.status != "ok":
+        return f"{name} (error)"
+    facts_lines, data_lines = _split_tool_result_sections(c.result_text or "")
+    facts = "\n".join(facts_lines)
+
+    if name == "count_images":
+        if m := _DIGEST_COUNT_RE.search(facts):
+            return f"count_images -> [[filter:{m.group(2)}]] ({m.group(1)} images)"
+        return name
+    if name == "sample_captions":
+        if m := _DIGEST_SAMPLE_RE.search(facts):
+            return f"sample_captions ({m.group(2)} of {m.group(1)} images)"
+        if "No images match" in facts:
+            return "sample_captions (0 images)"
+        return name
+    if name == "view_images":
+        imgs = [int(n) for n in (c.images or []) if isinstance(n, int)]
+        if imgs:
+            if len(imgs) <= 3:
+                return "view_images (" + ", ".join(f"[[image:{n}]]" for n in imgs) + ")"
+            shown = ", ".join(f"[[image:{n}]]" for n in imgs[:3])
+            return f"view_images ({shown} +{len(imgs) - 3} more)"
+        if m := _DIGEST_VIEW_RE.search(facts):
+            return f"view_images ({m.group(1)} images)"
+        return name
+    if name == "get_image":
+        # `get_image` places its `[[image:N]]: ...` header first in facts (file_names off)
+        # or first in data (file_names on); never scan later lines (captions/prompts).
+        for head in (*facts_lines[:1], *data_lines[:1]):
+            if m := _DIGEST_GET_IMG_RE.search(head):
+                return f"get_image ([[image:{m.group(1)}]])"
+        return name
+    if name == "list_snapshots":
+        if m := _DIGEST_SNAPS_RE.search(facts):
+            return f"list_snapshots ({m.group(1)} snapshots)"
+        if "No snapshots yet" in facts:
+            return "list_snapshots (0 snapshots)"
+        return name
+    if name == "compare_snapshot":
+        if m := _DIGEST_DIFF_RE.search(facts):
+            return f"compare_snapshot (+{m.group(1)}/-{m.group(2)}/{m.group(3)} changed)"
+        if "no changes" in facts:
+            return "compare_snapshot (no changes)"
+        return name
+    if name == "get_finding":
+        if m := _DIGEST_FINDING_RE.search(facts):
+            return f"get_finding ([[finding:{m.group(1)}]]: {m.group(2)}/{m.group(3)})"
+        if m := _DIGEST_FINDING_ID_RE.search(facts):
+            return f"get_finding ([[finding:{m.group(1)}]])"
+        return name
+    if name == "tag_stats":
+        if m := _DIGEST_TAGS_RE.search(facts):
+            return f"tag_stats ({m.group(1)} distinct tags)"
+        return name
+    if name == "source_stats":
+        if m := _DIGEST_SOURCES_RE.search(facts):
+            return f"source_stats ({m.group(1)} sources, {m.group(2)} licenses)"
+        return name
+    if name == "search_visual":
+        if m := _DIGEST_VISUAL_RE.search(facts):
+            return f"search_visual ({m.group(1)} matches)"
+        return name
+    if name == "breakdown":
+        fnums: list[int] = []
+        for bline in (*facts_lines, *data_lines):
+            if m := _DIGEST_CG_DATA_FILTER_RE.search(bline):
+                fnums.append(int(m.group(1)))
+            elif m := _DIGEST_LF_FILTER_RE.search(bline):
+                fnums.append(int(m.group(1)))
+        label = ""
+        for pat, tmpl in _DIGEST_BREAKDOWN_RES:
+            if m := pat.search(facts):
+                label = tmpl.format(m.group(1))
+                break
+        if not label:
+            if "Score spread" in facts:
+                label = "scores"
+            elif "No content grouping" in facts or "No look-for runs" in facts or "No duplicate groups" in facts:
+                label = "0 items"
+        refs = _fmt_filter_refs(fnums)
+        if label and refs:
+            return f"breakdown ({label}: {refs})"
+        if label:
+            return f"breakdown ({label})"
+        if refs:
+            return f"breakdown ({refs})"
+        return name
+
+    # Fallback for any future tool: filter numbers from facts only.
+    refs = _fmt_filter_refs([int(x) for x in _DIGEST_FILTER_RE.findall(facts)])
+    return f"{name} ({refs})" if refs else name
+
+
+def format_tool_digest(tool_calls: list[ChatToolCall] | None) -> str | None:
+    """One-line pure digest of a reply's stored tool calls, or None when it made none.
+    Pure function of the stored rows so prompt caching stays byte-identical across turns.
+    Matches `scripts/analyst_trials.py::DIGEST_ECHO_RE` (`[Tools used: ...]`)."""
+    if not tool_calls:
+        return None
+    parts: list[str] = []
+    prefix = "[Tools used: "
+    used = len(prefix) + 1  # closing `]`
+    for idx, call in enumerate(tool_calls):
+        entry = _digest_one_call(call)
+        sep = "; " if parts else ""
+        remaining = len(tool_calls) - idx
+        reserve = len(f"; +{remaining} more") if remaining > 1 else 0
+        if parts and used + len(sep) + len(entry) + reserve > TOOL_DIGEST_MAX_CHARS:
+            parts.append(f"+{remaining} more")
+            break
+        parts.append(entry)
+        used += len(sep) + len(entry)
+    return prefix + "; ".join(parts) + "]"
+
+
+def _format_reply_feedback(m: ChatMessage) -> str | None:
+    """One-line note under a past reply in `_history` naming any action lines Crucible
+    dropped and any unissued ref numbers the reply cited (Decision 25 Step 3). Pure
+    function of stored post-reply columns; omitted on withheld replies."""
+    notes: list[str] = []
+    dropped = m.dropped_actions if isinstance(m.dropped_actions, list) else []
+    if dropped:
+        counts: dict[str, int] = {}
+        for item in dropped:
+            reason = str((item or {}).get("reason") or "could not be used")
+            counts[reason] = counts.get(reason, 0) + 1
+        reasons = "; ".join(f"{c}× {r}" if c > 1 else r for r, c in counts.items())
+        n = len(dropped)
+        notes.append(f"{n} action suggestion{'s' if n != 1 else ''} dropped ({reasons})")
+    invalid = m.invalid_refs if isinstance(m.invalid_refs, list) else []
+    if invalid:
+        refs = ", ".join(f"[[{r}]]" for r in invalid[:10])
+        if len(invalid) > 10:
+            refs += f" (+{len(invalid) - 10} more)"
+        notes.append(
+            f"Cited unissued references (not linked): {refs}; "
+            "use only numbers returned by tools or shown in context"
+        )
+    if not notes:
+        return None
+    return "[Crucible note: " + ". ".join(notes) + ".]"
+
 
 def _sent_then(m: ChatMessage) -> set[str]:
     """The categories an assistant reply's context carried. A reply with no manifest is
@@ -1065,8 +1480,18 @@ def _history(
         if id(m) in withheld_ids:
             return WITHHELD_REPLY
         body = clean_content(m)
+        extras: list[str] = []
+        if m.role == "assistant":
+            digest = format_tool_digest(getattr(m, "tool_calls", None))
+            if digest:
+                extras.append(digest)
+            feedback = _format_reply_feedback(m)
+            if feedback:
+                extras.append(feedback)
         line = (lines or {}).get(m.id)
-        return body + "\n\n" + line if line else body
+        if line:
+            extras.append(line)
+        return body + "\n\n" + "\n".join(extras) if extras else body
 
     kept: list[ChatMessage] = []
     used = 0
@@ -1299,6 +1724,7 @@ async def build_context(
         peeked_filters[analyst_refs.filter_key(draft_filter)] = draft_filter_n
         peek_ahead = int(is_new)
 
+    action_cats: set[str] = set()
     if privacy["numbers"]:
         # Late: `analyst_breakdown` builds its items from this module.
         from backend.services.analyst_breakdown import summary_line
@@ -1322,6 +1748,11 @@ async def build_context(
             thresholds_line=_thresholds_line(thresholds),
             style_run_label=_style_run_label(style_run),
         ))
+        # Past actions in this chat (state + counts, privacy-filtered per category) sit in
+        # `parts.tail` ahead of "Since your last reply" so steady sections stay cache-warm.
+        actions_sec, action_cats = await _past_actions_section(db, chat, privacy)
+        if actions_sec is not None:
+            parts.tail.append(actions_sec)
         # Last of all: it is there on the send after a change and gone on the next, so
         # anywhere earlier it would move everything behind it both times.
         delta = _delta_text(prev_reply, summary, image_count)
@@ -1441,9 +1872,10 @@ async def build_context(
         entry.items += s.items
     if pixels:
         categories["images"] = CategoryManifest(sent=True, items=len(pixels))
-    # Any category exposed by a pending/draft attached gallery filter is marked sent so
-    # `_sent_then` properly withholds the reply if privacy is tightened later.
-    for cat in filter_cats:
+    # Any category exposed by a pending/draft attached gallery filter or past action
+    # summary is marked sent so `_sent_then` properly withholds the reply if privacy
+    # is tightened later.
+    for cat in filter_cats | action_cats:
         if cat in categories:
             categories[cat].sent = True
     # The tool schemas travel with every request that offers them, so they count. An

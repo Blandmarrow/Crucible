@@ -81,6 +81,10 @@ _ALL = r"(?P<all>all)"
 
 # One reply proposes a few actions, not a plan of work.
 MAX_ACTIONS = 5
+# How many dropped action reasons a single reply records (Decision 25 Step 3).
+MAX_DROPPED_ACTIONS = 10
+# Per-line inspection cap when classifying an unparsed line for dropped feedback.
+_MAX_CLASSIFY_LINE_LEN = 4096
 # A pending card's thumbnails; an image scope shows all of its (at most 100).
 SAMPLE_IDS = 12
 
@@ -1843,20 +1847,58 @@ def _bare_re() -> re.Pattern:
     return re.compile(rf"^(?P<action>{_names()})\s*(?::\s*)?\.?$", re.IGNORECASE | re.ASCII)
 
 
-def parse(text: str) -> list[ParsedAction]:
+def _head_re() -> re.Pattern:
+    # Linear-time check for whether an unparsed line begins with a known action name.
+    return re.compile(rf"^(?P<action>{_names()})\b", re.IGNORECASE | re.ASCII)
+
+
+_CG_HEAD_RE = re.compile(r"^update[ _-]+content[ _-]+groups\b", re.IGNORECASE | re.ASCII)
+_IMG_LIST_HINT_RE = re.compile(r"(?:\bimages?\s*:|\[\[\s*image\s*:)", re.IGNORECASE | re.ASCII)
+
+
+def _classify_unparsed_line(line: str, head_re: re.Pattern) -> dict:
+    """Privacy-safe reason why an unparsed `crucible-actions` line could not be used.
+    Never echoes raw line text, arguments, or unknown identifiers."""
+    sample = line[:_MAX_CLASSIFY_LINE_LEN]
+    if _CG_HEAD_RE.match(sample):
+        return {
+            "action": "update_content_groups",
+            "reason": "update_content_groups uses a crucible-content-groups block",
+        }
+    m = head_re.match(sample)
+    if m is None:
+        return {"action": None, "reason": "unknown action"}
+    action = re.sub(r"[ _-]+", "_", m.group("action").lower())
+    if _IMG_LIST_HINT_RE.search(sample) and len(re.findall(r"\b\d{1,6}\b", sample)) > MAX_SCOPE_IMAGES:
+        return {
+            "action": action,
+            "reason": f"too many images (limit {MAX_SCOPE_IMAGES}; use a filter)",
+        }
+    return {"action": action, "reason": f"could not read arguments or scope for {action}"}
+
+
+def parse_with_dropped(text: str) -> tuple[list[ParsedAction], list[dict]]:
     """Every well-formed line of every `crucible-actions` block, in order, once each,
-    at most `MAX_ACTIONS`. Whether the action takes the finding is `store`'s check.
+    at most `MAX_ACTIONS`, alongside privacy-safe reasons for lines dropped during parsing
+    (Decision 25 Step 3). Whether the action takes the finding is `store`'s check.
 
     An action named with no finding is read as its one finding when it takes exactly one
     (`caption_uncaptioned` as `uncaptioned`); one that takes several is dropped, since
     which finding is meant would be a guess."""
-    line_re, bare_re = _line_re(), _bare_re()
+    line_re, bare_re, head_re = _line_re(), _bare_re(), _head_re()
     out: list[ParsedAction] = []
+    dropped: list[dict] = []
+
+    def _note_drop(entry: dict) -> None:
+        if len(dropped) < MAX_DROPPED_ACTIONS:
+            dropped.append(entry)
+
     for block in BLOCK_RE.findall(text):
         for raw in block.splitlines():
             line = _LIST_MARKER.sub("", raw).strip()
             if not line:
                 continue
+            p: ParsedAction | None = None
             if m := line_re.match(line):
                 action = re.sub(r"[ _-]+", "_", m.group("action").lower())
                 arg, arg2 = m.group("arg"), m.group("arg2")
@@ -1871,27 +1913,38 @@ def parse(text: str) -> list[ParsedAction]:
                 else:
                     fid = (m.group("a") or m.group("b") or m.group("c")).lower()
                     p = ParsedAction(action, fid, arg=arg, arg2=arg2)
-                if p not in out:
-                    out.append(p)
-                if len(out) >= MAX_ACTIONS:
-                    return out
-                continue
             elif m := bare_re.match(line):
                 action = re.sub(r"[ _-]+", "_", m.group("action").lower())
                 known = ACTIONS.get(action)
                 # A miss must skip the line, never raise: the caller drops the whole
                 # reply's actions on an exception.
                 if known is None or len(known.findings) != 1:
+                    if known is not None:
+                        _note_drop({
+                            "action": action,
+                            "reason": f"{action} needs a scope (a finding, filter, or images)",
+                        })
+                    else:
+                        _note_drop({"action": None, "reason": "unknown action"})
                     continue
                 (fid,) = known.findings
+                p = ParsedAction(action, fid)
             else:
+                _note_drop(_classify_unparsed_line(line, head_re))
                 continue
-            p = ParsedAction(action, fid)
-            if p not in out:
-                out.append(p)
+            if p in out:
+                continue
             if len(out) >= MAX_ACTIONS:
-                return out
-    return out
+                _note_drop({"action": p.action, "reason": f"past the limit of {MAX_ACTIONS} actions per reply"})
+                continue
+            out.append(p)
+    return out, dropped
+
+
+def parse(text: str) -> list[ParsedAction]:
+    """Every well-formed line of every `crucible-actions` block, in order, once each,
+    at most `MAX_ACTIONS`. Whether the action takes the finding is `store`'s check."""
+    return parse_with_dropped(text)[0]
 
 
 async def _active(db: AsyncSession, dataset_id: str) -> dict[str, Finding]:
@@ -1947,8 +2000,9 @@ async def _resolve(db: AsyncSession, chat: Chat, a: ChatAction) -> Scope | None:
 
 
 async def store(db: AsyncSession, msg: ChatMessage, dataset_id: str) -> None:
-    """Parse a finished reply's block into its pending actions. Kept only when the
-    prompt offered the action and the action takes that kind of scope, and then:
+    """Parse a finished reply's block into its pending actions and record privacy-safe
+    reasons for any lines dropped (`msg.dropped_actions`, Decision 25 Step 3). Kept only
+    when the prompt offered the action and the action takes that kind of scope, and then:
 
     - a finding must be one the action takes (any, for one with no `findings` of its
       own, as the label actions), in the reply's own `findings_summary`
@@ -1959,10 +2013,35 @@ async def store(db: AsyncSession, msg: ChatMessage, dataset_id: str) -> None:
       takes none must have none.
 
     Does not commit: the caller stores them with the reply."""
+    text = msg.content or ""
     offered_now = set(((msg.context_manifest or {}).get("actions_offered")) or [])
+    dropped: list[dict] = []
+
+    def _drop(action_name: str | None, reason: str) -> None:
+        if len(dropped) < MAX_DROPPED_ACTIONS:
+            dropped.append({"action": action_name, "reason": reason})
+
+    has_cg_lines = any(
+        _LIST_MARKER.sub("", raw).strip()
+        for block in content_group_actions.BLOCK_RE.findall(text)
+        for raw in block.splitlines()
+    )
     if not offered_now or msg.findings_summary is None:
+        for block in BLOCK_RE.findall(text):
+            for raw in block.splitlines():
+                if _LIST_MARKER.sub("", raw).strip():
+                    _drop(None, "actions are not available under this chat's privacy settings")
+        if has_cg_lines:
+            _drop(
+                "update_content_groups",
+                "update_content_groups is not offered under this chat's privacy settings",
+            )
+        msg.dropped_actions = dropped or None
         return
-    parsed = parse(msg.content or "")
+
+    parsed, parse_dropped = parse_with_dropped(text)
+    for d in parse_dropped:
+        _drop(d["action"], d["reason"])
     seen = {s.get("id") for s in msg.findings_summary if isinstance(s, dict)}
     # A repeat after cleaning ("Keep" and "keep", images 4,7 and 7,4) is one card, as a
     # repeated line is in `parse`.
@@ -1971,29 +2050,59 @@ async def store(db: AsyncSession, msg: ChatMessage, dataset_id: str) -> None:
     seq = 0
     for p in parsed:
         action = ACTIONS.get(p.action)
-        if action is None or p.action not in offered_now or p.scope_kind not in action.scopes:
+        if action is None:
+            _drop(None, "unknown action")
+            continue
+        if p.action not in offered_now:
+            _drop(p.action, f"{p.action} is not offered under this chat's privacy settings")
+            continue
+        if p.scope_kind not in action.scopes:
+            _drop(p.action, f"{p.action} does not accept a {p.scope_kind} scope")
             continue
         # An action with no `findings` of its own (a label action) takes any finding.
-        if p.scope_kind == "finding" and (
-                (action.findings and p.finding_id not in action.findings) or p.finding_id not in seen):
-            continue
+        if p.scope_kind == "finding":
+            if action.findings and p.finding_id not in action.findings:
+                _drop(p.action, f"{p.action} does not apply to that finding")
+                continue
+            if p.finding_id not in seen:
+                _drop(p.action, "finding was not in this reply's report")
+                continue
         arg = arg2 = None
         if action.clean_args is not None:
-            cleaned = await action.clean_args(db, p.arg, p.arg2) if p.arg else None
+            if not p.arg:
+                _drop(p.action, f"{p.action} requires quoted arguments")
+                continue
+            cleaned = await action.clean_args(db, p.arg, p.arg2)
             if cleaned is None:
+                _drop(p.action, f"invalid arguments for {p.action}")
                 continue
             arg, arg2 = cleaned
         elif p.arg2 is not None:
+            _drop(p.action, f"{p.action} takes fewer arguments")
             continue
         elif action.clean_arg is not None:
-            arg = await action.clean_arg(db, p.arg) if p.arg else None
+            if not p.arg:
+                _drop(p.action, f"{p.action} requires a quoted argument")
+                continue
+            arg = await action.clean_arg(db, p.arg)
             if arg is None:
+                reason = "label does not exist" if p.action == "remove_label" else f"invalid argument for {p.action}"
+                _drop(p.action, reason)
                 continue
         elif p.arg:
+            _drop(p.action, f"{p.action} does not take a quoted argument")
             continue
         scope = await _scope_from(db, msg.chat_id, dataset_id, p.scope_kind, p.finding_id, list(p.numbers), arg,
                                   active, arg2)
         if scope is None:
+            if p.scope_kind == "finding":
+                _drop(p.action, "finding is no longer active")
+            elif p.scope_kind == "filter":
+                _drop(p.action, f"unknown filter number {p.numbers[0]}")
+            elif p.scope_kind == "images":
+                _drop(p.action, "none of those image numbers are in this dataset")
+            else:
+                _drop(p.action, "scope could not be resolved")
             continue
         # Label names match whatever their case, so the name does too; caption text does
         # not (`fold_args`).
@@ -2010,19 +2119,30 @@ async def store(db: AsyncSession, msg: ChatMessage, dataset_id: str) -> None:
         ))
         seq += 1
 
-    if "update_content_groups" in offered_now:
-        cg_ops = await content_group_actions.parse_and_prepare(db, msg.chat_id, dataset_id, msg.content or "")
-        if cg_ops:
-            msg.actions.append(ChatAction(
-                seq=seq,
-                action="update_content_groups",
-                scope_kind="content_groups",
-                finding_id=None,
-                scope_refs={"ops": cg_ops},
-                arg=None,
-                arg2=None,
-                count_at_proposal=len(cg_ops),
-            ))
+    if has_cg_lines:
+        if "update_content_groups" not in offered_now:
+            _drop(
+                "update_content_groups",
+                "update_content_groups is not offered under this chat's privacy settings",
+            )
+        else:
+            cg_ops, cg_dropped = await content_group_actions.parse_and_prepare_with_dropped(
+                db, msg.chat_id, dataset_id, text
+            )
+            for reason in cg_dropped:
+                _drop("update_content_groups", reason)
+            if cg_ops:
+                msg.actions.append(ChatAction(
+                    seq=seq,
+                    action="update_content_groups",
+                    scope_kind="content_groups",
+                    finding_id=None,
+                    scope_refs={"ops": cg_ops},
+                    arg=None,
+                    arg2=None,
+                    count_at_proposal=len(cg_ops),
+                ))
+    msg.dropped_actions = dropped or None
 
 
 # --- Preview, confirm, reject, undo ------------------------------------------------------

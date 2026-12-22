@@ -100,6 +100,13 @@ class ChatMessage(Base):
     # On a user row: the chat's filter number (`chat_refs`, kind="filter") for a gallery
     # filter attached to the message. Number, not spec, so `chat_refs` resolves it once.
     attached_filter: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # On an assistant row (Decision 25 Step 3): why action lines in the reply's block were
+    # dropped (`[{"action": str | None, "reason": str}]`), made-up ref citations in prose
+    # (`["filter:8", "image:40"]`), and the highest committed `ChatRef.n` per kind when the
+    # reply finished (`{"image": int, "filter": int}`) so chips never bind retroactively.
+    dropped_actions: Mapped[list | None] = mapped_column(JSON(none_as_null=True), nullable=True)
+    invalid_refs: Mapped[list | None] = mapped_column(JSON(none_as_null=True), nullable=True)
+    refs_ceiling: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False

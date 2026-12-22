@@ -256,6 +256,19 @@ class ToolCallOut(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class DroppedActionOut(BaseModel):
+    """Why one suggested action line in a reply could not be used (Decision 25 Step 3).
+    Both fields are Crucible's own fixed words and never carry dataset or user text."""
+    action: str | None = None
+    reason: str
+
+
+class RefsCeilingOut(BaseModel):
+    """The highest committed `ChatRef.n` per kind when an assistant reply finished."""
+    image: int = 0
+    filter: int = 0
+
+
 class ChatMessageOut(BaseModel):
     id: int
     seq: int
@@ -277,6 +290,10 @@ class ChatMessageOut(BaseModel):
     attachments: list[int] | None = None
     # A user message's attached gallery filter, by its chat filter number.
     attached_filter: int | None = None
+    # Decision 25 Step 3: dropped action lines, unissued ref citations, and ref ceiling.
+    dropped_actions: list[DroppedActionOut] | None = None
+    invalid_refs: list[str] | None = None
+    refs_ceiling: RefsCeilingOut | None = None
     proposals: list[ProposalOut] = Field(default_factory=list)
     tool_calls: list[ToolCallOut] = Field(default_factory=list)
     actions: list[ActionOut] = Field(default_factory=list)

@@ -13,6 +13,7 @@ import {
   type ContentTypical,
 } from "../../api/contentGroups";
 import { imagesApi } from "../../api/images";
+import { invalidateContentGroupChatQueries } from "../../constants/queryKeys";
 import { usePaneNavigate } from "../../hooks/usePaneNavigate";
 import { apiErrorDetail } from "../../utils/apiError";
 import { formatTimeAgo } from "../../utils/duration";
@@ -33,8 +34,9 @@ const plural = (n: number, one: string, many: string) => `${n.toLocaleString()} 
  * balance overview (share bars, 6-thumbnail strips, coverage, Show in gallery), sharing one
  * Auto/Custom editor modal with the Gallery's Content group filter.
  *
- * Shown for a person to judge with thumbnails, never as a finding (ruling 16) and never
- * exposed to the analyst chat. See docs/dev/analyst/content-groups.md.
+ * Shown for a person to judge with thumbnails and never raised as a finding (ruling 16);
+ * analyst chat access is gated and framed as CLIP-estimated (Decisions 23–24). See
+ * docs/dev/analyst/content-groups.md.
  */
 export default function ContentSection({ datasetId }: { datasetId: string }) {
   const qc = useQueryClient();
@@ -53,7 +55,7 @@ export default function ContentSection({ datasetId }: { datasetId: string }) {
       qc.setQueryData(contentGroupKeys.summaryLite(datasetId), summary);
       // Invalidate gallery queries so the 30 s staleTime never keeps replaced groups' tiles live.
       qc.invalidateQueries({ queryKey: ["images", datasetId] });
-      qc.invalidateQueries({ queryKey: ["chat-action-preview"] });
+      invalidateContentGroupChatQueries(qc, { groupingChanged: true });
     },
     onError: (err) => toast.error(apiErrorDetail(err, "Could not group the images")),
   });

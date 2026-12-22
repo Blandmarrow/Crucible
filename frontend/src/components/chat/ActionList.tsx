@@ -1,7 +1,7 @@
 import { useEffect, useId, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import toast from "react-hot-toast";
-import { actionPreviewKey, chatKey, chatPreviewKey, chatsApi, type Action, type ActionChoice, type ActionPreview } from "../../api/chats";
+import { actionPreviewKey, chatKey, chatsApi, type Action, type ActionChoice, type ActionPreview } from "../../api/chats";
 import { contentGroupKeys } from "../../api/contentGroups";
 import type { FilterSpec } from "../../api/health";
 import { imagesApi } from "../../api/images";
@@ -9,7 +9,7 @@ import { jobsApi } from "../../api/jobs";
 import { lookForApi, lookForKeys } from "../../api/lookFor";
 import { versioningApi } from "../../api/versioning";
 import { TERMINAL_JOB_STATUSES } from "../../constants/jobs";
-import { invalidateCaptionScope, invalidateLabelScope } from "../../constants/queryKeys";
+import { invalidateCaptionScope, invalidateContentGroupChatQueries, invalidateLabelScope } from "../../constants/queryKeys";
 import { useOpenBeside } from "../../hooks/useOpenBeside";
 import { useJobStore } from "../../store/jobStore";
 import { apiErrorDetail } from "../../utils/apiError";
@@ -89,9 +89,9 @@ function ActionCard({ chatId, datasetId, action: a, onShowImages, onEditContentG
     if (a.invalidates === "captions") invalidateCaptionScope(qc, datasetId);
     if (a.invalidates === "content_groups") {
       qc.invalidateQueries({ queryKey: contentGroupKeys.summary(datasetId) });
-      qc.invalidateQueries({ queryKey: contentGroupKeys.customConfig(datasetId) });
       qc.invalidateQueries({ queryKey: ["images", datasetId] });
-      qc.invalidateQueries({ queryKey: chatPreviewKey(chatId) });
+      invalidateContentGroupChatQueries(qc, { groupingChanged: true });
+      return;
     }
     void qc.invalidateQueries({ queryKey: ["chat-action-preview"] });
   };
@@ -156,7 +156,7 @@ function ActionCard({ chatId, datasetId, action: a, onShowImages, onEditContentG
         <Outcome datasetId={datasetId} action={a} />
       )}
 
-      <div style={{ display: "flex", gap: 6, alignItems: "center", justifyContent: "flex-end" }}>
+      <div style={{ display: "flex", gap: 6, alignItems: "center", justifyContent: "flex-end", flexWrap: "wrap" }}>
         {pending && !stale && (() => {
           const plans = preview ? snapshotPlans(preview, picked) : [true];
           const off = busy || !preview || preview.refusals.length > 0 || !choiceComplete(preview.choices, picked)

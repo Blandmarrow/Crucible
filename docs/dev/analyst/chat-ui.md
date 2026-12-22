@@ -13,7 +13,7 @@ is `docs/analyst-chat.md`, and what it sends `docs/analyst-context.md`.
 
 | File | What |
 |---|---|
-| `frontend/src/pages/ChatPage.tsx` | The page: the chat list, a chat's header (title, provider, model, "What gets sent", delete) and the empty state |
+| `frontend/src/pages/ChatPage.tsx` | The page: the chat list, a chat's header (title, provider, model, "What gets sent", delete), the empty state, and the `ContentGroupsModal` mounted for `ActionList`'s `onEditContentGroups` |
 | `frontend/src/components/chat/MessageList.tsx` | The stored messages with the live reply laid over them, a reply's ending and cost, the related-findings strip |
 | `frontend/src/components/chat/ChatMarkdown.tsx` | A reply's text as markdown, with finding references as chips |
 | `frontend/src/components/chat/ProposalList.tsx` | A reply's suggested notes: [proposals.md](proposals.md) § The page |
@@ -100,6 +100,10 @@ an exact version (the user's ruling of 2026-11-18). Four rules:
 
 - **Raw HTML is never rendered.** react-markdown escapes it unless a raw plugin is added, and
   none is. Do not add `rehype-raw`.
+- **Fenced suggestion blocks are hidden.** `frontend/src/api/chats.ts::stripBlocks` strips
+  `crucible-notes`, `crucible-actions`, and `crucible-content-groups` blocks (including
+  partial opening fences mid-stream) so the reply displays parsed proposal and action cards
+  instead of raw block syntax.
 - **An image is never loaded.** The `img` component renders "[image not loaded]" with the
   address as a tooltip. A reply can quote captions, which are untrusted, and an image address
   is a way to carry data out of the page the moment it renders. Links still render, opening
@@ -145,9 +149,10 @@ has no `error_detail`. The model and the token counts sit under it.
 
 `ToolCalls` sits above a reply's text (M12 phase 3, `tool-loop.md`). Each stored call is a
 `<details>` keyed on its row `id`, never its `call_id`, which a server that sends no ids
-repeats across rounds. Its summary says in words what was looked up ("Read captions for
-low_resolution", "Looked at image 4", from the tool's name and arguments; an unknown tool
-shows its name). A
+repeats across rounds. Its summary says in words what was looked up ("Read captions for low_resolution", "Looked at
+image 4", "Counted images by content group" for `breakdown(by="content")`, "Searched visually
+for …" / "Searched visually with example images" for `search_visual`, from the tool's name
+and arguments; an unknown tool shows its name). A
 failed call says so. Opened, it shows the exact `result_text` sent to the model and the
 categories it carried, so the transparency of "What gets sent" reaches the tools. The
 model's arguments are shown as text, quoted and cut to 60 characters, never trusted.

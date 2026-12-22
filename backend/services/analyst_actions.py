@@ -119,6 +119,9 @@ class Outcome:
     # What those files held before, rewritten as a best effort when the write or the
     # commit fails partway, so a file left ahead of its rolled-back row goes back.
     sidecars_before: list[tuple[str, str]] = field(default_factory=list)
+    # `ChatActionChange` rows staged by an inline action, added only after the action's
+    # owned row update succeeds (PM-039 guard for `committed_claim` actions).
+    changes: list[ChatActionChange] = field(default_factory=list)
 
 
 @dataclass
@@ -2337,6 +2340,18 @@ async def reject(db: AsyncSession, a: ChatAction) -> ChatAction:
     return a
 
 
+def _owned_action_where(action_id: int, message_id: int, chat_id: str, expected_status: str):
+    """PM-039 guard for updates after a `committed_claim`: SQLite can reuse a freed
+    `chat_actions.id` if a chat is deleted mid-flight, so gate every post-claim update
+    on `(id, message_id, chat_id, status)` (`chat_id` is a UUID and never reused)."""
+    return (
+        ChatAction.id == action_id,
+        ChatAction.message_id == message_id,
+        ChatAction.message_id.in_(select(ChatMessage.id).where(ChatMessage.chat_id == chat_id)),
+        ChatAction.status == expected_status,
+    )
+
+
 async def _run_inline(db: AsyncSession, chat: Chat, a: ChatAction, action: Action, s: Scope,
                       choice: dict, detail: dict) -> ChatAction:
     """An `inline` action, inside confirm's request (batch D, ruling 3): the claim, the
@@ -2351,6 +2366,8 @@ async def _run_inline(db: AsyncSession, chat: Chat, a: ChatAction, action: Actio
     outcome = None
     writing = False
     action_id = a.id
+    message_id = a.message_id
+    chat_id = chat.id
     committed_claim = s.kind == "content_groups"
     try:
         ids = await action.ids(db, chat.dataset_id, s)
@@ -2365,21 +2382,37 @@ async def _run_inline(db: AsyncSession, chat: Chat, a: ChatAction, action: Actio
                                        confirmed=detail)
         if outcome.status == "failed":
             if committed_claim:
-                # Failed before mutating content_custom_configs: revert claim to pending.
+                # Failed before mutating content_custom_configs: revert owned claim to pending.
                 await db.execute(
                     update(ChatAction)
-                    .where(ChatAction.id == action_id, ChatAction.status == "running")
+                    .where(*_owned_action_where(action_id, message_id, chat_id, "running"))
                     .values(status="pending", choice=None, snapshot=None, updated_at=datetime.utcnow())
                     .execution_options(synchronize_session=False)
                 )
                 await db.commit()
             raise HTTPException(409, outcome.error or "The action could not run.")
-        await db.execute(
-            update(ChatAction).where(ChatAction.id == action_id)
-            .values(status=outcome.status, result=outcome.result or None, error=outcome.error,
-                    updated_at=datetime.utcnow())
-            .execution_options(synchronize_session=False)
-        )
+        if committed_claim:
+            res = await db.execute(
+                update(ChatAction)
+                .where(*_owned_action_where(action_id, message_id, chat_id, "running"))
+                .values(status=outcome.status, result=outcome.result or None, error=outcome.error,
+                        updated_at=datetime.utcnow())
+                .execution_options(synchronize_session=False)
+            )
+            if res.rowcount != 1:
+                await db.rollback()
+                raise HTTPException(404, "This chat or action was deleted while the action was running.")
+            for ch in outcome.changes:
+                db.add(ch)
+        else:
+            for ch in outcome.changes:
+                db.add(ch)
+            await db.execute(
+                update(ChatAction).where(ChatAction.id == action_id)
+                .values(status=outcome.status, result=outcome.result or None, error=outcome.error,
+                        updated_at=datetime.utcnow())
+                .execution_options(synchronize_session=False)
+            )
         await db.flush()
         if outcome.sidecars:
             from backend.services.caption_service import _write_sidecars_async
@@ -2391,19 +2424,36 @@ async def _run_inline(db: AsyncSession, chat: Chat, a: ChatAction, action: Actio
         await db.rollback()
         if writing and outcome is not None:
             await _put_back(outcome.sidecars_before)
-        if committed_claim and not isinstance(exc, HTTPException):
-            # Never leave an inline action wedged at `running` after an unexpected error.
+        if committed_claim:
+            # Never leave an inline action wedged at `running` after an error or disconnect.
+            # On HTTPException (before mutation) or CancelledError (after `execute` handled
+            # any save-first partial commit), revert `running -> pending`; on unexpected
+            # runtime errors, mark `failed`.
+            async def _cleanup_claim(err: BaseException) -> None:
+                try:
+                    if isinstance(err, (HTTPException, asyncio.CancelledError)):
+                        await db.execute(
+                            update(ChatAction)
+                            .where(*_owned_action_where(action_id, message_id, chat_id, "running"))
+                            .values(status="pending", choice=None, snapshot=None, updated_at=datetime.utcnow())
+                            .execution_options(synchronize_session=False)
+                        )
+                    else:
+                        msg = str(err) or type(err).__name__
+                        await db.execute(
+                            update(ChatAction)
+                            .where(*_owned_action_where(action_id, message_id, chat_id, "running"))
+                            .values(status="failed", error=msg[:500], updated_at=datetime.utcnow())
+                            .execution_options(synchronize_session=False)
+                        )
+                    await db.commit()
+                except Exception:
+                    await db.rollback()
+
             try:
-                msg = str(exc) or type(exc).__name__
-                await db.execute(
-                    update(ChatAction)
-                    .where(ChatAction.id == action_id, ChatAction.status == "running")
-                    .values(status="failed", error=msg[:500], updated_at=datetime.utcnow())
-                    .execution_options(synchronize_session=False)
-                )
-                await db.commit()
-            except Exception:
-                await db.rollback()
+                await asyncio.shield(_cleanup_claim(exc))
+            except BaseException:
+                pass
         raise
     if committed_claim:
         await db.refresh(a)
@@ -2453,6 +2503,9 @@ async def undo(db: AsyncSession, chat: Chat, a: ChatAction) -> ChatAction:
     if a.status in ("done", "partial") and action is not None and action.undo is not None:
         ensure_not_busy(chat.dataset_id)
         action_id = a.id
+        message_id = a.message_id
+        chat_id = chat.id
+        dataset_id = chat.dataset_id
         prev_status = a.status
         prev_result = dict(a.result or {})
         await _claim(db, a, prev_status, "undone")
@@ -2468,10 +2521,21 @@ async def undo(db: AsyncSession, chat: Chat, a: ChatAction) -> ChatAction:
             sidecars = undone.pop("_sidecars", None)
             before = undone.pop("_sidecars_before", None)
             result = {**prev_result, **undone}
-            await db.execute(
-                update(ChatAction).where(ChatAction.id == action_id)
-                .values(result=result, updated_at=datetime.utcnow()).execution_options(synchronize_session=False)
-            )
+            if committed_claim:
+                res = await db.execute(
+                    update(ChatAction)
+                    .where(*_owned_action_where(action_id, message_id, chat_id, "undone"))
+                    .values(result=result, updated_at=datetime.utcnow())
+                    .execution_options(synchronize_session=False)
+                )
+                if res.rowcount != 1:
+                    await db.rollback()
+                    raise HTTPException(404, "This chat or action was deleted while Undo was running.")
+            else:
+                await db.execute(
+                    update(ChatAction).where(ChatAction.id == action_id)
+                    .values(result=result, updated_at=datetime.utcnow()).execution_options(synchronize_session=False)
+                )
             await db.flush()
             if sidecars:
                 from backend.services.caption_service import _write_sidecars_async
@@ -2481,17 +2545,54 @@ async def undo(db: AsyncSession, chat: Chat, a: ChatAction) -> ChatAction:
             await db.commit()
         except BaseException as exc:
             await db.rollback()
-            if committed_claim and isinstance(exc, HTTPException):
+            if committed_claim:
+                # Revert `undone -> prev_status` whenever Step 1 did not mutate
+                # `content_custom_configs` (all 409 refusals, or a CancelledError/error
+                # before Step 1 ran such as waiting on `dataset_lock`).
+                async def _cleanup_undo(err: BaseException) -> None:
+                    try:
+                        is_404 = isinstance(err, HTTPException) and err.status_code == 404
+                        should_revert = isinstance(err, HTTPException) and not is_404
+                        if not should_revert and not is_404:
+                            after_fp = prev_result.get("after_fingerprint")
+                            if after_fp:
+                                from backend.models import ContentCustomConfig
+
+                                live_cfg = (await db.execute(
+                                    select(ContentCustomConfig).where(ContentCustomConfig.dataset_id == dataset_id)
+                                )).scalar_one_or_none()
+                                should_revert = content_group_actions.config_fingerprint(live_cfg) == after_fp
+                        if should_revert:
+                            await db.execute(
+                                update(ChatAction)
+                                .where(*_owned_action_where(action_id, message_id, chat_id, "undone"))
+                                .values(status=prev_status, updated_at=datetime.utcnow())
+                                .execution_options(synchronize_session=False)
+                            )
+                            await db.commit()
+                        elif not is_404:
+                            # Step 1 already restored config before a cancel/error in Step 2:
+                            # persist a clear fallback `undo_summary` on the undone row.
+                            fallback = {
+                                **prev_result,
+                                "undo_summary": "Restored your previous saved custom content groups, "
+                                                "but Undo was interrupted before restoring the active grouping.",
+                                "undo_restored_grouping": False,
+                            }
+                            await db.execute(
+                                update(ChatAction)
+                                .where(*_owned_action_where(action_id, message_id, chat_id, "undone"))
+                                .values(result=fallback, updated_at=datetime.utcnow())
+                                .execution_options(synchronize_session=False)
+                            )
+                            await db.commit()
+                    except Exception:
+                        await db.rollback()
+
                 try:
-                    await db.execute(
-                        update(ChatAction)
-                        .where(ChatAction.id == action_id, ChatAction.status == "undone")
-                        .values(status=prev_status, updated_at=datetime.utcnow())
-                        .execution_options(synchronize_session=False)
-                    )
-                    await db.commit()
-                except Exception:
-                    await db.rollback()
+                    await asyncio.shield(_cleanup_undo(exc))
+                except BaseException:
+                    pass
             if writing:
                 await _put_back(before or [])
             raise

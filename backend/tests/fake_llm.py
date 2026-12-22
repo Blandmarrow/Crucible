@@ -38,9 +38,11 @@ What it models:
   `[[fake:actions]]`, `[[fake:actions-malformed]]`, `[[fake:caption-action]]`,
   `[[fake:check-action]]`, `[[fake:label-action]]`, `[[fake:look-for-action]]`
   (`look_for "red" all`), `[[fake:caption-edit]]`
-  (`replace_text "cat" "dog" all`), `[[fake:tool]]`, `[[fake:refs]]` (calls `sample_captions` and
+  (`replace_text "cat" "dog" all`), `[[fake:content-groups]]`,
+  `[[fake:content-groups-phrases]]`, `[[fake:tool]]`, `[[fake:refs]]` (calls `sample_captions` and
   `count_images`, whose answer quotes their numbered images and filter), `[[fake:view]]`
-  (calls `view_images` with `{}`),
+  (calls `view_images` with `{}`), `[[fake:search-visual]]` (calls `search_visual` with
+  example image 1 at balanced strictness),
   `[[fake:no-usage]]`, `[[fake:cached]]` (its usage says 12 of the prompt's tokens came
   from a prompt cache), `[[fake:no]]` (a caption
   check's "no", with logprobs, for the one image whose caption carries it),
@@ -186,6 +188,20 @@ CAPTION_EDIT_TEXT = (
     'replace_text "cat" "dog" all\n'
     "```\n"
 )
+CONTENT_GROUPS_TEXT = (
+    "Here is a custom content-group setup based on those examples.\n\n"
+    "```crucible-content-groups\n"
+    "strictness: balanced\n"
+    'add "Alpha" | examples: images:1\n'
+    'add "Beta" | examples: images:2\n'
+    "```\n"
+)
+CONTENT_GROUPS_PHRASES_TEXT = (
+    "Here is a phrase-based custom content group.\n\n"
+    "```crucible-content-groups\n"
+    'add "Sunsets" | phrases: sunset sky\n'
+    "```\n"
+)
 ACTIONS_MALFORMED_TEXT = (
     "I would fix these.\n\n"
     "```crucible-actions\n"
@@ -307,6 +323,18 @@ def _view_tool(body: dict) -> Reply:
     return Reply(text="", tool_calls=[ToolCall("view_images", "{}")], finish_reason="tool_calls")
 
 
+def _search_visual_tool(body: dict) -> Reply:
+    """Call `search_visual` with example image 1 at balanced strictness (torch-free)."""
+    offered = {(t.get("function") or {}).get("name") for t in body.get("tools") or [] if isinstance(t, dict)}
+    if "search_visual" not in offered:
+        return Reply(text="[[fake:search-visual]] needs a request that offers search_visual.")
+    return Reply(
+        text="",
+        tool_calls=[ToolCall("search_visual", json.dumps({"example_images": [1], "strictness": "balanced"}))],
+        finish_reason="tool_calls",
+    )
+
+
 # The tool-call probe's tool (`services/tool_probe.py`) and how its prompt names the word.
 PROBE_TOOL = "crucible_echo"
 _PROBE_WORD_RE = re.compile(r"with the word '([^']*)'")
@@ -348,9 +376,12 @@ PRESETS: dict[str, Callable[[dict], Reply]] = {
     "label-action": lambda _b: Reply(text=LABEL_ACTION_TEXT),
     "look-for-action": lambda _b: Reply(text=LOOK_FOR_ACTION_TEXT),
     "caption-edit": lambda _b: Reply(text=CAPTION_EDIT_TEXT),
+    "content-groups": lambda _b: Reply(text=CONTENT_GROUPS_TEXT),
+    "content-groups-phrases": lambda _b: Reply(text=CONTENT_GROUPS_PHRASES_TEXT),
     "tool": _first_tool,
     "refs": _ref_tools,
     "view": _view_tool,
+    "search-visual": _search_visual_tool,
     "no-usage": lambda _b: Reply(usage=False),
     "cached": lambda _b: Reply(text=FAKE_REPLY, cached_tokens=12),
     "slow": lambda _b: Reply(text=FAKE_REPLY + " It arrives slowly, a few characters at a time.",

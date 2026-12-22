@@ -19,7 +19,9 @@ actions, `move_to_rejects` and `delete_duplicate_copies`, under the user's rulin
 the user's rulings 15 and 16 of 2026-12-08. Batch D2 added filter and image scopes and the
 two label actions, `add_label` and `remove_label`, under decision 21's batch D amendment;
 batch E1 a second quoted argument, the `all` scope and `replace_text`, the first caption
-edit, and E2 the trigger words and `merge_tags`. What each action does is in [action-kinds.md](action-kinds.md), and the caption edits
+edit, and E2 the trigger words and `merge_tags`; Decision 24 Stage 4 added
+`update_content_groups` with its own `crucible-content-groups` block
+([content-group-actions.md](content-group-actions.md)). What each action does is in [action-kinds.md](action-kinds.md), and the caption edits
 in [caption-edits.md](caption-edits.md); this file is the machinery they share.
 
 ## Where things live
@@ -154,6 +156,9 @@ what this chat gave out ([refs.md](refs.md)).
   depend on their finding. The caption edits take `all` (batch E), and so do the label
   actions since E3's trials, where a model asked to act on "every image" wrote `all` for
   one. `look_for` takes a filter, images or `all`, and no finding (batch G's ruling 17).
+  `update_content_groups` uses its own `content_groups` scope (`scope_refs={"ops": [...]}`)
+  parsed from `crucible-content-groups` blocks
+  ([content-group-actions.md](content-group-actions.md)).
 
 ## The registry
 
@@ -189,13 +194,17 @@ parallel path.
   `_after_inline` refreshes the stats of an action whose **`invalidates`** is "captions",
   outside the transaction, since `refresh_stats` commits on its own. A failure after the
   write puts the files back (`_put_back`, from `Outcome.sidecars_before`). `invalidates`
-  ("labels" or "captions", on `ActionOut`) is also what the card refreshes. A resolved
-  `Scope` carries `cache`, so work one request repeats (the count, the detail, the ids) is
-  done once.
+  ("labels", "captions", or "content_groups", on `ActionOut`) is also what the card
+  refreshes. For `content_groups`, `_run_inline` and `undo` commit the claim first
+  (`committed_claim`) to release SQLite's write lock before `execute`/`undo` acquires
+  `dataset_lock` ([content-group-actions.md](content-group-actions.md) § Inline execution,
+  lock order, and save-first `partial`). A resolved `Scope` carries `cache`, so work one
+  request repeats (the count, the detail, the ids) is done once.
 - **`undo`** reverses exactly what the action recorded in `chat_action_changes` (ruling 4):
   one row per change, with no foreign key to the image or the label, as the labels mirror
-  has none. An action with one offers Undo once it is `done` (`ActionOut.undoable`). It
-  may return `_sidecars`, written as `inline`'s are, before the undo's commit.
+  has none. An action with one offers Undo once it is `done` or `partial`
+  (`ActionOut.undoable`). It may return `_sidecars`, written as `inline`'s are, before the
+  undo's commit.
 
 Each action's own rules, `score`, `move_to_rejects`, `delete_duplicate_copies`,
 `caption_uncaptioned` and `check_captions`, are in [action-kinds.md](action-kinds.md).

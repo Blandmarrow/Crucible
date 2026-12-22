@@ -42,7 +42,7 @@ Setup tips that apply to any model:
 
 ### Models tested during development
 
-The models below were tested against Crucible's automated chat suite (covering tool lookups, note and setting proposals, suggested actions, Look For, and image inspection). This is **not** a required or exhaustive list—other current local and hosted models of comparable capability should work as well.
+The models below were tested against Crucible's automated chat suite (covering tool lookups, note and setting proposals, suggested actions, Look For, visual search, custom content-group actions, and image inspection). This is **not** a required or exhaustive list—other current local and hosted models of comparable capability should work as well.
 
 | Model | Tested with | Observed notes |
 |---|---|---|

@@ -71,7 +71,7 @@ Add, edit, and delete OpenAI-compatible providers used for captioning, the Analy
 
 ## Analyst
 
-Configure token budgets, what each provider may receive, and tool support for Analyst chat → [details](llm-providers.md#analyst).
+Configure token budgets, what each provider may receive, CPU CLIP text queries, and tool support for Analyst chat → [details](llm-providers.md#analyst).
 
 ## ComfyUI
 

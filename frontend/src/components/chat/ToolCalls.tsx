@@ -34,6 +34,7 @@ const BREAKDOWN_WORDS: Record<string, string> = {
   captioned_by: "captioning model",
   video_frames: "source video",
   generated: "signs of being generated",
+  content: "content group",
 };
 
 /** A call in words: what the analyst looked up. An unknown tool shows its name. */
@@ -81,6 +82,19 @@ function describeCall(name: string, raw: string): string {
       return "Compared with a snapshot";
     case "source_stats":
       return "Counted images by source and license";
+    case "search_visual": {
+      const phrases = Array.isArray(a.phrases)
+        ? a.phrases.map((p) => quoted(p)).filter((p): p is string => p !== null)
+        : [];
+      if (phrases.length) {
+        const shown = phrases.slice(0, 2).map((p) => `“${p}”`).join(", ");
+        return `Searched visually for ${shown}${phrases.length > 2 ? "…" : ""}`;
+      }
+      if (Array.isArray(a.example_images) && a.example_images.length) {
+        return "Searched visually with example images";
+      }
+      return "Searched visually";
+    }
     default:
       return `Called ${quoted(name) ?? "a tool"}`;
   }

@@ -32,19 +32,17 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-22, analyst visual search & custom content-group actions planned)
+## Next session (updated 2026-12-22, analyst visual search & custom content-group actions complete)
 
-1. **Start building Analyst visual search and custom content-group actions**
-   ([decision 24](decisions/24-analyst-custom-content-groups.md); five-stage plan in
-   [analyst-content-groups-plan/README.md](analyst-content-groups-plan/README.md)):
-   ask the user for go-ahead to cut a feature branch (e.g.
-   `feat/analyst-custom-content-groups`) and begin Stage 1 (opt-in CPU CLIP text encoding
-   setting `clip_text_on_cpu`), followed by Stage 2 (`breakdown` saved-config visibility +
-   `ToolFilter` content groups + rank-ordered sampling), Stage 3 (`search_visual` read-only
-   tool), Stage 4 (`update_content_groups` confirmed action + Undo), and Stage 5 (model
-   trials on the previously tested models, Playwright e2e, and docs).
-2. **Split `docs/dev/gallery/drag-drop.md` or `docs/dev/analyst/sending.md` first** when
-   next appending to either (`pending-splits.md`).
+1. **Review and merge `feat/analyst-custom-content-groups`**
+   ([decision 24](decisions/24-analyst-custom-content-groups.md)): all five stages landed
+   (CPU CLIP text encoding, saved-config visibility and `ToolFilter` content groups,
+   `search_visual`, confirmed `update_content_groups` action with Undo, 50/52 model trials
+   across all five tested models, Playwright E2E, and updated dev/user docs with plan folder
+   retired).
+2. **Split `docs/dev/gallery/drag-drop.md`, `docs/dev/analyst/sending.md`, or
+   `docs/dev/analyst/action-kinds.md` first** when next appending to any of them
+   (`pending-splits.md`).
 3. **M7's Stage 3 stays open in Now**: dense features for prompt-free subject masks
    (untested, no design; starts with the user).
 4. **Gemma 4 31B has no result** in batch F's trials: retry at a 32k context only with the
@@ -54,25 +52,6 @@ restates its stages.
 Earlier blocks: [roadmap-archive/handoff-2026-12-20.md](roadmap-archive/handoff-2026-12-20.md).
 
 ## Now
-
-### Analyst visual search and custom content-group actions
-
-Design and five-stage implementation plan ready in
-[analyst-content-groups-plan/README.md](analyst-content-groups-plan/README.md); rulings in
-[decision 24](decisions/24-analyst-custom-content-groups.md) (amends
-[decision 23](decisions/23-analyst-content-groups.md)). Gate: all five stages landed with
-unit tests (256-combination privacy sentinel matrix and GPU executor guard), Playwright e2e,
-model trials on the previously tested models, and updated dev/user docs.
-
-- [ ] Stage 1: Opt-in CPU CLIP text encoding (`ThresholdSettings.clip_text_on_cpu`) and
-  Settings → Analyst toggle.
-- [ ] Stage 2: Saved-config visibility in `breakdown(by="content")`, `ToolFilter`
-  content-group filtering, and rank-ordered `view_images` / `sample_captions`.
-- [ ] Stage 3: Read-only `search_visual` CLIP search tool.
-- [ ] Stage 4: Confirmed `update_content_groups` patch action (`crucible-content-groups`),
-  card choices (**Save & Regroup** / **Save only**), and Undo.
-- [ ] Stage 5: Model trials (`scripts/analyst_trials.py`), Playwright e2e journey, and docs
-  update + plan folder retirement.
 
 ### M7 — Style embedding
 
@@ -208,8 +187,9 @@ Each line links the record that holds the full text.
   ([throughput-plan/README.md § T6](throughput-plan/README.md#t6--fetch-model-weights-off-the-gpu-thread-parked)),
   and the plan's untimed
   [open questions](throughput-plan/README.md#open-questions-for-later).
-- Two docs seams are queued in [pending-splits.md](pending-splits.md):
-  `docs/dev/gallery/drag-drop.md` and `docs/dev/analyst/sending.md`.
+- Three docs seams are queued in [pending-splits.md](pending-splits.md):
+  `docs/dev/gallery/drag-drop.md`, `docs/dev/analyst/sending.md`, and
+  `docs/dev/analyst/action-kinds.md`.
 - `model_manager._load_aesthetic_sync`'s first-run check looks for CLIP in
   `openai/clip-vit-large-patch14`, but open_clip loads it from
   `timm/vit_large_patch14_clip_224.openai`. Only the "Downloading…" progress message is
@@ -241,165 +221,28 @@ Each line links the record that holds the full text.
 
 ## Landed
 
-- **M1 — Drift check upgrade** (2026-10-29): the reference checker, CI on every PR, this
-  roadmap and the decision log. Record:
-  [roadmap-archive/m1-drift-check-upgrade.md](roadmap-archive/m1-drift-check-upgrade.md).
-- **M2 — CLAUDE.md** (2026-10-29): a Verification section with one gate table, and CLAUDE.md
-  back under budget at 5,399 words. Record:
-  [roadmap-archive/m2-claude-md.md](roadmap-archive/m2-claude-md.md).
-- **M3 — The split queue** (2026-10-30): every over-budget doc split, four families behind
-  hubs, and README's budget raised to 4,000 rather than cut. Record:
-  [roadmap-archive/m3-split-queue.md](roadmap-archive/m3-split-queue.md).
-- **M5 — App-stored prompts** (2026-10-30, PR #101): saved prompts moved from the browser to
-  the database in five stages. Its cleanup waits a release, under Waiting. Record:
-  [roadmap-archive/m5-app-stored-prompts.md](roadmap-archive/m5-app-stored-prompts.md).
-- **M6 — ComfyUI per-row folders and automation** (2026-11-07, PR #110): per-row output
-  folders, blueprints with the outline call, Top up and the rewrite pass, automated runs with
-  the goal loop, gate, budgets, dry run, snapshot and recipes, the ComfyUI page rework, and two
-  installs sharing a 16 GB card. Record:
-  [roadmap-archive/m6-comfy-automation.md](roadmap-archive/m6-comfy-automation.md).
-- **M8 — Structural cleanup** (2026-11-08, PRs #114 to #117 and #120): the four bugs and
-  most of their follow-ups, a shared image-scope helper, a shared upscale and LUT job loop, the
-  `DatasetsPage` dialogs and the coverage config. What is left waits on M4, under Waiting.
-  Record:
-  [roadmap-archive/m8-structural-cleanup.md](roadmap-archive/m8-structural-cleanup.md).
-- **M9 — Scale and data safety** (2026-11-12, PRs #124 to #143): a unique tie-breaker for
-  every gallery sort and the index it cost, an orphan sweep that moves folders aside, scoring
-  that commits per chunk and can be retried, Stats lists fetched on demand, paged style
-  similarity, the paid-call cap counting caption calls, the hot-path wins, three rounds of
-  measurement up to 1M rows, and [decision 15](decisions/15-big-columns-stay-in-the-row.md):
-  no side table yet, and the Stats scans pinned to their index with a plan guard. Record:
-  [roadmap-archive/m9-scale-and-data-safety.md](roadmap-archive/m9-scale-and-data-safety.md).
-- **M10 — Job throughput** (2026-11-12, PRs #145 to #149): the technical scorer on 4
-  cores, concurrent remote caption requests
-  ([decision 16](decisions/16-concurrent-caption-requests.md)), parallel import with one
-  decode per file, the decode share timed on two cards, and the GPU checks preparing
-  images ahead, 2.3× to 3.6× faster with identical scores. T6 parked. Record:
-  [roadmap-archive/m10-job-throughput.md](roadmap-archive/m10-job-throughput.md).
-- **Handoff notes, 2 to 9 November 2026**: the closed items of this file's Next session
-  block (M6's loose ends, the M7 port, M8's follow-ups, PRs #131 and #132, Copy from plan),
-  moved out on 2026-11-09. Record:
-  [roadmap-archive/handoff-2026-11.md](roadmap-archive/handoff-2026-11.md).
-- **Handoff notes, 10 to 13 November 2026**: the Next session block of 2026-11-12 and the
-  "Porting the unmerged branches" section, moved out on 2026-11-13 when this file was given
-  fixed sections. Record:
-  [roadmap-archive/handoff-2026-11-13.md](roadmap-archive/handoff-2026-11-13.md).
-- **Handoff notes, 14 November 2026**: the pipeline scope bug's Next session items and
-  Later line, closed by its fix, PR #160
-  ([PM-038](postmortems/PM-038-pipeline-scope-field-nothing-read.md)), and the
-  empty-selection bug's, closed by PR #161.
-  Record: [roadmap-archive/handoff-2026-11-14.md](roadmap-archive/handoff-2026-11-14.md).
-- **Handoff notes, 15 November 2026**: #52's Next session item, closed when it merged as
-  PR #165. Record: [roadmap-archive/handoff-2026-11-15.md](roadmap-archive/handoff-2026-11-15.md).
-- **Release versioning and v1.4.0** (2026-11-15): three-number semantic versions tagged
-  `vX.Y.Z` ([decision 19](decisions/19-release-versioning.md)), the version in
-  `backend/version.py` and shown in Settings, and the `release` skill
-  (`.claude/skills/release/SKILL.md`). v1.4.0 carries M11 Tier 1 to 3 and the fixes since
-  `Version-1.3.0`.
-- **v1.5.0** (2026-11-15): the Compare page, #130 (PRs #169 to #172), opening it from an
-  image's own page (#173), and the selection toolbar's wrap fix (#174).
-- **M11 — Open enhancement issues** (2026-11-13 to 2026-11-15, PRs #157 to #172): caption
-  clearing, re-captioning with the existing caption, light mode, the three caption helpers and
-  the Compare page. #129 became M12; #48 waits on its reporter, under Waiting. Record:
-  [roadmap-archive/m11-open-enhancements.md](roadmap-archive/m11-open-enhancements.md).
-- **M12 — Dataset analyst** (2026-11-18 to 2026-12-16, PRs #178 to #270, to `main` as
-  PR #271): the health report with goals, notes and dismissals; the analyst chat with its
-  privacy filter, budgets, read-only tools and images; suggestions and thirteen actions
-  behind Confirm; the caption check, look for and content groups; and the gallery's filter
-  row and docked selection bar, the Captioning page's two modes and the saved pane layout.
-  Record: [roadmap-archive/m12-dataset-analyst.md](roadmap-archive/m12-dataset-analyst.md),
-  its follow-up batches in
-  [roadmap-archive/m12-dataset-analyst-followups.md](roadmap-archive/m12-dataset-analyst-followups.md).
-- **Handoff notes, 18 November 2026**: the Next session block of 2026-11-15, closed when
-  #129 was designed. Record:
-  [roadmap-archive/handoff-2026-11-18.md](roadmap-archive/handoff-2026-11-18.md).
-- **Handoff notes, 19 November 2026**: the Next session block of 2026-11-18 (phase 1 done),
-  closed when phase 2 started with PR #183. Record:
-  [roadmap-archive/handoff-2026-11-19.md](roadmap-archive/handoff-2026-11-19.md).
-- **Handoff notes, 5 December 2026**: the Next session blocks of 2026-12-05, closed when
-  phase 4 was planned and when 4a went to review. Record:
-  [roadmap-archive/handoff-2026-12-05.md](roadmap-archive/handoff-2026-12-05.md).
-- **Handoff notes, 6 December 2026**: the Next session block of 2026-12-05 (4a in review),
-  closed when #198 merged and 4b went to review. Record:
-  [roadmap-archive/handoff-2026-12-06.md](roadmap-archive/handoff-2026-12-06.md).
-- **Handoff notes, 7 December 2026**: the Next session block of 2026-12-06 (5a in review),
-  closed when 5b was planned. Record:
-  [roadmap-archive/handoff-2026-12-07.md](roadmap-archive/handoff-2026-12-07.md).
-- **Handoff notes, 8 December 2026**: the Next session block of 2026-12-07 (5b-2 in
-  review), closed when #207 merged and 5b-3 went to review. Record:
-  [roadmap-archive/handoff-2026-12-08.md](roadmap-archive/handoff-2026-12-08.md).
-- **Handoff notes, 9 December 2026**: the Next session block of 2026-12-08 (context meter
-  built), closed when #212 merged and the five doc splits went to review. Record:
-  [roadmap-archive/handoff-2026-12-09.md](roadmap-archive/handoff-2026-12-09.md).
-- **Handoff notes, 10 December 2026**: the Next session block of 2026-12-10 (six fixes in
-  review), closed when #221 merged, and its successor, closed when #222 merged and the doc
-  corrections went to review. Record:
-  [roadmap-archive/handoff-2026-12-10.md](roadmap-archive/handoff-2026-12-10.md).
-- **Handoff notes, 11 December 2026**: the Next session blocks of 2026-12-10 to 2026-12-15
-  (the follow-up batches A to H in review, one after another). Record:
-  [roadmap-archive/handoff-2026-12-11.md](roadmap-archive/handoff-2026-12-11.md).
-- **Handoff notes, 16 December 2026**: the Next session block of 2026-12-16 (the final
-  review done), closed when M12's final PR, #271, was opened. Record:
-  [roadmap-archive/handoff-2026-12-16.md](roadmap-archive/handoff-2026-12-16.md).
-- **What a chat request costs to resend** (2026-12-17, PR #272): the cached input a
-  provider reports, recorded and shown; the chat history cut in steps; the context ordered
-  from its steadiest section to the one that changes most (decision 21's rulings 21 to
-  23). Topic file: `docs/dev/analyst/request-cost.md`.
-- **ComfyUI prompts and the workflow dialog** (2026-12-17, PR #274): the prompt read from
-  the sampler's own positive and negative inputs, run-time (LLM) parts named rather than
-  shown as prompt text, a once-per-version startup re-read, and the workflow in a dialog
-  with a node graph. Topic file: `docs/dev/image-detail.md` § ComfyUI prompts.
-- **Handoff notes, 17 December 2026**: the Next session block of 2026-12-17 (M12's final
-  PR open), closed when #271 and #272 merged. Record:
-  [roadmap-archive/handoff-2026-12-17.md](roadmap-archive/handoff-2026-12-17.md).
-- **v1.6.0** (2026-12-17): M12, the dataset analyst (PR #271); what a chat request costs
-  to resend (#272); the running version in the sidebar (#176); and the security updates
-  (#195, and Vite 8.3.8 for GHSA-p4f5-76q4-ffq7). The first release whose version bump was
-  one commit to `main`, not a PR (the `release` skill, step 7).
-- **v1.6.1** (2026-12-17): ComfyUI prompts read from the sampler's own inputs, and the
-  workflow in a window with a node graph (PR #274). The first patch to carry a small
-  addition that serves its fix (decision 19's 2026-12-17 amendment).
-- **The local history limit as a setting** (2026-12-18, PR #275): the 96,000-character cap
-  on a free provider's chat history became `analyst_local_history_chars`, and Settings →
-  Analyst and "What gets sent" give both history limits in tokens, stored in characters.
-  Topic file: `docs/dev/analyst/chat.md` § Sizing to the window.
-- **The window-sized history named in "What gets sent"** (2026-12-18, PR #276): the line
-  names the model's window and, with tools offered, that history gets half the room, so a
-  figure far below the Settings limit no longer reads as a fixed cap. Topic file:
-  `docs/dev/analyst/chat.md` § Sizing to the window.
-- **A dataset's caption token limit** (2026-12-18, PR #277): `Dataset.caption_token_limit`
-  (blank = CLIP's 77) drives the caption editor's counter, the `long_captions` finding, the
-  Stats token buckets and the analyst's context, for datasets whose model reads 256 or 512
-  tokens. The analyst can propose it (`set caption_token_limit`), prompted by the finding's
-  hint at the default. Topic files: `docs/dev/analyst/health.md`,
-  `docs/dev/analyst/proposals.md`.
-- **Other checked models shown in Settings** (2026-12-18, PR #278): Check vision and Check
-  logprobs on LLM Providers list the models checked besides the default (a chat's own
-  model, the Captioning picker's), as the Analyst tab's tools row already did, through one
-  shared `OtherModelsChecked`. Topic file: `docs/dev/analyst/images.md` § The vision check.
-- **Check and look-for cards name the missing logprobs check** (2026-12-18, PR #279): the
-  chat cards blamed Send images even where local providers already sent them; the refusal
-  now names the logprobs probe when that is the gap, and a probe verdict or a saved
-  provider refreshes pending cards. Topic file: `docs/dev/analyst/action-kinds.md`.
-- **User-chosen content groups** (2026-12-19, `feat/custom-content-groups`, PR #280,
-  [decision 22](decisions/22-user-chosen-content-groups.md)): 1–20 custom groups with
-  separate names, CLIP match phrases (batched `encode_texts`), and optional example images
-  blended 50/50 after global modality z-scoring; scale-free `Other / Unmatched` strictness
-  (`Off` / `Loose` / `Balanced` / `Strict`); saved per-dataset `content_custom_configs`
-  surviving Auto regroups; shared Auto/Custom modal (`ContentGroupsModal` +
-  `ExamplePickerPanel`), pinnable Gallery **Content group** filter, Selection bar **Group
-  examples**, and Health overview updates. Topic file: `docs/dev/analyst/content-groups.md`.
-- **In-app help popovers, onboarding checklist, and US-English UI copy cleanup** (2026-12-19,
-  `feat/ui-copy-and-onboarding`, PR #281): `? Guide` header popovers (`PageGuide`) on the 17
-  main feature pages, inline `?` control tips (`HelpTip`), first-run **Getting started**
-  workflow checklist (`GettingStartedCard`) on Datasets, and US-English UI/backend copy
-  cleanup across 60+ files. Topic file: `docs/dev/menus-popovers.md`.
-- **User documentation rewrite** (2026-12-19, `docs/user-docs-rewrite`, PR #282): all 42
-  user docs (`README.md` and 41 `docs/*.md`) rewritten to match PR #281's UI wording and
-  consistent US English.
-- **Handoff notes, 19 December 2026**: the Next session items for PR #280 (`8b050ce9`),
-  PR #281 (`e3afaf4d`), and PR #282 (`ecd8ca3f`), closed when all three merged to `main`.
-  Record: [roadmap-archive/handoff-2026-12-19.md](roadmap-archive/handoff-2026-12-19.md).
+- **Earlier landed milestones, releases, and handoffs (2026-10 to 2026-12-19, pre-v1.7.0)**:
+  archived in [roadmap-archive/landed-2026-10-to-12.md](roadmap-archive/landed-2026-10-to-12.md)
+  (records: [M1](roadmap-archive/m1-drift-check-upgrade.md),
+  [M2](roadmap-archive/m2-claude-md.md), [M3](roadmap-archive/m3-split-queue.md),
+  [M6](roadmap-archive/m6-comfy-automation.md),
+  [M12](roadmap-archive/m12-dataset-analyst.md),
+  [M12 follow-ups](roadmap-archive/m12-dataset-analyst-followups.md); handoffs
+  [11-09](roadmap-archive/handoff-2026-11.md),
+  [11-14](roadmap-archive/handoff-2026-11-14.md),
+  [11-15](roadmap-archive/handoff-2026-11-15.md),
+  [11-18](roadmap-archive/handoff-2026-11-18.md),
+  [11-19](roadmap-archive/handoff-2026-11-19.md),
+  [12-05](roadmap-archive/handoff-2026-12-05.md),
+  [12-06](roadmap-archive/handoff-2026-12-06.md),
+  [12-07](roadmap-archive/handoff-2026-12-07.md),
+  [12-08](roadmap-archive/handoff-2026-12-08.md),
+  [12-09](roadmap-archive/handoff-2026-12-09.md),
+  [12-10](roadmap-archive/handoff-2026-12-10.md),
+  [12-11](roadmap-archive/handoff-2026-12-11.md),
+  [12-16](roadmap-archive/handoff-2026-12-16.md),
+  [12-17](roadmap-archive/handoff-2026-12-17.md),
+  [12-19](roadmap-archive/handoff-2026-12-19.md)).
 - **Executed doc splits** (2026-12-09): the history of every split carried out from
   `pending-splits.md`'s queue, moved out of that file when it went over budget. Record:
   [roadmap-archive/splits-executed.md](roadmap-archive/splits-executed.md), its splits
@@ -423,6 +266,16 @@ Each line links the record that holds the full text.
   `ContentGroupsModal` with per-group pause, delete and **Clear active groups**, optional
   Independent matching (an image can match several groups), and the cap raised from 20 to
   100 groups. Topic file: `docs/dev/analyst/content-groups.md`.
+- **Analyst visual search and custom content-group actions** (2026-12-22,
+  `feat/analyst-custom-content-groups`,
+  [decision 24](decisions/24-analyst-custom-content-groups.md)): opt-in CPU CLIP text
+  encoding (`ThresholdSettings.clip_text_on_cpu`), saved/paused custom-group visibility in
+  `breakdown(by="content")`, `ToolFilter` content-group filtering with rank-ordered
+  sampling, read-only `search_visual` tool, confirmed `update_content_groups` patch action
+  (`crucible-content-groups`) with **Save & Regroup** / **Save only** and Undo, 50/52 model
+  trials across five models, and torch-free Playwright E2E. Topic files:
+  `docs/dev/analyst/content-groups.md`, `docs/dev/analyst/content-group-actions.md`,
+  `docs/dev/analyst/tool-catalog.md`.
 - **Handoff notes, 20 December 2026**: the closed Steps 1–4b of the 2026-12-20 Next session
   block, moved out on 2026-12-22 once shipped in `v1.7.0`. Record:
   [roadmap-archive/handoff-2026-12-20.md](roadmap-archive/handoff-2026-12-20.md).

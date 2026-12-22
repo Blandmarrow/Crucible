@@ -174,6 +174,30 @@ export function invalidateCaptionScope(qc: QueryClient, datasetId: string | unde
   qc.invalidateQueries({ queryKey: similarCaptionsScope(datasetId) });
 }
 
+/**
+ * Chat queries that read a dataset's custom content-group config or active grouping.
+ *
+ * Every content-group writer (`ContentGroupsModal`, `AddToContentGroupModal`,
+ * `ContentSection`, and `ActionList`) calls this instead of listing chat keys inline:
+ *
+ * - `["chat-action-preview"]` refreshes pending `update_content_groups` cards across open
+ *   chat panes.
+ * - `["chat-preview"]` refreshes each open chat's context `summary_line` and drops any
+ *   attached content-group filter whose group was replaced.
+ * - `["chat"]` (when `groupingChanged` is true) reloads `detail.refs.filters` so replaced
+ *   content-group `FilterRefChip`s flip to "replaced by regroup" instead of "0 images".
+ */
+export function invalidateContentGroupChatQueries(
+  qc: QueryClient,
+  opts?: { groupingChanged?: boolean },
+) {
+  qc.invalidateQueries({ queryKey: ["chat-action-preview"] });
+  qc.invalidateQueries({ queryKey: ["chat-preview"] });
+  if (opts?.groupingChanged) {
+    qc.invalidateQueries({ queryKey: ["chat"] });
+  }
+}
+
 /** The declared (possibly empty) dataset categories held on the server. */
 export const DECLARED_CATEGORIES_QUERY_KEY = ["app-data", "categories"];
 

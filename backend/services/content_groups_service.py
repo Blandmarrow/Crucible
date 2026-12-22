@@ -310,10 +310,14 @@ async def _refuse_foreign_examples(db: AsyncSession, dataset_id: str, groups: li
     all_ids = list(dict.fromkeys(eid for g in groups for eid in (g.get("example_image_ids") or [])))
     if not all_ids:
         return
-    rows = (await db.execute(
-        select(Image.dataset_id).where(Image.id.in_(all_ids))
-    )).scalars().all()
-    foreign = sum(1 for ds_id in rows if ds_id != dataset_id)
+    from backend.utils import chunked
+
+    foreign = 0
+    for batch in chunked(all_ids, 900):
+        rows = (await db.execute(
+            select(Image.dataset_id).where(Image.id.in_(batch))
+        )).scalars().all()
+        foreign += sum(1 for ds_id in rows if ds_id != dataset_id)
     if foreign:
         raise HTTPException(status_code=400, detail=(
             f"{foreign} example {'image belongs' if foreign == 1 else 'images belong'} to another "
@@ -768,12 +772,15 @@ async def _saved_config_has_unapplied_edits(
         # Saved examples absent from active `ContentGroup.example_image_ids` are unapplied
         # edits only when at least one of them belongs to this dataset and has a finite vector
         # (vectorless/missing saved examples were intentionally skipped by resolve_custom_specs).
-        rows = (await db.execute(
-            select(Image.id, Image.dataset_id, Image.clip_embedding)
-            .where(Image.id.in_(extra_example_ids))
-        )).all()
-        if any(r[1] == dataset_id and _is_finite_blob(r[2]) for r in rows):
-            return True
+        from backend.utils import chunked
+
+        for batch in chunked(list(extra_example_ids), 900):
+            rows = (await db.execute(
+                select(Image.id, Image.dataset_id, Image.clip_embedding)
+                .where(Image.id.in_(batch))
+            )).all()
+            if any(r[1] == dataset_id and _is_finite_blob(r[2]) for r in rows):
+                return True
     return False
 
 

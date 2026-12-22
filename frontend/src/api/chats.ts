@@ -191,7 +191,7 @@ export interface ActionPreview {
   scope_words: string | null;
   /** The action has its own Undo on the card, and takes no snapshot. */
   undo: boolean;
-  /** False for an action that changes no image (look_for), and so takes no snapshot. */
+  /** False for an action that changes no image (look_for, update_content_groups), and so takes no snapshot. */
   changes_images: boolean;
   /** An action that asks about the snapshot (an in-place upscale with the setting off):
    *  the choice it depends on, and per value the plans Confirm may send; two means both

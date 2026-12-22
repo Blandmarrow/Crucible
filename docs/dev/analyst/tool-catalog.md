@@ -1,0 +1,219 @@
+# The analyst's tool catalog and breakdown views
+
+**Status: living.** Per-tool behavior, `ToolFilter` resolution and privacy gates,
+rank-ordered sampling, read-only CLIP visual search (`search_visual`), and
+`backend/services/analyst_breakdown.py`'s eleven breakdown views and context `summary_line`.
+Split from [tool-registry.md](tool-registry.md) on 2026-12-22; see
+[tool-registry.md](tool-registry.md) for `ContextItem`, `ImageItem`, `render_tool_result`,
+the `TOOLS` registry contract, the summary table, and adding a tool. Image and filter
+numbering live in [refs.md](refs.md), content-group storage and algorithms in
+[content-groups.md](content-groups.md), and confirmed custom content-group edits in
+[content-group-actions.md](content-group-actions.md).
+
+## Where things live
+
+- `backend/services/analyst_tools.py`: `ToolFilter`, `_filter_refusal`, `_stored_refusal`,
+  `resolve_filter`, `stratified_page`, `_sample_page`, `SearchVisualArgs`, `_search_visual`,
+  and each tool handler.
+- `backend/services/analyst_breakdown.py`: `VIEWS`, `breakdown`, `summary_line`, and
+  `_summary_validator`.
+
+## `ToolFilter` and sampling
+
+- **The model's filter is a flat `ToolFilter`, not the full 44-field `FilterSpec`.** It
+  exposes all simple flat gallery filters (`min_score`, `max_score`, `file_size_*`,
+  `mp_*`, `ar_*`, `format_filter`, `caption_words_*`, `detection_label`,
+  `detection_score_*`, `detection_count_*`, `mask_coverage_*`, `label_match`,
+  `label_missing`), plus word-named `labels`, `detection_class`, `licenses`, and active
+  content groups (`content_group`, `content_group_filter`, `content_typical`).
+  `resolve_filter` turns those into `label_filter`, `detection_label_exact`,
+  `license_filter`, and active `content_group` IDs. It refuses raw keys (`label_filter`,
+  `detection_label_exact`, `license_filter`), nested `score_filters`, `source_video_id`,
+  `look_for_run`/`look_for_answer`, and raw UUID strings in `content_group`.
+- **Content-group filtering (Decision 24 Stage 2):** `content_group` matches an active
+  group case-insensitively by name (under that group's privacy category: `identity` for
+  Custom, `tags` or `captions` for Auto), `"Other / Unmatched"`, or `"Group N"` (`numbers`
+  only, never leaking hidden names). `content_group_filter` accepts a `[[filter:N]]` number
+  previously issued by `breakdown(by="content")` (requiring only `numbers` and verified live
+  against the active `ContentGrouping` so replaced groupings return a clear error).
+  `content_group` and `content_group_filter` are mutually exclusive, and optional
+  `content_typical` (`"most"` or `"least"`) requires one of them. Raw UUID group IDs are
+  refused.
+- **Name matching and normalization:** label and content-group names match by `casefold()`
+  in Python, not SQLite's `lower()`, which folds ASCII only ("Ödland" never matched
+  itself), and a name shared by two folded labels keeps both. An unknown label or visible
+  content-group name is answered, not refused, with close matches emitted under their own
+  privacy category (`tags`, `identity`, or `captions`), so the reply's manifest records
+  what it was shown. A subfolder is normalized via `utils._subfolder_parts` and refused
+  with `..`; `format_filter` uppercases and maps `"JPG"` → `"JPEG"`.
+- **Privacy gates (`_filter_refusal` and `_stored_refusal`):** run before resolution.
+  `subfolder` and `source_video_id` need `file_names`; `labels`, `detection_class`, and
+  `detection_label` need `tags`; custom `other:` licenses need `sources` (built-in
+  `LICENSE_IDS` need only `numbers`); `search` needs both `file_names` and `captions`
+  because it matches original file names as well as captions (`LIKE`, so `%` and `_` match
+  any text); and non-constant `content_group` names need `identity`, `tags`, or `captions`
+  (with per-group privacy enforced inside `resolve_filter`). `count_images`'s line of words
+  leaves redacted names out (`describe_filter` without `label_names`), while the chip names
+  them ([refs.md](refs.md) § The filter's words).
+- **Sampling (`_sample_page`, shared by `sample_captions` and `view_images`):** uses the
+  images router's `_apply_image_filters` (imported late inside the handler so it does not
+  clash with `feat/m4-rating-port`; M8 stage 8 moves it to a service). A filter the builder
+  refuses becomes a tool error, not a 400.
+  - When `spec` carries a `content_group`, `_sample_page` orders by
+    `content_groups_service.rank_subquery(spec.content_group)` (`asc` = most typical first
+    by default, `desc` = least typical first when `content_typical == "least"`, nulls last,
+    `images.rowid` tie-break) and paginates with SQL `OFFSET`/`LIMIT`.
+  - Otherwise it uses `stratified_page`: each caption-length stratum is shuffled once,
+    seeded on the dataset, `limit`, filter spec, and stratum, and page *p* takes the *p*-th
+    item of each. Pages never repeat an image, every page spans short and long captions,
+    and repeating a call returns the same images; strata depend on `limit`, so pages align
+    only at the same limit and reshuffle if counts change. A page past the end returns an
+    error naming the count.
+- **`view_images` takes a filter by number, not an inline `ToolFilter`**, keeping its
+  schema small. `_stored_refusal` re-checks the stored spec against the current chat
+  privacy in case privacy narrowed since `count_images` numbered it. With no scope it
+  samples the whole dataset, matching `sample_captions`. A sample page is sliced at
+  `limit`; past the reply's allowance (`VIEW_PER_REPLY`) it shows only the page's first
+  images so a follow-up call can still request the next page. The rest is in
+  [images.md](images.md) § view_images.
+- **`count_images` is how a reply links to a set of images.** It numbers the resolved
+  filter via `analyst_refs.number_filter`, and the reply's `[[filter:N]]` becomes a live
+  gallery chip ([refs.md](refs.md)).
+
+## Visual search (`search_visual`)
+
+Added under [decision 24](../decisions/24-analyst-custom-content-groups.md) Stage 3: a fast,
+read-only CLIP search over stored image vectors that never mutates `content_custom_configs`
+or `content_groupings`.
+
+- **Arguments (`SearchVisualArgs`):** `phrases` (up to `SEARCH_VISUAL_PHRASES_MAX = 20`,
+  max `SEARCH_VISUAL_PHRASE_CHARS = 120` chars each), optional `exclude_phrases` (same
+  caps), optional `example_images` (up to `SEARCH_VISUAL_EXAMPLES_MAX = 20` chat
+  `[[image:N]]` numbers), `strictness` (`"loose"`, `"balanced"` default, or `"strict"`),
+  optional `filter_number` (a chat `[[filter:N]]` checked by `_stored_refusal`), and
+  `limit` (default 12, max `SEARCH_VISUAL_LIMIT_MAX = 30`). Requires at least one phrase or
+  example image; needs only `numbers`.
+- **Execution (`_search_visual` → `content_groups_service.search_visual`):** resolves
+  `example_images` via `analyst_refs.resolve_images` (loading vectors for valid
+  same-dataset examples even when they sit outside a `filter_number` subset, passed via
+  `example_vecs`), reads `ThresholdSettings.clip_text_on_cpu` to pass `on_cpu` to
+  `clip_text.encode_texts`, and runs `content_grouping.group_custom(..., independent=True)`
+  in memory on the default CPU executor. Example-only queries skip CLIP text encoding
+  entirely and work on torch-free installs.
+- **Output:** reports vector coverage (`with_vector` of `total_candidates`), match count at
+  the chosen strictness, an explicit CLIP-estimated caveat ("approximate, not ground
+  truth"), any skipped/missing/vectorless example images, top `limit` ranked hits, and up
+  to `SEARCH_VISUAL_BORDERLINE_MAX = 4` lowest-scoring matches still above the cutoff so
+  the model can verify threshold accuracy with `view_images`. Shown images are numbered via
+  `analyst_refs.number_images`, with base file names gated under `file_names`. When zero
+  images pass the cutoff (including a 1-vector candidate pool where z-scores are 0.0), it
+  suggests `strictness="loose"`, broader phrases, or different examples.
+
+## Breakdown views and `summary_line`
+
+`backend/services/analyst_breakdown.py` implements `breakdown`, one tool with eleven views
+rather than eleven tools (decision 21's batch B amendment; `by="content"` added under
+[decision 23](../decisions/23-analyst-content-groups.md) and expanded under
+[decision 24](../decisions/24-analyst-custom-content-groups.md) Stage 2), because small
+models handle fewer tools better. It needs `numbers` only; each label or name goes under
+its own privacy category so with Numbers alone it still answers with counts:
+
+- **`subfolder`, `label`, `detection_class`, `captioned_by`, `edits`:** `subfolder` counts
+  images directly in each folder; `label` and `detection_class` count distinct images, not
+  rows; `captioned_by` separates `manual`, `import`, and `comfyui` from models; `edits`
+  groups `processing_history` ops via `json_each`.
+- **`video_frames`:** uses a `LEFT OUTER JOIN` from `Video` to `Image` so unextracted
+  videos appear with `0 frames` (even on a zero-image dataset), while still counting frames
+  whose video is no longer in this dataset.
+- **`content`:** works on zero-image datasets too (so saved drafts remain visible). Reads
+  `content_groups_service.summary_for_analyst` (skipping thumbnail ends), frames active Auto
+  and Custom groups as CLIP-estimated (approximate, not ground truth) with coverage and
+  staleness, numbers each active group as `[[filter:N]]` for `{"content_group": id}`, puts
+  Custom names under `identity`, Auto names under `tags`/`captions`, and
+  `Other / Unmatched` or unnamed `Group N` under `numbers`. Under Stage 2, active Custom
+  rows also emit their match phrases, exclude phrases, and example counts under `identity`,
+  and any saved `content_custom_configs` groups that are paused, unapplied, or saved
+  without an active grouping (or while an Auto grouping is active) are listed with their
+  mode, cutoff, paused status, phrases, excludes, and example counts under `identity`
+  (never inside `<dataset-data>`).
+- **`look_for`:** lists recent runs (`look_for_service.list_runs`, up to 20) across gallery
+  and chat, numbers yeses as `[[filter:N]]`, keeps this chat's phrases under `numbers`, and
+  gates gallery or other-chat phrases under `identity` (outside `<dataset-data>`).
+- **`scores`:** reads cached `score_spread` from `get_dataset_stats` (zero extra DB scans
+  on hit) and prints `min / p10 / median / p90 / max` per scored column alongside any
+  aesthetic model mix and active `StyleSimilarityRun` mode.
+- **`duplicates`:** queries flagged copies via `_duplicate_flagged_stmt` (`_stats_scan`,
+  registered in `test_stats_plan.py::SCANS`) plus chunked dataset-scoped roots, keeps
+  deleted-root groups with ≥2 surviving copies (ignoring lone orphans and foreign roots),
+  sorts largest-first, caps at 10 default / 20 max groups and 6 members per group, numbers
+  every shown image via `analyst_refs.number_images`, and prefixes each member with
+  `Group k:` so group membership stays clear inside `<dataset-data>`.
+- **`generated` counts signs, never verdicts:** "At least N" counts generator metadata
+  (`source` `a1111` or `comfyui`, or a `prompt` key — narrower than the gallery's "has
+  metadata", which includes camera/editor PNG or EXIF comments) or an effective `synthetic`
+  licence, normalized like `source_stats`. It states that no sign is no proof an image is
+  real and explains why `has_ai_artifacts` is not counted (it marks captioner leftovers in
+  caption text, not image pixels; decision 21 batch B amendment, item 7).
+- **`summary_line` is the context's "Also here: …" line** ([chat.md](chat.md) § The
+  categories). Cached whole on `_summary_validator` (the image validator, default licence,
+  active `ContentGrouping` id/timestamp, and count/max over `image_labels`, `detections`,
+  and `videos`). A miss scans through `_stats_scan`, reports total videos (with unextracted
+  count when any have 0 frames) beside video frames, and appends a compact `numbers`-only
+  content-groups cue (`content groups (custom, N groups, P% covered, …)`) with zero group
+  names. `build_context` also appends a chat-scoped count cue when the dataset has Look For
+  runs outside the current chat (`_other_look_for_count`).
+
+## Other tools
+
+- **`list_snapshots` comes first and takes one optional `limit`** (default 10, max 20), so
+  the `{}` sent by the e2e suite's `[[fake:tool]]` to the first offered tool is valid.
+- **`tag_stats` counts as the context's Tags category does:** tag-style captions only, once
+  per image, ties by name, from `health_service.caption_summary`'s cached `ranked` list
+  (`TAG_STATS_MAX = 500`). `caption_service.get_tag_stats` is not used because it splits
+  prose captions on commas too.
+- **`compare_snapshot` defaults to a live diff (`diff_version_to_live`)**, working for both
+  the latest snapshot and older snapshots against live findings and DB image state without
+  re-hashing files on disk. Passing `other_version_id` compares two snapshots via
+  `diff_versions`. Example file names are sorted because the diff builds them from sets.
+- **`get_image` needs only `numbers`; every other detail is an item in its own category**,
+  so with Numbers alone it still answers with the number, size, and scores and reports what
+  was withheld. A subfolder goes under `file_names`. File-name lookup is refused while
+  `file_names` is off (exact match first, case-insensitive only if unique). Caption style
+  is cleaned text, and `source: unknown` metadata is labelled "a text comment". It never
+  reads `generation_metadata.raw`, workflow JSON, `source_url`, `attribution`, or
+  `source_meta` (passing only the four provenance columns to `resolve_provenance` so an
+  async session never triggers a deferred lazy load).
+- **`source_stats` needs only `numbers`, and sends names under `sources`.** Built-in
+  `licenses.LICENSE_IDS` go out as `numbers`; custom `other:` licenses and source names are
+  `sources` items prefixed with `"Source: "` / `"Custom license: "`. It coalesces NULL and
+  `""` to the dataset default via one `_stats_scan` query (checked by `test_stats_plan.py`),
+  normalizes legacy spellings with `licenses.normalize_license`, includes `rejects/` (and
+  says so), and never reads `source_url` or `attribution`.
+
+## Tests
+
+In `backend/tests/test_analyst_tools.py` (mechanism, filter, and the 256-combination
+sentinel matrix are in [tool-registry.md](tool-registry.md) § Tests):
+
+- **Filters and paging:** `test_the_new_filters_and_paging` and
+  `test_stratified_page_spans_every_stratum` cover flat `ToolFilter` fields, raw-key
+  refusals, unknown labels, chip words, and deterministic paging.
+- **Stage 2 content groups (`test_content_breakdown_saved_config_toolfilter_and_rank_ordering`):**
+  saved/paused custom group visibility in `breakdown(by="content")` (including on 0-image
+  datasets and while Auto grouping is active), `ToolFilter` filtering by `content_group`
+  name / `"Other / Unmatched"` / `"Group N"` / `content_group_filter` with raw UUID refusal
+  and privacy gates, and `rank_subquery` ordering in `sample_captions` and `view_images`
+  (`most` vs `least`).
+- **Stage 3 visual search (`test_search_visual_tool`):** example-only search without CLIP,
+  phrase + exclude search passing `on_cpu=True` when `clip_text_on_cpu` is on,
+  `filter_number` scoping with external same-dataset example vectors, top + borderline
+  numbering, zero-match messaging, and validation errors.
+- **Breakdown views:** `test_breakdown_counts_each_view`,
+  `test_breakdown_look_for_privacy_and_filter_links`,
+  `test_breakdown_scores_spread_edge_cases`,
+  `test_breakdown_duplicates_groups_deleted_root_and_cross_dataset`, and
+  `test_breakdown_video_frames_with_zero_images_and_unextracted_video` cover every view's
+  edge cases, numbers-only output, and `summary_line` cache invalidation.
+- **`get_image` and `view_images`:** per-category gating on `get_image`, and
+  `test_view_images_scopes_paging_and_caps` /
+  `test_render_lets_images_through_only_past_every_gate`.

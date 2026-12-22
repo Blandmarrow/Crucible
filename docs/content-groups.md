@@ -6,11 +6,11 @@ Access content groups from the **Gallery** (the **Content group** filter starts 
 
 ## Groups are a guide, not a verdict
 
-CLIP groups images by many visual traits at once: subject, framing, color, and setting. Even with custom phrases and example images, borderline matches occur. Always **judge each group by its thumbnails**, never by its name or count alone. For this reason, content groups never trigger Health findings. In [Analyst Chat](analyst-chat.md), the analyst can inspect your Auto or Custom content groups on demand (always labeled as CLIP-estimated, with coverage and staleness counts) and open clickable filter links for each group—respecting your chat privacy toggles (Custom group names require **Name and goal**, Auto names require **Tags** or **Captions**, and raw CLIP match phrases are never sent).
+CLIP groups images by many visual traits at once: subject, framing, color, and setting. Even with custom phrases and example images, borderline matches occur. Always **judge each group by its thumbnails**, never by its name or count alone. For this reason, content groups never trigger Health findings. In [Analyst Chat](analyst-chat.md), the analyst can inspect your Auto and Custom content groups (including saved or paused custom definitions), run fast read-only CLIP visual searches over stored embeddings, combine active content groups with other Gallery filters, and propose custom content-group updates behind a confirmation card with **Save & Regroup** / **Save only** and one-click **Undo**—always labeled as CLIP-estimated and respecting your chat privacy toggles (Custom group names, saved/paused match phrases, and exclude phrases require **Name and goal**, and Auto names require **Tags** or **Captions**).
 
 ## Before you start
 
-Every image you want grouped needs a stored CLIP embedding from **Score images → Style embeddings · CLIP** (runs on your GPU). Images without an embedding are skipped and counted.
+Every image you want grouped needs a stored CLIP embedding from **Score images → Style embeddings · CLIP** (runs on your GPU). Images without an embedding are skipped and counted. If you run a local LLM or ComfyUI on the same GPU, enable **CLIP text queries on CPU** in Settings → [Analyst](llm-providers.md#analyst) (`0 VRAM, ~1.7 GB RAM while running, freed when done`) so custom-group phrase encoding never contends for VRAM.
 
 - **Auto mode** requires at least **30** images with CLIP embeddings.
 - **Custom mode** works with **1 or more** images that have CLIP embeddings.

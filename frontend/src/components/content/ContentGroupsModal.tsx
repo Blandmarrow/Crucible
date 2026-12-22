@@ -12,6 +12,7 @@ import {
   type CustomGroupSpec,
 } from "../../api/contentGroups";
 import { imagesApi } from "../../api/images";
+import { invalidateContentGroupChatQueries } from "../../constants/queryKeys";
 import { usePaneNavigate } from "../../hooks/usePaneNavigate";
 import { apiErrorDetail } from "../../utils/apiError";
 import ModalShell from "../common/ModalShell";
@@ -170,8 +171,7 @@ export default function ContentGroupsModal({
     // modal open never briefly renders a pre-save copy.
     qc.removeQueries({ queryKey: contentGroupKeys.customConfig(datasetId) });
     qc.invalidateQueries({ queryKey: ["images", datasetId] });
-    qc.invalidateQueries({ queryKey: ["chat-action-preview"] });
-    qc.invalidateQueries({ queryKey: ["chat-preview"] });
+    invalidateContentGroupChatQueries(qc, { groupingChanged: true });
     onGrouped?.(next);
     onClose();
   };
@@ -188,8 +188,7 @@ export default function ContentGroupsModal({
       qc.setQueryData(contentGroupKeys.summary(datasetId), next);
       qc.setQueryData(contentGroupKeys.summaryLite(datasetId), next);
       qc.invalidateQueries({ queryKey: ["images", datasetId] });
-      qc.invalidateQueries({ queryKey: ["chat-action-preview"] });
-      qc.invalidateQueries({ queryKey: ["chat-preview"] });
+      invalidateContentGroupChatQueries(qc, { groupingChanged: true });
       onGrouped?.(next);
       toast.success("Active content groups cleared");
       setFormError(null);
@@ -204,8 +203,7 @@ export default function ContentGroupsModal({
       qc.setQueryData(contentGroupKeys.customConfig(datasetId), cfg);
       qc.invalidateQueries({ queryKey: contentGroupKeys.summary(datasetId), exact: true });
       qc.invalidateQueries({ queryKey: contentGroupKeys.summaryLite(datasetId), exact: true });
-      qc.invalidateQueries({ queryKey: ["chat-action-preview"] });
-      qc.invalidateQueries({ queryKey: ["chat-preview"] });
+      invalidateContentGroupChatQueries(qc, { groupingChanged: cfg.groups.length === 0 });
       if (cfg.groups.length === 0) {
         const curSummary = summary ?? qc.getQueryData<ContentSummary>(contentGroupKeys.summaryLite(datasetId));
         if (!curSummary || curSummary.grouping?.mode === "custom") {
@@ -256,8 +254,7 @@ export default function ContentGroupsModal({
       // them (its message says so). Edited drafts are not reseeded by the refetch (`isDirty`).
       qc.invalidateQueries({ queryKey: contentGroupKeys.customConfig(datasetId) });
       qc.invalidateQueries({ queryKey: contentGroupKeys.summary(datasetId) });
-      qc.invalidateQueries({ queryKey: ["chat-action-preview"] });
-      qc.invalidateQueries({ queryKey: ["chat-preview"] });
+      invalidateContentGroupChatQueries(qc, { groupingChanged: false });
       setFormError(apiErrorDetail(err, "Could not group images"));
     },
   });

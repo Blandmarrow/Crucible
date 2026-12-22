@@ -341,8 +341,8 @@ async def breakdown(
         if grouping is None:
             items.append(ContextItem("numbers", (
                 f"No content grouping exists yet ({with_vec} of {img_total} images have CLIP vectors). "
-                "Tools are read-only; the user can create Auto or Custom content groups on the Health or "
-                "Gallery page."), own=True))
+                "Auto or Custom content groups can be created on the Health or Gallery page, or "
+                "proposed via a crucible-content-groups action when Identity is shared."), own=True))
             if saved_custom:
                 sg_all = saved_custom["groups"]
                 enabled_n = sum(1 for sg in sg_all if sg.get("enabled", True))

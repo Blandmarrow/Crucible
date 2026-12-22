@@ -5,13 +5,11 @@
 *Index: [decisions.md](../decisions.md).*
 
 - **Date:** 2026-12-22.
-- **Status:** **Decided** (2026-12-22, by the user) on the core design: both read-only visual
-  search and confirmed custom-group actions, opt-in CPU CLIP text encoding, content-group
-  filters in `ToolFilter`, and verification against the previously tested trial models;
-  **Leaning** on keeping the confirmed action strictly Custom-only (leaving Auto regroup and
-  Clear active groups in the modal) and on Undo restoring both the saved config and the
-  previous active grouping with a safe fallback. Amends
-  [decision 23](23-analyst-content-groups.md) by exposing saved custom-group definitions
+- **Status:** **Decided** (2026-12-22, by the user) on all items: read-only visual
+  search, confirmed Custom-only content-group actions with Undo restoring both saved config
+  and prior active grouping (with safe fallback), opt-in CPU CLIP text encoding,
+  content-group filters in `ToolFilter`, and verification against the previously tested
+  trial models. Amends [decision 23](23-analyst-content-groups.md) by exposing saved custom-group definitions
   (phrases, exclude phrases, paused state, example counts) to `breakdown(by="content")`
   under `identity` privacy and allowing `ToolFilter` to filter by active content groups.
   Health findings remain off.
@@ -53,13 +51,13 @@
        (`changes_images=False`, `snapshot="never"`), pins a config fingerprint against
        concurrent manual edits, and offers **Save & Regroup** vs **Save only** plus an
        **Edit groups…** shortcut to `ContentGroupsModal`.
-     - **Leaning — Custom-only scope:** Auto regroup and Clear active groups stay in the
-       Health/Gallery modal so small models do not lazily pick Auto when asked for custom
-       groups or confuse clearing the active view with deleting saved groups.
-     - **Leaning — Undo:** stores the prior config and active grouping mode on the action;
-       Undo verifies no manual edit/regroup happened since, restores the saved config first,
-       and restores the prior active grouping (clear / Auto / Custom) with a safe fallback
-       to saved-config-only if CLIP is unavailable at Undo time.
+     - **Custom-only scope (Decided 2026-12-22, by the user):** Auto regroup and Clear active
+       groups stay in the Health/Gallery modal so small models do not lazily pick Auto when
+       asked for custom groups or confuse clearing the active view with deleting saved groups.
+     - **Undo (Decided 2026-12-22, by the user):** stores the prior config and active
+       grouping mode on the action; Undo verifies no manual edit/regroup happened since,
+       restores the saved config first, and restores the prior active grouping (clear / Auto /
+       Custom) with a safe fallback to saved-config-only if CLIP is unavailable at Undo time.
   5. **Model trials:** extend `scripts/analyst_trials.py` with visual-search, combined
      content-filter, and custom-group create/edit conversations and verify them against the
      previously tested trial models (Gemini 2.5 Flash, Qwen 3.8 / Qwen 4, Gemma 4 12B)
@@ -87,9 +85,14 @@
   - **Raw JSON action payloads for custom groups:** small local models (12B–35B) reliably
     handle simple line grammars (`crucible-notes`, `crucible-actions`) and frequently break
     strict JSON quoting.
-- **How it's verified:** Implementation plan in
-  [../analyst-content-groups-plan/README.md](../analyst-content-groups-plan/README.md):
-  backend unit tests (including the 256-combination privacy sentinel matrix in
-  `backend/tests/test_analyst_tools.py` and `backend/tests/test_gpu_executor_guard.py`),
-  Playwright e2e tests against `fake_llm.py`, and live runs of `scripts/analyst_trials.py`
-  on the previously tested models.
+- **How it's verified:** Landed topic docs
+  ([content-groups.md](../analyst/content-groups.md),
+  [tool-catalog.md](../analyst/tool-catalog.md),
+  [content-group-actions.md](../analyst/content-group-actions.md),
+  [action-card.md](../analyst/action-card.md),
+  [chat-settings.md](../analyst/chat-settings.md)), backend unit tests (including the
+  256-combination privacy sentinel matrix in `backend/tests/test_analyst_tools.py`,
+  `backend/tests/test_chat_content_groups_action.py`, `backend/tests/test_content_groups.py`,
+  `backend/tests/test_look_for_runs.py`, and `backend/tests/test_gpu_executor_guard.py`),
+  Playwright e2e (`frontend/e2e/chat-content-groups.spec.ts` against `fake_llm.py`), and
+  live runs of `scripts/analyst_trials.py` on the previously tested models.

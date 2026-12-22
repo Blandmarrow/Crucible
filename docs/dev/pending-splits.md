@@ -100,34 +100,34 @@ deletes its entry below and adds a paragraph to the top of that record.
   refers to "a provider slot (below)" and "a budget (409, below)", which become cross-file.
   § Tests lists the budget and limiter tests in one bullet list: split it by file.
 
-## docs/dev/analyst/tool-registry.md
+## docs/dev/analyst/action-kinds.md
 
-- **Moves:** the per-tool notes and `analyst_breakdown.py` detail (`breakdown`'s eleven
-  views, `generated`, `summary_line`, plus `source_stats` and `ToolFilter` / `sample_captions`
-  notes — about 1,900 words of § The registry)
-- **New file:** docs/dev/analyst/tool-catalog.md (or docs/dev/analyst/breakdown.md for
-  `analyst_breakdown.py` + `summary_line`), with a row in `docs/dev/analyst.md`'s routing
-  table (the analyst family is hubbed, so no CLAUDE.md row)
-- **Why here:** 3,763 words on 2026-12-20 after Analyst expansion Parts A–C widened
-  `ToolFilter` and grew `breakdown` from 7 to 11 views. What stays is the mechanism
-  (`ContextItem`, `ImageItem`, `render_tool_result`, the `TOOLS` registry contract,
-  `Adding a tool`, and the summary table); what moves is per-tool and per-view detail.
-- **Watch for:** `docs/dev/analyst.md` routes `analyst_tools.py` and `analyst_breakdown.py`
-  here; `docs/dev/analyst/chat.md`, `refs.md`, `content-groups.md`, and `tool-loop.md`
-  reference `tool-registry.md`.
+- **Moves:** § `score`, § `move_to_rejects`, § `delete_duplicate_copies`, § `upscale`, and
+  their matching test paragraphs in § Tests (`test_chat_file_actions.py`,
+  `test_chat_upscale_action.py`) — about 1,550 words
+- **New file:** docs/dev/analyst/action-image-jobs.md, with a row in `docs/dev/analyst.md`'s
+  routing table (the analyst family is hubbed, so no CLAUDE.md row)
+- **Why here:** 3,509 words on 2026-12-22 after adding the terse `## update_content_groups`
+  pointer. Moving the four image/file-level actions (scoring, rejects, duplicate deletion,
+  upscaling) leaves the LLM-provider caption/check jobs and label actions (~1,960 words,
+  56%) in `action-kinds.md` and puts the image/file actions (~1,550 words, 44%) in
+  `action-image-jobs.md`, giving both halves headroom under 60%.
+- **Watch for:** `docs/dev/analyst.md` routes `caption_setup.py` to
+  `action-kinds.md § caption_uncaptioned` (stays); grep for `action-kinds.md` across
+  `docs/dev/analyst/` and `docs/dev/roadmap-archive/` to repoint any citations of `score`,
+  `move_to_rejects`, `delete_duplicate_copies`, or `upscale`.
 
-## docs/dev/roadmap.md
+## docs/dev/analyst/trial-runs.md
 
-- **Moves:** older § Landed entries (the 2026-10 through 2026-12-17 milestones, releases,
-  and handoff records up to v1.6.1 — about 1,400 words)
-- **New file:** docs/dev/roadmap-archive/landed-2026-10-to-12.md (status `archive (landed
-  2026-12-17)`), linked by one pointer line at the top of § Landed; no new CLAUDE.md Map row
-  needed since it lives in `roadmap-archive/`
-- **Why here:** `docs/dev/roadmap.md` crossed 3,500 words (3,584 on 2026-12-20) purely from
-  § Landed growing to 1,593 words while the active sections (Next session, Now, Waiting,
-  Later) stay ~1,680 words combined. Moving the older Landed log to `roadmap-archive/` leaves
-  `roadmap.md` near ~2,150 words (~61% of budget) and keeps recent post-v1.6.1 entries inline.
-- **Watch for:** check relative links inside moved Landed lines — links to `roadmap-archive/…`
-  become sibling links (drop the `roadmap-archive/` prefix), and links to `decisions/…` or
-  `postmortems/…` become `../decisions/…` and `../postmortems/…`. Refresh `CLAUDE.md`'s word
-  count cell for `docs/dev/roadmap.md` after executing the split.
+- **Moves:** the pre-2026-12-20 dated M12 batch runs (2026-11 through Batch G, before the
+  2026-12-20 expansion and full sweep) — about 2,100 words
+- **New file:** docs/dev/analyst/trial-runs-m12.md, with a row in `docs/dev/analyst.md`'s
+  routing table (the analyst family is hubbed, so no CLAUDE.md row)
+- **Why here:** 3,580 words on 2026-12-22 after adding Stage 5's 50/52 runs across five
+  models. Moving the earlier M12 batch runs leaves the recent full sweep and post-M12 runs
+  (~1,480 words, 42%) in `trial-runs.md` while keeping the historical M12 records in one
+  sibling file (~2,100 words, 60%).
+- **Watch for:** `docs/dev/analyst/trial-results.md` and `docs/dev/analyst/trials.md` cite
+  `trial-runs.md § Batch G` and `§ Batch F, images`; grep for `trial-runs.md` across
+  `docs/dev/analyst/` and `scripts/analyst_trials.py` comments to repoint moved batch
+  anchors.

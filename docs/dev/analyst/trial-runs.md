@@ -197,4 +197,34 @@ Notes from the sweep:
   `look-for` it filtered on `has_watermark` instead of proposing `look_for`); `context-gaps`
   read the mean score from context rather than calling `breakdown(by="scores")`.
 
+### Analyst visual search and custom content groups (2026-12-22)
+
+The four Stage 5 conversations
+(`--only clip-search,content-filter-combine,content-groups-create,content-groups-edit`),
+Max tokens 16,000, `clip_text_on_cpu=True` with CPU-encoded QuickGELU CLIP ViT-L/14 vectors
+on the eight coloured squares. Every tool-call probe and vision check passed; three passes
+per local model and one paced pass on Gemini 2.5 Flash (`--pause 8`). Total across all five
+models: **50 of 52** with no prompt changes needed.
+
+| Model | Engine & context | Passed | Short of full | Typical run |
+|---|---|---|---|---|
+| Qwen 4 35B-A3B Q8 (`qwen4-35b-a3b-ud-q8_k_xl`) | Strata, 32k | 12 of 12 (4, 4, 4) | — | ~9 s |
+| Qwen 3.8 27B (`qwen3.8-27b`, Q4_K_XL) | LM Studio, 32k | 12 of 12 (4, 4, 4) | — | ~31 s |
+| Qwen 3.8 Flash (`qwen3.8-flash-next-unsloth-ud-iq4_xs`) | Strata, 64k | 11 of 12 (3, 4, 4) | `clip-search` 2/3 | ~27 s |
+| Gemma 4 12B (`google/gemma-4-12b-qat`, Q4_0) | LM Studio, 64k | 11 of 12 (4, 4, 3) | `content-filter-combine` 2/3 | ~19 s |
+| Gemini 2.5 Flash (`models/gemini-2.5-flash`) | Hosted (`--pause 8`) | 4 of 4 | — | 17 s replies (57 s wall) |
+
+Notes from the run:
+- All five models passed 13 of 13 on both `content-groups-create` and `content-groups-edit`
+  (emitting valid `crucible-content-groups` blocks with `refusals == []` on preview and
+  preserving existing phrases/excludes on edit after calling `breakdown(by="content")`).
+- Qwen 3.8 Flash's single miss (`clip-search` pass 1) ran `search_visual` + `view_images`,
+  correctly identified `[[image:1]]` as red, and then flagged that the red square did not
+  match its fox caption by writing `[[finding:captions_unchecked]]` while stating that the
+  finding was not listed — tripped only by the invented-reference check.
+- Gemma 4 12B's single miss (`content-filter-combine` pass 3) called
+  `breakdown(by="content")` and stopped without intersecting `captioned: true` via
+  `count_images`; passes 1 and 2 passed 4 of 4.
+
+
 

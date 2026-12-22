@@ -657,8 +657,15 @@ def simulate_patch(
                 continue
             cur = groups[idx]
             cur_name = cur["name"]
+            candidate = {
+                **cur,
+                "phrases": list(cur["phrases"]),
+                "exclude_phrases": list(cur["exclude_phrases"]),
+                "example_image_ids": list(cur["example_image_ids"]),
+            }
             diffs: list[str] = []
             clean_op: dict = {"op": "edit", "name": cur_name}
+            examples_to_record: list[str] | None = None
 
             if "rename" in raw_op:
                 new_name = str(raw_op["rename"]).strip()
@@ -672,25 +679,25 @@ def simulate_patch(
                         plan.errors.append(f'Cannot rename "{cur_name}" to "{new_name}" because that name is already in use.')
                     continue
                 if new_name != cur_name:
-                    cur["name"] = new_name
+                    candidate["name"] = new_name
                     clean_op["rename"] = new_name
                     diffs.append(f'rename "{cur_name}" \u2192 "{new_name}"')
 
             if "phrases" in raw_op:
                 new_p = list(raw_op["phrases"] or [])
-                if new_p != cur["phrases"]:
-                    old_s = _fmt_phrases(cur["phrases"]) if cur["phrases"] else "none"
+                if new_p != candidate["phrases"]:
+                    old_s = _fmt_phrases(candidate["phrases"]) if candidate["phrases"] else "none"
                     new_s = _fmt_phrases(new_p) if new_p else "none"
-                    cur["phrases"] = new_p
+                    candidate["phrases"] = new_p
                     clean_op["phrases"] = new_p
                     diffs.append(f"phrases: {old_s} \u2192 {new_s}")
 
             if "exclude_phrases" in raw_op:
                 new_e = list(raw_op["exclude_phrases"] or [])
-                if new_e != cur["exclude_phrases"]:
-                    old_s = _fmt_phrases(cur["exclude_phrases"]) if cur["exclude_phrases"] else "none"
+                if new_e != candidate["exclude_phrases"]:
+                    old_s = _fmt_phrases(candidate["exclude_phrases"]) if candidate["exclude_phrases"] else "none"
                     new_s = _fmt_phrases(new_e) if new_e else "none"
-                    cur["exclude_phrases"] = new_e
+                    candidate["exclude_phrases"] = new_e
                     clean_op["exclude_phrases"] = new_e
                     diffs.append(f"exclude: {old_s} \u2192 {new_s}")
 
@@ -706,20 +713,20 @@ def simulate_patch(
                             f'Cannot replace examples for "{cur_name}": none of the referenced example images are still in this dataset.'
                         )
                     continue
-                if ex_ids != cur["example_image_ids"]:
-                    old_n = len(cur["example_image_ids"])
-                    cur["example_image_ids"] = ex_ids
+                if ex_ids != candidate["example_image_ids"]:
+                    old_n = len(candidate["example_image_ids"])
+                    candidate["example_image_ids"] = ex_ids
                     clean_op["example_refs"] = [n for n in refs if n in ref_map]
                     if not ex_ids:
                         diffs.append(f"examples cleared (was {old_n})")
                     else:
                         diffs.append(f"examples: {old_n} \u2192 {len(ex_ids)}")
-                    _record_examples(ex_ids)
+                    examples_to_record = ex_ids
 
             if "enabled" in raw_op:
                 new_en = bool(raw_op["enabled"])
-                if new_en != cur["enabled"]:
-                    cur["enabled"] = new_en
+                if new_en != candidate["enabled"]:
+                    candidate["enabled"] = new_en
                     clean_op["enabled"] = new_en
                     diffs.append("enabled" if new_en else "paused")
 
@@ -727,6 +734,9 @@ def simulate_patch(
                 if drop_invalid:
                     continue
                 continue
+            groups[idx] = candidate
+            if examples_to_record is not None:
+                _record_examples(examples_to_record)
             plan.effective_ops.append(clean_op)
             plan.notes.append(f'Edit "{cur_name}": {"; ".join(diffs)}.')
             plan.has_config_changes = True
@@ -781,9 +791,9 @@ def simulate_patch(
 
     enabled_count = sum(1 for g in groups if g["enabled"])
 
-    # Standalone `mode:` / `strictness:` with no saved groups and none added creates an
-    # empty ContentCustomConfig row with nothing to group: reject/drop cleanly.
-    if not had_config and not groups and any(o.get("op") in ("mode", "strictness") for o in plan.effective_ops):
+    # Standalone `mode:` / `strictness:` with no saved groups (including an existing empty
+    # ContentCustomConfig row after all groups were removed) and none added: reject/drop.
+    if not snap["groups"] and not groups and any(o.get("op") in ("mode", "strictness") for o in plan.effective_ops):
         if drop_invalid:
             plan.effective_ops = [o for o in plan.effective_ops if o.get("op") not in ("mode", "strictness")]
             plan.has_config_changes = any(
@@ -913,11 +923,14 @@ async def _needs_clip_text(
     ))
     valid_ex: set[str] = set()
     if all_ex:
-        rows = (await db.execute(
-            select(Image.id, Image.dataset_id, case((_HAS_VECTOR, 1), else_=0))
-            .where(Image.id.in_(all_ex))
-        )).all()
-        valid_ex = {img_id for img_id, ds_id, has_v in rows if ds_id == dataset_id and has_v}
+        from backend.utils import chunked
+
+        for batch in chunked(all_ex, 900):
+            rows = (await db.execute(
+                select(Image.id, Image.dataset_id, case((_HAS_VECTOR, 1), else_=0))
+                .where(Image.id.in_(batch))
+            )).all()
+            valid_ex.update(img_id for img_id, ds_id, has_v in rows if ds_id == dataset_id and has_v)
     vectorless = sum(1 for eid in all_ex if eid not in valid_ex)
     for g in enabled_groups:
         if g.get("phrases") or g.get("exclude_phrases"):
@@ -1176,16 +1189,20 @@ async def execute(
         did_regroup = False
 
         if apply_mode == "save_only":
-            await content_groups_service.save_custom_config(
-                db,
-                ContentCustomConfigIn(
-                    dataset_id=dataset_id,
-                    groups=specs,
-                    strictness=prep.plan.target_strictness,
-                    independent=prep.plan.target_independent,
-                ),
-                _locked=True,
-            )
+            try:
+                await content_groups_service.save_custom_config(
+                    db,
+                    ContentCustomConfigIn(
+                        dataset_id=dataset_id,
+                        groups=specs,
+                        strictness=prep.plan.target_strictness,
+                        independent=prep.plan.target_independent,
+                    ),
+                    _locked=True,
+                )
+            except HTTPException as exc:
+                await db.rollback()
+                return Outcome("failed", error=str(exc.detail))
         else:
             regroup_body = (
                 ContentCustomRunRequest(
@@ -1200,23 +1217,31 @@ async def execute(
             try:
                 await content_groups_service.regroup_custom(db, regroup_body, _locked=True)
                 did_regroup = True
-            except Exception as exc:
+            except BaseException as exc:
                 # Check if `regroup_custom`'s save-first step already committed the new config.
-                await db.rollback()
-                new_cfg = (await db.execute(
-                    select(ContentCustomConfig).where(ContentCustomConfig.dataset_id == dataset_id)
-                )).scalar_one_or_none()
-                after_fp = config_fingerprint(new_cfg)
-                detail_msg = str(exc.detail) if isinstance(exc, HTTPException) else (str(exc) or type(exc).__name__)
-                if prep.plan.has_config_changes and after_fp != prep.cfg_fp:
-                    # Save succeeded and committed before CLIP/vector/runtime failure: record
-                    # change so the card lands `partial` (amber warning, never stuck at
-                    # `running`) and remains Undoable. Omit `summary` so Undo never displays
-                    # a green line saying regrouping failed.
+                import asyncio as _asyncio
+
+                async def _check_partial() -> tuple[str, str | None]:
+                    await db.rollback()
+                    new_cfg = (await db.execute(
+                        select(ContentCustomConfig).where(ContentCustomConfig.dataset_id == dataset_id)
+                    )).scalar_one_or_none()
+                    after_fp = config_fingerprint(new_cfg)
                     after_grouping = (await db.execute(
                         select(ContentGrouping).where(ContentGrouping.dataset_id == dataset_id)
                     )).scalar_one_or_none()
-                    after_gid = after_grouping.id if after_grouping is not None else None
+                    return after_fp, (after_grouping.id if after_grouping is not None else None)
+
+                after_fp, after_gid = await _asyncio.shield(_check_partial())
+                detail_msg = (
+                    str(exc.detail) if isinstance(exc, HTTPException)
+                    else "Request was cancelled during regrouping." if isinstance(exc, _asyncio.CancelledError)
+                    else (str(exc) or type(exc).__name__)
+                )
+                if prep.plan.has_config_changes and after_fp != prep.cfg_fp:
+                    # Save succeeded and committed before CLIP/vector/runtime failure or
+                    # disconnect: record change so the card lands `partial` (amber warning,
+                    # never stuck at `running`) and remains Undoable.
                     before_payload = {
                         "had_config": before_snap["had_config"],
                         "config": {
@@ -1229,13 +1254,13 @@ async def execute(
                         "grouping_changed": before_grouping_id != after_gid,
                         "after_grouping_id": after_gid,
                     }
-                    db.add(ChatActionChange(
+                    change_row = ChatActionChange(
                         action_id=action_id,
                         kind="content_groups",
                         before=json.dumps(before_payload, separators=(",", ":")),
                         after_hash=after_fp,
-                    ))
-                    return Outcome(
+                    )
+                    partial_outcome = Outcome(
                         "partial",
                         result={
                             "did_regroup": False,
@@ -1246,7 +1271,14 @@ async def execute(
                             "regroup_error": detail_msg,
                         },
                         error=f"Saved your custom content groups, but could not regroup: {detail_msg}",
+                        changes=[change_row],
                     )
+                    if isinstance(exc, _asyncio.CancelledError):
+                        # Return the partial outcome so `_run_inline` persists the owned
+                        # `partial` row + `ChatActionChange` cleanly instead of leaving
+                        # saved edits non-undoable.
+                        return partial_outcome
+                    return partial_outcome
                 if isinstance(exc, HTTPException):
                     return Outcome("failed", error=detail_msg)
                 raise
@@ -1273,12 +1305,12 @@ async def execute(
             "grouping_changed": grouping_changed,
             "after_grouping_id": after_gid,
         }
-        db.add(ChatActionChange(
+        change_row = ChatActionChange(
             action_id=action_id,
             kind="content_groups",
             before=json.dumps(before_payload, separators=(",", ":")),
             after_hash=after_fp,
-        ))
+        )
 
         if did_regroup:
             vec_n = after_grouping.vector_count if after_grouping is not None else prep.with_vector
@@ -1309,6 +1341,7 @@ async def execute(
                 "group_count": len(specs),
                 "enabled_count": enabled_count,
             },
+            changes=[change_row],
         )
 
 

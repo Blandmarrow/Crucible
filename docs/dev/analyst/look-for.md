@@ -49,7 +49,9 @@ capture a mean 67% of the matches in the top 20%).
   model that wrote the stored vectors, on the GPU thread under a lease. **It unloads the
   model again if it was the one that loaded it**, so CLIP does not sit beside the vision
   model through the run; a model that was resident already stays (ruling 18). Two starts
-  at once share one load, and the last encode out unloads it.
+  at once share one load, and the last encode out unloads it. When
+  `ThresholdSettings.clip_text_on_cpu` is enabled, `encode_text(..., on_cpu=True)` runs
+  QuickGELU CLIP ViT-L/14 on CPU instead (0 VRAM, never touching CUDA or `model_manager`).
 - The encode runs in the start request, before the run exists, so a first start waits for
   CLIP to load.
 

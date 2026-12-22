@@ -6,11 +6,12 @@ save-first partial fallback, and Undo restoring prior saved config + active grou
 import time
 
 import numpy as np
+import pytest
 from sqlalchemy import select
 
 from backend.ml import clip_text
-from backend.models import ContentCustomConfig, ContentGrouping, Dataset, Image
-from backend.services import analyst_refs, analyst_tools, look_for_service
+from backend.models import Chat, ChatAction, ChatActionChange, ContentCustomConfig, ContentGrouping, Dataset, Image
+from backend.services import analyst_refs, analyst_tools, content_groups_service, look_for_service
 from backend.services.analyst_content_groups import parse_content_groups
 from backend.tests.conftest import API, api_env, run
 from backend.tests.fake_llm import Reply
@@ -752,5 +753,202 @@ def test_undo_refused_after_manual_regroup_and_deleted_examples_and_standalone_m
             assert any('Cannot add "ExOnly"' in m for m in prev_add["refusals"])
             # Existing examples on "Red" stayed untouched.
             assert (await _custom_cfg(env, ds["id"]))["groups"][0]["example_image_ids"] == [clusters[0][0]]
+
+    run(scenario())
+
+
+def test_save_only_http_error_reverts_running_to_pending(fake_llm, tmp_path, monkeypatch):
+    """If `save_custom_config` raises HTTPException on `save_only`, the card reverts to
+    `pending` instead of staying wedged at `running`."""
+    from fastapi import HTTPException
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds, _prov, chat_id = await _setup(env)
+            await _seed_vectors(env, ds["id"], (6,))
+            actions = await _propose_cg(env, fake_llm, chat_id, 'add "Red" | phrases: red')
+            aid = actions[0]["id"]
+            prev = await _preview(env, chat_id, aid)
+
+            async def _boom(*_a, **_kw):
+                raise HTTPException(400, "1 example image belongs to another dataset.")
+
+            monkeypatch.setattr(content_groups_service, "save_custom_config", _boom)
+            r = await _confirm(env, chat_id, aid, prev, choice={"apply": "save_only"})
+            assert r.status_code == 409, r.text
+            assert "another dataset" in r.json()["detail"]
+
+            async with env.Session() as db:
+                row = await db.get(ChatAction, aid)
+                assert row is not None and row.status == "pending"
+
+    run(scenario())
+
+
+def test_edit_missing_examples_does_not_half_mutate_and_empty_config_rejects_standalone_mode(
+    fake_llm, tmp_path
+):
+    """1) An `edit` op whose `examples:` refs are all missing must not mutate `groups[idx]`
+    with its earlier `rename`/`phrases` fields.
+    2) After all groups are deleted (leaving an empty `ContentCustomConfig` row with
+    `groups=[]`), standalone `mode:` / `strictness:` is still rejected."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds, _prov, chat_id = await _setup(env)
+            clusters = await _seed_vectors(env, ds["id"], (4, 4))
+
+            # Seed one saved group and a reference to an image we will delete.
+            r_put = await env.client.put(f"{API}/content-groups/custom", json={
+                "dataset_id": ds["id"],
+                "strictness": "balanced",
+                "independent": False,
+                "groups": [
+                    {"name": "Alpha", "phrases": ["alpha"], "example_image_ids": [clusters[0][0]], "enabled": True},
+                ],
+            })
+            assert r_put.status_code == 200, r_put.text
+
+            async with env.Session() as db:
+                nums = await analyst_refs.number_images(db, chat_id, [clusters[1][0]])
+                await db.commit()
+            n_del = nums[clusters[1][0]]
+
+            actions = await _propose_cg(
+                env, fake_llm, chat_id,
+                f'edit "Alpha" | rename: "Beta" | phrases: beta | examples: images:{n_del}',
+                'pause "Alpha"',
+            )
+            aid = actions[0]["id"]
+
+            # Delete the referenced image so `edit` fails on missing examples.
+            async with env.Session() as db:
+                row = await db.get(Image, clusters[1][0])
+                await db.delete(row)
+                await db.commit()
+
+            prev = await _preview(env, chat_id, aid)
+            # `edit` fails on missing examples, while `pause "Alpha"` must STILL find "Alpha"
+            # (proving `edit` did not half-mutate "Alpha" to "Beta").
+            assert any("Cannot replace examples" in m for m in prev["refusals"])
+            assert not any('Cannot pause "Alpha"' in m for m in prev["refusals"])
+
+            # Clear all groups via PUT (retains ContentCustomConfig row with groups=[]).
+            r_clear = await env.client.put(f"{API}/content-groups/custom", json={
+                "dataset_id": ds["id"],
+                "strictness": "balanced",
+                "independent": False,
+                "groups": [],
+            })
+            assert r_clear.status_code == 200, r_clear.text
+            assert await _propose_cg(env, fake_llm, chat_id, "mode: independent") == []
+            assert await _propose_cg(env, fake_llm, chat_id, "strictness: strict") == []
+
+    run(scenario())
+
+
+def test_deleted_chat_during_confirm_or_undo_returns_404_and_never_corrupts_reused_id(
+    fake_llm, tmp_path, monkeypatch
+):
+    """PM-039 guard: deleting a chat while `committed_claim` Confirm or Undo is in flight
+    returns 404 cleanly and never overwrites a new chat's action that reuses the row id."""
+    _mock_clip_encoder(monkeypatch, {"red": 0, "blue": 1})
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds, prov, chat_a = await _setup(env)
+            await _seed_vectors(env, ds["id"], (8, 8))
+
+            actions_a = await _propose_cg(env, fake_llm, chat_a, 'add "Red" | phrases: red')
+            aid = actions_a[0]["id"]
+            prev_a = await _preview(env, chat_a, aid)
+
+            # Intercept `regroup_custom` to delete chat_a mid-flight and create chat_b whose
+            # action row reuses `aid`.
+            orig_regroup = content_groups_service.regroup_custom
+            reused: dict[str, int | str] = {}
+
+            async def _regroup_and_swap(db, body, *, _locked=False):
+                res = await orig_regroup(db, body, _locked=_locked)
+                r_del = await env.client.delete(f"{API}/chats/{chat_a}")
+                assert r_del.status_code == 204, r_del.text
+                r_c2 = await env.client.post(f"{API}/datasets/{ds['id']}/chats", json={"provider_id": prov["id"]})
+                assert r_c2.status_code == 201, r_c2.text
+                chat_b = r_c2.json()["id"]
+                await env.client.patch(f"{API}/chats/{chat_b}", json={"privacy": {"numbers": True, "identity": True}})
+                acts_b = await _propose_cg(env, fake_llm, chat_b, 'add "Blue" | phrases: blue')
+                reused["chat_b"] = chat_b
+                reused["aid_b"] = acts_b[0]["id"]
+                return res
+
+            monkeypatch.setattr(content_groups_service, "regroup_custom", _regroup_and_swap)
+            r_conf = await _confirm(env, chat_a, aid, prev_a, choice={"apply": "save_and_regroup"})
+            assert r_conf.status_code == 404, r_conf.text
+
+            # Chat B's action must remain untouched at `pending` with zero ChatActionChange rows.
+            assert reused["aid_b"] == aid
+            async with env.Session() as db:
+                row_b = await db.get(ChatAction, reused["aid_b"])
+                assert row_b is not None and row_b.status == "pending"
+                chg = (await db.execute(
+                    select(ChatActionChange).where(ChatActionChange.action_id == reused["aid_b"])
+                )).scalars().all()
+                assert chg == []
+
+            # Now test Undo when chat_b is deleted mid-flight: returns 404, no 500 crash.
+            monkeypatch.setattr(content_groups_service, "regroup_custom", orig_regroup)
+            chat_b = str(reused["chat_b"])
+            aid_b = int(reused["aid_b"])
+            prev_b = await _preview(env, chat_b, aid_b)
+            r_ok = await _confirm(env, chat_b, aid_b, prev_b, choice={"apply": "save_only"})
+            assert r_ok.status_code == 200, r_ok.text
+
+            orig_save = content_groups_service.save_custom_config
+
+            async def _save_and_delete(db, body, *, _locked=False):
+                out = await orig_save(db, body, _locked=_locked)
+                r_del = await env.client.delete(f"{API}/chats/{chat_b}")
+                assert r_del.status_code == 204, r_del.text
+                return out
+
+            monkeypatch.setattr(content_groups_service, "save_custom_config", _save_and_delete)
+            r_u = await _undo(env, chat_b, aid_b)
+            assert r_u.status_code == 404, r_u.text
+
+    run(scenario())
+
+
+def test_undo_cancelled_before_mutation_reverts_undone_to_done(fake_llm, tmp_path, monkeypatch):
+    """If Undo is cancelled before Step 1 mutates `content_custom_configs` (e.g. while
+    waiting on `dataset_lock`), the action reverts from `undone` back to `done`."""
+    import asyncio
+    from contextlib import asynccontextmanager
+
+    from backend.services import analyst_actions
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds, _prov, chat_id = await _setup(env)
+            await _seed_vectors(env, ds["id"], (6,))
+            actions = await _propose_cg(env, fake_llm, chat_id, 'add "Red" | phrases: red')
+            aid = actions[0]["id"]
+            prev = await _preview(env, chat_id, aid)
+            r = await _confirm(env, chat_id, aid, prev, choice={"apply": "save_only"})
+            assert r.status_code == 200, r.text
+
+            @asynccontextmanager
+            async def _cancel_lock(_ds_id: str):
+                raise asyncio.CancelledError()
+                yield  # pragma: no cover
+
+            monkeypatch.setattr(content_groups_service, "dataset_lock", _cancel_lock)
+            async with env.Session() as db:
+                chat = await db.get(Chat, chat_id)
+                act = await db.get(ChatAction, aid)
+                with pytest.raises(asyncio.CancelledError):
+                    await analyst_actions.undo(db, chat, act)
+
+            async with env.Session() as db:
+                row = await db.get(ChatAction, aid)
+                assert row is not None and row.status == "done"
 
     run(scenario())

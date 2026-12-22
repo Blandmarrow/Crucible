@@ -150,7 +150,7 @@ A step whose needs are met may be taken early; step 9 fits any gap.
 `action-lifecycle.md` 1,640w). Step 1 (`scripts/analyst_trials.py` additions and the
 "before" baseline run) is next.
 
-### [ ] Step 1 — Trial conversations and the "before" run
+### [x] Step 1 — Trial conversations and the "before" run
 
 Ordinary tests do not show a model getting worse at choosing tools, so there must be a result
 from before the first code change.
@@ -171,6 +171,24 @@ from before the first code change.
    once. The answer decides step 2's design.
 
 **Done when** the results are in the trial-run docs, with the wrap-up finding noted here.
+
+*Completed 2026-12-22* on `feat/analyst-step-1-trials`: added the 5 lazily seeded
+conversations, `ReplyMetrics` (`rounds`, `peak_calls_per_round`, `images_in_reply`,
+`leaked_tag`), `--probe-wrapup`, and offline tests (`backend/tests/test_analyst_trials.py`).
+Full 38-conversation "before" baseline recorded in `docs/dev/analyst/trial-runs.md` (Qwen 4
+35B-A3B Q8 30/38 with 4/40 leaked replies; Gemma 4 12B 24/38 with 4/40 leaked replies;
+Gemini 2.5 Flash 30/38 with 3 transient 503s and 0/40 leaked replies; 0/5 on the new
+conversations across all three models). **Wrap-up finding for Step 2:** on both Strata
+(Qwen 4) and LM Studio (Gemma 4), `tool_choice="none"` disables server tool-call parsing and
+leaks raw tags (`<tool_call>…` and `<|tool_call>…<tool_call|>`), whereas sending the wrap-up
+`user` notice after `tool` works on both engines and keeping `tool_choice="auto"` captures
+any stubborn tool call cleanly (0 leaked chars) and recovers after one refusal. Step 2 should
+therefore use the wrap-up notice + `tool_choice="auto"` with a single tool-refusal fallback,
+plus keep the stream leak guard on every round (Qwen 4 also leaked `<tool_call>` on round 1
+of `edit-replace`) covering both `<tool_call` and `<|tool_call` / `<|call:`. Also note for
+Step 4: in `go-on`, `compare_snapshot` counts `1 caption changed` among 4 modified images
+without naming which single image changed its caption; confirm whether `go-on` step 2 should
+target a named file or `compare_snapshot` should name caption-changed examples.
 
 ### [ ] Step 2 — Loop reliability
 
@@ -454,8 +472,9 @@ the same PR. `docs/dev/pending-splits.md` lists the files to split before adding
 
 ## Open questions
 
-1. Does `tool_choice="auto"` on the wrap-up round stop the leak on llama.cpp-style servers?
-   (Step 1.)
+1. ~~Does `tool_choice="auto"` on the wrap-up round stop the leak on llama.cpp-style servers?
+   (Step 1.)~~ **Answered (2026-12-22, Step 1):** Yes on both Strata (Qwen 4) and LM Studio
+   (Gemma 4); see Step 1's completion note and `docs/dev/analyst/trial-runs.md`.
 2. Is 0.96 right on other shows, and on datasets that are not video frames? (Step 7.)
 3. Does `make_set` stay usable for a 12B model with `rank_by`, `take` and `per` on it?
    (Step 8.)

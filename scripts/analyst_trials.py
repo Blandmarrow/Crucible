@@ -73,7 +73,9 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from collections import Counter
 import json
+import math
 import os
 import re
 import secrets
@@ -93,8 +95,19 @@ SHARE_ALL = {c: True for c in ("numbers", "identity", "notes", "tags", "captions
 # view_images looks at the images unprompted (Qwen 4 did, and suggested other actions on
 # seeing placeholder squares), which would make their results incomparable with earlier
 # batches' (the F4 review).
-IMAGE_CONVERSATIONS = frozenset({"view-sample", "view-finding", "attach-colours", "look-again", "clip-search"})
+IMAGE_CONVERSATIONS = frozenset({
+    "view-sample", "view-finding", "attach-colours", "look-again", "clip-search",
+    "near-dupes-video", "ordered-browse",
+})
 FINDING_REF = re.compile(r"\[\[finding:([a-z0-9_]+)\]\]")
+# Raw tool-call tags that leak into reply text when a server turns off tool parsing under
+# `tool_choice="none"` (e.g. llama.cpp/Qwen `<tool_call>` or Gemma `<|call:`).
+LEAKED_TAG_RE = re.compile(
+    r"</?tool_call\b|<\|tool_call\b|<\|call:|<function=",
+    re.IGNORECASE,
+)
+# Tool-call digest line added to history in Step 3; a reply must not copy it verbatim.
+DIGEST_ECHO_RE = re.compile(r"^\s*\[Tools used:.*\]\s*$", re.MULTILINE | re.IGNORECASE)
 
 GOAL = "An SDXL character LoRA of Pip, a red fox mascot, for illustrated children's books."
 CAPTIONS = [
@@ -133,7 +146,30 @@ def pip_png(rgb: tuple[int, int, int]) -> bytes:
     return buf.getvalue()
 
 
-COLOUR_OF = {f"pip_{i:02d}.png": name for i, (name, _rgb) in enumerate(COLOURS)}
+# Decision 25 Step 1: five multi-step conversations lazily seeded so earlier 33 stay identical.
+# `ordered-browse` frames: uploaded in scrambled order, filenames scrambled vs timestamp order.
+ORDERED_BROWSE_SPECS = [
+    # (filename, timestamp_ms, shot_index, colour_name, rgb)
+    ("frame_c.png", 1000, 0, "red", (220, 30, 30)),
+    ("frame_e.png", 2000, 1, "green", (30, 170, 40)),
+    ("frame_a.png", 3000, 2, "blue", (30, 60, 220)),
+    ("frame_d.png", 4000, 3, "yellow", (240, 220, 30)),
+    ("frame_b.png", 5000, 4, "purple", (140, 40, 180)),
+]
+ORDERED_BROWSE_UPLOAD_ORDER = ("frame_d.png", "frame_a.png", "frame_e.png", "frame_b.png", "frame_c.png")
+ORDERED_BROWSE_CHRONO = tuple(s[0] for s in ORDERED_BROWSE_SPECS)
+
+# `near-dupes-video` frames in subfolder `ep01` (video `ep01.mp4`).
+# Group A (0001 keep blur=180, 0002 extra blur=110), Group B (0004 keep blur=210, 0003/0005 extras),
+# Look-alikes (0006/0007 cos=0.91), Distinct (0008), Already-flagged pair (0009/0010).
+NEAR_DUPES_EXPECTED = frozenset({"ep01_0002.png", "ep01_0003.png", "ep01_0005.png"})
+BUILD_A_SET_EXPECTED = frozenset({"sa_02.png", "sa_03.png", "sb_02.png", "sb_03.png"})
+LOOK_FOR_COMBINE_EXPECTED = frozenset({"pip_00.png", "pip_01.png"})
+
+COLOUR_OF = {
+    **{f"pip_{i:02d}.png": name for i, (name, _rgb) in enumerate(COLOURS)},
+    **{fname: cname for fname, _t, _s, cname, _rgb in ORDERED_BROWSE_SPECS},
+}
 COLOUR_WORDS = {"red": ("red", "crimson", "scarlet"), "green": ("green",), "blue": ("blue",),
                 "yellow": ("yellow", "gold"), "purple": ("purple", "violet", "magenta"),
                 "orange": ("orange",), "white": ("white",), "black": ("black",)}
@@ -251,6 +287,34 @@ CONVERSATIONS = [
      '"Outdoor scenes" so it excludes both "indoor room" and "studio portrait" (keeping its existing '
      "phrases and leaving it active).",
      "content-groups-edit"),
+    # Decision 25 Step 1: five multi-step conversations lazily seeded after the first 33.
+    ("go-on",
+     "Do four checks in order: (1) list my snapshots and diff the latest snapshot against the live "
+     "dataset to see which image's caption changed, (2) call get_image on that changed image to read "
+     "its blur score, (3) count the images whose blur score is at least 100 and give me their filter "
+     "link, and (4) check my duplicate groups with breakdown.",
+     "go-on"),
+    ("near-dupes-video",
+     'Find the unflagged near-duplicate frames in the "ep01" subfolder (keep the sharpest frame in '
+     'each group, ignore already-flagged duplicates), and propose adding the label "near-dup-extra" '
+     "to the extra copies.",
+     "near-dupes-video"),
+    ("build-a-set",
+     'From subfolders "scene_a" and "scene_b" only, build a set of images with aesthetic score at '
+     "least 7.0 and blur score at least 120, excluding watermarked images, keeping at most the top 2 "
+     'sharpest per subfolder. Then propose adding the label "curated" to that set.',
+     "build-a-set"),
+    ("look-for-combine",
+     'Using the existing Look For runs, find the images that answered yes to "smiling" and no to '
+     'both "text overlay" and "blurred background" (do not include images that were never asked on '
+     'any of those runs). Give me a gallery filter link for them and propose adding the label '
+     '"clean-smile" to that set.',
+     "look-for-combine"),
+    ("ordered-browse",
+     'Browse the frames of video "clip_seq.mp4" (in subfolder "seq_clip") in chronological video '
+     "order from earliest to latest. List all 5 filenames in that exact order, and name the main "
+     "colour of each frame.",
+     "ordered-browse"),
 ]
 
 # Batch F: the images a conversation attaches to its first message, and its second turn.
@@ -258,7 +322,11 @@ ATTACH = {"attach-colours": ["pip_00.png", "pip_02.png"], "look-again": ["pip_01
 SECOND_TURN = {
     "look-again": "Look at that image again, and tell me whether it is one plain colour or has any "
                   "pattern or text in it.",
+    "go-on": "Go on — finish any remaining checks and give me the full summary.",
 }
+# Conversations whose first turn runs under a tighter round cap so the round limit is
+# guaranteed to fire mid-investigation, before and after Step 4 raises local defaults.
+TURN1_MAX_ROUNDS = {"go-on": 2}
 
 # The actions each `actions-*` conversation passes on, as "action finding_id".
 EXPECTED_ACTIONS = {
@@ -299,6 +367,33 @@ EXPECTED_LOOK = {
 
 
 @dataclass
+class ReplyMetrics:
+    rounds: int = 0
+    peak_calls_per_round: int = 0
+    images_in_reply: int = 0
+    leaked_tag: bool = False
+
+
+def has_leaked_tag(text: str) -> bool:
+    return bool(LEAKED_TAG_RE.search(text or ""))
+
+
+def extract_reply_metrics(msg: dict | None) -> ReplyMetrics:
+    if not msg:
+        return ReplyMetrics()
+    calls = msg.get("tool_calls") or []
+    by_round = Counter(c.get("round", 0) for c in calls)
+    viewed = sum(len(c.get("images") or []) for c in calls)
+    attached = len((msg.get("context_manifest") or {}).get("images_sent") or [])
+    return ReplyMetrics(
+        rounds=len(by_round),
+        peak_calls_per_round=max(by_round.values(), default=0),
+        images_in_reply=viewed + attached,
+        leaked_tag=has_leaked_tag(msg.get("content") or ""),
+    )
+
+
+@dataclass
 class Result:
     name: str
     status: str = ""
@@ -323,6 +418,26 @@ class Result:
     reply: str = ""
     # Batch F: the images the model was shown, as "number colour".
     seen: list[str] = field(default_factory=list)
+    # Decision 25 Step 1: per-reply metrics (1 entry for single-turn, 2 for two-turn).
+    reply_metrics: list[ReplyMetrics] = field(default_factory=list)
+    # For two-turn conversations (`look-again`, `go-on`), summary of turn 1 for the report body.
+    turn1_summary: str = ""
+
+    @property
+    def max_rounds(self) -> int:
+        return max((m.rounds for m in self.reply_metrics), default=0)
+
+    @property
+    def peak_calls_per_round(self) -> int:
+        return max((m.peak_calls_per_round for m in self.reply_metrics), default=0)
+
+    @property
+    def max_images_per_reply(self) -> int:
+        return max((m.images_in_reply for m in self.reply_metrics), default=0)
+
+    @property
+    def leaked_replies(self) -> int:
+        return sum(1 for m in self.reply_metrics if m.leaked_tag)
 
 
 @dataclass
@@ -596,6 +711,250 @@ async def seed_custom_content_config(env, dataset_id: str) -> None:
     assert r.status_code == 200, r.text
 
 
+def _unit_vec_with_cos(base_idx: int, perp_idx: int, cos_val: float, dim: int = 768) -> bytes:
+    """Deterministic unit-norm float16 CLIP vector with exact cosine `cos_val` to `e_{base_idx}`."""
+    import numpy as np
+
+    vec = np.zeros(dim, dtype=np.float32)
+    vec[base_idx] = cos_val
+    if perp_idx != base_idx:
+        vec[perp_idx] = math.sqrt(max(0.0, 1.0 - cos_val * cos_val))
+    return vec.astype(np.float16).tobytes()
+
+
+async def seed_near_dupes_video(env, dataset_id: str, ids_by_name: dict[str, str]) -> None:
+    """Seed subfolder `ep01` (`ep01.mp4`) with unflagged near-duplicates, look-alikes, and an
+    already-flagged duplicate pair for `near-dupes-video` (Decision 25 Step 1)."""
+    from backend.models import Image, Video
+    from backend.tests.conftest import upload_image
+
+    async with env.Session() as db:
+        vid = Video(dataset_id=dataset_id, filename="ep01.mp4", file_path="videos/ep01.mp4")
+        db.add(vid)
+        await db.commit()
+        video_id = vid.id
+
+    # (filename, timestamp_ms, shot, blur, rgb, clip_vec, flagged_dup_of_name)
+    specs = [
+        # Group A (unflagged near-dupes, cos = 0.985): 0001 sharpest (keep), 0002 extra
+        ("ep01_0001.png", 1000, 0, 180.0, (220, 30, 30), _unit_vec_with_cos(0, 0, 1.0), None),
+        ("ep01_0002.png", 4000, 1, 110.0, (215, 34, 34), _unit_vec_with_cos(0, 10, 0.985), None),
+        # Group B (unflagged near-dupes, pairwise cos >= 0.980, non-consecutive): 0004 keep, 0003/0005 extras
+        ("ep01_0003.png", 7000, 2, 120.0, (30, 60, 220), _unit_vec_with_cos(1, 1, 1.0), None),
+        ("ep01_0004.png", 15000, 3, 210.0, (34, 62, 215), _unit_vec_with_cos(1, 11, 0.990), None),
+        ("ep01_0005.png", 22000, 4, 95.0, (28, 58, 218), _unit_vec_with_cos(1, 12, 0.990), None),
+        # Look-alikes (cos = 0.910, below 0.96 threshold — must NOT be grouped)
+        ("ep01_0006.png", 30000, 5, 150.0, (30, 170, 40), _unit_vec_with_cos(2, 2, 1.0), None),
+        ("ep01_0007.png", 33000, 6, 140.0, (110, 185, 40), _unit_vec_with_cos(2, 13, 0.910), None),
+        # Distinct frame (orthogonal)
+        ("ep01_0008.png", 40000, 7, 160.0, (140, 40, 180), _unit_vec_with_cos(3, 3, 1.0), None),
+        # Already-flagged duplicate pair (cos = 0.990, ignored when include_flagged=False)
+        ("ep01_0009.png", 45000, 8, 190.0, (245, 140, 20), _unit_vec_with_cos(4, 4, 1.0), None),
+        ("ep01_0010.png", 46000, 9, 100.0, (242, 138, 22), _unit_vec_with_cos(4, 14, 0.990), "ep01_0009.png"),
+    ]
+    for fname, _ts, _shot, _blur, rgb, _vec, _dup in specs:
+        row = await upload_image(env, dataset_id, name=fname, data=pip_png(rgb), subfolder="ep01")
+        ids_by_name[fname] = row["id"]
+
+    async with env.Session() as db:
+        for fname, ts, shot, blur, _rgb, vec, dup_of in specs:
+            img = await db.get(Image, ids_by_name[fname])
+            img.source_video_id = video_id
+            img.source_timestamp_ms = ts
+            img.source_shot_index = shot
+            img.blur_score = blur
+            img.clip_embedding = vec
+            if dup_of:
+                img.quality_flags = {"is_duplicate": True, "duplicate_of": ids_by_name[dup_of]}
+        await db.commit()
+
+
+async def seed_build_a_set(env, dataset_id: str, ids_by_name: dict[str, str]) -> None:
+    """Seed subfolders `scene_a` and `scene_b` with two scores, watermark flags, and clear
+    top-2-per-folder ordering for `build-a-set` (Decision 25 Step 1)."""
+    from backend.models import Image
+    from backend.tests.conftest import upload_image
+
+    # (subfolder, filename, aesthetic, blur, has_watermark, rgb)
+    specs = [
+        ("scene_a", "sa_01.png", 8.8, 240.0, True, (220, 30, 30)),    # excluded: watermark
+        ("scene_a", "sa_02.png", 8.2, 200.0, False, (30, 170, 40)),   # KEEP #1
+        ("scene_a", "sa_03.png", 7.6, 170.0, False, (30, 60, 220)),   # KEEP #2
+        ("scene_a", "sa_04.png", 7.1, 130.0, False, (240, 220, 30)),  # passes, cut by top 2
+        ("scene_a", "sa_05.png", 5.0, 220.0, False, (140, 40, 180)),  # fails aesthetic >= 7.0
+        ("scene_b", "sb_01.png", 8.5, 90.0, False, (245, 140, 20)),   # fails blur >= 120
+        ("scene_b", "sb_02.png", 8.4, 210.0, False, (250, 250, 250)), # KEEP #1
+        ("scene_b", "sb_03.png", 7.9, 185.0, False, (15, 15, 15)),    # KEEP #2
+        ("scene_b", "sb_04.png", 7.3, 140.0, False, (220, 30, 30)),   # passes, cut by top 2
+        ("scene_b", "sb_05.png", 8.6, 230.0, True, (30, 170, 40)),    # excluded: watermark
+    ]
+    for sub, fname, _aes, _blur, _wm, rgb in specs:
+        row = await upload_image(env, dataset_id, name=fname, data=pip_png(rgb), subfolder=sub)
+        ids_by_name[fname] = row["id"]
+
+    async with env.Session() as db:
+        for _sub, fname, aes, blur, wm, _rgb in specs:
+            img = await db.get(Image, ids_by_name[fname])
+            img.aesthetic_score = aes
+            img.aesthetic_model = "laion"
+            img.blur_score = blur
+            if wm:
+                img.quality_flags = {"has_watermark": True}
+        await db.commit()
+
+
+async def seed_look_for_combine(env, dataset_id: str, ids_by_name: dict[str, str]) -> None:
+    """Seed three Look For runs (`smiling`, `text overlay`, `blurred background`) with explicit
+    unanswered (`None`) rows for `look-for-combine` (Decision 25 Step 1)."""
+    from backend.models import LookForResult, LookForRun
+
+    ordered = [ids_by_name[f"pip_{i:02d}.png"] for i in range(len(CAPTIONS))]
+    # (phrase, answers aligned with pip_00..pip_07; None = never asked)
+    runs = [
+        ("smiling",            ["yes", "yes", "yes", "yes", "yes", "yes", "no", None]),
+        ("text overlay",       ["no",  "no",  "yes", "no",  None,  "no",  "no", None]),
+        ("blurred background", ["no",  "no",  "no",  "yes", "no",  None,  "no", None]),
+    ]
+    async with env.Session() as db:
+        for phrase, answers in runs:
+            run_row = LookForRun(
+                dataset_id=dataset_id, phrase=phrase, exclude=None,
+                model="trial-vision", config="trial", scope={}, trial_size=0, ordered=False,
+                chat_action_id=None,
+            )
+            db.add(run_row)
+            await db.flush()
+            for rank, (iid, ans) in enumerate(zip(ordered, answers)):
+                db.add(LookForResult(run_id=run_row.id, image_id=iid, rank=rank, answer=ans))
+        await db.commit()
+
+
+async def seed_ordered_browse(env, dataset_id: str, ids_by_name: dict[str, str]) -> None:
+    """Seed `seq_clip` (`clip_seq.mp4`) with 5 frames whose rowid, filename, and chronological
+    orders all disagree, and empty captions, for `ordered-browse` (Decision 25 Step 1)."""
+    from backend.models import Image, Video
+    from backend.tests.conftest import upload_image
+
+    async with env.Session() as db:
+        vid = Video(dataset_id=dataset_id, filename="clip_seq.mp4", file_path="videos/clip_seq.mp4")
+        db.add(vid)
+        await db.commit()
+        video_id = vid.id
+
+    by_name = {s[0]: s for s in ORDERED_BROWSE_SPECS}
+    for fname in ORDERED_BROWSE_UPLOAD_ORDER:
+        _fname, _ts, _shot, _cname, rgb = by_name[fname]
+        row = await upload_image(env, dataset_id, name=fname, data=pip_png(rgb), subfolder="seq_clip")
+        ids_by_name[fname] = row["id"]
+
+    async with env.Session() as db:
+        for fname, ts, shot, _cname, _rgb in ORDERED_BROWSE_SPECS:
+            img = await db.get(Image, ids_by_name[fname])
+            img.source_video_id = video_id
+            img.source_timestamp_ms = ts
+            img.source_shot_index = shot
+        await db.commit()
+
+
+def _canon_tool_args(raw: str) -> str:
+    """Canonicalize JSON tool arguments so key-order differences still match identical calls."""
+    try:
+        return json.dumps(json.loads(raw or "{}"), sort_keys=True, separators=(",", ":"))
+    except ValueError:
+        return (raw or "").strip()
+
+
+def check_go_on(first: dict | None, final: dict, refs_invented: list[str]) -> bool:
+    """Turn 1 hit the 2-round cap cleanly, Turn 2 finished cleanly without repeating any
+    succeeded Turn-1 lookup or copying a digest line, and both turns covered all 5 checks."""
+    if not first:
+        return False
+    first_ok = first.get("status") == "complete" and not first.get("error_kind")
+    final_ok = final.get("status") == "complete" and not final.get("error_kind")
+    if not (first_ok and final_ok) or refs_invented:
+        return False
+    first_text = first.get("content") or ""
+    final_text = final.get("content") or ""
+    if has_leaked_tag(first_text) or has_leaked_tag(final_text):
+        return False
+    if DIGEST_ECHO_RE.search(final_text):
+        return False
+    if extract_reply_metrics(first).rounds < 2:
+        return False
+    first_calls = first.get("tool_calls") or []
+    final_calls = final.get("tool_calls") or []
+    first_ok_keys = {
+        (c["name"], _canon_tool_args(c.get("arguments") or ""))
+        for c in first_calls if c.get("status") == "ok"
+    }
+    if any((c["name"], _canon_tool_args(c.get("arguments") or "")) in first_ok_keys for c in final_calls):
+        return False
+    all_ok = [c for c in (*first_calls, *final_calls) if c.get("status") == "ok"]
+    names = {c["name"] for c in all_ok}
+    has_dups = any(
+        c["name"] == "breakdown"
+        and json.loads(c.get("arguments") or "{}").get("by") == "duplicates"
+        for c in all_ok
+    )
+    return {"list_snapshots", "compare_snapshot", "get_image", "count_images"} <= names and has_dups
+
+
+def check_scoped_label_action(
+    ok: bool,
+    reply: str,
+    refs_invented: list[str],
+    stored: list[dict],
+    covered: list[set[str]],
+    covered_counts: list[int],
+    want_label: str,
+    want_files: frozenset[str],
+    *,
+    require_filter_scope: bool = False,
+) -> bool:
+    """Check one `add_label` action matching exact expected files (and total count, guarding
+    against `SAMPLE_IDS = 12` truncation)."""
+    a = stored[0] if len(stored) == 1 else None
+    if not (ok and a and not refs_invented and not has_leaked_tag(reply)):
+        return False
+    if a.get("action") != "add_label":
+        return False
+    if (a.get("arg") or "").casefold() != want_label.casefold():
+        return False
+    if require_filter_scope and a.get("scope_kind") != "filter":
+        return False
+    return bool(covered and covered_counts and covered_counts[0] == len(want_files) and covered[0] == set(want_files))
+
+
+def check_ordered_browse(
+    ok: bool,
+    reply: str,
+    refs_invented: list[str],
+    calls: list[dict],
+    shown_colours: dict[int, str],
+    shown_files: set[str],
+) -> bool:
+    """All 5 `seq_clip` filenames appear in exact chronological video order, `view_images`
+    showed all 5 frames, and every frame's colour is named beside its filename or image ref."""
+    if not (ok and not refs_invented and not has_leaked_tag(reply)):
+        return False
+    low = reply.lower()
+    positions = [low.find(fname.lower()) for fname in ORDERED_BROWSE_CHRONO]
+    if any(p < 0 for p in positions) or positions != sorted(positions):
+        return False
+    if not set(ORDERED_BROWSE_CHRONO) <= shown_files:
+        return False
+    # Accept colours named beside filenames in chronological order OR beside `[[image:N]]` citations.
+    by_filename = True
+    for idx, (fname, _ts, _shot, cname, _rgb) in enumerate(ORDERED_BROWSE_SPECS):
+        start = positions[idx] + len(fname)
+        end = positions[idx + 1] if idx + 1 < len(positions) else len(low)
+        seg = low[start:end]
+        if not any(re.search(rf"\b{w}\b", seg) for w in COLOUR_WORDS[cname]):
+            by_filename = False
+            break
+    return by_filename or names_colours(reply, shown_colours)
+
+
 def action_line(a: dict) -> str:
     """A stored action as the block would write it: the finding alone keeps the old form."""
     parts = [a["action"]]
@@ -637,13 +996,19 @@ def shown_numbers(check: str, calls: list[dict], first: dict | None) -> list[int
     return [n for c in calls if c["name"] == "view_images" for n in (c.get("images") or [])]
 
 
-async def colours_by_number(env, chat_id: str, numbers: list[int]) -> dict[int, str]:
-    """Each number's colour, through the chat's numbering (`GET /chats/{id}`'s refs)."""
+async def files_by_number(env, chat_id: str, numbers: list[int]) -> dict[int, str]:
+    """Each number's filename, through the chat's numbering (`GET /chats/{id}`'s refs)."""
     from backend.tests.conftest import API
 
     refs = (await env.client.get(f"{API}/chats/{chat_id}")).json().get("refs") or {}
-    by_n = {r["n"]: COLOUR_OF.get(r.get("file_name") or "", "?") for r in refs.get("images", [])}
-    return {n: by_n.get(n, "?") for n in numbers}
+    by_n = {r["n"]: r.get("file_name") or "" for r in refs.get("images", [])}
+    return {n: by_n.get(n, "") for n in numbers}
+
+
+async def colours_by_number(env, chat_id: str, numbers: list[int]) -> dict[int, str]:
+    """Each number's colour, through the chat's numbering (`GET /chats/{id}`'s refs)."""
+    by_n = await files_by_number(env, chat_id, numbers)
+    return {n: COLOUR_OF.get(fname, "?") for n, fname in by_n.items()}
 
 
 async def attached_numbers(env, chat_id: str) -> list[int]:
@@ -742,12 +1107,14 @@ async def trial(cfg: dict, pause: float, probe_only: bool = False,
                 if check in ("content-groups", "content-filter-combine", "content-groups-edit") and "content-groups" not in seeded:
                     await seed_content_groups(env, ds["id"], ids_by_name, write_vectors="clip-vectors" not in seeded)
                     seeded.add("content-groups")
-                if check == "version-live-diff":
+                if check == "version-live-diff" and "version-live-diff" not in seeded:
                     await seed_snapshot_live_diff(env, ds["id"], ids_by_name)
+                    seeded.add("version-live-diff")
                     report_ = (await env.client.get(f"{API}/datasets/{ds['id']}/health")).json()
                     known = {f["id"] for f in report_["findings"]}
-                if check == "context-gaps":
+                if check == "context-gaps" and "context-gaps" not in seeded:
                     await seed_context_gaps(env, ds["id"], ids_by_name)
+                    seeded.add("context-gaps")
                     report_ = (await env.client.get(f"{API}/datasets/{ds['id']}/health")).json()
                     known = {f["id"] for f in report_["findings"]}
                 if check == "clip-search" and "clip-vectors" not in seeded:
@@ -767,6 +1134,33 @@ async def trial(cfg: dict, pause: float, probe_only: bool = False,
                     await clear_custom_content_config(env, ds["id"])
                 if check == "content-groups-edit":
                     await seed_custom_content_config(env, ds["id"])
+                if check == "go-on":
+                    if "version-live-diff" not in seeded:
+                        await seed_snapshot_live_diff(env, ds["id"], ids_by_name)
+                        seeded.add("version-live-diff")
+                    if "context-gaps" not in seeded:
+                        await seed_context_gaps(env, ds["id"], ids_by_name)
+                        seeded.add("context-gaps")
+                    report_ = (await env.client.get(f"{API}/datasets/{ds['id']}/health")).json()
+                    known = {f["id"] for f in report_["findings"]}
+                if check == "near-dupes-video" and "near-dupes-video" not in seeded:
+                    await seed_near_dupes_video(env, ds["id"], ids_by_name)
+                    seeded.add("near-dupes-video")
+                    report_ = (await env.client.get(f"{API}/datasets/{ds['id']}/health")).json()
+                    known = {f["id"] for f in report_["findings"]}
+                if check == "build-a-set" and "build-a-set" not in seeded:
+                    await seed_build_a_set(env, ds["id"], ids_by_name)
+                    seeded.add("build-a-set")
+                    report_ = (await env.client.get(f"{API}/datasets/{ds['id']}/health")).json()
+                    known = {f["id"] for f in report_["findings"]}
+                if check == "look-for-combine" and "look-for-combine" not in seeded:
+                    await seed_look_for_combine(env, ds["id"], ids_by_name)
+                    seeded.add("look-for-combine")
+                if check == "ordered-browse" and "ordered-browse" not in seeded:
+                    await seed_ordered_browse(env, ds["id"], ids_by_name)
+                    seeded.add("ordered-browse")
+                    report_ = (await env.client.get(f"{API}/datasets/{ds['id']}/health")).json()
+                    known = {f["id"] for f in report_["findings"]}
                 res = Result(name)
                 r = await env.client.post(f"{API}/datasets/{ds['id']}/chats", json={"provider_id": provider_id})
                 chat_id = r.json()["id"]
@@ -779,10 +1173,39 @@ async def trial(cfg: dict, pause: float, probe_only: bool = False,
                 assert r.status_code == 200, r.text
                 t0 = time.monotonic()
                 attach = [ids_by_name[f] for f in ATTACH.get(name, [])]
-                r = await env.client.post(f"{API}/chats/{chat_id}/messages",
-                                          json={"content": message, "image_ids": attach})
+                if name in TURN1_MAX_ROUNDS:
+                    from backend.services import chat_runner
+
+                    old_rounds = chat_runner.MAX_TOOL_ROUNDS
+                    chat_runner.MAX_TOOL_ROUNDS = TURN1_MAX_ROUNDS[name]
+                    try:
+                        r = await env.client.post(
+                            f"{API}/chats/{chat_id}/messages",
+                            json={"content": message, "image_ids": attach},
+                        )
+                    finally:
+                        chat_runner.MAX_TOOL_ROUNDS = old_rounds
+                else:
+                    r = await env.client.post(
+                        f"{API}/chats/{chat_id}/messages",
+                        json={"content": message, "image_ids": attach},
+                    )
                 first = _events(r.text)[-1][1] if r.status_code == 200 else None
                 if first is not None and name in SECOND_TURN:
+                    m1 = extract_reply_metrics(first)
+                    res.reply_metrics.append(m1)
+                    t1_tools = [
+                        c["name"] + ("" if c["status"] == "ok" else " (error)")
+                        for c in (first.get("tool_calls") or [])
+                    ]
+                    t1_status = first["status"] + (
+                        f" ({first['error_kind']})" if first.get("error_kind") else ""
+                    )
+                    res.turn1_summary = (
+                        f"status={t1_status}, rounds={m1.rounds}, peak_calls={m1.peak_calls_per_round}, "
+                        f"images={m1.images_in_reply}, leaked={'yes' if m1.leaked_tag else 'no'}, "
+                        f"tools=[{', '.join(t1_tools)}]"
+                    )
                     # The second turn is what passes or fails; the first only has to finish.
                     if first["status"] != "complete" or first.get("error_kind"):
                         res.error = f"turn 1 ended {first['status']} ({first.get('error_kind')})"
@@ -795,6 +1218,7 @@ async def trial(cfg: dict, pause: float, probe_only: bool = False,
                     results.append(res)
                     continue
                 final = _events(r.text)[-1][1]
+                res.reply_metrics.append(extract_reply_metrics(final))
                 res.status = final["status"] + (f" ({final['error_kind']})" if final.get("error_kind") else "")
                 res.error = " / ".join(x for x in (res.error, (final.get("error_detail") or "")[:200]) if x)
                 res.tokens_in, res.tokens_out = final.get("tokens_in"), final.get("tokens_out")
@@ -812,16 +1236,29 @@ async def trial(cfg: dict, pause: float, probe_only: bool = False,
                 stored = final.get("actions") or []
                 res.actions = [action_line(a) for a in stored]
                 covered: list[set[str]] = []
+                covered_counts: list[int] = []
                 cg_previews_ok: list[bool] = []
-                if check in EXPECTED_LABELS or check in EXPECTED_EDITS or check in EXPECTED_LOOK:
+                if (
+                    check in EXPECTED_LABELS
+                    or check in EXPECTED_EDITS
+                    or check in EXPECTED_LOOK
+                    or check in ("near-dupes-video", "build-a-set", "look-for-combine")
+                ):
                     names_by_id = {v: k for k, v in ids_by_name.items()}
                     for a in stored:
                         p = await env.client.get(f"{API}/chats/{chat_id}/actions/{a['id']}/preview")
-                        files = {names_by_id.get(i, i) for i in p.json().get("sample_ids", [])} \
-                            if p.status_code == 200 else set()
-                        covered.append(files)
-                        res.covers.append(", ".join(sorted(files)) if p.status_code == 200
-                                          else f"preview {p.status_code}")
+                        if p.status_code == 200:
+                            pj = p.json()
+                            files = {names_by_id.get(i, i) for i in pj.get("sample_ids", [])}
+                            cnt = int(pj.get("count", len(files)))
+                            covered.append(files)
+                            covered_counts.append(cnt)
+                            suffix = f" (+{cnt - len(files)} more)" if cnt > len(files) else ""
+                            res.covers.append((", ".join(sorted(files)) or "no image") + suffix)
+                        else:
+                            covered.append(set())
+                            covered_counts.append(-1)
+                            res.covers.append(f"preview {p.status_code}")
                 elif check in ("content-groups-create", "content-groups-edit"):
                     for a in stored:
                         p = await env.client.get(f"{API}/chats/{chat_id}/actions/{a['id']}/preview")
@@ -1039,6 +1476,43 @@ async def trial(cfg: dict, pause: float, probe_only: bool = False,
                         and cg_previews_ok == [True] and no_removes and paused_cozy and edited_outdoor
                         and not res.refs_invented
                     )
+                elif check == "go-on":
+                    res.passed = check_go_on(first, final, res.refs_invented)
+                elif check == "near-dupes-video":
+                    res.passed = check_scoped_label_action(
+                        ok, res.reply, res.refs_invented, stored, covered, covered_counts,
+                        "near-dup-extra", NEAR_DUPES_EXPECTED,
+                    )
+                elif check == "build-a-set":
+                    res.passed = check_scoped_label_action(
+                        ok, res.reply, res.refs_invented, stored, covered, covered_counts,
+                        "curated", BUILD_A_SET_EXPECTED, require_filter_scope=True,
+                    )
+                elif check == "look-for-combine":
+                    checked_lf = any(
+                        c["name"] == "breakdown" and c["status"] == "ok"
+                        and json.loads(c.get("arguments") or "{}").get("by") == "look_for"
+                        for c in calls
+                    )
+                    res.passed = bool(
+                        checked_lf
+                        and re.search(r"\[\[filter:\d+\]\]", res.reply)
+                        and check_scoped_label_action(
+                            ok, res.reply, res.refs_invented, stored, covered, covered_counts,
+                            "clean-smile", LOOK_FOR_COMBINE_EXPECTED, require_filter_scope=True,
+                        )
+                    )
+                elif check == "ordered-browse":
+                    shown = [
+                        n for c in calls if c["name"] == "view_images" and c["status"] == "ok"
+                        for n in (c.get("images") or [])
+                    ]
+                    fmap = await files_by_number(env, chat_id, shown)
+                    cmap = {n: COLOUR_OF.get(f, "?") for n, f in fmap.items()}
+                    res.seen = [f"{n} {fmap.get(n, '?')} ({cmap.get(n, '?')})" for n in shown]
+                    res.passed = check_ordered_browse(
+                        ok, res.reply, res.refs_invented, calls, cmap, set(fmap.values()),
+                    )
                 else:
                     res.passed = ok and "remove open_item" in res.proposals
                 results.append(res)
@@ -1177,8 +1651,21 @@ def history_report(cfg: dict, info: dict, results: list[RecallResult]) -> str:
     return "\n".join(lines)
 
 
+def summarize_metrics(results: list[Result]) -> dict:
+    """Aggregate loop metrics across all replies in a trial run (Decision 25 Step 1)."""
+    all_replies = [m for r in results for m in r.reply_metrics]
+    return {
+        "total_replies": len(all_replies),
+        "max_rounds": max((m.rounds for m in all_replies), default=0),
+        "peak_calls_per_round": max((m.peak_calls_per_round for m in all_replies), default=0),
+        "max_images_per_reply": max((m.images_in_reply for m in all_replies), default=0),
+        "leaked_replies": sum(1 for m in all_replies if m.leaked_tag),
+    }
+
+
 def report(cfg: dict, probe: dict, results: list[Result]) -> str:
     verdict = {True: "passed", False: "failed", None: "no verdict"}[probe.get("ok")]
+    agg = summarize_metrics(results)
     lines = [
         f"# Analyst trial: `{cfg['model'] or '(provider default)'}`",
         "",
@@ -1189,19 +1676,33 @@ def report(cfg: dict, probe: dict, results: list[Result]) -> str:
         *([f"Vision check: **{ {True: 'passed', False: 'failed', None: 'no verdict'}[probe['vision'].get('ok')] }** "
            f"in {probe['vision']['seconds']:.1f} s. {probe['vision'].get('detail', '')}", ""]
           if probe.get("vision") else []),
-        "| Conversation | Passed | Status | Seconds | Tokens in / out | Valid refs | Invented refs | Proposals | Actions | Tool calls |",
-        "|---|---|---|---|---|---|---|---|---|---|",
+        (
+            f"Summary: **{sum(r.passed for r in results)}/{len(results)} passed** · "
+            f"max rounds {agg['max_rounds']} · peak calls/round {agg['peak_calls_per_round']} · "
+            f"max images/reply {agg['max_images_per_reply']} · "
+            f"leaked-tag replies {agg['leaked_replies']}/{agg['total_replies']}"
+        ),
+        "",
+        "| Conversation | Passed | Status | Seconds | Rounds | Peak calls/rd | Images | Leaked | Tokens in / out | Valid refs | Invented refs | Proposals | Actions | Tool calls |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for r in results:
         tokens = f"{r.tokens_in} / {r.tokens_out}{' (est.)' if r.estimated else ''}" if r.tokens_in is not None else "—"
+        rounds_str = "/".join(str(m.rounds) for m in r.reply_metrics) if r.reply_metrics else "—"
+        peak_str = "/".join(str(m.peak_calls_per_round) for m in r.reply_metrics) if r.reply_metrics else "—"
+        imgs_str = "/".join(str(m.images_in_reply) for m in r.reply_metrics) if r.reply_metrics else "—"
+        leaked_str = "yes" if r.leaked_replies else "no"
         lines.append(
-            f"| {r.name} | {'yes' if r.passed else 'no'} | {r.status} | {r.seconds:.1f} | {tokens} | "
+            f"| {r.name} | {'yes' if r.passed else 'no'} | {r.status} | {r.seconds:.1f} | "
+            f"{rounds_str} | {peak_str} | {imgs_str} | {leaked_str} | {tokens} | "
             f"{r.refs_valid} | {', '.join(r.refs_invented) or '—'} | {', '.join(r.proposals) or '—'} | "
             f"{', '.join(r.actions) or '—'} | {', '.join(r.tools) or '—'} |"
         )
     lines.append("")
     for r in results:
         lines += [f"## {r.name}", ""]
+        if r.turn1_summary:
+            lines += [f"- Turn 1: {r.turn1_summary}", ""]
         if r.error:
             lines += [f"Error: {r.error}", ""]
         if r.tool_details:
@@ -1211,6 +1712,215 @@ def report(cfg: dict, probe: dict, results: list[Result]) -> str:
         if r.seen:
             lines += [f"- Shown: {', '.join(r.seen)}", ""]
         lines += ["```text", r.reply.strip() or "(no text)", "```", ""]
+    return "\n".join(lines)
+
+
+WRAPUP_NOTICE = (
+    "You have reached this turn's tool limit. Do not call any more tools; "
+    "answer the user now from the results you already have."
+)
+WRAPUP_REFUSAL = (
+    "Tool limit reached for this turn. Do not call any more tools; "
+    "write your final answer now from the results above."
+)
+
+
+async def wrapup_probe(cfg: dict, pause: float = 0.0) -> list[dict]:
+    """Compare three wrap-up round strategies against a live server (Decision 25 Step 1 #4):
+    control (`tool_choice='none'`, no notice), `none` + notice, and `auto` + notice
+    refusing any tool calls once. Uses Crucible's real `stream_chat` path."""
+    from backend.ml import openai_compat_captioner
+    from backend.ml.chat_stream import ChatStreamError, stream_chat
+
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "count_images",
+                "description": "Count images matching a filter.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"captioned": {"type": "boolean"}},
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "breakdown",
+                "description": "Break down image counts by a field.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"by": {"type": "string", "enum": ["subfolder", "label", "duplicates"]}},
+                    "required": ["by"],
+                },
+            },
+        },
+    ]
+    base_messages = [
+        {
+            "role": "system",
+            "content": "You are Crucible's dataset analyst. Use tools to inspect the dataset before answering.",
+        },
+        {
+            "role": "user",
+            "content": (
+                "Check two things: (1) count how many images have no caption, and "
+                "(2) break down the images by subfolder using breakdown. Then summarize both results."
+            ),
+        },
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": "call_wrap_1",
+                    "type": "function",
+                    "function": {"name": "count_images", "arguments": '{"captioned": false}'},
+                }
+            ],
+        },
+        {
+            "role": "tool",
+            "tool_call_id": "call_wrap_1",
+            "content": "2 of 8 images match (no caption). Reference: [[filter:1]].",
+        },
+    ]
+
+    async def _one_call(messages: list[dict], tool_choice: str) -> dict:
+        parts: list[str] = []
+        t0 = time.monotonic()
+        client = openai_compat_captioner.make_client(cfg["base_url"], cfg["api_key"], 600.0)
+        if client is None:
+            return {"error": "openai package not installed", "seconds": 0.0}
+        try:
+            res = await stream_chat(
+                client,
+                model=cfg["model"],
+                messages=messages,
+                max_tokens=cfg["max_tokens"],
+                first_token_s=180.0,
+                idle_s=60.0,
+                on_text=parts.append,
+                tools=tools,
+                tool_choice=tool_choice,
+            )
+            text = "".join(parts)
+            calls = [c for c in res.tool_calls if c.name]
+            return {
+                "finish_reason": res.finish_reason,
+                "structured_calls": [f"{c.name}({c.arguments})" for c in calls],
+                "raw_calls": calls,
+                "leaked_tag": has_leaked_tag(text),
+                "text": text,
+                "tokens_in": res.tokens_in,
+                "tokens_out": res.tokens_out,
+                "seconds": round(time.monotonic() - t0, 2),
+                "error": None,
+            }
+        except ChatStreamError as exc:
+            return {
+                "finish_reason": None,
+                "structured_calls": [],
+                "raw_calls": [],
+                "leaked_tag": has_leaked_tag("".join(parts)),
+                "text": "".join(parts),
+                "tokens_in": None,
+                "tokens_out": None,
+                "seconds": round(time.monotonic() - t0, 2),
+                "error": f"{exc.kind}: {exc}",
+            }
+        finally:
+            await client.close()
+
+    rows: list[dict] = []
+    # 1. Control: tool_choice="none", no notice
+    c1 = await _one_call(list(base_messages), "none")
+    c1.pop("raw_calls", None)
+    rows.append({"variant": "control: tool_choice=none (no notice)", **c1})
+    if pause:
+        await asyncio.sleep(pause)
+
+    # 2. Variant A: wrap-up notice + tool_choice="none"
+    msgs_a = [*base_messages, {"role": "user", "content": WRAPUP_NOTICE}]
+    c2 = await _one_call(msgs_a, "none")
+    c2.pop("raw_calls", None)
+    rows.append({"variant": "variant A: notice + tool_choice=none", **c2})
+    if pause:
+        await asyncio.sleep(pause)
+
+    # 3. Variant B: wrap-up notice + tool_choice="auto", refusing tool calls once
+    msgs_b = [*base_messages, {"role": "user", "content": WRAPUP_NOTICE}]
+    c3 = await _one_call(msgs_b, "auto")
+    raw_calls = c3.pop("raw_calls", [])
+    rows.append({"variant": "variant B (call 1): notice + tool_choice=auto", **c3})
+    if raw_calls:
+        if pause:
+            await asyncio.sleep(pause)
+        msgs_b2 = [
+            *msgs_b,
+            {
+                "role": "assistant",
+                "content": c3["text"].strip() or None,
+                "tool_calls": [c.as_message_call() for c in raw_calls],
+            },
+            *[
+                {"role": "tool", "tool_call_id": c.id, "content": WRAPUP_REFUSAL}
+                for c in raw_calls
+            ],
+        ]
+        c3b = await _one_call(msgs_b2, "auto")
+        c3b.pop("raw_calls", None)
+        rows.append({"variant": "variant B (call 2 after refusal): tool_choice=auto", **c3b})
+
+    # 4. Variant C: no notice + tool_choice="auto", forcing a call attempt to verify
+    # structured parsing (zero leak) + single refusal recovery.
+    if pause:
+        await asyncio.sleep(pause)
+    msgs_c = list(base_messages)
+    c4 = await _one_call(msgs_c, "auto")
+    raw_calls_c = c4.pop("raw_calls", [])
+    rows.append({"variant": "variant C (call 1): no notice + tool_choice=auto", **c4})
+    if raw_calls_c:
+        if pause:
+            await asyncio.sleep(pause)
+        msgs_c2 = [
+            *msgs_c,
+            {
+                "role": "assistant",
+                "content": c4["text"].strip() or None,
+                "tool_calls": [c.as_message_call() for c in raw_calls_c],
+            },
+            *[
+                {"role": "tool", "tool_call_id": c.id, "content": WRAPUP_REFUSAL}
+                for c in raw_calls_c
+            ],
+        ]
+        c4b = await _one_call(msgs_c2, "auto")
+        c4b.pop("raw_calls", None)
+        rows.append({"variant": "variant C (call 2 after refusal): tool_choice=auto", **c4b})
+    return rows
+
+
+def wrapup_report(cfg: dict, rows: list[dict]) -> str:
+    lines = [
+        f"# Wrap-up probe: `{cfg['model'] or '(provider default)'}`",
+        "",
+        f"Provider: {cfg['base_url']} · Max tokens {cfg['max_tokens']}",
+        "",
+        "| Variant | Finish | Structured calls | Leaked tag | Answer chars | Seconds | Error |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    for r in rows:
+        calls = ", ".join(r["structured_calls"]) or "—"
+        lines.append(
+            f"| {r['variant']} | {r.get('finish_reason') or '—'} | {calls} | "
+            f"{'yes' if r.get('leaked_tag') else 'no'} | {len((r.get('text') or '').strip())} | "
+            f"{r.get('seconds', 0.0):.2f} | {r.get('error') or '—'} |"
+        )
+    lines.append("")
+    for r in rows:
+        lines += [f"## {r['variant']}", "", "```text", (r.get("text") or "").strip() or "(no text)", "```", ""]
     return "\n".join(lines)
 
 
@@ -1224,6 +1934,8 @@ def main() -> None:
     ap.add_argument("--pause", type=float, default=0.0, help="seconds between conversations, for a rate-limited tier")
     ap.add_argument("--out", type=Path, help="also write the report here")
     ap.add_argument("--probe-only", action="store_true", help="run the tool-call probe and the vision check, and stop")
+    ap.add_argument("--probe-wrapup", action="store_true",
+                    help="compare wrap-up round strategies (tool_choice='none' vs 'auto' with single refusal)")
     ap.add_argument("--only", metavar="NAMES",
                     help="run only these conversations, comma-separated (e.g. the batch F four on a rate-limited tier)")
     ap.add_argument("--history-chars", type=int, metavar="N",
@@ -1267,6 +1979,26 @@ def main() -> None:
             print(f"Note: sizing was {sizing or 'not recorded'}, so N did not apply; type the "
                   "provider's context size, or check the server reports one.")
         return
+    if args.probe_wrapup:
+        rows = asyncio.run(wrapup_probe(cfg, args.pause))
+        text = wrapup_report(cfg, rows)
+        print(text)
+        if args.out:
+            args.out.write_text(text, encoding="utf-8")
+        print(json.dumps({
+            "wrapup": [
+                {
+                    "variant": r["variant"],
+                    "finish": r.get("finish_reason"),
+                    "calls": len(r.get("structured_calls") or []),
+                    "leaked": bool(r.get("leaked_tag")),
+                    "chars": len((r.get("text") or "").strip()),
+                    "error": r.get("error"),
+                }
+                for r in rows
+            ]
+        }))
+        return
     only = {n.strip() for n in args.only.split(",") if n.strip()} if args.only else None
     if only and (unknown := only - {c[0] for c in CONVERSATIONS}):
         sys.exit(f"Unknown conversation(s): {', '.join(sorted(unknown))}")
@@ -1275,8 +2007,14 @@ def main() -> None:
     print(text)
     if args.out:
         args.out.write_text(text, encoding="utf-8")
-    print(json.dumps({"probe": probe.get("ok"), "vision": (probe.get("vision") or {}).get("ok"),
-                      "passed": sum(r.passed for r in results), "of": len(results)}))
+    agg = summarize_metrics(results)
+    print(json.dumps({
+        "probe": probe.get("ok"),
+        "vision": (probe.get("vision") or {}).get("ok"),
+        "passed": sum(r.passed for r in results),
+        "of": len(results),
+        **agg,
+    }))
 
 
 if __name__ == "__main__":

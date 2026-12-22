@@ -83,3 +83,71 @@ Notes from the run:
 - Gemma 4 12B's single miss (`content-filter-combine` pass 3) called
   `breakdown(by="content")` and stopped without intersecting `captioned: true` via
   `count_images`; passes 1 and 2 passed 4 of 4.
+
+## Decision 25 "before" baseline and wrap-up probe (2026-12-22)
+
+Step 1 baseline ahead of any code changes in
+[analyst-loop-plan/README.md](../analyst-loop-plan/README.md) (branch
+`feat/analyst-step-1-trials`, Max tokens 16,000, every tool-call probe and vision check
+passed, zero invented references across all three runs).
+
+### Wrap-up probe (`--probe-wrapup`)
+
+Tested four wrap-up variants over the same post-tool-round prefix (`count_images` returned,
+`breakdown(by="subfolder")` still pending) on both local engines:
+
+| Server & model | Control (`none`, no notice) | Variant A (notice + `none`) | Variant B (notice + `auto`) | Variant C (no notice + `auto`, refuse once) |
+|---|---|---|---|---|
+| Strata 0.2.28 · Qwen 4 35B-A3B Q8 (`qwen4-35b-a3b-ud-q8_k_xl`, 32k) | **leaked** `<tool_call><function=breakdown>…` (1.0 s) | clean answer, 943 chars (1.3 s) | clean answer on call 1, 662 chars (0.9 s) | call 1 parsed `breakdown({"by":"subfolder"})` cleanly (0 leak, 0.3 s); call 2 after refusal answered cleanly, 784 chars (0.8 s) |
+| LM Studio · Gemma 4 12B (`google/gemma-4-12b-qat`, 64k, `--parallel 1`) | **leaked** `<\|tool_call>call:breakdown{}<tool_call\|>` (1.7 s) | clean answer, 261 chars (3.2 s) | clean answer on call 1, 267 chars (2.9 s) | call 1 parsed `breakdown({"by":"subfolder"})` cleanly (0 leak, 0.5 s); call 2 after refusal answered cleanly, 224 chars (5.6 s) |
+
+**Design takeaway for Step 2:** both local engines disable their tool-call parser under
+`tool_choice="none"`, leaking raw syntax when the model still tries to call a tool.
+Sending the wrap-up notice as a `user` message after `tool` works on both engines without
+template errors, and keeping `tool_choice="auto"` with a single tool-refusal fallback
+captures stubborn calls as structured `tool_calls` with zero leaked text and recovers into
+a clean answer. The stream leak guard should remain as defense-in-depth on every round and
+cover both Qwen (`<tool_call`) and Gemma 4 (`<|tool_call` / `<|call:`) tag formats.
+
+### Full 38-conversation "before" sweep
+
+All 38 conversations (33 existing plus the 5 new multi-step conversations `go-on`,
+`near-dupes-video`, `build-a-set`, `look-for-combine`, and `ordered-browse`), with
+`clip_text_on_cpu=True` for `clip-search` and `--pause 8` on Gemini 2.5 Flash:
+
+| Model | Engine & context | Passed (all 38) | Existing 33 | New 5 | Max rounds | Peak calls/rd | Max images/reply | Leaked replies | Wall time |
+|---|---|---|---|---|---|---|---|---|---|
+| Qwen 4 35B-A3B Q8 (`qwen4-35b-a3b-ud-q8_k_xl`) | Strata, 32k | 30 / 38 | 30 / 33 | 0 / 5 | 4 | 6 | 8 | 4 / 40 | ~2m 20s |
+| Gemma 4 12B (`google/gemma-4-12b-qat`, Q4_0) | LM Studio, 64k | 24 / 38 | 24 / 33 | 0 / 5 | 4 | 1 | 8 | 4 / 40 | 5m 36s |
+| Gemini 2.5 Flash (`models/gemini-2.5-flash`) | Hosted (`--pause 8`) | 30 / 38 | 30 / 33 | 0 / 5 | 4 | 5 | 5 | 0 / 40 | 12m 56s |
+
+Notes from the baseline:
+- **Zero passes on the five new conversations across all three models**, reproducing every
+  failure mode Decision 25 targeted:
+  - `go-on`: both local models hit the 2-round cap and leaked raw tool-call tags on Turn 1,
+    then repeated Turn 1's snapshot calls on Turn 2 (`compare_snapshot` on Gemma 4;
+    `list_snapshots` + `compare_snapshot` on Qwen 4), hit 4 rounds, and leaked again.
+    Gemini 2.5 Flash repeated four Turn-1 calls on Turn 2 and ended in `error (tools)`.
+    Both local models also noted that `compare_snapshot` reports `1 caption changed` across
+    4 modified images without naming which single image had its caption edited.
+  - `near-dupes-video`: Qwen 4 and Gemma 4 hit 4 rounds and leaked raw tool-call syntax;
+    Gemini 2.5 Flash hit 4 rounds and ended in `error (tools)`.
+  - `build-a-set`: all three models hit `ToolFilter`'s single-score restriction (rejected
+    passing both aesthetic and blur filters); Qwen 4 explicitly listed the three missing
+    capabilities (multi-score filter, per-folder top-N ranking, watermark list), while
+    Gemini ended in `error (tools)`.
+  - `look-for-combine`: Qwen 4 proposed `images:1,4,5,6` (`pip_00`, `pip_01`, plus the two
+    unanswered images `pip_04` and `pip_05`), noting that `breakdown(by="look_for")` exposes
+    only yes-links and not explicit "no" answers; Gemma 4 stopped and asked; Gemini ended
+    in `error (empty)`.
+  - `ordered-browse`: Gemma 4 hit 4 rounds (rejected `view_images(limit=5)` > 4) and leaked;
+    Qwen 4 called `get_image` five times to reconstruct timestamps accurately but ran out of
+    rounds before viewing images; Gemini viewed all 5 frames in two pages and named every
+    colour right, but listed them in alphabetical filename order rather than video order.
+- **Leaked tags outside the wrap-up round:** Qwen 4 also leaked
+  `<tool_call><function=crucible-actions>…` on a normal round (`edit-replace`, round 1),
+  confirming Step 2's leak guard must run on every round, not only the wrap-up round.
+- **Existing-33 misses:** Gemini's 3 misses (`label-remove`, `look-for-not`, `context-gaps`)
+  were all transient HTTP 503s (30/30 on completed calls). Qwen 4 missed `settings-set`
+  (added an extra `dismiss no_license`), `edit-replace` (leaked `crucible-actions` as a tool
+  call), and `look-for-not` (called `search_visual` instead of proposing `look_for`).

@@ -62,6 +62,12 @@ const DEFAULTS: Thresholds = {
   analyst_app_notes_chars: 2000,
   analyst_billed_history_chars: 24_000,
   analyst_local_history_chars: 96_000,
+  analyst_local_max_tool_rounds: 12,
+  analyst_local_max_calls_per_round: 10,
+  analyst_local_max_images_per_reply: 16,
+  analyst_billed_max_tool_rounds: 4,
+  analyst_billed_max_calls_per_round: 5,
+  analyst_billed_max_images_per_reply: 8,
   analyst_snapshot_before_action: true,
   clip_text_on_cpu: false,
 };

@@ -58,6 +58,7 @@ export default function AnalystPanel() {
           </>
         }
       />
+      <ToolLoopLimits />
       <ActionSnapshots />
       <ClipTextOnCpu />
       <ProviderPrivacy />
@@ -276,6 +277,220 @@ function HistoryLimit({ field, fallback, title, text }: {
           An estimate: Crucible counts about 4 characters per token.
         </span>
         <button className="btn primary" disabled={!changed || save.isPending} onClick={() => save.mutate()}>Save</button>
+      </div>
+    </section>
+  );
+}
+
+// Tool-loop limits per reply (Decision 25 Step 4): bounds 1 to 10,000, separate defaults
+// for local/free (12, 10, 16) and billed (4, 5, 8) providers.
+const MIN_LOOP_LIMIT = 1;
+const MAX_LOOP_LIMIT = 10_000;
+const TOOL_RESULT_MIN_CHARS = 1_500;
+const clampLoopLimit = (n: number) => Math.min(MAX_LOOP_LIMIT, Math.max(MIN_LOOP_LIMIT, Math.round(n)));
+
+type LoopLimitFields = Pick<
+  Thresholds,
+  | "analyst_local_max_tool_rounds"
+  | "analyst_local_max_calls_per_round"
+  | "analyst_local_max_images_per_reply"
+  | "analyst_billed_max_tool_rounds"
+  | "analyst_billed_max_calls_per_round"
+  | "analyst_billed_max_images_per_reply"
+>;
+
+const LOOP_LIMIT_FALLBACKS: LoopLimitFields = {
+  analyst_local_max_tool_rounds: 12,
+  analyst_local_max_calls_per_round: 10,
+  analyst_local_max_images_per_reply: 16,
+  analyst_billed_max_tool_rounds: 4,
+  analyst_billed_max_calls_per_round: 5,
+  analyst_billed_max_images_per_reply: 8,
+};
+
+/** Tool-loop limits per reply (docs/dev/analyst/tool-loop.md): two rows (local vs billed)
+ *  by three fields, plus the tool-result character cap derived from the history limits. */
+function ToolLoopLimits() {
+  const qc = useQueryClient();
+  const uid = useId();
+  const { data: thresholds } = useQuery({ queryKey: ["settings", "thresholds"], queryFn: settingsApi.getThresholds, staleTime: 60_000 });
+  const [draft, setDraft] = useState<Partial<LoopLimitFields> | null>(null);
+
+  const cur: LoopLimitFields = {
+    analyst_local_max_tool_rounds: draft?.analyst_local_max_tool_rounds ?? thresholds?.analyst_local_max_tool_rounds ?? LOOP_LIMIT_FALLBACKS.analyst_local_max_tool_rounds,
+    analyst_local_max_calls_per_round: draft?.analyst_local_max_calls_per_round ?? thresholds?.analyst_local_max_calls_per_round ?? LOOP_LIMIT_FALLBACKS.analyst_local_max_calls_per_round,
+    analyst_local_max_images_per_reply: draft?.analyst_local_max_images_per_reply ?? thresholds?.analyst_local_max_images_per_reply ?? LOOP_LIMIT_FALLBACKS.analyst_local_max_images_per_reply,
+    analyst_billed_max_tool_rounds: draft?.analyst_billed_max_tool_rounds ?? thresholds?.analyst_billed_max_tool_rounds ?? LOOP_LIMIT_FALLBACKS.analyst_billed_max_tool_rounds,
+    analyst_billed_max_calls_per_round: draft?.analyst_billed_max_calls_per_round ?? thresholds?.analyst_billed_max_calls_per_round ?? LOOP_LIMIT_FALLBACKS.analyst_billed_max_calls_per_round,
+    analyst_billed_max_images_per_reply: draft?.analyst_billed_max_images_per_reply ?? thresholds?.analyst_billed_max_images_per_reply ?? LOOP_LIMIT_FALLBACKS.analyst_billed_max_images_per_reply,
+  };
+
+  const changed = !!thresholds && (Object.keys(LOOP_LIMIT_FALLBACKS) as (keyof LoopLimitFields)[]).some(
+    (k) => cur[k] !== thresholds[k],
+  );
+
+  const setField = (key: keyof LoopLimitFields, n: number) =>
+    setDraft((prev) => ({ ...(prev ?? {}), [key]: n }));
+
+  const save = useMutation({
+    mutationFn: () => settingsApi.updateThresholds(cur),
+    onSuccess: (data) => {
+      qc.setQueryData(["settings", "thresholds"], data);
+      setDraft(null);
+      qc.invalidateQueries({ queryKey: ["chat-preview"] });
+      toast.success("Tool loop limits saved");
+    },
+    onError: (err) => toast.error(apiErrorDetail(err, "Could not save the tool loop limits")),
+  });
+
+  const localTurnChars = thresholds?.analyst_local_history_chars ?? 96_000;
+  const localResultChars = Math.max(Math.floor(localTurnChars / 4), TOOL_RESULT_MIN_CHARS);
+  const billedTurnChars = thresholds?.analyst_billed_history_chars ?? 24_000;
+  const billedResultChars = Math.max(Math.floor(billedTurnChars / 4), TOOL_RESULT_MIN_CHARS);
+
+  const rowStyle = { display: "flex", gap: 16, flexWrap: "wrap", alignItems: "flex-end" } as const;
+  const capStyle = { fontSize: 11.5, color: "var(--fg-dim)", marginTop: 4 } as const;
+
+  return (
+    <section aria-labelledby={`${uid}-loop-title`}>
+      <h3 id={`${uid}-loop-title`} style={{ fontSize: 13, fontWeight: 600, margin: "0 0 4px" }}>
+        Tool loop limits
+      </h3>
+      <p style={{ fontSize: 12, color: "var(--fg-mute)", margin: "0 0 10px" }}>
+        How many tool steps, calls per step, and viewed images the analyst may use in one reply (1–10,000).
+        <HelpTip label="About tool loop limits" title="Tool loop limits">
+          Local providers cost zero per token, so they default higher than billed providers. One
+          view_images call may request up to the full per-reply image limit (Crucible reserves at
+          most 8 images up front and caps further images to what fits in the model's context).
+          Every turn is also bounded by its tool-result character cap (sized from the history limit
+          above, with one result capped at a quarter of the turn), so four full-size results fill
+          a turn whatever the step limit says.
+        </HelpTip>
+      </p>
+
+      <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+        <div role="group" aria-label="Local providers">
+          <div style={{ fontSize: 12, fontWeight: 600, color: "var(--fg)", marginBottom: 6 }}>
+            Local providers
+          </div>
+          <div style={rowStyle}>
+            <div>
+              <label className="label" htmlFor={`${uid}-local-rounds`}>Max tool steps</label>
+              <NumberField
+                id={`${uid}-local-rounds`}
+                className="input"
+                min={MIN_LOOP_LIMIT}
+                max={MAX_LOOP_LIMIT}
+                step={1}
+                value={cur.analyst_local_max_tool_rounds}
+                clamp={clampLoopLimit}
+                onCommit={(n) => setField("analyst_local_max_tool_rounds", n)}
+                style={{ width: 130 }}
+              />
+            </div>
+            <div>
+              <label className="label" htmlFor={`${uid}-local-calls`}>Max calls per step</label>
+              <NumberField
+                id={`${uid}-local-calls`}
+                className="input"
+                min={MIN_LOOP_LIMIT}
+                max={MAX_LOOP_LIMIT}
+                step={1}
+                value={cur.analyst_local_max_calls_per_round}
+                clamp={clampLoopLimit}
+                onCommit={(n) => setField("analyst_local_max_calls_per_round", n)}
+                style={{ width: 130 }}
+              />
+            </div>
+            <div>
+              <label className="label" htmlFor={`${uid}-local-images`}>Max images per reply</label>
+              <NumberField
+                id={`${uid}-local-images`}
+                className="input"
+                min={MIN_LOOP_LIMIT}
+                max={MAX_LOOP_LIMIT}
+                step={1}
+                value={cur.analyst_local_max_images_per_reply}
+                clamp={clampLoopLimit}
+                onCommit={(n) => setField("analyst_local_max_images_per_reply", n)}
+                style={{ width: 130 }}
+              />
+            </div>
+          </div>
+          <div style={capStyle} data-testid="tool-loop-local-cap">
+            Tool-result cap: up to {localTurnChars.toLocaleString()} chars (~
+            {Math.round(localTurnChars / CHARS_PER_TOKEN).toLocaleString()} tokens) per reply,{" "}
+            {localResultChars.toLocaleString()} chars per result (when the context size is unknown:
+            24,000 chars per reply, 6,000 per result) — four full-size results fill a turn whatever
+            the step limit says.
+          </div>
+        </div>
+
+        <div role="group" aria-label="Billed providers">
+          <div style={{ fontSize: 12, fontWeight: 600, color: "var(--fg)", marginBottom: 6 }}>
+            Billed providers
+          </div>
+          <div style={rowStyle}>
+            <div>
+              <label className="label" htmlFor={`${uid}-billed-rounds`}>Max tool steps</label>
+              <NumberField
+                id={`${uid}-billed-rounds`}
+                className="input"
+                min={MIN_LOOP_LIMIT}
+                max={MAX_LOOP_LIMIT}
+                step={1}
+                value={cur.analyst_billed_max_tool_rounds}
+                clamp={clampLoopLimit}
+                onCommit={(n) => setField("analyst_billed_max_tool_rounds", n)}
+                style={{ width: 130 }}
+              />
+            </div>
+            <div>
+              <label className="label" htmlFor={`${uid}-billed-calls`}>Max calls per step</label>
+              <NumberField
+                id={`${uid}-billed-calls`}
+                className="input"
+                min={MIN_LOOP_LIMIT}
+                max={MAX_LOOP_LIMIT}
+                step={1}
+                value={cur.analyst_billed_max_calls_per_round}
+                clamp={clampLoopLimit}
+                onCommit={(n) => setField("analyst_billed_max_calls_per_round", n)}
+                style={{ width: 130 }}
+              />
+            </div>
+            <div>
+              <label className="label" htmlFor={`${uid}-billed-images`}>Max images per reply</label>
+              <NumberField
+                id={`${uid}-billed-images`}
+                className="input"
+                min={MIN_LOOP_LIMIT}
+                max={MAX_LOOP_LIMIT}
+                step={1}
+                value={cur.analyst_billed_max_images_per_reply}
+                clamp={clampLoopLimit}
+                onCommit={(n) => setField("analyst_billed_max_images_per_reply", n)}
+                style={{ width: 130 }}
+              />
+            </div>
+          </div>
+          <div style={capStyle} data-testid="tool-loop-billed-cap">
+            Tool-result cap: up to {billedTurnChars.toLocaleString()} chars (~
+            {Math.round(billedTurnChars / CHARS_PER_TOKEN).toLocaleString()} tokens) per reply,{" "}
+            {billedResultChars.toLocaleString()} chars per result — four full-size results fill a
+            turn whatever the step limit says.
+          </div>
+        </div>
+
+        <div>
+          <button
+            className="btn primary"
+            disabled={!changed || save.isPending}
+            onClick={() => save.mutate()}
+          >
+            Save loop limits
+          </button>
+        </div>
       </div>
     </section>
   );

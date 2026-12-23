@@ -875,10 +875,14 @@ def test_view_images_scopes_paging_and_caps(tmp_path):
             out = await view({"images": [1, 2, 3]}, left=2)
             assert [n for n, _ in out.images] == [1, 2] and "Not shown: [[image:3]]" in out.text
 
-            # Not offered with a gate shut, and one scope at most, 4 at most.
+            # Not offered with a gate shut, and one scope at most; past max_images (default 8) fails.
             out = await view({}, vision=False)
             assert out.error and "images cannot be sent to this model now" in out.text
-            for bad in ({"images": [1], "finding_id": filtered}, {"limit": 5}, {"images": [1, 2, 3, 4, 5]}):
+            for bad in (
+                {"images": [1], "finding_id": filtered},
+                {"limit": 9},
+                {"images": [1, 2, 3, 4, 5, 6, 7, 8, 9]},
+            ):
                 assert (await view(bad)).error, bad
 
     run(scenario())
@@ -1990,5 +1994,72 @@ def test_search_visual_tool(tmp_path, monkeypatch):
             async with env.Session() as db:
                 assert (await db.scalar(select(ContentCustomConfig).where(ContentCustomConfig.dataset_id == ds["id"]))) is None
                 assert (await db.scalar(select(ContentGrouping).where(ContentGrouping.dataset_id == ds["id"]))) is None
+
+    run(scenario())
+
+
+def test_view_images_spec_and_args_respect_per_send_max_images():
+    """Decision 25 Step 4: `tool_specs(..., max_images=...)` dynamically sizes `view_images`
+    without mutating `TOOLS`, and `ViewImagesArgs` validates against per-send `max_images`."""
+    specs16 = tool_specs(ALL_ON, vision=True, max_images=16)
+    specs2 = tool_specs(ALL_ON, vision=True, max_images=2)
+    v16 = next(s for s in specs16 if s["function"]["name"] == "view_images")
+    v2 = next(s for s in specs2 if s["function"]["name"] == "view_images")
+    assert v16["function"]["parameters"]["properties"]["limit"]["maximum"] == 16
+    assert v16["function"]["parameters"]["properties"]["images"]["maxItems"] == 16
+    assert v2["function"]["parameters"]["properties"]["limit"]["maximum"] == 2
+    assert v2["function"]["parameters"]["properties"]["images"]["maxItems"] == 2
+    # Static registry entry was not mutated.
+    assert TOOLS["view_images"].parameters["properties"]["limit"]["maximum"] == 8
+
+    # Validation context controls max items/limit and default limit = min(4, cap).
+    from pydantic import ValidationError
+
+    a_default_16 = analyst_tools.ViewImagesArgs.model_validate({}, context={"max_images": 16})
+    assert a_default_16.limit == 4
+    a_ten = analyst_tools.ViewImagesArgs.model_validate({"limit": 10}, context={"max_images": 16})
+    assert a_ten.limit == 10
+    a_default_2 = analyst_tools.ViewImagesArgs.model_validate({}, context={"max_images": 2})
+    assert a_default_2.limit == 2
+    for bad in ({"limit": 3}, {"images": [1, 2, 3]}):
+        try:
+            analyst_tools.ViewImagesArgs.model_validate(bad, context={"max_images": 2})
+        except ValidationError:
+            pass
+        else:
+            raise AssertionError(f"Expected validation error for {bad} under max_images=2")
+
+
+def test_compare_snapshot_lists_modified_examples_under_file_names_privacy(tmp_path):
+    """Decision 25 Step 4: `compare_snapshot` names up to 5 changed images with their
+    changed columns when `file_names` is on, and withholds them when `file_names` is off."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("snap_mod")
+            img = await upload_image(env, ds["id"], name="edited_fox.png", data=png_bytes((200, 50, 50)))
+            assert (await env.client.patch(
+                f"{API}/settings/thresholds", json={"versioning_mode": "manual"},
+            )).status_code == 200
+            ver_id = await _snapshot(env, ds["id"], "v1")
+
+            async with env.Session() as db:
+                row = await db.get(Image, img["id"])
+                row.caption_text = "updated caption after snapshot"
+                await db.commit()
+
+            # With file_names on: changed filename + changed column name + [[image:N]] shown.
+            res_on = await _run(env, ds["id"], "compare_snapshot", {"version_id": ver_id}, ALL_ON)
+            assert not res_on.error
+            assert "edited_fox.png" in res_on.text and "(caption_text)" in res_on.text
+            assert re.search(r"changed: \[\[image:\d+\]\] edited_fox\.png", res_on.text)
+
+            # With file_names off: filename and [[image:N]] are withheld and counted.
+            res_off = await _run(
+                env, ds["id"], "compare_snapshot", {"version_id": ver_id}, _privacy({"numbers"}),
+            )
+            assert not res_off.error
+            assert "edited_fox.png" not in res_off.text
+            assert "[[image:" not in res_off.text
+            assert res_off.withheld.get("file_names", 0) >= 1
 
     run(scenario())

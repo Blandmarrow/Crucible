@@ -254,18 +254,14 @@ def test_lazy_seeders_produce_exact_fixtures(tmp_path):
 
 def test_trial_smoke_new_five_against_fake_llm(fake_llm):
     """Running `trial()` with `--only` on the 5 new conversations completes cleanly and
-    restores `chat_runner.MAX_TOOL_ROUNDS` after `go-on`."""
-    from backend.services import chat_runner
-
+    exercises the 2-turn `go-on` flow via `ThresholdSettings` loop limits."""
     async def _run():
-        before_rounds = chat_runner.MAX_TOOL_ROUNDS
         only = {"go-on", "near-dupes-video", "build-a-set", "look-for-combine", "ordered-browse"}
         probe, results = await trials.trial(
             {"base_url": "http://fake.local/v1", "api_key": "", "model": "fake-model", "max_tokens": 1024},
             pause=0.0,
             only=only,
         )
-        assert chat_runner.MAX_TOOL_ROUNDS == before_rounds
         assert [r.name for r in results] == [
             "go-on", "near-dupes-video", "build-a-set", "look-for-combine", "ordered-browse"
         ]

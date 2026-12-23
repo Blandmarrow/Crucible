@@ -48,12 +48,16 @@ when an image may go, or the first gate that is shut, in the order the user woul
    (`vision_verdict`, which tells the two apart, since one wants a click and the other a
    different model).
 
-The caps of ruling 8 are the last gate: 8 images per message (`MAX_ATTACHED_IMAGES`,
-§ Attachments), and 4 per `view_images` call and 8 through it in one reply
-(`VIEW_PER_CALL`, `VIEW_PER_REPLY`, § view_images). The preview route returns the gate as
-`images: {sendable, reason, view_per_call, view_per_reply}`, and "What gets sent" shows it
-under the Images box, with a **Check vision** button when the reason is `unchecked` or
-`failed`; it states `view_images`' caps from the last two rather than keeping a copy.
+The caps of ruling 8 (updated in Decision 25 Step 4) are the last gate: 8 images per
+message (`MAX_ATTACHED_IMAGES`, § Attachments), and `Sizing.max_images_per_reply` through
+`view_images` in one reply (configurable in Settings → Analyst, `1`–`10,000`, defaulting to
+`16` for local/free providers and `8` for billed providers; one call may use all images left,
+while omitting `limit` defaults to `min(VIEW_PER_CALL, max_images_per_reply)` = 4 when at
+least 4 are allowed). The preview route returns the gate as
+`images: {sendable, reason, view_per_call, view_per_reply}` (both set to the chat's resolved
+`max_images_per_reply`), and "What gets sent" shows it under the Images box, with a
+**Check vision** button when the reason is `unchecked` or `failed`; it states `view_images`'
+per-reply cap from `view_per_reply` rather than keeping a copy.
 
 **The Images category follows the other categories' rules**: off for a billed provider and
 on for a free one when nothing is saved. Until batch F it was reserved, and the UI left
@@ -206,9 +210,9 @@ are in [tool-catalog.md](tool-catalog.md).
   prompt gains `VIEW_PROMPT`; a model never offered the tool is never told of it (the F3
   review). Called anyway, it is refused with "images cannot be sent to this model now"
   rather than a privacy reason that is not true.
-- **What it shows.** Image numbers (up to 4), a filter's number from `count_images`, a
-  finding's id, or none of them for the whole dataset (the user's choice, as
-  `sample_captions` does). A filter or a finding gives a page of a fixed sample through
+- **What it shows.** Image numbers (up to `max_images_per_reply`), a filter's number from
+  `count_images`, a finding's id, or none of them for the whole dataset (the user's choice,
+  as `sample_captions` does). A filter or a finding gives a page of a fixed sample through
   `_sample_page`, the helper `sample_captions` now shares: the same call shows the same
   images, and a later page at the same limit shows others. **A stored filter is checked
   again** (`_stored_refusal`, `_filter_refusal`'s rules on the stored spec): the privacy may
@@ -230,16 +234,26 @@ are in [tool-catalog.md](tool-catalog.md).
   and each image after its `[[image:N]]`. It stays in the request for the reply's later
   rounds (the user's choice: the model keeps sight of them while it works), and
   `_request_chars` counts each as `IMAGE_CHARS`, so the budget check between rounds sees
-  them. **Room is kept for them**: with the tool offered, sizing reserves `VIEW_PER_REPLY`
-  images' worth before it sizes history and tool text, so a small window does not overflow
-  right after the model looks (the F3 review). History never carries tool results, so they leave with the reply (ruling 10).
-- **The caps.** A call shows at most `VIEW_PER_CALL` (4); `_execute` counts the images a
-  reply was sent and passes the rest of `VIEW_PER_REPLY` (8) to each call as
-  `ToolCtx.images_left`, lowered to what a known context window still holds
-  (`images_fitting_window`, [tool-loop.md](tool-loop.md) § One turn, several calls). That
-  check reserves `min(max_tokens, 4_000)` (`IMAGE_WINDOW_OUTPUT_RESERVE_MAX`) inside 85% of
-  the window, so a high Max tokens set for reasoning models does not starve image room on
-  32k contexts. A sample page larger than what is left shows its first images and says so; a
+  them. **Room is kept for them**: with the tool offered, sizing reserves
+  `min(max_images_per_reply, VIEW_RESERVE_MAX_IMAGES)` (at most 8) images' worth before it
+  sizes history and tool text, so a small window does not overflow right after the model
+  looks (the F3 review) while high user-configured image limits never starve chat history
+  (Decision 25 Step 4). History never carries tool results, so they leave with the reply
+  (ruling 10).
+- **The caps.** One call may ask for up to `max_images_per_reply` (sized per send in
+  `analyst_tools.tool_specs(..., max_images=...)` without mutating `TOOLS`, and validated by
+  `ViewImagesArgs` via Pydantic validation context; omitting `limit` defaults to
+  `min(VIEW_PER_CALL, max_images_per_reply)`). `_execute` counts the images a
+  reply was sent and passes the rest of `sizing.max_images_per_reply` into `_run_tools`,
+  where each call checks `images_fitting_window` against the prompt grown by earlier calls
+  in the same round (`ToolCtx.images_left`, [tool-loop.md](tool-loop.md) § One turn, several
+  calls). That check reserves `min(max_tokens, 4_000)` (`IMAGE_WINDOW_OUTPUT_RESERVE_MAX`)
+  inside 85% of the window, so a high Max tokens set for reasoning models does not starve
+  image room on 32k contexts. Once a reply has viewed more than the 8 upfront-reserved images
+  on a known window, `effective_tool_turn_chars` also holds remaining tool-result text to
+  what the window leaves (updating after each call in a round alongside image room) so extra
+  images and text lookups share the remaining window cleanly. A sample page larger than what
+  is left shows its first images and says so; a
   call with none left is an error asking the model to answer from what it saw (and naming
   context size, Max tokens, or starting a new chat when the window capped it). Both name the
   window instead when that is what lowered the number (`ToolCtx.images_window_capped`).

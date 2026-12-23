@@ -32,18 +32,20 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-23, branch `feat/analyst-step-3-memory-feedback`)
+## Next session (updated 2026-12-23, after PR #294)
 
 1. **Build decision 25's analyst loop and image-sets plan** ([decision 25](decisions/25-analyst-tool-limits-and-near-duplicates.md);
    plan: [analyst-loop-plan/README.md](analyst-loop-plan/README.md)), 18 steps, about one
-   session and one PR each. Steps 0–2 are on `main`; Step 3 (memory and feedback: pure
-   one-line `[Tools used: ...]` digest in `_history`, stored privacy-safe dropped/adjusted
-   action reasons + `<dataset-data>`-guarded `## Actions in this chat`, and reply-scoped
-   `refs_ceiling` + `invalid_refs`) is open as PR #293 on
-   `feat/analyst-step-3-memory-feedback`. **Next is step 4**
-   (branching from `main` once PR #293 merges): loop limits as settings (six
-   `ThresholdSettings` columns, Settings → Analyst "Tool loop limits" section, per-send
-   `Sizing` + `view_images` limits, and the Steps 2–4 trial re-run).
+   session and one PR each. Steps 0–4 are on `main`; Step 4 (loop limits as settings: six
+   `ThresholdSettings` columns `1..10,000` with local `12/10/16` vs. billed `4/5/8`,
+   per-send `Sizing` and `view_images` limits with upfront 8-image reserve cap,
+   `compare_snapshot` changed-file examples, Settings → Analyst "Tool loop limits",
+   `ContextDialog` readouts, the Steps 2–4 trial sweep, and the follow-up moving tool
+   digests / reply feedback to the top of the next `user` turn while removing literal
+   bracket patterns from `TOOLS_PROMPT`) merged in PR #294. **Next is
+   step 4b** (branching from `main`): move image filter and ordering
+   helpers out of `backend/routers/images.py` into a new image_filters service module with
+   rigorous before/after tests and an import guard.
 2. **Split `docs/dev/gallery/drag-drop.md`, `docs/dev/analyst/action-kinds.md`, or
    `docs/dev/analyst/chat.md` first** when next appending to any of them (`pending-splits.md`).
 3. **M7's Stage 3 stays open in Now**: dense features for prompt-free subject masks
@@ -220,6 +222,9 @@ Each line links the record that holds the full text.
 - Additional low-friction install channels (Pinokio script, Stability Matrix, Docker);
   Windows portable `.zip` and WPF GUI launcher built in Step 4b
   ([details](roadmap-later.md#low-friction-install-pinokio-script-and-additional-channels)).
+- Measure real prompt token counts when viewing images across our trial models
+  (`IMAGE_TOKENS = 1,000` is currently a fixed estimate), raised by the user on 2026-12-23
+  ([details](roadmap-later.md#measure-real-image-token-counts-across-the-trial-models)).
 
 ## Landed
 

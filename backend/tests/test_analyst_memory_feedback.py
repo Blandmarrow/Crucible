@@ -1,8 +1,9 @@
 """Decision 25 Step 3 — Analyst memory and feedback:
 
-1. One-line pure tool-call digest under past replies in `_history` (never carrying
-   arguments; scanning `<dataset-data>` only via strictly anchored `[[image:N]]` /
-   `[[filter:N]]` patterns for `get_image` and `breakdown`; omitted on withheld replies).
+1. One-line pure tool-call digest placed at the top of the next user turn in `_history`
+   (never carrying arguments; scanning `<dataset-data>` only via strictly anchored
+   `[[image:N]]` / `[[filter:N]]` patterns for `get_image` and `breakdown`; omitted on
+   withheld replies and never appended to assistant turns).
 2. Stored privacy-safe reasons for dropped or partially adjusted action lines
    (`dropped_actions`), shown under the reply and passed to the next turn, plus
    `## Actions in this chat` inside `<dataset-data>` with privacy filtering, parent
@@ -25,11 +26,12 @@ from backend.models import (
     Image,
     LookForRun,
 )
-from backend.schemas.chat import PRIVACY_CATEGORIES
+from backend.schemas.chat import PRIVACY_CATEGORIES, ContextMessage
 from backend.services import analyst_actions, analyst_refs, chat_runner
 from backend.services.analyst_context import (
     DATA_CLOSE,
     DATA_OPEN,
+    TOOLS_PROMPT,
     WITHHELD_REPLY,
     _history,
     build_context,
@@ -166,22 +168,41 @@ def test_withheld_reply_gets_no_digest_and_no_crucible_note():
         invalid_refs=["filter:8"],
     )
     reply.tool_calls = [call]
+    followup = ChatMessage(id=3, chat_id="c", seq=2, role="user", content="Go on")
 
-    # When both numbers and captions are on: digest + Crucible note appear.
-    shown, _k, _d, withheld = _history([user, reply], 10_000, ALL_ON)
+    # When both numbers and captions are on: assistant stays clean; digest + Crucible note
+    # prepend to the next user turn.
+    shown, _k, _d, withheld = _history([user, reply, followup], 10_000, ALL_ON)
     assert withheld == 0
-    assert "[Tools used: count_images -> [[filter:1]] (5 images)]" in shown[1].content
-    assert "[Crucible note:" in shown[1].content
-    assert "unknown action" in shown[1].content
-    assert "[[filter:8]]" in shown[1].content
+    assert shown[1].content == "Here are the results."
+    assert "[Tools used:" not in shown[1].content
+    assert "[Crucible note:" not in shown[1].content
+    assert shown[2].role == "user"
+    assert shown[2].content.startswith("[Tools used: count_images -> [[filter:1]] (5 images)]\n[Crucible note:")
+    assert "unknown action" in shown[2].content
+    assert "[[filter:8]]" in shown[2].content
+    assert shown[2].content.endswith("\n\nGo on")
 
-    # When captions is off: reply is withheld with NO digest and NO Crucible note.
+    # When reply is last (e.g. preview before a draft), trailing_notes captures them cleanly.
+    trailing_shown: list[str] = []
+    preview_shown, _k, _d, _w = _history([user, reply], 10_000, ALL_ON, trailing_notes=trailing_shown)
+    assert preview_shown[1].content == "Here are the results."
+    assert len(trailing_shown) == 2
+    assert trailing_shown[0] == "[Tools used: count_images -> [[filter:1]] (5 images)]"
+    assert trailing_shown[1].startswith("[Crucible note:")
+
+    # When captions is off: reply is withheld with NO digest and NO Crucible note on either
+    # the next user turn or trailing_notes.
     no_caps = {**ALL_ON, "captions": False}
-    hidden, _k, _d, withheld = _history([user, reply], 10_000, no_caps)
+    hidden, _k, _d, withheld = _history([user, reply, followup], 10_000, no_caps)
     assert withheld == 1
     assert hidden[1].content == WITHHELD_REPLY
-    assert "[Tools used:" not in hidden[1].content
-    assert "[Crucible note:" not in hidden[1].content
+    assert hidden[2].content == "Go on"
+    assert "[Tools used:" not in hidden[2].content
+    assert "[Crucible note:" not in hidden[2].content
+    trailing_hidden: list[str] = []
+    _history([user, reply], 10_000, no_caps, trailing_notes=trailing_hidden)
+    assert trailing_hidden == []
 
 
 # --- 2. Dropped action lines ----------------------------------------------------------
@@ -221,17 +242,22 @@ def test_dropped_actions_recorded_shown_and_sent_to_next_turn(fake_llm, tmp_path
             chat_data = (await env.client.get(f"{API}/chats/{chat_id}")).json()
             assert chat_data["messages"][-1]["dropped_actions"] == dropped
 
-            # Next turn's request to the model carries the Crucible note with the reasons.
+            # Next turn's request carries the Crucible note at the top of the user turn,
+            # leaving the prior assistant turn clean.
             fake_llm.replies.append(Reply(text="Understood."))
             r2, _ = await _send(env, chat_id, "Why did nothing appear?")
             assert r2.status_code == 200, r2.text
             req_msgs = fake_llm.requests[-1]["json"]["messages"]
             prior_assistant = [m["content"] for m in req_msgs if m["role"] == "assistant"][-1]
-            assert "[Crucible note:" in prior_assistant
-            note_line = prior_assistant.split("[Crucible note:", 1)[1]
+            assert "[Crucible note:" not in prior_assistant
+            assert "[Tools used:" not in prior_assistant
+            next_user = [m["content"] for m in req_msgs if m["role"] == "user"][-1]
+            assert next_user.startswith("[Crucible note:")
+            note_line = next_user.split("\n\n", 1)[0]
             assert "4 action suggestions dropped" in note_line
             assert "unknown action" in note_line
             assert "SECRETLABEL_NEVER_EXIST" not in note_line
+            assert next_user.endswith("\n\nWhy did nothing appear?")
 
     run(scenario())
 
@@ -436,22 +462,34 @@ def test_reply_scoped_ref_ceiling_and_made_up_numbers(fake_llm, tmp_path):
             assert done2["refs_ceiling"] == {"image": 1, "filter": 1}
             assert done2["invalid_refs"] is None
 
-            # Turn 2's first request warned the model about Turn 1's made-up numbers.
+            # Turn 2's first request warned the model about Turn 1's made-up numbers at the
+            # top of Turn 2's user turn (keeping Turn 1's assistant message clean).
             # Requests: [probe_call1, probe_call2, turn1, turn2_round0, turn2_round1]
             turn2_round0 = fake_llm.requests[-2]["json"]["messages"]
             turn1_in_history = [m["content"] for m in turn2_round0 if m["role"] == "assistant"][-1]
-            assert "[Crucible note:" in turn1_in_history
-            assert "[[filter:1]]" in turn1_in_history and "[[image:1]]" in turn1_in_history
+            assert "[Crucible note:" not in turn1_in_history
+            turn2_user = [m["content"] for m in turn2_round0 if m["role"] == "user"][-1]
+            assert turn2_user.startswith("[Crucible note:")
+            assert "[[filter:1]]" in turn2_user and "[[image:1]]" in turn2_user
+            assert turn2_user.endswith("\n\nNow actually check.")
 
-            # Turn 3's request carries Turn 2's tool-call digest and NO Crucible note on Turn 2.
+            # Turn 3's request carries Turn 2's tool-call digest at the top of Turn 3's user
+            # turn (NO Crucible note), keeps Turn 2's assistant message clean, and preserves
+            # Turn 2's prefix byte-for-byte for prompt caching.
             fake_llm.replies.append(Reply(text="Got it."))
             r3, _ = await _send(env, chat_id, "Go on.")
             assert r3.status_code == 200, r3.text
             turn3_msgs = fake_llm.requests[-1]["json"]["messages"]
             turn2_in_history = [m["content"] for m in turn3_msgs if m["role"] == "assistant"][-1]
-            assert "[Tools used:" in turn2_in_history
-            assert "count_images -> [[filter:1]]" in turn2_in_history
+            assert "[Tools used:" not in turn2_in_history
             assert "[Crucible note:" not in turn2_in_history
+            turn3_user = [m["content"] for m in turn3_msgs if m["role"] == "user"][-1]
+            assert turn3_user.startswith("[Tools used:")
+            assert "count_images -> [[filter:1]]" in turn3_user
+            assert "[Crucible note:" not in turn3_user
+            assert turn3_user.endswith("\n\nGo on.")
+            # Prompt-cache prefix stability: u0, a1, u2 (with Turn 1's note) are unchanged.
+            assert turn3_msgs[1:4] == turn2_round0[1:4]
 
             # GET /chats/{id} preserves Turn 1's 0/0 ceiling even after Turn 2 issued 1/1.
             chat = (await env.client.get(f"{API}/chats/{chat_id}")).json()
@@ -867,7 +905,8 @@ def test_partial_invalid_image_numbers_in_suggestions_are_reported_as_adjusted(f
                 }
             ]
 
-            # Next turn's `[Crucible note: ...]` uses "adjusted" wording, not "dropped".
+            # Next turn's `[Crucible note: ...]` uses "adjusted" wording at the top of the
+            # user turn, leaving the prior assistant turn clean.
             fake_llm.replies.append(Reply(text=(
                 "Creating group.\n\n"
                 "```crucible-content-groups\n"
@@ -877,7 +916,11 @@ def test_partial_invalid_image_numbers_in_suggestions_are_reported_as_adjusted(f
             _r2, events2 = await _send(env, chat_id, "Make group")
             req_msgs = fake_llm.requests[-1]["json"]["messages"]
             prior = [m["content"] for m in req_msgs if m["role"] == "assistant"][-1]
-            assert "[Crucible note: 1 action suggestion adjusted (some image numbers were not issued by this chat).]" in prior
+            assert "[Crucible note:" not in prior
+            next_user = [m["content"] for m in req_msgs if m["role"] == "user"][-1]
+            assert next_user.startswith(
+                "[Crucible note: 1 action suggestion adjusted (some image numbers were not issued by this chat).]\n\n"
+            )
 
             # 2) Content-group `examples:` partial unissued image ref also reports `partial: True`.
             done2 = events2[-1][1]
@@ -908,5 +951,122 @@ def test_partial_invalid_image_numbers_in_suggestions_are_reported_as_adjusted(f
                     "partial": True,
                 }
             ]
+
+    run(scenario())
+
+
+# --- 6. Step 4 follow-up: user-turn digest placement & prompt safeguards --------------
+
+
+def test_tools_prompt_omits_literal_bracket_markers():
+    """Pink-elephant safeguard: TOOLS_PROMPT must not spell out `[Tools used: ...]` or
+    `[Crucible note: ...]`, which nudged models to echo them even on turn 1."""
+    assert "[Tools used:" not in TOOLS_PROMPT
+    assert "[Crucible note:" not in TOOLS_PROMPT
+
+
+def test_history_user_turn_notes_edge_cases():
+    """Verify consecutive user/assistant turns and trimmed replies in `_history`."""
+    call1 = ChatToolCall(
+        message_id=2, round=0, call_id="c1", name="list_snapshots",
+        arguments="{}", status="ok",
+        result_text="Result of list_snapshots\n- 2 snapshots in all across 1 branch; the newest 2, newest first.",
+        categories=["numbers"], chars=70,
+    )
+    call2 = ChatToolCall(
+        message_id=3, round=0, call_id="c2", name="count_images",
+        arguments="{}", status="ok",
+        result_text="Result of count_images\n- 4 images match [[filter:1]].",
+        categories=["numbers"], chars=50,
+    )
+
+    # 1) Consecutive user turns (failed reply skipped): notes appear once at top of merged user turn.
+    u0 = ChatMessage(id=1, chat_id="c", seq=0, role="user", content="First")
+    a1 = ChatMessage(
+        id=2, chat_id="c", seq=1, role="assistant", content="Checked.", status="complete",
+        context_manifest={"categories": {"numbers": {"sent": True}}},
+    )
+    a1.tool_calls = [call1]
+    u2 = ChatMessage(id=3, chat_id="c", seq=2, role="user", content="Second")
+    err = ChatMessage(id=4, chat_id="c", seq=3, role="assistant", content="boom", status="error")
+    u3 = ChatMessage(id=5, chat_id="c", seq=4, role="user", content="Retry")
+    out, _k, _d, _w = _history([u0, a1, u2, err, u3], 10_000, ALL_ON)
+    assert [m.role for m in out] == ["user", "assistant", "user"]
+    assert out[1].content == "Checked."
+    assert out[2].content == "[Tools used: list_snapshots (2 snapshots)]\n\nSecond\n\nRetry"
+
+    # 2) Consecutive assistant turns: non-withheld notes accumulate in order; withheld adds nothing.
+    a_extra = ChatMessage(
+        id=6, chat_id="c", seq=2, role="assistant", content="More.", status="complete",
+        context_manifest={"categories": {"numbers": {"sent": True}, "captions": {"sent": True}}},
+        dropped_actions=[{"action": None, "reason": "unknown action"}],
+    )
+    a_extra.tool_calls = [call2]
+    u_after = ChatMessage(id=7, chat_id="c", seq=3, role="user", content="Next")
+    out_both, _k, _d, _w = _history([u0, a1, a_extra, u_after], 10_000, ALL_ON)
+    assert out_both[1].content == "Checked.\n\nMore."
+    assert out_both[2].content.startswith(
+        "[Tools used: list_snapshots (2 snapshots)]\n"
+        "[Tools used: count_images -> [[filter:1]] (4 images)]\n"
+        "[Crucible note: 1 action suggestion dropped (unknown action).]\n\nNext"
+    )
+    out_withheld, _k, _d, withheld = _history([u0, a1, a_extra, u_after], 10_000, {**ALL_ON, "captions": False})
+    assert withheld == 1
+    assert out_withheld[2].content == "[Tools used: list_snapshots (2 snapshots)]\n\nNext"
+
+    # 3) Trimmed assistant reply: when budget drops [u0, a1], u2 opens clean without a1's notes.
+    u2_clean = ChatMessage(id=8, chat_id="c", seq=2, role="user", content="Fresh start")
+    out_trim, kept, dropped, _w = _history([u0, a1, u2_clean], 30, ALL_ON, floor=1)
+    assert (kept, dropped) == (1, 2)
+    assert out_trim == [ContextMessage(role="user", content="Fresh start")]
+
+
+def test_preview_and_send_match_with_tool_digest_and_feedback(fake_llm, tmp_path):
+    """Preview with a draft (including an attachment) must match the live send byte-for-byte
+    when the prior assistant reply has both a tool digest and a Crucible note."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds, prov, chat_id = await _setup(env)
+            r_probe = await env.client.post(f"{API}/providers/{prov['id']}/probe-tools", json={})
+            assert r_probe.status_code == 200 and r_probe.json()["ok"] is True
+
+            # Turn 1 uses a tool and emits a dropped action line.
+            fake_llm.replies.append(Reply(
+                text="",
+                tool_calls=[ToolCall("count_images", json.dumps({"filter": {"captioned": False}}))],
+                finish_reason="tool_calls",
+            ))
+            fake_llm.replies.append(Reply(text=(
+                "Checked.\n\n```crucible-actions\nset license: research-only\n```"
+            )))
+            r1, _ = await _send(env, chat_id, "Check uncaptioned.")
+            assert r1.status_code == 200, r1.text
+
+            # Preview with empty draft ends cleanly at the assistant reply (no synthetic user msg).
+            empty_prev = (await env.client.post(f"{API}/chats/{chat_id}/preview-context", json={})).json()
+            assert empty_prev["messages"][-1]["role"] == "assistant"
+            assert "[Tools used:" not in empty_prev["messages"][-1]["content"]
+            assert "[Crucible note:" not in empty_prev["messages"][-1]["content"]
+
+            # Preview with non-empty draft matches the live send's request messages byte-for-byte.
+            draft_text = "Go on with the next step."
+            prev = (await env.client.post(
+                f"{API}/chats/{chat_id}/preview-context",
+                json={"draft": draft_text},
+            )).json()
+            assert prev["messages"][-1]["role"] == "user"
+            assert prev["messages"][-1]["content"].startswith("[Tools used:")
+            assert "[Crucible note:" in prev["messages"][-1]["content"]
+            assert prev["messages"][-1]["content"].endswith(f"\n\n{draft_text}")
+
+            fake_llm.replies.append(Reply(text="Continuing."))
+            r2, _ = await _send(env, chat_id, draft_text)
+            assert r2.status_code == 200, r2.text
+            sent_msgs = fake_llm.requests[-1]["json"]["messages"]
+            assert [
+                {"role": m["role"], "content": m["content"]} for m in prev["messages"]
+            ] == sent_msgs
+            chat_data = (await env.client.get(f"{API}/chats/{chat_id}")).json()
+            assert chat_data["messages"][-1]["context_manifest"]["total_chars"] == prev["manifest"]["total_chars"]
 
     run(scenario())

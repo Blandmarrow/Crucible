@@ -146,7 +146,7 @@ export default function ContextDialog({ chat, preview, loading, busy, provider, 
                     <span style={{ display: "block", fontSize: 11.5, color: "var(--fg-mute)", marginTop: 2 }} data-testid="context-images">
                       {imagesStatus(preview.images)}
                       {preview.images.sendable && preview.manifest.tools_offered?.includes("view_images")
-                        ? ` The analyst can ask to see up to ${preview.images.view_per_call} images at a time, ${preview.images.view_per_reply} per reply.`
+                        ? ` The analyst can ask to see up to ${preview.images.view_per_reply.toLocaleString()} image${preview.images.view_per_reply === 1 ? "" : "s"} per reply.`
                         : ""}
                     </span>
                   )}
@@ -168,6 +168,18 @@ export default function ContextDialog({ chat, preview, loading, busy, provider, 
             <>
               Enabled tools: <span className="mono">{preview.manifest.tools_offered.join(", ")}</span>. Tool
               results follow the privacy checkboxes above and appear under each reply.
+              {preview.manifest.max_tool_rounds != null && preview.manifest.max_calls_per_round != null && (
+                <>
+                  {" "}Up to {preview.manifest.max_tool_rounds.toLocaleString()} step
+                  {preview.manifest.max_tool_rounds === 1 ? "" : "s"},{" "}
+                  {preview.manifest.max_calls_per_round.toLocaleString()} call
+                  {preview.manifest.max_calls_per_round === 1 ? "" : "s"} per step
+                  {preview.manifest.tool_turn_chars != null
+                    ? `, and about ${Math.round(preview.manifest.tool_turn_chars / 4).toLocaleString()} tokens (${preview.manifest.tool_turn_chars.toLocaleString()} chars) of tool results`
+                    : ""}{" "}
+                  per reply (Settings → Analyst).
+                </>
+              )}
             </>
           ) : (
             "No tools enabled. Either this model has not passed the tool check below, or the checkboxes above block all tools."

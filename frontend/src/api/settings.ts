@@ -29,6 +29,13 @@ export interface Thresholds {
    *  (6,000-4,000,000). Settings shows them in tokens, characters ÷ 4. */
   analyst_billed_history_chars: number;
   analyst_local_history_chars: number;
+  /** Tool-loop limits per reply (1–10,000), separate for local/free and billed providers. */
+  analyst_local_max_tool_rounds: number;
+  analyst_local_max_calls_per_round: number;
+  analyst_local_max_images_per_reply: number;
+  analyst_billed_max_tool_rounds: number;
+  analyst_billed_max_calls_per_round: number;
+  analyst_billed_max_images_per_reply: number;
   /** Whether an analyst action takes a snapshot before it runs. Deleting duplicates
    *  always takes one. */
   analyst_snapshot_before_action: boolean;

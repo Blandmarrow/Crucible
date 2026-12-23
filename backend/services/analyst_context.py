@@ -116,6 +116,17 @@ LOCAL_HISTORY_DEFAULT_CHARS = 96_000
 BILLED_HISTORY_DEFAULT_CHARS = 24_000
 HISTORY_SETTING_MIN_CHARS = 6_000
 HISTORY_SETTING_MAX_CHARS = 4_000_000
+# Tool-loop limits per reply (Decision 25 Step 4): bounds 1 to 10,000, separate defaults
+# for local/free providers (12 steps, 10 calls/step, 16 images/reply) and billed
+# providers (4, 5, 8 — unchanged).
+TOOL_LOOP_LIMIT_MIN = 1
+TOOL_LOOP_LIMIT_MAX = 10_000
+LOCAL_MAX_TOOL_ROUNDS = 12
+LOCAL_MAX_CALLS_PER_ROUND = 10
+LOCAL_MAX_IMAGES_PER_REPLY = 16
+BILLED_MAX_TOOL_ROUNDS = 4
+BILLED_MAX_CALLS_PER_ROUND = 5
+BILLED_MAX_IMAGES_PER_REPLY = 8
 # However small the room, a tool turn and a tool result keep this much, and history its
 # newest messages: the new question and the two exchanges before it.
 TOOL_TURN_MIN_CHARS = 6_000
@@ -170,11 +181,10 @@ numbers, written [[image:12]] and [[filter:3]]. They keep their numbers for the 
 chat. Write them exactly like that in your reply: Crucible shows an image as a thumbnail \
 that opens it, and a filter as a link that opens its images in the gallery. Use only \
 numbers this chat gave you; never make one up. \
-Earlier tool results are not repeated in the chat's history, but each earlier reply that \
-used tools ends with a [Tools used: ...] line listing what it ran and the filter numbers \
-and counts it got back. Do not copy [Tools used: ...] or [Crucible note: ...] lines into \
-your reply. Numbers from earlier turns still mean the same image or filter: use them, or \
-call a tool again only if you need data you do not already have.
+Earlier tool results are not repeated in the chat's history; instead, a short summary of \
+the tools used and any filter numbers or counts they returned appears at the top of the \
+next user message. Numbers from earlier turns still mean the same image or filter: use \
+them, or call a tool again only if you need data you do not already have.
 
 For finding visual subsets, use search_visual for a fast, approximate CLIP search over \
 stored vectors (optionally narrowed with filter_number) and check top and borderline hits \
@@ -289,7 +299,8 @@ class ContextBuild:
 
 @dataclass(frozen=True)
 class Sizing:
-    """How much one send may carry, in characters (follow-up batch A)."""
+    """How much one send may carry, in characters (follow-up batch A), plus its resolved
+    tool-loop limits (Decision 25 Step 4)."""
 
     history_chars: int
     tool_turn_chars: int
@@ -297,16 +308,48 @@ class Sizing:
     # "default" (the window is unknown), "window", or which cap held it: "billed cap" or
     # "local ceiling".
     source: str
+    max_tool_rounds: int = BILLED_MAX_TOOL_ROUNDS
+    max_calls_per_round: int = BILLED_MAX_CALLS_PER_ROUND
+    max_images_per_reply: int = BILLED_MAX_IMAGES_PER_REPLY
 
 
-def default_sizing() -> Sizing:
+def resolve_loop_limits(thresholds, *, billed: bool) -> tuple[int, int, int]:
+    """`(max_tool_rounds, max_calls_per_round, max_images_per_reply)` for one send,
+    from `ThresholdSettings`."""
+    if billed:
+        return (
+            int(thresholds.analyst_billed_max_tool_rounds),
+            int(thresholds.analyst_billed_max_calls_per_round),
+            int(thresholds.analyst_billed_max_images_per_reply),
+        )
+    return (
+        int(thresholds.analyst_local_max_tool_rounds),
+        int(thresholds.analyst_local_max_calls_per_round),
+        int(thresholds.analyst_local_max_images_per_reply),
+    )
+
+
+def default_sizing(
+    *,
+    max_tool_rounds: int = BILLED_MAX_TOOL_ROUNDS,
+    max_calls_per_round: int = BILLED_MAX_CALLS_PER_ROUND,
+    max_images_per_reply: int = BILLED_MAX_IMAGES_PER_REPLY,
+) -> Sizing:
     """Read at call time, so a test that patches a constant changes the default."""
-    return Sizing(HISTORY_MAX_CHARS, TOOL_TURN_MAX_CHARS, TOOL_RESULT_MAX_CHARS, "default")
+    return Sizing(
+        HISTORY_MAX_CHARS, TOOL_TURN_MAX_CHARS, TOOL_RESULT_MAX_CHARS, "default",
+        max_tool_rounds=max_tool_rounds,
+        max_calls_per_round=max_calls_per_round,
+        max_images_per_reply=max_images_per_reply,
+    )
 
 
 def size_budgets(
     window: int | None, *, fixed_chars: int, max_tokens: int, tools_offered: bool,
     billed: bool, billed_cap: int, local_cap: int,
+    max_tool_rounds: int = BILLED_MAX_TOOL_ROUNDS,
+    max_calls_per_round: int = BILLED_MAX_CALLS_PER_ROUND,
+    max_images_per_reply: int = BILLED_MAX_IMAGES_PER_REPLY,
 ) -> Sizing:
     """History, and with tools a turn's tool results, get the room `USABLE_WINDOW_SHARE`
     of the window leaves once the system prompt and context (`fixed_chars`, the tool
@@ -318,12 +361,17 @@ def size_budgets(
     With the window unknown, a free provider keeps the fixed sizes, and a billed one takes
     `billed_cap` for both: most remote APIs report no window, and the setting is how the
     user sizes what they pay for."""
+    limits = dict(
+        max_tool_rounds=max_tool_rounds,
+        max_calls_per_round=max_calls_per_round,
+        max_images_per_reply=max_images_per_reply,
+    )
     if not window or window <= 0:
         if not billed:
-            return default_sizing()
+            return default_sizing(**limits)
         if not tools_offered:
-            return Sizing(billed_cap, TOOL_TURN_MAX_CHARS, TOOL_RESULT_MAX_CHARS, "billed cap")
-        return Sizing(billed_cap, billed_cap, max(billed_cap // 4, TOOL_RESULT_MIN_CHARS), "billed cap")
+            return Sizing(billed_cap, TOOL_TURN_MAX_CHARS, TOOL_RESULT_MAX_CHARS, "billed cap", **limits)
+        return Sizing(billed_cap, billed_cap, max(billed_cap // 4, TOOL_RESULT_MIN_CHARS), "billed cap", **limits)
     room_tokens = int(window * USABLE_WINDOW_SHARE) - math.ceil(fixed_chars / CHARS_PER_TOKEN) - int(max_tokens)
     room = max(0, room_tokens * CHARS_PER_TOKEN)
     cap = billed_cap if billed else local_cap
@@ -332,7 +380,7 @@ def size_budgets(
     turn = max(min(share, cap), TOOL_TURN_MIN_CHARS) if tools_offered else TOOL_TURN_MAX_CHARS
     result = max(turn // 4, TOOL_RESULT_MIN_CHARS) if tools_offered else TOOL_RESULT_MAX_CHARS
     source = "window" if share <= cap else ("billed cap" if billed else "local ceiling")
-    return Sizing(history, turn, result, source)
+    return Sizing(history, turn, result, source, **limits)
 
 
 @dataclass
@@ -1216,7 +1264,7 @@ def render_tool_result(
 
 # --- History -----------------------------------------------------------------------
 
-# Cap the one-line tool-call digest added under a past reply in `_history` (Decision 25 Step 3).
+# Cap the one-line tool-call digest prepended to the next user turn in `_history` (Decision 25 Step 3).
 TOOL_DIGEST_MAX_CHARS = 600
 _DIGEST_FILTER_RE = re.compile(r"\[\[filter:(\d{1,7})\]\]")
 _DIGEST_COUNT_RE = re.compile(r"^- (\d+)\s+images?\s+match\s+\[\[filter:(\d{1,7})\]\]\.", re.MULTILINE)
@@ -1400,9 +1448,10 @@ def format_tool_digest(tool_calls: list[ChatToolCall] | None) -> str | None:
 
 
 def _format_reply_feedback(m: ChatMessage) -> str | None:
-    """One-line note under a past reply in `_history` naming any action lines Crucible
-    dropped or adjusted and any unissued ref numbers the reply cited (Decision 25 Step 3).
-    Pure function of stored post-reply columns; omitted on withheld replies."""
+    """One-line note placed at the top of the next user turn in `_history` naming any
+    action lines Crucible dropped or adjusted and any unissued ref numbers the reply cited
+    (Decision 25 Step 3). Pure function of stored post-reply columns; omitted on withheld
+    replies."""
     notes: list[str] = []
     dropped = m.dropped_actions if isinstance(m.dropped_actions, list) else []
     if dropped:
@@ -1475,6 +1524,7 @@ def _step_start(usable: list[ChatMessage], lo: int, step: int) -> int:
 def _history(
     messages: list[ChatMessage], budget: int, privacy: dict[str, bool], floor: int = HISTORY_FLOOR_MESSAGES,
     lines: dict[int, str] | None = None, carried: set[str] | None = None, step: int = 0,
+    trailing_notes: list[str] | None = None,
 ) -> tuple[list[ContextMessage], int, int, int]:
     """The conversation, newest first within `budget` characters, the newest `floor`
     usable messages whatever their size, then put back in order with same-role
@@ -1501,6 +1551,11 @@ def _history(
     Returns (messages, kept, dropped, withheld). `carried`, when given, is filled with
     the categories of every reply that went out as written (`_sent_then`), for the new
     reply's manifest: an argument, not a fifth value, so no caller's unpacking changes.
+    Each kept, non-withheld assistant reply's tool digest (`format_tool_digest`) and reply
+    feedback (`_format_reply_feedback`) are prepended to the top of the next `user` turn
+    rather than appended to the `assistant` turn (so models do not mimic them in their own
+    output). When `kept` ends on an assistant turn and `trailing_notes` is given, any
+    unconsumed notes are appended to it for `build_context` to prepend onto `draft`.
     """
     now_off = {c for c, on in privacy.items() if not on}
     # Clean leaked raw tool-call blocks from stored assistant rows before the "has content"
@@ -1518,27 +1573,36 @@ def _history(
     ]
     withheld_ids = {id(m) for m in usable if m.role == "assistant" and _sent_then(m) & now_off}
 
+    notes_by_id: dict[int, list[str]] = {}
+
+    def notes_of(m: ChatMessage) -> list[str]:
+        key = id(m)
+        if key not in notes_by_id:
+            if m.role != "assistant" or key in withheld_ids:
+                notes_by_id[key] = []
+            else:
+                notes: list[str] = []
+                digest = format_tool_digest(getattr(m, "tool_calls", None))
+                if digest:
+                    notes.append(digest)
+                feedback = _format_reply_feedback(m)
+                if feedback:
+                    notes.append(feedback)
+                notes_by_id[key] = notes
+        return notes_by_id[key]
+
     def text_of(m: ChatMessage) -> str:
         if id(m) in withheld_ids:
             return WITHHELD_REPLY
         body = clean_content(m)
-        extras: list[str] = []
-        if m.role == "assistant":
-            digest = format_tool_digest(getattr(m, "tool_calls", None))
-            if digest:
-                extras.append(digest)
-            feedback = _format_reply_feedback(m)
-            if feedback:
-                extras.append(feedback)
         line = (lines or {}).get(m.id)
-        if line:
-            extras.append(line)
-        return body + "\n\n" + "\n".join(extras) if extras else body
+        return body + "\n\n" + line if line else body
 
     kept: list[ChatMessage] = []
     used = 0
     for m in reversed(usable):
-        size = len(text_of(m))
+        notes = notes_of(m)
+        size = len(text_of(m)) + (len("\n".join(notes)) + 2 if notes else 0)
         if used + size > budget and len(kept) >= max(floor, 1):
             break
         kept.append(m)
@@ -1555,12 +1619,20 @@ def _history(
     while kept and kept[0].role == "assistant":
         kept.pop(0)
     out: list[ContextMessage] = []
+    pending_notes: list[str] = []
     for m in kept:
         text = text_of(m)
+        if m.role == "assistant":
+            pending_notes.extend(notes_of(m))
+        elif pending_notes:
+            text = "\n".join(pending_notes) + "\n\n" + text
+            pending_notes.clear()
         if out and out[-1].role == m.role:
             out[-1] = ContextMessage(role=m.role, content=out[-1].content + "\n\n" + text)
         else:
             out.append(ContextMessage(role=m.role, content=text))
+    if trailing_notes is not None and pending_notes:
+        trailing_notes.extend(pending_notes)
     withheld = sum(1 for m in kept if id(m) in withheld_ids)
     if carried is not None:
         for m in kept:
@@ -1827,10 +1899,17 @@ async def build_context(
     from backend.services.analyst_images import image_gate
 
     model = chat.model or (provider.default_model if provider is not None else "")
+    billed = provider is None or provider_is_billed(provider)
+    max_rounds, max_calls, max_images = resolve_loop_limits(thresholds, billed=billed)
+    loop_limits = dict(
+        max_tool_rounds=max_rounds,
+        max_calls_per_round=max_calls,
+        max_images_per_reply=max_images,
+    )
     # The image gates, read once: they decide the attachments' pixels and whether
     # `view_images` is offered (batch F3, ruling 6).
     gate = image_gate(provider, model, privacy)
-    tools = (analyst_tools.tool_specs(privacy, vision=gate is None)
+    tools = (analyst_tools.tool_specs(privacy, vision=gate is None, max_images=max_images)
              if provider is not None and tools_ok(provider, model) else [])
     can_view = any(t["function"]["name"] == "view_images" for t in tools)
 
@@ -1869,18 +1948,21 @@ async def build_context(
     if draft_filter_line:
         draft_line = f"{draft_line}\n{draft_filter_line}" if draft_line else draft_filter_line
     if provider is None:
-        sizing = default_sizing()
+        sizing = default_sizing(**loop_limits)
         step_basis = sizing.history_chars
     else:
-        from backend.services.analyst_images import IMAGE_CHARS, VIEW_PER_REPLY
+        from backend.services.analyst_images import IMAGE_CHARS, VIEW_RESERVE_MAX_IMAGES
 
         # Room for the images `view_images` may add during the reply, which stay for its
-        # later rounds (the F3 review): history and tool text are sized around them.
-        viewable = VIEW_PER_REPLY if can_view else 0
+        # later rounds (the F3 review): history and tool text are sized around them, capped
+        # at `VIEW_RESERVE_MAX_IMAGES` (8) up front so high user limits never starve history
+        # (Decision 25 Step 4; runtime `images_fitting_window` caps further images per round).
+        viewable = min(max_images, VIEW_RESERVE_MAX_IMAGES) if can_view else 0
         steady = len(system) + (len(json.dumps(tools)) if tools else 0) + viewable * IMAGE_CHARS
         sized = dict(
-            max_tokens=provider.max_tokens, tools_offered=bool(tools), billed=provider_is_billed(provider),
+            max_tokens=provider.max_tokens, tools_offered=bool(tools), billed=billed,
             billed_cap=thresholds.analyst_billed_history_chars, local_cap=thresholds.analyst_local_history_chars,
+            **loop_limits,
         )
         sizing = size_budgets(window, fixed_chars=steady + len(pixels) * IMAGE_CHARS, **sized)
         # The history's step is sized without this send's attached images. They take room
@@ -1895,12 +1977,13 @@ async def build_context(
         draft = draft + "\n\n" + draft_line if draft.strip() else draft_line
     pending = bool(draft.strip())
     carried: set[str] = set()
+    trailing_notes: list[str] = []
     # The step comes from the whole budget, not from what the draft leaves of it, so the
     # preview's blocks are the send's; and not from what attached images leave of it.
     history, kept, dropped, withheld = _history(
         history_rows, sizing.history_chars - (len(draft) if pending else 0), privacy,
         floor=HISTORY_FLOOR_MESSAGES - (1 if pending else 0), lines=lines, carried=carried,
-        step=int(step_basis * HISTORY_STEP_SHARE),
+        step=int(step_basis * HISTORY_STEP_SHARE), trailing_notes=trailing_notes,
     )
     # Record the source replies' categories for any echoed past-action arguments or
     # look-for phrases so transitive withholding still fires even after the originating
@@ -1911,7 +1994,8 @@ async def build_context(
         if messages[-1].role == "user":
             messages[-1] = ContextMessage(role="user", content=messages[-1].content + "\n\n" + draft)
         else:
-            messages.append(ContextMessage(role="user", content=draft))
+            draft_text = "\n".join(trailing_notes) + "\n\n" + draft if trailing_notes else draft
+            messages.append(ContextMessage(role="user", content=draft_text))
     # The images whose pixels go ride on the newest user message, where the pending ones
     # are: its text, then each image under its number, so the model can tell them apart.
     if pixels and messages[-1].role == "user":
@@ -1952,6 +2036,9 @@ async def build_context(
         history_budget_chars=sizing.history_chars,
         tool_turn_chars=sizing.tool_turn_chars if tools else None,
         tool_result_chars=sizing.tool_result_chars if tools else None,
+        max_tool_rounds=sizing.max_tool_rounds if tools else None,
+        max_calls_per_round=sizing.max_calls_per_round if tools else None,
+        max_images_per_reply=sizing.max_images_per_reply if can_view else None,
         sizing=sizing.source,
         note_numbers=note_numbers,
         field_values=_field_values(ds, privacy),

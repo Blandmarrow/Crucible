@@ -13,7 +13,6 @@ from PIL import Image as PilImage
 from sqlalchemy import select
 
 from backend.models import Chat, ChatMessage, ChatToolCall, Image
-from backend.services import analyst_images
 from backend.services.analyst_context import WITHHELD_REPLY
 from backend.tests.conftest import API, api_env, png_bytes, run, upload_image
 from backend.tests.fake_llm import Reply, ToolCall
@@ -145,6 +144,11 @@ def test_eight_per_reply_and_kept_for_later_rounds(fake_llm, tmp_path):
     async def scenario():
         async with api_env(tmp_path) as env:
             _ds, _p, chat_id, _ids = await _setup(env, images=12)
+            r = await env.client.patch(
+                f"{API}/settings/thresholds",
+                json={"analyst_local_max_images_per_reply": 8},
+            )
+            assert r.status_code == 200, r.text
             fake_llm.replies.extend([_call("view_images"), _call("view_images", '{"page": 2}'),
                                      _call("view_images", '{"page": 3}')])
             final = (await _send(env, chat_id))[-1][1]
@@ -155,6 +159,50 @@ def test_eight_per_reply_and_kept_for_later_rounds(fake_llm, tmp_path):
             requests = _chat_requests(fake_llm)
             # Each round's request still carries the images earlier rounds were shown.
             assert [len(_image_parts(r)) for r in requests] == [0, 4, 8, 8]
+
+    run(scenario())
+
+
+def test_single_call_uses_remaining_budget_and_follows_settings(fake_llm, tmp_path):
+    """Decision 25 Step 4: one `view_images` call can request up to the reply's remaining
+    image budget (local default 16), and lowering the setting tightens both schema and cap."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            _ds, _p, chat_id, _ids = await _setup(env, images=12)
+            # One call requests 10 images (past the old hardcoded 4 per call), and a second
+            # asks for 4 more -> 10 + 2 = 12 images (all images in the dataset fit inside 16).
+            fake_llm.replies.extend([
+                _call("view_images", '{"limit": 10}'),
+                _call("view_images", '{"limit": 10, "page": 2}'),
+            ])
+            final = (await _send(env, chat_id))[-1][1]
+            assert final["status"] == "complete", final
+            calls = await _calls(env)
+            assert [len(c.images or []) for c in calls] == [10, 2]
+            # The schema offered to a local provider advertises max 16.
+            first_req = _chat_requests(fake_llm)[0]
+            view_spec = next(t for t in first_req["tools"] if t["function"]["name"] == "view_images")
+            assert view_spec["function"]["parameters"]["properties"]["limit"]["maximum"] == 16
+            assert view_spec["function"]["parameters"]["properties"]["images"]["maxItems"] == 16
+
+            # Lowering the local setting to 2 tightens schema, default `limit`, and rejection.
+            r = await env.client.patch(
+                f"{API}/settings/thresholds",
+                json={"analyst_local_max_images_per_reply": 2},
+            )
+            assert r.status_code == 200, r.text
+            before_calls = len(await _calls(env))
+            fake_llm.replies.extend([
+                _call("view_images", '{"limit": 3}'),  # refused by per-send cap of 2
+                _call("view_images"),                  # omitted limit defaults to min(4, 2) = 2
+                _call("view_images", '{"page": 2}'),   # 0 remaining -> cap error naming 2
+            ])
+            final2 = (await _send(env, chat_id, "Check with cap 2"))[-1][1]
+            assert final2["status"] == "complete", final2
+            c_bad, c_ok, c_over = (await _calls(env))[before_calls:]
+            assert c_bad.status == "error" and "less than or equal to 2" in c_bad.result_text
+            assert c_ok.status == "ok" and len(c_ok.images or []) == 2
+            assert c_over.status == "error" and "already been shown 2 images" in c_over.result_text
 
     run(scenario())
 
@@ -230,14 +278,25 @@ def test_an_earlier_attachment_says_the_model_can_look_again(fake_llm, tmp_path)
 
 
 def test_the_preview_states_the_caps(fake_llm, tmp_path):
-    """The page reads `view_images`' caps from the preview, never a copy of its own."""
+    """The page reads `view_images`' caps from the preview, following local/billed settings."""
     async def scenario():
         async with api_env(tmp_path) as env:
-            _ds, _p, chat_id, _ids = await _setup(env, images=1)
+            _ds, prov, chat_id, _ids = await _setup(env, images=1)
             r = await env.client.post(f"{API}/chats/{chat_id}/preview-context", json={"draft": "hi"})
             images = r.json()["images"]
             assert images["sendable"] is True
-            assert (images["view_per_call"], images["view_per_reply"]) == (
-                analyst_images.VIEW_PER_CALL, analyst_images.VIEW_PER_REPLY) == (4, 8)
+            assert (images["view_per_call"], images["view_per_reply"]) == (16, 16)
+
+            # Updating the local setting updates the preview immediately.
+            assert (await env.client.patch(
+                f"{API}/settings/thresholds", json={"analyst_local_max_images_per_reply": 25},
+            )).status_code == 200
+            r2 = await env.client.post(f"{API}/chats/{chat_id}/preview-context", json={"draft": "hi"})
+            assert (r2.json()["images"]["view_per_call"], r2.json()["images"]["view_per_reply"]) == (25, 25)
+
+            # A billed provider uses the billed default (8), untouched by local settings.
+            assert (await env.client.patch(f"{API}/providers/{prov['id']}", json={"billed": True})).status_code == 200
+            r3 = await env.client.post(f"{API}/chats/{chat_id}/preview-context", json={"draft": "hi"})
+            assert (r3.json()["images"]["view_per_call"], r3.json()["images"]["view_per_reply"]) == (8, 8)
 
     run(scenario())

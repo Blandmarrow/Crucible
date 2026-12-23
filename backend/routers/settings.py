@@ -10,9 +10,17 @@ from backend.models.threshold_settings import ThresholdSettings
 from backend.schemas.openai_provider import MAX_CONCURRENT_REQUESTS
 from backend.services.analyst_context import (
     BILLED_HISTORY_DEFAULT_CHARS,
+    BILLED_MAX_CALLS_PER_ROUND,
+    BILLED_MAX_IMAGES_PER_REPLY,
+    BILLED_MAX_TOOL_ROUNDS,
     HISTORY_SETTING_MAX_CHARS,
     HISTORY_SETTING_MIN_CHARS,
     LOCAL_HISTORY_DEFAULT_CHARS,
+    LOCAL_MAX_CALLS_PER_ROUND,
+    LOCAL_MAX_IMAGES_PER_REPLY,
+    LOCAL_MAX_TOOL_ROUNDS,
+    TOOL_LOOP_LIMIT_MAX,
+    TOOL_LOOP_LIMIT_MIN,
 )
 from backend.schemas import mask_secret
 from backend.services.notes_service import (
@@ -56,6 +64,12 @@ class ThresholdsOut(BaseModel):
     analyst_app_notes_chars: int = APP_NOTES_CAP_CHARS
     analyst_billed_history_chars: int = BILLED_HISTORY_DEFAULT_CHARS
     analyst_local_history_chars: int = LOCAL_HISTORY_DEFAULT_CHARS
+    analyst_local_max_tool_rounds: int = LOCAL_MAX_TOOL_ROUNDS
+    analyst_local_max_calls_per_round: int = LOCAL_MAX_CALLS_PER_ROUND
+    analyst_local_max_images_per_reply: int = LOCAL_MAX_IMAGES_PER_REPLY
+    analyst_billed_max_tool_rounds: int = BILLED_MAX_TOOL_ROUNDS
+    analyst_billed_max_calls_per_round: int = BILLED_MAX_CALLS_PER_ROUND
+    analyst_billed_max_images_per_reply: int = BILLED_MAX_IMAGES_PER_REPLY
     analyst_snapshot_before_action: bool = True
     clip_text_on_cpu: bool = False
 
@@ -90,6 +104,19 @@ class ThresholdsUpdate(BaseModel):
         default=None, ge=HISTORY_SETTING_MIN_CHARS, le=HISTORY_SETTING_MAX_CHARS)
     analyst_local_history_chars: int | None = Field(
         default=None, ge=HISTORY_SETTING_MIN_CHARS, le=HISTORY_SETTING_MAX_CHARS)
+    # Tool-loop limits per reply (Decision 25 Step 4), separate for local/free and billed.
+    analyst_local_max_tool_rounds: int | None = Field(
+        default=None, ge=TOOL_LOOP_LIMIT_MIN, le=TOOL_LOOP_LIMIT_MAX)
+    analyst_local_max_calls_per_round: int | None = Field(
+        default=None, ge=TOOL_LOOP_LIMIT_MIN, le=TOOL_LOOP_LIMIT_MAX)
+    analyst_local_max_images_per_reply: int | None = Field(
+        default=None, ge=TOOL_LOOP_LIMIT_MIN, le=TOOL_LOOP_LIMIT_MAX)
+    analyst_billed_max_tool_rounds: int | None = Field(
+        default=None, ge=TOOL_LOOP_LIMIT_MIN, le=TOOL_LOOP_LIMIT_MAX)
+    analyst_billed_max_calls_per_round: int | None = Field(
+        default=None, ge=TOOL_LOOP_LIMIT_MIN, le=TOOL_LOOP_LIMIT_MAX)
+    analyst_billed_max_images_per_reply: int | None = Field(
+        default=None, ge=TOOL_LOOP_LIMIT_MIN, le=TOOL_LOOP_LIMIT_MAX)
     # Whether an analyst action takes a snapshot first (analyst_actions._snapshot_plan).
     analyst_snapshot_before_action: bool | None = Field(default=None)
     # Opt-in CPU CLIP text encoding (Decision 24, backend/ml/clip_text.py).

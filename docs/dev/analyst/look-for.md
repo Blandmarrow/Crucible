@@ -174,9 +174,10 @@ scope a filter, image numbers or `all`, never a finding (ruling 17).
   is needed** beyond the numbers that offer any action: the images go to the vision model
   the user picks on the card, as `check_captions`' do, not to the chat's model.
 - **What the model sees**: `analyst_context._look_for_lines` lists the chat's runs, newest
-  first and at most ten, in the numbers section, each with its counts and its yeses as a
-  filter number (`number_filter` on `{look_for_run}`), so `add_label` on that filter labels
-  them with D's Undo. A run is the chat's only when a `look_for` row of this chat names it
+  first and at most ten, in the numbers section, each with its counts and both its yeses
+  (`number_filter` on `{look_for_run}`) and its noes (`number_filter` on
+  `{look_for_run, look_for_answer: "no"}`, Decision 25 Step 5) as filter numbers, so
+  `add_label` or `count_images(filter_number=...)` can act on or narrow either set. A run is the chat's only when a `look_for` row of this chat names it
   in its result: `chat_action_id` has no foreign key, and SQLite reuses a deleted chat's
   highest action ids. **The context preview writes nothing**: it peeks at the number the
   send would give (`analyst_refs.peek_filter`, `build_context(assign_numbers=False)`), since

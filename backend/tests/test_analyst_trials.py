@@ -249,21 +249,46 @@ def test_lazy_seeders_produce_exact_fixtures(tmp_path):
                 assert tuple(r.filename for r in seq_rows) != trials.ORDERED_BROWSE_UPLOAD_ORDER
                 assert all(r.caption_text == "" for r in seq_rows)
 
+            # 5. narrow-filter subfolder, two scores, and motion-blur look-for run
+            await trials.seed_narrow_filter(env, ds["id"], ids_by_name)
+            async with env.Session() as db:
+                mb_run = (await db.execute(
+                    select(LookForRun).where(LookForRun.dataset_id == ds["id"], LookForRun.phrase == "motion blur")
+                )).scalar_one()
+                mb_ans = {
+                    rr.image_id: rr.answer
+                    for rr in (await db.execute(
+                        select(LookForResult).where(LookForResult.run_id == mb_run.id)
+                    )).scalars().all()
+                }
+                nf_rows = (await db.execute(
+                    select(Image).where(Image.dataset_id == ds["id"], Image.subfolder.in_(["nf_clip", "other_clip"]))
+                )).scalars().all()
+                matched_nf = {
+                    r.filename for r in nf_rows
+                    if r.subfolder == "nf_clip"
+                    and mb_ans.get(r.id) == "no"
+                    and (r.aesthetic_score or 0) >= 7.0
+                    and (r.blur_score or 0) >= 120.0
+                }
+                assert matched_nf == set(trials.NARROW_FILTER_EXPECTED)
+                assert mb_ans[ids_by_name["nf_04.png"]] is None
+
     asyncio.run(_run())
 
 
 def test_trial_smoke_new_five_against_fake_llm(fake_llm):
-    """Running `trial()` with `--only` on the 5 new conversations completes cleanly and
-    exercises the 2-turn `go-on` flow via `ThresholdSettings` loop limits."""
+    """Running `trial()` with `--only` on the 5 Step-1 + Step-5 conversations completes cleanly
+    and exercises the 2-turn `go-on` flow via `ThresholdSettings` loop limits."""
     async def _run():
-        only = {"go-on", "near-dupes-video", "build-a-set", "look-for-combine", "ordered-browse"}
+        only = {"go-on", "near-dupes-video", "build-a-set", "look-for-combine", "ordered-browse", "narrow-filter"}
         probe, results = await trials.trial(
             {"base_url": "http://fake.local/v1", "api_key": "", "model": "fake-model", "max_tokens": 1024},
             pause=0.0,
             only=only,
         )
         assert [r.name for r in results] == [
-            "go-on", "near-dupes-video", "build-a-set", "look-for-combine", "ordered-browse"
+            "go-on", "near-dupes-video", "build-a-set", "look-for-combine", "ordered-browse", "narrow-filter"
         ]
         assert len(results[0].reply_metrics) == 2  # go-on has 2 turns
         text = trials.report(

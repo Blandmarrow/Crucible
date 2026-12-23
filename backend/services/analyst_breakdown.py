@@ -513,10 +513,14 @@ async def breakdown(
                 status_parts.append("still running")
             elif out.unasked:
                 status_parts.append(f"{out.unasked} unasked")
-            fref = ""
+            frefs: list[str] = []
             if chat_id and out.yes:
                 n = await analyst_refs.number_filter(db, chat_id, {"look_for_run": out.id})
-                fref = f" · yeses: [[filter:{n}]]"
+                frefs.append(f"yeses: [[filter:{n}]]")
+            if chat_id and out.no:
+                n = await analyst_refs.number_filter(db, chat_id, {"look_for_run": out.id, "look_for_answer": "no"})
+                frefs.append(f"noes: [[filter:{n}]]")
+            fref = (" · " + " · ".join(frefs)) if frefs else ""
             body = f"{', '.join(status_parts)} ({source}, {out.created_at:%Y-%m-%d %H:%M}){fref}"
             phrase_label = f'"{out.phrase}"' + (f' (not "{out.exclude}")' if out.exclude else "")
             items.append(ContextItem(

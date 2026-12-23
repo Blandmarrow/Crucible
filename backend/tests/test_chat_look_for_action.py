@@ -230,3 +230,52 @@ def test_run_the_rest_tags_its_job_as_the_actions(fake_llm, tmp_path):
             await wait_for_job(env, job.id)
 
     run(scenario())
+
+
+def test_the_context_numbers_no_answers_and_preview_peeks_both(fake_llm, tmp_path):
+    """Decision 25 Step 5: `_look_for_lines` numbers both yeses and noes (and noes alone
+    when a run has 0 yeses), with preview peeking without writes and matching send."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            _ds, _prov, chat_id = await _ready(env)
+            (a,) = await _propose(env, fake_llm, chat_id, 'look_for "a red cape" all')
+            _result, run_row = await _run_card(env, chat_id, a)
+            async with env.Session() as db:
+                rows = (await db.execute(
+                    select(LookForResult).where(LookForResult.run_id == run_row.id).order_by(LookForResult.rank)
+                )).scalars().all()
+                rows[0].answer = "yes"
+                rows[1].answer = "no"
+                rows[2].answer = "no"
+                await db.commit()
+
+            prev = await env.client.post(f"{API}/chats/{chat_id}/preview-context", json={"draft": "check"})
+            assert prev.status_code == 200, prev.text
+            assert "Its yeses: [[filter:1]]. Its noes: [[filter:2]]." in prev.json()["messages"][0]["content"]
+            async with env.Session() as db:
+                assert (await db.execute(select(ChatRef).where(ChatRef.chat_id == chat_id))).first() is None
+
+            await _send(env, chat_id, "Check both")
+            assert "Its yeses: [[filter:1]]. Its noes: [[filter:2]]." in _system(fake_llm)
+            async with env.Session() as db:
+                refs = (await db.execute(
+                    select(ChatRef).where(ChatRef.chat_id == chat_id, ChatRef.kind == "filter").order_by(ChatRef.n)
+                )).scalars().all()
+            assert [(r.n, r.filter_spec) for r in refs] == [
+                (1, {"look_for_run": run_row.id}),
+                (2, {"look_for_run": run_row.id, "look_for_answer": "no"}),
+            ]
+
+            # When all answers are "no", only `Its noes:` appears.
+            async with env.Session() as db:
+                for row in (await db.execute(
+                    select(LookForResult).where(LookForResult.run_id == run_row.id)
+                )).scalars().all():
+                    row.answer = "no"
+                await db.commit()
+            prev_no_only = await env.client.post(f"{API}/chats/{chat_id}/preview-context", json={"draft": "noes"})
+            sys_no = prev_no_only.json()["messages"][0]["content"]
+            assert "Its yeses:" not in sys_no
+            assert "Its noes: [[filter:2]]." in sys_no
+
+    run(scenario())

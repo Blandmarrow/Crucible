@@ -150,6 +150,29 @@ def test_format_tool_digest_covers_tools_and_never_reads_arguments():
         assert forbidden not in digest, forbidden
 
 
+def test_format_tool_digest_captures_look_for_yeses_and_noes():
+    """Decision 25 Step 5: `breakdown(by='look_for')` emits both yeses and noes filter
+    links; the digest captures both without leaking any run phrase."""
+    call = ChatToolCall(
+        message_id=1, round=0, call_id="lf1", name="breakdown",
+        arguments='{"by":"look_for"}', status="ok",
+        result_text=(
+            "Result of breakdown\n"
+            "- Images in the dataset: 10, those under rejects/ included.\n"
+            "- 3 look-for runs on this dataset; showing the newest 3 (newest first).\n"
+            '- Look-for run: "SECRET_BOTH": 2 yes, 3 no of 5 (gallery, 2026-12-23 12:00) · yeses: [[filter:2]] · noes: [[filter:3]]\n'
+            '- Look-for run: "SECRET_NO_ONLY": 0 yes, 4 no of 4 (gallery, 2026-12-23 12:00) · noes: [[filter:4]]\n'
+            '- Look-for run: "SECRET_YES_ONLY": 1 yes, 0 no of 1 (this chat, 2026-12-23 12:00) · yeses: [[filter:5]]'
+        ),
+        categories=["numbers", "identity"], chars=300,
+    )
+    digest = format_tool_digest([call])
+    assert digest is not None
+    assert "breakdown (3 look-for runs: [[filter:2]], [[filter:3]], [[filter:4]], [[filter:5]])" in digest
+    for secret in ("SECRET_BOTH", "SECRET_NO_ONLY", "SECRET_YES_ONLY"):
+        assert secret not in digest
+
+
 def test_withheld_reply_gets_no_digest_and_no_crucible_note():
     call = ChatToolCall(
         message_id=2, round=0, call_id="c1", name="count_images",

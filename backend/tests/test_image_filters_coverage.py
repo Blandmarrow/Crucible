@@ -366,8 +366,9 @@ def test_every_filter_field_matches_expected_images_via_http(tmp_path):
                 # captioned (is not None gated; whitespace-only img_e has caption_text != "")
                 ("captioned=true", {"captioned": "true"}, {"a", "b", "c", "e", "f"}),
                 ("captioned=false", {"captioned": "false"}, {"d"}),
-                # search (original_filename OR caption_text, case-insensitive)
-                ("search filename", {"search": "FOX"}, {"c"}),
+                # search (filename OR original_filename OR caption_text, case-insensitive)
+                ("search original_filename", {"search": "FOX"}, {"c"}),
+                ("search filename", {"search": "IMG_B"}, {"b"}),
                 ("search caption", {"search": "theta"}, {"f"}),
                 # min_score / max_score (inclusive) / max_score_lt (exclusive) / score_field / score_is_null
                 ("min_score inclusive", {"min_score": "7.5"}, {"b", "c", "f"}),
@@ -626,5 +627,83 @@ def test_all_service_filter_callers_end_to_end(tmp_path):
                 assert total2 == 3
                 assert vec_ids2 == sorted([ids["b"], ids["c"]])
                 assert len(vec_blobs2) == 2
+
+    run(scenario())
+
+
+def test_search_matches_video_frames_and_renamed_filenames(tmp_path):
+    """Decision 25 Step 5 safeguard: `search` matches `Image.filename` as well as
+    `original_filename` and `caption_text` across `/images/`, `/images/count`, `/images/ids`,
+    and analyst `count_images` — covering extracted video frames and renamed images."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("search-filename")
+            ds_id = ds["id"]
+            async with env.Session() as db:
+                vid = Video(
+                    dataset_id=ds_id,
+                    filename="episode01.mp4",
+                    original_filename="episode01.mp4",
+                    file_path=f"/tmp/{ds_id}/videos/episode01.mp4",
+                )
+                db.add(vid)
+                await db.flush()
+                frame = Image(
+                    dataset_id=ds_id,
+                    filename="ep01_00042.png",
+                    original_filename="episode01.mp4",
+                    file_path=f"/tmp/{ds_id}/ep01_00042.png",
+                    caption_text="a forest trail",
+                    source_video_id=vid.id,
+                    source_timestamp_ms=42_000,
+                )
+                renamed = Image(
+                    dataset_id=ds_id,
+                    filename="curated_hero_007.png",
+                    original_filename="IMG_9999.jpg",
+                    file_path=f"/tmp/{ds_id}/curated_hero_007.png",
+                    caption_text="a mountain sunrise",
+                )
+                other = Image(
+                    dataset_id=ds_id,
+                    filename="plain_01.png",
+                    original_filename="plain_01.png",
+                    file_path=f"/tmp/{ds_id}/plain_01.png",
+                    caption_text="an ocean wave",
+                )
+                db.add_all([frame, renamed, other])
+                await db.commit()
+                ids = {"frame": frame.id, "renamed": renamed.id, "other": other.id}
+
+            for query, want in (
+                ("00042", {ids["frame"]}),               # video frame `filename`
+                ("EPISODE01", {ids["frame"]}),           # video frame `original_filename` (case-insensitive)
+                ("curated_hero", {ids["renamed"]}),      # renamed image's new `filename`
+                ("img_9999", {ids["renamed"]}),          # renamed image's old `original_filename`
+                ("sunrise", {ids["renamed"]}),           # caption text still works
+            ):
+                params = {"dataset_id": ds_id, "search": query}
+                r_list = await env.client.get(f"{API}/images/", params=params)
+                r_cnt = await env.client.get(f"{API}/images/count", params=params)
+                r_ids = await env.client.get(f"{API}/images/ids", params=params)
+                assert {r["id"] for r in r_list.json()} == want, query
+                assert r_cnt.json()["count"] == len(want), query
+                assert set(r_ids.json()["ids"]) == want, query
+
+            # Analyst `count_images` sees the same match via `image_filters`.
+            async with env.Session() as db:
+                from backend.models import Dataset
+
+                chat = Chat(dataset_id=ds_id, title="t", privacy={})
+                db.add(chat)
+                await db.flush()
+                ds_row = await db.get(Dataset, ds_id)
+                priv = {"numbers": True, "file_names": True, "captions": True}
+                out = await analyst_tools._count_images(
+                    db, ds_row,
+                    analyst_tools.CountImagesArgs(filter=analyst_tools.ToolFilter(search="ep01_00042")),
+                    analyst_tools.ToolCtx(privacy=priv, chat_id=chat.id),
+                )
+                assert any("1 images match" in i.text for i in out.items)
 
     run(scenario())

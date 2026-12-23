@@ -78,6 +78,11 @@ def canonicalize_filter(spec: dict) -> dict:
                     norm.append(item)
                 norm.sort(key=lambda e: (e["field"], e.get("min") is None, e.get("min") or 0.0,
                                          e.get("max") is None, e.get("max") or 0.0))
+                deduped: list[dict] = []
+                for item in norm:
+                    if not deduped or deduped[-1] != item:
+                        deduped.append(item)
+                norm = deduped
             except (TypeError, ValueError):
                 norm = []
             if norm:

@@ -1,5 +1,5 @@
 import { test, expect, type APIRequestContext } from '@playwright/test'
-import { createDatasetViaApi, uploadViaApi } from './helpers'
+import { createDatasetViaApi, solidPng, uploadViaApi } from './helpers'
 
 // The analyst's tools (M12 phase 3) against the fake LLM (backend/tests/fake_llm.py,
 // served by e2e/serve-llm.mjs). Settings → Analyst checks the provider's model for tool
@@ -227,6 +227,96 @@ test('analyst memory & feedback: dropped actions, reply-scoped chips, and histor
     await expect(page.getByTestId('chat-reply').nth(1).getByTestId('filter-ref-1')).toHaveCount(0)
     await expect(page.getByTestId('chat-reply').nth(1).getByTestId('chat-invalid-refs')).toBeVisible()
     await expect(page.getByTestId('chat-reply').nth(2).getByTestId('filter-ref-1').first()).toBeVisible()
+  } finally {
+    await request.delete(`/api/v1/providers/${providerId}`)
+  }
+})
+
+// Decision 25 Step 5 (better filters): combining a look-for "no" filter, a subfolder, and
+// two scores produces one [[filter:N]] chip that opens cleanly in the gallery beside the
+// chat; gallery search also matches renamed Image.filename.
+test('analyst step 5: combined look-for no + folder + two scores opens in gallery, and search matches filename', async ({ page, request }) => {
+  const name = `e2e-step5-${Date.now()}`
+  const provRes = await request.post('/api/v1/providers/', {
+    data: { name, base_url: `${LLM}/v1`, default_model: 'fake-chat', send_images: true },
+  })
+  expect(provRes.status(), await provRes.text()).toBeLessThan(300)
+  const providerId: string = (await provRes.json()).id
+  try {
+    const ds = await createDatasetViaApi(request, name)
+    for (const f of [
+      { name: 'red_ep.png', subfolder: 'ep01', buffer: solidPng(220, 20, 20) },
+      { name: 'blue_orig.png', subfolder: 'ep01', buffer: solidPng(20, 20, 220) },
+      { name: 'blue_root.png', subfolder: '', buffer: solidPng(20, 20, 220) },
+    ]) {
+      const up = await request.post('/api/v1/images/upload', {
+        params: { dataset_id: ds.id, subfolder: f.subfolder },
+        multipart: { files: { name: f.name, mimeType: 'image/png', buffer: f.buffer } },
+      })
+      expect(up.status(), await up.text()).toBe(201)
+    }
+
+    // Rename blue_orig.png so filename != original_filename (tests Step 5 search).
+    const listed: { id: string; filename: string }[] =
+      await (await request.get('/api/v1/images/', { params: { dataset_id: ds.id, limit: '20' } })).json()
+    const blueEp = listed.find((i) => i.filename === 'blue_orig.png')!
+    const ren = await request.patch(`/api/v1/images/${blueEp.id}/rename`, {
+      data: { new_stem: 'ep01_frame_0042' },
+    })
+    expect(ren.status(), await ren.text()).toBe(200)
+
+    // Probe tools + logprobs and run a Look For "red" over all 3 images (1 yes, 2 no).
+    expect((await request.post(`/api/v1/providers/${providerId}/probe-tools`, { data: {} })).status()).toBe(200)
+    expect((await request.post(`/api/v1/providers/${providerId}/probe-logprobs`, { data: {} })).status()).toBe(200)
+    const start = await request.post('/api/v1/look-for/runs', {
+      data: { dataset_id: ds.id, phrase: 'red', provider_id: providerId, model: 'fake-chat', trial_size: 0 },
+    })
+    expect(start.status(), await start.text()).toBe(200)
+    const runId: string = (await start.json()).run_id
+    await expect.poll(async () => {
+      const r = await request.get(`/api/v1/look-for/runs/${runId}`)
+      const body = await r.json()
+      return !body.running && body.yes === 1 && body.no === 2
+    }, { timeout: 30_000 }).toBe(true)
+
+    await page.goto(`/datasets/${ds.id}/chat`)
+    await page.getByRole('button', { name: 'Start a chat' }).click()
+    await page.getByLabel('Provider').selectOption({ label: name })
+    await expect(page.getByLabel('Provider')).toHaveValue(providerId)
+    const box = page.getByLabel('Message')
+    await box.fill('[[fake:narrow-filter]] Narrow the non-red images in ep01 with two scores.')
+    await box.press('Enter')
+
+    const reply = page.getByTestId('chat-reply').last()
+    await expect(reply).toHaveAttribute('data-status', 'complete')
+    await expect(reply.getByTestId('chat-tool-call')).toHaveCount(2)
+    // Filter 1 = yeses, Filter 2 = noes, Filter 3 = combined (look-for no + ep01 + 2 scores).
+    const combinedChip = reply.getByTestId('filter-ref-3').first()
+    await expect(combinedChip).toContainText('aesthetic score ≥ 7')
+    await expect(combinedChip).toContainText('blur score ≥ 120')
+    await expect(combinedChip).toContainText('in "ep01" and below')
+    await expect(combinedChip).toContainText('answered no by looking for "red"')
+
+    // Clicking the combined chip opens the gallery beside the chat with every filter applied
+    // and no error toast.
+    await combinedChip.click()
+    await expect(page.getByTestId('link-filter')).toContainText('answered no by looking for "red"')
+    await expect(page.getByText('That link\'s filter could not be applied')).toHaveCount(0)
+    // Both score chips are populated (open Filters panel if unpinned, or check remove buttons).
+    const removeScoreBtns = page.locator('[title="Remove filter"]')
+    if ((await removeScoreBtns.count()) === 0) {
+      await page.getByRole('button', { name: /Filters/ }).click()
+    }
+    await expect(page.getByText(/Aesthetic ≥ 7/)).toBeVisible()
+    await expect(page.getByText(/Blur ≥ 120/)).toBeVisible()
+
+    // Clearing filters and searching by the renamed `filename` finds ep01_frame_0042.png.
+    await page.getByRole('button', { name: 'Clear all filters' }).click()
+    // Also clear subfolder if still active by clicking All Images in sidebar, or search inside ep01.
+    const searchBox = page.getByPlaceholder('Search filename or caption…')
+    await searchBox.fill('ep01_frame_0042')
+    await expect(page.getByTestId('gallery-tile')).toHaveCount(1)
+    await expect(page.getByTestId('gallery-tile').first()).toContainText('ep01_frame_0042')
   } finally {
     await request.delete(`/api/v1/providers/${providerId}`)
   }

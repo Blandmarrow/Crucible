@@ -336,6 +336,20 @@ def _search_visual_tool(body: dict) -> Reply:
     )
 
 
+def _narrow_filter_tool(body: dict) -> Reply:
+    """Decision 25 Step 5 E2E helper: round 0 calls `breakdown(by='look_for')`; round 1
+    (handled in `_pick`) reads the returned `noes: [[filter:N]]` and calls `count_images`
+    combining `filter_number=N` with subfolder `ep01` and two score bounds."""
+    offered = {(t.get("function") or {}).get("name") for t in body.get("tools") or [] if isinstance(t, dict)}
+    if "breakdown" not in offered or "count_images" not in offered:
+        return Reply(text="[[fake:narrow-filter]] needs breakdown and count_images.")
+    return Reply(
+        text="",
+        tool_calls=[ToolCall("breakdown", json.dumps({"by": "look_for"}))],
+        finish_reason="tool_calls",
+    )
+
+
 # The tool-call probe's tool (`services/tool_probe.py`) and how its prompt names the word.
 PROBE_TOOL = "crucible_echo"
 _PROBE_WORD_RE = re.compile(r"with the word '([^']*)'")
@@ -384,6 +398,7 @@ PRESETS: dict[str, Callable[[dict], Reply]] = {
     "refs": _ref_tools,
     "view": _view_tool,
     "search-visual": _search_visual_tool,
+    "narrow-filter": _narrow_filter_tool,
     "no-usage": lambda _b: Reply(usage=False),
     "cached": lambda _b: Reply(text=FAKE_REPLY, cached_tokens=12),
     "slow": lambda _b: Reply(text=FAKE_REPLY + " It arrives slowly, a few characters at a time.",
@@ -574,6 +589,28 @@ class FakeLLM:
                 if m.get("role") != "tool":
                     break
                 answers.append(_text_of(m.get("content")))
+            # Multi-round `[[fake:narrow-filter]]`: after breakdown(by='look_for') returns
+            # `noes: [[filter:N]]`, narrow that filter with subfolder + two scores.
+            last_user = next((m for m in reversed(messages) if m.get("role") == "user"), None)
+            if "[[fake:narrow-filter]]" in _text_of((last_user or {}).get("content")):
+                joined = "\n".join(answers)
+                if "Result of breakdown" in joined:
+                    m_no = re.search(r"noes: \[\[filter:(\d+)\]\]", joined)
+                    if m_no:
+                        return Reply(
+                            text="",
+                            tool_calls=[ToolCall("count_images", json.dumps({
+                                "filter_number": int(m_no.group(1)),
+                                "filter": {
+                                    "subfolder": "ep01",
+                                    "scores": [
+                                        {"field": "aesthetic_score", "min": 7},
+                                        {"field": "blur_score", "min": 120},
+                                    ],
+                                },
+                            }))],
+                            finish_reason="tool_calls",
+                        )
             text = "The tool returned: " + "\n\n".join(reversed(answers))
             if seen:
                 text += "\n\nI see: " + "; ".join(seen)

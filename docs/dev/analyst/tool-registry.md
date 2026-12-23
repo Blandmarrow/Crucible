@@ -105,7 +105,7 @@ call's row ([refs.md](refs.md) § Written by tools, committed by the loop).
 | `list_snapshots` | `limit` ≤ 20 | numbers | `DatasetBranch` and `DatasetVersion` rows, the branch head (`health_service._baseline`) | branch and snapshot counts, each branch's active flag and head id, each snapshot's id, date, image count, source, pinned, latest on current branch / branch head, findings recorded (numbers); active branch name, each branch's name, each snapshot's name and branch label (identity); description (identity) |
 | `get_finding` | `finding_id` | numbers | `health_service.find`, dismissed findings included | the finding's line and its count at the latest snapshot (numbers); the dismissal's date and count (numbers) and reason (notes); the tags in `tag_everywhere` and `tags_once` (tags) |
 | `sample_captions` | `finding_id`, `filter_number`, or `filter` (`ToolFilter`), or none; `limit` ≤ 20; `page` | captions | finding's `filter_spec`, numbered filter (`_stored_refusal`), or `ToolFilter` via `_apply_image_filters`; ordered by `content_group_rank` for content-group filters or stratified by caption length (`stratified_page`) | match count, sample count, order note, and page (numbers); each caption (captions) after its `[[image:N]]`, with base file name (file_names label) |
-| `count_images` | `filter` (`ToolFilter`) | numbers | resolved `ToolFilter` through `_apply_image_filters` (including active `content_group` / `content_group_filter` and `content_typical`) | count and `[[filter:N]]` (numbers); `describe_filter`'s words, cleaned (numbers) |
+| `count_images` | `filter` (`ToolFilter`, incl. `scores`), optional `filter_number` | numbers | resolved `ToolFilter` (and/or narrowed `filter_number` via `_merge_filters` + `_stored_refusal`) through `_apply_image_filters` (including active `content_group` / `content_group_filter` and `content_typical`) | count and `[[filter:N]]` (numbers); `describe_filter`'s words, cleaned (numbers) |
 | `get_image` | `image` (number), or `file_name` (exact) | numbers | the image; labels, detections by class, source video, resolved provenance | `[[image:N]]`, size, format, caption facts, ten scores and `scores_stale`, quality flags, duplicate's root by number, edits by op, video time/shot, vocabulary licence (numbers); `captioned_by`, cleaned (numbers); file name, subfolder, video file name (file_names); caption (captions); labels and detection classes (tags); source name and custom licence (sources); generation prompts (prompts) |
 | `view_images` | `images` (up to the send's `max_images_per_reply` numbers), `filter_number`, `finding_id`, or none; `limit` (up to `max_images_per_reply`, defaults to 4); `page` | numbers, images, and `vision` | images by number (`resolve_image`), or `_sample_page` (rank-ordered for content-group filters, else stratified) | match count, shown count, order note, page, each `[[image:N]]`, held numbers (numbers); each file name (file_names label); each image (images, as `ImageItem`) |
 | `tag_stats` | `contains`, `limit` ≤ 100 | tags | `health_service.caption_summary`'s `ranked` (top 500 tags) | tag-style and prose counts (numbers); each tag with its count (tags) |
@@ -136,9 +136,9 @@ tests are listed in [tool-catalog.md](tool-catalog.md) § Tests):
   (snapshot name and description, branch name, active and paused custom content-group names
   and phrases/excludes, gallery look-for phrase/exclude, dismissal reason, captions, tags,
   file names, subfolder, source names and custom license, label, detection class, and
-  generation prompts), and 39 tool calls (including `content_group` filters,
-  `breakdown(by="content")`, and example-only `search_visual`) under all 256 combinations
-  of toggles. A tool needing an off category is not offered and refuses to run. One that
+  generation prompts), and 40 tool calls (including `scores`, `content_group` filters,
+  `breakdown(by="content")`, `breakdown(by="look_for")` with yes/no answers, and
+  example-only `search_visual`) under all 256 combinations of toggles. A tool needing an off category is not offered and refuses to run. One that
   runs sends no disabled category's sentinel, no absolute path, and none of the source URL,
   attribution, or raw metadata sentinels, and its `categories` are all on. With everything
   on, every sentinel arrives somewhere.

@@ -24,12 +24,16 @@ numbering live in [refs.md](refs.md), content-group storage and algorithms in
   exposes all simple flat gallery filters (`min_score`, `max_score`, `file_size_*`,
   `mp_*`, `ar_*`, `format_filter`, `caption_words_*`, `detection_label`,
   `detection_score_*`, `detection_count_*`, `mask_coverage_*`, `label_match`,
-  `label_missing`), plus word-named `labels`, `detection_class`, `licenses`, and active
-  content groups (`content_group`, `content_group_filter`, `content_typical`).
-  `resolve_filter` turns those into `label_filter`, `detection_label_exact`,
-  `license_filter`, and active `content_group` IDs. It refuses raw keys (`label_filter`,
-  `detection_label_exact`, `license_filter`), nested `score_filters`, `source_video_id`,
-  `look_for_run`/`look_for_answer`, and raw UUID strings in `content_group`.
+  `label_missing`), a structured `scores` list (`[{field, min?, max?}]`, up to
+  `MAX_SCORE_FILTERS = 20`, Decision 25 Step 5), plus word-named `labels`,
+  `detection_class`, `licenses`, and active content groups (`content_group`,
+  `content_group_filter`, `content_typical`). `resolve_filter` turns those into
+  `label_filter`, `detection_label_exact`, `license_filter`, `score_filters`, and active
+  `content_group` IDs. It refuses raw keys (`label_filter`, `detection_label_exact`,
+  `license_filter`, `score_filters`), `source_video_id`, `look_for_run`/`look_for_answer`,
+  and raw UUID strings in `content_group`. Passing a `ToolFilter` key at the top level of
+  `count_images` or `sample_captions` returns a validation hint telling the model to nest
+  filter fields inside `"filter": {...}`.
 - **Content-group filtering (Decision 24 Stage 2):** `content_group` matches an active
   group case-insensitively by name (under that group's privacy category: `identity` for
   Custom, `tags` or `captions` for Auto), `"Other / Unmatched"`, or `"Group N"` (`numbers`
@@ -82,9 +86,15 @@ numbering live in [refs.md](refs.md), content-group storage and algorithms in
   images so a follow-up call can still request the next page; `limit` may be up to the
   reply's `max_images_per_reply` (default 4 when omitted). The rest is in
   [images.md](images.md) § view_images.
-- **`count_images` is how a reply links to a set of images.** It numbers the resolved
-  filter via `analyst_refs.number_filter`, and the reply's `[[filter:N]]` becomes a live
-  gallery chip ([refs.md](refs.md)).
+- **`count_images` is how a reply links to a set of images — and narrows an existing
+  `[[filter:N]]` (Decision 25 Step 5).** It accepts `filter`, optional `filter_number`, or
+  both (`_merge_filters`): `_stored_refusal` checks the base filter before merging (and the
+  merged result afterwards) while `_filter_refusal` checks the new `ToolFilter`. Disjoint
+  keys combine, identical values are idempotent, disjoint-field `score_filters` entries
+  combine up to `MAX_SCORE_FILTERS`, and conflicting values for the same key (including
+  implicit vs. explicit `score_field` and null-vs-bound clashes) are refused naming the key
+  only. It numbers the resolved filter via `analyst_refs.number_filter`, and the reply's
+  `[[filter:N]]` becomes a live gallery chip ([refs.md](refs.md)).
 
 ## Visual search (`search_visual`)
 
@@ -143,8 +153,9 @@ its own privacy category so with Numbers alone it still answers with counts:
   mode, cutoff, paused status, phrases, excludes, and example counts under `identity`
   (never inside `<dataset-data>`).
 - **`look_for`:** lists recent runs (`look_for_service.list_runs`, up to 20) across gallery
-  and chat, numbers yeses as `[[filter:N]]`, keeps this chat's phrases under `numbers`, and
-  gates gallery or other-chat phrases under `identity` (outside `<dataset-data>`).
+  and chat, numbers both yeses (`yeses: [[filter:N]]`) and noes (`noes: [[filter:M]]`,
+  Decision 25 Step 5), keeps this chat's phrases under `numbers`, and gates gallery or
+  other-chat phrases under `identity` (outside `<dataset-data>`).
 - **`scores`:** reads cached `score_spread` from `get_dataset_stats` (zero extra DB scans
   on hit) and prints `min / p10 / median / p90 / max` per scored column alongside any
   aesthetic model mix and active `StyleSimilarityRun` mode.
@@ -211,9 +222,13 @@ its own privacy category so with Numbers alone it still answers with counts:
 In `backend/tests/test_analyst_tools.py` (mechanism, filter, and the 256-combination
 sentinel matrix are in [tool-registry.md](tool-registry.md) § Tests):
 
-- **Filters and paging:** `test_the_new_filters_and_paging` and
-  `test_stratified_page_spans_every_stratum` cover flat `ToolFilter` fields, raw-key
-  refusals, unknown labels, chip words, and deterministic paging.
+- **Filters and paging:** `test_the_new_filters_and_paging`,
+  `test_stratified_page_spans_every_stratum`,
+  `test_tool_filter_scores_validation_and_count_images`,
+  `test_count_images_narrow_filter_number_and_conflicts`, and
+  `test_count_images_narrow_filter_privacy_safeguards` cover flat `ToolFilter` fields,
+  `scores`, `count_images(filter_number, filter)` narrowing/conflicts/privacy safeguards,
+  raw-key refusals, unknown labels, chip words, and deterministic paging.
 - **Stage 2 content groups (`test_content_breakdown_saved_config_toolfilter_and_rank_ordering`):**
   saved/paused custom group visibility in `breakdown(by="content")` (including on 0-image
   datasets and while Auto grouping is active), `ToolFilter` filtering by `content_group`

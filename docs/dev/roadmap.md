@@ -32,16 +32,17 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-23, Step 4b ready)
+## Next session (updated 2026-12-23, Step 5 ready)
 
 1. **Build decision 25's analyst loop and image-sets plan** ([decision 25](decisions/25-analyst-tool-limits-and-near-duplicates.md);
    plan: [analyst-loop-plan/README.md](analyst-loop-plan/README.md)), 18 steps, about one
-   session and one PR each. Steps 0–4b are done (`refactor/analyst-step-4b-image-filters`
-   moved gallery filter and ordering helpers into `backend/services/image_filters.py` with
-   full before/after HTTP + SQL + real-DB parity tests and `test_router_import_guard.py`).
-   **Next is step 5** (branching from `main` once Step 4b merges): narrow a numbered filter
-   in `count_images`, support several scores in one filter, number look-for "no" answers,
-   make `search` also match `Image.filename`, and run the trials again.
+   session and one PR each. Steps 0–5 are done (`feat/analyst-step-5-better-filters` adds
+   `ToolFilter.scores`, `count_images(filter_number, filter)` narrowing with conflict and
+   privacy guards, look-for "no" filter numbering, `Image.filename` in `search`, Playwright
+   E2E, and 39-conversation model trials; note the gallery `search` change in the next
+   release notes). **Next is step 6** (branching from `main` once Step 5 merges): set
+   storage, `image_set`/`image_set_part` filter keys, recipe chips, and `search_visual`
+   numbering its full match as a set.
 2. **Split `docs/dev/gallery/drag-drop.md`, `docs/dev/analyst/action-kinds.md`, or
    `docs/dev/analyst/chat.md` first** when next appending to any of them (`pending-splits.md`).
 3. **M7's Stage 3 stays open in Now**: dense features for prompt-free subject masks

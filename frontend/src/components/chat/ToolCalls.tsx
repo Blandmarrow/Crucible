@@ -95,6 +95,13 @@ function describeCall(name: string, raw: string): string {
       }
       return "Searched visually";
     }
+    case "find_near_duplicates": {
+      const sim = typeof a.similarity_min === "number" && Number.isFinite(a.similarity_min) ? a.similarity_min : null;
+      const across = a.across_videos === true ? " across videos" : "";
+      return sim !== null
+        ? `Searched for near-duplicates${across} (CLIP ≥ ${sim})`
+        : `Searched for near-duplicates${across}`;
+    }
     default:
       return `Called ${quoted(name) ?? "a tool"}`;
   }

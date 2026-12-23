@@ -214,6 +214,21 @@ def test_the_search_visual_marker_calls_search_visual_when_offered():
     assert "search_visual" in (fallback.choices[0].message.content or "")
 
 
+def test_the_near_dupes_marker_calls_find_near_duplicates_when_offered():
+    fake = FakeLLM()
+    nd_tools = [{"type": "function", "function": {"name": "find_near_duplicates", "parameters": {"type": "object"}}}]
+    expected_args = '{"similarity_min": 0.96}'
+
+    resp = asyncio.run(_complete(fake.openai_client(), _say("[[fake:near-dupes]]"), tools=nd_tools))
+    call = resp.choices[0].message.tool_calls[0]
+    assert (call.function.name, call.function.arguments) == ("find_near_duplicates", expected_args)
+    assert resp.choices[0].finish_reason == "tool_calls"
+
+    fallback = asyncio.run(_complete(fake.openai_client(), _say("[[fake:near-dupes]]"), tools=TOOLS))
+    assert not fallback.choices[0].message.tool_calls
+    assert "find_near_duplicates" in (fallback.choices[0].message.content or "")
+
+
 def test_a_scripted_tool_call_streams_its_arguments_in_fragments():
     fake = FakeLLM()
     args = '{"filter": {"captioned": false}, "limit": 20}'

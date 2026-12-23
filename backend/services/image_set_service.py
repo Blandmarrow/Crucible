@@ -343,7 +343,23 @@ def describe_set(
                 core = f"{core} · {scope_words}"
     elif kind == "near_duplicates":
         sim = recipe.get("similarity_min")
-        core = f"near-duplicates (CLIP ≥ {sim:g})" if isinstance(sim, (int, float)) else "near-duplicates"
+        across = bool(recipe.get("across_videos"))
+        keep_by = recipe.get("keep_by")
+        incl_flagged = bool(recipe.get("include_flagged"))
+        head = "near-duplicates across videos" if across else "near-duplicates"
+        details: list[str] = []
+        if isinstance(sim, (int, float)):
+            details.append(f"CLIP ≥ {sim:g}")
+        keep_labels = {
+            "aesthetic_score": "keep highest aesthetic",
+            "resolution": "keep highest resolution",
+            "earliest": "keep earliest",
+        }
+        if keep_by in keep_labels:
+            details.append(keep_labels[keep_by])
+        if incl_flagged:
+            details.append("incl. flagged")
+        core = f"{head} ({', '.join(details)})" if details else head
         scope_spec = recipe.get("scope_spec")
         if isinstance(scope_spec, dict) and scope_spec and describe_subspec is not None:
             scope_words = describe_subspec(scope_spec)

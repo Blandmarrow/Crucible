@@ -14,7 +14,10 @@ numbering live in [refs.md](refs.md), content-group storage and algorithms in
 
 - `backend/services/analyst_tools.py`: `ToolFilter`, `_filter_refusal`, `_stored_refusal`,
   `resolve_filter`, `stratified_page`, `_sample_page`, `SearchVisualArgs`, `_search_visual`,
-  and each tool handler.
+  `FindNearDuplicatesArgs`, `_find_near_duplicates`, and each tool handler.
+- `backend/services/near_duplicate_service.py`: pure-NumPy CPU pairwise CLIP cosine
+  near-duplicate grouping (`find_near_duplicates`, `compute_near_duplicates_sync`,
+  `phash_distance`).
 - `backend/services/analyst_breakdown.py`: `VIEWS`, `breakdown`, `summary_line`, and
   `_summary_validator`.
 
@@ -146,6 +149,44 @@ or `content_groupings`.
   images pass the cutoff (including a 1-vector candidate pool where z-scores are 0.0), it
   creates no set and suggests `strictness="loose"`, broader phrases, or different examples.
 
+## Near-duplicate search (`find_near_duplicates`)
+
+Added under [decision 25](../decisions/25-analyst-tool-limits-and-near-duplicates.md)
+Step 7: a read-only, pure-NumPy CPU tool over stored CLIP image vectors
+(`backend/services/near_duplicate_service.py`) that never writes `quality_flags` and works
+on torch-free installs.
+
+- **Arguments (`FindNearDuplicatesArgs`, `allow_inf_nan=False`):** optional `filter_number`
+  (`[[filter:N]]` checked by `_load_stored_filter`), `similarity_min` (`0.50`–`1.0`,
+  default `0.96` calibrated on `Anime-2000s` and `test2`), `include_flagged` (default
+  `false`: skips rows with `quality_flags["is_duplicate"] == True` while keeping unflagged
+  roots active so a third unflagged copy is still caught), `across_videos` (default `false`:
+  video frames compare only within the same `source_video_id`, non-video images compare
+  within scope; `true` compares all candidates in one bucket), and `keep_by` (`"blur_score"`
+  default = sharpest, `"aesthetic_score"`, `"resolution"`, or `"earliest"`). Needs only
+  `numbers`.
+- **Execution (`near_duplicate_service.find_near_duplicates`):** streams candidate metadata
+  and `clip_embedding` blobs in 2,000-row partitions, decodes and L2-normalizes float16
+  vectors in 4,096-row slices (counting missing/corrupt/zero-norm vectors), enforces a
+  per-bucket ceiling (`MAX_POOL_SIZE = 25_000`), runs chunked float32 upper-triangle
+  matrix blocks (`BLOCK_SIZE = 1024`) on the default CPU executor, and groups pairs with
+  cosine ≥ `similarity_min` via iterative Union-Find. Inside each group it selects one
+  `keep` image, marks the rest `extra`, computes exact `min_pair_cos` (exact up to 512
+  members, deterministic 512-member sample beyond) to flag chaining drift
+  (`min_pair_cos < similarity_min - 1e-4`), and computes advisory pHash Hamming distances
+  via `technical_scorer.POPCNT` (never used as a gate).
+- **Output & fixed sets:** when groups are found, stores all grouped members in one
+  `ChatImageSet` (`kind="near_duplicates"`, `part="keep"|"extra"`, 0-based `group_id`,
+  monotonic group-order `rank`, inheriting `spec_query_privacy_categories` from any
+  `filter_number` scope) and numbers two fixed-set filters via `analyst_refs.number_filter`:
+  extras (`{"image_set": id, "image_set_part": "extra"}`) and all members
+  (`{"image_set": id}`), both recorded in `[Tools used: ...]` digests. Reports vector
+  coverage, missing-vector and skipped-flagged counts, largest group size + weakest pair
+  cosine, any chaining-drift note, mixed-`aesthetic_model` warnings when
+  `keep_by="aesthetic_score"`, the dataset-wide `duplicate_threshold` alternative, and up
+  to 5 sample groups (4 extras each, always including a drifted group when drift occurred)
+  numbered via `number_images` with `file_names`-gated labels.
+
 ## Breakdown views and `summary_line`
 
 `backend/services/analyst_breakdown.py` implements `breakdown`, one tool with eleven views
@@ -262,6 +303,13 @@ sentinel matrix are in [tool-registry.md](tool-registry.md) § Tests):
   phrase + exclude search passing `on_cpu=True` when `clip_text_on_cpu` is on,
   `filter_number` scoping with external same-dataset example vectors, top + borderline
   numbering, zero-match messaging, and validation errors.
+- **Step 7 near-duplicate search (`backend/tests/test_near_duplicates.py`):** within-video
+  and cross-video (`across_videos`) bucketing, chunked block-size equivalence, synthetic
+  A–B–C–D chaining-drift detection and warning, all four `keep_by` modes plus mixed
+  `aesthetic_model` warning, `include_flagged` semantics (skipping flagged copies while
+  keeping roots active), missing/zero-norm vectors, advisory pHash distances, extras and
+  all-members fixed sets (`add_label` + Undo, gallery endpoints, transitive privacy, tool
+  digest), and pool-cap/validation refusals.
 - **Breakdown views:** `test_breakdown_counts_each_view`,
   `test_breakdown_look_for_privacy_and_filter_links`,
   `test_breakdown_scores_spread_edge_cases`,

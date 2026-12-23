@@ -113,6 +113,7 @@ call's row ([refs.md](refs.md) § Written by tools, committed by the loop).
 | `breakdown` | `by` (one of eleven views), `limit` ≤ 50 (default 20; `duplicates` default 10, max 20; `look_for` max 20) | numbers | `analyst_breakdown.breakdown`: subfolders, labels, detections, edits, `captioned_by`, `video_frames`, `generated`, `content` (active groups + saved/paused custom configs), `look_for`, cached `scores`, or `duplicates` | totals and counts (numbers); subfolders, video names, duplicate file names (file_names); labels, detection classes, Tags-named Auto groups (tags); Captions-named Auto groups (captions); Custom group names, saved/paused custom definitions (phrases/excludes/examples), and gallery/other-chat look-for phrases (identity); edit ops, captioning models, this-chat look-for phrases (numbers); `[[filter:N]]` and `[[image:N]]` refs (numbers) |
 | `source_stats` | `limit` ≤ 50 | numbers | `Image.source_name` and `Image.license` coalesced with dataset default | image, source, and vocabulary licence counts (numbers); source names and custom licence text (sources) |
 | `search_visual` | `phrases`, `exclude_phrases`, `example_images`, `strictness`, `filter_number`, `limit` ≤ 30 | numbers | `content_groups_service.search_visual` over stored CLIP vectors (`independent=True`, read-only; honors `clip_text_on_cpu`); saves the full match as a fixed `ChatImageSet` numbered as `[[filter:N]]` | vector coverage, match count, fixed set `[[filter:N]]`, CLIP-estimated caveat, skipped examples, top and up to 4 borderline `[[image:N]]` scores (numbers); base file names (file_names labels) |
+| `find_near_duplicates` | `filter_number`, `similarity_min` (`0.50`–`1.0`, default `0.96`), `include_flagged`, `across_videos`, `keep_by` (`blur_score` / `aesthetic_score` / `resolution` / `earliest`) | numbers | `near_duplicate_service.find_near_duplicates` (CPU-only, pure NumPy over stored CLIP vectors, within each video by default or across all candidates); saves all grouped members in one fixed `ChatImageSet` (`part="keep"|"extra"`) numbered as two `[[filter:N]]` sets (extras and all members) | vector coverage, missing-vector and skipped-flagged counts, group/extra counts, fixed-set `[[filter:N]]` links, largest group size and chaining-drift note, `duplicate_threshold` note, sample groups with CLIP cosine and advisory pHash distances (numbers); base file names (file_names labels) |
 
 Per-tool notes, filter rules, and breakdown view details are in
 [tool-catalog.md](tool-catalog.md).
@@ -136,9 +137,10 @@ tests are listed in [tool-catalog.md](tool-catalog.md) § Tests):
   (snapshot name and description, branch name, active and paused custom content-group names
   and phrases/excludes, gallery look-for phrase/exclude, dismissal reason, captions, tags,
   file names, subfolder, source names and custom license, label, detection class, and
-  generation prompts), and 40 tool calls (including `scores`, `content_group` filters,
-  `breakdown(by="content")`, `breakdown(by="look_for")` with yes/no answers, and
-  example-only `search_visual`) under all 256 combinations of toggles. A tool needing an off category is not offered and refuses to run. One that
+  generation prompts), and 42 tool calls (including `scores`, `content_group` filters,
+  `breakdown(by="content")`, `breakdown(by="look_for")` with yes/no answers, example-only
+  `search_visual`, and `find_near_duplicates` both within-video and `across_videos=True`)
+  under all 256 combinations of toggles. A tool needing an off category is not offered and refuses to run. One that
   runs sends no disabled category's sentinel, no absolute path, and none of the source URL,
   attribution, or raw metadata sentinels, and its `categories` are all on. With everything
   on, every sentinel arrives somewhere.

@@ -42,7 +42,9 @@ What it models:
   `[[fake:content-groups-phrases]]`, `[[fake:tool]]`, `[[fake:refs]]` (calls `sample_captions` and
   `count_images`, whose answer quotes their numbered images and filter), `[[fake:view]]`
   (calls `view_images` with `{}`), `[[fake:search-visual]]` (calls `search_visual` with
-  example image 1 at balanced strictness),
+  example image 1 at balanced strictness), `[[fake:near-dupes]]` (calls
+  `find_near_duplicates` and cites the returned extras and all-members fixed sets plus an
+  `add_label` action on the extras),
   `[[fake:no-usage]]`, `[[fake:cached]]` (its usage says 12 of the prompt's tokens came
   from a prompt cache), `[[fake:no]]` (a caption
   check's "no", with logprobs, for the one image whose caption carries it),
@@ -352,6 +354,19 @@ def _visual_set_tool(body: dict) -> Reply:
     )
 
 
+def _near_dupes_tool(body: dict) -> Reply:
+    """Decision 25 Step 7: call `find_near_duplicates` at 0.96, then cite the returned
+    extras and all-members fixed sets and propose `add_label` on the extras."""
+    offered = {t["function"]["name"] for t in body.get("tools") or [] if isinstance(t, dict) and "function" in t}
+    if "find_near_duplicates" not in offered:
+        return Reply(text="[[fake:near-dupes]] needs a request that offers find_near_duplicates.")
+    return Reply(
+        text="",
+        tool_calls=[ToolCall("find_near_duplicates", json.dumps({"similarity_min": 0.96}))],
+        finish_reason="tool_calls",
+    )
+
+
 def _narrow_filter_tool(body: dict) -> Reply:
     """Decision 25 Step 5 E2E helper: round 0 calls `breakdown(by='look_for')`; round 1
     (handled in `_pick`) reads the returned `noes: [[filter:N]]` and calls `count_images`
@@ -415,6 +430,7 @@ PRESETS: dict[str, Callable[[dict], Reply]] = {
     "view": _view_tool,
     "search-visual": _search_visual_tool,
     "visual-set": _visual_set_tool,
+    "near-dupes": _near_dupes_tool,
     "narrow-filter": _narrow_filter_tool,
     "no-usage": lambda _b: Reply(usage=False),
     "cached": lambda _b: Reply(text=FAKE_REPLY, cached_tokens=12),
@@ -620,6 +636,23 @@ class FakeLLM:
                             "You can open it in the gallery or apply the label below.\n\n"
                             "```crucible-actions\n"
                             f'add_label "cluster-a" filter:{n}\n'
+                            "```\n"
+                        )
+                    )
+            if "[[fake:near-dupes]]" in _text_of((last_user or {}).get("content")):
+                joined = "\n".join(answers)
+                m_nd = re.search(
+                    r"Extras:\s*\[\[filter:(\d+)\]\][^;]*;\s*all members:\s*\[\[filter:(\d+)\]\]",
+                    joined,
+                )
+                if m_nd:
+                    n_ext, n_all = m_nd.group(1), m_nd.group(2)
+                    return Reply(
+                        text=(
+                            f"Found near-duplicates: extras in [[filter:{n_ext}]] and all group members in "
+                            f"[[filter:{n_all}]]. Confirm below to label the extra copies.\n\n"
+                            "```crucible-actions\n"
+                            f'add_label "near-dup-extra" filter:{n_ext}\n'
                             "```\n"
                         )
                     )

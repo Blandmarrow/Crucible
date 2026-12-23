@@ -246,6 +246,9 @@ def _calls(first: str, second: str, filtered: str) -> list[tuple[str, dict]]:
         ("breakdown", {"by": "duplicates"}),
         # Stage 3: read-only example-only visual search (torch-free, tests file_names gating).
         ("search_visual", {"example_images": [1], "strictness": "loose"}),
+        # Decision 25 Step 7: read-only near-duplicate search (0-group within-video and grouped across-videos).
+        ("find_near_duplicates", {}),
+        ("find_near_duplicates", {"across_videos": True}),
         # Batch F3: run with Images on and every image gate open (`_gated`).
         ("view_images", {}),
         ("view_images", {"images": [4]}),
@@ -328,7 +331,7 @@ def test_each_schema_names_its_models_fields():
 def test_a_tool_is_offered_only_with_its_categories():
     assert [t.name for t in offered(_privacy({"numbers"}))] == [
         "list_snapshots", "get_finding", "count_images", "get_image", "compare_snapshot", "breakdown",
-        "source_stats", "search_visual"]
+        "source_stats", "search_visual", "find_near_duplicates"]
     assert [t.name for t in offered(_privacy({"captions"}))] == ["sample_captions"]
     assert [t.name for t in offered(_privacy({"tags"}))] == ["tag_stats"]
     assert offered(_privacy(set())) == []
@@ -2419,6 +2422,7 @@ def test_stale_filter_number_refused_across_tools(tmp_path):
                     ("sample_captions", {"filter_number": fnum}, ALL_ON, False),
                     ("view_images", {"filter_number": fnum}, {**ALL_ON, "images": True}, True),
                     ("search_visual", {"example_images": [1], "filter_number": fnum}, ALL_ON, False),
+                    ("find_near_duplicates", {"filter_number": fnum}, ALL_ON, False),
                 ):
                     out = await _run(env, ds["id"], tool_name, payload, priv, vision=vis)
                     assert out.error and why in out.text and hint in out.text, (tool_name, fnum, out.text)

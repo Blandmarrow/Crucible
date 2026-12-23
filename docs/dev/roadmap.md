@@ -36,13 +36,13 @@ restates its stages.
 
 1. **Build decision 25's analyst loop and image-sets plan** ([decision 25](decisions/25-analyst-tool-limits-and-near-duplicates.md);
    plan: [analyst-loop-plan/README.md](analyst-loop-plan/README.md)), 18 steps, about one
-   session and one PR each. Steps 0–7 are done (`feat/analyst-step-7-near-duplicates` adds
-   pure-NumPy CPU `near_duplicate_service.py`, `find_near_duplicates` with `filter_number`,
+   session and one PR each. Steps 0–7 are done (PR #298 on `feat/analyst-step-7-near-duplicates`
+   adds pure-NumPy CPU `near_duplicate_service.py`, `find_near_duplicates` with `filter_number`,
    `similarity_min` [default `0.96`, calibrated on `Anime-2000s` and `test2`],
    `include_flagged`, `across_videos`, and `keep_by`, chaining-drift diagnostics, advisory
    pHash distances, extras and all-members fixed sets, digest/UI support, 256-combo privacy
    coverage, and E2E; remember the Step 5 gallery `search` filename note in the next release
-   notes). **Next is step 8** (branching from `main` once Step 7 merges): `make_set`
+   notes). **Next is step 8** (branching from `main` once PR #298 merges): `make_set`
    (`all_of`/`any_of`/`none_of`, `rank_by`, `take`, `per`) and an "after" trial run.
 2. **Split `docs/dev/gallery/drag-drop.md`, `docs/dev/analyst/action-kinds.md`, or
    `docs/dev/analyst/chat.md` first** when next appending to any of them (`pending-splits.md`).

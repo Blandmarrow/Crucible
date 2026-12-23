@@ -17,6 +17,7 @@ from backend.models import (
     Chat,
     ChatAction,
     ChatMessage,
+    ChatRef,
     ContentCustomConfig,
     ContentGroup,
     ContentGroupMember,
@@ -191,7 +192,10 @@ async def _seed(env) -> tuple[str, str, str, str]:
         )
         db.add(glf)
         await db.flush()
-        db.add(LookForResult(run_id=glf.id, image_id=imgs[0].id, rank=0, answer="yes"))
+        db.add_all([
+            LookForResult(run_id=glf.id, image_id=imgs[0].id, rank=0, answer="yes"),
+            LookForResult(run_id=glf.id, image_id=imgs[1].id, rank=1, answer="no"),
+        ])
         await db.commit()
     report = (await env.client.get(f"{API}/datasets/{ds['id']}/health")).json()
     filtered = next(f["id"] for f in report["findings"] if f["filter_spec"])
@@ -216,6 +220,7 @@ def _calls(first: str, second: str, filtered: str) -> list[tuple[str, dict]]:
         ("source_stats", {}),
         ("source_stats", {"limit": 1}),
         ("count_images", {"filter": {"captioned": True}}),
+        ("count_images", {"filter": {"scores": [{"field": "aesthetic_score", "min": 1.0}, {"field": "blur_score", "min": 10.0}]}}),
         ("count_images", {"filter": {"search": "park"}}),
         ("get_image", {"image": 4}),
         ("get_image", {"file_name": "FILESENT_3.png"}),
@@ -296,17 +301,18 @@ def test_each_schema_names_its_models_fields():
             n for n, f in tool.args.model_fields.items() if f.is_required()}, tool.name
         text = json.dumps(tool.parameters)
         assert "anyOf" not in text and '"null"' not in text, tool.name
-    # The model names labels, a detection class, licenses and content groups in words (or
-    # `content_group_filter` by number); `resolve_filter` turns them into `label_filter`,
-    # `detection_label_exact`, `license_filter` and `content_group` IDs. Nested
-    # `score_filters` and UUID-keyed filters (`source_video_id`, `look_for_*`) stay off
-    # `ToolFilter` — models use `[[filter:N]]` for those.
+    # The model names labels, a detection class, licenses, multiple scores (`scores`) and
+    # content groups in words (or `content_group_filter` by number); `resolve_filter` turns
+    # them into `label_filter`, `detection_label_exact`, `license_filter`, `score_filters`
+    # and `content_group` IDs. Raw `score_filters` and UUID-keyed filters
+    # (`source_video_id`, `look_for_*`) stay off `ToolFilter` — models use `[[filter:N]]`
+    # (and `count_images(filter_number=..., filter=...)` to narrow them).
     assert set(TOOLS["sample_captions"].parameters["properties"]["filter"]["properties"]) == (
         set(FilterSpec.model_fields) - {
             "label_filter", "detection_label_exact", "license_filter", "score_filters",
             "source_video_id", "look_for_run", "look_for_answer",
         }
-        | {"labels", "detection_class", "licenses", "content_group_filter"})
+        | {"labels", "detection_class", "licenses", "content_group_filter", "scores"})
     # The filter's allowed values are the filter service's, which validates them.
     from backend.services.image_filters import _ALLOWED_SCORE_FIELDS
 
@@ -1266,11 +1272,16 @@ def test_breakdown_look_for_privacy_and_filter_links(tmp_path):
             assert "OTHER_PHRASE" not in num_only.text
             assert "(gallery," in num_only.text and "(another chat," in num_only.text
 
-            # [[filter:N]] on gallery run works with sample_captions(filter_number=N).
-            gal_fnum = int(re.search(r"GAL_PHRASE.*?\[\[filter:(\d+)\]\]", full.text).group(1))
+            # [[filter:N]] on gallery run (yeses) and other-chat run (noes) both work.
+            gal_fnum = int(re.search(r"GAL_PHRASE.*?yeses: \[\[filter:(\d+)\]\]", full.text).group(1))
             sc = await _run(env, ds["id"], "sample_captions", {"filter_number": gal_fnum}, ALL_ON)
             assert not sc.error and f"1 images match [[filter:{gal_fnum}]]" in sc.text
             assert "red hat" in sc.text
+
+            no_fnum = int(re.search(r"OTHER_PHRASE.*?noes: \[\[filter:(\d+)\]\]", full.text).group(1))
+            sc_no = await _run(env, ds["id"], "sample_captions", {"filter_number": no_fnum}, ALL_ON)
+            assert not sc_no.error and f"1 images match [[filter:{no_fnum}]]" in sc_no.text
+            assert "b.png" in sc_no.text
 
     run(scenario())
 
@@ -2061,5 +2072,369 @@ def test_compare_snapshot_lists_modified_examples_under_file_names_privacy(tmp_p
             assert "edited_fox.png" not in res_off.text
             assert "[[image:" not in res_off.text
             assert res_off.withheld.get("file_names", 0) >= 1
+
+    run(scenario())
+
+
+# --- Decision 25 Step 5: multi-score filters, narrowing filter_number, look-for noes ---
+
+
+def test_tool_filter_scores_validation_and_count_images(tmp_path):
+    """Decision 25 Step 5: `ToolFilter.scores` validates bounds cleanly, resolves into
+    canonical `score_filters`, deduplicates order-independently, and filters accurately."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("step5_scores")
+            i1 = await upload_image(env, ds["id"], name="s1.png", data=png_bytes((200, 10, 10)))
+            i2 = await upload_image(env, ds["id"], name="s2.png", data=png_bytes((10, 200, 10)))
+            i3 = await upload_image(env, ds["id"], name="s3.png", data=png_bytes((10, 10, 200)))
+            async with env.Session() as db:
+                r1 = await db.get(Image, i1["id"])
+                r2 = await db.get(Image, i2["id"])
+                r3 = await db.get(Image, i3["id"])
+                r1.aesthetic_score, r1.blur_score = 8.0, 200.0
+                r2.aesthetic_score, r2.blur_score = 8.0, 90.0
+                r3.aesthetic_score, r3.blur_score = 5.5, 220.0
+                await db.commit()
+
+            # Valid two-score query matches only s1.
+            c1 = await _run(env, ds["id"], "count_images", {"filter": {"scores": [
+                {"field": "aesthetic_score", "min": 7.0},
+                {"field": "blur_score", "min": 120.0},
+            ]}}, ALL_ON)
+            assert not c1.error and "1 images match [[filter:1]]" in c1.text
+            assert "aesthetic score ≥ 7" in c1.text and "blur score ≥ 120" in c1.text
+
+            # Reversed order with duplicate entry canonicalizes to the same [[filter:1]].
+            c2 = await _run(env, ds["id"], "count_images", {"filter": {"scores": [
+                {"field": "blur_score", "min": 120},
+                {"field": "aesthetic_score", "min": 7.0},
+                {"field": "blur_score", "min": 120.0},
+            ]}}, ALL_ON)
+            assert not c2.error and "1 images match [[filter:1]]" in c2.text
+
+            # Validation errors: empty, missing bounds, min > max, unknown field, >20, raw score_filters,
+            # score_is_null conflict on same field.
+            bad_filters = [
+                ({"scores": []}, "at least 1"),
+                ({"scores": [{"field": "aesthetic_score"}]}, "at least min or max"),
+                ({"scores": [{"field": "aesthetic_score", "min": 8.0, "max": 5.0}]}, "greater than max"),
+                ({"scores": [{"field": "nsfw_score", "min": 0.5}]}, "Input should be"),
+                ({"scores": [{"field": "aesthetic_score", "min": i} for i in range(21)]}, "at most 20"),
+                ({"score_filters": '[{"field":"aesthetic_score","min":7}]'}, "use scores"),
+                ({"score_field": "blur_score", "score_is_null": True,
+                  "scores": [{"field": "blur_score", "min": 100.0}]}, "score_is_null"),
+            ]
+            for flt, needle in bad_filters:
+                err = await _run(env, ds["id"], "count_images", {"filter": flt}, ALL_ON)
+                assert err.error and needle in err.text, (flt, err.text)
+
+    run(scenario())
+
+
+def test_count_images_narrow_filter_number_and_conflicts(tmp_path):
+    """Decision 25 Step 5: `count_images(filter_number, filter)` narrows an existing filter
+    (including look-for 'no' + subfolder + two scores into one `[[filter:N]]` that opens in
+    `/images/` and works as an action scope), re-counts when `filter` is omitted, merges
+    disjoint `score_filters`, and refuses conflicting values naming the conflicting key."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("step5_narrow")
+            i1 = await upload_image(env, ds["id"], name="ep01_0001.png", data=png_bytes((200, 10, 10)), subfolder="ep01")
+            i2 = await upload_image(env, ds["id"], name="ep01_0002.png", data=png_bytes((10, 200, 10)), subfolder="ep01")
+            i3 = await upload_image(env, ds["id"], name="ep01_0003.png", data=png_bytes((10, 10, 200)), subfolder="ep01")
+            i4 = await upload_image(env, ds["id"], name="ep02_0001.png", data=png_bytes((200, 200, 10)), subfolder="ep02")
+            lbl = Label(name=f"s5lbl-{ds['id'][:6]}", color="#ef4444")
+            async with env.Session() as db:
+                db.add(lbl)
+                for iid, aes, blur, cap in (
+                    (i1["id"], 8.5, 180.0, "clean sharp frame"),
+                    (i2["id"], 8.5, 180.0, "motion blurred frame"),
+                    (i3["id"], 6.0, 180.0, "low aesthetic frame"),
+                    (i4["id"], 9.0, 200.0, "other folder frame"),
+                ):
+                    row = await db.get(Image, iid)
+                    row.aesthetic_score, row.blur_score, row.caption_text = aes, blur, cap
+                lf = LookForRun(
+                    dataset_id=ds["id"], phrase="motion blur", exclude=None,
+                    model="m", config="c", scope={}, trial_size=0, ordered=False, chat_action_id=None,
+                )
+                db.add(lf)
+                await db.flush()
+                db.add_all([
+                    LookForResult(run_id=lf.id, image_id=i1["id"], rank=0, answer="no"),
+                    LookForResult(run_id=lf.id, image_id=i2["id"], rank=1, answer="yes"),
+                    LookForResult(run_id=lf.id, image_id=i3["id"], rank=2, answer="no"),
+                    LookForResult(run_id=lf.id, image_id=i4["id"], rank=3, answer="no"),
+                ])
+                await db.commit()
+                lf_id = lf.id
+
+            # 1. breakdown(by="look_for") issues both yeses and noes filter numbers.
+            bd = await _run(env, ds["id"], "breakdown", {"by": "look_for"}, ALL_ON)
+            assert not bd.error
+            yes_n = int(re.search(r"yeses: \[\[filter:(\d+)\]\]", bd.text).group(1))
+            no_n = int(re.search(r"noes: \[\[filter:(\d+)\]\]", bd.text).group(1))
+            assert yes_n != no_n
+
+            # 2. Narrow the look-for "no" filter with subfolder + two scores -> ONE [[filter:N]].
+            narrowed = await _run(env, ds["id"], "count_images", {
+                "filter_number": no_n,
+                "filter": {
+                    "subfolder": "ep01",
+                    "scores": [
+                        {"field": "aesthetic_score", "min": 7.0},
+                        {"field": "blur_score", "min": 120.0},
+                    ],
+                },
+            }, ALL_ON)
+            assert not narrowed.error
+            comb_n = int(re.search(r"1 images match \[\[filter:(\d+)\]\]", narrowed.text).group(1))
+
+            # Verify stored ref opens in GET /images/ and matches only i1, and chip words are full.
+            chat_id = await _chat(env, ds["id"])
+            refs = (await env.client.get(f"{API}/chats/{chat_id}")).json()["refs"]["filters"]
+            comb_ref = next(r for r in refs if r["n"] == comb_n)
+            assert comb_ref["spec"]["look_for_run"] == lf_id
+            assert comb_ref["spec"]["look_for_answer"] == "no"
+            assert comb_ref["spec"]["subfolder"] == "ep01"
+            assert "score_filters" in comb_ref["spec"]
+            assert 'answered no by looking for "motion blur"' in comb_ref["label"]
+            assert 'in "ep01" and below' in comb_ref["label"]
+            assert "aesthetic score ≥ 7" in comb_ref["label"] and "blur score ≥ 120" in comb_ref["label"]
+
+            http_rows = (await env.client.get(
+                f"{API}/images/", params={"dataset_id": ds["id"], **comb_ref["spec"]},
+            )).json()
+            assert [r["id"] for r in http_rows] == [i1["id"]]
+
+            # sample_captions(filter_number=comb_n) returns only i1.
+            sc = await _run(env, ds["id"], "sample_captions", {"filter_number": comb_n}, ALL_ON)
+            assert not sc.error and "clean sharp frame" in sc.text and "1 images match" in sc.text
+
+            # Re-counting with filter_number alone returns the same filter number & live count.
+            recount = await _run(env, ds["id"], "count_images", {"filter_number": comb_n}, ALL_ON)
+            assert not recount.error and f"1 images match [[filter:{comb_n}]]" in recount.text
+
+            # Idempotent re-specification of identical values reuses the exact same filter number.
+            idem = await _run(env, ds["id"], "count_images", {
+                "filter_number": comb_n,
+                "filter": {"subfolder": "ep01", "scores": [{"field": "aesthetic_score", "min": 7.0}]},
+            }, ALL_ON)
+            assert not idem.error and f"1 images match [[filter:{comb_n}]]" in idem.text
+
+            # Disjoint score_filters combine cleanly onto a base that already has score_filters.
+            f_aes = await _run(env, ds["id"], "count_images", {
+                "filter": {"scores": [{"field": "aesthetic_score", "min": 7.0}]},
+            }, ALL_ON)
+            aes_n = int(re.search(r"\[\[filter:(\d+)\]\]", f_aes.text).group(1))
+            f_both = await _run(env, ds["id"], "count_images", {
+                "filter_number": aes_n,
+                "filter": {"scores": [{"field": "blur_score", "min": 120.0}]},
+            }, ALL_ON)
+            assert not f_both.error and "3 images match" in f_both.text
+
+            # Conflict refusals — each names the conflicting key.
+            f_min = await _run(env, ds["id"], "count_images", {"filter": {"min_score": 7.0}}, ALL_ON)
+            min_n = int(re.search(r"\[\[filter:(\d+)\]\]", f_min.text).group(1))
+            f_null = await _run(env, ds["id"], "count_images", {"filter": {"score_is_null": True}}, ALL_ON)
+            null_n = int(re.search(r"\[\[filter:(\d+)\]\]", f_null.text).group(1))
+            f_dnull = await _run(env, ds["id"], "count_images", {"filter": {"detection_score_null": True}}, ALL_ON)
+            dnull_n = int(re.search(r"\[\[filter:(\d+)\]\]", f_dnull.text).group(1))
+            f_lmiss = await _run(env, ds["id"], "count_images", {"filter": {"label_missing": True}}, ALL_ON)
+            lmiss_n = int(re.search(r"\[\[filter:(\d+)\]\]", f_lmiss.text).group(1))
+            f_licm = await _run(env, ds["id"], "count_images", {"filter": {"license_missing": True}}, ALL_ON)
+            licm_n = int(re.search(r"\[\[filter:(\d+)\]\]", f_licm.text).group(1))
+            f_cap = await _run(env, ds["id"], "count_images", {"filter": {"captioned": True}}, ALL_ON)
+            cap_n = int(re.search(r"\[\[filter:(\d+)\]\]", f_cap.text).group(1))
+            f_lbl = await _run(env, ds["id"], "count_images", {"filter": {"labels": [lbl.name]}}, ALL_ON)
+            lbl_n = int(re.search(r"\[\[filter:(\d+)\]\]", f_lbl.text).group(1))
+            lbl2 = Label(name=f"s5lbl2-{ds['id'][:6]}", color="#22c55e")
+            async with env.Session() as db:
+                db.add(lbl2)
+                await db.commit()
+            f_det = await _run(env, ds["id"], "count_images", {"filter": {"detection_class": "person"}}, ALL_ON)
+            det_n = int(re.search(r"\[\[filter:(\d+)\]\]", f_det.text).group(1))
+            f_lic = await _run(env, ds["id"], "count_images", {"filter": {"licenses": ["CC-BY-4.0"]}}, ALL_ON)
+            lic_n = int(re.search(r"\[\[filter:(\d+)\]\]", f_lic.text).group(1))
+
+            conflicts = [
+                ({"filter_number": comb_n, "filter": {"subfolder": "ep02"}}, "subfolder", ()),
+                ({"filter_number": cap_n, "filter": {"captioned": False}}, "captioned", ()),
+                # Implicit aesthetic_score vs explicit blur_score must refuse naming score_field!
+                ({"filter_number": min_n, "filter": {"score_field": "blur_score", "max_score": 200.0}}, "score_field", ()),
+                ({"filter_number": null_n, "filter": {"min_score": 5.0}}, "score_is_null", ()),
+                ({"filter_number": null_n, "filter": {"scores": [{"field": "aesthetic_score", "min": 5.0}]}}, "score_is_null", ("score_filters",)),
+                ({"filter_number": dnull_n, "filter": {"detection_score_min": 0.5}}, "detection_score_null", ()),
+                # Translated keys must name the ToolFilter argument, never the internal FilterSpec key.
+                ({"filter_number": aes_n, "filter": {"scores": [{"field": "aesthetic_score", "min": 8.0}]}}, "'scores'", ("score_filters",)),
+                ({"filter_number": lbl_n, "filter": {"labels": [lbl2.name]}}, "'labels'", ("label_filter",)),
+                ({"filter_number": det_n, "filter": {"detection_class": "cat"}}, "'detection_class'", ("detection_label_exact",)),
+                ({"filter_number": lic_n, "filter": {"licenses": ["owned"]}}, "'licenses'", ("license_filter",)),
+                ({"filter_number": lmiss_n, "filter": {"labels": [lbl.name]}}, "'labels'", ("label_filter",)),
+                ({"filter_number": licm_n, "filter": {"licenses": ["CC-BY-4.0"]}}, "'licenses'", ("license_filter",)),
+                ({"filter_number": 9999, "filter": {"captioned": True}}, "no filter 9999", ()),
+            ]
+            for payload, key_name, forbidden in conflicts:
+                res = await _run(env, ds["id"], "count_images", payload, ALL_ON)
+                assert res.error and key_name in res.text, (payload, res.text)
+                for raw_key in forbidden:
+                    assert raw_key not in res.text, (payload, raw_key, res.text)
+
+            # Top-level ToolFilter key mistake gets an actionable nesting hint.
+            top_lvl = await _run(env, ds["id"], "count_images", {
+                "filter_number": no_n, "subfolder": "ep01",
+            }, ALL_ON)
+            assert top_lvl.error and 'inside the "filter" object' in top_lvl.text
+
+    run(scenario())
+
+
+def test_count_images_narrow_filter_privacy_safeguards(tmp_path):
+    """Decision 25 Step 5 safeguard: `_stored_refusal` blocks narrowing a base `filter_number`
+    whose privacy category was later turned off (even when the new `filter` is `numbers`-only),
+    and `_filter_refusal` blocks adding a disabled-category key onto a `numbers`-only base."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("step5_priv")
+            await upload_image(env, ds["id"], name="p1.png", data=png_bytes((200, 10, 10)), subfolder="SECRET_DIR")
+            lbl = Label(name=f"SECRET_LBL_{ds['id'][:6]}", color="#ef4444")
+            async with env.Session() as db:
+                db.add(lbl)
+                await db.commit()
+
+            # Number filters while all categories are on.
+            sub_out = await _run(env, ds["id"], "count_images", {"filter": {"subfolder": "SECRET_DIR"}}, ALL_ON)
+            sub_n = int(re.search(r"\[\[filter:(\d+)\]\]", sub_out.text).group(1))
+            srch_out = await _run(env, ds["id"], "count_images", {"filter": {"search": "p1"}}, ALL_ON)
+            srch_n = int(re.search(r"\[\[filter:(\d+)\]\]", srch_out.text).group(1))
+            lbl_out = await _run(env, ds["id"], "count_images", {"filter": {"labels": [lbl.name]}}, ALL_ON)
+            lbl_n = int(re.search(r"\[\[filter:(\d+)\]\]", lbl_out.text).group(1))
+            lic_out = await _run(env, ds["id"], "count_images", {"filter": {"licenses": ["other:PRIV_LIC"]}}, ALL_ON)
+            lic_n = int(re.search(r"\[\[filter:(\d+)\]\]", lic_out.text).group(1))
+            num_out = await _run(env, ds["id"], "count_images", {"filter": {"captioned": False}}, ALL_ON)
+            num_n = int(re.search(r"\[\[filter:(\d+)\]\]", num_out.text).group(1))
+
+            # Turn privacy down to numbers-only: narrowing ANY of the gated base filters with a
+            # numbers-only filter MUST be refused by `_stored_refusal`.
+            numbers_only = _privacy({"numbers"})
+            for base_n, needle in (
+                (sub_n, "file names"),
+                (srch_n, "captions and file names"),
+                (lbl_n, "tags"),
+                (lic_n, "sources"),
+            ):
+                blocked = await _run(env, ds["id"], "count_images", {
+                    "filter_number": base_n,
+                    "filter": {"scores": [{"field": "aesthetic_score", "min": 5.0}]},
+                }, numbers_only)
+                assert blocked.error and needle in blocked.text.lower(), (base_n, blocked.text)
+                assert "secret_dir" not in blocked.text.lower() and "priv_lic" not in blocked.text.lower()
+
+            # Adding a gated new filter onto a numbers-only base is blocked by `_filter_refusal`.
+            blocked_new = await _run(env, ds["id"], "count_images", {
+                "filter_number": num_n,
+                "filter": {"subfolder": "SECRET_DIR"},
+            }, numbers_only)
+            assert blocked_new.error and "file names" in blocked_new.text.lower()
+
+    run(scenario())
+
+
+def test_stale_filter_number_refused_across_tools(tmp_path):
+    """Finding 1 (Step 5 review): `count_images`, `sample_captions`, `view_images`, and
+    `search_visual` all refuse an out-of-date `filter_number` (replaced content group,
+    deleted look-for run, or deleted source video) with an actionable error and never
+    create a new `ChatRef` row. Privacy refusal still runs before the DB existence check."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("step5_stale")
+            i1 = await upload_image(env, ds["id"], name="a.png", data=png_bytes((200, 10, 10)))
+            i2 = await upload_image(env, ds["id"], name="b.png", data=png_bytes((10, 200, 10)))
+            async with env.Session() as db:
+                vid = Video(dataset_id=ds["id"], filename="clip.mp4", file_path="clip.mp4")
+                db.add(vid)
+                await db.flush()
+                r1 = await db.get(Image, i1["id"])
+                r1.source_video_id = vid.id
+                r1.caption_text = "red square"
+                g = ContentGrouping(
+                    dataset_id=ds["id"], mode="auto", strictness=None, k=1,
+                    image_total=2, vector_count=2, seconds=0.05,
+                )
+                db.add(g)
+                await db.flush()
+                cg = ContentGroup(grouping_id=g.id, index=0, kind="auto", size=2,
+                                  name="shapes", category="Captions", terms=[])
+                db.add(cg)
+                await db.flush()
+                db.add_all([
+                    ContentGroupMember(group_id=cg.id, image_id=i1["id"], cosine=0.9, rank=0),
+                    ContentGroupMember(group_id=cg.id, image_id=i2["id"], cosine=0.8, rank=1),
+                ])
+                lf = LookForRun(
+                    dataset_id=ds["id"], phrase="square", exclude=None,
+                    model="m", config="c", scope={}, trial_size=0, ordered=False, chat_action_id=None,
+                )
+                db.add(lf)
+                await db.flush()
+                db.add(LookForResult(run_id=lf.id, image_id=i1["id"], rank=0, answer="yes"))
+                await db.commit()
+                gid, lid, vid_id = g.id, lf.id, vid.id
+
+            # Issue live filter numbers for the content group, look-for run, and video.
+            bd = await _run(env, ds["id"], "breakdown", {"by": "content"}, ALL_ON)
+            assert not bd.error
+            gn = int(re.search(r"\[\[filter:(\d+)\]\]", bd.text).group(1))
+            lb = await _run(env, ds["id"], "breakdown", {"by": "look_for"}, ALL_ON)
+            assert not lb.error
+            ln = int(re.search(r"yeses: \[\[filter:(\d+)\]\]", lb.text).group(1))
+            chat_id = await _chat(env, ds["id"])
+            async with env.Session() as db:
+                vn = await analyst_refs.number_filter(db, chat_id, {"source_video_id": vid_id})
+                await db.commit()
+                refs_before = len((await db.execute(
+                    select(ChatRef).where(ChatRef.chat_id == chat_id, ChatRef.kind == "filter")
+                )).scalars().all())
+
+            # Remove the content grouping, look-for run, and source video.
+            r_del = await env.client.delete(f"{API}/look-for/runs/{lid}")
+            assert r_del.status_code == 204, r_del.text
+            async with env.Session() as db:
+                await db.delete(await db.get(ContentGrouping, gid))
+                await db.delete(await db.get(Video, vid_id))
+                await db.commit()
+
+            # Every tool that takes filter_number refuses all three stale refs.
+            cases = (
+                (gn, "replaced by a regroup", "breakdown(by='content')"),
+                (ln, "look-for run that is no longer", "breakdown(by='look_for')"),
+                (vn, "video that is no longer", "breakdown(by='video_frames')"),
+            )
+            for fnum, why, hint in cases:
+                for tool_name, payload, priv, vis in (
+                    ("count_images", {"filter_number": fnum, "filter": {"captioned": False}}, ALL_ON, False),
+                    ("count_images", {"filter_number": fnum}, ALL_ON, False),
+                    ("sample_captions", {"filter_number": fnum}, ALL_ON, False),
+                    ("view_images", {"filter_number": fnum}, {**ALL_ON, "images": True}, True),
+                    ("search_visual", {"example_images": [1], "filter_number": fnum}, ALL_ON, False),
+                ):
+                    out = await _run(env, ds["id"], tool_name, payload, priv, vision=vis)
+                    assert out.error and why in out.text and hint in out.text, (tool_name, fnum, out.text)
+
+            # No new ChatRef rows were created for any failed narrowing call.
+            async with env.Session() as db:
+                refs_after = len((await db.execute(
+                    select(ChatRef).where(ChatRef.chat_id == chat_id, ChatRef.kind == "filter")
+                )).scalars().all())
+            assert refs_after == refs_before
+
+            # Privacy check runs before existence check: with file_names off, a stale video
+            # filter gets the privacy refusal instead of revealing that the video was deleted.
+            priv_out = await _run(
+                env, ds["id"], "count_images", {"filter_number": vn}, _privacy({"numbers"}),
+            )
+            assert priv_out.error and "file names" in priv_out.text.lower()
+            assert "no longer" not in priv_out.text.lower()
 
     run(scenario())

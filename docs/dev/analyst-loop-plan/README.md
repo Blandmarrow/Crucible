@@ -399,7 +399,7 @@ and `check_migrations.py`. Note for Step 5: `test_image_filters_coverage.py` che
 and `TESTED_FILTER_FIELDS`; `backend/services/image_filters.py` is now the single home for
 `search` and filter/ordering edits.
 
-### [ ] Step 5 — Better filters
+### [x] Step 5 — Better filters
 
 1. **Narrow a numbered filter:** `count_images` takes `filter_number` with `filter`, and both
    must hold. Two different values for one key are refused, naming the key.
@@ -417,6 +417,28 @@ and `TESTED_FILTER_FIELDS`; `backend/services/image_filters.py` is now the singl
 
 **Done when** two scores, a folder and a look-for answer combine in one `[[filter:N]]` that
 opens in the gallery.
+
+*Completed 2026-12-23* on `feat/analyst-step-5-better-filters`: added `Image.filename.ilike`
+to `image_filters._apply_image_filters`'s `search` clause; added `ScoreBound` and
+`ToolFilter.scores` (resolved into canonical, deduplicated `score_filters` JSON, up to
+`MAX_SCORE_FILTERS = 20`); added `_merge_filters` and optional `filter_number` on
+`CountImagesArgs` / `_count_images` (enforcing `_stored_refusal` on both base and merged
+specs, `_filter_refusal` on `filter`, implicit-vs-explicit `score_field` and null-vs-bound
+guards, disjoint-field `score_filters` merging, and key-only conflict refusals), plus a
+nesting hint in `_validation_message` when `ToolFilter` keys are passed at the top level of
+`count_images` or `sample_captions`; numbered look-for `"no"` answers alongside `"yes"`
+answers in both `analyst_context._look_for_lines` (preserving preview `peek_filter` `ahead`
+parity) and `analyst_breakdown.breakdown(by="look_for")`, updating `_DIGEST_LF_TAIL_RE` so
+tool digests capture both yeses and noes without reading phrases; added unit, HTTP,
+256-combo privacy sentinel, and Playwright E2E coverage (including `[[fake:narrow-filter]]`
+opening a combined look-for-no + subfolder + two-score `[[filter:N]]` in the gallery and
+searching a renamed `Image.filename`); and added lazily seeded `narrow-filter` to
+`scripts/analyst_trials.py` (3/3 standalone across Qwen 4 Q8, Gemma 4 12B, Gemini 2.5 Flash;
+full 39-conversation sweep: Qwen 4 Q8 `36/39` [33/33 existing, 1/1 `narrow-filter`], Gemma 4
+12B `32/39` [32/33 existing], Gemini 2.5 Flash `31/39` [1/1 `narrow-filter`], `0/123` leaked
+replies). **Release-notes reminder:** note that gallery search now also matches `Image.filename`
+(renamed images and extracted video frames), so "select all" after a search can include more
+images than before. Next is Step 6 (set storage and the gallery chip).
 
 ### [ ] Step 6 — Set storage and the gallery chip
 

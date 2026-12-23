@@ -26,7 +26,7 @@ def _mk(dataset_id: str, i: int, **kw) -> Image:
     return Image(
         dataset_id=dataset_id,
         filename=f"img_{i:03d}.png",
-        original_filename=f"img_{i:03d}.png",
+        original_filename=kw.pop("original_filename", f"img_{i:03d}.png"),
         file_path=f"/tmp/{dataset_id}/img_{i:03d}.png",
         **kw,
     )
@@ -43,6 +43,9 @@ async def _seed(env, dataset_id: str) -> list[str]:
     for i in range(24):
         rows.append(_mk(
             dataset_id, i,
+            # Give even-indexed rows distinct `original_filename` vs `filename` (like renamed
+            # images or extracted video frames) so `search` tests both columns.
+            original_filename=f"upload_src_{i:03d}.png" if i % 4 == 0 else f"img_{i:03d}.png",
             # Half captioned, and the caption text carries a searchable token on
             # a third of them.
             caption_text=("a photo of a cat" if i % 3 == 0 else "a caption") if i % 2 == 0 else "",
@@ -106,6 +109,8 @@ def filter_shapes(label_ids: list[str]) -> dict[str, dict]:
         "subfolder": {"subfolder": "sub"},
         "subfolder_leaf": {"subfolder": "sub/deep"},
         "search": {"search": "cat"},
+        "search_filename_only": {"search": "img_004"},
+        "search_original_only": {"search": "upload_src_004"},
         "license_missing": {"license_missing": "true"},
         "license_filter": {"license_filter": json.dumps(["CC-BY-4.0"])},
         "score_filters": {"score_filters": json.dumps([{"field": "aesthetic_score", "min": 5}])},

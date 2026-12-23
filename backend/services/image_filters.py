@@ -165,7 +165,11 @@ def _apply_image_filters(q, f: ImageFilterParams):
 
     if f.search:
         term = f"%{f.search}%"
-        q = q.where(or_(Image.original_filename.ilike(term), Image.caption_text.ilike(term)))
+        q = q.where(or_(
+            Image.filename.ilike(term),
+            Image.original_filename.ilike(term),
+            Image.caption_text.ilike(term),
+        ))
 
     # Score filtering — score_field selects the column; defaults to aesthetic_score
     score_col = getattr(Image, f.score_field) if f.score_field else Image.aesthetic_score

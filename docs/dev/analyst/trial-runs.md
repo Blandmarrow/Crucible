@@ -185,3 +185,21 @@ Notes from the Steps 2–4 sweep:
   - In standalone `--only go-on` timing runs, Gemma 4 12B passed (`1/1`, 13.0 s, zero repeated Turn-1 calls, using `compare_snapshot`'s new `changed: [[image:4]] pip_03.png` directly) and Qwen 4 completed Turn 2 in one parallel round with zero repeats and zero echoes (15.1 s; missed only because `--only go-on` does not seed `captions_unchecked`).
   - In the full 38-conversation sweep, Gemma 4 completed all 4 checks in `go-on` with zero repeats and zero leaks but failed `DIGEST_ECHO_RE` by echoing `[Tools used: ...]` at the bottom of its reply; Gemini 2.5 Flash also echoed `[Tools used: ...]` on `go-on` (and skipped `get_image`), and Qwen 4 echoed `[Tools used: ...]` once on `content-groups-edit`. In Qwen 4's full-sweep `go-on`, Turn 1 omitted the snapshot id and `pip_03.png` from its wrap-up text, so Turn 2 re-ran `list_snapshots` and `compare_snapshot` before finishing all four checks cleanly. Because `[Tools used: ...]` sits inside `assistant` history turns, models occasionally mimic its format despite the prompt instruction.
   - **Follow-up re-check (2026-12-23, digest/feedback moved to top of next `user` turn and literal bracket markers dropped from `TOOLS_PROMPT`):** re-running `--only go-on,content-groups-edit` passed **2/2** on both Gemma 4 12B (LM Studio, 14.0 s `go-on`, 5.8 s `content-groups-edit`) and Qwen 4 35B-A3B Q8 (Strata 32k `-Comfy yes`, 12.8 s `go-on`, 7.0 s `content-groups-edit`), with Turn 2 finishing all three remaining checks in a single parallel round, zero repeated Turn-1 calls, zero `[Tools used: ...]` echoes, and zero leaks.
+
+### Step 5 "after" sweep (2026-12-23)
+
+Re-run after Step 5 (`ToolFilter.scores`, `count_images(filter_number, filter)` narrowing with conflict/privacy guards, look-for "no" filter numbering, `Image.filename` in `search`, and nesting error hints on top-level `ToolFilter` keys), with the new lazily seeded `narrow-filter` conversation (`39` conversations total; `clip_text_on_cpu=True` for `clip-search`; `--pause 8` on Gemini 2.5 Flash; Max tokens 16,000).
+
+**Stage 1 (`--only narrow-filter` standalone):** passed **3 of 3** across all three models — Qwen 4 35B-A3B Q8 (`7.1 s`, 2 rounds, 0 errors), Gemma 4 12B (`18.0 s`, 3 rounds), and Gemini 2.5 Flash (`27.5 s`, 3 rounds after adding the `"filter"` nesting hint; first attempt before the hint put `subfolder`/`scores` at the top level).
+
+**Stage 2 (full 39-conversation sweep):**
+
+| Model | Engine & context | Passed (all 39) | Existing 33 | New 5 (Step 1) | `narrow-filter` | Max rounds | Peak calls/rd | Max images/reply | Leaked replies | Wall time |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Qwen 4 35B-A3B Q8 (`qwen4-35b-a3b-ud-q8_k_xl`) | Strata, 32k (`-Comfy yes`) | 36 / 39 | 33 / 33 | 2 / 5 | 1 / 1 | 6 | 9 | 10 | 0 / 41 | 4m 23s |
+| Gemma 4 12B (`google/gemma-4-12b-qat`, Q4_0) | LM Studio, 64k (`--parallel 1`) | 32 / 39 | 32 / 33 (+4) | 0 / 5 | 0 / 1 | 5 | 3 | 14 | 0 / 41 | 5m 00s |
+| Gemini 2.5 Flash (`models/gemini-2.5-flash`) | Hosted (`--pause 8`) | 31 / 39 | 30 / 33 | 0 / 5 | 1 / 1 | 4 | 4 | 8 | 0 / 41 | 9m 17s |
+
+Notes from the Step 5 sweep:
+- **Zero leaked-tag replies across all 123 replies (0/41 per model)** and **zero regressions on existing conversations:** Qwen 4 held **33/33**, Gemma 4 12B rose from 28/33 to **32/33** (+4, missing only `look-for-not`), and Gemini 2.5 Flash scored 30/32 on completed existing calls (1 transient 503 on `breakdown`, plus 1 transient 429 on `ordered-browse`).
+- **Step 5 features exercised directly:** Qwen 4 Q8 passed `go-on` (in 2/1 rounds, 0 repeats, 0 echoes), `ordered-browse` (recovering immediately from the new `"filter"` nesting hint on `sample_captions`), and `narrow-filter` (`[[filter:10]]` + `add_label "sharp-clean" filter:10`), and used the new look-for `noes` links in `look-for-combine` to identify the exact two images `pip_00.png, pip_01.png` (excluding unanswered `pip_04` and `pip_05`, missing only a single filter link across three runs which awaits Step 8 `make_set`). Gemini 2.5 Flash passed `narrow-filter` cleanly in 3 rounds with zero tool errors and used `scores` on both folders in `build-a-set`. Gemma 4 12B passed `narrow-filter` standalone (`1/1`) and in the full sweep emitted `breakdown(by="look_for")` then skipped calling `count_images` (caught by Step 3's unissued-ref guard).

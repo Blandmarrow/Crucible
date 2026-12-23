@@ -822,8 +822,8 @@ async def _look_for_lines(
     peeked: dict[str, int] | None = None, ahead: int = 0,
 ) -> tuple[list[str], set[str]]:
     """The look-for runs this chat's actions started (batch G2c), newest first, each with
-    its counts and its yeses as a filter number the chat gives out here, so `add_label` or
-    a tool can name them. Numbered in the build, as a tool numbers a filter: the send
+    its counts and its yeses and noes as filter numbers the chat gives out here, so
+    `add_label` or a tool can name them. Numbered in the build, as a tool numbers a filter: the send
     commits it with the reply; the preview (`assign` False) peeks at the number the send
     would give instead, and writes nothing. `peeked` carries any filter already peeked
     ahead of `_look_for_lines` (an attached `draft_filter`, which `_begin` numbers before
@@ -873,19 +873,25 @@ async def _look_for_lines(
         elif out.unasked:
             counts += f", {out.unasked} not asked yet (the user can run the rest from its card)"
         line = f"- Look for {what}: {counts}."
-        if out.yes:
-            spec = {"look_for_run": run.id}
+
+        async def _num(spec: dict) -> int:
+            nonlocal ahead
             if assign:
-                n = await analyst_refs.number_filter(db, chat.id, spec)
-            else:
-                key = analyst_refs.filter_key(spec)
-                if key in seen:
-                    n = seen[key]
-                else:
-                    n, new = await analyst_refs.peek_filter(db, chat.id, spec, ahead)
-                    seen[key] = n
-                    ahead += new
+                return await analyst_refs.number_filter(db, chat.id, spec)
+            key = analyst_refs.filter_key(spec)
+            if key in seen:
+                return seen[key]
+            n, new = await analyst_refs.peek_filter(db, chat.id, spec, ahead)
+            seen[key] = n
+            ahead += new
+            return n
+
+        if out.yes:
+            n = await _num({"look_for_run": run.id})
             line += f" Its yeses: [[filter:{n}]]."
+        if out.no:
+            n = await _num({"look_for_run": run.id, "look_for_answer": "no"})
+            line += f" Its noes: [[filter:{n}]]."
         lines.append(line)
     return lines, carried_cats
 
@@ -1279,7 +1285,7 @@ _DIGEST_TAGS_RE = re.compile(r"(\d+)\s+distinct\s+tags?")
 _DIGEST_SOURCES_RE = re.compile(r"(\d+)\s+distinct\s+sources?,\s*(\d+)\s+distinct\s+licenses?")
 _DIGEST_VISUAL_RE = re.compile(r":\s*(\d+)\s+match(?:es)?\s+at\s+strictness=")
 _DIGEST_CG_DATA_FILTER_RE = re.compile(r"\b\d+\s+images?\s+\(\d+(?:\.\d+)?%\)\s+\[\[filter:(\d{1,7})\]\]$")
-_DIGEST_LF_FILTER_RE = re.compile(r" · yeses: \[\[filter:(\d{1,7})\]\]$")
+_DIGEST_LF_TAIL_RE = re.compile(r"(?: · (?:yeses|noes): \[\[filter:\d{1,7}\]\])+$")
 _DIGEST_BREAKDOWN_RES: tuple[tuple[re.Pattern, str], ...] = (
     (re.compile(r"(\d+)\s+duplicate\s+groups?"), "{0} duplicate groups"),
     (re.compile(r"(\d+)\s+subfolders?"), "{0} subfolders"),
@@ -1399,8 +1405,8 @@ def _digest_one_call(c: ChatToolCall) -> str:
         for bline in (*facts_lines, *data_lines):
             if m := _DIGEST_CG_DATA_FILTER_RE.search(bline):
                 fnums.append(int(m.group(1)))
-            elif m := _DIGEST_LF_FILTER_RE.search(bline):
-                fnums.append(int(m.group(1)))
+            elif m := _DIGEST_LF_TAIL_RE.search(bline):
+                fnums.extend(int(x) for x in _DIGEST_FILTER_RE.findall(m.group(0)))
         label = ""
         for pat, tmpl in _DIGEST_BREAKDOWN_RES:
             if m := pat.search(facts):

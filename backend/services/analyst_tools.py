@@ -40,7 +40,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend import licenses
 from backend.models import Dataset, Image
 from backend.models.versioning import DatasetBranch, DatasetVersion
-from backend.schemas.health import SCORE_FIELDS, FilterSpec
+from backend.schemas.health import MAX_SCORE_FILTERS, SCORE_FIELDS, FilterSpec
 from backend.services import analyst_refs, health_service, version_service
 from backend.services.analyst_breakdown import VIEWS as _VIEWS
 from backend.services.analyst_images import VIEW_PER_CALL, VIEW_PER_REPLY
@@ -266,17 +266,33 @@ def _has_custom_license(raw_filter: str | None) -> bool:
     return any(isinstance(x, str) and (licenses.normalize_license(x) or x) not in licenses.LICENSE_IDS for x in items)
 
 
+class ScoreBound(_Args):
+    """One score-column bound in `ToolFilter.scores`, turned into `FilterSpec.score_filters`."""
+    field: Literal[SCORE_FIELDS]  # type: ignore[valid-type]
+    min: float | None = Field(default=None, ge=-_BIG, le=_BIG, allow_inf_nan=False)
+    max: float | None = Field(default=None, ge=-_BIG, le=_BIG, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def _check_bounds(self):
+        if self.min is None and self.max is None:
+            raise ValueError("give at least min or max for each score entry")
+        if self.min is not None and self.max is not None and self.min > self.max:
+            raise ValueError("min cannot be greater than max")
+        return self
+
+
 class ToolFilter(FilterSpec):
     """A `FilterSpec` as a model may send it: flat, bounded numbers and capped strings, so
     a wild value is an error for the model, never an overflow in SQLite.
 
     Labels go by name (`labels`), a detection class as `detection_class`, licenses as
-    `licenses`, and active content groups by name (`content_group`) or a `[[filter:N]]`
-    number from `breakdown(by="content")` (`content_group_filter`), with optional
-    `content_typical` (`"most"` / `"least"`); `resolve_filter` turns them into
-    `label_filter`, `detection_label_exact`, `license_filter`, and `content_group` IDs.
-    Nested `score_filters` and UUID-keyed filters (`source_video_id`, `look_for_run`)
-    stay off `ToolFilter` — models use `[[filter:N]]`."""
+    `licenses`, multiple score bounds as `scores` (turned into `score_filters`), and
+    active content groups by name (`content_group`) or a `[[filter:N]]` number from
+    `breakdown(by="content")` (`content_group_filter`), with optional `content_typical`
+    (`"most"` / `"least"`); `resolve_filter` turns them into `label_filter`,
+    `detection_label_exact`, `license_filter`, `score_filters`, and `content_group` IDs.
+    UUID-keyed filters (`source_video_id`, `look_for_run`) stay off `ToolFilter` — models
+    use `[[filter:N]]` (and `count_images(filter_number=..., filter=...)` to narrow them)."""
     search: str | None = Field(default=None, min_length=1, max_length=200)
     # 500, the gallery link's own cap (`filterLink.ts`), so every stored filter opens.
     subfolder: str | None = Field(default=None, max_length=500)
@@ -305,6 +321,7 @@ class ToolFilter(FilterSpec):
     min_score: float | None = Field(default=None, ge=-_BIG, le=_BIG, allow_inf_nan=False)
     max_score: float | None = Field(default=None, ge=-_BIG, le=_BIG, allow_inf_nan=False)
     max_score_lt: float | None = Field(default=None, ge=-_BIG, le=_BIG, allow_inf_nan=False)
+    scores: list[ScoreBound] | None = Field(default=None, min_length=1, max_length=MAX_SCORE_FILTERS)
     detection_label: str | None = Field(default=None, min_length=1, max_length=256)
     detection_score_min: float | None = Field(default=None, ge=0, le=1, allow_inf_nan=False)
     detection_score_max: float | None = Field(default=None, ge=0, le=1, allow_inf_nan=False)
@@ -359,7 +376,14 @@ class ToolFilter(FilterSpec):
         if self.license_filter is not None:
             raise ValueError("name licenses with licenses")
         if self.score_filters is not None:
-            raise ValueError("use score_field with min_score/max_score/max_score_lt instead of score_filters")
+            raise ValueError(
+                "use scores (a list of {field, min, max}) or score_field with "
+                "min_score/max_score/max_score_lt instead of score_filters"
+            )
+        if self.score_is_null and self.scores is not None:
+            null_field = self.score_field or "aesthetic_score"
+            if any(entry.field == null_field for entry in self.scores):
+                raise ValueError(f"cannot combine score_is_null with a score bound on {null_field}")
         if self.source_video_id is not None:
             raise ValueError("source_video_id is not accepted directly; use a filter number")
         # A run's answers are named by the filter number the chat gives them, never by
@@ -455,6 +479,44 @@ def _stored_refusal(stored: dict, privacy: dict) -> str | None:
     return None
 
 
+async def _load_stored_filter(
+    db: AsyncSession,
+    dataset_id: str,
+    chat_id: str,
+    filter_number: int,
+    privacy: dict,
+) -> tuple[dict | None, Outcome | None]:
+    """Resolve `[[filter:N]]` for a tool call, enforcing current chat privacy first and
+    then verifying that any referenced content group, look-for run, or source video still
+    exists in `dataset_id`."""
+    stored = await analyst_refs.resolve_filter(db, chat_id, filter_number)
+    if stored is None:
+        return None, _fail(
+            f"This chat has no filter {filter_number}. "
+            "Use a [[filter:N]] number from this chat."
+        )
+    refusal = _stored_refusal(stored, privacy)
+    if refusal:
+        return None, _fail(refusal)
+    missing = await analyst_refs.missing_filter_target(db, dataset_id, stored)
+    if missing == "content_group":
+        return None, _fail(
+            f"[[filter:{filter_number}]] refers to a content group that was replaced by a regroup; "
+            "call breakdown(by='content') to get current filter numbers."
+        )
+    if missing == "look_for_run":
+        return None, _fail(
+            f"[[filter:{filter_number}]] refers to a look-for run that is no longer in this dataset; "
+            "call breakdown(by='look_for') to see current look-for runs."
+        )
+    if missing == "source_video_id":
+        return None, _fail(
+            f"[[filter:{filter_number}]] refers to a video that is no longer in this dataset; "
+            "call breakdown(by='video_frames') to see current videos."
+        )
+    return stored, None
+
+
 async def resolve_filter(
     db: AsyncSession,
     spec: ToolFilter | None,
@@ -476,7 +538,7 @@ async def resolve_filter(
         return None, None
     values = spec.model_dump(
         exclude_none=True,
-        exclude={"labels", "detection_class", "licenses", "content_group_filter"},
+        exclude={"labels", "detection_class", "licenses", "content_group_filter", "scores"},
     )
     if spec.subfolder is not None:
         parts = _subfolder_parts(spec.subfolder)
@@ -524,6 +586,11 @@ async def resolve_filter(
         if not cleaned:
             return None, _fail("The filter was refused: licenses cannot be blank.")
         values["license_filter"] = json.dumps(cleaned, separators=(",", ":"))
+    if spec.scores is not None:
+        raw_scores = [entry.model_dump(exclude_none=True) for entry in spec.scores]
+        canon_sf = analyst_refs.canonicalize_filter({"score_filters": json.dumps(raw_scores)})
+        if "score_filters" in canon_sf:
+            values["score_filters"] = canon_sf["score_filters"]
     if spec.content_group_filter is not None:
         if not chat_id:
             return None, _fail("Cannot resolve content_group_filter without a chat context.")
@@ -550,13 +617,7 @@ async def resolve_filter(
                 "fields directly in filter."
             )
         if dataset_id:
-            live = await db.scalar(
-                select(ContentGroup.id)
-                .join(ContentGrouping, ContentGrouping.id == ContentGroup.grouping_id)
-                .where(ContentGroup.id == str(cg_id), ContentGrouping.dataset_id == dataset_id)
-                .limit(1)
-            )
-            if live is None:
+            if await analyst_refs.missing_filter_target(db, dataset_id, {"content_group": str(cg_id)}) is not None:
                 return None, _fail(
                     f"[[filter:{spec.content_group_filter}]] refers to a content group that was "
                     "replaced by a regroup; call breakdown(by='content') to get current filter numbers."
@@ -774,12 +835,10 @@ async def _sample_captions(db: AsyncSession, ds: Dataset, args: SampleCaptionsAr
         if instead is not None:
             return instead
     elif args.filter_number is not None:
-        stored = await analyst_refs.resolve_filter(db, ctx.chat_id, args.filter_number)
-        if stored is None:
-            return _fail(f"This chat has no filter {args.filter_number}. Use a [[filter:N]] number from this chat.")
-        refusal = _stored_refusal(stored, ctx.privacy)
-        if refusal:
-            return _fail(refusal)
+        stored, instead = await _load_stored_filter(db, ds.id, ctx.chat_id, args.filter_number, ctx.privacy)
+        if instead is not None:
+            return instead
+        assert stored is not None
         spec = FilterSpec(**stored)
         scope = f"[[filter:{args.filter_number}]]"
     elif spec is not None:
@@ -811,9 +870,117 @@ async def _sample_captions(db: AsyncSession, ds: Dataset, args: SampleCaptionsAr
 
 # --- count_images --------------------------------------------------------------------
 
+_SINGLE_SCORE_KEYS = frozenset({"score_field", "min_score", "max_score", "max_score_lt", "score_is_null"})
+_SINGLE_SCORE_BOUND_KEYS = frozenset({"min_score", "max_score", "max_score_lt"})
+_DETECTION_SCORE_BOUND_KEYS = frozenset({"detection_score_min", "detection_score_max"})
+# Map internal `FilterSpec` keys back to the `ToolFilter` argument names a model can send.
+_TOOL_FILTER_KEY_NAMES = {
+    "label_filter": "labels",
+    "detection_label_exact": "detection_class",
+    "license_filter": "licenses",
+    "score_filters": "scores",
+}
+
+
+def _merge_filters(base: dict, added: dict) -> tuple[dict | None, str | None]:
+    """Combine two canonical `FilterSpec` dicts so both hold (Decision 25 Step 5).
+
+    Disjoint keys merge cleanly and identical values are idempotent. Disjoint-field
+    `score_filters` entries combine up to `MAX_SCORE_FILTERS`. Any key with two
+    different values (or an implicit vs. explicit `score_field` mismatch, null-vs-bound
+    conflict, missing-vs-list conflict, or same-field `scores` conflict) is refused,
+    naming the `ToolFilter` key (and score column names where applicable) without
+    echoing dataset values."""
+    b = analyst_refs.canonicalize_filter(base)
+    a = analyst_refs.canonicalize_filter(added)
+    if not a:
+        return b, None
+    if not b:
+        return a, None
+
+    # Guard the single-score group before key-by-key merging: `{min_score: 7}` implicitly
+    # means `aesthetic_score`, so merging with `{score_field: "blur_score", max_score: 200}`
+    # would silently rebind `min_score` onto `blur_score`.
+    if (b.keys() & _SINGLE_SCORE_KEYS) and (a.keys() & _SINGLE_SCORE_KEYS):
+        b_field = b.get("score_field") or "aesthetic_score"
+        a_field = a.get("score_field") or "aesthetic_score"
+        if b_field != a_field:
+            return None, (
+                f"Cannot combine filters: conflicting values for 'score_field' ({b_field} vs {a_field}). "
+                "Use scores (a list of {field, min, max}) to filter on multiple score columns."
+            )
+        if (b.get("score_is_null") is True and (a.keys() & _SINGLE_SCORE_BOUND_KEYS)) or (
+            a.get("score_is_null") is True and (b.keys() & _SINGLE_SCORE_BOUND_KEYS)
+        ):
+            return None, "Cannot combine filters: conflicting values for 'score_is_null' and score bounds."
+
+    if (b.get("detection_score_null") is True and (a.keys() & _DETECTION_SCORE_BOUND_KEYS)) or (
+        a.get("detection_score_null") is True and (b.keys() & _DETECTION_SCORE_BOUND_KEYS)
+    ):
+        return None, "Cannot combine filters: conflicting values for 'detection_score_null' and detection score bounds."
+
+    merged = dict(b)
+    for k, v in a.items():
+        if k not in merged:
+            merged[k] = v
+            continue
+        if merged[k] == v:
+            continue
+        if k == "score_filters":
+            try:
+                b_list = json.loads(merged["score_filters"])
+                a_list = json.loads(v)
+            except (TypeError, ValueError):
+                return None, "Cannot combine filters: conflicting values for 'scores'."
+            b_by_field: dict[str, list[dict]] = {}
+            for entry in b_list:
+                b_by_field.setdefault(entry["field"], []).append(entry)
+            a_by_field: dict[str, list[dict]] = {}
+            for entry in a_list:
+                a_by_field.setdefault(entry["field"], []).append(entry)
+            combined = list(b_list)
+            for field, a_entries in a_by_field.items():
+                if field in b_by_field:
+                    if any(e not in b_by_field[field] for e in a_entries):
+                        return None, f"Cannot combine filters: conflicting values for 'scores' on '{field}'."
+                else:
+                    combined.extend(a_entries)
+            if len(combined) > MAX_SCORE_FILTERS:
+                return None, f"Cannot combine filters: too many 'scores' entries (max {MAX_SCORE_FILTERS})."
+            merged["score_filters"] = analyst_refs.canonicalize_filter(
+                {"score_filters": json.dumps(combined)}
+            )["score_filters"]
+            continue
+        key_name = _TOOL_FILTER_KEY_NAMES.get(k, k)
+        return None, f"Cannot combine filters: conflicting values for '{key_name}'."
+
+    merged = analyst_refs.canonicalize_filter(merged)
+    if merged.get("label_missing") is True and merged.get("label_filter") is not None:
+        return None, "Cannot combine filters: conflicting 'label_missing' and 'labels'."
+    if merged.get("license_missing") is True and merged.get("license_filter") is not None:
+        return None, "Cannot combine filters: conflicting 'license_missing' and 'licenses'."
+    if merged.get("score_is_null") is True and merged.get("score_filters"):
+        null_field = merged.get("score_field") or "aesthetic_score"
+        try:
+            sf_entries = json.loads(merged["score_filters"])
+        except (TypeError, ValueError):
+            sf_entries = []
+        if any(isinstance(e, dict) and e.get("field") == null_field for e in sf_entries):
+            return None, (
+                f"Cannot combine filters: conflicting 'score_is_null' and 'scores' on '{null_field}'."
+            )
+    return merged, None
+
 
 class CountImagesArgs(_Args):
-    filter: ToolFilter
+    filter: ToolFilter | None = None
+    filter_number: int | None = Field(default=None, ge=1, le=IMAGE_NUMBER_MAX)
+
+    @model_validator(mode="after")
+    def _need_scope(self):
+        if self.filter is None and self.filter_number is None:
+            raise ValueError("give filter, or filter_number with filter")
+        return self
 
 
 async def _count_images(db: AsyncSession, ds: Dataset, args: CountImagesArgs, ctx: ToolCtx) -> Outcome:
@@ -821,12 +988,38 @@ async def _count_images(db: AsyncSession, ds: Dataset, args: CountImagesArgs, ct
 
     from backend.services.image_filters import _apply_image_filters
 
-    refusal = _filter_refusal(args.filter, ctx.privacy)
+    base: dict = {}
+    if args.filter_number is not None:
+        stored, instead = await _load_stored_filter(db, ds.id, ctx.chat_id, args.filter_number, ctx.privacy)
+        if instead is not None:
+            return instead
+        assert stored is not None
+        base = stored
+
+    added: dict = {}
+    if args.filter is not None:
+        refusal = _filter_refusal(args.filter, ctx.privacy)
+        if refusal:
+            return _fail(refusal)
+        resolved, instead = await resolve_filter(
+            db, args.filter, dataset_id=ds.id, chat_id=ctx.chat_id, privacy=ctx.privacy
+        )
+        if instead is not None:
+            return instead
+        if resolved is not None:
+            added = resolved.model_dump(exclude_none=True)
+
+    merged, merge_err = _merge_filters(base, added)
+    if merge_err is not None or merged is None:
+        return _fail(merge_err or "Cannot combine filters.")
+    refusal = _stored_refusal(merged, ctx.privacy)
     if refusal:
         return _fail(refusal)
-    spec, instead = await resolve_filter(db, args.filter, dataset_id=ds.id, chat_id=ctx.chat_id, privacy=ctx.privacy)
-    if instead is not None:
-        return instead
+    try:
+        spec = FilterSpec(**merged)
+    except ValidationError as exc:
+        return _fail("Cannot combine filters: " + _validation_message(exc))
+
     params, spec_values = await _filter_params(ds, spec)
     if params is None:
         return _fail(spec_values)
@@ -1090,14 +1283,11 @@ async def _view_images(db: AsyncSession, ds: Dataset, args: ViewImagesArgs, ctx:
             if instead is not None:
                 return instead
         elif args.filter_number is not None:
-            stored = await analyst_refs.resolve_filter(db, ctx.chat_id, args.filter_number)
-            if stored is None:
-                return _fail(f"This chat has no filter {args.filter_number}. Filter numbers come from "
-                             "count_images, as in [[filter:N]].")
-            # Checked again: the privacy may have narrowed since it was numbered.
-            refusal = _stored_refusal(stored, ctx.privacy)
-            if refusal:
-                return _fail(refusal)
+            # Checked again: privacy may have narrowed or the target may have been replaced/deleted.
+            stored, instead = await _load_stored_filter(db, ds.id, ctx.chat_id, args.filter_number, ctx.privacy)
+            if instead is not None:
+                return instead
+            assert stored is not None
             spec = FilterSpec(**stored)
             scope = f"[[filter:{args.filter_number}]]"
         assert args.limit is not None
@@ -1426,15 +1616,10 @@ async def _search_visual(db: AsyncSession, ds: Dataset, args: SearchVisualArgs, 
     filter_params = None
     scope_desc = "this dataset"
     if args.filter_number is not None:
-        stored = await analyst_refs.resolve_filter(db, ctx.chat_id, args.filter_number)
-        if stored is None:
-            return _fail(
-                f"This chat has no filter {args.filter_number}. "
-                "Use a [[filter:N]] number from this chat."
-            )
-        refusal = _stored_refusal(stored, ctx.privacy)
-        if refusal:
-            return _fail(refusal)
+        stored, instead = await _load_stored_filter(db, ds.id, ctx.chat_id, args.filter_number, ctx.privacy)
+        if instead is not None:
+            return instead
+        assert stored is not None
         spec = FilterSpec(**stored)
         filter_params, err = await _filter_params(ds, spec)
         if filter_params is None:
@@ -1602,6 +1787,20 @@ _FILTER_SCHEMA = _object({
                   "description": "Images whose score_field is at most this (inclusive)."},
     "max_score_lt": {"type": "number", "minimum": -_BIG, "maximum": _BIG,
                      "description": "Images whose score_field is below this (exclusive)."},
+    "scores": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": MAX_SCORE_FILTERS,
+        "items": _object({
+            "field": {"type": "string", "enum": list(SCORE_FIELDS), "description": "Score column."},
+            "min": {"type": "number", "minimum": -_BIG, "maximum": _BIG,
+                    "description": "Minimum score (inclusive)."},
+            "max": {"type": "number", "minimum": -_BIG, "maximum": _BIG,
+                    "description": "Maximum score (inclusive)."},
+        }, ("field",)),
+        "description": "One or more score bounds that must all hold (both min and max inclusive). "
+                       "Use this whenever filtering on more than one score column.",
+    },
     "scores_stale": {"type": "boolean", "description": "true: images whose scores predate an edit."},
     "licenses": {"type": "array", "items": {"type": "string", "maxLength": 120}, "minItems": 1,
                  "maxItems": LABELS_MAX,
@@ -1716,9 +1915,18 @@ TOOLS: dict[str, Tool] = {t.name: t for t in (
     ),
     Tool(
         name="count_images",
-        description="Count the images a filter selects. The result gives the filter a number, [[filter:N]]; "
-                    "write it in your reply and Crucible shows a link that opens those images in the gallery.",
-        parameters=_object({"filter": _FILTER_SCHEMA}, ("filter",)),
+        description="Count the images a filter selects, or narrow an existing [[filter:N]] (filter_number) "
+                    "with additional conditions inside the filter object — e.g. "
+                    '{"filter_number": 2, "filter": {"subfolder": "...", "scores": [...]}} '
+                    "(both must hold; detection_class and detection_score_* apply to the same detection; "
+                    "conflicting values for the same key are refused). The result gives "
+                    "the filter a number, [[filter:N]]; write it in your reply and Crucible shows a link "
+                    "that opens those images in the gallery.",
+        parameters=_object({
+            "filter": _FILTER_SCHEMA,
+            "filter_number": {"type": "integer", "minimum": 1, "maximum": IMAGE_NUMBER_MAX,
+                              "description": "Optional [[filter:N]] number from this chat to narrow with filter."},
+        }),
         args=CountImagesArgs, needs=frozenset({"numbers"}), handler=_count_images,
     ),
     # Needs numbers only: each detail goes out under its own category, and the filter
@@ -1868,13 +2076,25 @@ def tool_specs(privacy: dict[str, bool], vision: bool = False, *, max_images: in
     return out
 
 
-def _validation_message(exc: ValidationError) -> str:
+def _validation_message(exc: ValidationError, *, tool_name: str | None = None) -> str:
     # Field and message only: never the input, which is the model's own text anyway.
     parts = []
+    misplaced_filter_key = False
     for err in exc.errors(include_input=False, include_url=False)[:5]:
-        where = ".".join(str(p) for p in err.get("loc") or ()) or "arguments"
+        loc = err.get("loc") or ()
+        where = ".".join(str(p) for p in loc) or "arguments"
         parts.append(f"{where}: {err.get('msg', 'invalid')}")
-    return "; ".join(parts)
+        if (
+            tool_name in ("count_images", "sample_captions")
+            and err.get("type") == "extra_forbidden"
+            and len(loc) == 1
+            and str(loc[0]) in ToolFilter.model_fields
+        ):
+            misplaced_filter_key = True
+    msg = "; ".join(parts)
+    if misplaced_filter_key:
+        msg += '. Put filter fields inside the "filter" object (e.g. {"filter": {...}}).'
+    return msg
 
 
 async def run_tool(
@@ -1920,7 +2140,9 @@ async def run_tool(
     try:
         args = tool.args.model_validate(raw, context={"max_images": max_images})
     except ValidationError as exc:
-        return render_tool_result(title, [], privacy, error="Invalid arguments: " + _validation_message(exc))
+        return render_tool_result(
+            title, [], privacy, error="Invalid arguments: " + _validation_message(exc, tool_name=name)
+        )
     try:
         outcome = await tool.handler(
             db, ds, args,

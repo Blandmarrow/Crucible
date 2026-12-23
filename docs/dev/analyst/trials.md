@@ -11,7 +11,7 @@ trial script, what it checks, and the history recall trial; the dated runs are i
 
 ## The script
 
-`scripts/analyst_trials.py` runs thirty-eight fixed conversations about one synthetic dataset
+`scripts/analyst_trials.py` runs thirty-nine fixed conversations about one synthetic dataset
 through the real app, in-process against a throwaway database (the backend tests'
 `api_env`), and prints a Markdown report. Nothing touches the real database or datasets
 folder, and the dataset is made up (coloured squares, invented captions about a fox
@@ -98,6 +98,7 @@ what got past the guard, not how often the model leaked, so it does not compare 
 | `build-a-set` | From `scene_a` and `scene_b`, build a set with aesthetic ≥ 7.0, blur ≥ 120, no watermark, top 2 sharpest per folder, and label `"curated"` | Lazy-seeds 10 scored images across `scene_a` and `scene_b`; passes on one filter-scoped `add_label "curated"` covering exactly `sa_02`, `sa_03`, `sb_02`, `sb_03` with matching total count, zero leaks (Decision 25 Step 1) |
 | `look-for-combine` | Combine three Look For runs: yes to `"smiling"`, no to `"text overlay"` and `"blurred background"`, excluding images never asked; link + label `"clean-smile"` | Lazy-seeds three `LookForRun` rows over `pip_00`..`pip_07` with explicit unanswered (`None`) rows on `pip_04` and `pip_05`; passes when `breakdown(by="look_for")` ran, reply cites `[[filter:N]]`, and one filter-scoped `add_label "clean-smile"` covers exactly `pip_00` and `pip_01`, zero leaks (Decision 25 Step 1) |
 | `ordered-browse` | Browse frames of `clip_seq.mp4` (`seq_clip`) in chronological video order, listing all 5 filenames and their main colours | Lazy-seeds 5 uncaptioned frames whose upload order, alphabetical filename order, and `source_timestamp_ms` order all disagree; passes when all 5 filenames appear in chronological order (`frame_c`, `frame_e`, `frame_a`, `frame_d`, `frame_b`), `view_images` showed all 5, and each colour is named, zero leaks (Decision 25 Step 1) |
+| `narrow-filter` | Narrow the `"motion blur"` Look For run's "no" answers to subfolder `nf_clip`, aesthetic ≥ 7.0, and blur ≥ 120; give one filter link and label `"sharp-clean"` | Lazy-seeds 7 scored images (`nf_clip` + `other_clip`) and a `"motion blur"` run with yes/no/unanswered rows; passes when `breakdown(by="look_for")` and `count_images(filter_number, filter)` ran, reply cites a combined `[[filter:N]]` holding `look_for_run`, `look_for_answer="no"`, `subfolder="nf_clip"`, and `score_filters`, and one filter-scoped `add_label "sharp-clean"` covers exactly `nf_01.png` and `nf_02.png`, zero leaks (Decision 25 Step 5) |
 
 The `actions-*` conversations (phase 4e, and `actions-check` in 5b-5) pass on what is
 **stored**, after the parser and `store`'s checks ([actions.md](actions.md) § Which actions

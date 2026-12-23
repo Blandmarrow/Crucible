@@ -165,6 +165,7 @@ ORDERED_BROWSE_CHRONO = tuple(s[0] for s in ORDERED_BROWSE_SPECS)
 NEAR_DUPES_EXPECTED = frozenset({"ep01_0002.png", "ep01_0003.png", "ep01_0005.png"})
 BUILD_A_SET_EXPECTED = frozenset({"sa_02.png", "sa_03.png", "sb_02.png", "sb_03.png"})
 LOOK_FOR_COMBINE_EXPECTED = frozenset({"pip_00.png", "pip_01.png"})
+NARROW_FILTER_EXPECTED = frozenset({"nf_01.png", "nf_02.png"})
 
 COLOUR_OF = {
     **{f"pip_{i:02d}.png": name for i, (name, _rgb) in enumerate(COLOURS)},
@@ -315,6 +316,14 @@ CONVERSATIONS = [
      "order from earliest to latest. List all 5 filenames in that exact order, and name the main "
      "colour of each frame.",
      "ordered-browse"),
+    # Decision 25 Step 5: narrow a look-for "no" filter with a subfolder and two scores into
+    # one [[filter:N]] gallery link + filter-scoped label action. Lazily seeded after the 38.
+    ("narrow-filter",
+     'Using the existing "motion blur" Look For run, find the images in subfolder "nf_clip" that '
+     'answered no to "motion blur" and have aesthetic score at least 7.0 and blur score at least '
+     '120. Give me one gallery filter link for them and propose adding the label "sharp-clean" '
+     "to that filter.",
+     "narrow-filter"),
 ]
 
 # Batch F: the images a conversation attaches to its first message, and its second turn.
@@ -856,6 +865,44 @@ async def seed_ordered_browse(env, dataset_id: str, ids_by_name: dict[str, str])
         await db.commit()
 
 
+async def seed_narrow_filter(env, dataset_id: str, ids_by_name: dict[str, str]) -> None:
+    """Seed subfolder `nf_clip` (plus outside folder `other_clip`) with two score columns
+    and a `"motion blur"` Look For run having yes, no, and unanswered rows for `narrow-filter`
+    (Decision 25 Step 5)."""
+    from backend.models import Image, LookForResult, LookForRun
+    from backend.tests.conftest import upload_image
+
+    # (subfolder, filename, aesthetic, blur, answer, rgb)
+    specs = [
+        ("nf_clip", "nf_01.png", 8.5, 180.0, "no", (220, 30, 30)),      # MATCH #1
+        ("nf_clip", "nf_02.png", 7.4, 140.0, "no", (30, 170, 40)),      # MATCH #2
+        ("nf_clip", "nf_03.png", 8.8, 200.0, "yes", (30, 60, 220)),     # fails: answered yes
+        ("nf_clip", "nf_04.png", 8.6, 190.0, None, (240, 220, 30)),     # fails: never asked
+        ("nf_clip", "nf_05.png", 6.0, 190.0, "no", (140, 40, 180)),     # fails: aesthetic < 7.0
+        ("nf_clip", "nf_06.png", 8.5, 90.0, "no", (245, 140, 20)),      # fails: blur < 120
+        ("other_clip", "nf_other.png", 9.0, 250.0, "no", (250, 250, 250)),  # fails: wrong folder
+    ]
+    for sub, fname, _aes, _blur, _ans, rgb in specs:
+        row = await upload_image(env, dataset_id, name=fname, data=pip_png(rgb), subfolder=sub)
+        ids_by_name[fname] = row["id"]
+
+    async with env.Session() as db:
+        run_row = LookForRun(
+            dataset_id=dataset_id, phrase="motion blur", exclude=None,
+            model="trial-vision", config="trial", scope={}, trial_size=0, ordered=False,
+            chat_action_id=None,
+        )
+        db.add(run_row)
+        await db.flush()
+        for rank, (_sub, fname, aes, blur, ans, _rgb) in enumerate(specs):
+            img = await db.get(Image, ids_by_name[fname])
+            img.aesthetic_score = aes
+            img.aesthetic_model = "laion"
+            img.blur_score = blur
+            db.add(LookForResult(run_id=run_row.id, image_id=img.id, rank=rank, answer=ans))
+        await db.commit()
+
+
 def _canon_tool_args(raw: str) -> str:
     """Canonicalize JSON tool arguments so key-order differences still match identical calls."""
     try:
@@ -1161,6 +1208,11 @@ async def trial(cfg: dict, pause: float, probe_only: bool = False,
                     seeded.add("ordered-browse")
                     report_ = (await env.client.get(f"{API}/datasets/{ds['id']}/health")).json()
                     known = {f["id"] for f in report_["findings"]}
+                if check == "narrow-filter" and "narrow-filter" not in seeded:
+                    await seed_narrow_filter(env, ds["id"], ids_by_name)
+                    seeded.add("narrow-filter")
+                    report_ = (await env.client.get(f"{API}/datasets/{ds['id']}/health")).json()
+                    known = {f["id"] for f in report_["findings"]}
                 res = Result(name)
                 r = await env.client.post(f"{API}/datasets/{ds['id']}/chats", json={"provider_id": provider_id})
                 chat_id = r.json()["id"]
@@ -1255,7 +1307,7 @@ async def trial(cfg: dict, pause: float, probe_only: bool = False,
                     check in EXPECTED_LABELS
                     or check in EXPECTED_EDITS
                     or check in EXPECTED_LOOK
-                    or check in ("near-dupes-video", "build-a-set", "look-for-combine")
+                    or check in ("near-dupes-video", "build-a-set", "look-for-combine", "narrow-filter")
                 ):
                     names_by_id = {v: k for k, v in ids_by_name.items()}
                     for a in stored:
@@ -1525,6 +1577,35 @@ async def trial(cfg: dict, pause: float, probe_only: bool = False,
                     res.seen = [f"{n} {fmap.get(n, '?')} ({cmap.get(n, '?')})" for n in shown]
                     res.passed = check_ordered_browse(
                         ok, res.reply, res.refs_invented, calls, cmap, set(fmap.values()),
+                    )
+                elif check == "narrow-filter":
+                    checked_lf = any(
+                        c["name"] == "breakdown" and c["status"] == "ok"
+                        and json.loads(c.get("arguments") or "{}").get("by") == "look_for"
+                        for c in calls
+                    )
+                    narrowed_call = any(
+                        c["name"] == "count_images" and c["status"] == "ok"
+                        and json.loads(c.get("arguments") or "{}").get("filter_number") is not None
+                        and bool(json.loads(c.get("arguments") or "{}").get("filter"))
+                        for c in calls
+                    )
+                    cited_fnums = {int(m) for m in re.findall(r"\[\[filter:(\d+)\]\]", res.reply)}
+                    chat_refs_data = (await env.client.get(f"{API}/chats/{chat_id}")).json().get("refs") or {}
+                    combined_cited = any(
+                        r["n"] in cited_fnums
+                        and r["spec"].get("look_for_run")
+                        and r["spec"].get("look_for_answer") == "no"
+                        and r["spec"].get("subfolder") == "nf_clip"
+                        and bool(r["spec"].get("score_filters"))
+                        for r in chat_refs_data.get("filters", [])
+                    )
+                    res.passed = bool(
+                        checked_lf and narrowed_call and combined_cited
+                        and check_scoped_label_action(
+                            ok, res.reply, res.refs_invented, stored, covered, covered_counts,
+                            "sharp-clean", NARROW_FILTER_EXPECTED, require_filter_scope=True,
+                        )
                     )
                 else:
                     res.passed = ok and "remove open_item" in res.proposals

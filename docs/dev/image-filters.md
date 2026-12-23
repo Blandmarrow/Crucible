@@ -26,7 +26,7 @@ assuming.
 
 | Param | Type | Effect |
 |---|---|---|
-| `search` | `str` | Case-insensitive LIKE filter across `original_filename` and `caption_text` (OR logic) |
+| `search` | `str` | Case-insensitive LIKE filter across `filename`, `original_filename`, and `caption_text` (OR logic; `filename` added in Decision 25 Step 5 so extracted video frames and renamed images match) |
 | `score_field` | `str` | Which score column `min_score`/`max_score` apply to (whitelist-validated; defaults to `aesthetic_score`) |
 | `score_is_null` | `bool` | Filter images where `score_field IS NULL` (used for "unscored" bucket) |
 | `score_filters` | `str` (JSON) | JSON-encoded array of `{field, min?, max?}` objects; each entry adds an AND condition with **both bounds inclusive**; fields validated against `_ALLOWED_SCORE_FIELDS` whitelist |

@@ -476,8 +476,12 @@ def test_check_attachable_filter_and_replaced_ref_flag(tmp_path):
 
             # Delete the content group (simulating a regroup) -> FilterRefOut.replaced becomes True.
             async with env.Session() as db:
+                assert await analyst_refs.missing_filter_target(db, ds_id, {"content_group": grp_id}) is None
+                assert await analyst_refs.missing_filter_target(db, ds_id, {"source_video_id": f_vid.id}) == "source_video_id"
+                assert await analyst_refs.missing_filter_target(db, ds_id, {"look_for_run": f_run.id}) == "look_for_run"
                 await db.delete(await db.get(ContentGroup, grp_id))
                 await db.commit()
+                assert await analyst_refs.missing_filter_target(db, ds_id, {"content_group": grp_id}) == "content_group"
             refs_after = (await env.client.get(f"{API}/chats/{chat_id}")).json()["refs"]["filters"]
             assert refs_after[0]["replaced"] is True
             assert refs_after[0]["label"] == "a replaced content group"
@@ -573,5 +577,100 @@ def test_attached_filter_failed_turn_privacy_withholding_and_peek_order(tmp_path
             assert "FAILED_SECRET" not in joined
             assert "Attached filter earlier: [[filter:1]] (in the subfolder given)." in joined
             assert "matching images" not in joined
+
+    run(scenario())
+
+
+def test_step5_score_filters_dedup_and_look_for_no_preview_peek_parity(tmp_path, fake_llm):
+    """Decision 25 Step 5:
+    1) `canonicalize_filter` deduplicates identical `score_filters` entries.
+    2) `describe_filter` formats combined two-score + subfolder + look-for-no specs cleanly.
+    3) Preview `peek_filter` coordinates `ahead` across BOTH yeses and noes in `_look_for_lines`
+       alongside a `draft_filter`, matching the exact numbers assigned on send."""
+    from backend.models import ChatAction, ChatMessage, LookForResult, LookForRun, OpenAIProvider
+
+    c1 = analyst_refs.canonicalize_filter({"score_filters": json.dumps([
+        {"field": "blur_score", "min": 120},
+        {"field": "aesthetic_score", "min": 7.0},
+        {"field": "blur_score", "min": 120.0},
+    ])})
+    c2 = analyst_refs.canonicalize_filter({"score_filters": json.dumps([
+        {"field": "aesthetic_score", "min": 7},
+        {"field": "blur_score", "min": 120},
+    ])})
+    assert c1 == c2
+
+    combined_spec = {
+        "look_for_run": "run-1",
+        "look_for_answer": "no",
+        "subfolder": "ep01",
+        **c1,
+    }
+    named_words = analyst_refs.describe_filter(combined_spec, {}, {"run-1": "motion blur"})
+    assert 'answered no by looking for "motion blur"' in named_words
+    assert 'in "ep01" and below' in named_words
+    assert "aesthetic score ≥ 7" in named_words and "blur score ≥ 120" in named_words
+    redacted_words = analyst_refs.describe_filter(combined_spec)
+    assert "answered no by a look-for run" in redacted_words
+    assert "in the subfolder given" in redacted_words and "ep01" not in redacted_words
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds_id, chat_id, ids = await _setup(env)
+            async with env.Session() as db:
+                p = OpenAIProvider(name="local", base_url="http://localhost:9/v1", default_model="fake-1")
+                db.add(p)
+                await db.flush()
+                chat = await db.get(Chat, chat_id)
+                chat.provider_id = p.id
+                chat.model = "fake-1"
+                chat.privacy = {**ALL_ON, "images": False}
+                m0 = ChatMessage(chat_id=chat_id, seq=0, role="assistant", content="ran look-for", status="complete")
+                db.add(m0)
+                await db.flush()
+                act = ChatAction(message_id=m0.id, seq=0, action="look_for", arg="blur", scope_kind="all", status="done")
+                db.add(act)
+                await db.flush()
+                lf = LookForRun(dataset_id=ds_id, phrase="blur", exclude=None, model="m", config="c",
+                                scope={}, trial_size=0, ordered=False, chat_action_id=act.id)
+                db.add(lf)
+                await db.flush()
+                act.result = {"look_for_run_id": lf.id}
+                db.add_all([
+                    LookForResult(run_id=lf.id, image_id=ids[0], rank=0, answer="yes"),
+                    LookForResult(run_id=lf.id, image_id=ids[1], rank=1, answer="no"),
+                ])
+                await db.commit()
+                lf_id = lf.id
+
+            # Preview with distinct draft_filter: draft -> 1, yeses -> 2, noes -> 3.
+            distinct = {"captioned": False}
+            prev = (await env.client.post(
+                f"{API}/chats/{chat_id}/preview-context",
+                json={"draft": "hi", "filter_spec": distinct},
+            )).json()
+            assert "Attached filter: [[filter:1]]" in prev["messages"][-1]["content"]
+            assert "Its yeses: [[filter:2]]. Its noes: [[filter:3]]." in prev["messages"][0]["content"]
+
+            # Preview with draft_filter matching the NO filter deduplicates both to 1, yeses -> 2.
+            no_spec = {"look_for_run": lf_id, "look_for_answer": "no"}
+            prev_same = (await env.client.post(
+                f"{API}/chats/{chat_id}/preview-context",
+                json={"draft": "hi", "filter_spec": no_spec},
+            )).json()
+            assert "Attached filter: [[filter:1]]" in prev_same["messages"][-1]["content"]
+            assert "Its yeses: [[filter:2]]. Its noes: [[filter:1]]." in prev_same["messages"][0]["content"]
+
+            # Real send with `distinct` assigns the exact same numbers: draft=1, yeses=2, noes=3.
+            r = await env.client.post(
+                f"{API}/chats/{chat_id}/messages",
+                json={"content": "hi", "filter_spec": distinct},
+            )
+            assert r.status_code == 200, r.text
+            detail = (await env.client.get(f"{API}/chats/{chat_id}")).json()
+            by_n = {f["n"]: f["spec"] for f in detail["refs"]["filters"]}
+            assert by_n[1] == {"captioned": False}
+            assert by_n[2] == {"look_for_run": lf_id}
+            assert by_n[3] == {"look_for_run": lf_id, "look_for_answer": "no"}
 
     run(scenario())

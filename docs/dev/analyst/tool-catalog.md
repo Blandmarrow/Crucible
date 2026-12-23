@@ -24,12 +24,16 @@ numbering live in [refs.md](refs.md), content-group storage and algorithms in
   exposes all simple flat gallery filters (`min_score`, `max_score`, `file_size_*`,
   `mp_*`, `ar_*`, `format_filter`, `caption_words_*`, `detection_label`,
   `detection_score_*`, `detection_count_*`, `mask_coverage_*`, `label_match`,
-  `label_missing`), plus word-named `labels`, `detection_class`, `licenses`, and active
-  content groups (`content_group`, `content_group_filter`, `content_typical`).
-  `resolve_filter` turns those into `label_filter`, `detection_label_exact`,
-  `license_filter`, and active `content_group` IDs. It refuses raw keys (`label_filter`,
-  `detection_label_exact`, `license_filter`), nested `score_filters`, `source_video_id`,
-  `look_for_run`/`look_for_answer`, and raw UUID strings in `content_group`.
+  `label_missing`), a structured `scores` list (`[{field, min?, max?}]`, up to
+  `MAX_SCORE_FILTERS = 20`, Decision 25 Step 5), plus word-named `labels`,
+  `detection_class`, `licenses`, and active content groups (`content_group`,
+  `content_group_filter`, `content_typical`). `resolve_filter` turns those into
+  `label_filter`, `detection_label_exact`, `license_filter`, `score_filters`, and active
+  `content_group` IDs. It refuses raw keys (`label_filter`, `detection_label_exact`,
+  `license_filter`, `score_filters`), `source_video_id`, `look_for_run`/`look_for_answer`,
+  and raw UUID strings in `content_group`. Passing a `ToolFilter` key at the top level of
+  `count_images` or `sample_captions` returns a validation hint telling the model to nest
+  filter fields inside `"filter": {...}`.
 - **Content-group filtering (Decision 24 Stage 2):** `content_group` matches an active
   group case-insensitively by name (under that group's privacy category: `identity` for
   Custom, `tags` or `captions` for Auto), `"Other / Unmatched"`, or `"Group N"` (`numbers`
@@ -52,10 +56,11 @@ numbering live in [refs.md](refs.md), content-group storage and algorithms in
   `subfolder` and `source_video_id` need `file_names`; `labels`, `detection_class`, and
   `detection_label` need `tags`; custom `other:` licenses need `sources` (built-in
   `LICENSE_IDS` need only `numbers`); `search` needs both `file_names` and `captions`
-  because it matches original file names as well as captions (`LIKE`, so `%` and `_` match
-  any text) — with either toggle off, a model could otherwise spell out hidden text one
-  guess at a time from match counts; and non-constant `content_group` names need `identity`,
-  `tags`, or `captions` (with per-group privacy enforced inside `resolve_filter`).
+  because it matches current (`filename`) and original file names as well as captions
+  (`LIKE`, so `%` and `_` match any text) — with either toggle off, a model could otherwise
+  spell out hidden text one guess at a time from match counts; and non-constant
+  `content_group` names need `identity`, `tags`, or `captions` (with per-group privacy
+  enforced inside `resolve_filter`).
   `count_images`'s line of words leaves redacted names out (`describe_filter` without
   `label_names`), while the chip names them ([refs.md](refs.md) § The filter's words).
 - **Sampling (`_sample_page`, shared by `sample_captions` and `view_images`):** uses
@@ -82,9 +87,22 @@ numbering live in [refs.md](refs.md), content-group storage and algorithms in
   images so a follow-up call can still request the next page; `limit` may be up to the
   reply's `max_images_per_reply` (default 4 when omitted). The rest is in
   [images.md](images.md) § view_images.
-- **`count_images` is how a reply links to a set of images.** It numbers the resolved
-  filter via `analyst_refs.number_filter`, and the reply's `[[filter:N]]` becomes a live
-  gallery chip ([refs.md](refs.md)).
+- **`count_images` is how a reply links to a set of images — and narrows an existing
+  `[[filter:N]]` (Decision 25 Step 5).** It accepts `filter`, optional `filter_number`, or
+  both (`_merge_filters`): `_load_stored_filter` runs `_stored_refusal` and then checks
+  via `analyst_refs.missing_filter_target` that any referenced content group, look-for run,
+  or source video still exists in the dataset (the same check runs on `sample_captions`,
+  `view_images`, and `search_visual` so stale numbers return an actionable error instead of
+  a silent 0 and never mint a dead `ChatRef`), while `_filter_refusal` checks the new
+  `ToolFilter` and `_stored_refusal` re-checks the merged spec. Disjoint keys combine
+  (`detection_class` and `detection_score_*` apply to the same detection row, matching
+  `_apply_image_filters`), identical values are idempotent, disjoint-field `score_filters`
+  entries combine up to `MAX_SCORE_FILTERS`, and conflicting values for the same key
+  (including implicit vs. explicit `score_field`, null-vs-bound, and missing-vs-list
+  clashes) are refused naming the `ToolFilter` key (plus the score column names for
+  `score_field` and `scores` conflicts — never dataset text). It numbers the resolved filter
+  via `analyst_refs.number_filter`, and the reply's `[[filter:N]]` becomes a live gallery
+  chip ([refs.md](refs.md)).
 
 ## Visual search (`search_visual`)
 
@@ -143,8 +161,9 @@ its own privacy category so with Numbers alone it still answers with counts:
   mode, cutoff, paused status, phrases, excludes, and example counts under `identity`
   (never inside `<dataset-data>`).
 - **`look_for`:** lists recent runs (`look_for_service.list_runs`, up to 20) across gallery
-  and chat, numbers yeses as `[[filter:N]]`, keeps this chat's phrases under `numbers`, and
-  gates gallery or other-chat phrases under `identity` (outside `<dataset-data>`).
+  and chat, numbers both yeses (`yeses: [[filter:N]]`) and noes (`noes: [[filter:M]]`,
+  Decision 25 Step 5), keeps this chat's phrases under `numbers`, and gates gallery or
+  other-chat phrases under `identity` (outside `<dataset-data>`).
 - **`scores`:** reads cached `score_spread` from `get_dataset_stats` (zero extra DB scans
   on hit) and prints `min / p10 / median / p90 / max` per scored column alongside any
   aesthetic model mix and active `StyleSimilarityRun` mode.
@@ -211,9 +230,15 @@ its own privacy category so with Numbers alone it still answers with counts:
 In `backend/tests/test_analyst_tools.py` (mechanism, filter, and the 256-combination
 sentinel matrix are in [tool-registry.md](tool-registry.md) § Tests):
 
-- **Filters and paging:** `test_the_new_filters_and_paging` and
-  `test_stratified_page_spans_every_stratum` cover flat `ToolFilter` fields, raw-key
-  refusals, unknown labels, chip words, and deterministic paging.
+- **Filters and paging:** `test_the_new_filters_and_paging`,
+  `test_stratified_page_spans_every_stratum`,
+  `test_tool_filter_scores_validation_and_count_images`,
+  `test_count_images_narrow_filter_number_and_conflicts`,
+  `test_count_images_narrow_filter_privacy_safeguards`, and
+  `test_stale_filter_number_refused_across_tools` cover flat `ToolFilter` fields,
+  `scores`, `count_images(filter_number, filter)` narrowing/conflicts/privacy safeguards,
+  stale `filter_number` refusals across tools, raw-key refusals, unknown labels, chip
+  words, and deterministic paging.
 - **Stage 2 content groups (`test_content_breakdown_saved_config_toolfilter_and_rank_ordering`):**
   saved/paused custom group visibility in `breakdown(by="content")` (including on 0-image
   datasets and while Auto grouping is active), `ToolFilter` filtering by `content_group`

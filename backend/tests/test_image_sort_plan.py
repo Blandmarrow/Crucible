@@ -39,7 +39,7 @@ from sqlalchemy.dialects import sqlite
 import backend.models  # noqa: F401 — register every model on Base
 from backend.database import Base
 from backend.models import Image
-from backend.routers.images import (
+from backend.services.image_filters import (
     _ALLOWED_SORT_FIELDS,
     _ordered_ids_query,
     _page_ids_query,

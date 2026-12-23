@@ -714,8 +714,8 @@ async def _sample_page(
     from fastapi import HTTPException
     from sqlalchemy import literal_column
 
-    from backend.routers.images import _apply_image_filters
     from backend.services import content_groups_service
+    from backend.services.image_filters import _apply_image_filters
 
     params, spec_values = await _filter_params(ds, spec)
     if params is None:
@@ -821,7 +821,7 @@ class CountImagesArgs(_Args):
 async def _count_images(db: AsyncSession, ds: Dataset, args: CountImagesArgs, ctx: ToolCtx) -> Outcome:
     from fastapi import HTTPException
 
-    from backend.routers.images import _apply_image_filters
+    from backend.services.image_filters import _apply_image_filters
 
     refusal = _filter_refusal(args.filter, ctx.privacy)
     if refusal:

@@ -34,7 +34,8 @@ not a see-also, and says which part of the code it owns.
 |---|---|
 | `backend/routers/datasets.py` (the `/{dataset_id}/subfolders` routes) | `docs/dev/gallery/subfolder-rename.md` for the `PATCH` and its guard table; + `docs/dev/gallery/subfolders.md` for the create and delete the sidebar calls |
 | `backend/services/dataset_service.py` (its subfolder half) | `docs/dev/gallery/subfolder-rename.md` — `repath_subfolder`, the LIKE escaping it duplicates from `delete_subfolder`, the `declared_subfolders` rebuild; + `docs/dev/gallery/subfolders.md` for `list_subfolders`' root row and `delete_subfolder`'s subtree |
-| `backend/routers/images.py` | `docs/dev/gallery/filters.md` § Sorting for the ordering block and `_ALLOWED_SORT_FIELDS`; + `docs/dev/gallery/drag-drop.md` for `PATCH /images/batch/reorder`; + `docs/dev/image-filters.md` for the filter params; + `docs/dev/gallery/compare.md` for `_stamped_items` and `POST /images/by-ids`; + `docs/dev/gallery/contact-sheet.md` for `POST /images/contact-sheet` |
+| `backend/services/image_filters.py` | `docs/dev/gallery/filters.md` § Sorting for the ordering block and `_ALLOWED_SORT_FIELDS`; + `docs/dev/image-filters.md` for the filter params and `SELECT_ALL_ID_CAP` |
+| `backend/routers/images.py` | `docs/dev/gallery/drag-drop.md` for `PATCH /images/batch/reorder`; + `docs/dev/image-filters.md` for `/images/`, `/count` and `/ids`; + `docs/dev/gallery/compare.md` for `_stamped_items` and `POST /images/by-ids`; + `docs/dev/gallery/contact-sheet.md` for `POST /images/contact-sheet` |
 | `backend/tests/test_images_by_ids_http.py` | `docs/dev/gallery/compare.md` |
 | `backend/services/contact_sheet.py`, `backend/tests/test_contact_sheet_http.py` | `docs/dev/gallery/contact-sheet.md` |
 | `backend/tests/test_subfolder_repath_http.py` | `docs/dev/gallery/subfolder-rename.md` |

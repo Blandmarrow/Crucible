@@ -42,7 +42,7 @@ def _args(tmp_path, *extra):
 
 def test_every_case_runs_and_has_a_plan(tmp_path):
     import backend.database as database
-    from backend.routers.images import _ALLOWED_SORT_FIELDS
+    from backend.services.image_filters import _ALLOWED_SORT_FIELDS
 
     session_local = database.AsyncSessionLocal
     args = _args(tmp_path, "--schema", "create_all", "--sweep", "300",

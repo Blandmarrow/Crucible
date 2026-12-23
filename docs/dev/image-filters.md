@@ -22,7 +22,7 @@ assuming.
 
 ## The parameter table
 
-**`GET /images/` filter extensions** (in `backend/routers/images.py`):
+**`GET /images/` filter extensions** (implemented in `backend/services/image_filters.py`, served by `backend/routers/images.py`):
 
 | Param | Type | Effect |
 |---|---|---|
@@ -76,7 +76,7 @@ can offer "select all 1,240 matching filters" instead of one page at a time
 | Route | Returns |
 |---|---|
 | `GET /images/count` | `{"count": n}` — `_count_query`: `select(func.count())` plus the filters. `count(*)` and not `count(Image.id)`, which visits the table for every row where `count(*)` reads an index alone. No ordering, no paging |
-| `GET /images/ids` | `{"ids": [...], "count": n, "truncated": bool}` — the ids in the grid's own order, capped at `SELECT_ALL_ID_CAP` (20,000, a module constant in `routers/images.py`) |
+| `GET /images/ids` | `{"ids": [...], "count": n, "truncated": bool}` — the ids in the grid's own order, capped at `SELECT_ALL_ID_CAP` (20,000, a module constant in `backend/services/image_filters.py`, always read through the module) |
 
 `/ids` takes `sort`/`order` as well as the filters, so a truncated response is *the first
 20,000 in the order the user is looking at* rather than an arbitrary slice. It fetches
@@ -88,7 +88,7 @@ every batch request body that follows from the selection.
 **The parameters are one declaration, not three copies.** `ImageFilterParams` in
 `backend/schemas/image.py` holds `dataset_id` plus the whole filter tail; `ImageIdsParams`
 subclasses it to add `sort`/`order`, and `ImageListParams` adds `page`/`limit` on top of
-that. Each route takes exactly one `Annotated[…, Query()]` model, and `routers/images.py`
+that. Each route takes exactly one `Annotated[…, Query()]` model, and `backend/services/image_filters.py`
 applies them through two helpers: `_apply_image_filters(q, f)` (the whole `where` chain, plus
 the `score_field` and `quality_flag` 400s, so bad input is rejected identically everywhere)
 and `_apply_image_ordering(q, sort, order)`. The filter helper takes any select shape — the
@@ -112,4 +112,7 @@ Two traps are worth stating, because both fail quietly:
 against `GET /images/` paged to exhaustion across a dozen filter shapes and several sorts,
 and reads `app.openapi()` back to assert the three query-param sets are nested (`/count` ⊂
 `/ids` ⊂ `/`). A filter re-declared on `list_images` alone fails CI there rather than in a
-user's selection.
+user's selection. `backend/tests/test_image_filters_coverage.py` exercises every field on
+`ImageFilterParams` via HTTP (and fails if a new field lacks coverage), and
+`backend/tests/test_router_import_guard.py` blocks new `backend.routers` imports from
+`services/`, `workers/`, or `ml/` and verifies isolated fresh-process imports.

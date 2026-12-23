@@ -16,7 +16,7 @@ in a user's selection.
 import json
 
 from backend.models import Image, ImageLabel, Label
-from backend.routers import images as images_router
+from backend.services import image_filters
 from backend.tests.conftest import API, api_env, run
 
 
@@ -232,7 +232,7 @@ def test_truncation_reports_the_true_total(tmp_path, monkeypatch):
             await _seed(env, ds["id"])
             params = {"dataset_id": ds["id"], "sort": "filename", "order": "asc"}
 
-            monkeypatch.setattr(images_router, "SELECT_ALL_ID_CAP", 2)
+            monkeypatch.setattr(image_filters, "SELECT_ALL_ID_CAP", 2)
             body = (await env.client.get(f"{API}/images/ids", params=params)).json()
             assert body["truncated"] is True
             assert len(body["ids"]) == 2
@@ -243,7 +243,7 @@ def test_truncation_reports_the_true_total(tmp_path, monkeypatch):
 
             # Exactly at the cap is not truncation: the endpoint fetches cap+1 and
             # only trims when it comes back over.
-            monkeypatch.setattr(images_router, "SELECT_ALL_ID_CAP", 24)
+            monkeypatch.setattr(image_filters, "SELECT_ALL_ID_CAP", 24)
             body = (await env.client.get(f"{API}/images/ids", params=params)).json()
             assert body["truncated"] is False
             assert body["count"] == 24 and len(body["ids"]) == 24

@@ -22,7 +22,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.database import get_db
 from backend.models.image import Image
 from backend.models.label import ImageLabel, Label
-from backend.routers import images as images_router
 from backend.schemas.label import (
     LabelAssignRequest,
     LabelCreate,
@@ -30,7 +29,7 @@ from backend.schemas.label import (
     LabelReorderRequest,
     LabelUpdate,
 )
-from backend.services import label_service
+from backend.services import image_filters, label_service
 
 router = APIRouter(prefix="/labels", tags=["labels"])
 
@@ -169,7 +168,7 @@ async def assign_labels(body: LabelAssignRequest, db: AsyncSession = Depends(get
         raise HTTPException(400, "Nothing to do: both add and remove are empty")
     # The same bound `GET /images/ids` hands out, so the select-all toolbar can
     # never build a body this refuses.
-    cap = images_router.SELECT_ALL_ID_CAP
+    cap = image_filters.SELECT_ALL_ID_CAP
     if len(body.image_ids) > cap:
         raise HTTPException(400, f"Cannot label more than {cap} images at once")
     overlap = set(body.add) & set(body.remove)

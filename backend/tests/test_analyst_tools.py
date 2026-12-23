@@ -307,8 +307,8 @@ def test_each_schema_names_its_models_fields():
             "source_video_id", "look_for_run", "look_for_answer",
         }
         | {"labels", "detection_class", "licenses", "content_group_filter"})
-    # The filter's allowed values are the router's, which validates them.
-    from backend.routers.images import _ALLOWED_SCORE_FIELDS
+    # The filter's allowed values are the filter service's, which validates them.
+    from backend.services.image_filters import _ALLOWED_SCORE_FIELDS
 
     props = TOOLS["sample_captions"].parameters["properties"]["filter"]["properties"]
     assert set(props["score_field"]["enum"]) == set(_ALLOWED_SCORE_FIELDS) == set(analyst_tools.SCORE_FIELDS)

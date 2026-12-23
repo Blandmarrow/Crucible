@@ -379,7 +379,7 @@ def test_the_card_warns_about_video_frames_and_edits(fake_llm, tmp_path):
 
 
 def test_a_scope_over_the_cap_is_refused(fake_llm, tmp_path, monkeypatch):
-    from backend.routers import images
+    from backend.services import image_filters
 
     async def scenario():
         async with api_env(tmp_path) as env:
@@ -388,7 +388,7 @@ def test_a_scope_over_the_cap_is_refused(fake_llm, tmp_path, monkeypatch):
             await _upload(env, ds["id"], ["b.png"])
             await _patch(env, ds["id"], {n: {"quality_flags": {"is_blurry": True}} for n in ("a.png", "b.png")})
             (a,) = await _propose(env, fake_llm, chat_id, "move_to_rejects blurry")
-            monkeypatch.setattr(images, "SELECT_ALL_ID_CAP", 1)
+            monkeypatch.setattr(image_filters, "SELECT_ALL_ID_CAP", 1)
             p = await _preview(env, chat_id, a["id"])
             assert any("more than one action can take" in r for r in p["refusals"])
             r = await _confirm(env, chat_id, a["id"], 2)

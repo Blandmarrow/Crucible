@@ -10,7 +10,7 @@ from sqlalchemy import create_engine, event, select, text
 import backend.models  # noqa: F401 — register every model on Base
 from backend.database import Base
 from backend.models import ContentGroup, Image
-from backend.routers.images import _page_ids_query
+from backend.services.image_filters import _page_ids_query
 from backend.schemas.image import ImageListParams
 from backend.services import (
     content_groups_service,

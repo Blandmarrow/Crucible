@@ -171,8 +171,8 @@ what this chat gave out ([refs.md](refs.md)).
 
 `ACTIONS` is closed, like `analyst_tools.TOOLS`. An `Action` holds the findings it takes, its
 words for the prompt, its card title, and six functions: `scope_count` and `scope_ids`
-(default: the finding's filter, through `routers/images.py::_apply_image_filters` and
-`_ordered_ids_query`, imported late as the captions tool does), `choices`, `detail`,
+(default: the finding's filter, through `backend/services/image_filters.py` (`_apply_image_filters` and
+`_ordered_ids_query`), imported late to stay off the `look_for_service` → `chat_runner` import cycle), `choices`, `detail`,
 `refusals` and `execute`. **`execute` calls the service the UI's own route calls**, never a
 parallel path.
 

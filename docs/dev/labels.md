@@ -24,7 +24,7 @@ not a see-also, and says which part of the code it owns.
 | Editing… | Read |
 |---|---|
 | `backend/models/label.py`, `backend/services/label_service.py`, `backend/routers/labels.py` | `docs/dev/labels/backend.md` |
-| `backend/routers/images.py` (`_apply_image_filters`' label block) | `docs/dev/labels/consumers.md` § Filters |
+| `backend/services/image_filters.py` (`_apply_image_filters`' label block) | `docs/dev/labels/consumers.md` § Filters |
 | `backend/routers/export.py` (the three label params), `frontend/src/pages/ExportPage.tsx` (`labelParams`) | `docs/dev/labels/consumers.md` § Export; + `docs/dev/export.md` for the rest of both |
 | `backend/models/versioning.py` (`VersionImageState.label_ids`) | `docs/dev/labels/consumers.md` § The mirror column |
 | `backend/services/version_service.py` (its label passes), `backend/routers/images.py`'s copy and move, `dataset_service.py`'s duplicate, the derivative sites | `docs/dev/labels/consumers.md` § Versioning and cross-dataset hooks; + `docs/dev/versioning.md` for the rest of `version_service.py` |

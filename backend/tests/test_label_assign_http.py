@@ -8,8 +8,7 @@ id, and silent skipping of unknown *image* ids, because a selection is a
 client-side set that can go stale and `useSelectionStore` spans datasets.
 """
 from backend.models import Image, Label
-from backend.routers import images as images_router
-from backend.services import label_service
+from backend.services import image_filters, label_service
 from backend.tests.conftest import API, api_env, run
 
 
@@ -151,10 +150,10 @@ def test_over_the_select_all_cap_is_400(tmp_path, monkeypatch):
             ds = await env.create_dataset("d")
             ids = await _seed(env, ds["id"], 5)
             fx = await _label(env, "fx")
-            monkeypatch.setattr(images_router, "SELECT_ALL_ID_CAP", 4)
+            monkeypatch.setattr(image_filters, "SELECT_ALL_ID_CAP", 4)
             r = await env.client.post(f"{API}/labels/assign", json={"image_ids": ids, "add": [fx]})
             assert r.status_code == 400, r.text
-            monkeypatch.setattr(images_router, "SELECT_ALL_ID_CAP", 5)
+            monkeypatch.setattr(image_filters, "SELECT_ALL_ID_CAP", 5)
             assert (await env.client.post(
                 f"{API}/labels/assign", json={"image_ids": ids, "add": [fx]}
             )).status_code == 200

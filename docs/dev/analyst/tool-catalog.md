@@ -58,10 +58,10 @@ numbering live in [refs.md](refs.md), content-group storage and algorithms in
   `tags`, or `captions` (with per-group privacy enforced inside `resolve_filter`).
   `count_images`'s line of words leaves redacted names out (`describe_filter` without
   `label_names`), while the chip names them ([refs.md](refs.md) § The filter's words).
-- **Sampling (`_sample_page`, shared by `sample_captions` and `view_images`):** uses the
-  images router's `_apply_image_filters` (imported late inside the handler so it does not
-  clash with `feat/m4-rating-port`; M8 stage 8 moves it to a service). A filter the builder
-  refuses becomes a tool error, not a 400.
+- **Sampling (`_sample_page`, shared by `sample_captions` and `view_images`):** uses
+  `backend/services/image_filters.py`'s `_apply_image_filters` (moved out of `routers/images.py`
+  in Decision 25 Step 4b; kept function-local to stay off the `look_for_service` → `chat_runner`
+  import cycle). A filter the builder refuses becomes a tool error, not a 400.
   - When `spec` carries a `content_group`, `_sample_page` orders by
     `content_groups_service.rank_subquery(spec.content_group)` (`asc` = most typical first
     by default, `desc` = least typical first when `content_typical == "least"`, nulls last,

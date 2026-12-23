@@ -125,6 +125,9 @@ to date. Open rulings go in the decision log as they are made.
   5. Port its doc changes by hand into `main`'s layout: decision 4 (rating keys and old
      snapshots, unaffected; `main`'s next new decision is 17), the rebuilt
      `rating-plan/README.md`, and its ticks onto this file's sections.
+  6. Since Decision 25 Step 4b moved the gallery filter and ordering helpers out of
+     `backend/routers/images.py`, the branch's rating filter and sort now go into
+     `backend/services/image_filters.py`.
 - [ ] The learned head (§3, phases 1+). Needs the port and re-ratings to measure. Not built if
   phase 0 shows an existing scorer already near its ceiling.
 - DINOv3 (§5) stays deferred, the lowest priority. M7's plan supersedes §5, so it is settled

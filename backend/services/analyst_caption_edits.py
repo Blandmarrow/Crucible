@@ -60,8 +60,8 @@ async def _captions(db: AsyncSession, dataset_id: str, s: Scope, needle: str | N
     """`(image id, caption)` for the scope's images, in the gallery's order, narrowed in
     SQL to captions containing `needle` where there is one. `instr` is case-sensitive, as
     the edit is (a `LIKE` is not)."""
-    from backend.routers.images import _ordered_ids_query
     from backend.services.analyst_actions import _params
+    from backend.services.image_filters import _ordered_ids_query
 
     narrow = func.instr(Image.caption_text, needle) > 0 if needle else None
     if s.kind == "images":

@@ -10,15 +10,21 @@ finding ids already follow. The tools that hand numbers out are
 
 ## Where things live
 
-- `backend/models/chat.py::ChatRef`, table `chat_refs` (migration `a3c9e5f1b7d2`), and
-  `ChatMessage.attached_filter` (migration `e9a3c5f1b8d2`).
+- `backend/models/chat.py::ChatRef`, table `chat_refs` (migration `a3c9e5f1b7d2`),
+  `ChatMessage.attached_filter` (migration `e9a3c5f1b8d2`), and `ChatImageSet` /
+  `ChatImageSetMember` (`chat_image_sets` / `chat_image_set_members`, migration
+  `d8f2a6c4e1b9`, Decision 25 Step 6).
+- `backend/services/image_set_service.py`: `create_set`, `get_set`, `get_sets`,
+  `get_sets_recursive`, `set_filter`, `rank_subquery`, `spec_query_privacy_categories`,
+  `collect_recipe_specs`, and `describe_set`.
 - `backend/services/analyst_refs.py`: `canonicalize_filter`, `number_images`,
   `number_filter`, `peek_filter`, `resolve_image`, `resolve_filter`, `resolve_images`,
   `issued_image_numbers`, `number_of`, `describe_filter`, `describe_filter_for_db`,
-  `describe_filter_for_privacy`, `attached_filter_categories`, `missing_filter_target`,
-  `check_attachable_filter`, and `chat_refs`.
-- `ChatDetail.refs` on `GET /chats/{id}` (`backend/routers/chats.py`), read by
-  `frontend/src/components/chat/chatRefIndex.ts` (the index) and `chatRefs.tsx` (the chips).
+  `describe_filter_for_model`, `describe_filter_for_privacy`, `attached_filter_categories`,
+  `missing_filter_target`, `check_attachable_filter`, and `chat_refs`.
+- `ChatDetail.refs` on `GET /chats/{id}` and `GET /datasets/{dataset_id}/image-sets/{set_id}`
+  (`backend/routers/chats.py`), read by `frontend/src/components/chat/chatRefIndex.ts` (the
+  index), `chatRefs.tsx` (the chat chips), and `GalleryPage.tsx` (the gallery set chip).
 
 ## Per chat, not per reply
 
@@ -70,7 +76,10 @@ Where numbers come from:
   sampling, [content-groups.md](content-groups.md)).
 - `search_visual` numbers its top and borderline hits via `number_images` so the model can
   cite `[[image:N]]`, inspect them with `view_images`, or attach them as `examples:` in
-  `update_content_groups` ([tool-catalog.md](tool-catalog.md) § Visual search (`search_visual`)).
+  `update_content_groups`, and (Decision 25 Step 6) saves its full match as a fixed
+  `ChatImageSet` numbered via `number_filter` (`{"image_set": id}`) so the reply can link
+  all matches in the gallery, narrow them with `count_images`, or act on them
+  ([tool-catalog.md](tool-catalog.md) § Visual search (`search_visual`)).
 - A look-for run's line in the context numbers both its yeses (`{"look_for_run": id}`) and
   its noes (`{"look_for_run": id, "look_for_answer": "no"}`) via `number_filter` in
   `analyst_context` ([look-for.md](look-for.md)), and `breakdown(by="look_for")` numbers
@@ -85,7 +94,7 @@ Where numbers come from:
 
 ## The filter's words
 
-`describe_filter(spec)` writes Crucible's words for all 44 `FilterSpec` fields: "captioned
+`describe_filter(spec)` writes Crucible's words for all 46 `FilterSpec` fields: "captioned
 · short side under 768 px". The tool result shows them, and so does the chip, so **a chip
 always says what it opens**; the model never labels a link. The one exception is a
 `search`, whose text is the model's, shown in quotes, so the tool sends the description as
@@ -100,6 +109,18 @@ the chip the user reads; without them, as in `count_images`'s result, those name
 redacted ("in the subfolder given", "a custom license"), since that line goes out as
 numbers. `FilterRefOut.replaced` marks a `content_group` whose grouping was replaced by a
 later regroup so `FilterRefChip` renders muted instead of opening an unfiltered gallery.
+
+For fixed image sets (`image_set`, Decision 25 Step 6), `FilterRefOut.is_set` marks the
+ref as a fixed set and `FilterRefOut.gone` marks one whose `ChatImageSet` row has been
+deleted. `GalleryPage.tsx` also queries `GET /datasets/{dataset_id}/image-sets/{set_id}`
+so a gallery set chip always renders Crucible's recipe (marking it as a fixed set) and
+turns into a warning chip naming it as gone when its chat is deleted.
+`describe_filter_for_model` renders privacy-redacted set recipes for tool results
+(redacting nested folder/label/video/group/custom-license names, and redacting another
+chat's phrases when `identity` is off), while `describe_filter_for_db` renders full names
+for user chips and action cards. Example image numbers in a set's recipe are shown only
+when the reading chat owns that set (`chat_id`); another chat or the gallery chip says
+"like 1 example image" instead, decided per set for nested recipes.
 
 ## For an action
 
@@ -149,5 +170,9 @@ under its old id, the cascade, the tools numbering what they show, the `refs` on
 `GET /chats/{id}`, and `describe_filter`'s words. `test_chat_tools.py`'s
 `test_a_rounds_numbers_are_stored_for_the_page` runs a round through the loop and reads the
 numbers back. `backend/tests/test_analyst_memory_feedback.py` tests `refs_ceiling` and
-`invalid_refs` across `_finish`, `_finish_failed`, and `mark_interrupted`. The e2e journey is
+`invalid_refs` across `_finish`, `_finish_failed`, and `mark_interrupted`.
+`backend/tests/test_image_sets.py` tests fixed image-set storage, cascades, query plans,
+privacy-category enforcement (`_stored_refusal` and 256-combo matrix), recipe redaction,
+gone-set handling, and `search_visual` + `add_label` end to end; its Playwright journey is
+`frontend/e2e/chat-image-sets.spec.ts`. The e2e journey for basic refs is
 the second test in `frontend/e2e/chat-tools.spec.ts`.

@@ -22,6 +22,7 @@ from backend.schemas.chat import (
     ChatMessageOut,
     ChatOut,
     ChatUpdate,
+    ImageSetInfoOut,
     ImagesOut,
     PreviewOut,
     PreviewRequest,
@@ -34,6 +35,7 @@ from backend.services import (
     analyst_refs,
     chat_runner,
     context_window,
+    image_set_service,
     note_proposals,
 )
 from backend.services.analyst_context import build_context
@@ -298,6 +300,39 @@ async def confirm_action(chat_id: str, action_id: int, body: ActionConfirm, db: 
     chat = await _get_chat(db, chat_id)
     a = await _get_action(db, chat, action_id)
     return ActionOut.model_validate(await analyst_actions.confirm(db, chat, a, body))
+
+
+@router.get("/datasets/{dataset_id}/image-sets/{set_id}", response_model=ImageSetInfoOut)
+async def get_image_set_info(
+    dataset_id: str,
+    set_id: str,
+    part: str | None = None,
+    db: AsyncSession = Depends(get_db),
+):
+    """Lightweight lookup for a gallery image-set chip (Decision 25 Step 6).
+
+    Returns `exists=False` (HTTP 200) when the set was deleted or belongs to another
+    dataset so the gallery chip shows it as gone without noisy 404 console errors."""
+    if part is not None and part not in image_set_service.IMAGE_SET_PARTS:
+        raise HTTPException(400, f"Invalid image_set_part: {part}")
+    img_set = await image_set_service.get_set(db, dataset_id, set_id)
+    if img_set is None:
+        return ImageSetInfoOut(
+            id=set_id,
+            exists=False,
+            label=image_set_service.describe_set(None, part),
+            part=part,
+        )
+    spec = {"image_set": set_id, **({"image_set_part": part} if part else {})}
+    label = await analyst_refs.describe_filter_for_db(db, dataset_id, spec)
+    return ImageSetInfoOut(
+        id=img_set.id,
+        exists=True,
+        kind=img_set.kind,
+        label=label,
+        part=part,
+        member_count=img_set.member_count,
+    )
 
 
 @router.post("/chats/{chat_id}/actions/{action_id}/{verb}", response_model=ActionOut)

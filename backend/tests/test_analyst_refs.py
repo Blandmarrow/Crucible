@@ -142,7 +142,8 @@ def test_the_tools_number_what_they_show(tmp_path):
             assert {i["file_name"] for i in refs["images"]} == {"img_0.png", "img_1.png", "img_2.png"}
             assert refs["filters"] == [{
                 "n": 1, "spec": {"captioned": True, "short_side_max": 768},
-                "label": "captioned · short side under 768 px", "replaced": False}]
+                "label": "captioned · short side under 768 px", "replaced": False,
+                "is_set": False, "gone": False}]
 
     run(scenario())
 

@@ -440,7 +440,7 @@ replies). **Release-notes reminder:** note that gallery search now also matches 
 (renamed images and extracted video frames), so "select all" after a search can include more
 images than before. Next is Step 6 (set storage and the gallery chip).
 
-### [ ] Step 6 — Set storage and the gallery chip
+### [x] Step 6 — Set storage and the gallery chip
 
 1. **Storage:** a set (chat, dataset, how it was made, the privacy categories it came from)
    and its members (image, group, `keep` or `extra`, score, rank). `chat_refs` is not the
@@ -469,6 +469,31 @@ images than before. Next is Step 6 (set storage and the gallery chip).
 - Delete a chat's sets with the chat, and test the migration on a copy of a real database.
 
 **Done when** a visual search's whole match opens in the gallery and takes `add_label`.
+
+*Completed 2026-12-23* on `feat/analyst-step-6-image-sets`: added `ChatImageSet`
+(`chat_image_sets`) and `ChatImageSetMember` (`chat_image_set_members`, PK `(set_id, image_id)`,
+no FK to `images`, indexes on `(image_id)`, `(set_id, rank)`, `(set_id, part, rank)`, cascading
+on chat and dataset delete) in migration `d8f2a6c4e1b9` (tested on a copy of a real DB);
+added `backend/services/image_set_service.py` (`create_set` with 500-row chunked inserts,
+`set_filter`, `rank_subquery`, `spec_query_privacy_categories`, `get_sets_recursive`,
+`describe_set`); wired `image_set` and `image_set_part` (`"keep"` / `"extra"`, omitted = all)
+through `ImageFilterParams`, `FilterSpec`, `image_filters._apply_image_filters`,
+`analyst_refs` (`canonicalize_filter`, `describe_filter`, `describe_filter_for_db`,
+`describe_filter_for_model`, `describe_filter_for_privacy`, `attached_filter_categories`,
+`missing_filter_target`, `check_attachable_filter`, `chat_refs`), `filterLink.ts`, and
+`frontend/src/api/images.ts`; made `_stored_refusal` async to check stored
+`ChatImageSet.privacy_categories` transitively across nested sets; updated `_search_visual`
+to store and number its full match as a fixed set `[[filter:N]]` (also recorded in
+`format_tool_digest`), `_sample_page` to walk sets in `rank` order, `count_images` to state
+live filter vs. fixed set, and action cards (`analyst_actions`, `analyst_caption_edits`) to
+render DB-resolved set recipes and mark deleted sets stale; added
+`GET /datasets/{dataset_id}/image-sets/{set_id}` (`exists=False` when deleted) so
+`GalleryPage.tsx` renders Crucible's live fixed-set recipe chip and immediately flips to
+`Fixed set · gone (matches nothing)` when a chat is deleted (`ChatPage.tsx` invalidates
+`["image-set", datasetId]` and `["images", datasetId]`); updated `FilterRefChip` for
+`is_set`/`gone`; and added `backend/tests/test_image_sets.py` (including a 256-combo privacy
+matrix and query-plan guard) plus `frontend/e2e/chat-image-sets.spec.ts`. Next is Step 7
+(`find_near_duplicates`).
 
 ### [ ] Step 7 — `find_near_duplicates`
 

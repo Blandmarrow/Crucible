@@ -20,7 +20,7 @@ numbering live in [refs.md](refs.md), content-group storage and algorithms in
 
 ## `ToolFilter` and sampling
 
-- **The model's filter is a flat `ToolFilter`, not the full 44-field `FilterSpec`.** It
+- **The model's filter is a flat `ToolFilter`, not the full 46-field `FilterSpec`.** It
   exposes all simple flat gallery filters (`min_score`, `max_score`, `file_size_*`,
   `mp_*`, `ar_*`, `format_filter`, `caption_words_*`, `detection_label`,
   `detection_score_*`, `detection_count_*`, `mask_coverage_*`, `label_match`,
@@ -31,7 +31,7 @@ numbering live in [refs.md](refs.md), content-group storage and algorithms in
   `label_filter`, `detection_label_exact`, `license_filter`, `score_filters`, and active
   `content_group` IDs. It refuses raw keys (`label_filter`, `detection_label_exact`,
   `license_filter`, `score_filters`), `source_video_id`, `look_for_run`/`look_for_answer`,
-  and raw UUID strings in `content_group`. Passing a `ToolFilter` key at the top level of
+  `image_set`/`image_set_part`, and raw UUID strings in `content_group`. Passing a `ToolFilter` key at the top level of
   `count_images` or `sample_captions` returns a validation hint telling the model to nest
   filter fields inside `"filter": {...}`.
 - **Content-group filtering (Decision 24 Stage 2):** `content_group` matches an active
@@ -52,17 +52,20 @@ numbering live in [refs.md](refs.md), content-group storage and algorithms in
   case an unmatched `content_group` returns a uniform refusal so a guess never leaks
   whether a hidden group name exists. A subfolder is normalized via `utils._subfolder_parts`
   and refused with `..`; `format_filter` uppercases and maps `"JPG"` → `"JPEG"`.
-- **Privacy gates (`_filter_refusal` and `_stored_refusal`):** run before resolution.
+- **Privacy gates (`_filter_refusal` and async `_stored_refusal`):** run before resolution.
   `subfolder` and `source_video_id` need `file_names`; `labels`, `detection_class`, and
   `detection_label` need `tags`; custom `other:` licenses need `sources` (built-in
   `LICENSE_IDS` need only `numbers`); `search` needs both `file_names` and `captions`
   because it matches current (`filename`) and original file names as well as captions
   (`LIKE`, so `%` and `_` match any text) — with either toggle off, a model could otherwise
-  spell out hidden text one guess at a time from match counts; and non-constant
+  spell out hidden text one guess at a time from match counts; non-constant
   `content_group` names need `identity`, `tags`, or `captions` (with per-group privacy
-  enforced inside `resolve_filter`).
-  `count_images`'s line of words leaves redacted names out (`describe_filter` without
-  `label_names`), while the chip names them ([refs.md](refs.md) § The filter's words).
+  enforced inside `resolve_filter`); and any `image_set` filter checks the set's stored
+  `ChatImageSet.privacy_categories` (which transitively records every source filter's
+  query-gating categories) so tightening chat privacy blocks reuse of an opaque set ID.
+  `count_images`'s line of words uses `describe_filter_for_model` to leave redacted names
+  out, and explicitly states whether the numbered result is a live filter or a fixed set
+  ([refs.md](refs.md) § The filter's words).
 - **Sampling (`_sample_page`, shared by `sample_captions` and `view_images`):** uses
   `backend/services/image_filters.py`'s `_apply_image_filters` (moved out of `routers/images.py`
   in Decision 25 Step 4b; `image_filters.py` itself keeps its `look_for_service` and
@@ -72,6 +75,9 @@ numbering live in [refs.md](refs.md), content-group storage and algorithms in
     `content_groups_service.rank_subquery(spec.content_group)` (`asc` = most typical first
     by default, `desc` = least typical first when `content_typical == "least"`, nulls last,
     `images.rowid` tie-break) and paginates with SQL `OFFSET`/`LIMIT`.
+  - When `spec` carries an `image_set` (and no `content_group`), `_sample_page` orders by
+    `image_set_service.rank_subquery(spec.image_set, dataset_id=ds.id)` ascending (best
+    matches first), nulls last, `images.rowid` tie-break, with SQL `OFFSET`/`LIMIT`.
   - Otherwise it uses `stratified_page`: each caption-length stratum is shuffled once,
     seeded on the dataset, `limit`, filter spec, and stratum, and page *p* takes the *p*-th
     item of each. Pages never repeat an image, every page spans short and long captions,
@@ -128,10 +134,17 @@ or `content_groupings`.
   the chosen strictness, an explicit CLIP-estimated caveat ("approximate, not ground
   truth"), any skipped/missing/vectorless example images, top `limit` ranked hits, and up
   to `SEARCH_VISUAL_BORDERLINE_MAX = 4` lowest-scoring matches still above the cutoff so
-  the model can verify threshold accuracy with `view_images`. Shown images are numbered via
+  the model can verify threshold accuracy with `view_images`. When at least one image
+  matches (Decision 25 Step 6), it stores all matches in `chat_image_sets` /
+  `chat_image_set_members` via `image_set_service.create_set` (inheriting the query-gating
+  `privacy_categories` of any `filter_number` scope), numbers `{"image_set": set.id}` as a
+  fixed-set `[[filter:N]]` (also recorded in `[Tools used: ...]` digests as
+  `search_visual -> [[filter:N]] (M matches)`), and prints the privacy-redacted recipe so
+  the model can link all matches in the gallery, narrow them with `count_images`, inspect
+  more pages with `view_images`, or act on them (e.g. `add_label`). Shown images are numbered via
   `analyst_refs.number_images`, with base file names gated under `file_names`. When zero
   images pass the cutoff (including a 1-vector candidate pool where z-scores are 0.0), it
-  suggests `strictness="loose"`, broader phrases, or different examples.
+  creates no set and suggests `strictness="loose"`, broader phrases, or different examples.
 
 ## Breakdown views and `summary_line`
 

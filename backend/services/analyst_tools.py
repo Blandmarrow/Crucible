@@ -336,6 +336,8 @@ class ToolFilter(FilterSpec):
         if isinstance(data, dict):
             if data.get("look_for_run") is not None or data.get("look_for_answer") is not None:
                 raise ValueError("a look-for run's images are named by their filter number")
+            if data.get("image_set") is not None or data.get("image_set_part") is not None:
+                raise ValueError("an image set is named by its filter number")
         return data
 
     @model_validator(mode="after")
@@ -390,6 +392,8 @@ class ToolFilter(FilterSpec):
         # the run's id (batch G).
         if self.look_for_run is not None or self.look_for_answer is not None:
             raise ValueError("a look-for run's images are named by their filter number")
+        if self.image_set is not None or self.image_set_part is not None:
+            raise ValueError("an image set is named by its filter number")
         return self
 
 
@@ -457,12 +461,15 @@ def _filter_refusal(spec: ToolFilter | None, privacy: dict) -> str | None:
     return None
 
 
-def _stored_refusal(stored: dict, privacy: dict) -> str | None:
+async def _stored_refusal(
+    db: AsyncSession, dataset_id: str, stored: dict, privacy: dict,
+) -> str | None:
     """Why a filter the chat numbered earlier may not run under this privacy, or None:
-    `_filter_refusal`'s rules on the stored spec, whose labels are ids by now. The chat's
-    privacy may have narrowed since `count_images` numbered it, and re-running it would
-    send a match count and images chosen by text the chat no longer shares (the F3
-    review)."""
+    `_filter_refusal`'s rules on the stored spec, whose labels are ids by now, plus the
+    stored privacy categories of any fixed `image_set` (Decision 25 Step 6). The chat's
+    privacy may have narrowed since `count_images` or `search_visual` numbered it, and
+    re-running it would send a match count and images chosen by text the chat no longer
+    shares (the F3 review)."""
     if stored.get("search") is not None and not (privacy.get("file_names") and privacy.get("captions")):
         return ("That filter searches captions and file names, and this chat no longer shares both. "
                 "Count a filter without search, and use its number.")
@@ -476,6 +483,18 @@ def _stored_refusal(stored: dict, privacy: dict) -> str | None:
     if _has_custom_license(stored.get("license_filter")) and not privacy.get("sources"):
         return ("That filter picks a custom license, which needs sources, and this chat does not share them. "
                 "Count a filter without it, and use its number.")
+    if stored.get("image_set"):
+        from backend.services import image_set_service
+
+        set_row = await image_set_service.get_set(db, dataset_id, str(stored["image_set"]))
+        if set_row is not None:
+            blocked = [c for c in (set_row.privacy_categories or []) if c and not privacy.get(c)]
+            if blocked:
+                cats_text = ", ".join(blocked)
+                return (
+                    f"That image set was built using {cats_text}, which this chat no longer shares. "
+                    "Build a new filter without them."
+                )
     return None
 
 
@@ -487,15 +506,15 @@ async def _load_stored_filter(
     privacy: dict,
 ) -> tuple[dict | None, Outcome | None]:
     """Resolve `[[filter:N]]` for a tool call, enforcing current chat privacy first and
-    then verifying that any referenced content group, look-for run, or source video still
-    exists in `dataset_id`."""
+    then verifying that any referenced content group, look-for run, source video, or
+    image set still exists in `dataset_id`."""
     stored = await analyst_refs.resolve_filter(db, chat_id, filter_number)
     if stored is None:
         return None, _fail(
             f"This chat has no filter {filter_number}. "
             "Use a [[filter:N]] number from this chat."
         )
-    refusal = _stored_refusal(stored, privacy)
+    refusal = await _stored_refusal(db, dataset_id, stored, privacy)
     if refusal:
         return None, _fail(refusal)
     missing = await analyst_refs.missing_filter_target(db, dataset_id, stored)
@@ -513,6 +532,10 @@ async def _load_stored_filter(
         return None, _fail(
             f"[[filter:{filter_number}]] refers to a video that is no longer in this dataset; "
             "call breakdown(by='video_frames') to see current videos."
+        )
+    if missing == "image_set":
+        return None, _fail(
+            f"[[filter:{filter_number}]] refers to an image set that is no longer available."
         )
     return stored, None
 
@@ -600,7 +623,7 @@ async def resolve_filter(
                 f"This chat has no filter {spec.content_group_filter}. "
                 "Use a [[filter:N]] number from breakdown(by='content')."
             )
-        refusal = _stored_refusal(stored, privacy or {})
+        refusal = await _stored_refusal(db, dataset_id or "", stored, privacy or {})
         if refusal:
             return None, _fail(refusal)
         cg_id = stored.get("content_group")
@@ -803,6 +826,23 @@ async def _sample_page(
             ids = list((await db.scalars(q)).all())
             note = "ordered least typical first" if descending else "ordered most typical first"
             return _Page(total=n, pages=pages, ids=ids, order_note=note)
+        if spec is not None and spec.image_set:
+            from backend.services import image_set_service
+
+            pages = (n + k - 1) // k
+            if page > pages:
+                return _fail(f"{n} images match {scope}, {pages} page{'s' if pages != 1 else ''} of {k}; "
+                             f"page {page} is past the end.")
+            rank_col = image_set_service.rank_subquery(spec.image_set, dataset_id=ds.id)
+            rowid_col = literal_column("images.rowid")
+            q = (
+                _apply_image_filters(select(Image.id), params)
+                .order_by(rank_col.asc().nulls_last(), rowid_col.asc())
+                .offset((page - 1) * k)
+                .limit(k)
+            )
+            ids = list((await db.scalars(q)).all())
+            return _Page(total=n, pages=pages, ids=ids, order_note="ordered by set rank")
         # `k` is in the seed, as the strata depend on it: a page is the same page only
         # for the same limit, which the tool's description asks the model to keep.
         picks, pages = stratified_page(n, k, page, f"{ds.id}:{k}:{json.dumps(spec_values, sort_keys=True)}")
@@ -1012,7 +1052,7 @@ async def _count_images(db: AsyncSession, ds: Dataset, args: CountImagesArgs, ct
     merged, merge_err = _merge_filters(base, added)
     if merge_err is not None or merged is None:
         return _fail(merge_err or "Cannot combine filters.")
-    refusal = _stored_refusal(merged, ctx.privacy)
+    refusal = await _stored_refusal(db, ds.id, merged, ctx.privacy)
     if refusal:
         return _fail(refusal)
     try:
@@ -1028,13 +1068,30 @@ async def _count_images(db: AsyncSession, ds: Dataset, args: CountImagesArgs, ct
     except HTTPException as exc:
         return _fail(f"The filter was refused: {exc.detail}")
     k = await analyst_refs.number_filter(db, ctx.chat_id, spec_values)
+    desc = await analyst_refs.describe_filter_for_model(db, ctx.chat_id, ds.id, spec_values, ctx.privacy)
+    if spec_values.get("image_set"):
+        if any(key not in ("image_set", "image_set_part") for key in spec_values):
+            kind_note = (
+                f"Live filter over a fixed set (the set stays fixed; extra conditions update live): "
+                f"write [[filter:{k}]] in your reply; "
+                "Crucible shows it as a link that opens these images in the gallery."
+            )
+        else:
+            kind_note = (
+                f"Fixed set (its members do not update live): write [[filter:{k}]] in your reply; "
+                "Crucible shows it as a link that opens these images in the gallery."
+            )
+    else:
+        kind_note = (
+            f"Live filter: write [[filter:{k}]] in your reply; "
+            "Crucible shows it as a link that opens these images in the gallery."
+        )
     return Outcome([
         ContextItem("numbers", f"{n} images match [[filter:{k}]].", own=True),
-        # Not `own`: a `search` in it is the model's text, so it is cleaned. Names stay out
-        # (the model knows what it asked for), so the line carries no tags or file names.
-        ContextItem("numbers", analyst_refs.describe_filter(spec_values), prefix="The filter: "),
-        ContextItem("numbers", f"Write [[filter:{k}]] in your reply: Crucible shows it as a link that "
-                               "opens these images in the gallery.", own=True),
+        # Not `own`: a `search` or visual-search phrase in it is model text, so it is cleaned.
+        # Dataset names stay out, so the line carries no tags or file names.
+        ContextItem("numbers", desc, prefix="The filter: "),
+        ContextItem("numbers", kind_note, own=True),
     ])
 
 
@@ -1610,16 +1667,18 @@ async def _search_visual(db: AsyncSession, ds: Dataset, args: SearchVisualArgs, 
     single query) without modifying saved content groups or active groupings."""
     from fastapi import HTTPException
 
-    from backend.services import content_groups_service
+    from backend.services import content_groups_service, image_set_service
     from backend.services.threshold_service import get_thresholds
 
     filter_params = None
+    stored_scope: dict | None = None
     scope_desc = "this dataset"
     if args.filter_number is not None:
         stored, instead = await _load_stored_filter(db, ds.id, ctx.chat_id, args.filter_number, ctx.privacy)
         if instead is not None:
             return instead
         assert stored is not None
+        stored_scope = stored
         spec = FilterSpec(**stored)
         filter_params, err = await _filter_params(ds, spec)
         if filter_params is None:
@@ -1660,15 +1719,56 @@ async def _search_visual(db: AsyncSession, ds: Dataset, args: SearchVisualArgs, 
 
     pct = round(100 * res.with_vector / res.total_candidates) if res.total_candidates else 0
     matched_n = len(res.matches)
+    skipped_set = set(res.skipped_example_ids)
+
+    set_filter_n: int | None = None
+    set_desc: str | None = None
+    if matched_n > 0:
+        privacy_cats = {"numbers"}
+        if stored_scope is not None:
+            privacy_cats |= await image_set_service.spec_query_privacy_categories(db, ds.id, stored_scope)
+        recipe: dict = {"strictness": res.strictness}
+        if args.phrases:
+            recipe["phrases"] = list(args.phrases)
+        if args.exclude_phrases:
+            recipe["exclude_phrases"] = list(args.exclude_phrases)
+        valid_example_nums = [n for n, eid in resolved_examples if eid not in skipped_set]
+        if valid_example_nums:
+            recipe["example_numbers"] = valid_example_nums
+        if stored_scope is not None:
+            recipe["scope_spec"] = stored_scope
+        img_set = await image_set_service.create_set(
+            db,
+            chat_id=ctx.chat_id,
+            dataset_id=ds.id,
+            kind="visual_search",
+            recipe=recipe,
+            privacy_categories=sorted(privacy_cats),
+            members=[(img_id, None, None, score, rank) for rank, (img_id, score) in enumerate(res.matches)],
+        )
+        set_spec = {"image_set": img_set.id}
+        set_filter_n = await analyst_refs.number_filter(db, ctx.chat_id, set_spec)
+        set_desc = await analyst_refs.describe_filter_for_model(db, ctx.chat_id, ds.id, set_spec, ctx.privacy)
+
+    set_ref_part = f" -> [[filter:{set_filter_n}]] (fixed set)" if set_filter_n is not None else ""
     items: list[ContextItem] = [
         ContextItem(
             "numbers",
             f"Visual search over {scope_desc} ({res.with_vector} of {res.total_candidates} images "
             f"[{pct}%] have CLIP vectors): {matched_n} match{'es' if matched_n != 1 else ''} at "
-            f"strictness={res.strictness}. CLIP-estimated visual match (approximate, not ground truth).",
+            f"strictness={res.strictness}{set_ref_part}. CLIP-estimated visual match (approximate, not ground truth).",
             own=True,
         ),
     ]
+    if set_filter_n is not None and set_desc is not None:
+        items.append(ContextItem("numbers", set_desc, prefix="The filter: "))
+        items.append(ContextItem(
+            "numbers",
+            f"Fixed set (its members do not update live): write [[filter:{set_filter_n}]] in your reply to "
+            f"open all {matched_n} matches in the gallery, narrow it with count_images(filter_number={set_filter_n}, "
+            f"filter=...), inspect more with view_images(filter_number={set_filter_n}), or act on it (e.g. add_label).",
+            own=True,
+        ))
 
     skipped_labels = [
         *[f"image {n}" for n in missing_nums],
@@ -2009,8 +2109,9 @@ TOOLS: dict[str, Tool] = {t.name: t for t in (
         description="Fast, read-only CLIP visual search over stored vectors (approximate, not ground truth; "
                     "does not modify saved content groups). Supply match phrases, optional exclude_phrases, "
                     "and/or example_images ([[image:N]] numbers from this chat), optionally narrowed to an "
-                    "existing filter_number. Returns coverage, match count, top hits, and up to 4 borderline "
-                    "hits to inspect with view_images.",
+                    "existing filter_number. Numbers the full match as a fixed set [[filter:N]] (which can be "
+                    "linked in your reply, narrowed with count_images, inspected with view_images, or acted on) "
+                    "and lists top hits plus up to 4 borderline hits.",
         parameters=_object({
             "phrases": {
                 "type": "array",

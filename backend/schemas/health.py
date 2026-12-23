@@ -32,7 +32,7 @@ _FLOAT_FILTER_FIELDS = (
 
 
 class FilterSpec(BaseModel):
-    """The images a finding, tool or attached gallery filter is about, covering all 44
+    """The images a finding, tool or attached gallery filter is about, covering all 46
     fields of `ImageFilterParams`.
 
     Typed and closed (`extra="forbid"`), never a URL or a raw string: the Health page
@@ -96,6 +96,10 @@ class FilterSpec(BaseModel):
     # Batch H: a content group, or its quarter nearest or farthest from the centre.
     content_group: str | None = Field(default=None, max_length=64)
     content_typical: Literal["most", "least"] | None = None
+    # Decision 25 Step 6: a fixed image set built by an analyst tool, optionally
+    # narrowed to `keep` or `extra` members (omitted = all members).
+    image_set: str | None = Field(default=None, max_length=64)
+    image_set_part: Literal["keep", "extra"] | None = None
 
     @model_validator(mode="after")
     def _check_spec(self):
@@ -107,6 +111,8 @@ class FilterSpec(BaseModel):
             raise ValueError("look_for_answer requires look_for_run")
         if self.content_typical is not None and not self.content_group:
             raise ValueError("content_typical requires content_group")
+        if self.image_set_part is not None and not self.image_set:
+            raise ValueError("image_set_part requires image_set")
         if self.score_filters is not None:
             try:
                 parsed = json.loads(self.score_filters)

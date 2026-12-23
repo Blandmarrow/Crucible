@@ -20,7 +20,9 @@ from sqlalchemy import (
     JSON,
     Boolean,
     DateTime,
+    Float,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
@@ -36,6 +38,8 @@ PROPOSAL_OPS = ("add", "edit", "remove", "set", "dismiss")
 PROPOSAL_STATUSES = ("pending", "accepted", "rejected", "stale")
 ACTION_STATUSES = ("pending", "rejected", "running", "done", "partial", "failed", "stale")
 REF_KINDS = ("image", "filter")
+IMAGE_SET_KINDS = ("visual_search", "near_duplicates", "make_set")
+IMAGE_SET_PARTS = ("keep", "extra")
 
 
 class Chat(Base):
@@ -353,3 +357,64 @@ class ChatActionChange(Base):
     label_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     before: Mapped[str | None] = mapped_column(Text, nullable=True)
     after_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+
+class ChatImageSet(Base):
+    """A fixed set of images built by an analyst tool (`search_visual`,
+    `find_near_duplicates`, `make_set`) and exposed behind a normal `[[filter:N]]` ref
+    (Decision 25 Step 6).
+
+    - **Owned by its chat and tied to its dataset**: deleting the chat (or dataset)
+      cascades both the set and its members.
+    - **`privacy_categories`** records every privacy category that contributed to making
+      this set (including categories inherited from source filters or parent sets) so
+      `_stored_refusal` enforces privacy even through an opaque set UUID.
+    - **`recipe`** stores structured inputs so Crucible renders its own human-readable
+      words for user chips and privacy-redacted words for the model.
+    """
+
+    __tablename__ = "chat_image_sets"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    chat_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("chats.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    dataset_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("datasets.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    # `visual_search`, `near_duplicates`, or `make_set` (`IMAGE_SET_KINDS`).
+    kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    recipe: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    privacy_categories: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    member_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+class ChatImageSetMember(Base):
+    """One image in a `ChatImageSet`, ordered by `rank` (Decision 25 Step 6).
+
+    **No foreign key to `images`**, matching `chat_refs`, `look_for_results`, and
+    `content_group_members`: a snapshot restore re-inserts a deleted image under its old
+    id and membership recovers automatically, while every read joins `images` on the
+    set's dataset so deleted or cross-dataset images drop out. Not mirrored on
+    `VersionImageState` because sets record chat-scoped tool results, not image data.
+    """
+
+    __tablename__ = "chat_image_set_members"
+
+    set_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("chat_image_sets.id", ondelete="CASCADE"), primary_key=True
+    )
+    image_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    # Optional 0-based group index (Step 7 near-duplicate groups); NULL for flat sets.
+    group_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Optional `"keep"` or `"extra"` (`IMAGE_SET_PARTS`); NULL for single-part sets.
+    part: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    rank: Mapped[int] = mapped_column(Integer, nullable=False)
+
+    __table_args__ = (
+        Index("ix_chat_image_set_members_image", "image_id"),
+        Index("ix_chat_image_set_members_set_rank", "set_id", "rank"),
+        Index("ix_chat_image_set_members_set_part_rank", "set_id", "part", "rank"),
+    )

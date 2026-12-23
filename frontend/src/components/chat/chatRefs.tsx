@@ -41,10 +41,11 @@ export function FilterRefChip({ filter, datasetId }: { filter: FilterRef; datase
   const openBeside = useOpenBeside();
   const spec = filter.spec as FilterSpec;
   const params = { dataset_id: datasetId, ...filterSpecParams(spec) };
+  const unavailable = !!filter.replaced || !!filter.gone;
   const { data: count } = useQuery({
     queryKey: imagesCountKey(datasetId, params),
     queryFn: () => imagesApi.count(params).then((r) => r.count),
-    enabled: !filter.replaced,
+    enabled: !unavailable,
   });
   if (filter.replaced) {
     return (
@@ -56,6 +57,20 @@ export function FilterRefChip({ filter, datasetId }: { filter: FilterRef; datase
         style={{ opacity: 0.7 }}
       >
         filter {filter.n} · {filter.label} · replaced by regroup
+      </span>
+    );
+  }
+  if (filter.gone) {
+    return (
+      <span
+        className="badge"
+        data-testid={`filter-ref-${filter.n}`}
+        data-gone="true"
+        data-set="true"
+        title="This fixed image set is no longer available"
+        style={{ opacity: 0.7 }}
+      >
+        filter {filter.n} · {filter.label} · gone
       </span>
     );
   }
@@ -71,12 +86,22 @@ export function FilterRefChip({ filter, datasetId }: { filter: FilterRef; datase
     const link = encodeFilterLink({ label, spec });
     openBeside(`/datasets/${datasetId}/gallery?filter=${link}`, { page: "gallery", datasetId, filter: link }, { split: true });
   };
+  const isSet = !!filter.is_set || !!spec.image_set;
+  const isNarrowedSet = isSet && Object.entries(spec).some(
+    ([k, v]) => k !== "image_set" && k !== "image_set_part" && v !== undefined && v !== null,
+  );
+  const kindTitle = isNarrowedSet
+    ? `Live filter over a fixed image set (the set stays fixed; extra conditions update live) — ${filter.label}: open in the gallery beside the chat`
+    : isSet
+      ? `Fixed image set (does not update when images change) — ${filter.label}: open in the gallery beside the chat`
+      : `Live filter — ${filter.label}: open these images in the gallery beside the chat`;
   return (
     <button
       type="button"
       className="badge chat-ref"
       data-testid={`filter-ref-${filter.n}`}
-      title={`${filter.label}: open these images in the gallery beside the chat`}
+      data-set={isSet ? "true" : undefined}
+      title={kindTitle}
       onClick={open}
     >
       {count === undefined ? "…" : count.toLocaleString()} images · {filter.label} · Open in gallery

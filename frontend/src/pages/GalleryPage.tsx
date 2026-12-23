@@ -8,6 +8,7 @@ import { hasOpenModal, isInOverlay, isTextEntryTarget } from "../utils/keyboard"
 import { useOpenChatBeside } from "../hooks/useOpenChatBeside";
 import { decodeFilterLink, parseLabelIds, parseLicenseIds, parseScoreFilters, sanitizeFilterLink, type FilterLink } from "../utils/filterLink";
 import { filterSpecParams, type FilterSpec } from "../api/health";
+import { chatsApi, imageSetKey } from "../api/chats";
 import { useQuery, useMutation, useQueryClient, keepPreviousData } from "@tanstack/react-query";
 import toast from "react-hot-toast";
 import { apiErrorDetail, isNotFound } from "../utils/apiError";
@@ -1000,6 +1001,16 @@ export default function GalleryPage() {
     queryFn: () => imagesApi.count(filterParams).then((r) => r.count),
     enabled: !!datasetId,
     placeholderData: keepPreviousData,
+  });
+
+  // Fixed image-set lookup (Decision 25 Step 6): gives the gallery chip Crucible's live
+  // recipe and tells the user immediately if the set was deleted (e.g. with its chat).
+  const activeImageSetId = linkFilter?.spec.image_set;
+  const activeImageSetPart = linkFilter?.spec.image_set_part;
+  const { data: imageSetInfo } = useQuery({
+    queryKey: imageSetKey(datasetId ?? "", activeImageSetId ?? "", activeImageSetPart),
+    queryFn: () => chatsApi.getImageSet(datasetId!, activeImageSetId!, activeImageSetPart),
+    enabled: !!datasetId && !!activeImageSetId,
   });
 
   imagesRef.current = images;
@@ -2361,18 +2372,43 @@ export default function GalleryPage() {
           )}
 
           {/* A deep link's filter that no toolbar control can show (utils/filterLink.ts). */}
-          {linkFilter && (
-            <span className="badge info" data-testid="link-filter" title="Opened from a link; remove it to see the rest">
-              {linkFilter.label}
-              <button
-                type="button"
-                className="icon-btn"
-                aria-label={`Remove filter: ${linkFilter.label}`}
-                onClick={() => { setLinkFilter(null); resetPage(); }}
-                style={{ marginLeft: 4, width: 16, height: 16, fontSize: 13 }}
-              >×</button>
-            </span>
-          )}
+          {linkFilter && (() => {
+            const isImageSet = !!linkFilter.spec.image_set;
+            const setGone = isImageSet && imageSetInfo?.exists === false;
+            const hasExtraNonSetKeys = isImageSet && Object.keys(linkFilter.spec).some(
+              (k) => k !== "image_set" && k !== "image_set_part",
+            );
+            const chipLabel = setGone
+              ? "Fixed set · gone (matches nothing)"
+              : isImageSet && imageSetInfo?.exists && !hasExtraNonSetKeys
+                ? imageSetInfo.label
+                : linkFilter.label;
+            const chipTitle = setGone
+              ? "This fixed image set was deleted (for example, when its chat was deleted) and matches nothing. Remove it to see the rest."
+              : isImageSet
+                ? hasExtraNonSetKeys
+                  ? "Live filter over a fixed image set (the set stays fixed; extra conditions update live). Normal gallery filters narrow it further; remove it to see the rest."
+                  : "Fixed image set (does not update when images change). Normal gallery filters narrow it further; remove it to see the rest."
+                : "Opened from a link; remove it to see the rest";
+            return (
+              <span
+                className={setGone ? "badge warn" : "badge info"}
+                data-testid="link-filter"
+                data-set={isImageSet ? "true" : undefined}
+                data-set-gone={setGone ? "true" : undefined}
+                title={chipTitle}
+              >
+                {chipLabel}
+                <button
+                  type="button"
+                  className="icon-btn"
+                  aria-label={`Remove filter: ${chipLabel}`}
+                  onClick={() => { setLinkFilter(null); resetPage(); }}
+                  style={{ marginLeft: 4, width: 16, height: 16, fontSize: 13 }}
+                >×</button>
+              </span>
+            );
+          })()}
 
           {canClearFilters && (
             <button

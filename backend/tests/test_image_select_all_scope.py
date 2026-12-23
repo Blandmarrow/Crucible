@@ -275,6 +275,8 @@ def test_bad_input_is_rejected_identically_by_all_three(tmp_path):
                 {"caption_match": "maybe"},
                 {"look_for_run": "some-run", "look_for_answer": "maybe"},
                 {"look_for_answer": "yes"},
+                {"image_set": "some-set", "image_set_part": "maybe"},
+                {"image_set_part": "keep"},
                 {"label_filter": "not-json"},
                 {"label_missing": "true", "label_filter": json.dumps(["some-id"])},
             ]

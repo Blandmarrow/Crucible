@@ -323,11 +323,26 @@ class ImageRefOut(BaseModel):
 class FilterRefOut(BaseModel):
     """A filter number the chat gave out: the spec the gallery link opens, and
     Crucible's own words for it (`analyst_refs.describe_filter`). `replaced` is True when
-    it names a content group that a later regroup replaced."""
+    it names a content group that a later regroup replaced; `is_set` marks a fixed image
+    set, and `gone` is True when that image set has been deleted."""
     n: int
     spec: dict
     label: str
     replaced: bool = False
+    is_set: bool = False
+    gone: bool = False
+
+
+class ImageSetInfoOut(BaseModel):
+    """Lightweight lookup of a fixed image set for the gallery chip
+    (`GET /datasets/{dataset_id}/image-sets/{set_id}`). Returns `exists=False` when the
+    set was deleted (e.g. with its chat) so the gallery chip says it is gone."""
+    id: str
+    exists: bool
+    kind: str | None = None
+    label: str
+    part: str | None = None
+    member_count: int = 0
 
 
 class ChatRefsOut(BaseModel):

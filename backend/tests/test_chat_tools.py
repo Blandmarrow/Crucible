@@ -156,7 +156,10 @@ def test_a_rounds_numbers_are_stored_for_the_page(fake_llm, tmp_path):
             refs = (await env.client.get(f"{API}/chats/{chat_id}")).json()["refs"]
             assert [i["n"] for i in refs["images"]] == [1, 2]
             assert all(i["image_id"] for i in refs["images"])
-            assert refs["filters"] == [{"n": 1, "spec": {"captioned": True}, "label": "captioned", "replaced": False}]
+            assert refs["filters"] == [{
+                "n": 1, "spec": {"captioned": True}, "label": "captioned",
+                "replaced": False, "is_set": False, "gone": False,
+            }]
 
     run(scenario())
 

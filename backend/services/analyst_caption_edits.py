@@ -119,11 +119,12 @@ def _clip(before: str, after: str) -> dict:
     return {"before": cut(before), "after": cut(after)}
 
 
-def _scope_note(s: Scope) -> list[str]:
+async def _scope_note(db: AsyncSession, dataset_id: str, s: Scope) -> list[str]:
     if s.kind == "filter":
         from backend.services import analyst_refs
 
-        return [f"The images: {s.words()}, {analyst_refs.describe_filter(s.spec or {})}."]
+        desc = await analyst_refs.describe_filter_for_db(db, dataset_id, s.spec or {}, chat_id=s.chat_id)
+        return [f"The images: {s.words()}, {desc}."]
     if s.kind == "images":
         return [f"The images: {s.words()}."]
     if s.kind == "all":
@@ -153,7 +154,7 @@ def ids_of(make: Make, needle: Needle = _no_needle):
 def detailer(make: Make, notes: Notes, needle: Needle = _no_needle):
     async def detail(db: AsyncSession, dataset_id: str, s: Scope) -> dict:
         changes = await _changes(db, dataset_id, s, make, needle)
-        return {"notes": _scope_note(s) + await notes(db, dataset_id, s),
+        return {"notes": await _scope_note(db, dataset_id, s) + await notes(db, dataset_id, s),
                 "examples": [_clip(b, a) for _i, b, a in changes[:EXAMPLES]]}
     return detail
 

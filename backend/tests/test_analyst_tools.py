@@ -311,6 +311,7 @@ def test_each_schema_names_its_models_fields():
         set(FilterSpec.model_fields) - {
             "label_filter", "detection_label_exact", "license_filter", "score_filters",
             "source_video_id", "look_for_run", "look_for_answer",
+            "image_set", "image_set_part",
         }
         | {"labels", "detection_class", "licenses", "content_group_filter", "scores"})
     # The filter's allowed values are the filter service's, which validates them.

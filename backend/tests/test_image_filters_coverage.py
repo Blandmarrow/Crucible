@@ -13,6 +13,8 @@ from sqlalchemy import func, select, update as sa_update
 
 from backend.models import (
     Chat,
+    ChatImageSet,
+    ChatImageSetMember,
     ChatMessage,
     ContentGroup,
     ContentGroupMember,
@@ -273,6 +275,26 @@ async def _seed_rich_dataset(env):
             ContentGroupMember(group_id=grp.id, image_id=img_d.id, cosine=0.40, rank=3),
         ])
 
+        # Image set: img_a (keep, rank 0), img_b (extra, rank 1), img_c (no part, rank 2)
+        chat = Chat(dataset_id=ds_id, title="coverage-chat")
+        db.add(chat)
+        await db.flush()
+        img_set = ChatImageSet(
+            chat_id=chat.id,
+            dataset_id=ds_id,
+            kind="visual_search",
+            recipe={"phrases": ["cat"], "strictness": "balanced"},
+            privacy_categories=["numbers"],
+            member_count=3,
+        )
+        db.add(img_set)
+        await db.flush()
+        db.add_all([
+            ChatImageSetMember(set_id=img_set.id, image_id=img_a.id, group_id=0, part="keep", score=0.95, rank=0),
+            ChatImageSetMember(set_id=img_set.id, image_id=img_b.id, group_id=0, part="extra", score=0.85, rank=1),
+            ChatImageSetMember(set_id=img_set.id, image_id=img_c.id, group_id=None, part=None, score=0.75, rank=2),
+        ])
+
         await db.commit()
         return {
             "ds_id": ds_id,
@@ -282,6 +304,7 @@ async def _seed_rich_dataset(env):
             "lbl2": lbl2.id,
             "lf_run": lf_run.id,
             "group_id": grp.id,
+            "set_id": img_set.id,
             "ids": {
                 "a": img_a.id,
                 "b": img_b.id,
@@ -340,6 +363,8 @@ TESTED_FILTER_FIELDS: frozenset[str] = frozenset({
     "look_for_answer",
     "content_group",
     "content_typical",
+    "image_set",
+    "image_set_part",
 })
 
 
@@ -462,6 +487,10 @@ def test_every_filter_field_matches_expected_images_via_http(tmp_path):
                 ("content_group all", {"content_group": fx["group_id"]}, {"a", "b", "c", "d"}),
                 ("content_typical most", {"content_group": fx["group_id"], "content_typical": "most"}, {"a"}),
                 ("content_typical least", {"content_group": fx["group_id"], "content_typical": "least"}, {"d"}),
+                # image_set / image_set_part
+                ("image_set all", {"image_set": fx["set_id"]}, {"a", "b", "c"}),
+                ("image_set_part keep", {"image_set": fx["set_id"], "image_set_part": "keep"}, {"a"}),
+                ("image_set_part extra", {"image_set": fx["set_id"], "image_set_part": "extra"}, {"b"}),
             ]
 
             # Sanity-check that every declared field in TESTED_FILTER_FIELDS appeared in at least one case.

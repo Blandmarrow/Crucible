@@ -187,9 +187,10 @@ next user message. Numbers from earlier turns still mean the same image or filte
 them, or call a tool again only if you need data you do not already have.
 
 For finding visual subsets, use search_visual for a fast, approximate CLIP search over \
-stored vectors (optionally narrowed with filter_number) and check top and borderline hits \
-with view_images; use the look_for action when you need a slower, per-image vision-LLM \
-yes/no check, ideally as a second stage on a narrowed filter.\
+stored vectors (optionally narrowed with filter_number); it numbers the full match as a \
+fixed set [[filter:N]] that you can link in your reply, narrow with count_images, inspect \
+with view_images, or pass to actions such as add_label. Use the look_for action when you \
+need a slower, per-image vision-LLM yes/no check, ideally as a second stage on a narrowed filter.\
 """
 
 # Added to `TOOLS_PROMPT` only when `view_images` is offered (batch F3).
@@ -1283,7 +1284,9 @@ _DIGEST_FINDING_RE = re.compile(r"\[\[finding:([a-z0-9_]+)\]\][^:\n]*:\s*(\d+)\s
 _DIGEST_FINDING_ID_RE = re.compile(r"\[\[finding:([a-z0-9_]+)\]\]")
 _DIGEST_TAGS_RE = re.compile(r"(\d+)\s+distinct\s+tags?")
 _DIGEST_SOURCES_RE = re.compile(r"(\d+)\s+distinct\s+sources?,\s*(\d+)\s+distinct\s+licenses?")
-_DIGEST_VISUAL_RE = re.compile(r":\s*(\d+)\s+match(?:es)?\s+at\s+strictness=")
+_DIGEST_VISUAL_RE = re.compile(
+    r":\s*(\d+)\s+match(?:es)?\s+at\s+strictness=[a-z]+(?:\s+->\s+\[\[filter:(\d{1,7})\]\])?"
+)
 _DIGEST_CG_DATA_FILTER_RE = re.compile(r"\b\d+\s+images?\s+\(\d+(?:\.\d+)?%\)\s+\[\[filter:(\d{1,7})\]\]$")
 _DIGEST_LF_TAIL_RE = re.compile(r"(?: · (?:yeses|noes): \[\[filter:\d{1,7}\]\])+$")
 _DIGEST_BREAKDOWN_RES: tuple[tuple[re.Pattern, str], ...] = (
@@ -1398,6 +1401,8 @@ def _digest_one_call(c: ChatToolCall) -> str:
         return name
     if name == "search_visual":
         if m := _DIGEST_VISUAL_RE.search(facts):
+            if m.group(2):
+                return f"search_visual -> [[filter:{m.group(2)}]] ({m.group(1)} matches)"
             return f"search_visual ({m.group(1)} matches)"
         return name
     if name == "breakdown":
@@ -1763,7 +1768,8 @@ async def _filter_attachments(
         if spec is None:
             continue
         if is_live_send and m.seq == latest_user and m.seq > finished:
-            desc = _clean(await analyst_refs.describe_filter_for_db(db, chat.dataset_id, spec), 300)
+            desc = _clean(await analyst_refs.describe_filter_for_db(
+                db, chat.dataset_id, spec, chat_id=chat.id), 300)
             cnt = await _count(spec)
             lines[m.id] = f"Attached filter: [[filter:{n}]] ({desc}; {cnt} matching images)."
             exposed_cats |= await analyst_refs.attached_filter_categories(db, chat.id, chat.dataset_id, spec)
@@ -1776,7 +1782,8 @@ async def _filter_attachments(
     warnings: list[str] = []
     if draft_filter:
         n = draft_n if draft_n is not None else (await analyst_refs.peek_filter(db, chat.id, draft_filter))[0]
-        desc = _clean(await analyst_refs.describe_filter_for_db(db, chat.dataset_id, draft_filter), 300)
+        desc = _clean(await analyst_refs.describe_filter_for_db(
+            db, chat.dataset_id, draft_filter, chat_id=chat.id), 300)
         cnt = await _count(draft_filter)
         draft_line = f"Attached filter: [[filter:{n}]] ({desc}; {cnt} matching images)."
         draft_cats = await analyst_refs.attached_filter_categories(db, chat.id, chat.dataset_id, draft_filter)

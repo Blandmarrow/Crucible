@@ -123,7 +123,7 @@ async def _scope_note(db: AsyncSession, dataset_id: str, s: Scope) -> list[str]:
     if s.kind == "filter":
         from backend.services import analyst_refs
 
-        desc = await analyst_refs.describe_filter_for_db(db, dataset_id, s.spec or {})
+        desc = await analyst_refs.describe_filter_for_db(db, dataset_id, s.spec or {}, chat_id=s.chat_id)
         return [f"The images: {s.words()}, {desc}."]
     if s.kind == "images":
         return [f"The images: {s.words()}."]

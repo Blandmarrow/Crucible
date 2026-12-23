@@ -2386,7 +2386,9 @@ export default function GalleryPage() {
             const chipTitle = setGone
               ? "This fixed image set was deleted (for example, when its chat was deleted) and matches nothing. Remove it to see the rest."
               : isImageSet
-                ? "Fixed image set (does not update when images change). Normal gallery filters narrow it further; remove it to see the rest."
+                ? hasExtraNonSetKeys
+                  ? "Live filter over a fixed image set (the set stays fixed; extra conditions update live). Normal gallery filters narrow it further; remove it to see the rest."
+                  : "Fixed image set (does not update when images change). Normal gallery filters narrow it further; remove it to see the rest."
                 : "Opened from a link; remove it to see the rest";
             return (
               <span

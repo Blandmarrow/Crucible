@@ -94,7 +94,7 @@ Where numbers come from:
 
 ## The filter's words
 
-`describe_filter(spec)` writes Crucible's words for all 44 `FilterSpec` fields: "captioned
+`describe_filter(spec)` writes Crucible's words for all 46 `FilterSpec` fields: "captioned
 · short side under 768 px". The tool result shows them, and so does the chip, so **a chip
 always says what it opens**; the model never labels a link. The one exception is a
 `search`, whose text is the model's, shown in quotes, so the tool sends the description as
@@ -118,7 +118,9 @@ turns into a warning chip naming it as gone when its chat is deleted.
 `describe_filter_for_model` renders privacy-redacted set recipes for tool results
 (redacting nested folder/label/video/group/custom-license names, and redacting another
 chat's phrases when `identity` is off), while `describe_filter_for_db` renders full names
-for user chips and action cards.
+for user chips and action cards. Example image numbers in a set's recipe are shown only
+when the reading chat owns that set (`chat_id`); another chat or the gallery chip says
+"like 1 example image" instead, decided per set for nested recipes.
 
 ## For an action
 

@@ -306,6 +306,7 @@ def describe_filter(
     content_groups: dict[str, tuple[int, str, str | None]] | None = None,
     image_sets: dict | None = None,
     *,
+    chat_id: str | None = None,
     _seen_sets: frozenset[str] = frozenset(),
     _redact_set_phrases: Callable[[object], bool] | None = None,
 ) -> str:
@@ -491,11 +492,13 @@ def describe_filter(
                 next_seen = _seen_sets | {sid}
                 sub_fn = lambda s: describe_filter(  # noqa: E731
                     s, label_names, run_phrases, video_names, content_groups, image_sets,
+                    chat_id=chat_id,
                     _seen_sets=next_seen, _redact_set_phrases=_redact_set_phrases,
                 )
             redact = bool(_redact_set_phrases(set_row)) if (_redact_set_phrases and set_row is not None) else False
             parts.insert(0, image_set_service.describe_set(
                 set_row, img_set_part, redact_phrases=redact, describe_subspec=sub_fn,
+                chat_id=chat_id,
             ))
     parts += [f"{k}: {v}" for k, v in sorted(rest.items())]
     return " · ".join(parts) or "all images"
@@ -566,12 +569,20 @@ async def _lookup_filter_names(
     return label_names, run_phrases, video_names, content_groups, image_sets
 
 
-async def describe_filter_for_db(db: AsyncSession, dataset_id: str, spec: dict) -> str:
-    """Resolve names in `spec` from the DB and return Crucible's full human description."""
+async def describe_filter_for_db(
+    db: AsyncSession, dataset_id: str, spec: dict, *, chat_id: str | None = None,
+) -> str:
+    """Resolve names in `spec` from the DB and return Crucible's full human description.
+
+    Pass `chat_id` when describing for a specific chat so per-chat example image numbers
+    in a set's recipe are shown only inside the chat that created that set."""
     label_names, run_phrases, video_names, content_groups, image_sets = await _lookup_filter_names(
         db, dataset_id, [spec]
     )
-    return describe_filter(spec, label_names, run_phrases, video_names, content_groups, image_sets)
+    return describe_filter(
+        spec, label_names, run_phrases, video_names, content_groups, image_sets,
+        chat_id=chat_id,
+    )
 
 
 async def describe_filter_for_model(
@@ -590,6 +601,7 @@ async def describe_filter_for_model(
     return describe_filter(
         spec,
         image_sets=image_sets,
+        chat_id=chat_id,
         _redact_set_phrases=lambda row: bool(getattr(row, "chat_id", None) != chat_id and not privacy.get("identity")),
     )
 
@@ -652,6 +664,7 @@ async def describe_filter_for_privacy(
             part,
             redact_phrases=redact_phrases,
             describe_subspec=lambda s: sub_rendered.get(json.dumps(s, sort_keys=True, separators=(",", ":")), ""),
+            chat_id=chat_id,
         )
     search_redacted = False
     if safe_spec.get("search") is not None and not (privacy.get("file_names") and privacy.get("captions")):
@@ -937,6 +950,7 @@ async def chat_refs(db: AsyncSession, chat_id: str, dataset_id: str) -> dict:
                 "spec": spec,
                 "label": describe_filter(
                     spec, label_names, run_phrases, video_names, content_groups, image_sets,
+                    chat_id=chat_id,
                 ),
                 "replaced": replaced,
                 "is_set": is_set,

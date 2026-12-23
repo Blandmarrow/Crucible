@@ -1768,7 +1768,8 @@ async def _filter_attachments(
         if spec is None:
             continue
         if is_live_send and m.seq == latest_user and m.seq > finished:
-            desc = _clean(await analyst_refs.describe_filter_for_db(db, chat.dataset_id, spec), 300)
+            desc = _clean(await analyst_refs.describe_filter_for_db(
+                db, chat.dataset_id, spec, chat_id=chat.id), 300)
             cnt = await _count(spec)
             lines[m.id] = f"Attached filter: [[filter:{n}]] ({desc}; {cnt} matching images)."
             exposed_cats |= await analyst_refs.attached_filter_categories(db, chat.id, chat.dataset_id, spec)
@@ -1781,7 +1782,8 @@ async def _filter_attachments(
     warnings: list[str] = []
     if draft_filter:
         n = draft_n if draft_n is not None else (await analyst_refs.peek_filter(db, chat.id, draft_filter))[0]
-        desc = _clean(await analyst_refs.describe_filter_for_db(db, chat.dataset_id, draft_filter), 300)
+        desc = _clean(await analyst_refs.describe_filter_for_db(
+            db, chat.dataset_id, draft_filter, chat_id=chat.id), 300)
         cnt = await _count(draft_filter)
         draft_line = f"Attached filter: [[filter:{n}]] ({desc}; {cnt} matching images)."
         draft_cats = await analyst_refs.attached_filter_categories(db, chat.id, chat.dataset_id, draft_filter)

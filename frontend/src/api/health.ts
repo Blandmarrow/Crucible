@@ -3,7 +3,7 @@ import type { ImageFilterParams } from "./images";
 
 export type Severity = "error" | "warn" | "info";
 
-/** The images a finding, tool or attached gallery filter is about: all 44 filter fields
+/** The images a finding, tool or attached gallery filter is about: all 46 filter fields
  *  of `ImageFilterParams`, sent to `GET /images/` as it is. Mirrors
  *  `backend/schemas/health.py::FilterSpec`. */
 export type FilterSpec = Partial<Omit<ImageFilterParams, "dataset_id">>;

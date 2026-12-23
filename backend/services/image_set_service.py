@@ -42,7 +42,6 @@ __all__ = [
 
 # 500 rows * 6 columns = 3,000 bind params per INSERT, well below SQLite's 32,766 cap.
 _INSERT_CHUNK = 500
-_MAX_RECIPE_DEPTH = 4
 
 
 async def create_set(
@@ -132,10 +131,10 @@ async def get_sets_recursive(
     db: AsyncSession, dataset_id: str, set_ids: Collection[str],
 ) -> dict[str, ChatImageSet]:
     """Batch-load `ChatImageSet` rows scoped to `dataset_id`, following nested `image_set`
-    references inside recipes up to `_MAX_RECIPE_DEPTH` hops."""
+    references inside recipes until no new IDs appear (cycle-safe via `loaded`)."""
     loaded: dict[str, ChatImageSet] = {}
     frontier = {str(s) for s in set_ids if s}
-    for _ in range(_MAX_RECIPE_DEPTH):
+    while True:
         pending = frontier - set(loaded)
         if not pending:
             break
@@ -292,6 +291,7 @@ def describe_set(
     *,
     redact_phrases: bool = False,
     describe_subspec: Callable[[dict], str] | None = None,
+    chat_id: str | None = None,
 ) -> str:
     """Render Crucible's own words for a fixed `ChatImageSet` (and optional `part`).
 
@@ -328,8 +328,11 @@ def describe_set(
                 if phrases:
                     noun = "example" if len(examples) == 1 else "examples"
                     bits.append(f"+ {len(examples)} {noun}")
-                else:
+                elif chat_id is not None and set_row.chat_id == chat_id:
                     bits.append(f"like {_fmt_example_list(examples)}")
+                else:
+                    noun = "example image" if len(examples) == 1 else "example images"
+                    bits.append(f"like {len(examples)} {noun}")
             core = "visual search " + ", ".join(bits) if bits else "visual search"
             if strictness:
                 core += f" ({strictness})"

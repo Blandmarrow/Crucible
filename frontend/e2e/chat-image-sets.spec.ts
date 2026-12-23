@@ -100,7 +100,7 @@ test('analyst step 6: visual search fixed set opens in gallery, narrows, takes a
     await setChip.click()
     const galleryChip = gallery.getByTestId('link-filter')
     await expect(galleryChip).toHaveAttribute('data-set', 'true')
-    await expect(galleryChip).toContainText('fixed set: visual search like image 1 (balanced)')
+    await expect(galleryChip).toContainText('fixed set: visual search like 1 example image (balanced)')
     await expect(gallery.getByTestId('gallery-tile')).toHaveCount(14)
 
     // Normal gallery filters narrow the fixed set further (14 -> 4 captioned).

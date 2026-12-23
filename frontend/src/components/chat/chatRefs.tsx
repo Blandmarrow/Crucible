@@ -87,9 +87,14 @@ export function FilterRefChip({ filter, datasetId }: { filter: FilterRef; datase
     openBeside(`/datasets/${datasetId}/gallery?filter=${link}`, { page: "gallery", datasetId, filter: link }, { split: true });
   };
   const isSet = !!filter.is_set || !!spec.image_set;
-  const kindTitle = isSet
-    ? `Fixed image set (does not update when images change) — ${filter.label}: open in the gallery beside the chat`
-    : `Live filter — ${filter.label}: open these images in the gallery beside the chat`;
+  const isNarrowedSet = isSet && Object.entries(spec).some(
+    ([k, v]) => k !== "image_set" && k !== "image_set_part" && v !== undefined && v !== null,
+  );
+  const kindTitle = isNarrowedSet
+    ? `Live filter over a fixed image set (the set stays fixed; extra conditions update live) — ${filter.label}: open in the gallery beside the chat`
+    : isSet
+      ? `Fixed image set (does not update when images change) — ${filter.label}: open in the gallery beside the chat`
+      : `Live filter — ${filter.label}: open these images in the gallery beside the chat`;
   return (
     <button
       type="button"

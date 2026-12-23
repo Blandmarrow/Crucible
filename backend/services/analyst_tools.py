@@ -1070,10 +1070,17 @@ async def _count_images(db: AsyncSession, ds: Dataset, args: CountImagesArgs, ct
     k = await analyst_refs.number_filter(db, ctx.chat_id, spec_values)
     desc = await analyst_refs.describe_filter_for_model(db, ctx.chat_id, ds.id, spec_values, ctx.privacy)
     if spec_values.get("image_set"):
-        kind_note = (
-            f"Fixed set (its members do not update live): write [[filter:{k}]] in your reply; "
-            "Crucible shows it as a link that opens these images in the gallery."
-        )
+        if any(key not in ("image_set", "image_set_part") for key in spec_values):
+            kind_note = (
+                f"Live filter over a fixed set (the set stays fixed; extra conditions update live): "
+                f"write [[filter:{k}]] in your reply; "
+                "Crucible shows it as a link that opens these images in the gallery."
+            )
+        else:
+            kind_note = (
+                f"Fixed set (its members do not update live): write [[filter:{k}]] in your reply; "
+                "Crucible shows it as a link that opens these images in the gallery."
+            )
     else:
         kind_note = (
             f"Live filter: write [[filter:{k}]] in your reply; "

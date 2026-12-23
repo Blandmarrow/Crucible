@@ -249,10 +249,10 @@ def test_search_visual_numbers_full_match_narrows_samples_and_labels(tmp_path):
                 f"{API}/images/count", params={"dataset_id": ds["id"], "image_set": set_id, "captioned": "true"}
             )).json()["count"] == 5
 
-            # Gallery image-set info endpoint returns exists=True and recipe.
+            # Gallery image-set info endpoint returns exists=True and recipe (no chat -> count wording).
             info = (await env.client.get(f"{API}/datasets/{ds['id']}/image-sets/{set_id}")).json()
             assert info["exists"] is True and info["member_count"] == 15
-            assert "fixed set: visual search like image 1 (balanced)" in info["label"]
+            assert "fixed set: visual search like 1 example image (balanced)" in info["label"]
 
             # sample_captions walks the set in rank order (best CLIP matches first).
             async with env.Session() as db:
@@ -266,7 +266,7 @@ def test_search_visual_numbers_full_match_narrows_samples_and_labels(tmp_path):
             assert "15 images match [[filter:1]]; 3 sampled, ordered by set rank." in samp.text
             assert "a_00.png" in samp.text and "a_01.png" in samp.text and "a_02.png" in samp.text
 
-            # count_images narrows the fixed set and still labels it as a fixed set.
+            # count_images narrows the fixed set and labels it as a live filter over a fixed set.
             async with env.Session() as db:
                 ds_row = await db.get(backend.models.Dataset, ds["id"])
                 narrow = await analyst_tools.run_tool(
@@ -276,7 +276,8 @@ def test_search_visual_numbers_full_match_narrows_samples_and_labels(tmp_path):
                 )
                 await db.commit()
             assert "10 images match [[filter:2]]." in narrow.text
-            assert "Fixed set (its members do not update live)" in narrow.text
+            assert "Live filter over a fixed set (the set stays fixed; extra conditions update live)" in narrow.text
+            assert "Fixed set (its members do not update live)" not in narrow.text
             assert "fixed set: visual search like image 1 (balanced) · uncaptioned" in narrow.text
 
             # Action `add_label` on filter:1 previews with the set recipe, labels all 15, and Undoes cleanly.
@@ -646,6 +647,100 @@ def test_image_set_256_privacy_matrix(tmp_path):
                             assert "otherchatsent" not in low, (priv, tool_name, out.text)
                         if need_set1 and (not priv["file_names"] or not priv["tags"]):
                             assert out.error, (priv, tool_name, out.text)
+
+    run(scenario())
+
+
+def test_cross_chat_example_numbers_and_deep_nested_sets(tmp_path):
+    """Findings 1 and 3:
+    - Example image numbers in a visual-search set only appear in the chat that created
+      the set; other chats (and the gallery chip) say "like 1 example image" instead,
+      decided per set across nested sets.
+    - Chaining more than 4 nested visual-search sets never misreports an ancestor as
+      "deleted image set".
+    """
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("cross-and-deep")
+            ids = [
+                (await upload_image(env, ds["id"], f"x_{i:02d}.png", png_bytes((i * 5, 10, 20))))["id"]
+                for i in range(12)
+            ]
+            async with env.Session() as db:
+                for k, iid in enumerate(ids):
+                    (await db.get(Image, iid)).clip_embedding = _unit_vec(0 if k < 8 else 1, noise=k * 0.01)
+                a = Chat(dataset_id=ds["id"], title="A")
+                b = Chat(dataset_id=ds["id"], title="B")
+                db.add_all([a, b])
+                await db.flush()
+                await analyst_refs.number_images(db, a.id, [ids[0]])    # image 1 in chat A
+                await analyst_refs.number_images(db, b.id, [ids[11]])   # image 1 in chat B (different image)
+                await db.commit()
+                c_a, c_b = a.id, b.id
+
+            async def run_sv(chat_id: str, args: dict) -> str:
+                async with env.Session() as db:
+                    ds_row = await db.get(backend.models.Dataset, ds["id"])
+                    out = await analyst_tools.run_tool(
+                        db, ds_row, "search_visual", json.dumps(args), ALL_ON, 6_000, chat_id=chat_id,
+                    )
+                    assert not out.error, out.text
+                    await db.commit()
+                    return out.text
+
+            # Chat A creates an example-only visual search (no phrases).
+            sv_a = await run_sv(c_a, {"example_images": [1], "strictness": "loose"})
+            assert "like image 1" in sv_a
+
+            # Number chat A's set in chat B and inspect every reading surface.
+            async with env.Session() as db:
+                spec_a = await analyst_refs.resolve_filter(db, c_a, 1)
+                assert spec_a is not None
+                f_b = await analyst_refs.number_filter(db, c_b, spec_a)
+                ds_row = await db.get(backend.models.Dataset, ds["id"])
+                out_b = await analyst_tools.run_tool(
+                    db, ds_row, "count_images", json.dumps({"filter_number": f_b}),
+                    ALL_ON, 6_000, chat_id=c_b,
+                )
+                assert not out_b.error, out_b.text
+                priv_b = await analyst_refs.describe_filter_for_privacy(db, c_b, ds["id"], spec_a, ALL_ON)
+                db_b = await analyst_refs.describe_filter_for_db(db, ds["id"], spec_a, chat_id=c_b)
+                db_a = await analyst_refs.describe_filter_for_db(db, ds["id"], spec_a, chat_id=c_a)
+                await db.commit()
+
+            assert "image 1" not in out_b.text and "like 1 example image" in out_b.text
+            assert "image 1" not in priv_b and "like 1 example image" in priv_b
+            assert "image 1" not in db_b and "like 1 example image" in db_b
+            assert "like image 1" in db_a
+
+            detail_b = (await env.client.get(f"{API}/chats/{c_b}")).json()
+            chip_b = next(f for f in detail_b["refs"]["filters"] if f["n"] == f_b)
+            assert "image 1" not in chip_b["label"] and "like 1 example image" in chip_b["label"]
+
+            gallery_info = (await env.client.get(
+                f"{API}/datasets/{ds['id']}/image-sets/{spec_a['image_set']}"
+            )).json()
+            assert "image 1" not in gallery_info["label"] and "like 1 example image" in gallery_info["label"]
+
+            # Nested set created in chat B inside chat A's set: B's outer set names image 1,
+            # while A's inner set uses the count wording.
+            nested_out = await run_sv(c_b, {"example_images": [1], "filter_number": f_b, "strictness": "loose"})
+            assert "visual search like image 1" in nested_out
+            assert "like 1 example image" in nested_out
+
+            # Chain 6 nested searches inside chat A: none should report "deleted".
+            last = 1
+            for depth in range(2, 7):
+                text = await run_sv(c_a, {"example_images": [1], "filter_number": last, "strictness": "loose"})
+                refs = (await env.client.get(f"{API}/chats/{c_a}")).json()["refs"]["filters"]
+                f_latest = max(refs, key=lambda r: r["n"])
+                last = f_latest["n"]
+                info = (await env.client.get(
+                    f"{API}/datasets/{ds['id']}/image-sets/{f_latest['spec']['image_set']}"
+                )).json()
+                assert "deleted" not in text, (depth, text)
+                assert "deleted" not in f_latest["label"], (depth, f_latest["label"])
+                assert "deleted" not in info["label"], (depth, info["label"])
 
     run(scenario())
 

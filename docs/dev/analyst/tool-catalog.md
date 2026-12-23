@@ -2,8 +2,9 @@
 
 **Status: living.** Per-tool behavior, `ToolFilter` resolution and privacy gates,
 rank-ordered sampling, read-only CLIP visual search (`search_visual`), read-only CPU
-near-duplicate search (`find_near_duplicates`), and
-`backend/services/analyst_breakdown.py`'s eleven breakdown views and context `summary_line`.
+near-duplicate search (`find_near_duplicates`), filter combination and set building
+(`make_set`), and `backend/services/analyst_breakdown.py`'s eleven breakdown views and
+context `summary_line`.
 Split from [tool-registry.md](tool-registry.md) on 2026-12-22; see
 [tool-registry.md](tool-registry.md) for `ContextItem`, `ImageItem`, `render_tool_result`,
 the `TOOLS` registry contract, the summary table, and adding a tool. Image and filter
@@ -15,10 +16,14 @@ numbering live in [refs.md](refs.md), content-group storage and algorithms in
 
 - `backend/services/analyst_tools.py`: `ToolFilter`, `_filter_refusal`, `_stored_refusal`,
   `resolve_filter`, `stratified_page`, `_sample_page`, `SearchVisualArgs`, `_search_visual`,
-  `FindNearDuplicatesArgs`, `_find_near_duplicates`, and each tool handler.
+  `FindNearDuplicatesArgs`, `_find_near_duplicates`, `MakeSetArgs`, `_make_set`, and each
+  tool handler.
 - `backend/services/near_duplicate_service.py`: pure-NumPy CPU pairwise CLIP cosine
   near-duplicate grouping (`find_near_duplicates`, `compute_near_duplicates_sync`,
   `phash_distance`).
+- `backend/services/make_set_service.py`: read-only boolean set algebra, look-for `"not"`
+  accounting, midrank percentile ranking, deterministic shuffle, and per-group capping
+  (`build_make_set`, `_midrank_percentiles`, `_slice_count`).
 - `backend/services/analyst_breakdown.py`: `VIEWS`, `breakdown`, `summary_line`, and
   `_summary_validator`.
 
@@ -36,8 +41,11 @@ numbering live in [refs.md](refs.md), content-group storage and algorithms in
   `content_group` IDs. It refuses raw keys (`label_filter`, `detection_label_exact`,
   `license_filter`, `score_filters`), `source_video_id`, `look_for_run`/`look_for_answer`,
   `image_set`/`image_set_part`, and raw UUID strings in `content_group`. Passing a `ToolFilter` key at the top level of
-  `count_images` or `sample_captions` returns a validation hint telling the model to nest
-  filter fields inside `"filter": {...}`.
+  `count_images` returns a validation hint telling the model to nest filter fields inside
+  `"filter": {...}`, and passing `"filter_number"` inside `"filter"` hints to put it at the
+  top level. In Decision 25 Step 8, `sample_captions` dropped its inline `filter` argument
+  so `_FILTER_SCHEMA` is sent only once (on `count_images`); passing `filter` or a
+  `ToolFilter` key to `sample_captions` returns a hint pointing to `count_images` first.
 - **Content-group filtering (Decision 24 Stage 2):** `content_group` matches an active
   group case-insensitively by name (under that group's privacy category: `identity` for
   Custom, `tags` or `captions` for Auto), `"Other / Unmatched"`, or `"Group N"` (`numbers`
@@ -110,9 +118,52 @@ numbering live in [refs.md](refs.md), content-group storage and algorithms in
   entries combine up to `MAX_SCORE_FILTERS`, and conflicting values for the same key
   (including implicit vs. explicit `score_field`, null-vs-bound, and missing-vs-list
   clashes) are refused naming the `ToolFilter` key (plus the score column names for
-  `score_field` and `scores` conflicts — never dataset text). It numbers the resolved filter
+  `score_field` and `scores` conflicts — never dataset text) and pointing to
+  `make_set(all_of=[...])` / `make_set(any_of=[...])`. It numbers the resolved filter
   via `analyst_refs.number_filter`, and the reply's `[[filter:N]]` becomes a live gallery
   chip ([refs.md](refs.md)).
+
+## Combining filters and building sets (`make_set`)
+
+Added in Decision 25 Step 8 (`backend/services/make_set_service.py`,
+`analyst_tools._make_set`): one flat tool over numbered `[[filter:N]]` refs with no nesting:
+
+- **Set algebra and live-filter fast path:** accepts `all_of` (AND), `any_of` (OR), and
+  `none_of` (NOT), up to 20 filter numbers each, evaluated as
+  `((∩ all_of) ∩ (∪ any_of)) \ (∪ none_of)` (or over the whole dataset when both `all_of`
+  and `any_of` are omitted). When the request is a pure `all_of` (no `any_of`, `none_of`,
+  ranking, shuffling, or slicing) and folding `_merge_filters` across all specs succeeds,
+  `_make_set` returns a **live gallery filter** instead of creating a fixed `ChatImageSet`.
+  When `all_of` has ≥ 2 filters and returns 0 matches, it emits a hint suggesting `any_of`
+  for mutually exclusive filters (such as two subfolders).
+- **Look-for `"not"` safeguard:** in `none_of`, a filter with `look_for_run` keeps only
+  images that answered the opposite (`"no"` when excluding `"yes"`, `"yes"` when excluding
+  `"no"`), excluding and counting images whose `LookForResult.answer` is `NULL`, `"failed"`,
+  or absent (order-independent across multiple `none_of` runs, and scoped to any extra keys
+  carried alongside `look_for_run`). Passing a `look_for_answer="no"` filter into `none_of`
+  also emits a note clarifying that excluding `"no"` keeps `"yes"`, and to put `noes`
+  filters in `all_of` or `yeses` filters in `none_of`.
+- **Ranking and shuffling:** optional `rank_by` takes 1–3 `{field, direction}` entries over
+  `SCORE_FIELDS` (`desc` default, `asc` lowest first), drops and counts images missing any
+  requested score, averages midrank percentiles in `[0, 1]` across terms (ties share their
+  midrank, `images.rowid` tie-breaks), and warns when `"aesthetic_score"` spans multiple
+  `Image.aesthetic_model`s. Mutually exclusive `random=true` shuffles deterministically via
+  SHA-1 seeded on `(chat_id, canonical_recipe)`. Without either, narrowing a single
+  `image_set` or `content_group` preserves its source rank; otherwise `images.rowid ASC`.
+- **Slicing and `per` grouping:** optional `take` (count `1..100,000`) or `take_percent`
+  (`>0..100`, nearest whole number half-up, at least 1 per non-empty group), optionally
+  scoped `per` `"folder"`, `"video"`, `"label"`, or `"content_group"`. Overlapping groups
+  (`label`, Independent `content_group`) take each group's top slice independently and
+  deduplicate keeping each image's best overall rank; images without a video, label, or
+  active content group are left out and counted (top-level `""` is its own folder).
+- **Privacy and persistence:** every input filter passes `_load_stored_filter`;
+  `per="folder"`/`"video"` require `file_names`, `per="label"` requires `tags`, and
+  `per="content_group"` requires only `numbers` (no group names emitted). Non-empty results
+  store `ChatImageSet(kind="make_set")` with transitive `privacy_categories`, structured
+  `recipe` (`all_of_specs`/`any_of_specs`/`none_of_specs`/ranking/slicing rendered by
+  `image_set_service.describe_set`), and chunked DB reads (`utils.chunked`). Empty results
+  create no set. `format_tool_digest` emits `make_set -> [[filter:N]] (K images)` or
+  `make_set (0 images)` without reading arguments.
 
 ## Visual search (`search_visual`)
 
@@ -316,6 +367,15 @@ sentinel matrix are in [tool-registry.md](tool-registry.md) § Tests):
   keeping roots active), missing/zero-norm vectors, advisory pHash distances, extras and
   all-members fixed sets (`add_label` + Undo, gallery endpoints, transitive privacy, tool
   digest), and pool-cap/validation refusals.
+- **Step 8 `make_set` (`backend/tests/test_make_set.py`):** live-filter fast path vs.
+  conflicting-`all_of` fixed-set fallback, Step 5 `_merge_filters` `make_set` refusal hints,
+  look-for `"not"` safeguard (pure and compound `none_of`, unanswered/failed counts, and
+  double-negation note), 1–3 score midrank percentile ranking, missing-score counts, mixed
+  `aesthetic_model` warning, deterministic `random`, `take` / `take_percent` rounding, `per`
+  folder/video/label/content_group capping and privacy gates, structured recipe rendering,
+  tool digest, and single-copy `_FILTER_SCHEMA` (`sample_captions` inline `filter` removed);
+  256-combination privacy matrix coverage lives in `test_analyst_tools.py` and the E2E
+  journey (`[[fake:make-set]]`) in `frontend/e2e/chat-image-sets.spec.ts`.
 - **Breakdown views:** `test_breakdown_counts_each_view`,
   `test_breakdown_look_for_privacy_and_filter_links`,
   `test_breakdown_scores_spread_edge_cases`,

@@ -1144,13 +1144,14 @@ def build_pass2_cases(groups: set[str], n: int, sim_image_id: str | None, exampl
 
         async def _tool_sample_captions(Session) -> int:
             from backend.schemas.chat import PRIVACY_CATEGORIES
-            from backend.services import analyst_tools
+            from backend.services import analyst_refs, analyst_tools
             priv = {k: True for k in PRIVACY_CATEGORIES}
             ctx = analyst_tools.ToolCtx(privacy=priv, chat_id=CHAT_ID)
-            args_m = analyst_tools.SampleCaptionsArgs(
-                filter=analyst_tools.ToolFilter(caption_match="no"), limit=20, page=1,
-            )
             async with Session() as db:
+                fnum = await analyst_refs.number_filter(db, CHAT_ID, {"caption_match": "no"})
+                args_m = analyst_tools.SampleCaptionsArgs(
+                    filter_number=fnum, limit=20, page=1,
+                )
                 ds = await db.get(Dataset, DATASET_ID)
                 out = await analyst_tools._sample_captions(db, ds, args_m, ctx)
                 return sum(len(it.text) for it in out.items)

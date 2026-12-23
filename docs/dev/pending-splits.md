@@ -120,3 +120,20 @@ deletes its entry below and adds a paragraph to the top of that record.
   again before splitting and repoint every cross-file `§` pointer.
 
 
+## docs/dev/analyst/trial-runs.md
+
+- **Moves:** § Analyst expansion (Parts A–C), § Full 29-conversation sweep (2026-12-20),
+  § Analyst visual search and custom content groups (2026-12-22), and Decision 25's Steps 1–4
+  subsections (Wrap-up probe, Full 38-conversation "before" sweep, and Steps 2–4 "after"
+  sweep) — about 2,100 words
+- **New file:** docs/dev/analyst/trial-runs-2026-12.md, with a row in `docs/dev/analyst.md`'s
+  routing table (the analyst family is hubbed, so no CLAUDE.md row)
+- **Why here:** 3,789 words on 2026-12-23 after adding Decision 25 Step 8's "after" sweep.
+  Archiving the Dec 20–23 pre-Step-5 runs (~2,100 words, 60%) leaves the active Decision 25
+  Step 5+ runs (Steps 5, 7, 8, and upcoming steps) at ~1,680 words (48%), giving both halves
+  clean headroom under 60%.
+- **Watch for:** `docs/dev/analyst.md`, `docs/dev/analyst/trials.md`,
+  `docs/dev/analyst/trial-results.md`, and `docs/dev/analyst-loop-plan/README.md` link to
+  `trial-runs.md`; repoint any section links into the archived sweeps when executing.
+
+

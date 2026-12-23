@@ -85,6 +85,11 @@ Where numbers come from:
   via `number_filter`: extras (`{"image_set": id, "image_set_part": "extra"}`) and all
   members (`{"image_set": id}`), plus up to 5 sample groups via `number_images`
   ([tool-catalog.md](tool-catalog.md) § Near-duplicate search (`find_near_duplicates`)).
+- `make_set` (Decision 25 Step 8) returns a live filter via `number_filter` when a pure
+  `all_of` fits in one `FilterSpec`, or saves a fixed `ChatImageSet` (`kind="make_set"`)
+  holding structured `all_of_specs` / `any_of_specs` / `none_of_specs` plus ranking and
+  slicing options rendered by `image_set_service.describe_set`
+  ([tool-catalog.md](tool-catalog.md) § Combining filters and building sets (`make_set`)).
 - A look-for run's line in the context numbers both its yeses (`{"look_for_run": id}`) and
   its noes (`{"look_for_run": id, "look_for_answer": "no"}`) via `number_filter` in
   `analyst_context` ([look-for.md](look-for.md)), and `breakdown(by="look_for")` numbers
@@ -180,6 +185,8 @@ numbers back. `backend/tests/test_analyst_memory_feedback.py` tests `refs_ceilin
 privacy-category enforcement (`_stored_refusal` and 256-combo matrix), recipe redaction,
 gone-set handling, and `search_visual` + `add_label` end to end; `backend/tests/test_near_duplicates.py`
 covers `find_near_duplicates` fixed sets (`extra` and all members), chaining drift, and
-transitive privacy; their Playwright journeys live in
+transitive privacy; `backend/tests/test_make_set.py` covers `make_set` live-filter vs.
+fixed-set refs, look-for `"not"` exclusions, ranking, per-group caps, and structured recipe
+descriptions; their Playwright journeys live in
 `frontend/e2e/chat-image-sets.spec.ts`. The e2e journey for basic refs is
 the second test in `frontend/e2e/chat-tools.spec.ts`.

@@ -186,6 +186,17 @@ the tools used and any filter numbers or counts they returned appears at the top
 next user message. Numbers from earlier turns still mean the same image or filter: use \
 them, or call a tool again only if you need data you do not already have.
 
+For building multi-step subsets, first get [[filter:N]] numbers with count_images, \
+breakdown, search_visual, or find_near_duplicates, then call make_set with all_of (AND), \
+any_of (OR), and none_of (NOT) — plus optional rank_by (1-3 score columns, averaged by \
+percentile) or random=true, and take or take_percent overall or per folder, video, label, \
+or content_group. To exclude a flag or condition (such as watermarked images), count it \
+first with count_images (e.g. quality_flag="has_watermark") and pass that filter number in \
+none_of. For look-for runs, put 'noes' filters in all_of to keep 'no' answers, OR put \
+'yeses' filters in none_of (which keeps only 'no' answers and leaves unanswered images out; \
+do not put 'noes' filters in none_of). To read captions for a custom filter, call \
+count_images or make_set first and pass its filter_number to sample_captions.
+
 For finding visual subsets, use search_visual for a fast, approximate CLIP search over \
 stored vectors (optionally narrowed with filter_number); it numbers the full match as a \
 fixed set [[filter:N]] that you can link in your reply, narrow with count_images, inspect \
@@ -1297,6 +1308,9 @@ _DIGEST_NEAR_DUPES_RE = re.compile(
 _DIGEST_NEAR_DUPES_REFS_RE = re.compile(
     r"Extras: \[\[filter:(\d{1,7})\]\] \(\d+ images?\); all members: \[\[filter:(\d{1,7})\]\]"
 )
+_DIGEST_MAKE_SET_RE = re.compile(
+    r"^- (\d+)\s+images?\s+(?:in|match)\s+\[\[filter:(\d{1,7})\]\]", re.MULTILINE
+)
 _DIGEST_CG_DATA_FILTER_RE = re.compile(r"\b\d+\s+images?\s+\(\d+(?:\.\d+)?%\)\s+\[\[filter:(\d{1,7})\]\]$")
 _DIGEST_LF_TAIL_RE = re.compile(r"(?: · (?:yeses|noes): \[\[filter:\d{1,7}\]\])+$")
 _DIGEST_BREAKDOWN_RES: tuple[tuple[re.Pattern, str], ...] = (
@@ -1425,6 +1439,12 @@ def _digest_one_call(c: ChatToolCall) -> str:
             return f"find_near_duplicates ({m.group(1)} groups, {m.group(2)} extras)"
         if "Found 0 near-duplicate groups" in facts:
             return "find_near_duplicates (0 groups)"
+        return name
+    if name == "make_set":
+        if m := _DIGEST_MAKE_SET_RE.search(facts):
+            return f"make_set -> [[filter:{m.group(2)}]] ({m.group(1)} images)"
+        if "0 images match" in facts:
+            return "make_set (0 images)"
         return name
     if name == "breakdown":
         fnums: list[int] = []

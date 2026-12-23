@@ -542,7 +542,7 @@ near-dups at `>= 0.96` with `max_group = 6`, mixed and `max_group = 16–18` at 
 the throwaway `Anime-2000s` subfolder smoke check (`20` groups / `26` extras, `0` errors).
 Next is Step 8 (`make_set`).
 
-### [ ] Step 8 — `make_set`
+### [x] Step 8 — `make_set`
 
 1. **One flat tool:** `all_of`, `any_of` and `none_of` over filter numbers, with no nesting;
    then optionally `rank_by` (one to three scores, averaged by percentile) or `random`,
@@ -562,6 +562,9 @@ Next is Step 8 (`make_set`).
   value for `rank_by` are left out and counted.
 
 **Done when** `build-a-set` and `look-for-combine` pass, and no older conversation got worse.
+
+*Completed 2026-12-23* on `feat/analyst-step-8-make-set`: added
+`backend/services/make_set_service.py` (pure service with chunked DB reads, `(∩ all_of) ∩ (∪ any_of) \ (∪ none_of)` set algebra, order-independent look-for `"not"` safeguard keeping only opposite answers while counting unanswered/failed/out-of-run images, 1–3 score midrank percentile averaging with mixed `aesthetic_model` warning and missing-score counts, deterministic SHA-1 `random` shuffle, nearest-integer half-up `take_percent` and `take` slicing, and `per` folder/video/label/content_group capping with overlapping-group deduplication); upgraded `image_set_service.describe_set` to render structured `make_set` recipes; wired `make_set` into `analyst_tools.py` (with pure-`all_of` live-filter fast path, `per` privacy gates, transitive `privacy_categories`, double-negated look-for `noes`-in-`none_of` note, 0-match `all_of` → `any_of` hint, and Step 5 `_merge_filters` `make_set` pointers); dropped `sample_captions`'s inline `filter` so `_FILTER_SCHEMA` is sent once (with migration hint in `_validation_message`, updating `bench_scaling.py` and `test_chat_tools.py`); updated `TOOLS_PROMPT`, `format_tool_digest`, `ToolCalls.tsx`, `fake_llm.py` (`[[fake:make-set]]`), `frontend/e2e/chat-image-sets.spec.ts`, `test_make_set.py`, `test_analyst_tools.py` (256-combo matrix), and `test_router_import_guard.py`. Step 8 trials passed `build-a-set` and `look-for-combine` on all three models with `0` leaked replies (Qwen 4 35B-A3B Q8 `38/39` [6/6 Step 1+5]; Gemma 4 12B `33/39` [5/5 built Step 1+5]; Gemini 2.5 Flash `31/39` initial `--pause 3` sweep + `4/4` retry on `tools`, `narrow-filter`, `look-for-combine`, and `build-a-set` in 2 rounds), confirming single-copy `_FILTER_SCHEMA` and 12B usability. Next is Step 9 ("Back to my filters").
 
 ### [ ] Step 9 — "Back to my filters"
 
@@ -696,6 +699,10 @@ the same PR. `docs/dev/pending-splits.md` lists the files to split before adding
    **Answered (2026-12-23, Step 7):** Yes — read-only calibration on `Anime-2000s` (9,952
    frames across 33 videos, both within-video and across-videos) and `test2` (804 non-video
    images) confirmed `0.96` as the knee before mixed shots and chaining drift (`trial-runs.md`).
-3. Does `make_set` stay usable for a 12B model with `rank_by`, `take` and `per` on it?
-   (Step 8.)
+3. ~~Does `make_set` stay usable for a 12B model with `rank_by`, `take` and `per` on it?
+   (Step 8.)~~ **Answered (2026-12-23, Step 8):** Yes — Gemma 4 12B passed both
+   `build-a-set` (using `all_of`, `any_of`, `none_of`, `rank_by` with `direction="desc"`,
+   `take=2`, and `per="folder"` in one call after adding the `blur_score` polarity note) and
+   `look-for-combine` (2 rounds), scoring `33/39` overall (`5/5` on built Decision 25
+   conversations) with `0/41` leaked replies.
 4. Final loop-limit defaults, and whether calls per round earns its setting. (Step 16.)

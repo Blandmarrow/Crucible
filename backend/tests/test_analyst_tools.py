@@ -202,7 +202,15 @@ async def _seed(env) -> tuple[str, str, str, str]:
     return ds["id"], first, second, filtered
 
 
-def _calls(first: str, second: str, filtered: str) -> list[tuple[str, dict]]:
+def _calls(
+    first: str,
+    second: str,
+    filtered: str,
+    f_cap: int,
+    f_search: int,
+    f_sub: int,
+    f_det: int,
+) -> list[tuple[str, dict]]:
     # Image 4 is FILESENT_3, in the subfolder, with the label, detection and prompts
     # (`_chat` numbers the seeded images in name order).
     return [
@@ -212,7 +220,7 @@ def _calls(first: str, second: str, filtered: str) -> list[tuple[str, dict]]:
         ("get_finding", {"finding_id": "tags_once"}),
         ("sample_captions", {}),
         ("sample_captions", {"finding_id": filtered}),
-        ("sample_captions", {"filter": {"search": "park"}}),
+        ("sample_captions", {"filter_number": f_search}),
         ("tag_stats", {}),
         ("tag_stats", {"contains": "once"}),
         ("compare_snapshot", {"version_id": first}),
@@ -227,7 +235,7 @@ def _calls(first: str, second: str, filtered: str) -> list[tuple[str, dict]]:
         # Batch B2's filters, each gated on the category its match count could spell out.
         ("count_images", {"filter": {"subfolder": "SUBSENT"}}),
         ("count_images", {"filter": {"labels": ["labsent_LABEL"]}}),
-        ("sample_captions", {"filter": {"detection_class": "DETSENT_class"}}),
+        ("sample_captions", {"filter_number": f_det}),
         # Part A widened filters gated on tags and sources, plus Stage 2 content_group filter.
         ("count_images", {"filter": {"detection_label": "DETSENT"}}),
         ("count_images", {"filter": {"licenses": ["other:LICSENT"]}}),
@@ -249,6 +257,13 @@ def _calls(first: str, second: str, filtered: str) -> list[tuple[str, dict]]:
         # Decision 25 Step 7: read-only near-duplicate search (0-group within-video and grouped across-videos).
         ("find_near_duplicates", {}),
         ("find_near_duplicates", {"across_videos": True}),
+        # Decision 25 Step 8: make_set combinations & per-group privacy gates.
+        ("make_set", {"all_of": [f_cap], "none_of": [f_sub]}),
+        ("make_set", {"all_of": [f_cap], "take": 2, "per": "folder"}),
+        ("make_set", {"all_of": [f_cap], "take": 2, "per": "video"}),
+        ("make_set", {"all_of": [f_cap], "take": 2, "per": "label"}),
+        ("make_set", {"all_of": [f_cap], "take": 2, "per": "content_group"}),
+        ("make_set", {"all_of": [f_cap], "rank_by": [{"field": "blur_score"}], "take": 2}),
         # Batch F3: run with Images on and every image gate open (`_gated`).
         ("view_images", {}),
         ("view_images", {"images": [4]}),
@@ -310,7 +325,9 @@ def test_each_schema_names_its_models_fields():
     # and `content_group` IDs. Raw `score_filters` and UUID-keyed filters
     # (`source_video_id`, `look_for_*`) stay off `ToolFilter` — models use `[[filter:N]]`
     # (and `count_images(filter_number=..., filter=...)` to narrow them).
-    assert set(TOOLS["sample_captions"].parameters["properties"]["filter"]["properties"]) == (
+    # The filter schema is sent once (on `count_images`; dropped from `sample_captions` in Step 8).
+    assert "filter" not in TOOLS["sample_captions"].parameters["properties"]
+    assert set(TOOLS["count_images"].parameters["properties"]["filter"]["properties"]) == (
         set(FilterSpec.model_fields) - {
             "label_filter", "detection_label_exact", "license_filter", "score_filters",
             "source_video_id", "look_for_run", "look_for_answer",
@@ -320,9 +337,12 @@ def test_each_schema_names_its_models_fields():
     # The filter's allowed values are the filter service's, which validates them.
     from backend.services.image_filters import _ALLOWED_SCORE_FIELDS
 
-    props = TOOLS["sample_captions"].parameters["properties"]["filter"]["properties"]
+    props = TOOLS["count_images"].parameters["properties"]["filter"]["properties"]
     assert set(props["score_field"]["enum"]) == set(_ALLOWED_SCORE_FIELDS) == set(analyst_tools.SCORE_FIELDS)
     assert set(props["quality_flag"]["enum"]) == set(ALLOWED_FLAG_KEYS)
+    assert set(
+        TOOLS["make_set"].parameters["properties"]["rank_by"]["items"]["properties"]["field"]["enum"]
+    ) == set(_ALLOWED_SCORE_FIELDS)
     # First and argument-free, for the e2e suite's `[[fake:tool]]`.
     first = next(iter(TOOLS.values()))
     assert first.name == "list_snapshots" and not first.parameters["required"]
@@ -331,7 +351,7 @@ def test_each_schema_names_its_models_fields():
 def test_a_tool_is_offered_only_with_its_categories():
     assert [t.name for t in offered(_privacy({"numbers"}))] == [
         "list_snapshots", "get_finding", "count_images", "get_image", "compare_snapshot", "breakdown",
-        "source_stats", "search_visual", "find_near_duplicates"]
+        "source_stats", "search_visual", "find_near_duplicates", "make_set"]
     assert [t.name for t in offered(_privacy({"captions"}))] == ["sample_captions"]
     assert [t.name for t in offered(_privacy({"tags"}))] == ["tag_stats"]
     assert offered(_privacy(set())) == []
@@ -393,7 +413,14 @@ def test_no_tool_sends_a_disabled_category(tmp_path):
     async def scenario():
         async with api_env(tmp_path) as env:
             ds_id, first, second, filtered = await _seed(env)
-            calls = _calls(first, second, filtered)
+            chat_id = await _chat(env, ds_id)
+            async with env.Session() as db:
+                f_cap = await analyst_refs.number_filter(db, chat_id, {"captioned": True})
+                f_search = await analyst_refs.number_filter(db, chat_id, {"search": "park"})
+                f_sub = await analyst_refs.number_filter(db, chat_id, {"subfolder": "SUBSENT"})
+                f_det = await analyst_refs.number_filter(db, chat_id, {"detection_label_exact": "DETSENT_class"})
+                await db.commit()
+            calls = _calls(first, second, filtered, f_cap, f_search, f_sub, f_det)
             root = str(settings.datasets_dir.resolve())
             seen_all_on = ""
             for bits in itertools.product((False, True), repeat=len(TOGGLES)):
@@ -408,20 +435,27 @@ def test_no_tool_sends_a_disabled_category(tmp_path):
                     # are on (a match count would spell either out); looking an image up
                     # by its name needs file names.
                     flt = args.get("filter") or {}
+                    fnum = args.get("filter_number")
+                    per = args.get("per")
+                    none_of = args.get("none_of") or []
                     if name not in names_offered:
                         assert out.error and "not available" in text, (name, on)
-                    elif "search" in flt and not {"file_names", "captions"} <= on:
-                        assert out.error and "does not share both" in text, (name, sorted(on))
-                    elif "subfolder" in flt and "file_names" not in on:
-                        assert out.error and "subfolder needs file names" in text, (name, sorted(on))
-                    elif {"labels", "detection_class", "detection_label"} & set(flt) and "tags" not in on:
-                        assert out.error and "need tags" in text, (name, sorted(on))
+                    elif ("search" in flt or fnum == f_search) and not {"file_names", "captions"} <= on:
+                        assert out.error and ("does not share both" in text or "no longer shares both" in text), (name, sorted(on))
+                    elif ("subfolder" in flt or f_sub in none_of) and "file_names" not in on:
+                        assert out.error and ("file names" in text or "subfolder" in text), (name, sorted(on))
+                    elif ({"labels", "detection_class", "detection_label"} & set(flt) or fnum == f_det) and "tags" not in on:
+                        assert out.error and ("need tags" in text or "tags" in text), (name, sorted(on))
                     elif "licenses" in flt and "sources" not in on:
                         assert out.error and "need sources" in text, (name, sorted(on))
                     elif "content_group" in flt and flt["content_group"] != "Other / Unmatched" and "identity" not in on:
                         assert out.error and ("identity" in text or "content group names" in text), (name, sorted(on))
                     elif "file_name" in args and "file_names" not in on:
                         assert out.error and "file names" in text, (name, on)
+                    elif per in ("folder", "video") and "file_names" not in on:
+                        assert out.error and "file names" in text, (name, args, sorted(on))
+                    elif per == "label" and "tags" not in on:
+                        assert out.error and "tags" in text, (name, args, sorted(on))
                     else:
                         assert not out.error, (name, args, on, text)
                     assert set(out.categories) <= on | ({"images"} if vision else set()), (name, on, out.categories)
@@ -469,8 +503,10 @@ def test_the_tools_report_what_they_find(tmp_path):
             everywhere = (await _run(env, ds_id, "get_finding", {"finding_id": "tag_everywhere"}, ALL_ON)).text
             assert "TAGSENT (" in everywhere
 
-            sample = (await _run(env, ds_id, "sample_captions", {"filter": {"search": "park"}}, ALL_ON)).text
-            assert "1 images match the filter given; 1 sampled" in sample and "CAPSENT" in sample
+            park_count = (await _run(env, ds_id, "count_images", {"filter": {"search": "park"}}, ALL_ON)).text
+            park_fnum = int(re.search(r"\[\[filter:(\d+)\]\]", park_count).group(1))
+            sample = (await _run(env, ds_id, "sample_captions", {"filter_number": park_fnum}, ALL_ON)).text
+            assert f"1 images match [[filter:{park_fnum}]]; 1 sampled" in sample and "CAPSENT" in sample
             assert "filesent_2.png: A photo of CAPSENT" in sample
             whole = (await _run(env, ds_id, "sample_captions", {"limit": 3}, ALL_ON)).text
             assert "5 images match the whole dataset; 3 sampled" in whole
@@ -550,15 +586,16 @@ def test_bad_calls_get_errors_not_exceptions(tmp_path):
                 ("get_finding", {"finding_id": "nope"}, "No finding has the id"),
                 ("list_snapshots", {"limit": 0}, "limit"),
                 ("list_snapshots", {"limit": 5, "extra": 1}, "extra"),
-                ("sample_captions", {"finding_id": "low_resolution", "filter": {"captioned": True}}, "at most one"),
-                ("sample_captions", {"filter": {"quality_flag": "not_a_flag"}}, "refused"),
-                ("sample_captions", {"filter": {"made_up": 1}}, "made_up"),
+                ("sample_captions", {"finding_id": "low_resolution", "filter_number": 1}, "at most one"),
+                ("sample_captions", {"filter": {"captioned": True}}, "count_images"),
+                ("count_images", {"filter": {"quality_flag": "not_a_flag"}}, "refused"),
+                ("count_images", {"filter": {"made_up": 1}}, "made_up"),
                 ("compare_snapshot", {"version_id": "nope"}, "No snapshot of this dataset"),
                 # Every number in the filter is bounded and every string capped: a wild
                 # value is an error for the model, never an overflow in SQLite.
-                ("sample_captions", {"filter": {"caption_tokens_min": 10**30}}, "caption_tokens_min"),
-                ("sample_captions", {"filter": {"short_side_max": 0}}, "short_side_max"),
-                ("sample_captions", {"filter": {"search": "x" * 201}}, "search"),
+                ("count_images", {"filter": {"caption_tokens_min": 10**30}}, "caption_tokens_min"),
+                ("count_images", {"filter": {"short_side_max": 0}}, "short_side_max"),
+                ("count_images", {"filter": {"search": "x" * 201}}, "search"),
                 ("count_images", {}, "filter"),
                 ("get_image", {}, "one of them"),
                 ("get_image", {"image": 1, "file_name": "a.png"}, "one of them"),
@@ -580,11 +617,11 @@ def test_bad_calls_get_errors_not_exceptions(tmp_path):
                                    ("[" * 100_000, "not valid JSON")):
                     out = await run_tool(db, ds, "list_snapshots", raw, ALL_ON, chat_id=chat_id)
                     assert (out.error and words in out.text) if words else not out.error
-                out = await run_tool(db, ds, "sample_captions", '{"filter": {"max_score_lt": NaN}}', ALL_ON,
+                out = await run_tool(db, ds, "count_images", '{"filter": {"max_score_lt": NaN}}', ALL_ON,
                                      chat_id=chat_id)
                 assert out.error and "max_score_lt" in out.text
                 # With file names shared, search works, wildcards and all.
-                out = await run_tool(db, ds, "sample_captions", '{"filter": {"search": "p_rk"}}', ALL_ON,
+                out = await run_tool(db, ds, "count_images", '{"filter": {"search": "p_rk"}}', ALL_ON,
                                      chat_id=chat_id)
                 assert not out.error and "1 images match" in out.text
 

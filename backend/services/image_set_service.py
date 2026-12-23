@@ -366,8 +366,61 @@ def describe_set(
             if scope_words and scope_words != "all images":
                 core = f"{core} · {scope_words}"
     elif kind == "make_set":
-        summary = str(recipe.get("summary") or "").strip()
-        core = summary or "combined image set"
+        parts: list[str] = []
+
+        def _sub(s: dict) -> str:
+            if describe_subspec is not None:
+                return describe_subspec(s) or "a filter"
+            return "a filter"
+
+        all_specs = [s for s in (recipe.get("all_of_specs") or []) if isinstance(s, dict)]
+        any_specs = [s for s in (recipe.get("any_of_specs") or []) if isinstance(s, dict)]
+        none_specs = [s for s in (recipe.get("none_of_specs") or []) if isinstance(s, dict)]
+
+        for s in all_specs:
+            w = _sub(s)
+            if w and w != "all images":
+                parts.append(w)
+        if any_specs:
+            any_words = [_sub(s) for s in any_specs]
+            if len(any_words) == 1:
+                if any_words[0] != "all images":
+                    parts.append(any_words[0])
+            else:
+                parts.append("(" + " OR ".join(any_words) + ")")
+        if none_specs:
+            none_words = [_sub(s) for s in none_specs]
+            parts.append("excluding " + ", ".join(none_words))
+
+        rank_terms = [r for r in (recipe.get("rank_by") or []) if isinstance(r, dict) and r.get("field")]
+        is_random = bool(recipe.get("random"))
+        take_n = recipe.get("take")
+        take_pct = recipe.get("take_percent")
+        per = recipe.get("per")
+
+        take_str: str | None = None
+        if isinstance(take_n, int):
+            take_str = f"{take_n}"
+        elif isinstance(take_pct, (int, float)):
+            take_str = f"{take_pct:g}%"
+        per_str = f" per {str(per).replace('_', ' ')}" if per else ""
+
+        rank_words: list[str] = []
+        for term in rank_terms:
+            label = str(term["field"]).removesuffix("_score").replace("_", " ")
+            if term.get("direction") == "asc":
+                label += " (lowest first)"
+            rank_words.append(label)
+        rank_text = " & ".join(rank_words)
+
+        if is_random:
+            parts.append(f"random {take_str}{per_str}" if take_str else "random order")
+        elif rank_text:
+            parts.append(f"top {take_str}{per_str} by {rank_text}" if take_str else f"ranked by {rank_text}")
+        elif take_str:
+            parts.append(f"first {take_str}{per_str}")
+
+        core = " · ".join(parts) or str(recipe.get("summary") or "").strip() or "combined image set"
     else:
         core = kind.replace("_", " ") or "image set"
 

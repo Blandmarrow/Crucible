@@ -50,6 +50,7 @@ function describeCall(name: string, raw: string): string {
     case "sample_captions": {
       const id = quoted(a.finding_id);
       if (id) return `Read captions for ${id}`;
+      if (typeof a.filter_number === "number") return "Read captions for a filter";
       return a.filter ? "Read captions matching a filter" : "Read sample captions";
     }
     case "count_images":
@@ -101,6 +102,36 @@ function describeCall(name: string, raw: string): string {
       return sim !== null
         ? `Searched for near-duplicates${across} (CLIP ≥ ${sim})`
         : `Searched for near-duplicates${across}`;
+    }
+    case "make_set": {
+      const bits: string[] = [];
+      if (typeof a.take === "number" && Number.isFinite(a.take)) {
+        bits.push(`top ${a.take}`);
+      } else if (typeof a.take_percent === "number" && Number.isFinite(a.take_percent)) {
+        bits.push(`top ${a.take_percent}%`);
+      }
+      const perMap: Record<string, string> = {
+        folder: "folder",
+        video: "video",
+        label: "label",
+        content_group: "content group",
+      };
+      if (typeof a.per === "string" && Object.hasOwn(perMap, a.per)) {
+        bits.push(`per ${perMap[a.per]}`);
+      }
+      if (a.random === true) {
+        bits.push("random");
+      } else if (Array.isArray(a.rank_by) && a.rank_by.length) {
+        const fields = a.rank_by
+          .map((t) =>
+            t && typeof t === "object" && typeof (t as { field?: unknown }).field === "string"
+              ? (t as { field: string }).field.replace(/_score$/, "").replace(/_/g, " ")
+              : null,
+          )
+          .filter((f): f is string => f !== null);
+        if (fields.length) bits.push(`by ${fields.join(" & ")}`);
+      }
+      return bits.length ? `Built an image set (${bits.join(" ")})` : "Combined filters into an image set";
     }
     default:
       return `Called ${quoted(name) ?? "a tool"}`;

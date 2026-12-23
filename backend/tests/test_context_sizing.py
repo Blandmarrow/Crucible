@@ -43,6 +43,12 @@ def test_a_round_of_calls_shares_what_the_turn_has_left():
     assert chat_runner.result_cap(s, 36_000, 2) == 2_000       # little left: each gets its share
     assert chat_runner.result_cap(s, 39_900, 5) == ac.TOOL_RESULT_MIN_CHARS  # never below the floor
     assert chat_runner.result_cap(s, 0, 9) == 8_000            # calls past the fifth do not run
+    # With a higher per-round call limit (local default 10), all 10 share the turn.
+    s10 = ac.Sizing(
+        history_chars=40_000, tool_turn_chars=40_000, tool_result_chars=10_000,
+        source="window", max_calls_per_round=10,
+    )
+    assert chat_runner.result_cap(s10, 0, 10) == 4_000
 
 
 def test_history_and_the_tool_turn_split_the_room_the_window_leaves():
@@ -196,4 +202,81 @@ def test_a_free_provider_is_capped_by_the_local_setting(fake_llm, tmp_path):
             for bad in (100, ac.HISTORY_SETTING_MAX_CHARS + 4):
                 r = await env.client.patch(f"{API}/settings/thresholds", json={"analyst_local_history_chars": bad})
                 assert r.status_code == 422
+    run(scenario())
+
+
+def test_tool_loop_limit_settings_bounds_and_upfront_image_reserve_cap(fake_llm, tmp_path):
+    """Decision 25 Step 4: six loop-limit columns with bounds 1..10,000, unchanged billed
+    defaults (4, 5, 8), manifest reporting, and upfront `view_images` reservation capped at 8."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            t = (await env.client.get(f"{API}/settings/thresholds")).json()
+            assert (
+                t["analyst_local_max_tool_rounds"],
+                t["analyst_local_max_calls_per_round"],
+                t["analyst_local_max_images_per_reply"],
+            ) == (12, 10, 16)
+            assert (
+                t["analyst_billed_max_tool_rounds"],
+                t["analyst_billed_max_calls_per_round"],
+                t["analyst_billed_max_images_per_reply"],
+            ) == (4, 5, 8)
+
+            # Bounds: 1 and 10,000 succeed; 0 and 10,001 are refused with 422.
+            for field in (
+                "analyst_local_max_tool_rounds",
+                "analyst_local_max_calls_per_round",
+                "analyst_local_max_images_per_reply",
+                "analyst_billed_max_tool_rounds",
+                "analyst_billed_max_calls_per_round",
+                "analyst_billed_max_images_per_reply",
+            ):
+                for ok_val in (1, 10_000):
+                    r = await env.client.patch(f"{API}/settings/thresholds", json={field: ok_val})
+                    assert r.status_code == 200 and r.json()[field] == ok_val
+                for bad_val in (0, 10_001):
+                    r = await env.client.patch(f"{API}/settings/thresholds", json={field: bad_val})
+                    assert r.status_code == 422
+
+            # Restore defaults before checking upfront reservation.
+            await env.client.patch(f"{API}/settings/thresholds", json={
+                "analyst_local_max_tool_rounds": 12,
+                "analyst_local_max_calls_per_round": 10,
+                "analyst_local_max_images_per_reply": 8,
+                "analyst_billed_max_tool_rounds": 4,
+                "analyst_billed_max_calls_per_round": 5,
+                "analyst_billed_max_images_per_reply": 8,
+            })
+
+            _ds, prov, chat_id = await _setup(env, privacy={**SHARE_ALL, "images": True}, max_tokens=1000)
+            r = await env.client.post(f"{API}/providers/{prov['id']}/probe-vision", json={})
+            assert r.status_code == 200 and r.json()["ok"], r.text
+            assert (await env.client.patch(
+                f"{API}/providers/{prov['id']}", json={"context_tokens": 32_768},
+            )).status_code == 200
+            preview = f"{API}/chats/{chat_id}/preview-context"
+
+            m_at_8 = (await env.client.post(preview, json={"draft": "hi"})).json()["manifest"]
+            assert (m_at_8["max_tool_rounds"], m_at_8["max_calls_per_round"], m_at_8["max_images_per_reply"]) == (
+                12, 10, 8
+            )
+
+            # Raising max_images_per_reply to 100 must NOT reserve 100 images up front:
+            # reservation caps at 8 so chat history is never starved.
+            assert (await env.client.patch(
+                f"{API}/settings/thresholds", json={"analyst_local_max_images_per_reply": 100},
+            )).status_code == 200
+            m_at_100 = (await env.client.post(preview, json={"draft": "hi"})).json()["manifest"]
+            assert m_at_100["max_images_per_reply"] == 100
+            assert abs(m_at_100["history_budget_chars"] - m_at_8["history_budget_chars"]) <= 16
+
+            # Lowering max_images_per_reply to 2 reserves only 2 images, freeing ~6,000 tokens
+            # (split across history and tool results -> ~+12,000 chars of history).
+            assert (await env.client.patch(
+                f"{API}/settings/thresholds", json={"analyst_local_max_images_per_reply": 2},
+            )).status_code == 200
+            m_at_2 = (await env.client.post(preview, json={"draft": "hi"})).json()["manifest"]
+            assert m_at_2["max_images_per_reply"] == 2
+            assert m_at_2["history_budget_chars"] > m_at_8["history_budget_chars"] + 10_000
+
     run(scenario())

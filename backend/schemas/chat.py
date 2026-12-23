@@ -435,6 +435,9 @@ class ContextManifest(BaseModel):
     history_budget_chars: int | None = None
     tool_turn_chars: int | None = None
     tool_result_chars: int | None = None
+    max_tool_rounds: int | None = None
+    max_calls_per_round: int | None = None
+    max_images_per_reply: int | None = None
     sizing: str | None = None
     # Section -> the note item ids in the order the context numbered them (1-based).
     note_numbers: dict[str, list[str]] = Field(default_factory=dict)

@@ -116,6 +116,17 @@ LOCAL_HISTORY_DEFAULT_CHARS = 96_000
 BILLED_HISTORY_DEFAULT_CHARS = 24_000
 HISTORY_SETTING_MIN_CHARS = 6_000
 HISTORY_SETTING_MAX_CHARS = 4_000_000
+# Tool-loop limits per reply (Decision 25 Step 4): bounds 1 to 10,000, separate defaults
+# for local/free providers (12 steps, 10 calls/step, 16 images/reply) and billed
+# providers (4, 5, 8 — unchanged).
+TOOL_LOOP_LIMIT_MIN = 1
+TOOL_LOOP_LIMIT_MAX = 10_000
+LOCAL_MAX_TOOL_ROUNDS = 12
+LOCAL_MAX_CALLS_PER_ROUND = 10
+LOCAL_MAX_IMAGES_PER_REPLY = 16
+BILLED_MAX_TOOL_ROUNDS = 4
+BILLED_MAX_CALLS_PER_ROUND = 5
+BILLED_MAX_IMAGES_PER_REPLY = 8
 # However small the room, a tool turn and a tool result keep this much, and history its
 # newest messages: the new question and the two exchanges before it.
 TOOL_TURN_MIN_CHARS = 6_000
@@ -289,7 +300,8 @@ class ContextBuild:
 
 @dataclass(frozen=True)
 class Sizing:
-    """How much one send may carry, in characters (follow-up batch A)."""
+    """How much one send may carry, in characters (follow-up batch A), plus its resolved
+    tool-loop limits (Decision 25 Step 4)."""
 
     history_chars: int
     tool_turn_chars: int
@@ -297,16 +309,48 @@ class Sizing:
     # "default" (the window is unknown), "window", or which cap held it: "billed cap" or
     # "local ceiling".
     source: str
+    max_tool_rounds: int = BILLED_MAX_TOOL_ROUNDS
+    max_calls_per_round: int = BILLED_MAX_CALLS_PER_ROUND
+    max_images_per_reply: int = BILLED_MAX_IMAGES_PER_REPLY
 
 
-def default_sizing() -> Sizing:
+def resolve_loop_limits(thresholds, *, billed: bool) -> tuple[int, int, int]:
+    """`(max_tool_rounds, max_calls_per_round, max_images_per_reply)` for one send,
+    from `ThresholdSettings`."""
+    if billed:
+        return (
+            int(thresholds.analyst_billed_max_tool_rounds),
+            int(thresholds.analyst_billed_max_calls_per_round),
+            int(thresholds.analyst_billed_max_images_per_reply),
+        )
+    return (
+        int(thresholds.analyst_local_max_tool_rounds),
+        int(thresholds.analyst_local_max_calls_per_round),
+        int(thresholds.analyst_local_max_images_per_reply),
+    )
+
+
+def default_sizing(
+    *,
+    max_tool_rounds: int = BILLED_MAX_TOOL_ROUNDS,
+    max_calls_per_round: int = BILLED_MAX_CALLS_PER_ROUND,
+    max_images_per_reply: int = BILLED_MAX_IMAGES_PER_REPLY,
+) -> Sizing:
     """Read at call time, so a test that patches a constant changes the default."""
-    return Sizing(HISTORY_MAX_CHARS, TOOL_TURN_MAX_CHARS, TOOL_RESULT_MAX_CHARS, "default")
+    return Sizing(
+        HISTORY_MAX_CHARS, TOOL_TURN_MAX_CHARS, TOOL_RESULT_MAX_CHARS, "default",
+        max_tool_rounds=max_tool_rounds,
+        max_calls_per_round=max_calls_per_round,
+        max_images_per_reply=max_images_per_reply,
+    )
 
 
 def size_budgets(
     window: int | None, *, fixed_chars: int, max_tokens: int, tools_offered: bool,
     billed: bool, billed_cap: int, local_cap: int,
+    max_tool_rounds: int = BILLED_MAX_TOOL_ROUNDS,
+    max_calls_per_round: int = BILLED_MAX_CALLS_PER_ROUND,
+    max_images_per_reply: int = BILLED_MAX_IMAGES_PER_REPLY,
 ) -> Sizing:
     """History, and with tools a turn's tool results, get the room `USABLE_WINDOW_SHARE`
     of the window leaves once the system prompt and context (`fixed_chars`, the tool
@@ -318,12 +362,17 @@ def size_budgets(
     With the window unknown, a free provider keeps the fixed sizes, and a billed one takes
     `billed_cap` for both: most remote APIs report no window, and the setting is how the
     user sizes what they pay for."""
+    limits = dict(
+        max_tool_rounds=max_tool_rounds,
+        max_calls_per_round=max_calls_per_round,
+        max_images_per_reply=max_images_per_reply,
+    )
     if not window or window <= 0:
         if not billed:
-            return default_sizing()
+            return default_sizing(**limits)
         if not tools_offered:
-            return Sizing(billed_cap, TOOL_TURN_MAX_CHARS, TOOL_RESULT_MAX_CHARS, "billed cap")
-        return Sizing(billed_cap, billed_cap, max(billed_cap // 4, TOOL_RESULT_MIN_CHARS), "billed cap")
+            return Sizing(billed_cap, TOOL_TURN_MAX_CHARS, TOOL_RESULT_MAX_CHARS, "billed cap", **limits)
+        return Sizing(billed_cap, billed_cap, max(billed_cap // 4, TOOL_RESULT_MIN_CHARS), "billed cap", **limits)
     room_tokens = int(window * USABLE_WINDOW_SHARE) - math.ceil(fixed_chars / CHARS_PER_TOKEN) - int(max_tokens)
     room = max(0, room_tokens * CHARS_PER_TOKEN)
     cap = billed_cap if billed else local_cap
@@ -332,7 +381,7 @@ def size_budgets(
     turn = max(min(share, cap), TOOL_TURN_MIN_CHARS) if tools_offered else TOOL_TURN_MAX_CHARS
     result = max(turn // 4, TOOL_RESULT_MIN_CHARS) if tools_offered else TOOL_RESULT_MAX_CHARS
     source = "window" if share <= cap else ("billed cap" if billed else "local ceiling")
-    return Sizing(history, turn, result, source)
+    return Sizing(history, turn, result, source, **limits)
 
 
 @dataclass
@@ -1827,10 +1876,17 @@ async def build_context(
     from backend.services.analyst_images import image_gate
 
     model = chat.model or (provider.default_model if provider is not None else "")
+    billed = provider is None or provider_is_billed(provider)
+    max_rounds, max_calls, max_images = resolve_loop_limits(thresholds, billed=billed)
+    loop_limits = dict(
+        max_tool_rounds=max_rounds,
+        max_calls_per_round=max_calls,
+        max_images_per_reply=max_images,
+    )
     # The image gates, read once: they decide the attachments' pixels and whether
     # `view_images` is offered (batch F3, ruling 6).
     gate = image_gate(provider, model, privacy)
-    tools = (analyst_tools.tool_specs(privacy, vision=gate is None)
+    tools = (analyst_tools.tool_specs(privacy, vision=gate is None, max_images=max_images)
              if provider is not None and tools_ok(provider, model) else [])
     can_view = any(t["function"]["name"] == "view_images" for t in tools)
 
@@ -1869,18 +1925,21 @@ async def build_context(
     if draft_filter_line:
         draft_line = f"{draft_line}\n{draft_filter_line}" if draft_line else draft_filter_line
     if provider is None:
-        sizing = default_sizing()
+        sizing = default_sizing(**loop_limits)
         step_basis = sizing.history_chars
     else:
-        from backend.services.analyst_images import IMAGE_CHARS, VIEW_PER_REPLY
+        from backend.services.analyst_images import IMAGE_CHARS, VIEW_RESERVE_MAX_IMAGES
 
         # Room for the images `view_images` may add during the reply, which stay for its
-        # later rounds (the F3 review): history and tool text are sized around them.
-        viewable = VIEW_PER_REPLY if can_view else 0
+        # later rounds (the F3 review): history and tool text are sized around them, capped
+        # at `VIEW_RESERVE_MAX_IMAGES` (8) up front so high user limits never starve history
+        # (Decision 25 Step 4; runtime `images_fitting_window` caps further images per round).
+        viewable = min(max_images, VIEW_RESERVE_MAX_IMAGES) if can_view else 0
         steady = len(system) + (len(json.dumps(tools)) if tools else 0) + viewable * IMAGE_CHARS
         sized = dict(
-            max_tokens=provider.max_tokens, tools_offered=bool(tools), billed=provider_is_billed(provider),
+            max_tokens=provider.max_tokens, tools_offered=bool(tools), billed=billed,
             billed_cap=thresholds.analyst_billed_history_chars, local_cap=thresholds.analyst_local_history_chars,
+            **loop_limits,
         )
         sizing = size_budgets(window, fixed_chars=steady + len(pixels) * IMAGE_CHARS, **sized)
         # The history's step is sized without this send's attached images. They take room
@@ -1952,6 +2011,9 @@ async def build_context(
         history_budget_chars=sizing.history_chars,
         tool_turn_chars=sizing.tool_turn_chars if tools else None,
         tool_result_chars=sizing.tool_result_chars if tools else None,
+        max_tool_rounds=sizing.max_tool_rounds if tools else None,
+        max_calls_per_round=sizing.max_calls_per_round if tools else None,
+        max_images_per_reply=sizing.max_images_per_reply if can_view else None,
         sizing=sizing.source,
         note_numbers=note_numbers,
         field_values=_field_values(ds, privacy),

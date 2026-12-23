@@ -1174,17 +1174,30 @@ async def trial(cfg: dict, pause: float, probe_only: bool = False,
                 t0 = time.monotonic()
                 attach = [ids_by_name[f] for f in ATTACH.get(name, [])]
                 if name in TURN1_MAX_ROUNDS:
-                    from backend.services import chat_runner
-
-                    old_rounds = chat_runner.MAX_TOOL_ROUNDS
-                    chat_runner.MAX_TOOL_ROUNDS = TURN1_MAX_ROUNDS[name]
+                    before_t = (await env.client.get(f"{API}/settings/thresholds")).json()
+                    cap = TURN1_MAX_ROUNDS[name]
+                    r_set = await env.client.patch(
+                        f"{API}/settings/thresholds",
+                        json={
+                            "analyst_local_max_tool_rounds": cap,
+                            "analyst_billed_max_tool_rounds": cap,
+                        },
+                    )
+                    assert r_set.status_code == 200, r_set.text
                     try:
                         r = await env.client.post(
                             f"{API}/chats/{chat_id}/messages",
                             json={"content": message, "image_ids": attach},
                         )
                     finally:
-                        chat_runner.MAX_TOOL_ROUNDS = old_rounds
+                        r_rst = await env.client.patch(
+                            f"{API}/settings/thresholds",
+                            json={
+                                "analyst_local_max_tool_rounds": before_t["analyst_local_max_tool_rounds"],
+                                "analyst_billed_max_tool_rounds": before_t["analyst_billed_max_tool_rounds"],
+                            },
+                        )
+                        assert r_rst.status_code == 200, r_rst.text
                 else:
                     r = await env.client.post(
                         f"{API}/chats/{chat_id}/messages",

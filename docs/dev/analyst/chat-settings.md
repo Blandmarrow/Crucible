@@ -51,12 +51,18 @@ reads it too, `ui.md` § The notes rail) against `GET /providers/{id}/context-wi
 `["provider-context-window", id, model]` key the LLM Providers tab invalidates on save. Past a
 quarter it warns. An unknown or unloaded window, or no default model, says so instead.
 
-Four more sections each save one thresholds field. **History for local providers** and
+Five more sections save thresholds fields. **History for local providers** and
 **History for billed providers** are one component, `HistoryLimit`, rendered for
 `analyst_local_history_chars` and `analyst_billed_history_chars`, each on its own **Save**
 ([chat.md](chat.md) § Sizing to the window). Its field is in tokens: it shows the column ÷ 4,
 clamps to the schema's bounds ÷ 4, and saves tokens × 4. Each section is a region named by
-its heading, since the two share the field's label and the button's name. **Snapshots before actions**
+its heading, since the two share the field's label and the button's name. **Tool loop limits**
+(`ToolLoopLimits`, Decision 25 Step 4) renders two `role="group"` rows (**Local providers**
+and **Billed providers**) by three `NumberField` inputs (`1`–`10,000`: max tool steps, max
+calls per step, and max images per reply — local defaults `12`/`10`/`16`, billed defaults
+`4`/`5`/`8`), shows each row's tool-result character/token cap derived from the history
+limits (noting that four full-size results fill a turn whatever the step limit says), saves
+all six fields on **Save loop limits**, and invalidates `["chat-preview"]`. **Snapshots before actions**
 (`ActionSnapshots`) saves `analyst_snapshot_before_action` as the box is ticked
 ([action-lifecycle.md](action-lifecycle.md) § The snapshot setting). **CLIP text queries on CPU**
 (`ClipTextOnCpu`) saves `clip_text_on_cpu` using `ProviderRow`'s optimistic
@@ -85,7 +91,8 @@ are offered.
 
 The Settings → Analyst provider check is in `frontend/e2e/chat-tools.spec.ts` ([chat-ui.md](chat-ui.md)
 § Tests). A test in `frontend/e2e/chat.spec.ts` drives
-Settings → Analyst: a provider's privacy and its reset, and a budget.
+Settings → Analyst: a provider's privacy and its reset, a budget, and **Tool loop limits**
+(local/billed defaults, character-cap readouts, save, and **What gets sent** readout).
 `frontend/e2e/notes-limits.spec.ts` raises the dataset notes limit there, sees a typed
 context's bar move past a quarter and warn, then adds a 2,500-character note on the Health
 page against the new limit. `frontend/e2e/chat-content-groups.spec.ts` toggles **CLIP text

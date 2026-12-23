@@ -621,9 +621,9 @@ def images_fitting_window(
     return min(remaining_limit, room_tokens // analyst_images.IMAGE_TOKENS)
 
 
-def _wrapup_notice(hit_rounds: bool) -> str:
+def _wrapup_notice(hit_rounds: bool, max_rounds: int = MAX_TOOL_ROUNDS) -> str:
     if hit_rounds:
-        limit_words = f"the tool-step limit ({MAX_TOOL_ROUNDS} steps)"
+        limit_words = f"the tool-step limit ({max_rounds} step{'s' if max_rounds != 1 else ''})"
     else:
         limit_words = "the tool-result size limit"
     return (
@@ -653,7 +653,7 @@ def result_cap(sizing: Sizing, tool_chars: int, calls: int) -> int:
     """One result's cap in a round of `calls`: at most its share of what the turn has left,
     so a round of several calls cannot carry the turn far past its cap. `_run_tools` also
     stops running calls in a round once less than `TOOL_RESULT_MIN_CHARS` remains."""
-    share = (sizing.tool_turn_chars - tool_chars) // max(1, min(calls, MAX_CALLS_PER_ROUND))
+    share = (sizing.tool_turn_chars - tool_chars) // max(1, min(calls, sizing.max_calls_per_round))
     return max(min(sizing.tool_result_chars, share), TOOL_RESULT_MIN_CHARS)
 
 
@@ -680,14 +680,16 @@ async def _run_tools(run: _Run, rnd: int, calls: list, privacy: dict[str, bool],
     rows: list[ChatToolCall] = []
     sent: dict[str, int] = {}
     round_chars = 0
+    max_calls = sizing.max_calls_per_round if sizing is not None else MAX_CALLS_PER_ROUND
+    max_images = sizing.max_images_per_reply if sizing is not None else analyst_images.VIEW_PER_REPLY
     async with AsyncSessionLocal() as s:
         ds = await s.get(Dataset, run.dataset_id)
         for i, call in enumerate(calls):
             run.emit("tool_call", {"round": rnd, "call_id": call.id, "name": call.name, "arguments": call.arguments})
             title = f"Result of {call.name}"
-            if i >= MAX_CALLS_PER_ROUND:
+            if i >= max_calls:
                 render = render_tool_result(title, [], privacy, error=(
-                    f"Only {MAX_CALLS_PER_ROUND} tool calls run in one step; this one did not. "
+                    f"Only {max_calls} tool call{'s' if max_calls != 1 else ''} run in one step; this one did not. "
                     "Call it again if you still need it."))
             elif ds is None:
                 render = render_tool_result(title, [], privacy, error="The dataset no longer exists.")
@@ -700,7 +702,7 @@ async def _run_tools(run: _Run, rnd: int, calls: list, privacy: dict[str, bool],
                     if left < TOOL_RESULT_MIN_CHARS and not (first_round and i == 0 and used == 0):
                         over_budget = True
                     else:
-                        rem_calls = min(len(calls), MAX_CALLS_PER_ROUND) - i
+                        rem_calls = min(len(calls), max_calls) - i
                         call_cap = result_cap(sizing, used, rem_calls)
                         if left >= TOOL_RESULT_MIN_CHARS:
                             call_cap = min(call_cap, left)
@@ -711,7 +713,8 @@ async def _run_tools(run: _Run, rnd: int, calls: list, privacy: dict[str, bool],
                     render = await analyst_tools.run_tool(
                         s, ds, call.name, call.arguments, privacy, call_cap, chat_id=run.chat_id,
                         vision=images_ok, images_left=images_left,
-                        images_window_capped=images_window_capped)
+                        images_window_capped=images_window_capped,
+                        max_images=max_images)
                     round_chars += len(render.text)
                     # The numbers a call gave out (`analyst_refs`), committed now rather than
                     # with the round's rows: a flush holds SQLite's write lock, and a slower
@@ -824,11 +827,13 @@ async def _execute(
 
     flusher = asyncio.create_task(_flush_loop(run))
     try:
+        max_rounds = sizing.max_tool_rounds
+        max_images = sizing.max_images_per_reply
         while True:
             has_result_room = (rnd == 0) or (sizing.tool_turn_chars - tool_chars >= TOOL_RESULT_MIN_CHARS)
-            offer = bool(tools) and rnd < MAX_TOOL_ROUNDS and tool_chars < sizing.tool_turn_chars and has_result_room
+            offer = bool(tools) and rnd < max_rounds and tool_chars < sizing.tool_turn_chars and has_result_room
             if bool(tools) and rnd > 0 and not offer and not wrapup_notified:
-                _append_wrapup_notice(messages, _wrapup_notice(rnd >= MAX_TOOL_ROUNDS))
+                _append_wrapup_notice(messages, _wrapup_notice(rnd >= max_rounds, max_rounds))
                 wrapup_notified = True
             prompt_chars = _request_chars(messages, tools)
             if rnd:
@@ -838,7 +843,7 @@ async def _execute(
                     if not run.text.strip():
                         status = "error"
                     break
-            reply_images_left = max(0, analyst_images.VIEW_PER_REPLY - viewed)
+            reply_images_left = max(0, max_images - viewed)
             round_images_left = images_fitting_window(window, prompt_chars, cfg.max_tokens, reply_images_left)
             round_images_capped = round_images_left < reply_images_left
             opened = sent = refused = False

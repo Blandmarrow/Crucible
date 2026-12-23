@@ -42,6 +42,14 @@ class ThresholdSettings(Base):
     # analyst_context.size_budgets, bounded by its HISTORY_SETTING_MIN/MAX_CHARS.
     analyst_billed_history_chars: Mapped[int] = mapped_column(Integer, nullable=False, server_default="24000")
     analyst_local_history_chars: Mapped[int] = mapped_column(Integer, nullable=False, server_default="96000")
+    # Tool-loop limits per reply (Decision 25 Step 4), resolved per send by provider
+    # billing status: local/free defaults (12, 10, 16) vs. billed defaults (4, 5, 8).
+    analyst_local_max_tool_rounds: Mapped[int] = mapped_column(Integer, nullable=False, server_default="12")
+    analyst_local_max_calls_per_round: Mapped[int] = mapped_column(Integer, nullable=False, server_default="10")
+    analyst_local_max_images_per_reply: Mapped[int] = mapped_column(Integer, nullable=False, server_default="16")
+    analyst_billed_max_tool_rounds: Mapped[int] = mapped_column(Integer, nullable=False, server_default="4")
+    analyst_billed_max_calls_per_round: Mapped[int] = mapped_column(Integer, nullable=False, server_default="5")
+    analyst_billed_max_images_per_reply: Mapped[int] = mapped_column(Integer, nullable=False, server_default="8")
     # Whether an analyst action takes a snapshot before it runs (follow-up batch D, ruling 5
     # of 2026-12-10). Read and pinned at confirm by analyst_actions._snapshot_plan;
     # `delete_duplicate_copies` snapshots whatever it says.

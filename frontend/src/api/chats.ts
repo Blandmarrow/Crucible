@@ -55,6 +55,9 @@ export interface ContextManifest {
   history_budget_chars?: number | null;
   tool_turn_chars?: number | null;
   tool_result_chars?: number | null;
+  max_tool_rounds?: number | null;
+  max_calls_per_round?: number | null;
+  max_images_per_reply?: number | null;
   sizing?: "default" | "window" | "billed cap" | "local ceiling" | null;
   note_numbers: Record<string, string[]>;
   /** The tools the request offered (phase 3); absent on a reply stored before them. */

@@ -105,6 +105,8 @@ test('analyst chat: a reply streams, a stalled one is stopped, privacy is the ch
     await expect(dialog.getByTestId('tool-check-verdict')).toHaveText('not checked')
     await dialog.getByRole('button', { name: 'Check tool support' }).click()
     await expect(dialog.getByTestId('context-tools')).toContainText('list_snapshots')
+    await expect(dialog.getByTestId('context-tools')).toContainText('12 steps')
+    await expect(dialog.getByTestId('context-tools')).toContainText('10 calls per step')
     await dialog.getByRole('button', { name: 'Close' }).click()
 
     // The stored chat agrees with the page.
@@ -149,8 +151,38 @@ test('settings → analyst: budgets and a provider\'s privacy', async ({ page, r
     await expect(page.getByText('Budgets saved')).toBeVisible()
     const t = await (await request.get('/api/v1/settings/thresholds')).json()
     expect(t.analyst_chat_budget_tokens).toBe(5000)
+
+    // Tool loop limits (Decision 25 Step 4): local vs billed rows + character-cap readouts.
+    const localGroup = page.getByRole('group', { name: 'Local providers' })
+    const billedGroup = page.getByRole('group', { name: 'Billed providers' })
+    await expect(localGroup.getByLabel('Max tool steps')).toHaveValue('12')
+    await expect(localGroup.getByLabel('Max calls per step')).toHaveValue('10')
+    await expect(localGroup.getByLabel('Max images per reply')).toHaveValue('16')
+    await expect(billedGroup.getByLabel('Max tool steps')).toHaveValue('4')
+    await expect(billedGroup.getByLabel('Max calls per step')).toHaveValue('5')
+    await expect(billedGroup.getByLabel('Max images per reply')).toHaveValue('8')
+    await expect(page.getByTestId('tool-loop-local-cap')).toContainText('96,000 chars')
+    await expect(page.getByTestId('tool-loop-billed-cap')).toContainText('24,000 chars')
+
+    const localSteps = localGroup.getByLabel('Max tool steps')
+    await localSteps.fill('20')
+    await localSteps.blur()
+    const billedImages = billedGroup.getByLabel('Max images per reply')
+    await billedImages.fill('6')
+    await billedImages.blur()
+    await page.getByRole('button', { name: 'Save loop limits' }).click()
+    await expect(page.getByText('Tool loop limits saved')).toBeVisible()
+    const t2 = await (await request.get('/api/v1/settings/thresholds')).json()
+    expect(t2.analyst_local_max_tool_rounds).toBe(20)
+    expect(t2.analyst_billed_max_images_per_reply).toBe(6)
   } finally {
-    await request.patch('/api/v1/settings/thresholds', { data: { analyst_chat_budget_tokens: 200_000 } })
+    await request.patch('/api/v1/settings/thresholds', {
+      data: {
+        analyst_chat_budget_tokens: 200_000,
+        analyst_local_max_tool_rounds: 12,
+        analyst_billed_max_images_per_reply: 8,
+      },
+    })
     await request.delete(`/api/v1/providers/${providerId}`)
   }
 })

@@ -162,3 +162,25 @@ Notes from the baseline:
   were all transient HTTP 503s (30/30 on completed calls). Qwen 4 missed `settings-set`
   (added an extra `dismiss no_license`), `edit-replace` (leaked `crucible-actions` as a tool
   call), and `look-for-not` (called `search_visual` instead of proposing `look_for`).
+
+### Steps 2–4 "after" sweep (2026-12-23)
+
+Re-run of all 38 conversations after Step 2 (wrap-up notice + stream leak guard + window
+image cap), Step 3 (tool-call digest + action/ref feedback), and Step 4 (configurable
+local `12 / 10 / 16` vs. billed `4 / 5 / 8` loop limits + `compare_snapshot` changed-file
+examples), with `clip_text_on_cpu=True` for `clip-search` and `--pause 8` on Gemini 2.5
+Flash:
+
+| Model | Engine & context | Passed (all 38) | Existing 33 | New 5 | Max rounds | Peak calls/rd | Max images/reply | Leaked replies | Wall time |
+|---|---|---|---|---|---|---|---|---|---|
+| Qwen 4 35B-A3B Q8 (`qwen4-35b-a3b-ud-q8_k_xl`) | Strata, 32k (`-Comfy yes`) | 35 / 38 (+5) | 33 / 33 (+3) | 2 / 5 (+2) | 10 | 9 | 10 | 0 / 40 (-4) | 4m 33s |
+| Gemma 4 12B (`google/gemma-4-12b-qat`, Q4_0) | LM Studio, 64k | 28 / 38 (+4) | 28 / 33 (+4) | 0 / 5 | 8 | 3 | 10 | 0 / 40 (-4) | 5m 26s |
+| Gemini 2.5 Flash (`models/gemini-2.5-flash`) | Hosted (`--pause 8`) | 31 / 38 (+1) | 31 / 33 (+1) | 0 / 5 | 4 | 4 | 8 | 0 / 40 | 8m 34s |
+
+Notes from the Steps 2–4 sweep:
+- **Zero leaked-tag replies across all 120 replies (0/40 per model)** and **zero `error (tools)` endings** on any model (down from 8 leaked replies and 3 Gemini `error (tools)` failures in the baseline). Every model's existing-33 score improved (`+3`, `+4`, `+1`).
+- **Raised local limits used immediately:** Qwen 4 hit **33/33** on existing conversations and passed two of the five new multi-step conversations ahead of Steps 5–14 (`near-dupes-video` in 5 rounds / 8 parallel `get_image` calls / 10 images in one `view_images` call; `ordered-browse` in 10 rounds). On `build-a-set` it also picked the exact four right images (`sa_02`, `sa_03`, `sb_02`, `sb_03`) using 9 parallel `get_image` calls, missing only the filter-scope check waiting on Steps 5–8. Gemma 4 passed `label-images` in 8 rounds and viewed 10 `ep01` frames and 5 `seq_clip` frames in single `view_images` calls.
+- **Billed defaults unchanged:** Gemini 2.5 Flash stayed within `4` rounds, `4` calls/round, and `8` images/reply, confirming the billed safeguard (`4 / 5 / 8`).
+- **`go-on` and `[Tools used: ...]` echo observation:**
+  - In standalone `--only go-on` timing runs, Gemma 4 12B passed (`1/1`, 13.0 s, zero repeated Turn-1 calls, using `compare_snapshot`'s new `changed: [[image:4]] pip_03.png` directly) and Qwen 4 completed Turn 2 in one parallel round with zero repeats and zero echoes (15.1 s; missed only because `--only go-on` does not seed `captions_unchecked`).
+  - In the full 38-conversation sweep, Gemma 4 completed all 4 checks in `go-on` with zero repeats and zero leaks but failed `DIGEST_ECHO_RE` by echoing `[Tools used: ...]` at the bottom of its reply; Gemini 2.5 Flash also echoed `[Tools used: ...]` on `go-on` (and skipped `get_image`), and Qwen 4 echoed `[Tools used: ...]` once on `content-groups-edit`. In Qwen 4's full-sweep `go-on`, Turn 1 omitted the snapshot id and `pip_03.png` from its wrap-up text, so Turn 2 re-ran `list_snapshots` and `compare_snapshot` before finishing all four checks cleanly. Because `[Tools used: ...]` sits inside `assistant` history turns, models occasionally mimic its format despite the prompt instruction.

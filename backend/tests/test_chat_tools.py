@@ -198,12 +198,13 @@ def test_privacy_decides_which_tools_are_offered(fake_llm, tmp_path):
     run(scenario())
 
 
-def test_the_round_cap_ends_with_a_wrapup_notice_and_single_refusal(fake_llm, tmp_path, monkeypatch):
-    monkeypatch.setattr(chat_runner, "MAX_TOOL_ROUNDS", 2)
-
+def test_the_round_cap_ends_with_a_wrapup_notice_and_single_refusal(fake_llm, tmp_path):
     async def scenario():
         async with api_env(tmp_path) as env:
             _ds, _p, chat_id = await _setup(env, privacy=SHARE_ALL)
+            assert (await env.client.patch(
+                f"{API}/settings/thresholds", json={"analyst_local_max_tool_rounds": 2},
+            )).status_code == 200
             # Two tool rounds, then wrap-up notice under tool_choice="auto"; model answers.
             fake_llm.replies.extend([_call("list_snapshots"), _call("tag_stats")])
             _r, events = await _send(env, chat_id, "Go")
@@ -266,12 +267,13 @@ def test_the_result_size_cap_stops_offering_tools(fake_llm, tmp_path, monkeypatc
     run(scenario())
 
 
-def test_calls_past_the_per_round_cap_are_answered_not_run(fake_llm, tmp_path, monkeypatch):
-    monkeypatch.setattr(chat_runner, "MAX_CALLS_PER_ROUND", 1)
-
+def test_calls_past_the_per_round_cap_are_answered_not_run(fake_llm, tmp_path):
     async def scenario():
         async with api_env(tmp_path) as env:
             _ds, _p, chat_id = await _setup(env, privacy=SHARE_ALL)
+            assert (await env.client.patch(
+                f"{API}/settings/thresholds", json={"analyst_local_max_calls_per_round": 1},
+            )).status_code == 200
             fake_llm.replies.append(Reply(text="", finish_reason="tool_calls", tool_calls=[
                 ToolCall("list_snapshots"), ToolCall("tag_stats"), ToolCall("no_such_tool")]))
             _r, events = await _send(env, chat_id, "Go")
@@ -449,14 +451,15 @@ def test_an_empty_answer_after_a_tool_round_is_an_error(fake_llm, tmp_path):
     run(scenario())
 
 
-def test_wrapup_notice_merges_into_view_images_user_message(fake_llm, tmp_path, monkeypatch):
+def test_wrapup_notice_merges_into_view_images_user_message(fake_llm, tmp_path):
     """When the last tool round before wrap-up sent pictures, the wrap-up notice goes into
     that same user message so strict templates never see two user messages in a row."""
-    monkeypatch.setattr(chat_runner, "MAX_TOOL_ROUNDS", 1)
-
     async def scenario():
         async with api_env(tmp_path) as env:
             _ds, prov, chat_id = await _setup(env, privacy={**SHARE_ALL, "images": True})
+            assert (await env.client.patch(
+                f"{API}/settings/thresholds", json={"analyst_local_max_tool_rounds": 1},
+            )).status_code == 200
             r = await env.client.post(f"{API}/providers/{prov['id']}/probe-vision", json={})
             assert r.status_code == 200 and r.json()["ok"], r.text
             fake_llm.replies.append(_call("view_images", '{"limit": 1}'))
@@ -469,20 +472,21 @@ def test_wrapup_notice_merges_into_view_images_user_message(fake_llm, tmp_path, 
             tail_user = last_req["messages"][-1]
             assert tail_user["role"] == "user" and isinstance(tail_user["content"], list)
             text_parts = [p["text"] for p in tail_user["content"] if p.get("type") == "text"]
-            assert any("tool-step limit (1 steps)" in t for t in text_parts)
+            assert any("tool-step limit (1 step)" in t for t in text_parts)
 
     run(scenario())
 
 
-def test_stream_leak_guard_blocks_raw_tags_on_every_round(fake_llm, tmp_path, monkeypatch):
+def test_stream_leak_guard_blocks_raw_tags_on_every_round(fake_llm, tmp_path):
     """No path stores or streams a raw leaked tool-call tag as an answer: tags-only replies
     end as error_kind='tools', prose+tag keeps only the prose, and prose/code discussing the
     tag passes through untouched."""
-    monkeypatch.setattr(chat_runner, "MAX_TOOL_ROUNDS", 1)
-
     async def scenario():
         async with api_env(tmp_path) as env:
             _ds, _p, chat_id = await _setup(env, privacy=SHARE_ALL)
+            assert (await env.client.patch(
+                f"{API}/settings/thresholds", json={"analyst_local_max_tool_rounds": 1},
+            )).status_code == 200
 
             # 1. Tags-only Qwen leak on round 0 (chunked across boundaries) -> error: tools
             fake_llm.replies.append(Reply(
@@ -670,14 +674,15 @@ def test_round_calls_cannot_push_tool_chars_past_turn_cap(fake_llm, tmp_path, mo
     run(scenario())
 
 
-def test_wrapup_round_with_answer_and_tool_call_completes_without_retry(fake_llm, tmp_path, monkeypatch):
+def test_wrapup_round_with_answer_and_tool_call_completes_without_retry(fake_llm, tmp_path):
     """Finding 1: if the wrap-up round writes an answer AND also emits a structured tool
     call, keep that answer as `complete` (with note proposals stored) instead of retrying."""
-    monkeypatch.setattr(chat_runner, "MAX_TOOL_ROUNDS", 1)
-
     async def scenario():
         async with api_env(tmp_path) as env:
             _ds, _p, chat_id = await _setup(env, privacy=SHARE_ALL)
+            assert (await env.client.patch(
+                f"{API}/settings/thresholds", json={"analyst_local_max_tool_rounds": 1},
+            )).status_code == 200
             answer = (
                 "Here is the final answer from the snapshot check.\n\n"
                 "```crucible-notes\n"
@@ -792,14 +797,15 @@ def test_early_wrapup_when_less_than_min_result_room_remains(fake_llm, tmp_path,
     run(scenario())
 
 
-def test_wrapup_round_cut_off_by_length_does_not_retry(fake_llm, tmp_path, monkeypatch):
+def test_wrapup_round_cut_off_by_length_does_not_retry(fake_llm, tmp_path):
     """Test gap (`finish_reason != 'length'` in `is_wrapup_retry`): a wrap-up round truncated
     at Max tokens with partial tool calls ends as a `length` ending without a refusal retry."""
-    monkeypatch.setattr(chat_runner, "MAX_TOOL_ROUNDS", 1)
-
     async def scenario():
         async with api_env(tmp_path) as env:
             _ds, _p, chat_id = await _setup(env, privacy=SHARE_ALL)
+            assert (await env.client.patch(
+                f"{API}/settings/thresholds", json={"analyst_local_max_tool_rounds": 1},
+            )).status_code == 200
             fake_llm.replies.extend([
                 _call("list_snapshots"),
                 Reply(text="", finish_reason="length", tool_calls=[ToolCall("tag_stats")], completion_tokens=256),
@@ -812,14 +818,15 @@ def test_wrapup_round_cut_off_by_length_does_not_retry(fake_llm, tmp_path, monke
     run(scenario())
 
 
-def test_blank_line_gap_preserved_after_wrapup_refusal(fake_llm, tmp_path, monkeypatch):
+def test_blank_line_gap_preserved_after_wrapup_refusal(fake_llm, tmp_path):
     """Test gap (`gap = True` after refusal): text written in an earlier round is separated
     by a blank line from the answer written after a wrap-up refusal."""
-    monkeypatch.setattr(chat_runner, "MAX_TOOL_ROUNDS", 1)
-
     async def scenario():
         async with api_env(tmp_path) as env:
             _ds, _p, chat_id = await _setup(env, privacy=SHARE_ALL)
+            assert (await env.client.patch(
+                f"{API}/settings/thresholds", json={"analyst_local_max_tool_rounds": 1},
+            )).status_code == 200
             fake_llm.replies.extend([
                 _call("list_snapshots", text="Checking snapshots."),
                 _call("tag_stats"),
@@ -829,5 +836,58 @@ def test_blank_line_gap_preserved_after_wrapup_refusal(fake_llm, tmp_path, monke
             final = events[-1][1]
             assert (final["status"], final["error_kind"]) == ("complete", None)
             assert final["content"] == "Checking snapshots.\n\nFinal answer."
+
+    run(scenario())
+
+
+def test_local_vs_billed_default_loop_limits_are_enforced(fake_llm, tmp_path):
+    """Decision 25 Step 4: local defaults allow 12 rounds / 10 calls per round, while billed
+    defaults stay at 4 rounds / 5 calls per round."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            # Local provider: 6 tool rounds succeed cleanly without hitting the old 4-round cap,
+            # and 7 calls in one round all execute under the local 10-call default.
+            ds, _p, local_chat = await _setup(env, privacy=SHARE_ALL)
+            fake_llm.replies.extend([_call("list_snapshots") for _ in range(6)])
+            _r, events = await _send(env, local_chat, "Six rounds")
+            final = events[-1][1]
+            assert final["status"] == "complete" and len(final["tool_calls"]) == 6
+
+            fake_llm.replies.append(Reply(
+                text="", finish_reason="tool_calls",
+                tool_calls=[ToolCall("list_snapshots", "{}") for _ in range(7)],
+            ))
+            _r, events = await _send(env, local_chat, "Seven calls")
+            final = events[-1][1]
+            assert final["status"] == "complete"
+            assert len(final["tool_calls"]) == 7 and all(c["status"] == "ok" for c in final["tool_calls"])
+
+            # Billed provider: still stops after 4 rounds and runs at most 5 calls per round.
+            billed_prov = (await env.client.post(f"{API}/providers/", json={
+                "name": "p_billed", "base_url": "http://localhost:9/v1", "api_key": SECRET,
+                "default_model": "fake-chat", "max_tokens": 256, "billed": True,
+            })).json()
+            r_probe = await env.client.post(f"{API}/providers/{billed_prov['id']}/probe-tools", json={})
+            assert r_probe.status_code == 200 and r_probe.json()["ok"], r_probe.text
+            billed_chat = (await env.client.post(
+                f"{API}/datasets/{ds['id']}/chats", json={"provider_id": billed_prov["id"]},
+            )).json()["id"]
+            assert (await env.client.patch(
+                f"{API}/chats/{billed_chat}", json={"privacy": SHARE_ALL},
+            )).status_code == 200
+            fake_llm.replies.extend([_call("list_snapshots") for _ in range(4)])
+            _r, events = await _send(env, billed_chat, "Four rounds billed")
+            reqs = _chat_requests(fake_llm)
+            assert "tool-step limit (4 steps)" in reqs[-1]["messages"][-1]["content"]
+            assert len(events[-1][1]["tool_calls"]) == 4
+
+            fake_llm.replies.append(Reply(
+                text="", finish_reason="tool_calls",
+                tool_calls=[ToolCall("list_snapshots", "{}") for _ in range(6)],
+            ))
+            _r, events = await _send(env, billed_chat, "Six calls billed")
+            calls = events[-1][1]["tool_calls"]
+            assert [c["status"] for c in calls] == ["ok", "ok", "ok", "ok", "ok", "error"]
+            assert "Only 5 tool calls" in calls[5]["result_text"]
 
     run(scenario())

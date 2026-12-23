@@ -63,8 +63,14 @@ the model is a **round**:
    endings read the last call's text, not the turn's: an earlier round's "Let me look."
    followed by an empty answer is `error: empty`, its text kept.
 
-**The caps and wrap-up (Decision 25 Step 2).** `MAX_TOOL_ROUNDS` (4) rounds may call tools.
-After them, or once the turn's tool results leave less than `TOOL_RESULT_MIN_CHARS` inside
+**The caps and wrap-up (Decision 25 Steps 2 & 4).** Per-reply loop limits live on
+`ThresholdSettings` (bounds `1` to `10,000`, separate for local/free and billed providers:
+local defaults `12` steps / `10` calls per step / `16` images per reply; billed defaults
+unchanged at `4` / `5` / `8`), resolved once per send into `Sizing`
+(`analyst_context.resolve_loop_limits`, also recorded on `ContextManifest` as
+`max_tool_rounds`, `max_calls_per_round`, and `max_images_per_reply`).
+
+After `sizing.max_tool_rounds` rounds, or once the turn's tool results leave less than `TOOL_RESULT_MIN_CHARS` inside
 `Sizing.tool_turn_chars` (24,000 with the window unknown, otherwise sized to it,
 [chat.md](chat.md) § Sizing to the window), `_execute` appends a wrap-up notice naming which
 limit was reached to the trailing `tool` message — keeping strict `assistant → tool → assistant`
@@ -80,18 +86,19 @@ round already wrote an answer alongside a tool call, the turn ends cleanly with 
 A model that asks for tools again — or emits only leaked tags — and writes nothing ends with
 `error_kind="tools"` (naming the limit only when `wrapup_notified` is true).
 
-In one round, calls past `MAX_CALLS_PER_ROUND` (5) are answered with an error saying they
-did not run, never dropped, since a request must answer every call it carries. Inside
+In one round, calls past `sizing.max_calls_per_round` are answered with an error saying they
+did not run, never dropped, since a request must answer every call it carries; `result_cap`
+shares remaining turn characters across `min(calls, sizing.max_calls_per_round)`. Inside
 `_run_tools`, each call also checks the turn's remaining character budget and stops running
 further calls once less than `TOOL_RESULT_MIN_CHARS` remains, so `TOOL_RESULT_MIN_CHARS`
-times a round's calls never passes `Sizing.tool_turn_chars`. Images keep `VIEW_PER_REPLY`
-(8) across the turn, and before each round `images_fitting_window` compares the grown
-request (reserving at most `IMAGE_WINDOW_OUTPUT_RESERVE_MAX`, 4,000 tokens, of `max_tokens`)
-against `USABLE_WINDOW_SHARE` (85%) of a known context window to lower the images still
-allowed to what fits (`ToolCtx.images_window_capped` tells `view_images` to explain the
-context-window cap honestly rather than blaming `VIEW_PER_REPLY`). A round cut off at Max
-tokens (`finish_reason: "length"`) ends the turn even with calls in it: their arguments may
-be cut too.
+times a round's calls never passes `Sizing.tool_turn_chars`. Images keep
+`sizing.max_images_per_reply` across the turn, and before each round `images_fitting_window`
+compares the grown request (reserving at most `IMAGE_WINDOW_OUTPUT_RESERVE_MAX`, 4,000 tokens,
+of `max_tokens`) against `USABLE_WINDOW_SHARE` (85%) of a known context window to lower the
+images still allowed to what fits (`ToolCtx.images_window_capped` tells `view_images` to
+explain the context-window cap honestly rather than blaming `max_images_per_reply`). A round
+cut off at Max tokens (`finish_reason: "length"`) ends the turn even with calls in it: their
+arguments may be cut too.
 
 **Stream leak guard (`tool_leak_guard.py`).** Every round wraps `on_text` in a fresh
 `ToolCallLeakFilter`, which holds back and drops leaked `<tool_call>`, `<|tool_call>`, and
@@ -175,7 +182,8 @@ answering every call, a bad call as an error row, the budget stopping between ro
 pre-round `images_fitting_window` capping (including the 4,000-token output-reserve cap),
 stream leak-guard filtering on round 0 and wrap-up rounds, warning logs on stripped leaks,
 estimated usage counting pre-strip characters, raw-tag error wording when no tools were
-offered, `_history` cleaning stored leaked rows, a reply withheld once a tool's category is
+offered, `_history` cleaning stored leaked rows, local vs. billed default loop limits (12/10 vs. 4/5)
+and custom `ThresholdSettings` loop limits, a reply withheld once a tool's category is
 off, a Stop and a late listener in the second round, a Stop during a round's usage commit
 recording it once, and an empty answer after a tool round.
 

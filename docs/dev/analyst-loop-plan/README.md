@@ -276,7 +276,7 @@ updated `ChatMarkdown.tsx` to gate `[[image:N]]`/`[[filter:N]]` chips on `refsCe
 Step 4: `[Tools used: ...]` matches `scripts/analyst_trials.py::DIGEST_ECHO_RE` directly, so
 Step 4's trial re-run exercises Steps 2–3 together (`go-on` no-repeat + no-digest-echo checks).
 
-### [ ] Step 4 — Loop limits as settings
+### [x] Step 4 — Loop limits as settings
 
 1. Six `ThresholdSettings` columns, bounds 1 to 10,000: `analyst_local_max_tool_rounds` (12),
    `analyst_local_max_calls_per_round` (10), `analyst_local_max_images_per_reply` (16), and
@@ -295,6 +295,24 @@ Step 4's trial re-run exercises Steps 2–3 together (`go-on` no-repeat + no-dig
 **Safeguard:** billed defaults do not change.
 
 **Done when** `go-on` passes on the local models and no older conversation got worse.
+
+*Completed 2026-12-23* on `feat/analyst-step-4-loop-limits`: added migration `c4e8a2f1b9d6`
+(six `ThresholdSettings` integer columns, bounds `1..10,000`, local `12/10/16` vs. billed
+`4/5/8`), `analyst_context.resolve_loop_limits`, per-send `Sizing` loop limits and
+`ContextManifest` reporting (`max_tool_rounds`, `max_calls_per_round`,
+`max_images_per_reply`), dynamic per-send `view_images` schema (`tool_specs(..., max_images=)`)
+and Pydantic validation-context `ViewImagesArgs` (one call uses up to all remaining images;
+omitted `limit` defaults to `min(4, max_images)`; upfront context reservation capped at
+`VIEW_RESERVE_MAX_IMAGES = 8`), `compare_snapshot` changed-file examples gated on
+`file_names`, **Settings → Analyst → Tool loop limits** (`ToolLoopLimits` two rows × three
+fields with live character/token cap readouts invalidating `["chat-preview"]`), and
+`ContextDialog` loop-limit readouts. Steps 2–4 trial sweep recorded in
+`docs/dev/analyst/trial-runs.md` (Qwen 4 35B-A3B Q8 `35/38` with `33/33` existing and `2/5`
+new; Gemma 4 12B `28/38` with `28/33` existing; Gemini 2.5 Flash `31/38` with `31/33`
+existing; `0/120` leaked replies across all three models; note that all three models
+occasionally echoed `[Tools used: ...]` from assistant history turns). Next is Step 4b
+(move image filter/ordering helpers out of `backend/routers/images.py` into a new
+image_filters service module with an import-guard test).
 
 ### [ ] Step 4b — Image filters into a service
 

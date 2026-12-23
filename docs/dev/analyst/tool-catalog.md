@@ -78,7 +78,8 @@ numbering live in [refs.md](refs.md), content-group storage and algorithms in
   privacy in case privacy narrowed since `count_images` numbered it. With no scope it
   samples the whole dataset, matching `sample_captions`. A sample page is sliced at
   `limit`; past the reply's allowance (`VIEW_PER_REPLY`, or what the window holds) it shows only the page's first
-  images so a follow-up call can still request the next page. The rest is in
+  images so a follow-up call can still request the next page; `limit` may be up to the
+  reply's `max_images_per_reply` (default 4 when omitted). The rest is in
   [images.md](images.md) § view_images.
 - **`count_images` is how a reply links to a set of images.** It numbers the resolved
   filter via `analyst_refs.number_filter`, and the reply's `[[filter:N]]` becomes a live
@@ -180,7 +181,9 @@ its own privacy category so with Numbers alone it still answers with counts:
 - **`compare_snapshot` defaults to a live diff (`diff_version_to_live`)**, working for both
   the latest snapshot and older snapshots against live findings and DB image state without
   re-hashing files on disk. Passing `other_version_id` compares two snapshots via
-  `diff_versions`. Example file names are sorted because the diff builds them from sets.
+  `diff_versions`. Example file names (`added`, `removed`, and `changed` with their sorted
+  changed column names) are sorted because the diff builds them from sets; `added` and
+  `changed` live images get `[[image:N]]` numbers only while `file_names` is on.
 - **`get_image` needs only `numbers`; every other detail is an item in its own category**,
   so with Numbers alone it still answers with the number, size, and scores and reports what
   was withheld. A subfolder is part of an image's path, so it goes under `file_names` (the

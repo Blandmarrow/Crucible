@@ -33,7 +33,7 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, ValidationInfo, model_validator
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -45,6 +45,7 @@ from backend.services import analyst_refs, health_service, version_service
 from backend.services.analyst_breakdown import VIEWS as _VIEWS
 from backend.services.analyst_images import VIEW_PER_CALL, VIEW_PER_REPLY
 from backend.services.analyst_context import (
+    TOOL_LOOP_LIMIT_MAX,
     ContextItem,
     ImageItem,
     ToolRender,
@@ -81,12 +82,13 @@ class ToolCtx:
     """What a handler knows besides its arguments: the chat's privacy, which is for what a
     tool may *query* by (its output goes through the filter whatever the handler does),
     and the chat, whose numbers a tool gives images and filters (`analyst_refs`).
-    `images_left` is how many more images this reply may be shown (`VIEW_PER_REPLY`, batch
-    F3, or less when the model's context window is tight); only `view_images` reads it."""
+    `images_left` is how many more images this reply may be shown (`max_images_per_reply`,
+    or less when the model's context window is tight); only `view_images` reads it."""
     privacy: dict
     chat_id: str
     images_left: int = 0
     images_window_capped: bool = False
+    max_images_per_reply: int = VIEW_PER_REPLY
 
 
 # (db, dataset, validated args, the call's context).
@@ -1025,26 +1027,35 @@ async def _get_image(db: AsyncSession, ds: Dataset, args: GetImageArgs, ctx: Too
 
 class ViewImagesArgs(_Args):
     images: list[Annotated[int, Field(ge=1, le=IMAGE_NUMBER_MAX)]] | None = Field(
-        default=None, min_length=1, max_length=VIEW_PER_CALL)
+        default=None, min_length=1, max_length=TOOL_LOOP_LIMIT_MAX)
     filter_number: int | None = Field(default=None, ge=1, le=IMAGE_NUMBER_MAX)
     finding_id: str | None = Field(default=None, min_length=1, max_length=64)
-    limit: int = Field(default=VIEW_PER_CALL, ge=1, le=VIEW_PER_CALL)
+    limit: int | None = Field(default=None, ge=1, le=TOOL_LOOP_LIMIT_MAX)
     page: int = Field(default=1, ge=1, le=PAGES_MAX)
 
     @model_validator(mode="after")
-    def _one_scope(self):
+    def _one_scope(self, info: ValidationInfo):
         given = [k for k in ("images", "filter_number", "finding_id") if getattr(self, k) is not None]
         if len(given) > 1:
             raise ValueError("give one of images, filter_number and finding_id, or none for the whole dataset")
+        cap = (info.context or {}).get("max_images", VIEW_PER_REPLY)
+        if self.images is not None and len(self.images) > cap:
+            raise ValueError(f"images: list should have at most {cap} item{'s' if cap != 1 else ''}")
+        if self.limit is not None and self.limit > cap:
+            raise ValueError(f"limit: input should be less than or equal to {cap}")
+        if self.limit is None:
+            self.limit = min(VIEW_PER_CALL, cap)
         return self
 
 
 async def _view_images(db: AsyncSession, ds: Dataset, args: ViewImagesArgs, ctx: ToolCtx) -> Outcome:
-    """Images for the model to look at (batch F3, ruling 6): the ones it names by number,
-    or a page of a fixed sample of a filter's, a finding's or the whole dataset's. The
-    result names each image; the pixels are `ImageItem`s, which `render_tool_result` lets
-    through only while every image gate is open, and the loop sends after the results."""
-    left = min(VIEW_PER_CALL, ctx.images_left)
+    """Images for the model to look at (batch F3, ruling 6; Decision 25 Step 4): the ones
+    it names by number, or a page of a fixed sample of a filter's, a finding's or the whole
+    dataset's. One call may use all images remaining in the reply's budget. The result names
+    each image; the pixels are `ImageItem`s, which `render_tool_result` lets through only
+    while every image gate is open, and the loop sends after the results."""
+    left = ctx.images_left
+    max_imgs = ctx.max_images_per_reply
     if left <= 0:
         if ctx.images_window_capped:
             return _fail(
@@ -1052,8 +1063,11 @@ async def _view_images(db: AsyncSession, ds: Dataset, args: ViewImagesArgs, ctx:
                 "Answer from what you have; to view more images, raise the model's context "
                 "window, lower Max tokens, or start a new chat."
             )
-        return _fail(f"This reply has already been shown {VIEW_PER_REPLY} images, the most one reply may see. "
-                     "Answer from what you saw; the user can ask you to look at more in their next message.")
+        return _fail(
+            f"This reply has already been shown {max_imgs} image{'s' if max_imgs != 1 else ''}, "
+            "the most one reply may see. "
+            "Answer from what you saw; the user can ask you to look at more in their next message."
+        )
     items: list = []
     if args.images is not None:
         wanted = list(dict.fromkeys(args.images))
@@ -1088,6 +1102,7 @@ async def _view_images(db: AsyncSession, ds: Dataset, args: ViewImagesArgs, ctx:
                 return _fail(refusal)
             spec = FilterSpec(**stored)
             scope = f"[[filter:{args.filter_number}]]"
+        assert args.limit is not None
         got = await _sample_page(db, ds, spec, scope, args.limit, args.page)
         if isinstance(got, Outcome):
             return got
@@ -1105,7 +1120,7 @@ async def _view_images(db: AsyncSession, ds: Dataset, args: ViewImagesArgs, ctx:
                 lead += f" This page has {len(got.ids)}, but only {left} more fit in the model's context window."
             else:
                 lead += (f" This page has {len(got.ids)}, but this reply may be shown only {left} more "
-                         f"(at most {VIEW_PER_REPLY} in one reply).")
+                         f"(at most {max_imgs} in one reply).")
     items.insert(0, ContextItem(
         "numbers", f"{lead} They follow in the next message, each after its number.", own=True))
     for n, image_id, filename in shown:
@@ -1115,7 +1130,7 @@ async def _view_images(db: AsyncSession, ds: Dataset, args: ViewImagesArgs, ctx:
         why_cap = (
             "no more fit in the model's context window"
             if ctx.images_window_capped
-            else f"past the most one reply may see ({VIEW_PER_REPLY})"
+            else f"past the most one reply may see ({max_imgs})"
         )
         items.append(ContextItem("numbers", "Not shown: " + ", ".join(f"[[image:{n}]]" for n in held_ns)
                                  + f", {why_cap}.", own=True))
@@ -1173,10 +1188,15 @@ async def _append_diff_details(
     # Sorted: the diff builds these from sets, whose order changes between runs.
     added = sorted(diff["added"], key=lambda r: r.get("filename") or "")[:DIFF_EXAMPLES]
     removed = sorted(diff["removed"], key=lambda r: r.get("filename") or "")[:DIFF_EXAMPLES]
-    # An added image still in the dataset gets a number; a removed one has no row to name.
+    modified = sorted(diff["modified"], key=lambda r: r.get("filename") or "")[:DIFF_EXAMPLES]
+    # Added and changed images still in the dataset get numbers; removed ones have no row.
     # Only while file names are shared: otherwise every line is withheld, and a number
     # nobody was shown would only make the next one guessable.
-    ids = [r["image_id"] for r in added if r.get("image_id")] if ctx.privacy.get("file_names") else []
+    ids = (
+        list(dict.fromkeys(r["image_id"] for r in (*added, *modified) if r.get("image_id")))
+        if ctx.privacy.get("file_names")
+        else []
+    )
     live = set((await db.execute(
         select(Image.id).where(Image.id.in_(ids), Image.dataset_id == ds.id))).scalars()) if ids else set()
     numbers = await analyst_refs.number_images(db, ctx.chat_id, [i for i in ids if i in live])
@@ -1186,6 +1206,15 @@ async def _append_diff_details(
                                  prefix=f"added: [[image:{n}]] " if n else "added: "))
     for row in removed:
         items.append(ContextItem("file_names", base_name(row.get("filename") or ""), prefix="removed: "))
+    for row in modified:
+        n = numbers.get(row.get("image_id"))
+        cols = ", ".join(sorted(row.get("changes") or ()))
+        items.append(ContextItem(
+            "file_names",
+            base_name(row.get("filename") or ""),
+            prefix=f"changed: [[image:{n}]] " if n else "changed: ",
+            suffix=f" ({cols})" if cols else "",
+        ))
 
 
 async def _compare_snapshot(db: AsyncSession, ds: Dataset, args: CompareSnapshotArgs, ctx: ToolCtx) -> Outcome:
@@ -1625,6 +1654,31 @@ _FILTER_SCHEMA = _object({
                                        "least typical 25% of that group."},
 })
 
+def _view_images_description(max_images: int) -> str:
+    return (
+        f"Look at images: up to {max_images} in one reply (one call may ask for up to {max_images}). "
+        "Name them by number (images), or give a filter's number (filter_number) or a finding's id "
+        "(finding_id) for a sample of its images (ordered by typicality for content-group filters); "
+        "with none, a sample of the whole dataset. The images follow the result in the next message. "
+        "A sample is the same on every call; a later page with the same limit shows others."
+    )
+
+
+def _view_images_parameters(max_images: int) -> dict:
+    default_limit = min(VIEW_PER_CALL, max_images)
+    return _object({
+        "images": {"type": "array", "items": {"type": "integer", "minimum": 1, "maximum": IMAGE_NUMBER_MAX},
+                   "minItems": 1, "maxItems": max_images,
+                   "description": "Image numbers, as in [[image:N]]."},
+        "filter_number": {"type": "integer", "minimum": 1, "maximum": IMAGE_NUMBER_MAX,
+                          "description": "A filter's number, as in [[filter:N]] from this chat."},
+        "finding_id": {"type": "string", "maxLength": 64, "description": "A finding's id, as in [[finding:id]]."},
+        "limit": {**_LIMIT, "maximum": max_images,
+                  "description": f"How many in a sample (default {default_limit}, max {max_images})."},
+        "page": {**_LIMIT, "maximum": PAGES_MAX, "description": "Which page of a sample (default 1)."},
+    })
+
+
 TOOLS: dict[str, Tool] = {t.name: t for t in (
     # First and argument-free, so the e2e suite's `[[fake:tool]]` (which calls the first
     # tool offered with `{}`) exercises a real tool.
@@ -1688,22 +1742,8 @@ TOOLS: dict[str, Tool] = {t.name: t for t in (
     # category, the provider's Send images, and the model's vision check.
     Tool(
         name="view_images",
-        description=f"Look at images: up to {VIEW_PER_CALL} at a time, {VIEW_PER_REPLY} in one reply. Name them by "
-                    "number (images), or give a filter's number (filter_number) or a finding's id (finding_id) "
-                    "for a sample of its images (ordered by typicality for content-group filters); with none, a "
-                    "sample of the whole dataset. The images follow the result in the next message. A sample is "
-                    "the same on every call; a later page with the same limit shows others.",
-        parameters=_object({
-            "images": {"type": "array", "items": {"type": "integer", "minimum": 1, "maximum": IMAGE_NUMBER_MAX},
-                       "minItems": 1, "maxItems": VIEW_PER_CALL,
-                       "description": "Image numbers, as in [[image:N]]."},
-            "filter_number": {"type": "integer", "minimum": 1, "maximum": IMAGE_NUMBER_MAX,
-                              "description": "A filter's number, as in [[filter:N]] from this chat."},
-            "finding_id": {"type": "string", "maxLength": 64, "description": "A finding's id, as in [[finding:id]]."},
-            "limit": {**_LIMIT, "maximum": VIEW_PER_CALL,
-                      "description": f"How many in a sample (default {VIEW_PER_CALL})."},
-            "page": {**_LIMIT, "maximum": PAGES_MAX, "description": "Which page of a sample (default 1)."},
-        }),
+        description=_view_images_description(VIEW_PER_REPLY),
+        parameters=_view_images_parameters(VIEW_PER_REPLY),
         args=ViewImagesArgs, needs=frozenset({"numbers", "images"}), handler=_view_images, vision=True,
     ),
     Tool(
@@ -1812,10 +1852,22 @@ def offered(privacy: dict[str, bool], vision: bool = False) -> list[Tool]:
     return [t for t in TOOLS.values() if all(privacy.get(c) for c in t.needs) and (vision or not t.vision)]
 
 
-def tool_specs(privacy: dict[str, bool], vision: bool = False) -> list[dict]:
+def tool_specs(privacy: dict[str, bool], vision: bool = False, *, max_images: int | None = None) -> list[dict]:
     """The `tools` a request offers under this privacy. A tool's description and schema
-    are Crucible's own text; nothing about the dataset is in them."""
-    return [t.spec() for t in offered(privacy, vision)]
+    are Crucible's own text; nothing about the dataset is in them. `max_images` sizes
+    `view_images`'s per-send schema without mutating the registry."""
+    cap = max_images if max_images is not None else VIEW_PER_REPLY
+    out: list[dict] = []
+    for t in offered(privacy, vision):
+        if t.name == "view_images":
+            out.append({"type": "function", "function": {
+                "name": t.name,
+                "description": _view_images_description(cap),
+                "parameters": _view_images_parameters(cap),
+            }})
+        else:
+            out.append(t.spec())
+    return out
 
 
 def _validation_message(exc: ValidationError) -> str:
@@ -1830,7 +1882,7 @@ def _validation_message(exc: ValidationError) -> str:
 async def run_tool(
     db: AsyncSession, ds: Dataset, name: str, arguments: str, privacy: dict[str, bool],
     max_chars: int | None = None, *, chat_id: str, vision: bool = False, images_left: int = 0,
-    images_window_capped: bool = False,
+    images_window_capped: bool = False, max_images: int = VIEW_PER_REPLY,
 ) -> ToolRender:
     """Run one tool call and render its result through the privacy filter, at most
     `max_chars` (the send's `Sizing.tool_result_chars`). Never raises for anything the
@@ -1868,14 +1920,14 @@ async def run_tool(
     if not isinstance(raw, dict):
         return render_tool_result(title, [], privacy, error="The arguments must be a JSON object.")
     try:
-        args = tool.args.model_validate(raw)
+        args = tool.args.model_validate(raw, context={"max_images": max_images})
     except ValidationError as exc:
         return render_tool_result(title, [], privacy, error="Invalid arguments: " + _validation_message(exc))
     try:
         outcome = await tool.handler(
             db, ds, args,
             ToolCtx(privacy=privacy, chat_id=chat_id, images_left=images_left,
-                    images_window_capped=images_window_capped),
+                    images_window_capped=images_window_capped, max_images_per_reply=max_images),
         )
     except Exception:  # noqa: BLE001 — the model gets an error, the log gets the detail
         logger.error("Analyst tool %s failed for dataset %s", name, ds.id, exc_info=True)

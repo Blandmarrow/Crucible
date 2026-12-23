@@ -50,10 +50,14 @@ IMAGE_TOKENS = 1000
 # How an image counts in a character estimate (`CHARS_PER_TOKEN` is 4).
 IMAGE_CHARS = IMAGE_TOKENS * 4
 
-# `view_images` (batch F3, ruling 8): at most this many images in one call, and this
-# many through it in one reply, whatever its rounds.
+# `view_images` defaults (batch F3, Decision 25 Step 4): `VIEW_PER_CALL` is the default
+# sample page size when a call omits `limit`, `VIEW_PER_REPLY` is the billed per-reply
+# default, and `VIEW_RESERVE_MAX_IMAGES` caps the upfront context-window reservation so
+# high user-configured image limits never starve chat history. Active per-send caps live
+# on `Sizing` (`ThresholdSettings.analyst_{local,billed}_max_images_per_reply`).
 VIEW_PER_CALL = 4
 VIEW_PER_REPLY = 8
+VIEW_RESERVE_MAX_IMAGES = 8
 
 # What the model is told when an attachment's pixels do not go (ruling 3), by gate.
 NOT_SHOWN = {

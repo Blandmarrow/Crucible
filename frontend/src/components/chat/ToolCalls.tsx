@@ -105,10 +105,18 @@ function describeCall(name: string, raw: string): string {
     }
     case "make_set": {
       const bits: string[] = [];
-      if (typeof a.take === "number" && Number.isFinite(a.take)) {
-        bits.push(`top ${a.take}`);
-      } else if (typeof a.take_percent === "number" && Number.isFinite(a.take_percent)) {
-        bits.push(`top ${a.take_percent}%`);
+      const hasRankBy = Array.isArray(a.rank_by) && a.rank_by.length > 0;
+      const isRandom = a.random === true;
+      const takeStr =
+        typeof a.take === "number" && Number.isFinite(a.take)
+          ? `${a.take}`
+          : typeof a.take_percent === "number" && Number.isFinite(a.take_percent)
+            ? `${a.take_percent}%`
+            : null;
+      if (takeStr !== null) {
+        bits.push(isRandom ? `random ${takeStr}` : hasRankBy ? `top ${takeStr}` : `first ${takeStr}`);
+      } else if (isRandom) {
+        bits.push("random");
       }
       const perMap: Record<string, string> = {
         folder: "folder",
@@ -119,10 +127,8 @@ function describeCall(name: string, raw: string): string {
       if (typeof a.per === "string" && Object.hasOwn(perMap, a.per)) {
         bits.push(`per ${perMap[a.per]}`);
       }
-      if (a.random === true) {
-        bits.push("random");
-      } else if (Array.isArray(a.rank_by) && a.rank_by.length) {
-        const fields = a.rank_by
+      if (!isRandom && hasRankBy) {
+        const fields = (a.rank_by as unknown[])
           .map((t) =>
             t && typeof t === "object" && typeof (t as { field?: unknown }).field === "string"
               ? (t as { field: string }).field.replace(/_score$/, "").replace(/_/g, " ")

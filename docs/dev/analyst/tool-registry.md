@@ -138,9 +138,10 @@ tests are listed in [tool-catalog.md](tool-catalog.md) § Tests):
   (snapshot name and description, branch name, active and paused custom content-group names
   and phrases/excludes, gallery look-for phrase/exclude, dismissal reason, captions, tags,
   file names, subfolder, source names and custom license, label, detection class, and
-  generation prompts), and 42 tool calls (including `scores`, `content_group` filters,
+  generation prompts), and 48 tool calls (including `scores`, `content_group` filters,
   `breakdown(by="content")`, `breakdown(by="look_for")` with yes/no answers, example-only
-  `search_visual`, and `find_near_duplicates` both within-video and `across_videos=True`)
+  `search_visual`, `find_near_duplicates` both within-video and `across_videos=True`, and
+  `make_set` combinations and `per` gates)
   under all 256 combinations of toggles. A tool needing an off category is not offered and refuses to run. One that
   runs sends no disabled category's sentinel, no absolute path, and none of the source URL,
   attribution, or raw metadata sentinels, and its `categories` are all on. With everything

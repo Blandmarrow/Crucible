@@ -16,7 +16,7 @@ finding ids already follow. The tools that hand numbers out are
   `d8f2a6c4e1b9`, Decision 25 Step 6).
 - `backend/services/image_set_service.py`: `create_set`, `get_set`, `get_sets`,
   `get_sets_recursive`, `set_filter`, `rank_subquery`, `spec_query_privacy_categories`,
-  `collect_recipe_specs`, and `describe_set`.
+  `collect_recipe_specs`, `describe_set`, and `describe_set_brief`.
 - `backend/services/analyst_refs.py`: `canonicalize_filter`, `number_images`,
   `number_filter`, `peek_filter`, `resolve_image`, `resolve_filter`, `resolve_images`,
   `issued_image_numbers`, `number_of`, `describe_filter`, `describe_filter_for_db`,
@@ -130,7 +130,13 @@ turns into a warning chip naming it as gone when its chat is deleted.
 chat's phrases when `identity` is off), while `describe_filter_for_db` renders full names
 for user chips and action cards. Example image numbers in a set's recipe are shown only
 when the reading chat owns that set (`chat_id`); another chat or the gallery chip says
-"like 1 example image" instead, decided per set for nested recipes.
+"like 1 example image" instead, decided per set for nested recipes. Nested `image_set`
+recipes stop expanding at `MAX_SET_DESCRIBE_DEPTH = 2` (falling back to
+`image_set_service.describe_set_brief`, `"a fixed set of N images"`), top-level
+descriptions cap at `MAX_FILTER_LABEL_CHARS = 500` characters, and both
+`describe_filter_for_privacy` (single preloaded name lookup + memoized recursion) and
+`attached_filter_categories` (shared `visited` set over `get_sets_recursive`) traverse
+repeated set DAGs in linear time rather than exponentially.
 
 ## For an action
 

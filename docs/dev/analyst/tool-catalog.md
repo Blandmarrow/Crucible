@@ -132,30 +132,43 @@ Added in Decision 25 Step 8 (`backend/services/make_set_service.py`,
   `none_of` (NOT), up to 20 filter numbers each, evaluated as
   `((∩ all_of) ∩ (∪ any_of)) \ (∪ none_of)` (or over the whole dataset when both `all_of`
   and `any_of` are omitted). When the request is a pure `all_of` (no `any_of`, `none_of`,
-  ranking, shuffling, or slicing) and folding `_merge_filters` across all specs succeeds,
-  `_make_set` returns a **live gallery filter** instead of creating a fixed `ChatImageSet`.
-  When `all_of` has ≥ 2 filters and returns 0 matches, it emits a hint suggesting `any_of`
-  for mutually exclusive filters (such as two subfolders).
+  ranking, shuffling, or slicing), detection-`EXISTS` keys (`detection_label_exact`,
+  `detection_score_min`/`max`/`null`) do not come from multiple source filters with
+  different constraints, and folding `_merge_filters` across all specs succeeds (including
+  refusing conflicting effective `look_for_answer` `"yes"` vs. `"no"` on the same
+  `look_for_run`), `_make_set` returns a **live gallery filter** instead of creating a fixed
+  `ChatImageSet`. When `all_of` has ≥ 2 filters and returns 0 matches, it emits a hint
+  suggesting `any_of` for mutually exclusive filters (such as two subfolders).
 - **Look-for `"not"` safeguard:** in `none_of`, a filter with `look_for_run` keeps only
   images that answered the opposite (`"no"` when excluding `"yes"`, `"yes"` when excluding
   `"no"`), excluding and counting images whose `LookForResult.answer` is `NULL`, `"failed"`,
   or absent (order-independent across multiple `none_of` runs, and scoped to any extra keys
-  carried alongside `look_for_run`). Passing a `look_for_answer="no"` filter into `none_of`
-  also emits a note clarifying that excluding `"no"` keeps `"yes"`, and to put `noes`
-  filters in `all_of` or `yeses` filters in `none_of`.
+  carried alongside `look_for_run`). An excluded `image_set` whose recipe references
+  `look_for_run` (directly or transitively via `get_sets_recursive` and
+  `collect_recipe_specs`, including `make_set`, `visual_search`, and `near_duplicates`
+  scoped by a look-for filter) takes the same safeguard so unanswered images never leak
+  through. Passing a `look_for_answer="no"` filter into `none_of` also emits a note
+  clarifying that excluding `"no"` keeps `"yes"`, and to put `noes` filters in `all_of` or
+  `yeses` filters in `none_of`.
 - **Ranking and shuffling:** optional `rank_by` takes 1–3 `{field, direction}` entries over
   `SCORE_FIELDS` (`desc` default, `asc` lowest first), drops and counts images missing any
   requested score, averages midrank percentiles in `[0, 1]` across terms (ties share their
-  midrank, `images.rowid` tie-breaks), and warns when `"aesthetic_score"` spans multiple
-  `Image.aesthetic_model`s. Mutually exclusive `random=true` shuffles deterministically via
-  SHA-1 seeded on `(chat_id, canonical_recipe)`. Without either, narrowing a single
-  `image_set` or `content_group` preserves its source rank; otherwise `images.rowid ASC`.
+  midrank and break on the raw score values in `rank_by` order first, then `images.rowid`),
+  and warns when `"aesthetic_score"` spans multiple `Image.aesthetic_model`s. Mutually
+  exclusive `random=true` shuffles deterministically via SHA-1 seeded on
+  `(chat_id, canonical_recipe)`. Without either, source rank is preserved whenever positive
+  filters (`all_of` and `any_of`) carry one unique `image_set` or `content_group` (falling
+  back to `images.rowid ASC` for any unranked members); otherwise `images.rowid ASC`. The
+  chosen `order_note` is always included in the reply whenever `rank_by`, `random`, `take`,
+  or `take_percent` is given.
 - **Slicing and `per` grouping:** optional `take` (count `1..100,000`) or `take_percent`
   (`>0..100`, nearest whole number half-up, at least 1 per non-empty group), optionally
   scoped `per` `"folder"`, `"video"`, `"label"`, or `"content_group"`. Overlapping groups
   (`label`, Independent `content_group`) take each group's top slice independently and
-  deduplicate keeping each image's best overall rank; images without a video, label, or
-  active content group are left out and counted (top-level `""` is its own folder).
+  deduplicate keeping each image's best overall rank—reporting `"top N from each …"` and
+  emitting an explicit note whenever overlapping memberships put any group over the slice
+  cap. Images without a video, label, or active content group are left out and counted
+  (top-level `""` is its own folder).
 - **Privacy and persistence:** every input filter passes `_load_stored_filter`;
   `per="folder"`/`"video"` require `file_names`, `per="label"` requires `tags`, and
   `per="content_group"` requires only `numbers` (no group names emitted). Non-empty results

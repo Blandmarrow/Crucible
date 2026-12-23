@@ -25,6 +25,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import hashlib
+import json
 import math
 
 from sqlalchemy import literal_column, select
@@ -34,6 +35,7 @@ from backend.models import Image, ImageLabel, LookForResult, LookForRun
 from backend.models.chat import ChatImageSet, ChatImageSetMember
 from backend.models.content_groups import ContentGroup, ContentGroupMember, ContentGrouping
 from backend.schemas.image import ImageFilterParams
+from backend.services import image_set_service
 from backend.services.image_filters import _apply_image_filters
 from backend.utils import chunked
 
@@ -64,6 +66,7 @@ class MakeSetResult:
     missing_score_fields: tuple[tuple[str, int], ...] = ()
     dropped_ungrouped: int = 0
     group_count: int = 0
+    over_cap_groups: int = 0
     mixed_aesthetic_models: tuple[str, ...] = ()
     order_note: str = "dataset order"
     error: str | None = None
@@ -119,6 +122,53 @@ def _shuffle_key(seed: str, image_id: str) -> str:
     return hashlib.sha1(f"{seed}:{image_id}".encode()).hexdigest()
 
 
+def _collect_set_look_for_specs(
+    set_id: str,
+    sets_by_id: dict[str, ChatImageSet],
+) -> list[dict]:
+    """Return every nested recipe spec carrying `look_for_run` reachable from `set_id`."""
+    found: list[dict] = []
+    visited: set[str] = set()
+    stack = [set_id]
+    while stack:
+        sid = stack.pop()
+        if sid in visited:
+            continue
+        visited.add(sid)
+        row = sets_by_id.get(sid)
+        if row is None:
+            continue
+        for sub in image_set_service.collect_recipe_specs(row):
+            if sub.get("look_for_run"):
+                found.append(sub)
+            if sub.get("image_set"):
+                stack.append(str(sub["image_set"]))
+    return found
+
+
+async def _fetch_look_for_answers(
+    db: AsyncSession,
+    dataset_id: str,
+    run_id: str,
+    image_ids: set[str],
+) -> dict[str, str | None]:
+    """Chunk-load `LookForResult.answer` for `image_ids` on `run_id` inside `dataset_id`."""
+    ans_by_id: dict[str, str | None] = {}
+    for chunk in chunked(list(image_ids)):
+        rows = (await db.execute(
+            select(LookForResult.image_id, LookForResult.answer)
+            .join(LookForRun, LookForRun.id == LookForResult.run_id)
+            .where(
+                LookForResult.run_id == run_id,
+                LookForRun.dataset_id == dataset_id,
+                LookForResult.image_id.in_(chunk),
+            )
+        )).all()
+        for iid, ans in rows:
+            ans_by_id[iid] = ans
+    return ans_by_id
+
+
 async def build_make_set(
     db: AsyncSession,
     dataset_id: str,
@@ -166,10 +216,25 @@ async def build_make_set(
             select(Image.id).where(Image.dataset_id == dataset_id)
         )).all())
 
-    # 2. Exclusions (`none_of`): apply plain filters first, then look-for filters with
-    #    order-independent tracking of explicitly matched vs. unanswered exclusions.
-    plain_none = [s for s in none_of_specs if not s.get("look_for_run")]
-    lf_none = [s for s in none_of_specs if s.get("look_for_run")]
+    # 2. Exclusions (`none_of`): apply plain filters first, then look-for filters (direct
+    #    or nested inside an excluded `image_set`'s recipe) with order-independent tracking
+    #    of explicitly matched vs. unanswered exclusions.
+    none_set_ids = {str(s["image_set"]) for s in none_of_specs if s.get("image_set")}
+    none_image_sets = (
+        await image_set_service.get_sets_recursive(db, dataset_id, none_set_ids)
+        if none_set_ids else {}
+    )
+    plain_none: list[dict] = []
+    lf_none: list[tuple[dict, list[dict]]] = []
+    for spec in none_of_specs:
+        nested_lf = (
+            _collect_set_look_for_specs(str(spec["image_set"]), none_image_sets)
+            if spec.get("image_set") else []
+        )
+        if spec.get("look_for_run") or nested_lf:
+            lf_none.append((spec, nested_lf))
+        else:
+            plain_none.append(spec)
 
     for spec in plain_none:
         if not candidates:
@@ -180,33 +245,82 @@ async def build_make_set(
     if lf_none and candidates:
         matched_target_all: set[str] = set()
         unanswered_all: set[str] = set()
-        for spec in lf_none:
-            run_id = str(spec["look_for_run"])
-            target_ans = spec.get("look_for_answer") or "yes"
-            opp_ans = "no" if target_ans == "yes" else "yes"
-            extra_spec = {k: v for k, v in spec.items() if k not in ("look_for_run", "look_for_answer")}
-            in_extra = candidates if not extra_spec else (candidates & await _eval_spec_ids(db, dataset_id, extra_spec))
-            if not in_extra:
+        for spec, nested_lf in lf_none:
+            if not nested_lf:
+                run_id = str(spec["look_for_run"])
+                target_ans = spec.get("look_for_answer") or "yes"
+                opp_ans = "no" if target_ans == "yes" else "yes"
+                extra_spec = {
+                    k: v for k, v in spec.items()
+                    if k not in ("look_for_run", "look_for_answer")
+                }
+                in_extra = (
+                    candidates
+                    if not extra_spec
+                    else (candidates & await _eval_spec_ids(db, dataset_id, extra_spec))
+                )
+                if not in_extra:
+                    continue
+                ans_by_id = await _fetch_look_for_answers(db, dataset_id, run_id, in_extra)
+                for iid in in_extra:
+                    ans = ans_by_id.get(iid)
+                    if ans == target_ans:
+                        matched_target_all.add(iid)
+                    elif ans != opp_ans:
+                        unanswered_all.add(iid)
                 continue
-            ans_by_id: dict[str, str | None] = {}
-            for chunk in chunked(list(in_extra)):
-                rows = (await db.execute(
-                    select(LookForResult.image_id, LookForResult.answer)
-                    .join(LookForRun, LookForRun.id == LookForResult.run_id)
-                    .where(
-                        LookForResult.run_id == run_id,
-                        LookForRun.dataset_id == dataset_id,
-                        LookForResult.image_id.in_(chunk),
-                    )
-                )).all()
-                for iid, ans in rows:
-                    ans_by_id[iid] = ans
-            for iid in in_extra:
-                ans = ans_by_id.get(iid)
-                if ans == target_ans:
-                    matched_target_all.add(iid)
-                elif ans != opp_ans:
-                    unanswered_all.add(iid)
+
+            # `spec` excludes a fixed `image_set` built from one or more look-for runs
+            # (and possibly also carries a top-level `look_for_run`).
+            matched = candidates & await _eval_spec_ids(db, dataset_id, spec)
+            matched_target_all |= matched
+            rem = candidates - matched
+            if not rem:
+                continue
+            if spec.get("look_for_run"):
+                top_run_id = str(spec["look_for_run"])
+                lf_extra = {
+                    k: v for k, v in spec.items()
+                    if k not in ("look_for_run", "look_for_answer")
+                }
+                in_lf = rem if not lf_extra else (rem & await _eval_spec_ids(db, dataset_id, lf_extra))
+                if in_lf:
+                    ans_by_id = await _fetch_look_for_answers(db, dataset_id, top_run_id, in_lf)
+                    for iid in in_lf:
+                        if ans_by_id.get(iid) not in ("yes", "no"):
+                            unanswered_all.add(iid)
+            set_extra = {
+                k: v for k, v in spec.items()
+                if k not in ("image_set", "image_set_part")
+            }
+            in_set = rem if not set_extra else (rem & await _eval_spec_ids(db, dataset_id, set_extra))
+            if not in_set:
+                continue
+            seen_checks: set[tuple[str, str]] = set()
+            for sub_spec in nested_lf:
+                sub_run_id = str(sub_spec["look_for_run"])
+                sub_extra = {
+                    k: v for k, v in sub_spec.items()
+                    if k not in ("look_for_run", "look_for_answer", "image_set", "image_set_part")
+                }
+                check_key = (
+                    sub_run_id,
+                    json.dumps(sub_extra, sort_keys=True, separators=(",", ":")),
+                )
+                if check_key in seen_checks:
+                    continue
+                seen_checks.add(check_key)
+                to_check = (
+                    in_set
+                    if not sub_extra
+                    else (in_set & await _eval_spec_ids(db, dataset_id, sub_extra))
+                )
+                if not to_check:
+                    continue
+                ans_by_id = await _fetch_look_for_answers(db, dataset_id, sub_run_id, to_check)
+                for iid in to_check:
+                    if ans_by_id.get(iid) not in ("yes", "no"):
+                        unanswered_all.add(iid)
         # Images that matched a target answer on any excluded run are excluded for that
         # answer, not counted as unanswered.
         only_unanswered = unanswered_all - matched_target_all
@@ -314,11 +428,25 @@ async def build_make_set(
         ordered = [(iid, None) for iid in shuffled]
         order_note = "random order"
     else:
-        # Preserve source rank when narrowing a single image_set or content_group.
+        # Preserve source rank when positive filters carry exactly one image_set or content_group.
         preserved_ranks: dict[str, int] | None = None
         reverse_rank = False
-        if len(all_of_specs) == 1 and not any_of_specs:
-            sole = all_of_specs[0]
+        positive_specs = [*all_of_specs, *any_of_specs]
+        ranked_sources = [
+            s for s in positive_specs
+            if s.get("image_set") or s.get("content_group")
+        ]
+        unique_rank_keys = {
+            (
+                str(s["image_set"]) if s.get("image_set") else None,
+                str(s["content_group"]) if s.get("content_group") else None,
+                s.get("content_typical") if s.get("content_group") else None,
+            )
+            for s in ranked_sources
+        }
+        if len(unique_rank_keys) == 1:
+            sole = ranked_sources[0]
+            base_order_note = "dataset order"
             if sole.get("image_set"):
                 sid = str(sole["image_set"])
                 preserved_ranks = {}
@@ -334,7 +462,7 @@ async def build_make_set(
                     )).all()
                     for iid, rnk in rrows:
                         preserved_ranks[iid] = int(rnk)
-                order_note = "source set rank"
+                base_order_note = "source set rank"
             elif sole.get("content_group"):
                 gid = str(sole["content_group"])
                 reverse_rank = sole.get("content_typical") == "least"
@@ -352,7 +480,10 @@ async def build_make_set(
                     )).all()
                     for iid, rnk in rrows:
                         preserved_ranks[iid] = int(rnk)
-                order_note = "least typical first" if reverse_rank else "most typical first"
+                base_order_note = "least typical first" if reverse_rank else "most typical first"
+            if preserved_ranks is not None:
+                has_unranked = any(iid not in preserved_ranks for iid in row_by_id)
+                order_note = f"{base_order_note}, then dataset order" if has_unranked else base_order_note
 
         if preserved_ranks is not None:
             def _src_key(iid: str):
@@ -444,6 +575,14 @@ async def build_make_set(
             if iid not in picked or orig_rank < picked[iid][0]:
                 picked[iid] = (orig_rank, score, single_gid)
 
+    over_cap_groups = 0
+    if per in ("label", "content_group"):
+        for gkey in sorted_group_keys:
+            items = by_group[gkey]
+            cap = _slice_count(len(items), take, take_percent)
+            if sum(1 for iid, _score, _orig_rank in items if iid in picked) > cap:
+                over_cap_groups += 1
+
     final_sorted = sorted(picked.items(), key=lambda kv: kv[1][0])
     members = tuple(
         (iid, gid, None, score, rank)
@@ -457,6 +596,7 @@ async def build_make_set(
         missing_score_fields=missing_score_fields,
         dropped_ungrouped=dropped_ungrouped,
         group_count=len(by_group),
+        over_cap_groups=over_cap_groups,
         mixed_aesthetic_models=mixed_aesthetic_models,
         order_note=order_note,
     )

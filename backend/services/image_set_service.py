@@ -32,6 +32,7 @@ __all__ = [
     "collect_recipe_specs",
     "create_set",
     "describe_set",
+    "describe_set_brief",
     "get_set",
     "get_sets",
     "get_sets_recursive",
@@ -283,6 +284,19 @@ def _fmt_example_list(nums: list[int], *, max_items: int = 3) -> str:
     extra = len(nums) - len(shown)
     text = ", ".join(shown)
     return f"{text} (+{extra} more)" if extra > 0 else text
+
+
+def describe_set_brief(set_row: ChatImageSet | None, part: str | None = None) -> str:
+    """Short, non-recursive summary for deeply nested or cyclic `image_set` references."""
+    part_prefix = (
+        "extras from " if part == "extra"
+        else "kept images from " if part == "keep"
+        else ""
+    )
+    if set_row is None:
+        return f"{part_prefix}a deleted image set"
+    n = int(set_row.member_count or 0)
+    return f"{part_prefix}a fixed set of {n} image{'s' if n != 1 else ''}"
 
 
 def describe_set(

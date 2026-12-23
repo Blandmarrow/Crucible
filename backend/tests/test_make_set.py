@@ -1,19 +1,23 @@
 """Tests for Decision 25 Step 8: `make_set` tool, `make_set_service`, recipe rendering,
 Step 5 refusal pointers, and single-copy `_FILTER_SCHEMA` (dropping `sample_captions.filter`).
 """
+import itertools
 import json
+import random
 import re
 
-from sqlalchemy import select
+from sqlalchemy import literal_column, select
 
 from backend.models import (
     Chat,
     ChatImageSet,
+    ChatImageSetMember,
     ChatToolCall,
     ContentGroup,
     ContentGroupMember,
     ContentGrouping,
     Dataset,
+    Detection,
     Image,
     ImageLabel,
     Label,
@@ -21,8 +25,8 @@ from backend.models import (
     LookForRun,
     Video,
 )
-from backend.services import analyst_context, analyst_refs, analyst_tools, image_set_service
-from backend.services.analyst_tools import TOOLS, run_tool
+from backend.services import analyst_context, analyst_refs, analyst_tools, image_set_service, make_set_service
+from backend.services.analyst_tools import TOOLS, _merge_filters, run_tool
 from backend.tests.conftest import API, api_env, png_bytes, run, upload_image
 
 ALL_ON = {c: True for c in (
@@ -220,16 +224,73 @@ def test_make_set_build_a_set_and_percentile_ranking(tmp_path):
             })
             assert not out_pct.error and "2 images in" in out_pct.text  # 5 scored in scene_a * 0.30 = 1.5 -> 2
 
-            # Deterministic `random=True` over dataset universe (no filter lists required).
-            r1 = await _call(env, ds["id"], chat_id, "make_set", {"random": True, "take": 3})
-            r2 = await _call(env, ds["id"], chat_id, "make_set", {"random": True, "take": 3})
+            # Deterministic `random=True` over dataset universe (no filter lists required),
+            # checking actual shuffled member rank order against both `id` and `rowid` order.
+            r1 = await _call(env, ds["id"], chat_id, "make_set", {"random": True, "take": 12})
+            r2 = await _call(env, ds["id"], chat_id, "make_set", {"random": True, "take": 12})
             assert not r1.error and not r2.error
             async with env.Session() as db:
                 s1 = await analyst_refs.resolve_filter(db, chat_id, _first_filter_num(r1.text))
                 s2 = await analyst_refs.resolve_filter(db, chat_id, _first_filter_num(r2.text))
-            ids1 = (await env.client.get(f"{API}/images/ids", params={"dataset_id": ds["id"], "image_set": s1["image_set"]})).json()["ids"]
-            ids2 = (await env.client.get(f"{API}/images/ids", params={"dataset_id": ds["id"], "image_set": s2["image_set"]})).json()["ids"]
-            assert ids1 == ids2 and len(ids1) == 3
+                order1 = (await db.execute(
+                    select(ChatImageSetMember.image_id)
+                    .where(ChatImageSetMember.set_id == s1["image_set"])
+                    .order_by(ChatImageSetMember.rank)
+                )).scalars().all()
+                order2 = (await db.execute(
+                    select(ChatImageSetMember.image_id)
+                    .where(ChatImageSetMember.set_id == s2["image_set"])
+                    .order_by(ChatImageSetMember.rank)
+                )).scalars().all()
+                rowid_order = (await db.execute(
+                    select(Image.id)
+                    .where(Image.dataset_id == ds["id"])
+                    .order_by(literal_column("images.rowid"))
+                )).scalars().all()
+            assert order1 == order2 and len(order1) == 12
+            assert order1 != sorted(order1)
+            assert order1 != rowid_order
+
+            # Midrank percentile tie handling: 3-way tie on aesthetic_score combined with
+            # distinct blur_score must give all 3 tied images the exact midpoint percentile
+            # (2/3), yielding exact order [tie_a, tie_b, tie_d, tie_c] and composite scores.
+            tie_specs = [
+                ("tie_a.png", 5.0, 100.0),
+                ("tie_b.png", 5.0, 90.0),
+                ("tie_c.png", 5.0, 80.0),
+                ("tie_d.png", 1.0, 200.0),
+            ]
+            tie_ids: dict[str, str] = {}
+            for fname, _aes, _blur in tie_specs:
+                row = await upload_image(env, ds["id"], fname, png_bytes((60, 70, 80)), subfolder="ties")
+                tie_ids[fname] = row["id"]
+            async with env.Session() as db:
+                for fname, aes, blur in tie_specs:
+                    img = await db.get(Image, tie_ids[fname])
+                    img.aesthetic_score = aes
+                    img.blur_score = blur
+                await db.commit()
+            f_ties = _first_filter_num(
+                (await _call(env, ds["id"], chat_id, "count_images", {"filter": {"subfolder": "ties"}})).text
+            )
+            out_ties = await _call(env, ds["id"], chat_id, "make_set", {
+                "all_of": [f_ties],
+                "rank_by": [
+                    {"field": "aesthetic_score", "direction": "desc"},
+                    {"field": "blur_score", "direction": "desc"},
+                ],
+            })
+            assert not out_ties.error
+            async with env.Session() as db:
+                spec_t = await analyst_refs.resolve_filter(db, chat_id, _first_filter_num(out_ties.text))
+                mrows = (await db.execute(
+                    select(ChatImageSetMember.image_id, ChatImageSetMember.score)
+                    .where(ChatImageSetMember.set_id == spec_t["image_set"])
+                    .order_by(ChatImageSetMember.rank)
+                )).all()
+            id_to_name = {v: k for k, v in tie_ids.items()}
+            assert [id_to_name[iid] for iid, _sc in mrows] == ["tie_a.png", "tie_b.png", "tie_d.png", "tie_c.png"]
+            assert [sc for _iid, sc in mrows] == [0.6667, 0.5, 0.5, 0.3333]
 
     run(scenario())
 
@@ -476,5 +537,399 @@ def test_make_set_validation_and_sample_captions_filter_removed(tmp_path):
             for name, args, expect in cases:
                 out = await _call(env, ds["id"], chat_id, name, args)
                 assert out.error and expect in out.text, (name, args, out.text)
+
+    run(scenario())
+
+
+def _mk_detection(image_id: str, label: str, score: float | None) -> Detection:
+    return Detection(
+        image_id=image_id,
+        label=label,
+        score=score,
+        bbox=[0.0, 0.0, 0.5, 0.5],
+        model="m",
+        task="detect",
+    )
+
+
+async def _ordered_member_ids(env, chat_id: str, tool_text: str) -> list[str]:
+    async with env.Session() as db:
+        spec = await analyst_refs.resolve_filter(db, chat_id, _first_filter_num(tool_text))
+        assert spec and "image_set" in spec
+        return list((await db.execute(
+            select(ChatImageSetMember.image_id)
+            .where(ChatImageSetMember.set_id == spec["image_set"])
+            .order_by(ChatImageSetMember.rank)
+        )).scalars().all())
+
+
+def test_make_set_nested_look_for_not_safeguard(tmp_path):
+    """Finding 1: `none_of` over a stored set built from Look For runs (or scoped by one)
+    leaves unanswered images out and counts them identically to direct `none_of`."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("nested-lf-not")
+            ids: list[str] = []
+            for i in range(6):
+                r = await upload_image(
+                    env, ds["id"], f"n{i}.png", png_bytes((i * 30, 50, 70)),
+                    subfolder="sub_a" if i < 4 else "sub_b",
+                )
+                ids.append(r["id"])
+            async with env.Session() as db:
+                r1 = LookForRun(
+                    dataset_id=ds["id"], phrase="one", exclude=None,
+                    model="m", config="c", scope={}, trial_size=0, ordered=False,
+                )
+                r2 = LookForRun(
+                    dataset_id=ds["id"], phrase="two", exclude=None,
+                    model="m", config="c", scope={}, trial_size=0, ordered=False,
+                )
+                db.add_all([r1, r2])
+                await db.flush()
+                for rank, (iid, a1, a2) in enumerate(zip(
+                    ids,
+                    ["yes", "no", "no", None, None, None],
+                    ["no", "yes", "no", None, None, None],
+                )):
+                    db.add(LookForResult(run_id=r1.id, image_id=iid, rank=rank, answer=a1))
+                    db.add(LookForResult(run_id=r2.id, image_id=iid, rank=rank, answer=a2))
+                await db.commit()
+                r1_id, r2_id = r1.id, r2.id
+
+            chat_id = await _make_chat(env, ds["id"])
+            async with env.Session() as db:
+                y1 = await analyst_refs.number_filter(db, chat_id, {"look_for_run": r1_id})
+                y2 = await analyst_refs.number_filter(db, chat_id, {"look_for_run": r2_id})
+                await db.commit()
+
+            direct = await _call(env, ds["id"], chat_id, "make_set", {"none_of": [y1, y2]})
+            assert not direct.error and "1 image in" in direct.text
+            assert "Left out 3 images with no answer on an excluded look-for run" in direct.text
+            assert await _ordered_member_ids(env, chat_id, direct.text) == [ids[2]]
+
+            u = await _call(env, ds["id"], chat_id, "make_set", {"any_of": [y1, y2]})
+            f_u = _first_filter_num(u.text)
+            nested = await _call(env, ds["id"], chat_id, "make_set", {"none_of": [f_u]})
+            assert not nested.error and "1 image in" in nested.text
+            assert "Left out 3 images with no answer on an excluded look-for run" in nested.text
+            assert await _ordered_member_ids(env, chat_id, nested.text) == [ids[2]]
+
+            # Scoped `none_of` (`image_set` + `subfolder="sub_a"`): images outside sub_a
+            # (ids[4], ids[5]) stay in even though unanswered; inside sub_a only ids[3] is left out.
+            u_sub_a = await _call(
+                env, ds["id"], chat_id, "count_images",
+                {"filter_number": f_u, "filter": {"subfolder": "sub_a"}},
+            )
+            scoped = await _call(env, ds["id"], chat_id, "make_set", {"none_of": [_first_filter_num(u_sub_a.text)]})
+            assert not scoped.error and "3 images in" in scoped.text
+            assert "Left out 1 image with no answer on an excluded look-for run" in scoped.text
+            assert set(await _ordered_member_ids(env, chat_id, scoped.text)) == {ids[2], ids[4], ids[5]}
+
+            # Visual-search set scoped by a look-for filter takes the same safeguard path.
+            async with env.Session() as db:
+                vs = await image_set_service.create_set(
+                    db,
+                    chat_id=chat_id,
+                    dataset_id=ds["id"],
+                    kind="visual_search",
+                    recipe={"phrases": ["cat"], "scope_spec": {"look_for_run": r1_id}},
+                    privacy_categories=["numbers"],
+                    members=[(ids[0], None, None, 0.9, 0)],
+                )
+                f_vs = await analyst_refs.number_filter(db, chat_id, {"image_set": vs.id})
+                await db.commit()
+            not_vs = await _call(env, ds["id"], chat_id, "make_set", {"none_of": [f_vs]})
+            assert not not_vs.error and "2 images in" in not_vs.text
+            assert "Left out 3 images with no answer on an excluded look-for run" in not_vs.text
+            assert set(await _ordered_member_ids(env, chat_id, not_vs.text)) == {ids[1], ids[2]}
+
+    run(scenario())
+
+
+def test_make_set_fast_path_look_for_and_detection_semantics(tmp_path):
+    """Findings 2 & 3: yes+no of the same look-for run never collapses into 'no', and
+    combining detection filters from separate sources skips the single-EXISTS fast path."""
+    merged, err = _merge_filters({"look_for_run": "r1"}, {"look_for_run": "r1", "look_for_answer": "no"})
+    assert merged is None and err and "look_for_answer" in err
+    merged_rev, err_rev = _merge_filters({"look_for_run": "r1", "look_for_answer": "no"}, {"look_for_run": "r1"})
+    assert merged_rev is None and err_rev and "look_for_answer" in err_rev
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("fp-semantics")
+            ids: list[str] = []
+            for i in range(6):
+                r = await upload_image(env, ds["id"], f"f{i}.png", png_bytes((i * 25, 30, 50)))
+                ids.append(r["id"])
+            async with env.Session() as db:
+                rr = LookForRun(
+                    dataset_id=ds["id"], phrase="x", exclude=None,
+                    model="m", config="c", scope={}, trial_size=0, ordered=False,
+                )
+                db.add(rr)
+                await db.flush()
+                for rank, (iid, ans) in enumerate(zip(ids, ["yes", "yes", "no", "no", "no", None])):
+                    db.add(LookForResult(run_id=rr.id, image_id=iid, rank=rank, answer=ans))
+                # f0 has cat@0.2 + dog@0.9; f1 has cat@0.9.
+                db.add_all([
+                    _mk_detection(ids[0], "cat", 0.2),
+                    _mk_detection(ids[0], "dog", 0.9),
+                    _mk_detection(ids[1], "cat", 0.9),
+                ])
+                await db.commit()
+                run_id = rr.id
+
+            chat_id = await _make_chat(env, ds["id"])
+            async with env.Session() as db:
+                f_yes = await analyst_refs.number_filter(db, chat_id, {"look_for_run": run_id})
+                f_no = await analyst_refs.number_filter(db, chat_id, {"look_for_run": run_id, "look_for_answer": "no"})
+                await db.commit()
+
+            for order in ([f_yes, f_no], [f_no, f_yes]):
+                out = await _call(env, ds["id"], chat_id, "make_set", {"all_of": order})
+                assert not out.error
+                assert "0 images match" in out.text
+                assert "any_of" in out.text
+
+            f_cat = _first_filter_num((await _call(env, ds["id"], chat_id, "count_images", {"filter": {"detection_class": "cat"}})).text)
+            f_hi = _first_filter_num((await _call(env, ds["id"], chat_id, "count_images", {"filter": {"detection_score_min": 0.8}})).text)
+            # `make_set(all_of=[cat, hi])` intersects the two filters independently -> 2 images (f0 and f1).
+            ms_plain = await _call(env, ds["id"], chat_id, "make_set", {"all_of": [f_cat, f_hi]})
+            ms_take = await _call(env, ds["id"], chat_id, "make_set", {"all_of": [f_cat, f_hi], "take": 100})
+            assert not ms_plain.error and "2 images in" in ms_plain.text
+            assert set(await _ordered_member_ids(env, chat_id, ms_plain.text)) == {ids[0], ids[1]}
+            assert set(await _ordered_member_ids(env, chat_id, ms_take.text)) == {ids[0], ids[1]}
+
+            # `count_images` narrowing still applies both to the *same* detection row -> 1 image (f1).
+            narrowed = await _call(
+                env, ds["id"], chat_id, "count_images",
+                {"filter_number": f_cat, "filter": {"detection_score_min": 0.8}},
+            )
+            assert not narrowed.error and "1 images match" in narrowed.text
+
+    run(scenario())
+
+
+def test_make_set_fast_path_pair_parity(tmp_path):
+    """Fast-path parity matrix: every ordered pair of 34 representative filters returns
+    the exact same image ID set via `make_set(all_of=[x, y])` and `make_set(all_of=[x, y], take=1000)`."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            rnd = random.Random(1)
+            ds_id = (await env.create_dataset("pair-parity"))["id"]
+            ids = [
+                (await upload_image(
+                    env, ds_id, f"p{i}.png", png_bytes((i * 6, 2, 3)),
+                    subfolder=rnd.choice(["a", "a/b", "c"]),
+                ))["id"]
+                for i in range(24)
+            ]
+            async with env.Session() as db:
+                lbls = [Label(name="l1"), Label(name="l2")]
+                db.add_all(lbls)
+                await db.flush()
+                rr = LookForRun(
+                    dataset_id=ds_id, phrase="x", exclude=None,
+                    model="m", config="c", scope={}, trial_size=0, ordered=False,
+                )
+                db.add(rr)
+                await db.flush()
+                for rank, iid in enumerate(ids):
+                    im = await db.get(Image, iid)
+                    im.aesthetic_score = rnd.choice([None, 2.0, 5.0, 8.0])
+                    im.blur_score = rnd.choice([None, 50.0, 150.0, 250.0])
+                    im.caption_text = rnd.choice(["", "a cat sits", "dog"])
+                    im.license = rnd.choice([None, "cc0", "cc-by-4.0"])
+                    im.quality_flags = {"has_watermark": rnd.random() < 0.5}
+                    for lbl in lbls:
+                        if rnd.random() < 0.5:
+                            db.add(ImageLabel(image_id=iid, label_id=lbl.id))
+                    for _ in range(rnd.randint(0, 3)):
+                        db.add(_mk_detection(iid, rnd.choice(["cat", "dog"]), rnd.choice([None, 0.3, 0.6, 0.9])))
+                    db.add(LookForResult(
+                        run_id=rr.id, image_id=iid, rank=rank, answer=rnd.choice(["yes", "no", None])
+                    ))
+                chat = Chat(dataset_id=ds_id, title="pair-parity")
+                db.add(chat)
+                await db.flush()
+                st = await image_set_service.create_set(
+                    db, chat_id=chat.id, dataset_id=ds_id, kind="near_duplicates", recipe={}, privacy_categories=[],
+                    members=[(iid, 0, "keep" if k % 2 else "extra", None, k) for k, iid in enumerate(ids[:12])],
+                )
+                la, lb, run_id, sid, chat_id = lbls[0].id, lbls[1].id, rr.id, st.id, chat.id
+                pool = [
+                    {"captioned": True}, {"captioned": False}, {"subfolder": "a"}, {"subfolder": "c"},
+                    {"search": "cat"}, {"min_score": 4.0}, {"max_score": 6.0}, {"max_score_lt": 8.0},
+                    {"score_is_null": True}, {"score_field": "blur_score", "min_score": 100.0},
+                    {"score_field": "blur_score", "score_is_null": True},
+                    {"score_filters": json.dumps([{"field": "aesthetic_score", "min": 4.0}])},
+                    {"score_filters": json.dumps([{"field": "blur_score", "max": 200.0}])},
+                    {"label_filter": json.dumps([la])}, {"label_filter": json.dumps([la, lb])},
+                    {"label_filter": json.dumps([la, lb]), "label_match": "all"},
+                    {"label_missing": True}, {"label_missing": False},
+                    {"license_filter": json.dumps(["cc0"])}, {"license_missing": True}, {"license_missing": False},
+                    {"quality_flag": "has_watermark"},
+                    {"detection_label_exact": "cat"}, {"detection_label": "do"},
+                    {"detection_score_min": 0.5}, {"detection_score_max": 0.5}, {"detection_score_null": True},
+                    {"detection_count_min": 2}, {"detection_count_max": 1},
+                    {"look_for_run": run_id}, {"look_for_run": run_id, "look_for_answer": "no"},
+                    {"image_set": sid}, {"image_set": sid, "image_set_part": "keep"},
+                    {"image_set": sid, "image_set_part": "extra"},
+                ]
+                ns = [await analyst_refs.number_filter(db, chat_id, p) for p in pool]
+                await db.commit()
+
+            async with env.Session() as db:
+                ds = await db.get(Dataset, ds_id)
+
+                async def _eval_outcome_ids(out_text: str) -> set[str]:
+                    m = re.search(r"\[\[filter:(\d+)\]\]", out_text)
+                    if not m:
+                        assert "0 images match" in out_text, out_text
+                        return set()
+                    spec = await analyst_refs.resolve_filter(db, chat_id, int(m.group(1)))
+                    assert spec is not None
+                    return await make_set_service._eval_spec_ids(db, ds_id, spec)
+
+                mismatches = []
+                for i, j in itertools.combinations(range(len(pool)), 2):
+                    for x, y in ((i, j), (j, i)):
+                        out_fp = await run_tool(
+                            db, ds, "make_set", json.dumps({"all_of": [ns[x], ns[y]]}), ALL_ON, chat_id=chat_id,
+                        )
+                        out_set = await run_tool(
+                            db, ds, "make_set", json.dumps({"all_of": [ns[x], ns[y]], "take": 1000}),
+                            ALL_ON, chat_id=chat_id,
+                        )
+                        assert not out_fp.error and not out_set.error
+                        ids_fp = await _eval_outcome_ids(out_fp.text)
+                        ids_set = await _eval_outcome_ids(out_set.text)
+                        if ids_fp != ids_set:
+                            mismatches.append((pool[x], pool[y], len(ids_fp), len(ids_set)))
+                assert mismatches == [], mismatches
+
+    run(scenario())
+
+
+def test_make_set_preserves_source_rank_and_prints_order_note(tmp_path):
+    """Finding 4: source rank is preserved whenever exactly one positive filter carries
+    an `image_set` or `content_group`, and `order_note` is printed for any `take`/`take_percent`."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("source-rank")
+            ids: list[str] = []
+            for i in range(6):
+                r = await upload_image(
+                    env, ds["id"], f"m{i}.png", png_bytes((i * 25, 40, 60)),
+                    subfolder="a" if i < 4 else "b",
+                )
+                ids.append(r["id"])
+            chat_id = await _make_chat(env, ds["id"])
+            async with env.Session() as db:
+                row = await image_set_service.create_set(
+                    db, chat_id=chat_id, dataset_id=ds["id"], kind="visual_search",
+                    recipe={"phrases": ["cat"]}, privacy_categories=["numbers"],
+                    members=[(ids[k], None, None, 1.0 - j / 10, j) for j, k in enumerate([5, 3, 2, 1, 0, 4])],
+                )
+                cg = ContentGrouping(
+                    dataset_id=ds["id"], mode="custom", strictness="balanced",
+                    k=1, image_total=6, vector_count=6, seconds=0.01,
+                )
+                db.add(cg)
+                await db.flush()
+                grp = ContentGroup(grouping_id=cg.id, index=0, kind="custom", size=6, name="G", category="Custom", terms=[])
+                db.add(grp)
+                await db.flush()
+                for rank, k in enumerate([5, 3, 2, 1, 0, 4]):
+                    db.add(ContentGroupMember(group_id=grp.id, image_id=ids[k], cosine=1.0 - rank / 10, rank=rank))
+                f_vs = await analyst_refs.number_filter(db, chat_id, {"image_set": row.id})
+                f_sub_a = await analyst_refs.number_filter(db, chat_id, {"subfolder": "a"})
+                f_cg_least = await analyst_refs.number_filter(
+                    db, chat_id, {"content_group": grp.id, "content_typical": "least"}
+                )
+                await db.commit()
+
+            # Single set in all_of, set + subfolder in all_of, and single set in any_of all keep source rank.
+            o1 = await _call(env, ds["id"], chat_id, "make_set", {"all_of": [f_vs], "take": 2})
+            assert not o1.error and "source set rank" in o1.text
+            assert await _ordered_member_ids(env, chat_id, o1.text) == [ids[5], ids[3]]
+
+            o2 = await _call(env, ds["id"], chat_id, "make_set", {"all_of": [f_vs, f_sub_a], "take": 2})
+            assert not o2.error and "source set rank" in o2.text
+            assert await _ordered_member_ids(env, chat_id, o2.text) == [ids[3], ids[2]]
+
+            o3 = await _call(env, ds["id"], chat_id, "make_set", {"any_of": [f_vs], "take": 2})
+            assert not o3.error and "source set rank" in o3.text
+            assert await _ordered_member_ids(env, chat_id, o3.text) == [ids[5], ids[3]]
+
+            # Content group with least typical + subfolder keeps reversed rank and prints order_note.
+            o4 = await _call(env, ds["id"], chat_id, "make_set", {"all_of": [f_cg_least, f_sub_a], "take": 2})
+            assert not o4.error and "least typical first" in o4.text
+
+            # Plain dataset-order take prints "dataset order".
+            o5 = await _call(env, ds["id"], chat_id, "make_set", {"all_of": [f_sub_a], "take": 2})
+            assert not o5.error and "dataset order" in o5.text
+
+    run(scenario())
+
+
+def test_make_set_nested_chip_label_capped_and_overlap_note(tmp_path):
+    """Findings 5 & 6: iterative refinement keeps chip/privacy labels bounded and DAG-safe,
+    and overlapping `per='label'` reports honest wording + overlap note."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("growth-and-overlap")
+            ids: list[str] = []
+            for i in range(12):
+                r = await upload_image(env, ds["id"], f"p{i}.png", png_bytes((i * 15, 40, 60)))
+                ids.append(r["id"])
+            async with env.Session() as db:
+                lbl_a, lbl_b = Label(name="A"), Label(name="B")
+                db.add_all([lbl_a, lbl_b])
+                await db.flush()
+                for k in range(6):
+                    db.add(ImageLabel(image_id=ids[k], label_id=lbl_a.id))
+                for k in range(3, 6):
+                    db.add(ImageLabel(image_id=ids[k], label_id=lbl_b.id))
+                await db.commit()
+
+            chat_id = await _make_chat(env, ds["id"])
+            # Finding 6: 6 images carry A, 3..5 also carry B; take=2 per label picks 0,1 (for A) + 3,4 (for B) = 4 images (all carry A).
+            ov = await _call(env, ds["id"], chat_id, "make_set", {"take": 2, "per": "label"})
+            assert not ov.error and "4 images in" in ov.text
+            assert "top 2 from each label" in ov.text
+            assert "up to 2 per label" not in ov.text
+            assert "more than 2 images in the combined set" in ov.text
+
+            # Finding 5: 10-step iterative refine loop keeps every description bounded and fast.
+            o = await _call(env, ds["id"], chat_id, "make_set", {"take": 12})
+            cur_f = _first_filter_num(o.text)
+            for step in range(1, 11):
+                c = await _call(
+                    env, ds["id"], chat_id, "count_images",
+                    {"filter_number": cur_f, "filter": {"search": f"p{step}.png"}},
+                )
+                o = await _call(
+                    env, ds["id"], chat_id, "make_set",
+                    {"all_of": [cur_f], "none_of": [_first_filter_num(c.text)]},
+                )
+                assert not o.error
+                cur_f = _first_filter_num(o.text)
+            async with env.Session() as db:
+                spec = await analyst_refs.resolve_filter(db, chat_id, cur_f)
+                assert spec is not None
+                db_desc = await analyst_refs.describe_filter_for_db(db, ds["id"], spec, chat_id=chat_id)
+                model_desc = await analyst_refs.describe_filter_for_model(db, chat_id, ds["id"], spec, ALL_ON)
+                priv_desc = await analyst_refs.describe_filter_for_privacy(
+                    db, chat_id, ds["id"], spec, _privacy({"numbers"})
+                )
+                cats = await analyst_refs.attached_filter_categories(db, chat_id, ds["id"], spec)
+            assert len(db_desc) <= analyst_refs.MAX_FILTER_LABEL_CHARS
+            assert len(model_desc) <= analyst_refs.MAX_FILTER_LABEL_CHARS
+            assert len(priv_desc) <= analyst_refs.MAX_FILTER_LABEL_CHARS
+            assert "a fixed set of" in db_desc
+            assert "p10.png" not in priv_desc
+            assert {"numbers", "file_names", "captions"} <= cats
 
     run(scenario())

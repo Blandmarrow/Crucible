@@ -437,8 +437,7 @@ def _filter_refusal(spec: ToolFilter | None, privacy: dict) -> str | None:
     if spec is None:
         return None
     # `search` matches captions and file names both, so it needs both shared: a count of
-    # matches would otherwise spell out either one. `sample_captions` needs captions
-    # anyway; `count_images` needs only numbers.
+    # matches would otherwise spell out either one. `count_images` needs only numbers.
     if spec.search is not None and not (privacy.get("file_names") and privacy.get("captions")):
         return ("search matches captions and file names, and this chat does not share both. "
                 "Use the other filters.")
@@ -904,6 +903,13 @@ async def _sample_captions(db: AsyncSession, ds: Dataset, args: SampleCaptionsAr
 _SINGLE_SCORE_KEYS = frozenset({"score_field", "min_score", "max_score", "max_score_lt", "score_is_null"})
 _SINGLE_SCORE_BOUND_KEYS = frozenset({"min_score", "max_score", "max_score_lt"})
 _DETECTION_SCORE_BOUND_KEYS = frozenset({"detection_score_min", "detection_score_max"})
+# Keys that share one EXISTS subquery in `image_filters._apply_image_filters`.
+_DETECTION_EXISTS_KEYS = frozenset({
+    "detection_label_exact",
+    "detection_score_min",
+    "detection_score_max",
+    "detection_score_null",
+})
 # Map internal `FilterSpec` keys back to the `ToolFilter` argument names a model can send.
 _TOOL_FILTER_KEY_NAMES = {
     "label_filter": "labels",
@@ -959,6 +965,21 @@ def _merge_filters(base: dict, added: dict) -> tuple[dict | None, str | None]:
             "Cannot combine filters: conflicting values for 'detection_score_null' and detection score bounds."
             + _MAKE_SET_HINT
         )
+
+    # `canonicalize_filter` drops default `look_for_answer="yes"`, so compare effective
+    # answers whenever both sides name the same look-for run.
+    if (
+        b.get("look_for_run") is not None
+        and a.get("look_for_run") is not None
+        and b["look_for_run"] == a["look_for_run"]
+    ):
+        b_ans = b.get("look_for_answer") or "yes"
+        a_ans = a.get("look_for_answer") or "yes"
+        if b_ans != a_ans:
+            return None, (
+                "Cannot combine filters: conflicting values for 'look_for_answer' (yes vs no)."
+                + _MAKE_SET_HINT
+            )
 
     merged = dict(b)
     for k, v in a.items():
@@ -2332,11 +2353,20 @@ async def _make_set(db: AsyncSession, ds: Dataset, args: MakeSetArgs, ctx: ToolC
     none_specs = [loaded[n] for n in (args.none_of or ())]
 
     # Live-filter fast path: pure `all_of` that fits in one `FilterSpec` returns a live
-    # filter instead of creating a fixed set.
+    # filter instead of creating a fixed set. Skip the fast path when detection-EXISTS
+    # keys (`detection_label_exact` / `detection_score_*`) come from different source
+    # filters, since one `FilterSpec` requires the *same* detection row to satisfy all of
+    # them rather than intersecting the filters independently.
+    det_subsets = {
+        tuple(sorted((k, s[k]) for k in _DETECTION_EXISTS_KEYS if k in s))
+        for s in all_specs
+        if s.keys() & _DETECTION_EXISTS_KEYS
+    }
     if (
         all_specs
         and not any_specs
         and not none_specs
+        and len(det_subsets) <= 1
         and args.rank_by is None
         and not args.random
         and args.take is None
@@ -2475,6 +2505,17 @@ async def _make_set(db: AsyncSession, ds: Dataset, args: MakeSetArgs, ctx: ToolC
                 f"Left out {g} image{'s' if g != 1 else ''} with no {singular}.",
                 own=True,
             ))
+        if res.over_cap_groups > 0 and args.per is not None:
+            singular, plural = _PER_NOUNS[args.per]
+            cap_str = f"{args.take}" if args.take is not None else f"{args.take_percent:g}%"
+            oc = res.over_cap_groups
+            notes.append(ContextItem(
+                "numbers",
+                f"Note: images in multiple {plural} are kept when selected by any {singular}, so "
+                f"{oc} {singular if oc == 1 else plural} {'has' if oc == 1 else 'have'} more than "
+                f"{cap_str} images in the combined set.",
+                own=True,
+            ))
         if len(res.mixed_aesthetic_models) > 1:
             models_text = ", ".join(res.mixed_aesthetic_models)
             notes.append(ContextItem(
@@ -2532,11 +2573,16 @@ async def _make_set(db: AsyncSession, ds: Dataset, args: MakeSetArgs, ctx: ToolC
     if args.per is not None and res.group_count > 0:
         singular, plural = _PER_NOUNS[args.per]
         cap_str = f"{args.take}" if args.take is not None else f"{args.take_percent:g}%"
-        summary_bits.append(
-            f"up to {cap_str} per {singular} across {res.group_count} "
-            f"{singular if res.group_count == 1 else plural}"
-        )
-    if rank_pairs or args.random:
+        group_noun = singular if res.group_count == 1 else plural
+        if args.per in ("label", "content_group"):
+            summary_bits.append(
+                f"top {cap_str} from each {singular} across {res.group_count} {group_noun}"
+            )
+        else:
+            summary_bits.append(
+                f"up to {cap_str} per {singular} across {res.group_count} {group_noun}"
+            )
+    if rank_pairs or args.random or args.take is not None or args.take_percent is not None:
         summary_bits.append(res.order_note)
     detail = f" ({'; '.join(summary_bits)})" if summary_bits else ""
 

@@ -58,7 +58,7 @@ def _mk_img(dataset_id: str, key: str, **kw) -> Image:
 
 
 async def _seed_rich_dataset(env):
-    """Seed one dataset with 8 carefully shaped images covering every filter field.
+    """Seed one dataset with 6 carefully shaped images covering every filter field.
 
     Each image has distinct, non-overlapping combinations so every single field test
     proves exact inclusion AND exclusion (including inclusive vs. exclusive bounds and
@@ -77,7 +77,7 @@ async def _seed_rich_dataset(env):
         db.add(vid)
         await db.flush()
 
-        # 8 images with exact geometry, scores, sizes, captions, licenses, flags, folders.
+        # 6 images with exact geometry, scores, sizes, captions, licenses, flags, folders.
         img_a = _mk_img(
             ds_id, "img_a",
             original_filename="alpha_cat.png",
@@ -610,7 +610,7 @@ def test_all_service_filter_callers_end_to_end(tmp_path):
                 assert any("3 images match" in item.text for item in outcome.items)
 
                 # 5. content_groups_service: _read_filtered_vectors
-                # Filter joins Dataset (license_filter) + subfolder: matches img_a (finite vec) and img_f (no vec).
+                # Filter joins Dataset (license_filter): matches img_a (finite vec) and img_f (no vec).
                 fp = ImageFilterParams(
                     dataset_id=ds_id,
                     license_filter=json.dumps(["CC-BY-4.0"]),

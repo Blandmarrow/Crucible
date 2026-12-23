@@ -654,9 +654,7 @@ async def resolve_filter(
 
 async def _filter_params(ds: Dataset, spec: FilterSpec | None):
     """(`ImageFilterParams`, the spec's set keys) or (None, an error). The filter builder
-    lives in the images router and is imported here, late, on purpose:
-    `feat/m4-rating-port` edits its body, so moving it now would clash. M8 stage 8 (split
-    `images.py`) gives it a service home."""
+    lives in `services/image_filters.py`."""
     from backend.schemas.image import ImageFilterParams
 
     values = spec.model_dump(exclude_none=True) if spec is not None else {}

@@ -60,8 +60,9 @@ numbering live in [refs.md](refs.md), content-group storage and algorithms in
   `label_names`), while the chip names them ([refs.md](refs.md) § The filter's words).
 - **Sampling (`_sample_page`, shared by `sample_captions` and `view_images`):** uses
   `backend/services/image_filters.py`'s `_apply_image_filters` (moved out of `routers/images.py`
-  in Decision 25 Step 4b; kept function-local to stay off the `look_for_service` → `chat_runner`
-  import cycle). A filter the builder refuses becomes a tool error, not a 400.
+  in Decision 25 Step 4b; `image_filters.py` itself keeps its `look_for_service` and
+  `content_groups_service` imports function-local to stay off the `look_for_service` →
+  `chat_runner` import cycle). A filter the builder refuses becomes a tool error, not a 400.
   - When `spec` carries a `content_group`, `_sample_page` orders by
     `content_groups_service.rank_subquery(spec.content_group)` (`asc` = most typical first
     by default, `desc` = least typical first when `content_typical == "least"`, nulls last,

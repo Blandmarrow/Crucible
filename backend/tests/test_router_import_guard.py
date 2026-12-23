@@ -80,6 +80,10 @@ def _find_router_imports_in_source(rel_path: str, source: str) -> set[tuple[str,
             if mod == "backend.routers":
                 for alias in node.names:
                     found.add((rel_path, f"backend.routers.{alias.name}"))
+            elif mod == "backend":
+                for alias in node.names:
+                    if alias.name == "routers":
+                        found.add((rel_path, "backend.routers"))
             else:
                 target = _router_target(mod)
                 if target:
@@ -134,6 +138,21 @@ def test_router_import_guard_catches_seeded_imports_and_stale_allowlist():
         unexpected, stale = _check_router_imports(found, frozenset())
         assert unexpected == {(rel, "backend.routers.images")}
         assert not stale
+
+    pkg_samples = [
+        "from backend import routers\n",
+        "def f():\n    from .. import routers\n",
+        "def f():\n    from backend import routers as r\n",
+    ]
+    for src in pkg_samples:
+        found = _find_router_imports_in_source(rel, src)
+        assert found == {(rel, "backend.routers")}, f"Missed package router import in: {src!r}"
+        unexpected, stale = _check_router_imports(found, frozenset())
+        assert unexpected == {(rel, "backend.routers")}
+        assert not stale
+
+    assert _find_router_imports_in_source(rel, "from backend import models\n") == set()
+    assert _find_router_imports_in_source(rel, "from .. import models\n") == set()
 
     unexpected, stale = _check_router_imports(
         set(), frozenset({(rel, "backend.routers.images")})

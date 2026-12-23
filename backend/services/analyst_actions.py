@@ -284,9 +284,8 @@ class Action:
 
 
 # --- Scope -------------------------------------------------------------------------------
-# The filter builder lives in the images router and is imported late, as
-# `analyst_tools._sample_captions` does: nothing moves out of `images.py` (decision 21's
-# amendment of 2026-11-19).
+# The filter builder lives in `services/image_filters.py` (moved out of `routers/images.py`
+# in Decision 25 Step 4b).
 
 
 def _spec(x: Finding | Scope) -> dict:

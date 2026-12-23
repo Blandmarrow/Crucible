@@ -158,7 +158,7 @@ def _health_counts_stmt(
         else_=None,
     )
     tokens = func.coalesce(Image.caption_token_count, 0)
-    # The same expression `license_missing` filters on (routers/images.py).
+    # The same expression `license_missing` filters on (services/image_filters.py).
     effective_license = func.coalesce(func.nullif(Image.license, ""), dataset_license or "", "")
     cols = [
         func.coalesce(func.sum(case((Image.caption_text == "", 1), else_=0)), 0).label("uncaptioned"),

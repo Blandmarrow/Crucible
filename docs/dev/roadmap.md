@@ -36,15 +36,15 @@ restates its stages.
 
 1. **Build decision 25's analyst loop and image-sets plan** ([decision 25](decisions/25-analyst-tool-limits-and-near-duplicates.md);
    plan: [analyst-loop-plan/README.md](analyst-loop-plan/README.md)), 18 steps, about one
-   session and one PR each. Steps 0–8 are done (`feat/analyst-step-8-make-set` adds
-   `make_set_service.py` and the `make_set` tool with `all_of`/`any_of`/`none_of`, recursive
-   look-for `"not"` safeguard, 1–3 score midrank percentile `rank_by` or `random`,
+   session and one PR each. Steps 0–8 are done (PR #299 on `feat/analyst-step-8-make-set`
+   adds `make_set_service.py` and the `make_set` tool with `all_of`/`any_of`/`none_of`,
+   recursive look-for `"not"` safeguard, 1–3 score midrank percentile `rank_by` or `random`,
    source-rank preservation, `take` / `take_percent`, `per` folder/video/label/content_group,
    live-filter fast path, Step 5 refusal pointers, single-copy `_FILTER_SCHEMA`, bounded
    recipe chips, 256-combo privacy coverage, E2E, and post-fix Step 8 trials: Qwen 4 Q8
    `39/39`, Gemma 4 12B `37/39`, Gemini 2.5 Flash `32/39` full / `33/39` w/ retry; remember
    the Step 5 gallery `search` filename note in the next release notes). **Next is step 9**
-   (branching from `main` once Step 8 merges): "Back to my filters" in the gallery.
+   (branching from `main` once PR #299 merges): "Back to my filters" in the gallery.
 2. **Split `docs/dev/gallery/drag-drop.md`, `docs/dev/analyst/action-kinds.md`,
    `docs/dev/analyst/chat.md`, `docs/dev/analyst/trial-runs.md`,
    `docs/dev/analyst/tool-catalog.md`, or `docs/analyst-context.md` first** when next

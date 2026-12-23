@@ -36,11 +36,11 @@ restates its stages.
 
 1. **Build decision 25's analyst loop and image-sets plan** ([decision 25](decisions/25-analyst-tool-limits-and-near-duplicates.md);
    plan: [analyst-loop-plan/README.md](analyst-loop-plan/README.md)), 18 steps, about one
-   session and one PR each. Steps 0–5 are done (`feat/analyst-step-5-better-filters` adds
-   `ToolFilter.scores`, `count_images(filter_number, filter)` narrowing with conflict and
-   privacy guards, look-for "no" filter numbering, `Image.filename` in `search`, Playwright
-   E2E, and 39-conversation model trials; note the gallery `search` change in the next
-   release notes). **Next is step 6** (branching from `main` once Step 5 merges): set
+   session and one PR each. Steps 0–5 are done (PR #296 on `feat/analyst-step-5-better-filters`
+   adds `ToolFilter.scores`, `count_images(filter_number, filter)` narrowing with conflict,
+   stale-ref, and privacy guards, look-for "no" filter numbering, `Image.filename` in `search`,
+   Playwright E2E, and 39-conversation model trials; note the gallery `search` change in the next
+   release notes). **Next is step 6** (branching from `main` once #296 merges): set
    storage, `image_set`/`image_set_part` filter keys, recipe chips, and `search_visual`
    numbering its full match as a set.
 2. **Split `docs/dev/gallery/drag-drop.md`, `docs/dev/analyst/action-kinds.md`, or

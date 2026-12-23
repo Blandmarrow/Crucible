@@ -244,12 +244,16 @@ are in [tool-catalog.md](tool-catalog.md).
   `analyst_tools.tool_specs(..., max_images=...)` without mutating `TOOLS`, and validated by
   `ViewImagesArgs` via Pydantic validation context; omitting `limit` defaults to
   `min(VIEW_PER_CALL, max_images_per_reply)`). `_execute` counts the images a
-  reply was sent and passes the rest of `sizing.max_images_per_reply` to each call as
-  `ToolCtx.images_left`, lowered to what a known context window still holds
-  (`images_fitting_window`, [tool-loop.md](tool-loop.md) § One turn, several calls). That
-  check reserves `min(max_tokens, 4_000)` (`IMAGE_WINDOW_OUTPUT_RESERVE_MAX`) inside 85% of
-  the window, so a high Max tokens set for reasoning models does not starve image room on
-  32k contexts. A sample page larger than what is left shows its first images and says so; a
+  reply was sent and passes the rest of `sizing.max_images_per_reply` into `_run_tools`,
+  where each call checks `images_fitting_window` against the prompt grown by earlier calls
+  in the same round (`ToolCtx.images_left`, [tool-loop.md](tool-loop.md) § One turn, several
+  calls). That check reserves `min(max_tokens, 4_000)` (`IMAGE_WINDOW_OUTPUT_RESERVE_MAX`)
+  inside 85% of the window, so a high Max tokens set for reasoning models does not starve
+  image room on 32k contexts. Once a reply has viewed more than the 8 upfront-reserved images
+  on a known window, `effective_tool_turn_chars` also holds remaining tool-result text to
+  what the window leaves (updating after each call in a round alongside image room) so extra
+  images and text lookups share the remaining window cleanly. A sample page larger than what
+  is left shows its first images and says so; a
   call with none left is an error asking the model to answer from what it saw (and naming
   context size, Max tokens, or starting a new chat when the window capped it). Both name the
   window instead when that is what lowered the number (`ToolCtx.images_window_capped`).

@@ -222,6 +222,9 @@ Each line links the record that holds the full text.
 - Additional low-friction install channels (Pinokio script, Stability Matrix, Docker);
   Windows portable `.zip` and WPF GUI launcher built in Step 4b
   ([details](roadmap-later.md#low-friction-install-pinokio-script-and-additional-channels)).
+- Measure real prompt token counts when viewing images across our trial models
+  (`IMAGE_TOKENS = 1,000` is currently a fixed estimate), raised by the user on 2026-12-23
+  ([details](roadmap-later.md#measure-real-image-token-counts-across-the-trial-models)).
 
 ## Landed
 

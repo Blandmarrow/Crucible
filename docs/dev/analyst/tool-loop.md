@@ -10,8 +10,8 @@ manifest are [chat.md](chat.md).
 ## Where things live
 
 - `backend/services/chat_runner.py::_execute`: the loop, `_record_round`, `_run_tools`,
-  `_budget_stop`, `images_fitting_window`, `first_token_limit`, `result_cap`, wrap-up notice
-  and single-refusal fallback, and the constants below.
+  `_budget_stop`, `images_fitting_window`, `effective_tool_turn_chars`, `first_token_limit`,
+  `result_cap`, wrap-up notice and single-refusal fallback, and the constants below.
 - `backend/services/tool_leak_guard.py`: `ToolCallLeakFilter` (streaming) and
   `strip_leaked_tool_calls` (history cleanup).
 - `backend/services/analyst_context.py::build_context`: which tools a request offers, the
@@ -88,17 +88,20 @@ A model that asks for tools again — or emits only leaked tags — and writes n
 
 In one round, calls past `sizing.max_calls_per_round` are answered with an error saying they
 did not run, never dropped, since a request must answer every call it carries; `result_cap`
-shares remaining turn characters across `min(calls, sizing.max_calls_per_round)`. Inside
-`_run_tools`, each call also checks the turn's remaining character budget and stops running
-further calls once less than `TOOL_RESULT_MIN_CHARS` remains, so `TOOL_RESULT_MIN_CHARS`
-times a round's calls never passes `Sizing.tool_turn_chars`. Images keep
-`sizing.max_images_per_reply` across the turn, and before each round `images_fitting_window`
-compares the grown request (reserving at most `IMAGE_WINDOW_OUTPUT_RESERVE_MAX`, 4,000 tokens,
-of `max_tokens`) against `USABLE_WINDOW_SHARE` (85%) of a known context window to lower the
-images still allowed to what fits (`ToolCtx.images_window_capped` tells `view_images` to
-explain the context-window cap honestly rather than blaming `max_images_per_reply`). A round
-cut off at Max tokens (`finish_reason: "length"`) ends the turn even with calls in it: their
-arguments may be cut too.
+shares remaining turn characters across `min(calls, sizing.max_calls_per_round)`. Once a
+reply has viewed more than `VIEW_RESERVE_MAX_IMAGES` (8) images on a known context window,
+those extra images were not reserved up front by `build_context` and share the window with
+remaining tool text, so `effective_tool_turn_chars` lowers the turn's text cap to what
+`USABLE_WINDOW_SHARE` (85%) still leaves (reserving at most
+`IMAGE_WINDOW_OUTPUT_RESERVE_MAX`, 4,000 tokens, of `max_tokens`); replies viewing 8 or fewer
+images keep `Sizing.tool_turn_chars` unchanged. Inside `_run_tools`, each call updates both
+the effective turn cap and `images_fitting_window` against the prompt grown by earlier calls
+in the same round (including images just materialized), and stops running further calls once
+less than `TOOL_RESULT_MIN_CHARS` remains, so mixed `view_images` and text calls in one round
+cannot bypass either check (`ToolCtx.images_window_capped` tells `view_images` to explain the
+context-window cap honestly rather than blaming `max_images_per_reply`). A round cut off at
+Max tokens (`finish_reason: "length"`) ends the turn even with calls in it: their arguments
+may be cut too.
 
 **Stream leak guard (`tool_leak_guard.py`).** Every round wraps `on_text` in a fresh
 `ToolCallLeakFilter`, which holds back and drops leaked `<tool_call>`, `<|tool_call>`, and
@@ -181,6 +184,8 @@ wrap-up notice into `view_images`'s user message, the result-size cap, early wra
 `TOOL_RESULT_MIN_CHARS`, the per-call round turn-cap safeguard, the per-round call cap
 answering every call, a bad call as an error row, the budget stopping between rounds,
 pre-round `images_fitting_window` capping (including the 4,000-token output-reserve cap),
+`effective_tool_turn_chars` trimming remaining tool text past 8 viewed images (multi-round,
+mixed image+text calls in one round in both orders, and ≤ 8 images invariance),
 stream leak-guard filtering on round 0 and wrap-up rounds, warning logs on stripped leaks,
 estimated usage counting pre-strip characters, raw-tag error wording when no tools were
 offered, `_history` cleaning stored leaked rows, local vs. billed default loop limits (12/10 vs. 4/5)

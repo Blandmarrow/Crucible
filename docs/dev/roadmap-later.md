@@ -127,3 +127,13 @@ GUI launcher (`Crucible.bat` → `scripts/launcher.ps1`, `scripts/build_portable
   Crucible has broader adoption) or a **Docker** image for Linux/macOS and studio setups.
   If a standalone `.exe` is ever desired, free signing options to look at are SignPath.io
   (for qualifying open-source projects) or a free Microsoft Store MSIX package.
+
+## Measure real image token counts across the trial models
+
+Raised by the user on 2026-12-23 while reviewing Decision 25 Step 4. Crucible currently
+estimates every viewed or attached image at a flat `IMAGE_TOKENS = 1,000`
+(`backend/services/analyst_images.py`, matching `yes_no_call.IMAGE_TOKENS`) at the
+provider's `max_image_px` (default `1024`). Measure actual `tokens_in` deltas reported by
+each model in our trial suite (Qwen 4, Qwen 3.8, Gemma 4, Gemini 2.5 Flash, etc.) across
+1, 4, and 8+ viewed images at common resolutions so we know how closely `1,000` matches
+reality and whether any model family systematically over- or under-shoots the estimate.

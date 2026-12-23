@@ -1264,7 +1264,7 @@ def render_tool_result(
 
 # --- History -----------------------------------------------------------------------
 
-# Cap the one-line tool-call digest added under a past reply in `_history` (Decision 25 Step 3).
+# Cap the one-line tool-call digest prepended to the next user turn in `_history` (Decision 25 Step 3).
 TOOL_DIGEST_MAX_CHARS = 600
 _DIGEST_FILTER_RE = re.compile(r"\[\[filter:(\d{1,7})\]\]")
 _DIGEST_COUNT_RE = re.compile(r"^- (\d+)\s+images?\s+match\s+\[\[filter:(\d{1,7})\]\]\.", re.MULTILINE)

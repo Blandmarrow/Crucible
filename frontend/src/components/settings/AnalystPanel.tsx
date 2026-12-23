@@ -420,8 +420,9 @@ function ToolLoopLimits() {
           <div style={capStyle} data-testid="tool-loop-local-cap">
             Tool-result cap: up to {localTurnChars.toLocaleString()} chars (~
             {Math.round(localTurnChars / CHARS_PER_TOKEN).toLocaleString()} tokens) per reply,{" "}
-            {localResultChars.toLocaleString()} chars per result (24,000 chars when context is
-            unknown) — four full-size results fill a turn whatever the step limit says.
+            {localResultChars.toLocaleString()} chars per result (when the context size is unknown:
+            24,000 chars per reply, 6,000 per result) — four full-size results fill a turn whatever
+            the step limit says.
           </div>
         </div>
 

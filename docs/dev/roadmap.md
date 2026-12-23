@@ -35,7 +35,7 @@ restates its stages.
 ## Next session (updated 2026-12-23, Step 8 ready)
 
 1. **Build decision 25's analyst loop and image-sets plan** ([decision 25](decisions/25-analyst-tool-limits-and-near-duplicates.md);
-   plan: [analyst-loop-plan/README.md](analyst-loop-plan/README.md)), 18 steps, about one
+   plan: [analyst-loop-plan/README.md](analyst-loop-plan/README.md)), 19 steps, about one
    session and one PR each. Steps 0–8 are done (PR #299 on `feat/analyst-step-8-make-set`
    adds `make_set_service.py` and the `make_set` tool with `all_of`/`any_of`/`none_of`,
    recursive look-for `"not"` safeguard, 1–3 score midrank percentile `rank_by` or `random`,

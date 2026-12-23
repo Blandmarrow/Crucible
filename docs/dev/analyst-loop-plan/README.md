@@ -3,7 +3,7 @@
 **Status: transient.** Created on branch `feat/analyst-tool-limits-and-near-dupes` on
 2026-12-22 and re-ordered the same day under
 [decision 25](../decisions/25-analyst-tool-limits-and-near-duplicates.md)'s amendment. The
-rulings live there; this file holds the diagnosis and 18 build steps, each with what it
+rulings live there; this file holds the diagnosis and 19 build steps, each with what it
 needs, its safeguards and what counts as done. When the work is done, move its durable rationale into the `docs/dev/analyst/`
 topic files, `docs/dev/image-filters.md` and the user docs (`docs/analyst-chat.md`,
 `docs/llm-providers.md`), then delete this folder.
@@ -129,7 +129,8 @@ Eight random pairs per band, judged by eye: all 16 at 0.96 and above were near-d
 | 13 | Counts per group | M | 5 |
 | 14 | Ordered browsing | M | 5 |
 | 15 | Re-flag from stored scores | M | |
-| 16 | Threshold suggestions; close the plan | S | 3, 15 |
+| 15b | Faster custom content groups | M, GPU | |
+| 16 | Threshold suggestions; close the plan | S | 3, 15, 15b |
 
 Sizes are estimates: S under about 500 added lines, M up to about 1,200, L up to about 1,800.
 A step whose needs are met may be taken early; step 9 fits any gap.
@@ -666,6 +667,63 @@ set. Reuse `_apply_image_ordering` and `_ALLOWED_SORT_FIELDS`; only `video_order
 
 **Done when** changing the blur threshold marks Health's finding out of date, and one
 confirmed click corrects it.
+
+### [ ] Step 15b — Faster custom content groups
+
+Added on 2026-12-24 by the user's request, after custom groups felt slow on a dataset of
+10,000 images. Not analyst-only: the Gallery and Health dialogs, `search_visual`, look-for
+and `update_content_groups` share this code. Timed that day on a throwaway 10,000-image
+database (Windows, SSD, warm, synthetic vectors, real CLIP weights):
+
+- **CLIP is loaded and unloaded on every run that has phrases.** The load takes about 2.0 s
+  (5.9 s for the first in a process, imports included); encoding 40 phrases on a loaded
+  model takes 58 ms.
+- **Independent mode multiplies the rows.** It came after the 2026-12-20 performance pass,
+  so `bench_scaling.py` never timed it. The rest of a run, without CLIP, in ms:
+
+| Run, `balanced` | Member rows | Read | Maths | Write | Summary | Total |
+|---|---|---|---|---|---|---|
+| 20 groups, Linked | 10,000 | 62 | 33 | 66 | 84 | 259 |
+| 20 groups, Independent | 63,914 | 63 | 60 | 346 | 754 | 1,268 |
+| 100 groups, Independent | 303,603 | 61 | 593 | 1,668 | 3,563 | 6,096 |
+
+The Gallery asks for the same summary when it opens (`include_examples=false`): 0.7 s at 20
+Independent groups and 3.5 s at 100.
+
+1. **Measure first.** Give `bench_scaling.py` an Independent case and a real CLIP load, and
+   record before and after as an addendum to
+   `backend/scripts/scaling_bottlenecks_report.md`.
+2. **Remember encoded phrases** in `backend/ml/clip_text.py`, in memory and bounded, so a run
+   that changes only strictness, examples or which groups are on never loads CLIP.
+3. **Skip the random fill when CLIP is built** (`aesthetic_scorer.build_clip_vit_l14`).
+   open_clip fills the model with random numbers, then loads the real weights over them:
+   about 1.2 s of a 1.7 s build. Without the fill it took 0.5 s, and all 446 tensors and
+   every buffer were identical. Every feature that loads this model gains.
+4. **Count members in one pass** (`content_groups_service._grouping_stats`). Its two queries
+   look up `images` once per member row, twice over: 1,038 and 2,408 ms at 100 groups. Reading
+   the dataset's ids and vector flags once, then counting in Python, took 153 ms for both,
+   with the same counts. A materialized CTE took 126 ms for the first query alone.
+5. **Insert members with a driver-level `executemany`** (`_write_grouping`). Raw `sqlite3`
+   wrote the 100-group rows in 560 ms, so expect a little more through the session.
+
+**Safeguards**
+
+- **The groups must not change.** Members, scores, ranks and counts match the old code on the
+  same vectors, in Linked and Independent mode, and with images deleted, moved or cleared
+  since the grouping.
+- **Key the phrase cache by device.** GPU and CPU vectors (`clip_text_on_cpu`) may differ in
+  the last digits, and so may one phrase encoded in another batch (up to 1.8e-7, measured).
+- **Do not patch torch's random functions for the whole process.** The timing check did, but
+  other threads build models too. Find a way limited to this build, and fail loudly if a
+  weight was not loaded.
+- The delete, the insert and the commit stay one transaction, and CLIP still unloads after use
+  (batch G's ruling 18).
+
+**Measured and left alone:** at 10,000 images `find_near_duplicates` took 0.2 to 0.4 s, and
+`make_set` 0.2 s ranked by three scores.
+
+**Done when** the new benchmark cases show the gain at 10,000 images, a second run with the
+same phrases loads no model, and the before and after groupings are identical.
 
 ### [ ] Step 16 — Threshold suggestions, and closing the plan
 

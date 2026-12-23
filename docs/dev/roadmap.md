@@ -36,7 +36,7 @@ restates its stages.
 
 1. **Build decision 25's analyst loop and image-sets plan** ([decision 25](decisions/25-analyst-tool-limits-and-near-duplicates.md);
    plan: [analyst-loop-plan/README.md](analyst-loop-plan/README.md)), 18 steps, about one
-   session and one PR each. Steps 0–6 are done (`feat/analyst-step-6-image-sets` adds
+   session and one PR each. Steps 0–6 are done (PR #297 on `feat/analyst-step-6-image-sets` adds
    `chat_image_sets` / `chat_image_set_members` in migration `d8f2a6c4e1b9`,
    `image_set_service.py`, `image_set`/`image_set_part` filter keys, transitive
    `_stored_refusal` privacy enforcement, privacy-aware fixed-set recipe chips in chat and

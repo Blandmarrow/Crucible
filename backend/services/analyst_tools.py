@@ -654,9 +654,7 @@ async def resolve_filter(
 
 async def _filter_params(ds: Dataset, spec: FilterSpec | None):
     """(`ImageFilterParams`, the spec's set keys) or (None, an error). The filter builder
-    lives in the images router and is imported here, late, on purpose:
-    `feat/m4-rating-port` edits its body, so moving it now would clash. M8 stage 8 (split
-    `images.py`) gives it a service home."""
+    lives in `services/image_filters.py`."""
     from backend.schemas.image import ImageFilterParams
 
     values = spec.model_dump(exclude_none=True) if spec is not None else {}
@@ -714,8 +712,8 @@ async def _sample_page(
     from fastapi import HTTPException
     from sqlalchemy import literal_column
 
-    from backend.routers.images import _apply_image_filters
     from backend.services import content_groups_service
+    from backend.services.image_filters import _apply_image_filters
 
     params, spec_values = await _filter_params(ds, spec)
     if params is None:
@@ -821,7 +819,7 @@ class CountImagesArgs(_Args):
 async def _count_images(db: AsyncSession, ds: Dataset, args: CountImagesArgs, ctx: ToolCtx) -> Outcome:
     from fastapi import HTTPException
 
-    from backend.routers.images import _apply_image_filters
+    from backend.services.image_filters import _apply_image_filters
 
     refusal = _filter_refusal(args.filter, ctx.privacy)
     if refusal:

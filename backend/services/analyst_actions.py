@@ -284,9 +284,8 @@ class Action:
 
 
 # --- Scope -------------------------------------------------------------------------------
-# The filter builder lives in the images router and is imported late, as
-# `analyst_tools._sample_captions` does: nothing moves out of `images.py` (decision 21's
-# amendment of 2026-11-19).
+# The filter builder lives in `services/image_filters.py` (moved out of `routers/images.py`
+# in Decision 25 Step 4b).
 
 
 def _spec(x: Finding | Scope) -> dict:
@@ -302,7 +301,7 @@ def _params(dataset_id: str, x: Finding | Scope):
 
 
 def _filtered(query, dataset_id: str, f: Finding | Scope):
-    from backend.routers.images import _apply_image_filters
+    from backend.services.image_filters import _apply_image_filters
 
     return _apply_image_filters(query, _params(dataset_id, f))
 
@@ -314,7 +313,7 @@ async def _filter_count(db: AsyncSession, dataset_id: str, f: Finding | Scope) -
 
 
 async def _filter_ids(db: AsyncSession, dataset_id: str, f: Finding | Scope) -> list[str]:
-    from backend.routers.images import _ordered_ids_query
+    from backend.services.image_filters import _ordered_ids_query
 
     if isinstance(f, Scope) and f.kind == "images":
         return list(f.image_ids or [])
@@ -322,9 +321,9 @@ async def _filter_ids(db: AsyncSession, dataset_id: str, f: Finding | Scope) -> 
 
 
 def _cap() -> int:
-    from backend.routers.images import SELECT_ALL_ID_CAP
+    from backend.services import image_filters
 
-    return SELECT_ALL_ID_CAP
+    return image_filters.SELECT_ALL_ID_CAP
 
 
 def _plural(n: int, word: str = "image") -> str:
@@ -2270,7 +2269,7 @@ async def _sample_ids(db: AsyncSession, dataset_id: str, action: Action, s: Scop
     if s.kind == "images":
         return await action.ids(db, dataset_id, s)
     if action.scope_ids is None:
-        from backend.routers.images import _ordered_ids_query
+        from backend.services.image_filters import _ordered_ids_query
 
         q = _ordered_ids_query(_params(dataset_id, action._x(s))).limit(SAMPLE_IDS)
         return list((await db.execute(q)).scalars().all())

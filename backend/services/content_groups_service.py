@@ -1022,7 +1022,7 @@ def _compute_visual_search(
 async def _read_filtered_vectors(db: AsyncSession, filter_params) -> tuple[list[str], list[bytes], int]:
     """Stream `(id, clip_embedding)` for a filtered candidate subset without pinning
     `STATS_SCAN_INDEX` (the filter may join Dataset or use a selective index)."""
-    from backend.routers.images import _apply_image_filters
+    from backend.services.image_filters import _apply_image_filters
 
     q = _apply_image_filters(select(Image.id, Image.clip_embedding), filter_params)
     stream = await db.stream(q.execution_options(yield_per=PAGE_SIZE))

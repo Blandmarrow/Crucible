@@ -316,7 +316,7 @@ turn and removing the literal bracket patterns from `TOOLS_PROMPT`). Next is Ste
 (move image filter/ordering helpers out of `backend/routers/images.py` into a new
 image_filters service module with an import-guard test).
 
-### [ ] Step 4b — Image filters into a service
+### [x] Step 4b — Image filters into a service
 
 Five analyst and content-group services import the gallery's filter code from
 `backend/routers/images.py`, inside functions. Steps 5, 6 and 14 all change or reuse that code,
@@ -377,6 +377,27 @@ If any comparison differs, stop and explain it. Do not update the expected resul
 
 **Done when** all seven pass and their results are in the PR, existing tests changed only in
 imports and patch targets, and the guard fails on a seeded import.
+
+*Completed 2026-12-23* on `refactor/analyst-step-4b-image-filters`: Commit 1 (`db5609d1`)
+filled all 44 `ImageFilterParams` HTTP tests, malformed/unknown `score_filters` branches, a
+new-field coverage guard, and all 9 non-router caller tests in
+`backend/tests/test_image_filters_coverage.py`. Commit 2 (`ce09883f`) extracted
+`_apply_image_filters`, `_apply_image_ordering`, `_ordered_ids_query`, `_page_ids_query`,
+`_ALLOWED_SCORE_FIELDS`, `_ALLOWED_SORT_FIELDS`, `_NULLS_LAST_SORT_FIELDS`, `_ROWID`, and
+`SELECT_ALL_ID_CAP` into `backend/services/image_filters.py` (with lazy `look_for_service`
+and `content_groups_service` imports to stay off the `look_for_service` → `chat_runner`
+cycle, and `SELECT_ALL_ID_CAP` always read through the module), repointed routers, services,
+`bench_scaling.py`, comments, topic docs, M4's roadmap note, and existing test imports/patch
+targets, and added `backend/tests/test_router_import_guard.py` (AST router-import guard +
+11 fresh-process isolated module import tests). Verified 0 SQL/bound-param/400-refusal diffs
+(61 filter shapes, 48 sort queries, 12 refusals), 60/60 identical counts & ordered IDs with
+no slowdown on a copy of `dataset_manager.db`, 5/5 `SELECT_ALL_ID_CAP` patches biting, live
+guard failure on a seeded import, `pytest backend/tests/ -q` (3,438 passed, 17 skipped),
+`npm run build`, `npm run typecheck:e2e`, `npx playwright test` (356 passed), `check_docs.py`,
+and `check_migrations.py`. Note for Step 5: `test_image_filters_coverage.py` checks every
+`ImageFilterParams` field, so any new filter field added in Step 5/6 must join its HTTP cases
+and `TESTED_FILTER_FIELDS`; `backend/services/image_filters.py` is now the single home for
+`search` and filter/ordering edits.
 
 ### [ ] Step 5 — Better filters
 

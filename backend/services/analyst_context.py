@@ -1735,9 +1735,9 @@ async def _filter_attachments(
     replies if privacy tightens). Every earlier turn — including a prior failed turn —
     redacts disabled categories via `describe_filter_for_privacy` so tightening privacy or
     switching to a billed provider never leaks DB-resolved dataset text."""
-    from backend.routers.images import _apply_image_filters
     from backend.schemas.image import ImageFilterParams
     from backend.services import analyst_refs
+    from backend.services.image_filters import _apply_image_filters
 
     with_filter = [m for m in rows if m.role == "user" and m.attached_filter is not None]
     if not with_filter and not draft_filter:

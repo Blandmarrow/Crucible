@@ -387,9 +387,9 @@ def test_batch_reorder_chunks_and_still_rejects_foreign_ids(tmp_path, monkeypatc
 
 
 def test_bulk_filters_cap_the_id_list_with_a_422(tmp_path, monkeypatch):
-    import backend.routers.images as images
+    from backend.services import image_filters
 
-    monkeypatch.setattr(images, "SELECT_ALL_ID_CAP", 4)
+    monkeypatch.setattr(image_filters, "SELECT_ALL_ID_CAP", 4)
 
     async def go():
         async with api_env(tmp_path) as env:

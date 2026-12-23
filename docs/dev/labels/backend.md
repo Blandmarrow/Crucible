@@ -168,7 +168,7 @@ two endpoints would be two idempotency stories.
 
 Validation, in order: 400 on empty `image_ids`; 400 if `add` and `remove` are
 both empty; 400 if `len(image_ids) > SELECT_ALL_ID_CAP` (read off
-`routers/images.py` at request time, so it is the same bound `/images/ids` hands
+`backend/services/image_filters.py` at request time, so it is the same bound `/images/ids` hands
 out and the toolbar can never build a body this refuses); 400 if `add ∩ remove`;
 400 naming any unknown **label** id, because FK enforcement is on in the app and
 an unvalidated bad id would surface as an `IntegrityError` → 500. Unknown

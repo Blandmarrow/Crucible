@@ -75,8 +75,8 @@ Each `Tool` in `TOOLS` has:
   [tool-catalog.md](tool-catalog.md) § `ToolFilter` and sampling), so a wild value is an
   error for the model and never an overflow in SQLite.
   `test_each_schema_names_its_models_fields` checks the schema and the model agree, and
-  that the filter's `score_field` and `quality_flag` enums are the values the images router
-  accepts (`_ALLOWED_SCORE_FIELDS`, `ALLOWED_FLAG_KEYS`).
+  that the filter's `score_field` and `quality_flag` enums are the values
+  `backend/services/image_filters.py` accepts (`_ALLOWED_SCORE_FIELDS`, `ALLOWED_FLAG_KEYS`).
 - **`needs`**, the categories it reads. `offered(privacy, vision)` keeps a tool only while
   all of them are on, and `tool_specs` is what a request offers. That is the first layer;
   the filter is the second. A tool marked **`vision`** (`view_images`) also needs `vision`,

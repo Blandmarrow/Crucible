@@ -79,7 +79,7 @@ export const FILTER_SPEC_KINDS: Record<keyof FilterSpec, Kind> = {
   content_typical: "typical",
 };
 
-/** `utils.ALLOWED_FLAG_KEYS` and `routers/images.py::_ALLOWED_SCORE_FIELDS`: a value
+/** `utils.ALLOWED_FLAG_KEYS` and `services/image_filters.py::_ALLOWED_SCORE_FIELDS`: a value
  *  outside them is a 400 from `GET /images/`, which would leave the gallery reading
  *  "No images found" with the chip still on. Checked here so such a link is refused. */
 export const QUALITY_FLAG_KEYS: readonly string[] = [

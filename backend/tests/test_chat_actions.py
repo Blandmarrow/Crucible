@@ -369,12 +369,12 @@ def test_every_refusal_leaves_the_action_pending(fake_llm, tmp_path, monkeypatch
                 assert any("busy" in x for x in (await _preview(env, chat_id, tid))["refusals"])
 
             # Over the id cap.
-            from backend.routers import images
-            cap = images.SELECT_ALL_ID_CAP
-            monkeypatch.setattr(images, "SELECT_ALL_ID_CAP", 0)
+            from backend.services import image_filters
+            cap = image_filters.SELECT_ALL_ID_CAP
+            monkeypatch.setattr(image_filters, "SELECT_ALL_ID_CAP", 0)
             r = await _confirm(env, chat_id, tid, 1)
             assert r.status_code == 409 and "more than one action can take" in r.json()["detail"]
-            monkeypatch.setattr(images, "SELECT_ALL_ID_CAP", cap)
+            monkeypatch.setattr(image_filters, "SELECT_ALL_ID_CAP", cap)
 
             # Choices: the aesthetic card needs a model from the list, and the technical
             # card takes none.

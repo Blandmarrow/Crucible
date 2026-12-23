@@ -965,7 +965,7 @@ def replay(db_path: Path, stmts: list[tuple[str, tuple]], reps: int,
 
 
 def build_cases(groups: set[str], n: int, ids: list[str], thumb_ids: list[str]) -> list[dict]:
-    from backend.routers.images import _ALLOWED_SORT_FIELDS
+    from backend.services.image_filters import _ALLOWED_SORT_FIELDS
 
     cases: list[dict] = []
     base = {"dataset_id": DATASET_ID}

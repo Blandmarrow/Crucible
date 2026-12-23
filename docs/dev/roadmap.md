@@ -32,20 +32,16 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-23, after PR #294)
+## Next session (updated 2026-12-23, Step 4b ready)
 
 1. **Build decision 25's analyst loop and image-sets plan** ([decision 25](decisions/25-analyst-tool-limits-and-near-duplicates.md);
    plan: [analyst-loop-plan/README.md](analyst-loop-plan/README.md)), 18 steps, about one
-   session and one PR each. Steps 0–4 are on `main`; Step 4 (loop limits as settings: six
-   `ThresholdSettings` columns `1..10,000` with local `12/10/16` vs. billed `4/5/8`,
-   per-send `Sizing` and `view_images` limits with upfront 8-image reserve cap,
-   `compare_snapshot` changed-file examples, Settings → Analyst "Tool loop limits",
-   `ContextDialog` readouts, the Steps 2–4 trial sweep, and the follow-up moving tool
-   digests / reply feedback to the top of the next `user` turn while removing literal
-   bracket patterns from `TOOLS_PROMPT`) merged in PR #294. **Next is
-   step 4b** (branching from `main`): move image filter and ordering
-   helpers out of `backend/routers/images.py` into a new image_filters service module with
-   rigorous before/after tests and an import guard.
+   session and one PR each. Steps 0–4b are done (`refactor/analyst-step-4b-image-filters`
+   moved gallery filter and ordering helpers into `backend/services/image_filters.py` with
+   full before/after HTTP + SQL + real-DB parity tests and `test_router_import_guard.py`).
+   **Next is step 5** (branching from `main` once Step 4b merges): narrow a numbered filter
+   in `count_images`, support several scores in one filter, number look-for "no" answers,
+   make `search` also match `Image.filename`, and run the trials again.
 2. **Split `docs/dev/gallery/drag-drop.md`, `docs/dev/analyst/action-kinds.md`, or
    `docs/dev/analyst/chat.md` first** when next appending to any of them (`pending-splits.md`).
 3. **M7's Stage 3 stays open in Now**: dense features for prompt-free subject masks
@@ -125,6 +121,9 @@ to date. Open rulings go in the decision log as they are made.
   5. Port its doc changes by hand into `main`'s layout: decision 4 (rating keys and old
      snapshots, unaffected; `main`'s next new decision is 17), the rebuilt
      `rating-plan/README.md`, and its ticks onto this file's sections.
+  6. Since Decision 25 Step 4b moved the gallery filter and ordering helpers out of
+     `backend/routers/images.py`, the branch's rating filter and sort now go into
+     `backend/services/image_filters.py`.
 - [ ] The learned head (§3, phases 1+). Needs the port and re-ratings to measure. Not built if
   phase 0 shows an existing scorer already near its ceiling.
 - DINOv3 (§5) stays deferred, the lowest priority. M7's plan supersedes §5, so it is settled

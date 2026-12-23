@@ -17,7 +17,7 @@ import pytest
 from sqlalchemy import text
 
 from backend.models import Image
-from backend.routers.images import _ALLOWED_SCORE_FIELDS, _ALLOWED_SORT_FIELDS
+from backend.services.image_filters import _ALLOWED_SCORE_FIELDS, _ALLOWED_SORT_FIELDS
 from backend.tests.conftest import API, api_env, run
 
 SAME_TIME = datetime(2026, 1, 1, 12, 0, 0)

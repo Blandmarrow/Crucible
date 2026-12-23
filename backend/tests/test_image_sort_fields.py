@@ -203,7 +203,7 @@ def test_every_score_column_is_sortable():
     So: the two sets are deliberately different, and this is the structural guard
     that an eleventh score column is orderable even if it is not filterable.
     """
-    from backend.routers.images import _ALLOWED_SCORE_FIELDS, _ALLOWED_SORT_FIELDS
+    from backend.services.image_filters import _ALLOWED_SCORE_FIELDS, _ALLOWED_SORT_FIELDS
     from backend.utils import score_columns
 
     missing = score_columns(Image) - _ALLOWED_SORT_FIELDS
@@ -264,7 +264,7 @@ def test_every_ui_sort_option_is_on_the_allowlist():
     import re
     from pathlib import Path
 
-    from backend.routers.images import _ALLOWED_SORT_FIELDS
+    from backend.services.image_filters import _ALLOWED_SORT_FIELDS
 
     src = (
         Path(__file__).resolve().parent.parent.parent

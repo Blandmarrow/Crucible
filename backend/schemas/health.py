@@ -13,8 +13,8 @@ from backend.utils import MAX_LABEL_FILTER_IDS
 
 Severity = Literal["error", "warn", "info"]
 
-# The score columns a filter may name: `routers/images.py::_ALLOWED_SCORE_FIELDS`, kept
-# here so schemas can validate them without importing the router at load.
+# The score columns a filter may name: `services/image_filters.py::_ALLOWED_SCORE_FIELDS`, kept
+# here so schemas can validate them without importing the service at load.
 # `test_analyst_tools.py` checks the two sets match.
 SCORE_FIELDS: tuple[str, ...] = (
     "aesthetic_score", "blur_score", "noise_score", "uniformity_score", "watermark_score",

@@ -822,8 +822,8 @@ async def _look_for_lines(
     peeked: dict[str, int] | None = None, ahead: int = 0,
 ) -> tuple[list[str], set[str]]:
     """The look-for runs this chat's actions started (batch G2c), newest first, each with
-    its counts and its yeses as a filter number the chat gives out here, so `add_label` or
-    a tool can name them. Numbered in the build, as a tool numbers a filter: the send
+    its counts and its yeses and noes as filter numbers the chat gives out here, so
+    `add_label` or a tool can name them. Numbered in the build, as a tool numbers a filter: the send
     commits it with the reply; the preview (`assign` False) peeks at the number the send
     would give instead, and writes nothing. `peeked` carries any filter already peeked
     ahead of `_look_for_lines` (an attached `draft_filter`, which `_begin` numbers before

@@ -479,6 +479,44 @@ def _stored_refusal(stored: dict, privacy: dict) -> str | None:
     return None
 
 
+async def _load_stored_filter(
+    db: AsyncSession,
+    dataset_id: str,
+    chat_id: str,
+    filter_number: int,
+    privacy: dict,
+) -> tuple[dict | None, Outcome | None]:
+    """Resolve `[[filter:N]]` for a tool call, enforcing current chat privacy first and
+    then verifying that any referenced content group, look-for run, or source video still
+    exists in `dataset_id`."""
+    stored = await analyst_refs.resolve_filter(db, chat_id, filter_number)
+    if stored is None:
+        return None, _fail(
+            f"This chat has no filter {filter_number}. "
+            "Use a [[filter:N]] number from this chat."
+        )
+    refusal = _stored_refusal(stored, privacy)
+    if refusal:
+        return None, _fail(refusal)
+    missing = await analyst_refs.missing_filter_target(db, dataset_id, stored)
+    if missing == "content_group":
+        return None, _fail(
+            f"[[filter:{filter_number}]] refers to a content group that was replaced by a regroup; "
+            "call breakdown(by='content') to get current filter numbers."
+        )
+    if missing == "look_for_run":
+        return None, _fail(
+            f"[[filter:{filter_number}]] refers to a look-for run that is no longer in this dataset; "
+            "call breakdown(by='look_for') to see current look-for runs."
+        )
+    if missing == "source_video_id":
+        return None, _fail(
+            f"[[filter:{filter_number}]] refers to a video that is no longer in this dataset; "
+            "call breakdown(by='video_frames') to see current videos."
+        )
+    return stored, None
+
+
 async def resolve_filter(
     db: AsyncSession,
     spec: ToolFilter | None,
@@ -579,13 +617,7 @@ async def resolve_filter(
                 "fields directly in filter."
             )
         if dataset_id:
-            live = await db.scalar(
-                select(ContentGroup.id)
-                .join(ContentGrouping, ContentGrouping.id == ContentGroup.grouping_id)
-                .where(ContentGroup.id == str(cg_id), ContentGrouping.dataset_id == dataset_id)
-                .limit(1)
-            )
-            if live is None:
+            if await analyst_refs.missing_filter_target(db, dataset_id, {"content_group": str(cg_id)}) is not None:
                 return None, _fail(
                     f"[[filter:{spec.content_group_filter}]] refers to a content group that was "
                     "replaced by a regroup; call breakdown(by='content') to get current filter numbers."
@@ -803,12 +835,10 @@ async def _sample_captions(db: AsyncSession, ds: Dataset, args: SampleCaptionsAr
         if instead is not None:
             return instead
     elif args.filter_number is not None:
-        stored = await analyst_refs.resolve_filter(db, ctx.chat_id, args.filter_number)
-        if stored is None:
-            return _fail(f"This chat has no filter {args.filter_number}. Use a [[filter:N]] number from this chat.")
-        refusal = _stored_refusal(stored, ctx.privacy)
-        if refusal:
-            return _fail(refusal)
+        stored, instead = await _load_stored_filter(db, ds.id, ctx.chat_id, args.filter_number, ctx.privacy)
+        if instead is not None:
+            return instead
+        assert stored is not None
         spec = FilterSpec(**stored)
         scope = f"[[filter:{args.filter_number}]]"
     elif spec is not None:
@@ -843,6 +873,13 @@ async def _sample_captions(db: AsyncSession, ds: Dataset, args: SampleCaptionsAr
 _SINGLE_SCORE_KEYS = frozenset({"score_field", "min_score", "max_score", "max_score_lt", "score_is_null"})
 _SINGLE_SCORE_BOUND_KEYS = frozenset({"min_score", "max_score", "max_score_lt"})
 _DETECTION_SCORE_BOUND_KEYS = frozenset({"detection_score_min", "detection_score_max"})
+# Map internal `FilterSpec` keys back to the `ToolFilter` argument names a model can send.
+_TOOL_FILTER_KEY_NAMES = {
+    "label_filter": "labels",
+    "detection_label_exact": "detection_class",
+    "license_filter": "licenses",
+    "score_filters": "scores",
+}
 
 
 def _merge_filters(base: dict, added: dict) -> tuple[dict | None, str | None]:
@@ -851,7 +888,8 @@ def _merge_filters(base: dict, added: dict) -> tuple[dict | None, str | None]:
     Disjoint keys merge cleanly and identical values are idempotent. Disjoint-field
     `score_filters` entries combine up to `MAX_SCORE_FILTERS`. Any key with two
     different values (or an implicit vs. explicit `score_field` mismatch, null-vs-bound
-    conflict, or same-field `score_filters` conflict) is refused, naming the key without
+    conflict, missing-vs-list conflict, or same-field `scores` conflict) is refused,
+    naming the `ToolFilter` key (and score column names where applicable) without
     echoing dataset values."""
     b = analyst_refs.canonicalize_filter(base)
     a = analyst_refs.canonicalize_filter(added)
@@ -893,7 +931,7 @@ def _merge_filters(base: dict, added: dict) -> tuple[dict | None, str | None]:
                 b_list = json.loads(merged["score_filters"])
                 a_list = json.loads(v)
             except (TypeError, ValueError):
-                return None, "Cannot combine filters: conflicting values for 'score_filters'."
+                return None, "Cannot combine filters: conflicting values for 'scores'."
             b_by_field: dict[str, list[dict]] = {}
             for entry in b_list:
                 b_by_field.setdefault(entry["field"], []).append(entry)
@@ -904,18 +942,23 @@ def _merge_filters(base: dict, added: dict) -> tuple[dict | None, str | None]:
             for field, a_entries in a_by_field.items():
                 if field in b_by_field:
                     if any(e not in b_by_field[field] for e in a_entries):
-                        return None, f"Cannot combine filters: conflicting values for 'score_filters' on '{field}'."
+                        return None, f"Cannot combine filters: conflicting values for 'scores' on '{field}'."
                 else:
                     combined.extend(a_entries)
             if len(combined) > MAX_SCORE_FILTERS:
-                return None, f"Cannot combine filters: too many 'score_filters' entries (max {MAX_SCORE_FILTERS})."
+                return None, f"Cannot combine filters: too many 'scores' entries (max {MAX_SCORE_FILTERS})."
             merged["score_filters"] = analyst_refs.canonicalize_filter(
                 {"score_filters": json.dumps(combined)}
             )["score_filters"]
             continue
-        return None, f"Cannot combine filters: conflicting values for '{k}'."
+        key_name = _TOOL_FILTER_KEY_NAMES.get(k, k)
+        return None, f"Cannot combine filters: conflicting values for '{key_name}'."
 
     merged = analyst_refs.canonicalize_filter(merged)
+    if merged.get("label_missing") is True and merged.get("label_filter") is not None:
+        return None, "Cannot combine filters: conflicting 'label_missing' and 'labels'."
+    if merged.get("license_missing") is True and merged.get("license_filter") is not None:
+        return None, "Cannot combine filters: conflicting 'license_missing' and 'licenses'."
     if merged.get("score_is_null") is True and merged.get("score_filters"):
         null_field = merged.get("score_field") or "aesthetic_score"
         try:
@@ -924,7 +967,7 @@ def _merge_filters(base: dict, added: dict) -> tuple[dict | None, str | None]:
             sf_entries = []
         if any(isinstance(e, dict) and e.get("field") == null_field for e in sf_entries):
             return None, (
-                f"Cannot combine filters: conflicting 'score_is_null' and 'score_filters' on '{null_field}'."
+                f"Cannot combine filters: conflicting 'score_is_null' and 'scores' on '{null_field}'."
             )
     return merged, None
 
@@ -947,15 +990,10 @@ async def _count_images(db: AsyncSession, ds: Dataset, args: CountImagesArgs, ct
 
     base: dict = {}
     if args.filter_number is not None:
-        stored = await analyst_refs.resolve_filter(db, ctx.chat_id, args.filter_number)
-        if stored is None:
-            return _fail(
-                f"This chat has no filter {args.filter_number}. "
-                "Use a [[filter:N]] number from this chat."
-            )
-        refusal = _stored_refusal(stored, ctx.privacy)
-        if refusal:
-            return _fail(refusal)
+        stored, instead = await _load_stored_filter(db, ds.id, ctx.chat_id, args.filter_number, ctx.privacy)
+        if instead is not None:
+            return instead
+        assert stored is not None
         base = stored
 
     added: dict = {}
@@ -1245,14 +1283,11 @@ async def _view_images(db: AsyncSession, ds: Dataset, args: ViewImagesArgs, ctx:
             if instead is not None:
                 return instead
         elif args.filter_number is not None:
-            stored = await analyst_refs.resolve_filter(db, ctx.chat_id, args.filter_number)
-            if stored is None:
-                return _fail(f"This chat has no filter {args.filter_number}. Filter numbers come from "
-                             "count_images, as in [[filter:N]].")
-            # Checked again: the privacy may have narrowed since it was numbered.
-            refusal = _stored_refusal(stored, ctx.privacy)
-            if refusal:
-                return _fail(refusal)
+            # Checked again: privacy may have narrowed or the target may have been replaced/deleted.
+            stored, instead = await _load_stored_filter(db, ds.id, ctx.chat_id, args.filter_number, ctx.privacy)
+            if instead is not None:
+                return instead
+            assert stored is not None
             spec = FilterSpec(**stored)
             scope = f"[[filter:{args.filter_number}]]"
         assert args.limit is not None
@@ -1581,15 +1616,10 @@ async def _search_visual(db: AsyncSession, ds: Dataset, args: SearchVisualArgs, 
     filter_params = None
     scope_desc = "this dataset"
     if args.filter_number is not None:
-        stored = await analyst_refs.resolve_filter(db, ctx.chat_id, args.filter_number)
-        if stored is None:
-            return _fail(
-                f"This chat has no filter {args.filter_number}. "
-                "Use a [[filter:N]] number from this chat."
-            )
-        refusal = _stored_refusal(stored, ctx.privacy)
-        if refusal:
-            return _fail(refusal)
+        stored, instead = await _load_stored_filter(db, ds.id, ctx.chat_id, args.filter_number, ctx.privacy)
+        if instead is not None:
+            return instead
+        assert stored is not None
         spec = FilterSpec(**stored)
         filter_params, err = await _filter_params(ds, spec)
         if filter_params is None:
@@ -1888,7 +1918,8 @@ TOOLS: dict[str, Tool] = {t.name: t for t in (
         description="Count the images a filter selects, or narrow an existing [[filter:N]] (filter_number) "
                     "with additional conditions inside the filter object — e.g. "
                     '{"filter_number": 2, "filter": {"subfolder": "...", "scores": [...]}} '
-                    "(both must hold; conflicting values for the same key are refused). The result gives "
+                    "(both must hold; detection_class and detection_score_* apply to the same detection; "
+                    "conflicting values for the same key are refused). The result gives "
                     "the filter a number, [[filter:N]]; write it in your reply and Crucible shows a link "
                     "that opens those images in the gallery.",
         parameters=_object({

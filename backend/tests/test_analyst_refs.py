@@ -476,8 +476,12 @@ def test_check_attachable_filter_and_replaced_ref_flag(tmp_path):
 
             # Delete the content group (simulating a regroup) -> FilterRefOut.replaced becomes True.
             async with env.Session() as db:
+                assert await analyst_refs.missing_filter_target(db, ds_id, {"content_group": grp_id}) is None
+                assert await analyst_refs.missing_filter_target(db, ds_id, {"source_video_id": f_vid.id}) == "source_video_id"
+                assert await analyst_refs.missing_filter_target(db, ds_id, {"look_for_run": f_run.id}) == "look_for_run"
                 await db.delete(await db.get(ContentGroup, grp_id))
                 await db.commit()
+                assert await analyst_refs.missing_filter_target(db, ds_id, {"content_group": grp_id}) == "content_group"
             refs_after = (await env.client.get(f"{API}/chats/{chat_id}")).json()["refs"]["filters"]
             assert refs_after[0]["replaced"] is True
             assert refs_after[0]["label"] == "a replaced content group"

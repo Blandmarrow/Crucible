@@ -673,6 +673,55 @@ async def attached_filter_categories(
     return cats
 
 
+async def missing_filter_target(
+    db: AsyncSession, dataset_id: str, spec: dict,
+) -> str | None:
+    """Return the first dataset-scoped key in `spec` (`content_group`, `look_for_run`,
+    or `source_video_id`) whose referenced record no longer exists in `dataset_id`, or
+    `None` when every referenced record is live."""
+    if spec.get("content_group"):
+        from backend.models.content_groups import ContentGroup, ContentGrouping
+
+        gid = await db.scalar(
+            select(ContentGroup.id)
+            .join(ContentGrouping, ContentGrouping.id == ContentGroup.grouping_id)
+            .where(
+                ContentGroup.id == str(spec["content_group"]),
+                ContentGrouping.dataset_id == dataset_id,
+            )
+            .limit(1)
+        )
+        if gid is None:
+            return "content_group"
+    if spec.get("look_for_run"):
+        from backend.models import LookForRun
+
+        rid = await db.scalar(
+            select(LookForRun.id)
+            .where(
+                LookForRun.id == str(spec["look_for_run"]),
+                LookForRun.dataset_id == dataset_id,
+            )
+            .limit(1)
+        )
+        if rid is None:
+            return "look_for_run"
+    if spec.get("source_video_id"):
+        from backend.models import Video
+
+        vid = await db.scalar(
+            select(Video.id)
+            .where(
+                Video.id == str(spec["source_video_id"]),
+                Video.dataset_id == dataset_id,
+            )
+            .limit(1)
+        )
+        if vid is None:
+            return "source_video_id"
+    return None
+
+
 async def check_attachable_filter(
     db: AsyncSession, dataset_id: str, spec, *, strict: bool = True,
 ) -> tuple[dict | None, bool]:
@@ -701,36 +750,16 @@ async def check_attachable_filter(
         if strict:
             raise HTTPException(422, f"Unknown score field: {canon['score_field']}")
         return None, True
-    if canon.get("source_video_id"):
-        from backend.models import Video
-
-        vid = await db.scalar(select(Video.id).where(
-            Video.id == str(canon["source_video_id"]), Video.dataset_id == dataset_id))
-        if vid is None:
-            if strict:
-                raise HTTPException(422, "The attached filter refers to a video that is no longer in this dataset.")
-            return None, True
-    if canon.get("look_for_run"):
-        from backend.models import LookForRun
-
-        rid = await db.scalar(select(LookForRun.id).where(
-            LookForRun.id == str(canon["look_for_run"]), LookForRun.dataset_id == dataset_id))
-        if rid is None:
-            if strict:
-                raise HTTPException(422, "The attached filter refers to a look-for run that is no longer in this dataset.")
-            return None, True
-    if canon.get("content_group"):
-        from backend.models.content_groups import ContentGroup, ContentGrouping
-
-        gid = await db.scalar(
-            select(ContentGroup.id)
-            .join(ContentGrouping, ContentGrouping.id == ContentGroup.grouping_id)
-            .where(ContentGroup.id == str(canon["content_group"]), ContentGrouping.dataset_id == dataset_id)
-        )
-        if gid is None:
-            if strict:
-                raise HTTPException(422, "The attached filter's content group was replaced by a regroup.")
-            return None, True
+    missing = await missing_filter_target(db, dataset_id, canon)
+    if missing is not None:
+        if strict:
+            msgs = {
+                "source_video_id": "The attached filter refers to a video that is no longer in this dataset.",
+                "look_for_run": "The attached filter refers to a look-for run that is no longer in this dataset.",
+                "content_group": "The attached filter's content group was replaced by a regroup.",
+            }
+            raise HTTPException(422, msgs[missing])
+        return None, True
     return canon, False
 
 

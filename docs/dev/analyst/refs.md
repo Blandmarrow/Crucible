@@ -15,8 +15,8 @@ finding ids already follow. The tools that hand numbers out are
 - `backend/services/analyst_refs.py`: `canonicalize_filter`, `number_images`,
   `number_filter`, `peek_filter`, `resolve_image`, `resolve_filter`, `resolve_images`,
   `issued_image_numbers`, `number_of`, `describe_filter`, `describe_filter_for_db`,
-  `describe_filter_for_privacy`, `attached_filter_categories`, `check_attachable_filter`, and
-  `chat_refs`.
+  `describe_filter_for_privacy`, `attached_filter_categories`, `missing_filter_target`,
+  `check_attachable_filter`, and `chat_refs`.
 - `ChatDetail.refs` on `GET /chats/{id}` (`backend/routers/chats.py`), read by
   `frontend/src/components/chat/chatRefIndex.ts` (the index) and `chatRefs.tsx` (the chips).
 
@@ -71,9 +71,11 @@ Where numbers come from:
 - `search_visual` numbers its top and borderline hits via `number_images` so the model can
   cite `[[image:N]]`, inspect them with `view_images`, or attach them as `examples:` in
   `update_content_groups` ([tool-catalog.md](tool-catalog.md) § Visual search (`search_visual`)).
-- A look-for run's line in the context numbers the run's filter (`number_filter` in
-  `analyst_context`, [look-for.md](look-for.md)). The preview only looks: it calls
-  `peek_numbers` and `peek_filter`, which hand out nothing.
+- A look-for run's line in the context numbers both its yeses (`{"look_for_run": id}`) and
+  its noes (`{"look_for_run": id, "look_for_answer": "no"}`) via `number_filter` in
+  `analyst_context` ([look-for.md](look-for.md)), and `breakdown(by="look_for")` numbers
+  both the same way. The preview only looks: it calls `peek_numbers` and `peek_filter`,
+  which hand out nothing.
 - An attached gallery filter (`PreviewRequest.filter_spec` / `SendRequest.filter_spec`) is
   validated via `check_attachable_filter`, peeked on preview (coordinating `ahead` with
   `_look_for_lines` so numbers never collide), and numbered and stored on

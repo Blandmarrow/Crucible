@@ -56,10 +56,11 @@ numbering live in [refs.md](refs.md), content-group storage and algorithms in
   `subfolder` and `source_video_id` need `file_names`; `labels`, `detection_class`, and
   `detection_label` need `tags`; custom `other:` licenses need `sources` (built-in
   `LICENSE_IDS` need only `numbers`); `search` needs both `file_names` and `captions`
-  because it matches original file names as well as captions (`LIKE`, so `%` and `_` match
-  any text) — with either toggle off, a model could otherwise spell out hidden text one
-  guess at a time from match counts; and non-constant `content_group` names need `identity`,
-  `tags`, or `captions` (with per-group privacy enforced inside `resolve_filter`).
+  because it matches current (`filename`) and original file names as well as captions
+  (`LIKE`, so `%` and `_` match any text) — with either toggle off, a model could otherwise
+  spell out hidden text one guess at a time from match counts; and non-constant
+  `content_group` names need `identity`, `tags`, or `captions` (with per-group privacy
+  enforced inside `resolve_filter`).
   `count_images`'s line of words leaves redacted names out (`describe_filter` without
   `label_names`), while the chip names them ([refs.md](refs.md) § The filter's words).
 - **Sampling (`_sample_page`, shared by `sample_captions` and `view_images`):** uses
@@ -88,13 +89,20 @@ numbering live in [refs.md](refs.md), content-group storage and algorithms in
   [images.md](images.md) § view_images.
 - **`count_images` is how a reply links to a set of images — and narrows an existing
   `[[filter:N]]` (Decision 25 Step 5).** It accepts `filter`, optional `filter_number`, or
-  both (`_merge_filters`): `_stored_refusal` checks the base filter before merging (and the
-  merged result afterwards) while `_filter_refusal` checks the new `ToolFilter`. Disjoint
-  keys combine, identical values are idempotent, disjoint-field `score_filters` entries
-  combine up to `MAX_SCORE_FILTERS`, and conflicting values for the same key (including
-  implicit vs. explicit `score_field` and null-vs-bound clashes) are refused naming the key
-  only. It numbers the resolved filter via `analyst_refs.number_filter`, and the reply's
-  `[[filter:N]]` becomes a live gallery chip ([refs.md](refs.md)).
+  both (`_merge_filters`): `_load_stored_filter` runs `_stored_refusal` and then checks
+  via `analyst_refs.missing_filter_target` that any referenced content group, look-for run,
+  or source video still exists in the dataset (the same check runs on `sample_captions`,
+  `view_images`, and `search_visual` so stale numbers return an actionable error instead of
+  a silent 0 and never mint a dead `ChatRef`), while `_filter_refusal` checks the new
+  `ToolFilter` and `_stored_refusal` re-checks the merged spec. Disjoint keys combine
+  (`detection_class` and `detection_score_*` apply to the same detection row, matching
+  `_apply_image_filters`), identical values are idempotent, disjoint-field `score_filters`
+  entries combine up to `MAX_SCORE_FILTERS`, and conflicting values for the same key
+  (including implicit vs. explicit `score_field`, null-vs-bound, and missing-vs-list
+  clashes) are refused naming the `ToolFilter` key (plus the score column names for
+  `score_field` and `scores` conflicts — never dataset text). It numbers the resolved filter
+  via `analyst_refs.number_filter`, and the reply's `[[filter:N]]` becomes a live gallery
+  chip ([refs.md](refs.md)).
 
 ## Visual search (`search_visual`)
 
@@ -225,10 +233,12 @@ sentinel matrix are in [tool-registry.md](tool-registry.md) § Tests):
 - **Filters and paging:** `test_the_new_filters_and_paging`,
   `test_stratified_page_spans_every_stratum`,
   `test_tool_filter_scores_validation_and_count_images`,
-  `test_count_images_narrow_filter_number_and_conflicts`, and
-  `test_count_images_narrow_filter_privacy_safeguards` cover flat `ToolFilter` fields,
+  `test_count_images_narrow_filter_number_and_conflicts`,
+  `test_count_images_narrow_filter_privacy_safeguards`, and
+  `test_stale_filter_number_refused_across_tools` cover flat `ToolFilter` fields,
   `scores`, `count_images(filter_number, filter)` narrowing/conflicts/privacy safeguards,
-  raw-key refusals, unknown labels, chip words, and deterministic paging.
+  stale `filter_number` refusals across tools, raw-key refusals, unknown labels, chip
+  words, and deterministic paging.
 - **Stage 2 content groups (`test_content_breakdown_saved_config_toolfilter_and_rank_ordering`):**
   saved/paused custom group visibility in `breakdown(by="content")` (including on 0-image
   datasets and while Auto grouping is active), `ToolFilter` filtering by `content_group`

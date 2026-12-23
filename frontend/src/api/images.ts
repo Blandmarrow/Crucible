@@ -166,6 +166,11 @@ export interface ImageListParams {
    *  centre ("most") or farthest ("least"). `content_typical` alone is a 400. */
   content_group?: string;
   content_typical?: "most" | "least";
+  /** A fixed image set built by an analyst tool (Decision 25 Step 6): `image_set` is the
+   *  set id; optional `image_set_part` narrows to `"keep"` or `"extra"` (omitted = all).
+   *  `image_set_part` alone is a 400. */
+  image_set?: string;
+  image_set_part?: "keep" | "extra";
 }
 
 export type CaptionMatch = "no" | "unchecked" | "stale" | "needs_check";

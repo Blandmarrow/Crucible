@@ -293,12 +293,25 @@ export interface ImageRef {
 }
 
 /** A filter number the chat gave out: the spec the gallery opens, and Crucible's own
- *  words for it. `replaced` is true when it names a content group replaced by a regroup. */
+ *  words for it. `replaced` is true when it names a content group replaced by a regroup;
+ *  `is_set` marks a fixed image set, and `gone` is true when that set has been deleted. */
 export interface FilterRef {
   n: number;
   spec: FilterSpec;
   label: string;
   replaced?: boolean;
+  is_set?: boolean;
+  gone?: boolean;
+}
+
+/** Lightweight lookup of a fixed image set for the gallery chip. */
+export interface ImageSetInfo {
+  id: string;
+  exists: boolean;
+  kind: string | null;
+  label: string;
+  part: string | null;
+  member_count: number;
 }
 
 export interface ChatRefs {
@@ -382,6 +395,8 @@ export const chatsKey = (datasetId: string) => ["chats", datasetId] as const;
 export const chatKey = (chatId: string) => ["chat", chatId] as const;
 export const chatPreviewKey = (chatId: string) => ["chat-preview", chatId] as const;
 export const actionPreviewKey = (chatId: string, actionId: number) => ["chat-action-preview", chatId, actionId] as const;
+export const imageSetKey = (datasetId: string, setId: string, part?: string) =>
+  ["image-set", datasetId, setId, part ?? ""] as const;
 
 export const chatsApi = {
   list: (datasetId: string) => client.get<Chat[]>(`/datasets/${datasetId}/chats`).then((r) => r.data),
@@ -406,6 +421,12 @@ export const chatsApi = {
     client.post<Action>(`/chats/${chatId}/actions/${actionId}/${verb}`).then((r) => r.data),
   cancel: (chatId: string, messageId: number) =>
     client.post<ChatMessage>(`/chats/${chatId}/messages/${messageId}/cancel`).then((r) => r.data),
+  getImageSet: (datasetId: string, setId: string, part?: string) =>
+    client
+      .get<ImageSetInfo>(`/datasets/${datasetId}/image-sets/${setId}`, {
+        params: part ? { part } : undefined,
+      })
+      .then((r) => r.data),
 };
 
 /** One server-sent event from a reply's stream (`docs/dev/analyst/sending.md` § Events). */

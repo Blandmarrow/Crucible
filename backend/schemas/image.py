@@ -285,6 +285,11 @@ class ImageFilterParams(BaseModel):
     # Plain `str`s for the same reason as above.
     content_group: str | None = None
     content_typical: str | None = None
+    # A fixed image set built by an analyst tool (Decision 25 Step 6): `image_set` is
+    # the set id; optional `image_set_part` narrows to `keep` or `extra` (omitted = all).
+    # Plain `str`s so bad values return 400 identically across `/`, `/count`, and `/ids`.
+    image_set: str | None = None
+    image_set_part: str | None = None
 
 
 class ImageIdsParams(ImageFilterParams):

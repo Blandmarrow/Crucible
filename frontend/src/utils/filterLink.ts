@@ -26,7 +26,8 @@ type Kind =
   | "licenseIds"
   | "runId"
   | "yesNo"
-  | "typical";
+  | "typical"
+  | "setPart";
 
 /** Every key a link may carry, and what its value must be. Closed: an unknown key or a
  *  wrong value rejects the whole link rather than half-applying it, since an ignored
@@ -77,6 +78,8 @@ export const FILTER_SPEC_KINDS: Record<keyof FilterSpec, Kind> = {
   look_for_answer: "yesNo",
   content_group: "runId",
   content_typical: "typical",
+  image_set: "runId",
+  image_set_part: "setPart",
 };
 
 /** `utils.ALLOWED_FLAG_KEYS` and `services/image_filters.py::_ALLOWED_SCORE_FIELDS`: a value
@@ -176,6 +179,7 @@ function valid(kind: Kind, v: unknown): boolean {
     case "runId": return typeof v === "string" && v.length >= 1 && v.length <= 36;
     case "yesNo": return v === "yes" || v === "no";
     case "typical": return v === "most" || v === "least";
+    case "setPart": return v === "keep" || v === "extra";
   }
 }
 
@@ -207,6 +211,7 @@ export function sanitizeFilterLink(raw: unknown, { asChip = false } = {}): Filte
   // with the chip on. Refused whole instead, like any link that cannot mean what it says.
   if (out.content_typical !== undefined && out.content_group === undefined) return null;
   if (out.look_for_answer !== undefined && out.look_for_run === undefined) return null;
+  if (out.image_set_part !== undefined && out.image_set === undefined) return null;
   if (out.label_missing === true && out.label_filter !== undefined) return null;
   return { label, spec: out as FilterSpec };
 }

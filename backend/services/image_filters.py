@@ -117,7 +117,7 @@ def _apply_image_filters(q, f: ImageFilterParams):
     `score_field` the grid rejected would offer a number for a view that does
     not exist.
     """
-    from backend.services import content_groups_service, look_for_service
+    from backend.services import content_groups_service, image_set_service, look_for_service
 
     if f.score_field and f.score_field not in _ALLOWED_SCORE_FIELDS:
         raise HTTPException(400, f"Invalid score_field: {f.score_field}")
@@ -142,6 +142,10 @@ def _apply_image_filters(q, f: ImageFilterParams):
         raise HTTPException(400, f"Invalid content_typical: {f.content_typical}")
     if f.content_typical is not None and f.content_group is None:
         raise HTTPException(400, "content_typical needs content_group")
+    if f.image_set_part is not None and f.image_set_part not in image_set_service.IMAGE_SET_PARTS:
+        raise HTTPException(400, f"Invalid image_set_part: {f.image_set_part}")
+    if f.image_set_part is not None and f.image_set is None:
+        raise HTTPException(400, "image_set_part needs image_set")
 
     q = q.where(Image.dataset_id == f.dataset_id)
 
@@ -154,6 +158,10 @@ def _apply_image_filters(q, f: ImageFilterParams):
     if f.content_group is not None:
         q = q.where(content_groups_service.group_filter(
             f.content_group, f.content_typical, dataset_id=f.dataset_id,
+        ))
+    if f.image_set is not None:
+        q = q.where(image_set_service.set_filter(
+            f.image_set, f.image_set_part, dataset_id=f.dataset_id,
         ))
 
     if f.captioned is True:

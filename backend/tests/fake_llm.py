@@ -336,6 +336,22 @@ def _search_visual_tool(body: dict) -> Reply:
     )
 
 
+def _visual_set_tool(body: dict) -> Reply:
+    """Decision 25 Step 6: call `search_visual` with example image 1 and a small `limit`
+    so the fixed set holds more matches than the preview list, then cite its `[[filter:N]]`
+    and propose `add_label` on the whole set."""
+    offered = {t["function"]["name"] for t in body.get("tools") or [] if isinstance(t, dict) and "function" in t}
+    if "search_visual" not in offered:
+        return Reply(text="[[fake:visual-set]] needs a request that offers search_visual.")
+    return Reply(
+        text="",
+        tool_calls=[ToolCall("search_visual", json.dumps({
+            "example_images": [1], "strictness": "balanced", "limit": 4,
+        }))],
+        finish_reason="tool_calls",
+    )
+
+
 def _narrow_filter_tool(body: dict) -> Reply:
     """Decision 25 Step 5 E2E helper: round 0 calls `breakdown(by='look_for')`; round 1
     (handled in `_pick`) reads the returned `noes: [[filter:N]]` and calls `count_images`
@@ -398,6 +414,7 @@ PRESETS: dict[str, Callable[[dict], Reply]] = {
     "refs": _ref_tools,
     "view": _view_tool,
     "search-visual": _search_visual_tool,
+    "visual-set": _visual_set_tool,
     "narrow-filter": _narrow_filter_tool,
     "no-usage": lambda _b: Reply(usage=False),
     "cached": lambda _b: Reply(text=FAKE_REPLY, cached_tokens=12),
@@ -592,6 +609,20 @@ class FakeLLM:
             # Multi-round `[[fake:narrow-filter]]`: after breakdown(by='look_for') returns
             # `noes: [[filter:N]]`, narrow that filter with subfolder + two scores.
             last_user = next((m for m in reversed(messages) if m.get("role") == "user"), None)
+            if "[[fake:visual-set]]" in _text_of((last_user or {}).get("content")):
+                joined = "\n".join(answers)
+                m_f = re.search(r"->\s*\[\[filter:(\d+)\]\]", joined)
+                if m_f:
+                    n = m_f.group(1)
+                    return Reply(
+                        text=(
+                            f"Found the full visual match in [[filter:{n}]]. "
+                            "You can open it in the gallery or apply the label below.\n\n"
+                            "```crucible-actions\n"
+                            f'add_label "cluster-a" filter:{n}\n'
+                            "```\n"
+                        )
+                    )
             if "[[fake:narrow-filter]]" in _text_of((last_user or {}).get("content")):
                 joined = "\n".join(answers)
                 if "Result of breakdown" in joined:

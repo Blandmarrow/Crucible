@@ -1114,11 +1114,12 @@ async def _remove_label_count(db: AsyncSession, dataset_id: str, s: Scope) -> in
     return len(await _remove_label_ids(db, dataset_id, s))
 
 
-async def _label_scope_note(db: AsyncSession, s: Scope) -> list[str]:
+async def _label_scope_note(db: AsyncSession, dataset_id: str, s: Scope) -> list[str]:
     if s.kind == "filter":
         from backend.services import analyst_refs
 
-        return [f"The images: {s.words()}, {analyst_refs.describe_filter(s.spec or {})}."]
+        desc = await analyst_refs.describe_filter_for_db(db, dataset_id, s.spec or {})
+        return [f"The images: {s.words()}, {desc}."]
     if s.kind == "images":
         return [f"The images: {s.words()}."]
     if s.kind == "all":
@@ -1130,7 +1131,7 @@ async def _add_label_detail(db: AsyncSession, dataset_id: str, s: Scope) -> dict
     from backend.services import label_service
 
     label = await label_service.label_by_name(db, s.arg or "")
-    notes = await _label_scope_note(db, s)
+    notes = await _label_scope_note(db, dataset_id, s)
     if label is None:
         notes.append(f'Creates the new label "{s.arg}". Labels are shared by all datasets.')
     else:
@@ -1145,7 +1146,7 @@ async def _remove_label_detail(db: AsyncSession, dataset_id: str, s: Scope) -> d
     from backend.services import label_service
 
     label = await label_service.label_by_name(db, s.arg or "")
-    return {"label_id": label.id if label is not None else None, "notes": await _label_scope_note(db, s)}
+    return {"label_id": label.id if label is not None else None, "notes": await _label_scope_note(db, dataset_id, s)}
 
 
 def _label_changed(confirmed: dict, label_id: str) -> bool:
@@ -1970,7 +1971,11 @@ async def _scope_from(db: AsyncSession, chat_id: str, dataset_id: str, kind: str
 
     if kind == "filter":
         spec = await analyst_refs.resolve_filter(db, chat_id, numbers[0]) if numbers else None
-        return Scope("filter", refs={"filter": numbers[0]}, arg=arg, arg2=arg2, spec=spec) if spec is not None else None
+        if spec is None:
+            return None
+        if spec.get("image_set") and await analyst_refs.missing_filter_target(db, dataset_id, spec) == "image_set":
+            return None
+        return Scope("filter", refs={"filter": numbers[0]}, arg=arg, arg2=arg2, spec=spec)
     if kind == "images":
         found = await analyst_refs.resolve_images(db, chat_id, dataset_id, numbers)
         if not found:

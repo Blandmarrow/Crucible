@@ -81,6 +81,16 @@ You can also send your current Gallery filter to the chat instead of attaching i
 - If the filter mentions text from a privacy category currently turned off in this chat (for example, a subfolder name when **File names** is off), both the chip and **What gets sent** warn you before sending. Remove the chip if you do not want to share it.
 - If a content group referenced by an older filter chip was later replaced by a regroup, the chip marks itself as replaced instead of opening an unfiltered gallery.
 
+## Live filters vs. fixed image sets
+
+Clickable `[[filter:N]]` chips in chat replies come in two kinds:
+
+- **Live filters** (from `count_images` or a Health finding) apply normal Gallery filter controls and update automatically as you edit captions, scores, folders, or labels.
+- **Fixed image sets** (such as the full match from an analyst CLIP visual search) save the exact images that matched when the tool ran. Their chip starts with **fixed set:** and describes how the set was built in Crucible's own words.
+  - Clicking a fixed-set chip opens all matching images in the Gallery beside the chat with a removable chip on the filter row. Normal Gallery filters (Captions, Search, Scores, Subfolders, Labels, and so on) narrow the set further.
+  - The analyst can inspect more images from the set, narrow it with additional filters, or suggest confirmed actions (such as adding a label) across the entire set.
+  - Deleting a chat removes its fixed sets. Any chat or Gallery chip pointing to a deleted set marks itself as **gone** and matches zero images instead of falling back to the whole dataset.
+
 ## Suggested notes and actions
 
 Replies can attach cards proposing note edits, a new goal, target resolution, caption token limit, default license, finding dismissal, or dataset action. Nothing changes until you click **Accept** or **Confirm** → [Analyst Suggestions](analyst-suggestions.md).

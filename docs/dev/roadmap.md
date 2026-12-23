@@ -32,17 +32,18 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-23, Step 5 ready)
+## Next session (updated 2026-12-23, Step 6 ready)
 
 1. **Build decision 25's analyst loop and image-sets plan** ([decision 25](decisions/25-analyst-tool-limits-and-near-duplicates.md);
    plan: [analyst-loop-plan/README.md](analyst-loop-plan/README.md)), 18 steps, about one
-   session and one PR each. Steps 0–5 are done (PR #296 on `feat/analyst-step-5-better-filters`
-   adds `ToolFilter.scores`, `count_images(filter_number, filter)` narrowing with conflict,
-   stale-ref, and privacy guards, look-for "no" filter numbering, `Image.filename` in `search`,
-   Playwright E2E, and 39-conversation model trials; note the gallery `search` change in the next
-   release notes). **Next is step 6** (branching from `main` once #296 merges): set
-   storage, `image_set`/`image_set_part` filter keys, recipe chips, and `search_visual`
-   numbering its full match as a set.
+   session and one PR each. Steps 0–6 are done (`feat/analyst-step-6-image-sets` adds
+   `chat_image_sets` / `chat_image_set_members` in migration `d8f2a6c4e1b9`,
+   `image_set_service.py`, `image_set`/`image_set_part` filter keys, transitive
+   `_stored_refusal` privacy enforcement, privacy-aware fixed-set recipe chips in chat and
+   gallery with gone-set handling, and `search_visual` numbering its full match as a fixed
+   set; remember the Step 5 gallery `search` filename note in the next release notes).
+   **Next is step 7** (branching from `main` once Step 6 merges): `find_near_duplicates`
+   over stored CLIP vectors returning extras and all-members sets.
 2. **Split `docs/dev/gallery/drag-drop.md`, `docs/dev/analyst/action-kinds.md`, or
    `docs/dev/analyst/chat.md` first** when next appending to any of them (`pending-splits.md`).
 3. **M7's Stage 3 stays open in Now**: dense features for prompt-free subject masks

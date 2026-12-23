@@ -247,6 +247,9 @@ function ChatView({ chat, datasetId, providers, onDeleted }: {
       onDeleted();
       qc.removeQueries({ queryKey: chatKey(chat.id) });
       qc.removeQueries({ queryKey: chatPreviewKey(chat.id) });
+      // Deleting a chat cascades its fixed image sets: refresh any open gallery chip/grid.
+      void qc.invalidateQueries({ queryKey: ["image-set", datasetId] });
+      void qc.invalidateQueries({ queryKey: ["images", datasetId] });
       qc.invalidateQueries({ queryKey: chatsKey(datasetId) });
     },
     onError: (err) => {

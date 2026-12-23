@@ -19,6 +19,11 @@ from backend.models import Image
 REJECTS_FOLDER = "rejects"
 
 
+def is_under_rejects(subfolder: str | None) -> bool:
+    """Whether `subfolder` has a `rejects` segment (exact case, matching `under_rejects`)."""
+    return REJECTS_FOLDER in (subfolder or "").split("/")
+
+
 def under_rejects():
     """SQL for "the image's subfolder has a `rejects` segment", the rule the Python
     check below applies. `instr` rather than `LIKE`, which SQLite matches without case:
@@ -48,7 +53,7 @@ async def clear_gate_flags_outside_rejects(db: AsyncSession, dataset_id: str) ->
     )).scalars().all()
     cleared = 0
     for img in imgs:
-        if REJECTS_FOLDER in (img.subfolder or "").split("/"):
+        if is_under_rejects(img.subfolder):
             continue
         # Copied and reassigned: an in-place edit of a loaded JSON value is not seen as
         # a change (CLAUDE.md).

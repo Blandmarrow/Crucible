@@ -86,7 +86,7 @@ You can also send your current Gallery filter to the chat instead of attaching i
 Clickable `[[filter:N]]` chips in chat replies come in two kinds:
 
 - **Live filters** (from `count_images` or a Health finding) apply normal Gallery filter controls and update automatically as you edit captions, scores, folders, or labels.
-- **Fixed image sets** (such as the full match from an analyst CLIP visual search) save the exact images that matched when the tool ran. Their chip starts with **fixed set:** and describes how the set was built in Crucible's own words.
+- **Fixed image sets** (such as the full match from an analyst CLIP visual search or near-duplicate search) save the exact images that matched when the tool ran. Their chip starts with **fixed set:** and describes how the set was built in Crucible's own words.
   - Clicking a fixed-set chip opens all matching images in the Gallery beside the chat with a removable chip on the filter row. Normal Gallery filters (Captions, Search, Scores, Subfolders, Labels, and so on) narrow the set further.
   - Narrowing a fixed set with extra filter conditions (in chat or a link) creates a **live filter over a fixed set**: the set's own members stay fixed, while the extra conditions update live as images change. Tool results and chip tooltips say which kind a link is.
   - The analyst can inspect more images from the set, narrow it with additional filters, or suggest confirmed actions (such as adding a label) across the entire set.

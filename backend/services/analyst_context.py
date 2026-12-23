@@ -189,7 +189,11 @@ them, or call a tool again only if you need data you do not already have.
 For finding visual subsets, use search_visual for a fast, approximate CLIP search over \
 stored vectors (optionally narrowed with filter_number); it numbers the full match as a \
 fixed set [[filter:N]] that you can link in your reply, narrow with count_images, inspect \
-with view_images, or pass to actions such as add_label. Use the look_for action when you \
+with view_images, or pass to actions such as add_label. Use find_near_duplicates to find \
+unflagged near-duplicates over stored CLIP vectors (optionally narrowed with filter_number, \
+with adjustable similarity_min, include_flagged, across_videos, and keep_by); it numbers \
+both the extra copies and all group members as fixed sets [[filter:N]] that you can \
+inspect, link, or act on. Use the look_for action when you \
 need a slower, per-image vision-LLM yes/no check, ideally as a second stage on a narrowed filter.\
 """
 
@@ -1287,6 +1291,12 @@ _DIGEST_SOURCES_RE = re.compile(r"(\d+)\s+distinct\s+sources?,\s*(\d+)\s+distinc
 _DIGEST_VISUAL_RE = re.compile(
     r":\s*(\d+)\s+match(?:es)?\s+at\s+strictness=[a-z]+(?:\s+->\s+\[\[filter:(\d{1,7})\]\])?"
 )
+_DIGEST_NEAR_DUPES_RE = re.compile(
+    r"Found (\d+) near-duplicate groups? \((\d+) extras?, (\d+) images in all\)"
+)
+_DIGEST_NEAR_DUPES_REFS_RE = re.compile(
+    r"Extras: \[\[filter:(\d{1,7})\]\] \(\d+ images?\); all members: \[\[filter:(\d{1,7})\]\]"
+)
 _DIGEST_CG_DATA_FILTER_RE = re.compile(r"\b\d+\s+images?\s+\(\d+(?:\.\d+)?%\)\s+\[\[filter:(\d{1,7})\]\]$")
 _DIGEST_LF_TAIL_RE = re.compile(r"(?: · (?:yeses|noes): \[\[filter:\d{1,7}\]\])+$")
 _DIGEST_BREAKDOWN_RES: tuple[tuple[re.Pattern, str], ...] = (
@@ -1404,6 +1414,17 @@ def _digest_one_call(c: ChatToolCall) -> str:
             if m.group(2):
                 return f"search_visual -> [[filter:{m.group(2)}]] ({m.group(1)} matches)"
             return f"search_visual ({m.group(1)} matches)"
+        return name
+    if name == "find_near_duplicates":
+        if m := _DIGEST_NEAR_DUPES_RE.search(facts):
+            if mr := _DIGEST_NEAR_DUPES_REFS_RE.search(facts):
+                return (
+                    f"find_near_duplicates -> [[filter:{mr.group(1)}]] ({m.group(2)} extras), "
+                    f"[[filter:{mr.group(2)}]] ({m.group(3)} in {m.group(1)} groups)"
+                )
+            return f"find_near_duplicates ({m.group(1)} groups, {m.group(2)} extras)"
+        if "Found 0 near-duplicate groups" in facts:
+            return "find_near_duplicates (0 groups)"
         return name
     if name == "breakdown":
         fnums: list[int] = []

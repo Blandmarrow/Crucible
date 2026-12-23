@@ -32,18 +32,18 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-23, Step 6 ready)
+## Next session (updated 2026-12-23, Step 7 ready)
 
 1. **Build decision 25's analyst loop and image-sets plan** ([decision 25](decisions/25-analyst-tool-limits-and-near-duplicates.md);
    plan: [analyst-loop-plan/README.md](analyst-loop-plan/README.md)), 18 steps, about one
-   session and one PR each. Steps 0–6 are done (PR #297 on `feat/analyst-step-6-image-sets` adds
-   `chat_image_sets` / `chat_image_set_members` in migration `d8f2a6c4e1b9`,
-   `image_set_service.py`, `image_set`/`image_set_part` filter keys, transitive
-   `_stored_refusal` privacy enforcement, privacy-aware fixed-set recipe chips in chat and
-   gallery with gone-set handling, and `search_visual` numbering its full match as a fixed
-   set; remember the Step 5 gallery `search` filename note in the next release notes).
-   **Next is step 7** (branching from `main` once Step 6 merges): `find_near_duplicates`
-   over stored CLIP vectors returning extras and all-members sets.
+   session and one PR each. Steps 0–7 are done (PR #298 on `feat/analyst-step-7-near-duplicates`
+   adds pure-NumPy CPU `near_duplicate_service.py`, `find_near_duplicates` with `filter_number`,
+   `similarity_min` [default `0.96`, calibrated on `Anime-2000s` and `test2`],
+   `include_flagged`, `across_videos`, and `keep_by`, chaining-drift diagnostics, advisory
+   pHash distances, extras and all-members fixed sets, digest/UI support, 256-combo privacy
+   coverage, and E2E; remember the Step 5 gallery `search` filename note in the next release
+   notes). **Next is step 8** (branching from `main` once PR #298 merges): `make_set`
+   (`all_of`/`any_of`/`none_of`, `rank_by`, `take`, `per`) and an "after" trial run.
 2. **Split `docs/dev/gallery/drag-drop.md`, `docs/dev/analyst/action-kinds.md`, or
    `docs/dev/analyst/chat.md` first** when next appending to any of them (`pending-splits.md`).
 3. **M7's Stage 3 stays open in Now**: dense features for prompt-free subject masks

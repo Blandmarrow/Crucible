@@ -203,3 +203,38 @@ Re-run after Step 5 (`ToolFilter.scores`, `count_images(filter_number, filter)` 
 Notes from the Step 5 sweep:
 - **Zero leaked-tag replies across all 123 replies (0/41 per model)** and **zero regressions on existing conversations:** Qwen 4 held **33/33**, Gemma 4 12B rose from 28/33 to **32/33** (+4, missing only `look-for-not`), and Gemini 2.5 Flash scored 30/32 on completed existing calls (1 transient 503 on `breakdown`, plus 1 transient 429 on `ordered-browse`).
 - **Step 5 features exercised directly:** Qwen 4 Q8 passed `go-on` (in 2/1 rounds, 0 repeats, 0 echoes), `ordered-browse` (recovering immediately from the new `"filter"` nesting hint on `sample_captions`), and `narrow-filter` (`[[filter:10]]` + `add_label "sharp-clean" filter:10`), and used the new look-for `noes` links in `look-for-combine` to identify the exact two images `pip_00.png, pip_01.png` (excluding unanswered `pip_04` and `pip_05`, missing only a single filter link across three runs which awaits Step 8 `make_set`). Gemini 2.5 Flash passed `narrow-filter` cleanly in 3 rounds with zero tool errors and used `scores` on both folders in `build-a-set`. Gemma 4 12B passed `narrow-filter` standalone (`1/1`) and in the full sweep emitted `breakdown(by="look_for")` then skipped calling `count_images` (caught by Step 3's unissued-ref guard).
+
+### Step 7 calibration and `near-dupes-video` trial (2026-12-23)
+
+**Threshold calibration (read-only on `Anime-2000s` and `test2`):**
+- `Anime-2000s` (9,952 video frames across 33 videos, 100% CLIP coverage): within-video
+  at `0.96` found `372` groups / `454` extras (`826` grouped) in `0.06 s` with
+  `max_group = 6` (`min_cos = 0.971`); `across_videos=True` over all 9,952 frames ran in
+  `0.22 s` (`449` groups / `549` extras, `max_group = 6`). Visual inspection of 8 sampled
+  pairs at `>= 0.96` (both within-video and across-videos) showed 8/8 true near-duplicates
+  (with pHash distances `12–32`, all missed by `duplicate_threshold < 8`). At `0.95`,
+  `[0.95, 0.96)` pairs turned mixed (~50% different shots/angles/characters) and `max_group`
+  jumped from `6` to `16` within-video (`18` across-videos, `75` at `0.94`, `715` at `0.92`).
+- `test2` (804 non-video images, 100% CLIP coverage): `0.96` found `3` groups / `3` extras
+  (`0` drift, `0.00 s`); `[0.95, 0.96)` sampled pairs were `0/5` true near-duplicates.
+- **Verdict:** `0.96` stands as the default `similarity_min`, with the analyst free to
+  adjust it per call and warned whenever chaining drift occurs.
+
+**Model trials (`--only near-dupes-video`) and real-dataset smoke check:**
+- Passed **3 / 3** across all three trial models with `0` leaked tags and `0` invented refs
+  (every model proposed `add_label "near-dup-extra" filter:2` covering the exact 3 extras
+  `ep01_0002.png`, `ep01_0003.png`, `ep01_0005.png`):
+
+| Model | Engine & context | Passed | Seconds | Rounds | Tool calls | Leaked |
+|---|---|---|---|---|---|---|
+| Qwen 4 35B-A3B Q8 (`qwen4-35b-a3b-ud-q8_k_xl`) | Strata, 32k (`-Comfy yes`) | 1 / 1 | 8.4 s | 2 | `count_images`, `find_near_duplicates` | 0 / 1 |
+| Gemma 4 12B (`google/gemma-4-12b-qat`, Q4_0) | LM Studio, 64k (`--parallel 1`) | 1 / 1 | 9.3 s | 3 | `breakdown`, `count_images`, `find_near_duplicates` | 0 / 1 |
+| Gemini 2.5 Flash (`models/gemini-2.5-flash`) | Hosted | 1 / 1 | 8.1 s | 3 | `find_near_duplicates` (error), `count_images`, `find_near_duplicates` | 0 / 1 |
+
+- Adding a brief `"call count_images first"` hint on `filter_number` eliminated Gemini's
+  initial round-1 miss: on the throwaway real-dataset copy smoke check (`Anime-2000s`,
+  466-image subfolder, Gemini 2.5 Flash), `count_images` →
+  `find_near_duplicates({"filter_number": 1})` ran with `0` tool errors, returned `20`
+  groups / `26` extras as `[[filter:2]]`, and proposed `add_label "near-dup-review"
+  filter:2` whose preview count matched the gallery (`26`). Both local runs also ran after
+  that hint with `0` tool errors.

@@ -80,6 +80,11 @@ Where numbers come from:
   `ChatImageSet` numbered via `number_filter` (`{"image_set": id}`) so the reply can link
   all matches in the gallery, narrow them with `count_images`, or act on them
   ([tool-catalog.md](tool-catalog.md) § Visual search (`search_visual`)).
+- `find_near_duplicates` (Decision 25 Step 7) stores all grouped members in one fixed
+  `ChatImageSet` (`kind="near_duplicates"`, `part="keep"|"extra"`) and numbers two filters
+  via `number_filter`: extras (`{"image_set": id, "image_set_part": "extra"}`) and all
+  members (`{"image_set": id}`), plus up to 5 sample groups via `number_images`
+  ([tool-catalog.md](tool-catalog.md) § Near-duplicate search (`find_near_duplicates`)).
 - A look-for run's line in the context numbers both its yeses (`{"look_for_run": id}`) and
   its noes (`{"look_for_run": id, "look_for_answer": "no"}`) via `number_filter` in
   `analyst_context` ([look-for.md](look-for.md)), and `breakdown(by="look_for")` numbers
@@ -173,6 +178,8 @@ numbers back. `backend/tests/test_analyst_memory_feedback.py` tests `refs_ceilin
 `invalid_refs` across `_finish`, `_finish_failed`, and `mark_interrupted`.
 `backend/tests/test_image_sets.py` tests fixed image-set storage, cascades, query plans,
 privacy-category enforcement (`_stored_refusal` and 256-combo matrix), recipe redaction,
-gone-set handling, and `search_visual` + `add_label` end to end; its Playwright journey is
+gone-set handling, and `search_visual` + `add_label` end to end; `backend/tests/test_near_duplicates.py`
+covers `find_near_duplicates` fixed sets (`extra` and all members), chaining drift, and
+transitive privacy; their Playwright journeys live in
 `frontend/e2e/chat-image-sets.spec.ts`. The e2e journey for basic refs is
 the second test in `frontend/e2e/chat-tools.spec.ts`.

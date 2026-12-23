@@ -144,3 +144,134 @@ test('analyst step 6: visual search fixed set opens in gallery, narrows, takes a
     await request.delete(`/api/v1/providers/${providerId}`)
   }
 })
+
+function plantNearDuplicateData(
+  db: string,
+  videoId: string,
+  datasetId: string,
+  rows: { id: string; axis: number; cos: number; blur: number; isDup?: boolean; dupOf?: string }[],
+) {
+  const py = `import json, math, sqlite3, struct, sys
+c = sqlite3.connect(sys.argv[1])
+vid, ds_id = sys.argv[2], sys.argv[3]
+c.execute(
+    "insert into videos (id, dataset_id, filename, original_filename, file_path, created_at, updated_at) values (?, ?, ?, ?, ?, '2026-01-01 00:00:00', '2026-01-01 00:00:00')",
+    (vid, ds_id, 'ep01.mp4', 'ep01.mp4', 'videos/ep01.mp4'),
+)
+for idx, r in enumerate(json.loads(sys.argv[4])):
+    v = [0.0] * 768
+    v[r['axis']] = r['cos']
+    if r['cos'] < 1.0:
+        v[r['axis'] + 20 + idx] = math.sqrt(max(0.0, 1.0 - r['cos'] * r['cos']))
+    blob = struct.pack('<768e', *v)
+    flags = json.dumps({'is_duplicate': True, 'duplicate_of': r['dupOf']}) if r.get('isDup') else '{}'
+    c.execute(
+        'update images set clip_embedding = ?, blur_score = ?, source_video_id = ?, source_timestamp_ms = ?, quality_flags = ? where id = ?',
+        (blob, r['blur'], vid, (idx + 1) * 1000, flags, r['id']),
+    )
+c.commit()`
+  const python = process.platform === 'win32' ? 'python' : 'python3'
+  execFileSync(python, ['-I', '-c', py, db, videoId, datasetId, JSON.stringify(rows)])
+}
+
+test('analyst step 7: find_near_duplicates returns extras & all-members fixed sets, opens extras in gallery, labels only extras, and shows gone on chat delete', async ({ page, request }) => {
+  const stamp = `${Date.now()}-${Math.floor(Math.random() * 1e4)}`
+  const name = `e2e-step7-${stamp}`
+  const providerId = await createFakeProvider(request, name)
+  try {
+    const ds = await createDatasetViaApi(request, name)
+    for (const f of ['nd01.png', 'nd02.png', 'nd03.png', 'nd04.png', 'nd05.png', 'nd06.png']) {
+      await uploadViaApi(request, ds.id, f)
+    }
+
+    const listed: { id: string; filename: string }[] = await (
+      await request.get('/api/v1/images/', { params: { dataset_id: ds.id, limit: '100' } })
+    ).json()
+    const byName = Object.fromEntries(listed.map((i) => [i.filename, i.id]))
+    plantNearDuplicateData(e2eDbPath(ds.folder_path), `vid-${stamp}`, ds.id, [
+      // Unflagged 3-image group: nd01 keep (blur 220), nd02 & nd03 extras (cos 0.99)
+      { id: byName['nd01.png'], axis: 0, cos: 1.0, blur: 220 },
+      { id: byName['nd02.png'], axis: 0, cos: 0.99, blur: 110 },
+      { id: byName['nd03.png'], axis: 0, cos: 0.99, blur: 95 },
+      // Distinct frame
+      { id: byName['nd04.png'], axis: 1, cos: 1.0, blur: 150 },
+      // Already-flagged duplicate pair (skipped by default)
+      { id: byName['nd05.png'], axis: 2, cos: 1.0, blur: 180 },
+      { id: byName['nd06.png'], axis: 2, cos: 0.995, blur: 100, isDup: true, dupOf: byName['nd05.png'] },
+    ])
+
+    const createdChat = await request.post(`/api/v1/datasets/${ds.id}/chats`, {
+      data: { provider_id: providerId },
+    })
+    expect(createdChat.status(), await createdChat.text()).toBe(201)
+
+    await page.goto(`/datasets/${ds.id}/gallery`)
+    await expect(page.getByTestId('gallery-tile')).toHaveCount(6)
+    await page.getByTestId('select-nd01.png').click()
+    await clickBarAction(page, 'Ask the analyst')
+
+    const panes = page.getByTestId('pane-leaf')
+    await expect(panes).toHaveCount(2)
+    const gallery = panes.nth(0)
+    const chat = panes.nth(1)
+
+    await chat.getByLabel('Message').fill('[[fake:near-dupes]] Find unflagged near-duplicates and label the extras.')
+    await chat.getByRole('button', { name: 'Send' }).click()
+
+    const reply = chat.getByTestId('chat-reply').last()
+    await expect(reply).toHaveAttribute('data-status', 'complete', { timeout: 30_000 })
+
+    // Collapsible tool summary uses our custom human-readable description.
+    await expect(reply.getByTestId('chat-tool-call')).toContainText('Searched for near-duplicates (CLIP ≥ 0.96)')
+
+    // Both fixed-set chips render with Crucible's labels and counts.
+    const extrasChip = reply.getByTestId('filter-ref-1').first()
+    await expect(extrasChip).toHaveAttribute('data-set', 'true')
+    await expect(extrasChip).toContainText('2 images')
+    await expect(extrasChip).toContainText('fixed set: extras from near-duplicates (CLIP ≥ 0.96)')
+
+    const allChip = reply.getByTestId('filter-ref-2').first()
+    await expect(allChip).toHaveAttribute('data-set', 'true')
+    await expect(allChip).toContainText('3 images')
+    await expect(allChip).toContainText('fixed set: near-duplicates (CLIP ≥ 0.96)')
+
+    // Clicking the extras chip opens only the 2 extra copies in the gallery.
+    await extrasChip.click()
+    const galleryChip = gallery.getByTestId('link-filter')
+    await expect(galleryChip).toHaveAttribute('data-set', 'true')
+    await expect(galleryChip).toContainText('fixed set: extras from near-duplicates (CLIP ≥ 0.96)')
+    await expect(gallery.getByTestId('gallery-tile')).toHaveCount(2)
+
+    // Confirming add_label labels only the 2 extras (kept nd01.png stays unlabeled).
+    const card = reply.getByTestId('action-card')
+    await expect(card).toHaveCount(1)
+    await expect(card).toContainText('2 images')
+    await card.getByRole('button', { name: 'Confirm' }).click()
+    await expect(card).toHaveAttribute('data-status', 'done')
+
+    const labels: { id: string; name: string }[] = await (await request.get('/api/v1/labels/')).json()
+    const ndLabel = labels.find((l) => l.name === 'near-dup-extra')
+    expect(ndLabel).toBeTruthy()
+    const labeledImgs: { filename: string }[] = await (
+      await request.get('/api/v1/images/', {
+        params: { dataset_id: ds.id, label_filter: JSON.stringify([ndLabel!.id]) },
+      })
+    ).json()
+    expect(labeledImgs.map((i) => i.filename).sort()).toEqual(['nd02.png', 'nd03.png'])
+
+    // Deleting the chat cascades its set -> gallery chip marks gone and matches 0 images.
+    await chat.getByRole('button', { name: 'Delete this chat' }).click()
+    await page.getByRole('dialog').getByRole('button', { name: /Delete/i }).click()
+    await expect(galleryChip).toHaveAttribute('data-set-gone', 'true')
+    await expect(galleryChip).toContainText('Fixed set · gone (matches nothing)')
+    await expect(gallery.getByTestId('gallery-tile')).toHaveCount(0)
+  } finally {
+    const labelsRes = await request.get('/api/v1/labels/')
+    if (labelsRes.ok()) {
+      const allLabels: { id: string; name: string }[] = await labelsRes.json()
+      const left = allLabels.find((l) => l.name === 'near-dup-extra')
+      if (left) await request.delete(`/api/v1/labels/${left.id}`)
+    }
+    await request.delete(`/api/v1/providers/${providerId}`)
+  }
+})

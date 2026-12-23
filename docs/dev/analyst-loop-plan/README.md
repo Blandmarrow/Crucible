@@ -495,7 +495,7 @@ render DB-resolved set recipes and mark deleted sets stale; added
 matrix and query-plan guard) plus `frontend/e2e/chat-image-sets.spec.ts`. Next is Step 7
 (`find_near_duplicates`).
 
-### [ ] Step 7 — `find_near_duplicates`
+### [x] Step 7 — `find_near_duplicates`
 
 Read-only, on the CPU, over stored vectors. It needs sets and not `make_set`, so it comes
 first: this is the request that started the plan.
@@ -517,6 +517,30 @@ chain whose ends are not alike.
 
 **Done when** "find near-duplicates in this folder and give me a filter" ends in a gallery
 link and a label card, on a copy of a real dataset.
+
+*Completed 2026-12-23* on `feat/analyst-step-7-near-duplicates`: added pure-NumPy CPU
+service `backend/services/near_duplicate_service.py` (chunked `BLOCK_SIZE = 1024` float32
+matmul on default CPU executor, `MAX_POOL_SIZE = 25_000` per-bucket cap, iterative
+Union-Find, exact intra-group `min_pair_cos` chaining-drift diagnostics, advisory pHash
+Hamming distance via `technical_scorer.POPCNT`, and per-user-approval additions
+`across_videos: bool = False` and `keep_by: blur_score | aesthetic_score | resolution | earliest`
+with mixed `aesthetic_model` warning); registered `find_near_duplicates` in
+`backend/services/analyst_tools.py` storing one `ChatImageSet` (`kind="near_duplicates"`,
+`part="keep"|"extra"`) and numbering both extras (`image_set_part="extra"`) and all-members
+fixed sets (with transitive `privacy_categories` and `file_names`-gated labels), updated
+`image_set_service.describe_set`, `analyst_context.py` (`TOOLS_PROMPT` + tool digest),
+`frontend/src/components/chat/ToolCalls.tsx`, and `fake_llm.py` (`[[fake:near-dupes]]`);
+added `backend/tests/test_near_duplicates.py`, 256-combo privacy matrix coverage in
+`test_analyst_tools.py`, and Playwright E2E coverage in
+`frontend/e2e/chat-image-sets.spec.ts`. Read-only calibration on `Anime-2000s` (9,952
+frames across 33 videos: `0.06 s` within-video, `0.22 s` across-videos; 8/8 true
+near-dups at `>= 0.96` with `max_group = 6`, mixed and `max_group = 16–18` at `0.95`) and
+`test2` (804 non-video images: 3 groups / 0 drift at `0.96`, 0/5 true near-dups in
+`[0.95, 0.96)`) settled `0.96` as the default. All three trial models passed
+`near-dupes-video` (**3/3**, `0` leaked tags: Qwen 4 35B-A3B Q8 `8.4 s` / 2 rounds, Gemma 4
+12B `9.3 s` / 3 rounds, Gemini 2.5 Flash `8.1 s` / 3 rounds), and Gemini 2.5 Flash passed
+the throwaway `Anime-2000s` subfolder smoke check (`20` groups / `26` extras, `0` errors).
+Next is Step 8 (`make_set`).
 
 ### [ ] Step 8 — `make_set`
 
@@ -668,7 +692,10 @@ the same PR. `docs/dev/pending-splits.md` lists the files to split before adding
 1. ~~Does `tool_choice="auto"` on the wrap-up round stop the leak on llama.cpp-style servers?
    (Step 1.)~~ **Answered (2026-12-22, Step 1):** Yes on both Strata (Qwen 4) and LM Studio
    (Gemma 4); see Step 1's completion note and `docs/dev/analyst/trial-runs.md`.
-2. Is 0.96 right on other shows, and on datasets that are not video frames? (Step 7.)
+2. ~~Is 0.96 right on other shows, and on datasets that are not video frames? (Step 7.)~~
+   **Answered (2026-12-23, Step 7):** Yes — read-only calibration on `Anime-2000s` (9,952
+   frames across 33 videos, both within-video and across-videos) and `test2` (804 non-video
+   images) confirmed `0.96` as the knee before mixed shots and chaining drift (`trial-runs.md`).
 3. Does `make_set` stay usable for a 12B model with `rank_by`, `take` and `per` on it?
    (Step 8.)
 4. Final loop-limit defaults, and whether calls per round earns its setting. (Step 16.)

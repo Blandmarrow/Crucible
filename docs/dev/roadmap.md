@@ -40,20 +40,17 @@ restates its stages.
    `ThresholdSettings` columns `1..10,000` with local `12/10/16` vs. billed `4/5/8`,
    per-send `Sizing` and `view_images` limits with upfront 8-image reserve cap,
    `compare_snapshot` changed-file examples, Settings → Analyst "Tool loop limits",
-   `ContextDialog` readouts, and the Steps 2–4 trial sweep) is pushed on
-   `feat/analyst-step-4-loop-limits`. **Next is step 4b** (branching from `main` once Step 4
-   merges): move image filter and ordering helpers out of `backend/routers/images.py` into
-   a new image_filters service module with rigorous before/after tests and an import guard.
-2. **Stop models echoing `[Tools used: ...]`** (small follow-up from Step 4's trials, where
-   all three models occasionally copied it): move the tool-call digest and reply feedback
-   from the end of past `assistant` turns to the top of the next `user` turn in
-   `analyst_context._history`, and drop the literal `[Tools used: ...]` pattern from
-   `TOOLS_PROMPT` (removes the turn-1 pink-elephant effect while keeping prompt caching).
-3. **Split `docs/dev/gallery/drag-drop.md`, `docs/dev/analyst/action-kinds.md`, or
+   `ContextDialog` readouts, the Steps 2–4 trial sweep, and the follow-up moving tool
+   digests / reply feedback to the top of the next `user` turn while removing literal
+   bracket patterns from `TOOLS_PROMPT`) is on `feat/analyst-step-4-loop-limits`. **Next is
+   step 4b** (branching from `main` once Step 4 merges): move image filter and ordering
+   helpers out of `backend/routers/images.py` into a new image_filters service module with
+   rigorous before/after tests and an import guard.
+2. **Split `docs/dev/gallery/drag-drop.md`, `docs/dev/analyst/action-kinds.md`, or
    `docs/dev/analyst/chat.md` first** when next appending to any of them (`pending-splits.md`).
-4. **M7's Stage 3 stays open in Now**: dense features for prompt-free subject masks
+3. **M7's Stage 3 stays open in Now**: dense features for prompt-free subject masks
    (untested, no design; starts with the user).
-5. **Gemma 4 31B has no result** in batch F's trials: retry at a 32k context only with the
+4. **Gemma 4 31B has no result** in batch F's trials: retry at a 32k context only with the
    GPU free and the user's go, timing one request first. (The advisory `backend-tests-windows`
    run 50006541531 from #271 also remains to check if not already reviewed.)
 

@@ -199,13 +199,16 @@ reply it copied was withheld (the final review of 2026-12-16). A withheld reply 
 carried, so it passes nothing on, and a reply stored before this has no list and is read as
 before.
 
-**Decision 25 Step 3 (memory and feedback).** Under each kept, non-withheld assistant reply,
-`_history` appends two pure, prompt-cache-stable lines when present: a one-line
+**Decision 25 Step 3 (memory and feedback).** After each kept, non-withheld assistant reply,
+`_history` prepends two pure, prompt-cache-stable lines to the top of the next `user` turn
+(and onto the preview's `draft` when present, leaving `assistant` turns pure model output so
+models do not mimic them): a one-line
 `[Tools used: ...]` digest (`format_tool_digest`, tool names, filter/image numbers and counts
 only — never reading `ChatToolCall.arguments`, and reading `<dataset-data>` lines only through
 strictly anchored `[[image:N]]`/`[[filter:N]]` patterns for `get_image` and `breakdown`) and
 a `[Crucible note: ...]` line naming any dropped or partially adjusted action suggestions
-(`dropped_actions`) or unissued ref citations (`invalid_refs`). A withheld reply gets neither.
+(`dropped_actions`) or unissued ref citations (`invalid_refs`). A withheld or trimmed reply
+emits neither.
 At the end of `parts.data` (inside `<dataset-data>`, still emitted when Tags, Captions and
 File names are off, and behind the steadier sections for prompt caching), `build_context` adds
 `## Look-for runs in this chat (newest first)` and `## Actions in this chat` (newest 20

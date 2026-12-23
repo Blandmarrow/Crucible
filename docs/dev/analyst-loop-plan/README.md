@@ -310,7 +310,9 @@ fields with live character/token cap readouts invalidating `["chat-preview"]`), 
 `docs/dev/analyst/trial-runs.md` (Qwen 4 35B-A3B Q8 `35/38` with `33/33` existing and `2/5`
 new; Gemma 4 12B `28/38` with `28/33` existing; Gemini 2.5 Flash `31/38` with `31/33`
 existing; `0/120` leaked replies across all three models; note that all three models
-occasionally echoed `[Tools used: ...]` from assistant history turns). Next is Step 4b
+occasionally echoed `[Tools used: ...]` from assistant history turns — follow-up fixed on
+the same branch by moving the tool digest and reply feedback to the top of the next `user`
+turn and removing the literal bracket patterns from `TOOLS_PROMPT`). Next is Step 4b
 (move image filter/ordering helpers out of `backend/routers/images.py` into a new
 image_filters service module with an import-guard test).
 

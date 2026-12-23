@@ -181,11 +181,10 @@ numbers, written [[image:12]] and [[filter:3]]. They keep their numbers for the 
 chat. Write them exactly like that in your reply: Crucible shows an image as a thumbnail \
 that opens it, and a filter as a link that opens its images in the gallery. Use only \
 numbers this chat gave you; never make one up. \
-Earlier tool results are not repeated in the chat's history, but each earlier reply that \
-used tools ends with a [Tools used: ...] line listing what it ran and the filter numbers \
-and counts it got back. Do not copy [Tools used: ...] or [Crucible note: ...] lines into \
-your reply. Numbers from earlier turns still mean the same image or filter: use them, or \
-call a tool again only if you need data you do not already have.
+Earlier tool results are not repeated in the chat's history; instead, a short summary of \
+the tools used and any filter numbers or counts they returned appears at the top of the \
+next user message. Numbers from earlier turns still mean the same image or filter: use \
+them, or call a tool again only if you need data you do not already have.
 
 For finding visual subsets, use search_visual for a fast, approximate CLIP search over \
 stored vectors (optionally narrowed with filter_number) and check top and borderline hits \
@@ -1449,9 +1448,10 @@ def format_tool_digest(tool_calls: list[ChatToolCall] | None) -> str | None:
 
 
 def _format_reply_feedback(m: ChatMessage) -> str | None:
-    """One-line note under a past reply in `_history` naming any action lines Crucible
-    dropped or adjusted and any unissued ref numbers the reply cited (Decision 25 Step 3).
-    Pure function of stored post-reply columns; omitted on withheld replies."""
+    """One-line note placed at the top of the next user turn in `_history` naming any
+    action lines Crucible dropped or adjusted and any unissued ref numbers the reply cited
+    (Decision 25 Step 3). Pure function of stored post-reply columns; omitted on withheld
+    replies."""
     notes: list[str] = []
     dropped = m.dropped_actions if isinstance(m.dropped_actions, list) else []
     if dropped:
@@ -1524,6 +1524,7 @@ def _step_start(usable: list[ChatMessage], lo: int, step: int) -> int:
 def _history(
     messages: list[ChatMessage], budget: int, privacy: dict[str, bool], floor: int = HISTORY_FLOOR_MESSAGES,
     lines: dict[int, str] | None = None, carried: set[str] | None = None, step: int = 0,
+    trailing_notes: list[str] | None = None,
 ) -> tuple[list[ContextMessage], int, int, int]:
     """The conversation, newest first within `budget` characters, the newest `floor`
     usable messages whatever their size, then put back in order with same-role
@@ -1550,6 +1551,11 @@ def _history(
     Returns (messages, kept, dropped, withheld). `carried`, when given, is filled with
     the categories of every reply that went out as written (`_sent_then`), for the new
     reply's manifest: an argument, not a fifth value, so no caller's unpacking changes.
+    Each kept, non-withheld assistant reply's tool digest (`format_tool_digest`) and reply
+    feedback (`_format_reply_feedback`) are prepended to the top of the next `user` turn
+    rather than appended to the `assistant` turn (so models do not mimic them in their own
+    output). When `kept` ends on an assistant turn and `trailing_notes` is given, any
+    unconsumed notes are appended to it for `build_context` to prepend onto `draft`.
     """
     now_off = {c for c, on in privacy.items() if not on}
     # Clean leaked raw tool-call blocks from stored assistant rows before the "has content"
@@ -1567,27 +1573,36 @@ def _history(
     ]
     withheld_ids = {id(m) for m in usable if m.role == "assistant" and _sent_then(m) & now_off}
 
+    notes_by_id: dict[int, list[str]] = {}
+
+    def notes_of(m: ChatMessage) -> list[str]:
+        key = id(m)
+        if key not in notes_by_id:
+            if m.role != "assistant" or key in withheld_ids:
+                notes_by_id[key] = []
+            else:
+                notes: list[str] = []
+                digest = format_tool_digest(getattr(m, "tool_calls", None))
+                if digest:
+                    notes.append(digest)
+                feedback = _format_reply_feedback(m)
+                if feedback:
+                    notes.append(feedback)
+                notes_by_id[key] = notes
+        return notes_by_id[key]
+
     def text_of(m: ChatMessage) -> str:
         if id(m) in withheld_ids:
             return WITHHELD_REPLY
         body = clean_content(m)
-        extras: list[str] = []
-        if m.role == "assistant":
-            digest = format_tool_digest(getattr(m, "tool_calls", None))
-            if digest:
-                extras.append(digest)
-            feedback = _format_reply_feedback(m)
-            if feedback:
-                extras.append(feedback)
         line = (lines or {}).get(m.id)
-        if line:
-            extras.append(line)
-        return body + "\n\n" + "\n".join(extras) if extras else body
+        return body + "\n\n" + line if line else body
 
     kept: list[ChatMessage] = []
     used = 0
     for m in reversed(usable):
-        size = len(text_of(m))
+        notes = notes_of(m)
+        size = len(text_of(m)) + (len("\n".join(notes)) + 2 if notes else 0)
         if used + size > budget and len(kept) >= max(floor, 1):
             break
         kept.append(m)
@@ -1604,12 +1619,20 @@ def _history(
     while kept and kept[0].role == "assistant":
         kept.pop(0)
     out: list[ContextMessage] = []
+    pending_notes: list[str] = []
     for m in kept:
         text = text_of(m)
+        if m.role == "assistant":
+            pending_notes.extend(notes_of(m))
+        elif pending_notes:
+            text = "\n".join(pending_notes) + "\n\n" + text
+            pending_notes.clear()
         if out and out[-1].role == m.role:
             out[-1] = ContextMessage(role=m.role, content=out[-1].content + "\n\n" + text)
         else:
             out.append(ContextMessage(role=m.role, content=text))
+    if trailing_notes is not None and pending_notes:
+        trailing_notes.extend(pending_notes)
     withheld = sum(1 for m in kept if id(m) in withheld_ids)
     if carried is not None:
         for m in kept:
@@ -1954,12 +1977,13 @@ async def build_context(
         draft = draft + "\n\n" + draft_line if draft.strip() else draft_line
     pending = bool(draft.strip())
     carried: set[str] = set()
+    trailing_notes: list[str] = []
     # The step comes from the whole budget, not from what the draft leaves of it, so the
     # preview's blocks are the send's; and not from what attached images leave of it.
     history, kept, dropped, withheld = _history(
         history_rows, sizing.history_chars - (len(draft) if pending else 0), privacy,
         floor=HISTORY_FLOOR_MESSAGES - (1 if pending else 0), lines=lines, carried=carried,
-        step=int(step_basis * HISTORY_STEP_SHARE),
+        step=int(step_basis * HISTORY_STEP_SHARE), trailing_notes=trailing_notes,
     )
     # Record the source replies' categories for any echoed past-action arguments or
     # look-for phrases so transitive withholding still fires even after the originating
@@ -1970,7 +1994,8 @@ async def build_context(
         if messages[-1].role == "user":
             messages[-1] = ContextMessage(role="user", content=messages[-1].content + "\n\n" + draft)
         else:
-            messages.append(ContextMessage(role="user", content=draft))
+            draft_text = "\n".join(trailing_notes) + "\n\n" + draft if trailing_notes else draft
+            messages.append(ContextMessage(role="user", content=draft_text))
     # The images whose pixels go ride on the newest user message, where the pending ones
     # are: its text, then each image under its number, so the model can tell them apart.
     if pixels and messages[-1].role == "user":

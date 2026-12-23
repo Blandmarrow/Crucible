@@ -11,8 +11,8 @@
   and `search` filename bug; add ordered browsing and video filter links; add a read-only
   `find_near_duplicates` tool; and tune defaults from complex multi-step model trials.
   **Decided** (2026-12-23, by the user) on the Local vs. Billed two-row settings layout and
-  shipped defaults (local `12 / 10 / 16`, billed `4 / 5 / 8`). **Leaning** on
-  `find_near_duplicates` default thresholds.
+  shipped defaults (local `12 / 10 / 16`, billed `4 / 5 / 8`), and on the
+  `find_near_duplicates` `0.96` default threshold (calibrated on `Anime-2000s` and `test2`).
 - **Decision:**
   1. **Configurable tool-loop limits with no artificial low ceiling:** expose **Max tool
      rounds**, **Max tool calls per round**, and **Max images viewed per reply** in

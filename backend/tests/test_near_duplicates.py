@@ -127,7 +127,7 @@ def test_video_near_duplicates_sets_gallery_label_and_undo(tmp_path):
             assert "Found 2 near-duplicate groups (3 extras, 5 images in all)" in out.text
             assert "Extras: [[filter:2]] (3 images); all members: [[filter:3]] (5 images)." in out.text
             assert "Skipped 1 already-flagged duplicate" in out.text
-            assert "1 image in scope had no stored CLIP vector" in out.text
+            assert "1 image in scope had no stored CLIP vector and was skipped; compute CLIP embeddings on Quality to cover it." in out.text
             assert "Largest group: 3 images" in out.text
             assert "duplicate_threshold" in out.text
             # pHash distance shown beside ep01_0002 (4 bits) and ep01_0003 (20 bits) even though >8!
@@ -303,7 +303,7 @@ def test_chaining_drift_safeguard_and_chunk_equivalence(tmp_path):
                 await db.commit()
             assert not out.error, out.text
             assert "Largest group: 4 images" in out.text
-            assert "Chaining drift note: 1 group contain" in out.text or "Chaining drift note: 1 group" in out.text
+            assert "Chaining drift note: 1 group contains pairs below 0.96" in out.text
             assert "chained" in out.text
 
     run(scenario())
@@ -475,5 +475,290 @@ def test_edge_cases_validation_pool_cap_zero_norm_and_third_unflagged_copy(tmp_p
                     db, ds_f, "find_near_duplicates", "{}", ALL_ON, 6_000, chat_id=cf.id,
                 )
             assert not out_flag.error and "already flagged as duplicates" in out_flag.text
+
+    run(scenario())
+
+
+def test_exact_copies_at_similarity_min_one():
+    """Finding 1: float32 L2-normalization rounding must not drop identical pairs at 1.0."""
+    rng = np.random.default_rng(0)
+    n_pairs = 250
+    base = rng.standard_normal((n_pairs, 768)).astype(np.float32)
+    base /= np.linalg.norm(base, axis=1, keepdims=True)
+    blobs: list[bytes] = []
+    for v in base:
+        b = v.astype(np.float16).tobytes()
+        blobs.extend([b, b])
+    # Also add one distinct near-pair (cos=0.999) that must NOT match at 1.0.
+    blobs.append(_vec_with_cos(0, 0, 1.0))
+    blobs.append(_vec_with_cos(0, 1, 0.999))
+
+    cands = [
+        near_duplicate_service._Candidate(
+            f"{i:06d}", f"{i}.png", None, None, None, 100.0, None, None, 512, 512, None,
+        )
+        for i in range(len(blobs))
+    ]
+    res = near_duplicate_service.compute_near_duplicates_sync(
+        cands, blobs,
+        total_candidates=len(blobs), skipped_flagged=0, pre_missing_vector=0,
+        similarity_min=1.0,
+    )
+    assert len(res.groups) == n_pairs
+    assert res.total_extras == n_pairs
+    assert res.drifted_group_count == 0
+
+
+def test_dense_matching_bulk_skip_and_block_equivalence():
+    """Finding 4: bulk already-connected skip matches tiny blocks exactly and scales on dense pools."""
+    rng = np.random.default_rng(7)
+    # 3 dense clusters + 1 cross-cluster bridge to exercise diagonal, off-diagonal, and rank merges.
+    centers = rng.standard_normal((3, 768)).astype(np.float32)
+    centers /= np.linalg.norm(centers, axis=1, keepdims=True)
+    vecs = []
+    for c in centers:
+        noise = rng.standard_normal((12, 768)).astype(np.float32)
+        noise /= np.linalg.norm(noise, axis=1, keepdims=True)
+        cluster = 0.95 * c + 0.31 * noise
+        vecs.extend(v.astype(np.float16).tobytes() for v in cluster)
+    # Bridge vector between cluster 0 and cluster 1 so two clusters merge across blocks.
+    bridge = (centers[0] + centers[1]).astype(np.float32)
+    bridge /= np.linalg.norm(bridge)
+    vecs.append(bridge.astype(np.float16).tobytes())
+
+    cands = [
+        near_duplicate_service._Candidate(
+            f"{i:06d}", f"{i}.png", None, None, None, float(i), None, None, 256, 256, None,
+        )
+        for i in range(len(vecs))
+    ]
+    res_big = near_duplicate_service.compute_near_duplicates_sync(
+        cands, list(vecs),
+        total_candidates=len(vecs), skipped_flagged=0, pre_missing_vector=0,
+        similarity_min=0.60, block_size=1024,
+    )
+    res_tiny = near_duplicate_service.compute_near_duplicates_sync(
+        cands, list(vecs),
+        total_candidates=len(vecs), skipped_flagged=0, pre_missing_vector=0,
+        similarity_min=0.60, block_size=3,
+    )
+    assert [
+        [(m.image_id, m.part) for m in g.members] for g in res_big.groups
+    ] == [
+        [(m.image_id, m.part) for m in g.members] for g in res_tiny.groups
+    ]
+    assert res_big.largest_group_size == 25  # clusters 0 + 1 + bridge
+
+    # 2,000 heavily matching vectors at 0.80 merge cleanly into one group.
+    common = rng.standard_normal(768).astype(np.float32)
+    common /= np.linalg.norm(common)
+    x = rng.standard_normal((2000, 768)).astype(np.float32)
+    x /= np.linalg.norm(x, axis=1, keepdims=True)
+    dense_blobs = [v.astype(np.float16).tobytes() for v in 0.9 * common + 0.436 * x]
+    dense_cands = [
+        near_duplicate_service._Candidate(
+            f"{i:06d}", f"{i}.png", None, None, None, 100.0, None, None, 64, 64, None,
+        )
+        for i in range(len(dense_blobs))
+    ]
+    dense_res = near_duplicate_service.compute_near_duplicates_sync(
+        dense_cands, dense_blobs,
+        total_candidates=len(dense_blobs), skipped_flagged=0, pre_missing_vector=0,
+        similarity_min=0.80,
+    )
+    assert len(dense_res.groups) == 1
+    assert dense_res.largest_group_size == 2000
+
+
+def test_rejects_rank_last_for_keep_across_all_modes(tmp_path):
+    """Finding 2: an image under `rejects/` never beats an accepted image for the `keep`
+    slot in any `keep_by` mode, while an all-rejected group still picks by `keep_by` and
+    case-different `Rejects/` is not treated as the gate's folder."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("nd-rejects")
+            # Group 1: accepted (lower scores/res/later) vs rejects/ and nested batch/rejects/sub (higher everything)
+            acc = await upload_image(env, ds["id"], "accepted.png", png_bytes((10, 20, 30)))
+            rej1 = await upload_image(env, ds["id"], "rej1.png", png_bytes((11, 20, 30)), subfolder="rejects")
+            rej2 = await upload_image(env, ds["id"], "rej2.png", png_bytes((12, 20, 30)), subfolder="batch/rejects/sub")
+            # Group 2: all under rejects/ -> sharpest rejected copy wins
+            all_r1 = await upload_image(env, ds["id"], "all_r1.png", png_bytes((20, 30, 40)), subfolder="rejects")
+            all_r2 = await upload_image(env, ds["id"], "all_r2.png", png_bytes((21, 30, 40)), subfolder="rejects")
+            # Group 3: `Rejects/` (capital R) is NOT gate's `rejects/`, so higher blur wins normally
+            cap_r = await upload_image(env, ds["id"], "cap_r.png", png_bytes((30, 40, 50)), subfolder="Rejects")
+            root_img = await upload_image(env, ds["id"], "root.png", png_bytes((31, 40, 50)))
+
+            v1 = _vec_with_cos(1, 1, 1.0)
+            v2 = _vec_with_cos(2, 2, 1.0)
+            v3 = _vec_with_cos(3, 3, 1.0)
+            async with env.Session() as db:
+                r_acc = await db.get(Image, acc["id"])
+                r_rej1 = await db.get(Image, rej1["id"])
+                r_rej2 = await db.get(Image, rej2["id"])
+                r_acc.clip_embedding, r_acc.blur_score, r_acc.aesthetic_score = v1, 50.0, 4.0
+                r_acc.width, r_acc.height, r_acc.source_timestamp_ms = 256, 256, 9000
+                r_rej1.clip_embedding, r_rej1.blur_score, r_rej1.aesthetic_score = v1, 300.0, 9.0
+                r_rej1.width, r_rej1.height, r_rej1.source_timestamp_ms = 2048, 2048, 1000
+                r_rej2.clip_embedding, r_rej2.blur_score, r_rej2.aesthetic_score = v1, 400.0, 9.5
+                r_rej2.width, r_rej2.height, r_rej2.source_timestamp_ms = 4096, 4096, 500
+
+                ra1, ra2 = await db.get(Image, all_r1["id"]), await db.get(Image, all_r2["id"])
+                ra1.clip_embedding, ra1.blur_score = v2, 80.0
+                ra2.clip_embedding, ra2.blur_score = v2, 220.0
+
+                rcap, rroot = await db.get(Image, cap_r["id"]), await db.get(Image, root_img["id"])
+                rcap.clip_embedding, rcap.blur_score = v3, 250.0
+                rroot.clip_embedding, rroot.blur_score = v3, 100.0
+                await db.commit()
+
+            async with env.Session() as db:
+                for mode in near_duplicate_service.KEEP_BY_OPTIONS:
+                    res = await near_duplicate_service.find_near_duplicates(db, ds["id"], keep_by=mode)
+                    assert len(res.groups) == 3
+                    by_member = {
+                        frozenset(m.image_id for m in g.members): g.keep.image_id
+                        for g in res.groups
+                    }
+                    assert by_member[frozenset({acc["id"], rej1["id"], rej2["id"]})] == acc["id"], mode
+                    if mode == "blur_score":
+                        assert by_member[frozenset({all_r1["id"], all_r2["id"]})] == all_r2["id"]
+                        assert by_member[frozenset({cap_r["id"], root_img["id"]})] == cap_r["id"]
+
+    run(scenario())
+
+
+def test_keep_fallback_notes_and_wording_fixes(tmp_path):
+    """Findings 3 & 5: honest keep-reason fallback notes, earliest sample date formatting,
+    dynamic no-match hint and floor omission, and singular/plural grammar."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("nd-wording")
+            g1a = await upload_image(env, ds["id"], "g1a.png", png_bytes((1, 2, 3)))
+            g1b = await upload_image(env, ds["id"], "g1b.png", png_bytes((2, 2, 3)))
+            g2a = await upload_image(env, ds["id"], "g2a.png", png_bytes((3, 2, 3)))
+            g2b = await upload_image(env, ds["id"], "g2b.png", png_bytes((4, 2, 3)))
+            nv1 = await upload_image(env, ds["id"], "novec1.png", png_bytes((5, 2, 3)))
+            nv2 = await upload_image(env, ds["id"], "novec2.png", png_bytes((6, 2, 3)))
+
+            v1 = _vec_with_cos(1, 1, 1.0)
+            v2 = _vec_with_cos(2, 2, 1.0)
+            async with env.Session() as db:
+                for iid, vec in ((g1a["id"], v1), (g1b["id"], v1), (g2a["id"], v2), (g2b["id"], v2)):
+                    img = await db.get(Image, iid)
+                    img.clip_embedding = vec
+                    img.blur_score = None
+                    img.aesthetic_score = None
+                chat = Chat(dataset_id=ds["id"], title="wording")
+                db.add(chat)
+                await db.commit()
+                chat_id = chat.id
+
+            async with env.Session() as db:
+                ds_row = await db.get(Dataset, ds["id"])
+                # Finding 3 (all groups lack blur_score) + Finding 5c (2 missing vectors -> "were", "them")
+                out_noblur = await analyst_tools.run_tool(
+                    db, ds_row, "find_near_duplicates", "{}", ALL_ON, 6_000, chat_id=chat_id,
+                )
+                assert not out_noblur.error, out_noblur.text
+                assert "keeping earliest (no blur_score stored)" in out_noblur.text
+                assert "keeping sharpest" not in out_noblur.text
+                assert "2 images in scope had no stored CLIP vector and were skipped; compute CLIP embeddings on Quality to cover them." in out_noblur.text
+
+                # Finding 3: aesthetic_score with neither aesthetic nor blur stored
+                out_noaes = await analyst_tools.run_tool(
+                    db, ds_row, "find_near_duplicates",
+                    json.dumps({"keep_by": "aesthetic_score"}), ALL_ON, 6_000, chat_id=chat_id,
+                )
+                assert "keeping earliest (no aesthetic_score or blur_score stored)" in out_noaes.text
+                assert "keeping highest aesthetic_score" not in out_noaes.text
+
+                # Finding 5a: keep_by="earliest" on non-video images shows added date, never "earliest)"
+                out_early = await analyst_tools.run_tool(
+                    db, ds_row, "find_near_duplicates",
+                    json.dumps({"keep_by": "earliest"}), ALL_ON, 6_000, chat_id=chat_id,
+                )
+                assert ", earliest)" not in out_early.text
+                assert "(earliest)" not in out_early.text
+                assert "added " in out_early.text
+
+                # Partial fallback: give blur_score to group 1 only
+                r_g1a = await db.get(Image, g1a["id"])
+                r_g1a.blur_score = 150.0
+                await db.commit()
+
+                out_partial = await analyst_tools.run_tool(
+                    db, ds_row, "find_near_duplicates", "{}", ALL_ON, 6_000, chat_id=chat_id,
+                )
+                assert "keeping sharpest (blur_score; 1 of 2 groups lacked blur_score and kept earliest)" in out_partial.text
+
+                # aesthetic_score with partial blur_score fallback
+                out_aes_mix = await analyst_tools.run_tool(
+                    db, ds_row, "find_near_duplicates",
+                    json.dumps({"keep_by": "aesthetic_score"}), ALL_ON, 6_000, chat_id=chat_id,
+                )
+                assert "keeping sharpest/earliest (1 by blur_score, 1 by earliest; no aesthetic_score stored)" in out_aes_mix.text
+
+                # Finding 5b: zero-match hint adapts to similarity_min and drops at the 0.50 floor
+                # Make all 4 vectors orthogonal so nothing matches even at 0.50.
+                for idx, iid in enumerate((g1a["id"], g1b["id"], g2a["id"], g2b["id"])):
+                    img = await db.get(Image, iid)
+                    img.clip_embedding = _vec_with_cos(10 + idx, 10 + idx, 1.0)
+                # Remove one novec so missing_vector == 1 -> singular "was skipped"
+                r_nv2 = await db.get(Image, nv2["id"])
+                r_nv2.clip_embedding = _vec_with_cos(20, 20, 1.0)
+                await db.commit()
+
+                out_09 = await analyst_tools.run_tool(
+                    db, ds_row, "find_near_duplicates",
+                    json.dumps({"similarity_min": 0.9}), ALL_ON, 6_000, chat_id=chat_id,
+                )
+                assert "lower similarity_min below 0.9 (e.g. 0.88)" in out_09.text
+                assert "0.94" not in out_09.text
+                assert "1 image in scope had no stored CLIP vector and was skipped; compute CLIP embeddings on Quality to cover it." in out_09.text
+
+                out_floor = await analyst_tools.run_tool(
+                    db, ds_row, "find_near_duplicates",
+                    json.dumps({"similarity_min": 0.50, "across_videos": True}), ALL_ON, 6_000, chat_id=chat_id,
+                )
+                assert "lower similarity_min" not in out_floor.text
+                assert "No near-duplicate pairs met the cutoff." in out_floor.text
+                assert "You can " not in out_floor.text
+
+                # Finding 5d: plural "2 groups contain" when 2 drifted chains exist
+                step_rad = math.radians(14.0)
+                chain_pairs = [
+                    (g1a["id"], 0, 1, 0),
+                    (g1b["id"], 0, 1, 1),
+                    (g2a["id"], 0, 1, 2),
+                    (g2b["id"], 0, 1, 3),
+                ]
+                for iid, p1, p2, k in chain_pairs:
+                    img = await db.get(Image, iid)
+                    img.clip_embedding = _vec_from_angle(p1, p2, k * step_rad)
+                await db.commit()
+
+            # Upload 2 more images outside the open session to form a second drifted chain on planes (2, 3)
+            extra_ids = [nv1["id"], nv2["id"]]
+            for k in range(2):
+                u = await upload_image(env, ds["id"], f"c2_{k}.png", png_bytes((70 + k, 2, 3)))
+                extra_ids.append(u["id"])
+            async with env.Session() as db:
+                for k, iid in enumerate(extra_ids):
+                    img = await db.get(Image, iid)
+                    img.clip_embedding = _vec_from_angle(2, 3, k * step_rad)
+                await db.commit()
+                ds_row = await db.get(Dataset, ds["id"])
+                out_2drift = await analyst_tools.run_tool(
+                    db, ds_row, "find_near_duplicates", "{}", ALL_ON, 6_000, chat_id=chat_id,
+                )
+                assert "Chaining drift note: 2 groups contain pairs below 0.96" in out_2drift.text
+
+            # Also verify `_near_dup_metric` fallback when `created_at` is None
+            m_no_ts = near_duplicate_service.NearDupMember(
+                image_id="x", filename="x.png", part="extra", cos_to_keep=0.99,
+                phash_dist=None, blur_score=None, aesthetic_score=None,
+                width=None, height=None, source_timestamp_ms=None, created_at=None,
+            )
+            assert analyst_tools._near_dup_metric(m_no_ts, "earliest") == "no timestamp"
 
     run(scenario())

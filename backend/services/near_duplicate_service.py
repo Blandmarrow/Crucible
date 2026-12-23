@@ -35,6 +35,7 @@ from backend.ml.technical_scorer import POPCNT
 from backend.models import Image
 from backend.services import content_grouping
 from backend.services.dataset_service import STATS_SCAN_INDEX
+from backend.services.gate_flags import is_under_rejects
 
 __all__ = [
     "BLOCK_SIZE",
@@ -62,10 +63,13 @@ KEEP_BY_OPTIONS = ("blur_score", "aesthetic_score", "resolution", "earliest")
 # Stream partition size and chunked matmul tile (1024x1024 float32 ≈ 4 MB per block).
 PAGE_SIZE = 2000
 BLOCK_SIZE = 1024
-# Safety ceiling for a single all-pairs bucket (~312M pairs, a few seconds in BLAS float32).
+# Safety ceiling for a single all-pairs bucket (~312M pairs, float32 BLAS matmul).
 MAX_POOL_SIZE = 25_000
 # Compute exact all-pairs min/max inside groups up to this size; sample beyond it.
 _EXACT_PAIRWISE_GROUP_MAX = 512
+# Float32 rounding tolerance so identical L2-normalized vectors (self-dot down to ~0.9999992)
+# match at similarity_min=1.0 without false-matching distinct images.
+_MATCH_EPS = 1e-6
 # Float32 rounding tolerance so exact threshold ties do not false-flag chaining drift.
 _DRIFT_EPS = 1e-4
 _EPOCH = datetime(1970, 1, 1)
@@ -84,6 +88,7 @@ class _Candidate:
     width: int | None
     height: int | None
     created_at: datetime | None
+    in_rejects: bool = False
 
 
 @dataclass(frozen=True)
@@ -98,6 +103,7 @@ class NearDupMember:
     width: int | None
     height: int | None
     source_timestamp_ms: int | None
+    created_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -221,20 +227,22 @@ def _earliest_key(c: _Candidate) -> tuple:
 
 
 def _keep_sort_key(c: _Candidate, keep_by: str) -> tuple:
-    """Lower tuple wins the `keep` slot inside a near-duplicate group."""
+    """Lower tuple wins the `keep` slot inside a near-duplicate group.
+    Images under `rejects/` always rank after accepted images."""
+    rejected = c.in_rejects
     blur_missing = c.blur_score is None
     blur_neg = -(c.blur_score or 0.0)
     early = _earliest_key(c)
     if keep_by == "aesthetic_score":
-        return (c.aesthetic_score is None, -(c.aesthetic_score or 0.0), blur_missing, blur_neg, early)
+        return (rejected, c.aesthetic_score is None, -(c.aesthetic_score or 0.0), blur_missing, blur_neg, early)
     if keep_by == "resolution":
         has_dims = c.width is not None and c.height is not None and c.width > 0 and c.height > 0
         pixels = (c.width * c.height) if has_dims else 0
-        return (not has_dims, -pixels, blur_missing, blur_neg, early)
+        return (rejected, not has_dims, -pixels, blur_missing, blur_neg, early)
     if keep_by == "earliest":
-        return early
+        return (rejected, early)
     # Default: sharpest (`blur_score`), then earliest.
-    return (blur_missing, blur_neg, early)
+    return (rejected, blur_missing, blur_neg, early)
 
 
 def _union_bucket(
@@ -250,20 +258,52 @@ def _union_bucket(
     if m < 2:
         return
     sub = x[indices]
-    thresh = np.float32(similarity_min)
+    thresh = np.float32(similarity_min - _MATCH_EPS)
     for i0 in range(0, m, block_size):
         i1 = min(i0 + block_size, m)
         xi = sub[i0:i1]
         for j0 in range(i0, m, block_size):
             j1 = min(j0 + block_size, m)
+            row_roots = np.fromiter(
+                (uf.find(indices[k]) for k in range(i0, i1)),
+                dtype=np.int64,
+                count=i1 - i0,
+            )
+            col_roots = (
+                row_roots
+                if i0 == j0
+                else np.fromiter(
+                    (uf.find(indices[k]) for k in range(j0, j1)),
+                    dtype=np.int64,
+                    count=j1 - j0,
+                )
+            )
+            r0 = int(row_roots[0])
+            if (row_roots == r0).all() and (i0 == j0 or (col_roots == r0).all()):
+                continue
+
             sims = xi @ sub[j0:j1].T
+            mask = sims >= thresh
             if i0 == j0:
-                rows, cols = np.where(np.triu(sims >= thresh, k=1))
-            else:
-                rows, cols = np.where(sims >= thresh)
-            if rows.size:
-                for r, c in zip(rows.tolist(), cols.tolist()):
-                    uf.union(indices[i0 + r], indices[j0 + c])
+                mask = np.triu(mask, k=1)
+            active_rows = np.flatnonzero(mask.any(axis=1))
+            if not active_rows.size:
+                continue
+
+            # `col_roots[c]` stays a member of `col_nodes[c]`'s component (Union-Find only
+            # merges), so `col_roots[c] == ra` guarantees `a` and `col_nodes[c]` are already
+            # connected and skips redundant Python union calls in bulk.
+            for r in active_rows.tolist():
+                a = indices[i0 + r]
+                ra = uf.find(a)
+                hit_cols = np.flatnonzero(mask[r] & (col_roots != ra))
+                if hit_cols.size:
+                    for c in hit_cols.tolist():
+                        uf.union(a, indices[j0 + c])
+                    new_root = uf.find(a)
+                    col_roots[hit_cols] = new_root
+                    if i0 == j0:
+                        col_roots[r] = new_root
 
 
 def _group_pair_bounds(gx: np.ndarray, keep_pos: int, cos_to_keep: np.ndarray) -> tuple[float, float]:
@@ -414,6 +454,7 @@ def compute_near_duplicates_sync(
             width=keep_c.width,
             height=keep_c.height,
             source_timestamp_ms=keep_c.source_timestamp_ms,
+            created_at=keep_c.created_at,
         )
         extra_members: list[NearDupMember] = []
         for pos, idx in enumerate(comp):
@@ -431,6 +472,7 @@ def compute_near_duplicates_sync(
                 width=ec.width,
                 height=ec.height,
                 source_timestamp_ms=ec.source_timestamp_ms,
+                created_at=ec.created_at,
             ))
         extra_members.sort(key=lambda m: (-m.cos_to_keep, m.filename, m.image_id))
         min_to_keep = min(m.cos_to_keep for m in extra_members)
@@ -507,6 +549,7 @@ async def _read_candidates(
         Image.height,
         Image.created_at,
         Image.quality_flags,
+        Image.subfolder,
     )
     if filter_params is not None:
         from backend.services.image_filters import _apply_image_filters
@@ -530,7 +573,7 @@ async def _read_candidates(
         async for partition in stream.partitions(PAGE_SIZE):
             for (
                 img_id, filename, blob, phash, vid_id, ts_ms,
-                blur, aes, aes_model, width, height, created_at, qflags,
+                blur, aes, aes_model, width, height, created_at, qflags, subfolder,
             ) in partition:
                 total_candidates += 1
                 if not include_flagged and isinstance(qflags, dict) and qflags.get("is_duplicate") is True:
@@ -554,6 +597,7 @@ async def _read_candidates(
                         width=width,
                         height=height,
                         created_at=created_at,
+                        in_rejects=is_under_rejects(subfolder),
                     ),
                     blob,
                 ))

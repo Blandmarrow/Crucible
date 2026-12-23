@@ -1873,8 +1873,81 @@ def _near_dup_metric(m, keep_by: str) -> str:
     if keep_by == "resolution":
         return f"{m.width}×{m.height}" if m.width and m.height else "size n/a"
     if keep_by == "earliest":
-        return f"{m.source_timestamp_ms / 1000:.1f}s" if m.source_timestamp_ms is not None else "earliest"
+        if m.source_timestamp_ms is not None:
+            return f"{m.source_timestamp_ms / 1000:.1f}s"
+        if m.created_at is not None:
+            return f"added {m.created_at:%Y-%m-%d %H:%M}"
+        return "no timestamp"
     return f"blur {m.blur_score:.1f}" if m.blur_score is not None else "blur n/a"
+
+
+def _missing_vector_note(count: int) -> str:
+    if count == 1:
+        return (
+            "1 image in scope had no stored CLIP vector and was skipped; "
+            "compute CLIP embeddings on Quality to cover it."
+        )
+    return (
+        f"{count} images in scope had no stored CLIP vector and were skipped; "
+        "compute CLIP embeddings on Quality to cover them."
+    )
+
+
+def _near_dup_keep_note(res) -> str:
+    """Describe what actually decided the `keep` image across `res.groups`.
+
+    When the requested score is missing on some or all groups, `_keep_sort_key`
+    falls back (`blur_score` -> earliest; `aesthetic_score`/`resolution` ->
+    `blur_score` -> earliest). Report the fallback honestly rather than claiming
+    an unused score."""
+    keep_by = res.keep_by
+    base = _KEEP_BY_NOTES.get(keep_by, keep_by)
+    groups = res.groups
+    if not groups or keep_by == "earliest":
+        return base
+
+    def _has_primary(m) -> bool:
+        if keep_by == "aesthetic_score":
+            return m.aesthetic_score is not None
+        if keep_by == "resolution":
+            return bool(m.width and m.height and m.width > 0 and m.height > 0)
+        return m.blur_score is not None
+
+    missing_groups = [g for g in groups if not _has_primary(g.keep)]
+    if not missing_groups:
+        return base
+
+    total = len(groups)
+    missing_n = len(missing_groups)
+    metric_label = (
+        "aesthetic_score" if keep_by == "aesthetic_score"
+        else "dimensions" if keep_by == "resolution"
+        else "blur_score"
+    )
+
+    if keep_by == "blur_score":
+        if missing_n == total:
+            return "earliest (no blur_score stored)"
+        return f"sharpest (blur_score; {missing_n} of {total} groups lacked blur_score and kept earliest)"
+
+    fb_blur = sum(1 for g in missing_groups if g.keep.blur_score is not None)
+    fb_early = missing_n - fb_blur
+    if missing_n == total:
+        if fb_blur == total:
+            return f"sharpest (blur_score; no {metric_label} stored)"
+        if fb_early == total:
+            return f"earliest (no {metric_label} or blur_score stored)"
+        return (
+            f"sharpest/earliest ({fb_blur} by blur_score, {fb_early} by earliest; "
+            f"no {metric_label} stored)"
+        )
+    if fb_blur and fb_early:
+        fb_desc = f"{fb_blur} by blur_score, {fb_early} by earliest"
+    elif fb_blur:
+        fb_desc = "blur_score"
+    else:
+        fb_desc = "earliest"
+    return f"{base} ({missing_n} of {total} groups lacked {metric_label}, fell back to {fb_desc})"
 
 
 async def _find_near_duplicates(
@@ -1923,7 +1996,7 @@ async def _find_near_duplicates(
     checked = res.total_candidates - res.skipped_flagged
     pct = round(100 * res.with_vector / checked) if checked else 0
     mode_note = "across all videos and images" if res.across_videos else "within each video (and across non-video images)"
-    keep_note = _KEEP_BY_NOTES.get(res.keep_by, res.keep_by)
+    keep_note = _near_dup_keep_note(res)
 
     items: list[ContextItem] = []
 
@@ -1957,22 +2030,24 @@ async def _find_near_duplicates(
                 own=True,
             ))
         if res.missing_vector:
-            items.append(ContextItem(
-                "numbers",
-                f"{res.missing_vector} image{'s' if res.missing_vector != 1 else ''} in scope had no "
-                "stored CLIP vector and were skipped; compute CLIP embeddings on Quality to cover them.",
-                own=True,
-            ))
-        hints = [f"lower similarity_min below {res.similarity_min:g} (e.g. 0.94)"]
+            items.append(ContextItem("numbers", _missing_vector_note(res.missing_vector), own=True))
+        floor = near_duplicate_service.SIMILARITY_MIN_FLOOR
+        hints: list[str] = []
+        if res.similarity_min > floor:
+            suggested = max(floor, round(res.similarity_min - 0.02, 2))
+            if suggested >= res.similarity_min:
+                suggested = floor
+            hints.append(f"lower similarity_min below {res.similarity_min:g} (e.g. {suggested:g})")
         if not res.across_videos:
             hints.append("set across_videos=true to compare across different videos")
         if not res.include_flagged and res.skipped_flagged:
             hints.append("set include_flagged=true to include already-flagged duplicates")
-        items.append(ContextItem(
-            "numbers",
-            "No near-duplicate pairs met the cutoff. You can " + ", or ".join(hints) + ".",
-            own=True,
-        ))
+        no_match_text = (
+            "No near-duplicate pairs met the cutoff. You can " + ", or ".join(hints) + "."
+            if hints
+            else "No near-duplicate pairs met the cutoff."
+        )
+        items.append(ContextItem("numbers", no_match_text, own=True))
         items.append(ContextItem(
             "numbers",
             f"For dataset-wide perceptual-hash duplicate flags, run Technical scoring on Quality "
@@ -2050,12 +2125,7 @@ async def _find_near_duplicates(
             own=True,
         ))
     if res.missing_vector:
-        items.append(ContextItem(
-            "numbers",
-            f"{res.missing_vector} image{'s' if res.missing_vector != 1 else ''} in scope had no "
-            "stored CLIP vector and were skipped; compute CLIP embeddings on Quality to cover them.",
-            own=True,
-        ))
+        items.append(ContextItem("numbers", _missing_vector_note(res.missing_vector), own=True))
 
     items.append(ContextItem(
         "numbers",
@@ -2064,10 +2134,14 @@ async def _find_near_duplicates(
         own=True,
     ))
     if res.drifted_group_count > 0 and res.worst_drift_cos is not None:
+        drift_subject = (
+            "1 group contains"
+            if res.drifted_group_count == 1
+            else f"{res.drifted_group_count} groups contain"
+        )
         items.append(ContextItem(
             "numbers",
-            f"Chaining drift note: {res.drifted_group_count} group"
-            f"{'s' if res.drifted_group_count != 1 else ''} contain pairs below {res.similarity_min:g} "
+            f"Chaining drift note: {drift_subject} pairs below {res.similarity_min:g} "
             f"(lowest end-to-end cos {res.worst_drift_cos:.3f}); inspect large groups with view_images "
             "or raise similarity_min if unrelated images were chained together.",
             own=True,

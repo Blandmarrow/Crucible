@@ -1,7 +1,8 @@
 # The analyst's tool catalog and breakdown views
 
 **Status: living.** Per-tool behavior, `ToolFilter` resolution and privacy gates,
-rank-ordered sampling, read-only CLIP visual search (`search_visual`), and
+rank-ordered sampling, read-only CLIP visual search (`search_visual`), read-only CPU
+near-duplicate search (`find_near_duplicates`), and
 `backend/services/analyst_breakdown.py`'s eleven breakdown views and context `summary_line`.
 Split from [tool-registry.md](tool-registry.md) on 2026-12-22; see
 [tool-registry.md](tool-registry.md) for `ContextItem`, `ImageItem`, `render_tool_result`,
@@ -170,8 +171,12 @@ on torch-free installs.
   vectors in 4,096-row slices (counting missing/corrupt/zero-norm vectors), enforces a
   per-bucket ceiling (`MAX_POOL_SIZE = 25_000`), runs chunked float32 upper-triangle
   matrix blocks (`BLOCK_SIZE = 1024`) on the default CPU executor, and groups pairs with
-  cosine ≥ `similarity_min` via iterative Union-Find. Inside each group it selects one
-  `keep` image, marks the rest `extra`, computes exact `min_pair_cos` (exact up to 512
+  cosine ≥ `similarity_min - 1e-6` (`_MATCH_EPS = 1e-6`, compensating for float32
+  normalization rounding at `1.0`) via iterative Union-Find, skipping already-connected
+  blocks and columns in bulk so low thresholds stay fast on dense pools. Inside each group
+  it selects one `keep` image (always ranking images under `rejects/` last via
+  `gate_flags.is_under_rejects`, so a rejected copy is kept only when the whole group is
+  rejected), marks the rest `extra`, computes exact `min_pair_cos` (exact up to 512
   members, deterministic 512-member sample beyond) to flag chaining drift
   (`min_pair_cos < similarity_min - 1e-4`), and computes advisory pHash Hamming distances
   via `technical_scorer.POPCNT` (never used as a gate).
@@ -181,8 +186,9 @@ on torch-free installs.
   `filter_number` scope) and numbers two fixed-set filters via `analyst_refs.number_filter`:
   extras (`{"image_set": id, "image_set_part": "extra"}`) and all members
   (`{"image_set": id}`), both recorded in `[Tools used: ...]` digests. Reports vector
-  coverage, missing-vector and skipped-flagged counts, largest group size + weakest pair
-  cosine, any chaining-drift note, mixed-`aesthetic_model` warnings when
+  coverage, missing-vector and skipped-flagged counts, what actually decided the kept image
+  when the requested score is missing on some or all groups, largest group size + weakest
+  pair cosine, any chaining-drift note, mixed-`aesthetic_model` warnings when
   `keep_by="aesthetic_score"`, the dataset-wide `duplicate_threshold` alternative, and up
   to 5 sample groups (4 extras each, always including a drifted group when drift occurred)
   numbered via `number_images` with `file_names`-gated labels.

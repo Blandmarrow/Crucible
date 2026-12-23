@@ -909,7 +909,9 @@ export default function ImageDetailPage() {
             }
           : prev,
       );
-      toast(`${attached ? "−" : "+"} ${label.name}`);
+      // Fixed id so rapid toggles update one toast in place instead of stacking
+      // up the bottom-right corner over the right rail (and its open Labels picker).
+      toast(`${attached ? "−" : "+"} ${label.name}`, { id: "label-hotkey" });
     }
     // Registered on `document` (bubble) so it runs after React element handlers
     // and before `useGlobalShortcuts`'s `window` bubble listener — allowing a

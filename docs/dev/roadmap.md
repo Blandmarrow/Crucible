@@ -32,16 +32,16 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-24, Step 15 on `feat/analyst-step-15-reflag`)
+## Next session (updated 2026-12-25, Step 15 in PR #306)
 
 1. **Build decision 25's analyst loop and image-sets plan** ([decision 25](decisions/25-analyst-tool-limits-and-near-duplicates.md);
    plan: [analyst-loop-plan/README.md](analyst-loop-plan/README.md)), 19 steps, about one
-   session and one PR each. Steps 0–15 are done (Step 14 merged in PR #305; Step 15 on
-   `feat/analyst-step-15-reflag` added `Image.flag_thresholds` + snapshot mirror, shared
-   rounded-score `reflag_service.py`, preview/execute `/quality/reflag` endpoints with a
-   user-toggleable pre-reflag snapshot, Health `outdated_flags` banner + per-finding badge,
-   and `ReflagModal`; remember the Step 5 gallery `search` filename note in the next release
-   notes).
+   session and one PR each. Steps 0–15 are done (Step 14 merged in PR #305; Step 15 in PR
+   #306 on `feat/analyst-step-15-reflag` added `Image.flag_thresholds` + snapshot mirror,
+   shared rounded-score `reflag_service.py`, preview/execute `/quality/reflag` endpoints
+   with a user-toggleable pre-reflag snapshot, Health `outdated_flags` banner + per-finding
+   badge, and `ReflagModal`; remember the Step 5 gallery `search` filename note in the next
+   release notes).
    **Next is step 15b** (branching from `main` once Step 15 merges): faster custom content
    groups at 10,000 images (benchmark Independent mode and CLIP load, cache encoded phrases,
    skip CLIP's random weight fill on build, one-pass member counts, bulk member inserts),

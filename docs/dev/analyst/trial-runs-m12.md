@@ -1,8 +1,9 @@
 # Model trial runs (M12)
 
 **Status: historical.** M12's dated run records for the analyst trials (2026-11 through
-Batch G, 2026-12-15). Newer runs (from 2026-12-20 onward) live in
-[trial-runs.md](trial-runs.md). How the trial script runs and what passes is
+Batch G, 2026-12-15). Newer runs live in
+[trial-runs-2026-12.md](trial-runs-2026-12.md) (2026-12-20 through Steps 2–4) and
+[trial-runs.md](trial-runs.md) (Decision 25 Step 5 onward). How the trial script runs and what passes is
 [trials.md](trials.md); what the runs taught (§ Observations) is
 [trial-results.md](trial-results.md); the family hub is [../analyst.md](../analyst.md).
 

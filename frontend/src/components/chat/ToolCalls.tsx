@@ -25,6 +25,11 @@ function quoted(v: unknown): string | null {
   return s.length > 60 ? `${s.slice(0, 59)}…` : s;
 }
 
+function formatSortLabel(v: unknown): string {
+  const s = quoted(v);
+  return s ? ` (by ${s.replace(/_score$/, "").replace(/_/g, " ")})` : "";
+}
+
 /** `breakdown`'s views in words (`backend/services/analyst_breakdown.py::VIEWS`). */
 const BREAKDOWN_WORDS: Record<string, string> = {
   subfolder: "subfolder",
@@ -68,10 +73,18 @@ function describeCall(name: string, raw: string): string {
         const nums = a.images as number[];
         return `Looked at image${nums.length === 1 ? "" : "s"} ${nums.join(", ")}`;
       }
+      const sort = formatSortLabel(a.sort_by);
       const id = quoted(a.finding_id);
-      if (id) return `Looked at images for ${id}`;
-      if (typeof a.filter_number === "number") return "Looked at images a filter selects";
-      return "Looked at sample images";
+      if (id) return `Looked at images for ${id}${sort}`;
+      if (typeof a.filter_number === "number") return `Looked at images a filter selects${sort}`;
+      return sort ? `Looked at images${sort}` : "Looked at sample images";
+    }
+    case "list_images": {
+      const sort = formatSortLabel(a.sort_by);
+      const id = quoted(a.finding_id);
+      if (id) return `Listed images for ${id}${sort}`;
+      if (typeof a.filter_number === "number") return `Listed images for a filter${sort}`;
+      return `Listed images${sort}`;
     }
     case "tag_stats": {
       const text = quoted(a.contains);

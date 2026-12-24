@@ -2,7 +2,8 @@
 
 **Status: living.** What the analyst trials taught: the observations that changed the
 prompt, each with the runs behind it. The dated run records live in
-[trial-runs.md](trial-runs.md) (from 2026-12-20 onward) and
+[trial-runs.md](trial-runs.md) (Decision 25 Step 5 onward),
+[trial-runs-2026-12.md](trial-runs-2026-12.md) (2026-12-20 through Steps 2–4), and
 [trial-runs-m12.md](trial-runs-m12.md) (earlier M12 runs, 2026-11 through Batch G,
 originally split out of this file on 2026-12-15 when it outgrew its word budget). This file
 was itself moved word for word out of [trials.md](trials.md) on 2026-12-11; that file keeps

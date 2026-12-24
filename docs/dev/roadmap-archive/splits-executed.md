@@ -13,6 +13,16 @@ Splits executed before 2026-11-14 are in
 
 ## December 2026
 
+One analyst doc split ran on 2026-12-24 on `feat/analyst-step-14-ordered-browsing` ahead of
+Step 14 of [analyst-loop-plan/README.md](../analyst-loop-plan/README.md).
+`docs/dev/analyst/trial-runs.md` (3,945 words) → `docs/dev/analyst/trial-runs-2026-12.md`
+(2,578 words, 74% — frozen historical pre-Step-5 record for 2026-12-20 through Steps 2–4),
+leaving `trial-runs.md` at 1,654 words (47%, including Step 14's `ordered-browse` run): the
+recorded chronological seam held as written, registered in `docs/dev/analyst.md`, with
+inbound pointers updated across `analyst.md`, `tool-loop.md`, `trials.md`,
+`trial-results.md`, `trial-runs-m12.md`, `docs/dev/analyst-loop-plan/README.md`, `roadmap.md`, and
+`backend/services/tool_leak_guard.py` (which Watch-for had not listed).
+
 Two analyst doc splits ran on 2026-12-24 on `feat/analyst-step-13-counts-per-group` ahead of
 Step 13 of [analyst-loop-plan/README.md](../analyst-loop-plan/README.md).
 `docs/dev/analyst/tool-catalog.md` (3,623 words) → `docs/dev/analyst/tool-sets.md` (1,519

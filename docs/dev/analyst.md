@@ -29,7 +29,8 @@ through are `docs/dev/image-filters.md`; the Stats cache and index pin the repor
 | [content-group-actions.md](analyst/content-group-actions.md) | Confirmed custom content-group action (`update_content_groups`, decision 24 Stage 4): the `crucible-content-groups` fenced block and linear-time parser, `simulate_patch`, `config_fingerprint`, Save & Regroup / Save only choices, inline `committed_claim` + `dataset_lock` execution, save-first `partial`, and Undo |
 | [caption-edits.md](analyst/caption-edits.md) | The caption-edit actions (batch E): `replace_text`, `add_trigger_word`, `remove_trigger_word` and `merge_tags`, the second argument and `all`, literal whole-word edits and their tidying, counting only what changes, the card's examples, Undo by caption hash, and the Bulk Edit page's "Whole words only" |
 | [trials.md](analyst/trials.md) | The model trials: `scripts/analyst_trials.py`, its conversations and what passes, the history recall trial |
-| [trial-runs.md](analyst/trial-runs.md) | The trials' recent dated runs (from 2026-12-20 onward): analyst expansion, the full 29-conversation sweep across five models, and visual search / custom content-group runs |
+| [trial-runs.md](analyst/trial-runs.md) | The trials' active dated runs (Decision 25 Step 5 onward, from 2026-12-23): Step 5 narrow-filter sweep, Step 7 near-duplicate calibration, Step 8 `make_set` sweep, and Step 14 `ordered-browse` |
+| [trial-runs-2026-12.md](analyst/trial-runs-2026-12.md) | Historical December 2026 trial runs (2026-12-20 to 2026-12-23, pre-Step 5): analyst expansion, the 29-conversation sweep, Stage 5 visual search / custom content groups, wrap-up probe, 38-conversation baseline, and Steps 2–4 sweep |
 | [trial-runs-m12.md](analyst/trial-runs-m12.md) | Historical M12 dated trial runs (2026-11 through 2026-12-15): the phases 2–5 / batches B–C results table, batch D's and E's four-run counts, batch F's images, and batch G's look-for runs |
 | [trial-results.md](analyst/trial-results.md) | What the trials showed: the observations behind the prompt's lines |
 | [tools.md](analyst/tools.md) | Tool calls (phase 3): the stream's `tools` and `ToolCallBuffer`, the per-model tool-call probe, `tools_probe` and `tools_ok`, when a verdict is stored and when it is cleared |
@@ -119,7 +120,8 @@ Carried from the design plan when it was retired, none blocking:
 - **Panes or an overlay** for a chat visible at all times. Panes are the answer so far
   ("Open beside", `analyst/chat-ui.md`); decision 21 names the overlay as a revisit trigger.
 - **Which local models are good enough.** Gemini 2.5 Flash, Qwen 3.8 27B, Qwen 3.8 Flash,
-  Qwen 4 35B-A3B and Gemma 4 12B pass the full 29-conversation trials (`analyst/trial-runs.md`);
+  Qwen 4 35B-A3B and Gemma 4 12B pass the full 29-conversation trials (`analyst/trial-runs-2026-12.md`;
+  Decision 25 Step 5+ sweeps in `analyst/trial-runs.md`);
   Gemma 4 12B is the smallest tried, and local models smaller than it are untested.
 - **Whether the system prompt becomes user-editable** through the app-stored prompts (M5).
 - **Chats across several datasets** ("compare these two"): one dataset per chat until asked

@@ -11,9 +11,10 @@ offers the tools and calls them is [tool-loop.md](tool-loop.md).
 
 ## Where things live
 
-- `backend/services/analyst_context.py`: `ContextItem`, `ToolRender`, and
-  `render_tool_result`, the tools' privacy filter. It sits beside `build_context` on
-  purpose: these two are the only code that turns dataset data into text an LLM sees.
+- `backend/services/analyst_context.py`: `ContextItem`, `ImageItem`, `ToolRender`,
+  `tool_result_budget`, `format_tool_item`, and `render_tool_result`, the tools' privacy
+  filter. It sits beside `build_context` on purpose: these two are the only code that turns
+  dataset data into text an LLM sees.
 - `backend/services/analyst_tools.py`: the registry `TOOLS`, `offered`, `tool_specs`, and
   `run_tool`. Per-tool handlers, `ToolFilter`, and `backend/services/analyst_breakdown.py`
   are documented in [tool-catalog.md](tool-catalog.md); `search_visual`,
@@ -86,8 +87,10 @@ Each `Tool` in `TOOLS` has:
   the chat's privacy, which is for what a tool may *query* by, since its output goes
   through the filter whatever the handler does; the chat's id, whose numbering a tool gives
   images and filters ([refs.md](refs.md)); `images_left`, how many more images the reply may
-  be shown; `images_window_capped`, whether the context window lowered that number; and
-  `max_images_per_reply`, the send's configured per-reply image limit.
+  be shown; `images_window_capped`, whether the context window lowered that number;
+  `max_images_per_reply`, the send's configured per-reply image limit; and `max_chars`, the
+  character cap `render_tool_result` will apply (read by `list_images` so cap-aware offset
+  paging never skips truncated rows).
 
 `run_tool(db, ds, name, arguments, privacy, max_chars, *, chat_id, vision, images_left, images_window_capped, max_images)` is
 the one entry point. An unknown tool, one not offered under this privacy, arguments that
@@ -109,7 +112,8 @@ call's row ([refs.md](refs.md) § Written by tools, committed by the loop).
 | `sample_captions` | `finding_id`, `filter_number`, or none; `limit` ≤ 20; `page` (inline `filter` dropped in Decision 25 Step 8 so `_FILTER_SCHEMA` is sent once) | captions | finding's `filter_spec` or numbered filter/set (`_stored_refusal`) via `_apply_image_filters`; ordered by `content_group_rank`, `image_set` rank, or stratified by caption length (`stratified_page`) | match count, sample count, order note, and page (numbers); each caption (captions) after its `[[image:N]]`, with base file name (file_names label) |
 | `count_images` | `filter` (`ToolFilter`, incl. `scores`), optional `filter_number` | numbers | resolved `ToolFilter` (and/or narrowed `filter_number` via `_merge_filters` + `_stored_refusal`) through `_apply_image_filters` (including active `content_group` / `content_group_filter` and `content_typical`) | count, `[[filter:N]]`, and live / fixed / live-over-fixed note (numbers); `describe_filter`'s words, cleaned (numbers) |
 | `get_image` | `image` (number), or `file_name` (exact) | numbers | the image; labels, detections by class, source video, resolved provenance | `[[image:N]]`, size, format, caption facts, ten scores and `scores_stale`, quality flags, duplicate's root by number, edits by op, video time/shot, vocabulary licence (numbers); `captioned_by`, cleaned (numbers); file name, subfolder, video file name (file_names); caption (captions); labels and detection classes (tags); source name and custom licence (sources); generation prompts (prompts) |
-| `view_images` | `images` (up to the send's `max_images_per_reply` numbers), `filter_number`, `finding_id`, or none; `limit` (up to `max_images_per_reply`, defaults to 4); `page` | numbers, images, and `vision` | images by number (`resolve_image`), or `_sample_page` (rank-ordered for content-group filters, else stratified) | match count, shown count, order note, page, each `[[image:N]]`, held numbers (numbers); each file name (file_names label); each image (images, as `ImageItem`) |
+| `view_images` | `images` (up to the send's `max_images_per_reply` numbers), `filter_number`, `finding_id`, or none; optional `sort_by` (`_ALLOWED_SORT_FIELDS` + `video_order`) and `sort_order`; `limit` (up to `max_images_per_reply`, defaults to 4); `page` | numbers, images, and `vision` (`sort_by="filename"` adds `file_names`) | images by number (`resolve_image`), or `_sample_page` (ordered via `_apply_image_ordering` when `sort_by` is set, rank-ordered for content-group/set filters, else stratified) | match count, shown count, order note, page, each `[[image:N]]`, held numbers (numbers); each file name (file_names label); each image (images, as `ImageItem`) |
+| `list_images` | `filter_number`, `finding_id`, or none; optional `sort_by` (`_ALLOWED_SORT_FIELDS` + `video_order`) and `sort_order`; `limit` ≤ 200 (default 50); `offset` (0-based, default 0) | numbers (`sort_by="filename"` adds `file_names`, plus `filter_number`'s privacy categories via `_stored_refusal`) | `_apply_image_filters` + `_apply_image_ordering` (or set/group rank, `video_order` for `source_video_id`, `created_at desc` by default); fetches lightweight metadata only, packs rows to `tool_result_budget` via `format_tool_item` with `peek_numbers` so `render_tool_result` cuts 0 lines, and numbers only the shown prefix | shown range, total count, order note, `Next: offset=K` / `End of list.`, each `[[image:N]]`, size, video time/shot, and sort value (numbers); base file names (file_names labels) |
 | `tag_stats` | `contains`, `limit` ≤ 100 | tags | `health_service.caption_summary`'s `ranked` (top 500 tags) | tag-style and prose counts (numbers); each tag with its count (tags) |
 | `compare_snapshot` | `version_id`, optional `other_version_id` | numbers | live diff (`diff_version_to_live`) by default, or two-snapshot diff (`diff_versions`) when `other_version_id` is set | image counts, finding changes, added/removed/changed counts, changes by column (numbers); snapshot names (identity labels); up to 5 added and 5 changed file names with `[[image:N]]` (changed lines include the changed columns) and 5 removed (file_names) |
 | `breakdown` | `by` (one of eleven views), `limit` ≤ 50 (default 20; `duplicates` default 10, max 20; `look_for` max 20), optional `filter_number` | numbers (plus `filter_number`'s privacy categories via `_stored_refusal`) | `analyst_breakdown.breakdown`: subfolders, labels, detections, edits, `captioned_by`, `video_frames`, `generated`, `content` (active groups + saved/paused custom configs), `look_for`, `scores` (cached when unfiltered, computed on demand when filtered), or `duplicates` — optionally counting matches for `filter_number` alongside totals per group | totals and matching/total counts (numbers); subfolders, video names (with `[[filter:N]]` links per extracted video when `file_names` is on), duplicate file names (file_names); labels, detection classes, Tags-named Auto groups (tags); Captions-named Auto groups (captions); Custom group names, saved/paused custom definitions (phrases/excludes/examples), and gallery/other-chat look-for phrases (identity); edit ops, captioning models, this-chat look-for phrases (numbers); `[[filter:N]]` and `[[image:N]]` refs (numbers) |
@@ -142,11 +146,12 @@ Per-tool notes, filter rules, and breakdown view details are in
   (snapshot name and description, branch name, active and paused custom content-group names
   and phrases/excludes, gallery look-for phrase/exclude, dismissal reason, captions, tags,
   file names, subfolder, source names and custom license, label, detection class, and
-  generation prompts), and 52 tool calls (including `scores`, `content_group` filters,
+  generation prompts), and 58 tool calls (including `scores`, `content_group` filters,
   `breakdown(by="content")`, `breakdown(by="look_for")` with yes/no answers, filtered
   `breakdown` calls with `filter_number`, example-only
-  `search_visual`, `find_near_duplicates` both within-video and `across_videos=True`, and
-  `make_set` combinations and `per` gates)
+  `search_visual`, `find_near_duplicates` both within-video and `across_videos=True`,
+  `make_set` combinations and `per` gates, `list_images` plain/filtered/sorted, and sorted
+  `view_images` including `sort_by="filename"` and `sort_by="video_order"`)
   under all 256 combinations of toggles. A tool needing an off category is not offered and refuses to run. One that
   runs sends no disabled category's sentinel, no absolute path, and none of the source URL,
   attribution, or raw metadata sentinels, and its `categories` are all on. With everything

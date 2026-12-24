@@ -178,7 +178,7 @@ from before the first code change.
 *Completed 2026-12-22* on `feat/analyst-step-1-trials`: added the 5 lazily seeded
 conversations, `ReplyMetrics` (`rounds`, `peak_calls_per_round`, `images_in_reply`,
 `leaked_tag`), `--probe-wrapup`, and offline tests (`backend/tests/test_analyst_trials.py`).
-Full 38-conversation "before" baseline recorded in `docs/dev/analyst/trial-runs.md` (Qwen 4
+Full 38-conversation "before" baseline recorded in `docs/dev/analyst/trial-runs-2026-12.md` (Qwen 4
 35B-A3B Q8 30/38 with 4/40 leaked replies; Gemma 4 12B 24/38 with 4/40 leaked replies;
 Gemini 2.5 Flash 30/38 with 3 transient 503s and 0/40 leaked replies; 0/5 on the new
 conversations across all three models). **Wrap-up finding for Step 2:** on both Strata
@@ -309,7 +309,7 @@ omitted `limit` defaults to `min(4, max_images)`; upfront context reservation ca
 `file_names`, **Settings → Analyst → Tool loop limits** (`ToolLoopLimits` two rows × three
 fields with live character/token cap readouts invalidating `["chat-preview"]`), and
 `ContextDialog` loop-limit readouts. Steps 2–4 trial sweep recorded in
-`docs/dev/analyst/trial-runs.md` (Qwen 4 35B-A3B Q8 `35/38` with `33/33` existing and `2/5`
+`docs/dev/analyst/trial-runs-2026-12.md` (Qwen 4 35B-A3B Q8 `35/38` with `33/33` existing and `2/5`
 new; Gemma 4 12B `28/38` with `28/33` existing; Gemini 2.5 Flash `31/38` with `31/33`
 existing; `0/120` leaked replies across all three models; note that all three models
 occasionally echoed `[Tools used: ...]` from assistant history turns — follow-up fixed on
@@ -725,7 +725,7 @@ refs, updated `ToolCalls.tsx` labels for all 11 views + `"for a filter"`, added 
 privacy matrix coverage, 11-view + fixed-set tests, and a 10,000-image 20-episode test in
 `backend/tests/test_analyst_tools.py`. Next is Step 14 (ordered browsing).
 
-### [ ] Step 14 — Ordered browsing
+### [x] Step 14 — Ordered browsing
 
 `sort_by` and `sort_order` on `view_images`, and a compact `list_images` for any filter or
 set. Reuse `_apply_image_ordering` and `_ALLOWED_SORT_FIELDS`; only `video_order` is new. No
@@ -739,6 +739,26 @@ set. Reuse `_apply_image_ordering` and `_ALLOWED_SORT_FIELDS`; only `video_order
 - Sorting by `filename` needs File names on, or the order gives away hidden names.
 
 **Done when** `ordered-browse` passes and a paged listing covers every image once.
+
+*Completed 2026-12-24* on `feat/analyst-step-14-ordered-browsing`: executed the queued split
+of `docs/dev/analyst/trial-runs.md` → `docs/dev/analyst/trial-runs-2026-12.md`; added
+`video_order` (`(source_video_id, source_timestamp_ms, source_shot_index, images.rowid)` with
+nulls last on all three lineage columns in both directions) to
+`image_filters._apply_image_ordering` outside `_ALLOWED_SORT_FIELDS` so
+`test_image_sort_plan.py`'s single-column index guards stay intact; shared
+`tool_result_budget` and `format_tool_item` in `analyst_context.py` between
+`render_tool_result` and `_list_images` plus `list_images` digest extraction and updated
+`TOOLS_PROMPT`/`VIEW_PROMPT`; passed `max_chars` into `ToolCtx`; added `sort_by`/`sort_order`
+(reusing `_ALLOWED_SORT_FIELDS | {"video_order"}` with per-field asc/desc defaults and a
+`file_names` privacy gate on `filename`) to `view_images` (keeping `sample_captions` free of
+`sort_by`, with a helpful validation hint); added compact `list_images` (0-based `offset`
+paging, `peek_numbers` + exact budget packing guaranteeing `out.cut == 0` and numbering only
+shown rows, smart defaults for content groups / fixed sets / `source_video_id` / `created_at`)
+and `ToolCalls.tsx` labels; verified full 256-combo privacy matrix, cap-aware paging across
+60 images under varying `max_chars`, full pytest (`3,529` passed) + Playwright E2E (`373`
+passed), and live `--only ordered-browse` trials passing **2/2** (Qwen 4 35B-A3B Q8 in 4.9 s
+/ 2 rounds, Gemini 2.5 Flash in 7.2 s / 4 rounds, 0 leaks, recorded in
+`docs/dev/analyst/trial-runs.md`). Next is Step 15 (re-flag from stored scores).
 
 ### [ ] Step 15 — Re-flag from stored scores
 
@@ -847,7 +867,7 @@ the same PR. `docs/dev/pending-splits.md` lists the files to split before adding
 
 1. ~~Does `tool_choice="auto"` on the wrap-up round stop the leak on llama.cpp-style servers?
    (Step 1.)~~ **Answered (2026-12-22, Step 1):** Yes on both Strata (Qwen 4) and LM Studio
-   (Gemma 4); see Step 1's completion note and `docs/dev/analyst/trial-runs.md`.
+   (Gemma 4); see Step 1's completion note and `docs/dev/analyst/trial-runs-2026-12.md`.
 2. ~~Is 0.96 right on other shows, and on datasets that are not video frames? (Step 7.)~~
    **Answered (2026-12-23, Step 7):** Yes — read-only calibration on `Anime-2000s` (9,952
    frames across 33 videos, both within-video and across-videos) and `test2` (804 non-video

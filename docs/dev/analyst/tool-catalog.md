@@ -71,32 +71,58 @@ in [content-groups.md](content-groups.md), and confirmed custom content-group ed
   `count_images`'s line of words uses `describe_filter_for_model` to leave redacted names
   out, and explicitly states whether the numbered result is a live filter or a fixed set
   ([refs.md](refs.md) § The filter's words).
-- **Sampling (`_sample_page`, shared by `sample_captions` and `view_images`):** uses
-  `backend/services/image_filters.py`'s `_apply_image_filters` (moved out of `routers/images.py`
-  in Decision 25 Step 4b; `image_filters.py` itself keeps its `look_for_service` and
-  `content_groups_service` imports function-local to stay off the `look_for_service` →
-  `chat_runner` import cycle). A filter the builder refuses becomes a tool error, not a 400.
-  - When `spec` carries a `content_group`, `_sample_page` orders by
-    `content_groups_service.rank_subquery(spec.content_group)` (`asc` = most typical first
-    by default, `desc` = least typical first when `content_typical == "least"`, nulls last,
-    `images.rowid` tie-break) and paginates with SQL `OFFSET`/`LIMIT`.
-  - When `spec` carries an `image_set` (and no `content_group`), `_sample_page` orders by
-    `image_set_service.rank_subquery(spec.image_set, dataset_id=ds.id)` ascending (best
-    matches first), nulls last, `images.rowid` tie-break, with SQL `OFFSET`/`LIMIT`.
-  - Otherwise it uses `stratified_page`: each caption-length stratum is shuffled once,
-    seeded on the dataset, `limit`, filter spec, and stratum, and page *p* takes the *p*-th
-    item of each. Pages never repeat an image, every page spans short and long captions,
-    and repeating a call returns the same images; strata depend on `limit` (which is in the
-    seed), so pages align only at the same limit (the tool tells the model to keep the
-    limit unchanged) and reshuffle if counts change. Strata can differ in size by one, so
-    the last page can be short; a page past the end returns an error naming the count.
+- **Sampling and ordered browsing (`_sample_page` and `list_images`, Decision 25 Step 14):**
+  both use `backend/services/image_filters.py`'s `_apply_image_filters` and
+  `_apply_image_ordering` (moved out of `routers/images.py` in Decision 25 Step 4b;
+  `image_filters.py` itself keeps its `look_for_service` and `content_groups_service`
+  imports function-local to stay off the `look_for_service` → `chat_runner` import cycle).
+  A filter the builder refuses becomes a tool error, not a 400.
+  - `ANALYST_SORT_FIELDS` reuses `image_filters._ALLOWED_SORT_FIELDS` verbatim plus
+    `video_order` (22 values total). When `sort_by` is passed without `sort_order`,
+    `video_order`, `source_timestamp_ms`, `source_shot_index`, `filename`, `sort_order`,
+    and `caption_match_logodds` default to `"asc"` while scores, dates, sizes, and counts
+    default to `"desc"`; `sort_order` requires `sort_by`, and `sort_by="filename"` is
+    refused whenever `file_names` is off (`_sort_privacy_refusal`). `sample_captions`
+    deliberately omits `sort_by`/`sort_order` (returning a hint pointing to `list_images` or
+    `view_images`).
+  - When `sort_by` is passed to `_sample_page` (via `view_images`), it orders via
+    `_apply_image_ordering` with SQL `OFFSET`/`LIMIT`. Otherwise, when `spec` carries a
+    `content_group`, `_sample_page` orders by `content_groups_service.rank_subquery(spec.content_group)`
+    (`asc` = most typical first by default, `desc` = least typical first when
+    `content_typical == "least"`, nulls last, `images.rowid` tie-break) and paginates with
+    SQL `OFFSET`/`LIMIT`; when `spec` carries an `image_set` (and no `content_group`), it
+    orders by `image_set_service.rank_subquery(spec.image_set, dataset_id=ds.id)` ascending
+    (best matches first), nulls last, `images.rowid` tie-break; otherwise it uses
+    `stratified_page`: each caption-length stratum is shuffled once, seeded on the dataset,
+    `limit`, filter spec, and stratum, and page *p* takes the *p*-th item of each. Pages
+    never repeat an image, every page spans short and long captions, and repeating a call
+    returns the same images; strata depend on `limit` (which is in the seed), so pages align
+    only at the same limit (the tool tells the model to keep the limit unchanged) and
+    reshuffle if counts change. Strata can differ in size by one, so the last page can be
+    short; a page past the end returns an error naming the count.
+  - **`list_images` (Decision 25 Step 14)** provides compact ordered browsing over a
+    `filter_number`, `finding_id`, or the whole dataset (`limit` default 50, max 200;
+    0-based `offset`). With `sort_by` omitted, it defaults to `content_group_rank` (for a
+    content-group filter), set rank (for a fixed `image_set`), `video_order (asc)` (for a
+    `source_video_id` filter), or `created_at (desc)` otherwise; passing `sort_by` overrides
+    every default. It selects `Image.id` first for sorting, then loads only lightweight
+    metadata columns (never deferred blobs, `generation_metadata`, or `caption_text`).
+    Because `render_tool_result` enforces a per-call character cap (`ctx.max_chars`),
+    `_list_images` peeks exact ref numbers via `analyst_refs.peek_numbers`, measures each
+    candidate row and the header using the shared `tool_result_budget` and `format_tool_item`
+    helpers from `analyst_context.py`, packs only the longest prefix that fits with
+    `cut == 0`, persists `ChatRef` numbers only for those shown rows, and reports
+    `Next: offset=<offset + shown>` (or `End of list.`) so paging covers every image once
+    without silent skips even when `max_chars` varies across rounds.
 - **`view_images` takes a filter by number, not an inline `ToolFilter`**, keeping its
-  schema small. `_stored_refusal` re-checks the stored spec against the current chat
-  privacy in case privacy narrowed since `count_images` numbered it. With no scope it
-  samples the whole dataset, matching `sample_captions`. A sample page is sliced at
-  `limit`; past the reply's allowance (`max_images_per_reply`, or what the window holds) it shows only the page's first
-  images so a follow-up call can still request the next page; `limit` may be up to the
-  reply's `max_images_per_reply` (default 4 when omitted). The rest is in
+  schema small, and accepts optional `sort_by` and `sort_order` (refused with explicit
+  `images=[...]`, and gated on `file_names` for `sort_by="filename"`). `_stored_refusal`
+  re-checks the stored spec against the current chat privacy in case privacy narrowed since
+  `count_images` numbered it. With no scope it samples the whole dataset, matching
+  `sample_captions`. A sample page is sliced at `limit`; past the reply's allowance
+  (`max_images_per_reply`, or what the window holds) it shows only the page's first images
+  so a follow-up call can still request the next page; `limit` may be up to the reply's
+  `max_images_per_reply` (default 4 when omitted). The rest is in
   [images.md](images.md) § view_images.
 - **`count_images` is how a reply links to a set of images — and narrows an existing
   `[[filter:N]]` (Decision 25 Step 5).** It accepts `filter`, optional `filter_number`, or
@@ -265,6 +291,10 @@ are in [tool-sets.md](tool-sets.md) § Tests):
   filters (including 10,000 video frames across 20 episodes in one call), numbers-only
   output, and `summary_line` cache invalidation. Query plans are guarded in
   `backend/tests/test_stats_plan.py`.
-- **`get_image` and `view_images`:** per-category gating on `get_image`, and
-  `test_view_images_scopes_paging_and_caps` /
-  `test_render_lets_images_through_only_past_every_gate`.
+- **`get_image`, `view_images`, and `list_images`:** per-category gating on `get_image`,
+  `test_view_images_scopes_paging_and_caps`,
+  `test_render_lets_images_through_only_past_every_gate`,
+  `test_view_images_sort_by_order_privacy_and_validation`,
+  `test_list_images_scopes_sorting_and_privacy`, and
+  `test_list_images_cap_aware_paging_covers_every_image_once` (plus fixed-set `list_images`
+  in `test_image_sets.py` and the `ordered-browse` loop in `test_chat_view_images.py`).

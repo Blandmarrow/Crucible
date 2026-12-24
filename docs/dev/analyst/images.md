@@ -212,9 +212,13 @@ are in [tool-catalog.md](tool-catalog.md).
   rather than a privacy reason that is not true.
 - **What it shows.** Image numbers (up to `max_images_per_reply`), a filter's number from
   `count_images`, a finding's id, or none of them for the whole dataset (the user's choice,
-  as `sample_captions` does). A filter or a finding gives a page of a fixed sample through
-  `_sample_page`, the helper `sample_captions` now shares: the same call shows the same
-  images, and a later page at the same limit shows others. **A stored filter is checked
+  as `sample_captions` does). A filter, a finding, or the whole dataset gives a page
+  through `_sample_page`, the helper `sample_captions` shares: pass optional `sort_by`
+  (any gallery sort field plus `video_order`) and `sort_order` to inspect in deterministic
+  sorted order (sorting by `filename` requires `file_names`, and `sort_by` is refused with
+  an explicit `images` list; Decision 25 Step 14), or omit `sort_by` for a fixed stratified
+  sample (or rank order on content groups/sets) where the same call shows the same images
+  and a later page at the same limit shows others. **A stored filter is checked
   again** (`_stored_refusal`, `_filter_refusal`'s rules on the stored spec): the privacy may
   have narrowed since `count_images` numbered it, and re-running a caption search, a
   subfolder or a label filter would send a match count and images chosen by text the chat

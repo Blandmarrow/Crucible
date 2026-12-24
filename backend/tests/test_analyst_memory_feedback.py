@@ -137,6 +137,18 @@ def test_format_tool_digest_covers_tools_and_never_reads_arguments():
             result_text="Result of tag_stats\nError: invalid",
             categories=[], chars=30,
         ),
+        ChatToolCall(
+            message_id=1, round=1, call_id="c10", name="list_images",
+            arguments='{"sort_by":"filename"}', status="ok",
+            result_text=(
+                "Result of list_images\n"
+                "- Showing 1–5 of 12 images matching [[filter:3]], ordered by filename (asc). Next: offset=5.\n"
+                f"{DATA_OPEN}\n"
+                "- secret_listed.png: [[image:1]] · 512×512\n"
+                f"{DATA_CLOSE}"
+            ),
+            categories=["numbers", "file_names"], chars=110,
+        ),
     ]
     digest = format_tool_digest(calls)
     assert digest is not None
@@ -150,9 +162,11 @@ def test_format_tool_digest_covers_tools_and_never_reads_arguments():
     assert "breakdown (2 content groups: [[filter:4]], [[filter:5]])" in digest
     assert "search_visual (7 matches)" in digest
     assert "tag_stats (error)" in digest
+    assert "list_images (5 of 12 images)" in digest
 
     # Safeguards: arguments and spoofed <dataset-data> text never enter the digest.
-    for forbidden in ("SECRETLABEL", "SECRETSEARCH", "SECRETPHRASE", "SECRETTAG", "secret_name", "filter:99", "image:77"):
+    for forbidden in ("SECRETLABEL", "SECRETSEARCH", "SECRETPHRASE", "SECRETTAG", "secret_name",
+                      "secret_listed", "filename", "filter:99", "image:77"):
         assert forbidden not in digest, forbidden
 
 

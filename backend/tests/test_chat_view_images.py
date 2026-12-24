@@ -300,3 +300,69 @@ def test_the_preview_states_the_caps(fake_llm, tmp_path):
             assert (r3.json()["images"]["view_per_call"], r3.json()["images"]["view_per_reply"]) == (8, 8)
 
     run(scenario())
+
+
+def test_ordered_browse_tool_loop_video_order(fake_llm, tmp_path):
+    """Decision 25 Step 14: simulate the `ordered-browse` flow (`breakdown(by='video_frames')` ->
+    `list_images(filter_number=1, sort_by='video_order')` -> `view_images(filter_number=1,
+    sort_by='video_order', limit=5)`) against `fake_llm`, confirming frames arrive in exact
+    chronological timestamp order even when upload and filename orders disagree."""
+    from backend.models import Video
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds, _prov, chat_id, _ids = await _setup(env, name="ordered-browse-loop", images=0)
+            async with env.Session() as db:
+                vid = Video(dataset_id=ds["id"], filename="clip_seq.mp4", file_path="videos/clip_seq.mp4")
+                db.add(vid)
+                await db.commit()
+                video_id = vid.id
+
+            # Upload order and filename order both disagree with chronological timestamp order.
+            chrono = [
+                ("frame_c.png", 1000, 0, COLOURS[0]),
+                ("frame_e.png", 2000, 1, COLOURS[1]),
+                ("frame_a.png", 3000, 2, COLOURS[2]),
+                ("frame_d.png", 4000, 3, COLOURS[0]),
+                ("frame_b.png", 5000, 4, COLOURS[1]),
+            ]
+            by_name = {f: (ts, shot, rgb) for f, ts, shot, rgb in chrono}
+            uploaded: dict[str, str] = {}
+            for fname in ("frame_d.png", "frame_a.png", "frame_e.png", "frame_b.png", "frame_c.png"):
+                _ts, _shot, rgb = by_name[fname]
+                row = await upload_image(env, ds["id"], name=fname, data=png_bytes(rgb, size=(256, 256)),
+                                         subfolder="seq_clip")
+                uploaded[fname] = row["id"]
+            async with env.Session() as db:
+                for fname, ts, shot, _rgb in chrono:
+                    img = await db.get(Image, uploaded[fname])
+                    img.source_video_id = video_id
+                    img.source_timestamp_ms = ts
+                    img.source_shot_index = shot
+                await db.commit()
+
+            fake_llm.replies.extend([
+                _call("breakdown", '{"by": "video_frames"}'),
+                _call("list_images", '{"filter_number": 1, "sort_by": "video_order"}'),
+                _call("view_images", '{"filter_number": 1, "sort_by": "video_order", "limit": 5}'),
+            ])
+            events = await _send(env, chat_id, "Browse clip_seq.mp4 in chronological order.")
+            final = events[-1][1]
+            assert final["status"] == "complete", final
+            calls = await _calls(env)
+            assert [c.name for c in calls] == ["breakdown", "list_images", "view_images"]
+            assert all(c.status == "ok" for c in calls), [(c.name, c.result_text) for c in calls]
+
+            # `list_images` listed all 5 frames in exact chronological order.
+            list_text = calls[1].result_text
+            expected_names = [f for f, *_ in chrono]
+            positions = [list_text.index(f) for f in expected_names]
+            assert positions == sorted(positions), list_text
+
+            # `view_images` sent all 5 images in the exact same chronological order.
+            view_text = calls[2].result_text
+            view_positions = [view_text.index(f) for f in expected_names]
+            assert view_positions == sorted(view_positions), view_text
+            assert calls[2].images == [1, 2, 3, 4, 5]
+
+    run(scenario())

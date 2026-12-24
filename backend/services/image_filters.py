@@ -420,6 +420,26 @@ def _apply_image_ordering(q, sort: str, order: str, content_group: str | None = 
         direction = rank_col.desc() if descending else rank_col.asc()
         tie_breaker = _ROWID.desc() if descending else _ROWID.asc()
         return q.order_by(direction.nulls_last(), tie_breaker)
+    if sort == "video_order":
+        # Chronological video frame order (Decision 25 Step 14): group by source
+        # video, then timestamp, then shot index, then rowid. Detached frames
+        # (deleted video) follow live-video frames chronologically, and non-frame
+        # images stay last in both directions. Kept outside `_ALLOWED_SORT_FIELDS`
+        # because it is multi-column rather than a single `Image` column.
+        descending = order == "desc"
+        if descending:
+            return q.order_by(
+                Image.source_video_id.desc().nulls_last(),
+                Image.source_timestamp_ms.desc().nulls_last(),
+                Image.source_shot_index.desc().nulls_last(),
+                _ROWID.desc(),
+            )
+        return q.order_by(
+            Image.source_video_id.asc().nulls_last(),
+            Image.source_timestamp_ms.asc().nulls_last(),
+            Image.source_shot_index.asc().nulls_last(),
+            _ROWID.asc(),
+        )
     # Coerce rather than 400: an unknown name already fell back today, and a
     # stale persisted `sortIdx` must degrade to a working gallery.
     if sort not in _ALLOWED_SORT_FIELDS:

@@ -229,6 +229,8 @@ export interface RecaptionTrialSample {
   id: string;
   filename: string;
   caption_text: string;
+  /** False when the trial did not write a new caption for this image (included in Run the rest). */
+  captioned?: boolean;
 }
 
 /** Preview for continuing a completed `recaption` trial onto the remaining images. */

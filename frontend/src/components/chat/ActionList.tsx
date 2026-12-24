@@ -521,7 +521,10 @@ function Outcome({ chatId, datasetId, action: a }: { chatId: string; datasetId: 
   const captionJobId = typeof a.result?.caption_job_id === "string" ? a.result.caption_job_id : null;
   const restJobId = typeof a.result?.rest_job_id === "string" ? a.result.rest_job_id : null;
   const trialVersionId = typeof a.result?.trial_version_id === "string" ? a.result.trial_version_id : null;
+  const trialSnapshot = typeof a.result?.trial_snapshot === "boolean" ? a.result.trial_snapshot : null;
+  const restError = typeof a.result?.rest_error === "string" && a.result.rest_error ? a.result.rest_error : null;
   const isRecaptionTrial = a.action === "recaption" && a.result?.trial === true;
+  const hasRest = isRecaptionTrial && !!restJobId;
   const checkJobId = typeof a.result?.check_job_id === "string" ? a.result.check_job_id : null;
   const upscaleJobId = typeof a.result?.upscale_job_id === "string" ? a.result.upscale_job_id : null;
   const lookForRunId = typeof a.result?.look_for_run_id === "string" ? a.result.look_for_run_id : null;
@@ -530,17 +533,59 @@ function Outcome({ chatId, datasetId, action: a }: { chatId: string; datasetId: 
   const summary = typeof a.result?.summary === "string" ? a.result.summary : null;
   return (
     <>
-      {trialVersionId && trialVersionId !== a.version_id && (
-        <SnapshotLine datasetId={datasetId} versionId={trialVersionId} prefix="Trial snapshot taken" />
+      {hasRest ? (
+        <>
+          {trialVersionId && (
+            <SnapshotLine
+              datasetId={datasetId}
+              versionId={trialVersionId}
+              prefix="Trial snapshot taken"
+              suffix="Restore it to undo the trial and the rest."
+            />
+          )}
+          {a.version_id && a.version_id !== trialVersionId && (
+            <SnapshotLine
+              datasetId={datasetId}
+              versionId={a.version_id}
+              prefix="Snapshot before the rest"
+              suffix={
+                trialSnapshot === false
+                  ? "Restore it to undo only the remaining images (not the trial)."
+                  : "Restore it to undo only the remaining images."
+              }
+            />
+          )}
+          {trialSnapshot === false && a.snapshot === false && !trialVersionId && !a.version_id ? (
+            <div style={{ color: "var(--fg-mute)" }} data-testid="action-no-snapshot">
+              No snapshot was taken for the trial or the remaining images.
+            </div>
+          ) : trialSnapshot === false && !trialVersionId ? (
+            <div style={{ color: "var(--fg-mute)" }} data-testid="action-no-snapshot">
+              No snapshot was taken before the trial.
+            </div>
+          ) : a.snapshot === false && !a.version_id ? (
+            <div style={{ color: "var(--fg-mute)" }} data-testid="action-no-snapshot">
+              No separate snapshot was taken before the remaining images.
+            </div>
+          ) : null}
+        </>
+      ) : (
+        <>
+          {trialVersionId && trialVersionId !== a.version_id && (
+            <SnapshotLine datasetId={datasetId} versionId={trialVersionId} prefix="Trial snapshot taken" />
+          )}
+          {a.version_id && <SnapshotLine datasetId={datasetId} versionId={a.version_id} />}
+          {a.snapshot === false && a.changes_images && a.status !== "stale" && !a.undoable && a.status !== "undone" && (
+            <div style={{ color: "var(--fg-mute)" }} data-testid="action-no-snapshot">
+              {isRecaptionTrial
+                ? "No snapshot was taken before the trial."
+                : "No snapshot was taken (turned off in Settings → Analyst)."}
+            </div>
+          )}
+        </>
       )}
-      {a.version_id && <SnapshotLine datasetId={datasetId} versionId={a.version_id} />}
       {a.status === "undone" && typeof a.result?.undo_summary === "string" && (
         <div role="status" style={{ color: "var(--fg-mute)" }} data-testid="action-undone">{a.result.undo_summary}</div>
-      )}
-      {a.snapshot === false && a.changes_images && a.status !== "stale" && !a.undoable && a.status !== "undone" && (
-        <div style={{ color: "var(--fg-mute)" }} data-testid="action-no-snapshot">
-          No snapshot was taken (turned off in Settings → Analyst).
-        </div>
       )}
       {a.status === "done" && scoreJobId && <HandedOnJobLine jobId={scoreJobId} words={SCORING} />}
       {!isRecaptionTrial && a.status === "done" && captionJobId && (
@@ -551,6 +596,11 @@ function Outcome({ chatId, datasetId, action: a }: { chatId: string; datasetId: 
       )}
       {isRecaptionTrial && a.status === "done" && restJobId && (
         <HandedOnJobLine jobId={restJobId} words={REST_CAPTIONING} />
+      )}
+      {isRecaptionTrial && a.status === "done" && !restJobId && restError && (
+        <div role="status" style={{ color: "var(--bad)" }} data-testid="recaption-rest-error">
+          {restError}
+        </div>
       )}
       {isRecaptionTrial && a.status === "done" && !restJobId && captionJobId && (
         <RecaptionTrialFollowup chatId={chatId} actionId={a.id} trialJobId={captionJobId} />
@@ -573,10 +623,11 @@ function Outcome({ chatId, datasetId, action: a }: { chatId: string; datasetId: 
 }
 
 /** The snapshot the action took first, with the way to it: a restore is the undo. */
-function SnapshotLine({ datasetId, versionId, prefix = "Snapshot taken" }: {
+function SnapshotLine({ datasetId, versionId, prefix = "Snapshot taken", suffix = "Restore it to undo." }: {
   datasetId: string;
   versionId: string;
   prefix?: string;
+  suffix?: string;
 }) {
   // Beside the chat, never over it: see `useFindingActions`.
   const openBeside = useOpenBeside();
@@ -592,7 +643,7 @@ function SnapshotLine({ datasetId, versionId, prefix = "Snapshot taken" }: {
       <span style={{ flex: 1, minWidth: 0 }}>
         {deleted
           ? "Its snapshot was deleted."
-          : `${prefix}${version ? `: ${version.name || new Date(version.created_at).toLocaleString()}` : ""}. Restore it to undo.`}
+          : `${prefix}${version ? `: ${version.name || new Date(version.created_at).toLocaleString()}` : ""}. ${suffix}`}
       </span>
       {!deleted && (
         <button className="btn sm ghost" onClick={() => openBeside(`/datasets/${datasetId}/versions`, { page: "versions", datasetId }, { split: true })}>
@@ -748,15 +799,27 @@ function RecaptionTrialFollowup({ chatId, actionId, trialJobId }: {
     snapText = "No snapshot will be taken before running the rest (disabled in Settings → Analyst).";
   }
 
+  const captionedCount = preview.trial_samples.filter((s) => s.captioned !== false).length;
+  const failedCount = preview.trial_samples.length - captionedCount;
+
   return (
     <div
       data-testid="recaption-trial-followup"
       style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 2, paddingTop: 6, borderTop: "1px solid var(--line)" }}
     >
-      {preview.trial_samples.length > 0 && (
+      {preview.trial_samples.length > 0 && captionedCount === 0 && (
+        <div style={{ color: "var(--warn)", fontSize: 12 }} data-testid="recaption-trial-none">
+          None of the {preview.trial_samples.length} trial {preview.trial_samples.length === 1 ? "image" : "images"} received a new caption.
+          {preview.remaining_count > 0 && ` Run the rest will include all ${preview.remaining_count} matching ${preview.remaining_count === 1 ? "image" : "images"}.`}
+        </div>
+      )}
+
+      {preview.trial_samples.length > 0 && captionedCount > 0 && (
         <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
           <span style={{ color: "var(--fg-mute)", fontSize: 11.5 }}>
-            Trial results ({preview.trial_samples.length} {preview.trial_samples.length === 1 ? "image" : "images"}):
+            {failedCount > 0
+              ? `Trial results (${captionedCount} of ${preview.trial_samples.length} captioned; ${failedCount} failed and will be included in Run the rest):`
+              : `Trial results (${preview.trial_samples.length} ${preview.trial_samples.length === 1 ? "image" : "images"}):`}
           </span>
           <div style={{ display: "flex", flexDirection: "column", gap: 4, maxHeight: 220, overflowY: "auto" }}>
             {preview.trial_samples.map((s) => (
@@ -773,7 +836,11 @@ function RecaptionTrialFollowup({ chatId, actionId, trialJobId }: {
                 />
                 <div style={{ flex: 1, minWidth: 0, fontSize: 12, wordBreak: "break-word" }}>
                   <div style={{ fontSize: 11, color: "var(--fg-mute)" }}>{s.filename}</div>
-                  <div>{s.caption_text || <em style={{ color: "var(--fg-mute)" }}>(no caption)</em>}</div>
+                  <div>
+                    {s.captioned === false
+                      ? <em style={{ color: "var(--warn)" }}>No new caption — will be included in Run the rest.</em>
+                      : (s.caption_text || <em style={{ color: "var(--fg-mute)" }}>(no caption)</em>)}
+                  </div>
                 </div>
               </div>
             ))}

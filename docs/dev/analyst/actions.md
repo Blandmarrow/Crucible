@@ -132,8 +132,10 @@ The frontend shows them under the reply (`chat-dropped-actions`, distinguishing 
 used" from "was adjusted"), and `_history` includes them in a `[Crucible note: ...]` line on
 the next turn.
 
-**The stored reply keeps its block**, and the frontend's `stripBlocks` hides both fences
-from the displayed text, even mid-stream. The backend has no stripper: it shows no reply.
+**The stored reply keeps its block**, and the frontend's `stripBlocks` hides all four
+fences (`crucible-notes`, `crucible-actions`, `crucible-content-groups`, and
+`crucible-recaption`) from the displayed text, even mid-stream. The backend has no
+stripper: it shows no reply.
 
 ## Scopes
 
@@ -215,7 +217,7 @@ words for the prompt, its card title, and six functions: `scope_count` and `scop
 
 Each action's own rules live in [action-image-jobs.md](action-image-jobs.md) (`score`,
 `move_to_rejects`, `move_to_folder`, `delete_duplicate_copies`, `upscale`) and
-[action-kinds.md](action-kinds.md) (`caption_uncaptioned`, `check_captions`, labels).
+[action-kinds.md](action-kinds.md) (`caption_uncaptioned`, `recaption`, `check_captions`, labels).
 
 ## Tests
 

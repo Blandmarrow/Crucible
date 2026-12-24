@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from datetime import datetime
 from typing import TYPE_CHECKING
 
 from sqlalchemy import func, select
@@ -226,8 +227,8 @@ def prompt_section(tools: bool = True) -> str:
     return "\n".join([
         "You can also suggest recaptioning images with a custom multi-line prompt (or rewriting existing "
         "captions with {previous_caption}). End your reply with a crucible-recaption block, with scope: "
-        "first, optional style: (for example style: tags when asking for comma-separated tags), and "
-        "prompt: last (everything after prompt: is the verbatim prompt):",
+        "first, optional style: (defaults to prose; write style: tags when asking for comma-separated tags), "
+        "and prompt: last (everything after prompt: is the verbatim prompt):",
         "",
         "```crucible-recaption",
         f"scope: {scope_example}",
@@ -258,8 +259,9 @@ def explicit_style_of(s: Scope) -> str | None:
 
 def effective_style(model: str, setup: caption_setup.Setup, explicit_style: str | None) -> str:
     """Resolve the post-processing style for `model`: explicit block style when given,
-    else the saved setup's style, adjusted for JoyCaption's allowed style names."""
-    base = explicit_style or setup.style or "detailed"
+    else prose (`"detailed"`, or JoyCaption's `"descriptive"`), so a prose prompt is never
+    split/deduped as comma-separated tags just because the Captioning page saved a tag style."""
+    base = explicit_style or "detailed"
     if model.startswith("joycaption_"):
         allowed = caption_setup.STYLE_LABELS["joycaption"]
         if base in allowed:
@@ -271,10 +273,13 @@ def effective_style(model: str, setup: caption_setup.Setup, explicit_style: str 
 
 
 async def prompt_model_options(
-    db: AsyncSession, setup: caption_setup.Setup | None = None,
+    db: AsyncSession,
+    setup: caption_setup.Setup | None = None,
+    *,
+    pinned_model: str | None = None,
 ) -> list[caption_setup.ModelOption]:
     """Only models whose backend actually reads `custom_prompt` (`takes_prompt`)."""
-    all_opts = await caption_setup.model_options(db, setup)
+    all_opts = await caption_setup.model_options(db, setup, extra_provider_model=pinned_model)
     return [o for o in all_opts if caption_setup.takes_prompt(o.value)]
 
 
@@ -405,7 +410,7 @@ async def detail(db: AsyncSession, dataset_id: str, s: Scope) -> dict:
             notes.append("From your Captioning page setup: " + "; ".join(parts) + ".")
     return {
         "prompt": prompt,
-        "style": exp_style or setup.style,
+        "style": exp_style or "detailed",
         "verb": "recaption",
         "setup": setup.pinned(),
         "providers_key": pkey,
@@ -439,23 +444,111 @@ def build_request_fields(
     return fields
 
 
-async def load_trial_samples(
-    db: AsyncSession, dataset_id: str, trial_ids: list[str],
-) -> list[dict]:
-    """Load the 5 trial images' current filenames and captions in `trial_ids` order."""
+def trial_settings_from_fields(fields: dict) -> dict:
+    """Extract the captioning settings a trial used so Run the rest reuses them even if
+    the user later changes the Captioning page setup."""
+    return {
+        "style": str(fields.get("style") or "detailed"),
+        "delimiter": str(fields.get("delimiter") if fields.get("delimiter") is not None else ", "),
+        "strip_refusals": bool(fields.get("strip_refusals", True)),
+        "strip_thinking": bool(fields.get("strip_thinking", False)),
+        "strip_underscores": bool(fields.get("strip_underscores", False)),
+        "strip_hedges": bool(fields.get("strip_hedges", False)),
+        "dedupe_tags": bool(fields.get("dedupe_tags", False)),
+        "save_backup": bool(fields.get("save_backup", False)),
+        "target_width": fields.get("target_width"),
+        "target_height": fields.get("target_height"),
+    }
+
+
+def request_fields_from_trial(trial_settings: dict, model: str, prompt: str) -> dict:
+    """Build `CaptionJobRequest` kwargs for Run the rest from stored trial settings."""
+    ts = trial_settings_from_fields(trial_settings)
+    fields: dict = {
+        "model": model,
+        "style": ts["style"],
+        "custom_prompt": prompt,
+        "overwrite": True,
+        "rename_on_caption": False,
+        "delimiter_mode": "overwrite",
+        "delimiter": ts["delimiter"],
+        "strip_refusals": ts["strip_refusals"],
+        "strip_thinking": ts["strip_thinking"],
+        "strip_underscores": ts["strip_underscores"],
+        "strip_hedges": ts["strip_hedges"],
+        "dedupe_tags": ts["dedupe_tags"],
+        "save_backup": ts["save_backup"],
+    }
+    if ts["target_width"] and ts["target_height"]:
+        fields["target_width"] = ts["target_width"]
+        fields["target_height"] = ts["target_height"]
+    return fields
+
+
+def parse_trial_started_at(raw: object) -> datetime | None:
+    """Parse the UTC timestamp stored in `result["trial_started_at"]`."""
+    if isinstance(raw, datetime):
+        return raw.replace(tzinfo=None) if raw.tzinfo is not None else raw
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        return dt.replace(tzinfo=None) if dt.tzinfo is not None else dt
+    except ValueError:
+        return None
+
+
+def _trial_image_captioned(captioned_at: datetime | None, since: datetime | None) -> bool:
+    if since is None:
+        return True
+    if captioned_at is None:
+        return False
+    cap_dt = captioned_at.replace(tzinfo=None) if captioned_at.tzinfo is not None else captioned_at
+    return cap_dt >= since
+
+
+async def trial_succeeded_ids(
+    db: AsyncSession, dataset_id: str, trial_ids: list[str], since: datetime | None = None,
+) -> list[str]:
+    """Return the subset of `trial_ids` that received a caption at or after `since`."""
     if not trial_ids:
         return []
-    by_id: dict[str, tuple[str, str]] = {}
+    ok: set[str] = set()
     for chunk in chunked(trial_ids, 900):
         rows = (await db.execute(
-            select(Image.id, Image.dataset_id, Image.filename, Image.caption_text)
+            select(Image.id, Image.dataset_id, Image.captioned_at)
             .where(Image.id.in_(chunk))
         )).all()
-        for img_id, ds_id, filename, caption_text in rows:
+        for img_id, ds_id, captioned_at in rows:
+            if ds_id == dataset_id and _trial_image_captioned(captioned_at, since):
+                ok.add(img_id)
+    return [img_id for img_id in trial_ids if img_id in ok]
+
+
+async def load_trial_samples(
+    db: AsyncSession, dataset_id: str, trial_ids: list[str], *, since: datetime | None = None,
+) -> list[dict]:
+    """Load the 5 trial images' current filenames, newly written captions, and whether
+    each received a caption at or after `since`, in `trial_ids` order."""
+    if not trial_ids:
+        return []
+    by_id: dict[str, tuple[str, str, bool]] = {}
+    for chunk in chunked(trial_ids, 900):
+        rows = (await db.execute(
+            select(Image.id, Image.dataset_id, Image.filename, Image.caption_text, Image.captioned_at)
+            .where(Image.id.in_(chunk))
+        )).all()
+        for img_id, ds_id, filename, caption_text, captioned_at in rows:
             if ds_id == dataset_id:
-                by_id[img_id] = (filename or "", caption_text or "")
+                captioned = _trial_image_captioned(captioned_at, since)
+                by_id[img_id] = (filename or "", (caption_text or "") if captioned else "", captioned)
     return [
-        {"id": img_id, "filename": by_id[img_id][0], "caption_text": by_id[img_id][1]}
+        {
+            "id": img_id,
+            "filename": by_id[img_id][0],
+            "caption_text": by_id[img_id][1],
+            "captioned": by_id[img_id][2],
+        }
         for img_id in trial_ids
         if img_id in by_id
     ]

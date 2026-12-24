@@ -101,9 +101,9 @@ an exact version (the user's ruling of 2026-11-18). Four rules:
 - **Raw HTML is never rendered.** react-markdown escapes it unless a raw plugin is added, and
   none is. Do not add `rehype-raw`.
 - **Fenced suggestion blocks are hidden.** `frontend/src/api/chats.ts::stripBlocks` strips
-  `crucible-notes`, `crucible-actions`, and `crucible-content-groups` blocks (including
-  partial opening fences mid-stream) so the reply displays parsed proposal and action cards
-  instead of raw block syntax.
+  `crucible-notes`, `crucible-actions`, `crucible-content-groups`, and `crucible-recaption`
+  blocks (including partial opening fences mid-stream) so the reply displays parsed proposal
+  and action cards instead of raw block syntax.
 - **An image is never loaded.** The `img` component renders "[image not loaded]" with the
   address as a tooltip. A reply can quote captions, which are untrusted, and an image address
   is a way to carry data out of the page the moment it renders. Links still render, opening

@@ -125,3 +125,60 @@ test('analyst chat: recaption runs a 5-image trial, continues the rest, and rest
     await request.patch('/api/v1/settings/thresholds', { data: { versioning_mode: before } })
   }
 })
+
+test('analyst chat: recaption trial without snapshot + rest with snapshot clarifies undo scope', async ({ page, request }) => {
+  const name = `e2e-chat-recaption-snap-${Date.now()}`
+  const thresholds = await (await request.get('/api/v1/settings/thresholds')).json()
+  const prevVersioning = thresholds.versioning_mode as string
+  const prevSnap = thresholds.analyst_snapshot_before_action as boolean
+  expect((await request.patch('/api/v1/settings/thresholds', {
+    data: { versioning_mode: 'auto', analyst_snapshot_before_action: false },
+  })).status()).toBe(200)
+  const prov = await request.post('/api/v1/providers/', {
+    data: { name, base_url: `${LLM}/v1`, default_model: 'fake-chat' },
+  })
+  expect(prov.status(), await prov.text()).toBeLessThan(300)
+  const providerId: string = (await prov.json()).id
+  try {
+    const ds = await createDatasetViaApi(request, name)
+    for (let i = 1; i <= 7; i++) {
+      await uploadViaApi(request, ds.id, `snap_${i}.png`)
+    }
+    const saved = await request.put('/api/v1/app-data/captioning-workflow', {
+      data: { value: { selectedModel: `openai_compat:${providerId}`, providerModelInput: '' } },
+    })
+    expect(saved.status(), await saved.text()).toBe(200)
+
+    const chat = await request.post(`/api/v1/datasets/${ds.id}/chats`, { data: { provider_id: providerId } })
+    expect(chat.status(), await chat.text()).toBe(201)
+
+    await page.goto(`/datasets/${ds.id}/chat`)
+    const box = page.getByLabel('Message')
+    await box.fill('[[fake:recaption-action]] Rewrite all captions.')
+    await box.press('Enter')
+
+    const reply = page.getByTestId('chat-reply').last()
+    await expect(reply).toHaveAttribute('data-status', 'complete', { timeout: 30_000 })
+    const card = reply.getByTestId('action-card')
+    await expect(card).toHaveCount(1)
+
+    // Trial without a snapshot.
+    await card.getByRole('button', { name: /without a snapshot/i }).click()
+    await expect(card.getByTestId('action-caption-job')).toHaveAttribute('data-status', 'completed', { timeout: 30_000 })
+    await expect(card.getByTestId('action-no-snapshot')).toHaveText('No snapshot was taken before the trial.')
+
+    // Run the rest WITH a snapshot -> card must warn that it only undoes the remaining images.
+    const followup = card.getByTestId('recaption-trial-followup')
+    await expect(followup).toBeVisible({ timeout: 30_000 })
+    await followup.getByTestId('action-recaption-continue-snapshot').click()
+    await expect(card.getByTestId('action-recaption-rest-job')).toHaveAttribute('data-status', 'completed', { timeout: 30_000 })
+    await expect(card.getByTestId('action-no-snapshot')).toHaveText('No snapshot was taken before the trial.')
+    await expect(card.getByTestId('action-snapshot')).toContainText('Snapshot before the rest')
+    await expect(card.getByTestId('action-snapshot')).toContainText('Restore it to undo only the remaining images (not the trial).')
+  } finally {
+    await request.delete(`/api/v1/providers/${providerId}`)
+    await request.patch('/api/v1/settings/thresholds', {
+      data: { versioning_mode: prevVersioning, analyst_snapshot_before_action: prevSnap },
+    })
+  }
+})

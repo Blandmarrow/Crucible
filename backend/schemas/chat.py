@@ -240,6 +240,7 @@ class RecaptionTrialSampleOut(BaseModel):
     id: str
     filename: str
     caption_text: str
+    captioned: bool = True
 
 
 class RecaptionContinuePreviewOut(BaseModel):

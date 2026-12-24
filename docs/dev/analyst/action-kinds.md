@@ -91,27 +91,41 @@ numbered filter or fixed image set, numbered images, or `all`
   post-processing mode (`style` tag vs. prose) and `caption_setup.provider_warning` (remote
   and billed warnings). When the user's saved model does not take a prompt, the choice starts
   unset with a note saying why.
-- **Overwrites, asks about the snapshot, and tries 5 images first.** Runs through
-  `captioning.py::start_caption_job` (kept inside `analyst_actions.py` to satisfy
+- **Overwrites, prose default, asks about the snapshot, and tries 5 images first.** Runs
+  through `captioning.py::start_caption_job` (kept inside `analyst_actions.py` to satisfy
   `test_router_import_guard.py`) with `overwrite=True`, `delimiter_mode="overwrite"`,
   `rename_on_caption=False`, and the saved clean-up/sizing/backup flags from `caption_setup`.
-  Never passes an empty ID list to `start_caption_job` (`execute` ends `stale` first;
-  continuation fails with nothing queued). Sets `asks = True` so with
-  `analyst_snapshot_before_action` off and versioning on, the card asks with two buttons
-  (**Snapshot, then recaption** vs. **Recaption without a snapshot**). When more than
-  `RECAPTION_TRIAL_SIZE` (5) images match, `run_mode` defaults to `"trial"` (**Try on 5
-  images first**, taking `ids[:5]`) alongside `"all"`.
-- **In-card trial review and **Run the rest**.** A trial stores its 5 `trial_ids` (never the
-  full remaining list) on `ChatAction.result`. Once the trial job finishes,
-  `GET /chats/{id}/actions/{aid}/continue-preview` returns the 5 trial images' filenames and
-  newly written captions (`load_trial_samples`), the live remaining count (`scope_ids - trial_ids`),
-  model warning, pinned `detail` (`providers_key`, `setup`, `scope_key`, `model_value`),
-  snapshot options, and refusals. `POST /chats/{id}/actions/{aid}/continue` claims
-  `done → running` atomically (`_claim`), preserves `trial_version_id`/`trial_snapshot` in
-  `result`, clears `version_id` for accurate `mark_interrupted` bookkeeping, and enqueues
-  `_job_continue_recaption` (optional snapshot + `start_caption_job` on `remaining_ids`),
-  merging `rest_job_id` and `rest_images` onto `result`. `_in_flight` compares `Scope.same_target`
-  so overlapping `recaption` cards on the same scope block each other even with different prompts.
+  When a block omits `style:`, `effective_style` defaults to prose (`"detailed"`, or
+  JoyCaption's `"descriptive"`) rather than inheriting a saved tag style, so prose prompts
+  are never split or deduped as comma-separated tags. Never passes an empty ID list to
+  `start_caption_job` (`execute` ends `stale` first; continuation fails with nothing
+  queued). Sets `asks = True` so with `analyst_snapshot_before_action` off and versioning
+  on, the card asks with two buttons (**Snapshot, then recaption** vs. **Recaption without a
+  snapshot**). When more than `RECAPTION_TRIAL_SIZE` (5) images match, `run_mode` defaults
+  to `"trial"` (**Try on 5 images first**, taking `ids[:5]`) alongside `"all"`.
+- **In-card trial review and **Run the rest**.** A trial stores its 5 `trial_ids` (never
+  the full remaining list), `trial_started_at` (UTC ISO timestamp), and `trial_settings`
+  (the exact captioning flags/style the trial ran with) on `ChatAction.result`. Once the
+  trial job finishes, `GET /chats/{id}/actions/{aid}/continue-preview` checks
+  `Image.captioned_at >= trial_started_at` (`load_trial_samples` / `trial_succeeded_ids`):
+  only trial images that actually received a caption (or were hand-edited since) are marked
+  `captioned=True` and excluded from `remaining_ids`, while failed, cancelled, stopped, or
+  snapshot-restored trial images return to `remaining_ids` (`version_service.restore_snapshot`
+  clears `captioned_at` on empty restored captions and clamps it to `ver.created_at` when a
+  caption changes). The preview also returns the live remaining count, model warning,
+  pinned `detail` (`trial_settings`, live `providers_key` via `pinned_model`, `scope_key`,
+  `model_value`), snapshot options, and refusals. `POST /chats/{id}/actions/{aid}/continue`
+  claims `done → running` atomically (`_claim`), preserves `trial_version_id`/`trial_snapshot`
+  in `result`, clears `version_id` and any prior `rest_error`, and enqueues
+  `_job_continue_recaption` (optional snapshot + `start_caption_job` on `remaining_ids`
+  using `request_fields_from_trial`, so Captioning page edits between trial and rest do not
+  alter or break the rest while live provider billing/host drift is still caught). Any early
+  failure, stop, queued cancellation, or restart before `start_caption_job` reverts the row
+  to `done` with its trial record intact and `result["rest_error"]` set
+  ([action-job.md](action-job.md) § Recaption continuation job). The card words its snapshot
+  lines per part (e.g. warning when only the rest took a snapshot that restoring it does not
+  undo the trial). `_in_flight` compares `Scope.same_target` so overlapping `recaption`
+  cards on the same scope block each other even with different prompts.
 - **Past-actions privacy.** `_format_past_action` in `analyst_context.py` summarizes the
   prompt (up to 80 chars) and trial/rest counts when the parent reply is not withheld, and
   emits `(prompt not shared)` when withheld.
@@ -230,17 +244,22 @@ second run whose every image fails, which the card must not call finished.
 
 `backend/tests/test_chat_recaption_action.py` covers Decision 25 Step 12 (`recaption`):
 linear-time `crucible-recaption` parsing (multi-line prompts, `{previous_caption}`, optional
-styles, all four scopes, 40k-space performance, privacy-safe drop reasons, and `crucible-actions`
-redirect hint); privacy gating (`numbers` off, `captions` off still offered, and parent-reply
-withholding in `_past_actions_section`); `takes_prompt` model filtering, saved non-prompt
-model note, remote/billed warnings, and `providers_key` drift; unconditional snapshot asking
-(`asks=True`, setting ON/OFF × versioning ON/OFF, flipped setting 409); full trial-of-5 →
-`continue-preview` → concurrent-safe `continue` → trial-snapshot restore against `fake_llm`
-(verifying substituted `{previous_caption}` in requests and exact remaining IDs); direct
-`run_mode="all"` and small-scope runs; and empty-ID, trial-in-progress, zero-remaining, and
-`_in_flight` guards. The e2e journey `frontend/e2e/chat-recaption-action.spec.ts` drives
-`[[fake:recaption-action]]` through the 5-image trial, in-card sample review, **Run the
-rest**, and snapshot restore.
+styles, all four scopes, hostile inputs just under `MAX_BLOCK_CHARS`, privacy-safe drop
+reasons, and `crucible-actions` redirect hint); privacy gating (`numbers` off, `captions`
+off still offered, and parent-reply withholding in `_past_actions_section`); `takes_prompt`
+model filtering, saved non-prompt model note, remote/billed warnings, and `providers_key`
+drift; prose default when `style:` is omitted over a saved tag style; unconditional snapshot
+asking (`asks=True`, setting ON/OFF × versioning ON/OFF, flipped setting 409); full
+trial-of-5 → `continue-preview` → concurrent-safe `continue` → trial-snapshot restore
+against `fake_llm` (verifying substituted `{previous_caption}`, exact remaining IDs, and
+`captioned_at` reset on restore); failed/stopped/hand-edited trial images returning or
+staying out of the rest; `trial_settings` reuse across Captioning page edits; recoverable
+continuation revert on cancel, stop, versioning-off, `providers_key` drift, `mark_interrupted`,
+and PM-039 reused rowids; finding-scope end-to-end runs; direct `run_mode="all"` and
+small-scope runs; and empty-ID, trial-in-progress, zero-remaining, and `_in_flight` guards.
+The e2e journey `frontend/e2e/chat-recaption-action.spec.ts` drives `[[fake:recaption-action]]`
+through the 5-image trial, in-card sample review, **Run the rest**, snapshot restore, and
+rest-only snapshot wording.
 
 `backend/tests/test_chat_check_action.py` covers 5b-4: a real check against the fake LLM on
 the unchecked image only, tagged and labelled, a current verdict left alone and a restore

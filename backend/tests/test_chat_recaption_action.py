@@ -8,8 +8,8 @@ import asyncio
 import time
 from pathlib import Path
 
-from backend.models import BackgroundJob, Chat
-from backend.services import analyst_actions, analyst_context, analyst_recaption
+from backend.models import BackgroundJob, Chat, ChatAction
+from backend.services import analyst_actions, analyst_context, analyst_recaption, caption_setup
 from backend.services.analyst_actions import Scope
 from backend.tests.conftest import API, api_env, run, wait_for_job
 from backend.tests.fake_llm import FAKE_REPLY, Reply
@@ -124,13 +124,18 @@ def test_parser_multiline_styles_scopes_and_linear_time():
     assert parsed_actions == []
     assert dropped_actions == [{"action": "recaption", "reason": "recaption uses a crucible-recaption block"}]
 
-    # Strictly linear time on huge whitespace inputs.
-    t0 = time.monotonic()
-    big = f"```crucible-recaption\nscope:{' ' * 40000}all\nprompt: hi\n```"
-    items_big, dropped_big = analyst_recaption.parse_with_dropped(big)
-    assert items_big == [] and dropped_big  # over MAX_BLOCK_CHARS
-    t1 = time.monotonic()
-    assert t1 - t0 < 0.5
+    # Strictly linear time on hostile inputs both just under and over MAX_BLOCK_CHARS.
+    hostile_inputs = [
+        f"```crucible-recaption\nscope:{' ' * 8000}all\nprompt: hi\n```",
+        f"```crucible-recaption\nscope: images:{'1,' * 99}{' ' * 7500}100\nprompt: hi\n```",
+        f"```crucible-recaption\n{' ' * 4000}scope{' ' * 3900}\nprompt: hi\n```",
+        f"```crucible-recaption\nscope: [[image:1]]{' ' * 7800}[[image:2]]\nprompt: hi\n```",
+        f"```crucible-recaption\nscope:{' ' * 40000}all\nprompt: hi\n```",
+    ]
+    for sample in hostile_inputs:
+        t0 = time.monotonic()
+        analyst_recaption.parse_with_dropped(sample)
+        assert time.monotonic() - t0 < 0.5, f"slow parse on len={len(sample)}"
 
 
 def test_privacy_gating_and_past_actions_withholding(fake_llm, tmp_path):
@@ -634,5 +639,371 @@ def test_continue_refused_when_trial_running_or_no_remaining_or_drift(fake_llm, 
                 json={"expected_count": 0, "detail": cp_empty["detail"], "snapshot": True},
             )
             assert r_empty.status_code == 409 and "No remaining images" in r_empty.text
+
+    run(scenario())
+
+
+async def _run_trial_fixture(env, fake_llm, *, replies=(), snapshot=True, captions=True, block=None):
+    """Helper: 7 images, finished 5-image trial, and its continue-preview."""
+    ds, prov, chat_id = await _setup(env)  # a.png
+    await _versioning(env, "auto")
+    await _set_snapshot_setting(env, snapshot)
+    names = ["a.png"] + [f"img_{i}.png" for i in range(2, 8)]
+    await _upload(env, ds["id"], names[1:])
+    if captions:
+        await _patch(env, ds["id"], {n: {"caption_text": f"old {n}"} for n in names})
+    await _save_setup(env, {"selectedModel": f"openai_compat:{prov['id']}"})
+    block_text = block or "```crucible-recaption\nscope: all\nprompt: Describe it.\n```"
+    (a,) = await _propose_block(env, fake_llm, chat_id, block_text)
+    p = await _preview(env, chat_id, a["id"])
+    fake_llm.replies.extend(replies)
+    r = await env.client.post(
+        f"{API}/chats/{chat_id}/actions/{a['id']}/confirm",
+        json={"expected_count": 7, "choice": {}, "detail": p["detail"], "snapshot": snapshot},
+    )
+    assert r.status_code == 200, r.text
+    await wait_for_job(env, r.json()["job_id"])
+    row = await _action(env, a["id"])
+    await wait_for_job(env, row.result["caption_job_id"])
+    cp = (await env.client.get(f"{API}/chats/{chat_id}/actions/{a['id']}/continue-preview")).json()
+    return ds, prov, chat_id, a["id"], row, cp
+
+
+def test_failed_partial_hand_edited_and_restored_trial_images(fake_llm, tmp_path):
+    """Bug 1: failed/partial/restored trial images return to remaining_ids, while
+    succeeded trial images and post-trial hand edits stay out."""
+    async def scenario():
+        # 1) All 5 trial calls fail -> remaining_count == 7, samples marked captioned=False,
+        # and Run the rest captions all 7.
+        async with api_env(tmp_path / "all_fail") as env:
+            bad = [Reply(status=400, error={"error": {"message": "bad model"}}) for _ in range(5)]
+            ds, _prov, chat_id, aid, _row, cp = await _run_trial_fixture(env, fake_llm, replies=bad)
+            assert cp["remaining_count"] == 7
+            assert len(cp["trial_samples"]) == 5
+            assert all(s["captioned"] is False and s["caption_text"] == "" for s in cp["trial_samples"])
+            rc = await env.client.post(
+                f"{API}/chats/{chat_id}/actions/{aid}/continue",
+                json={"expected_count": 7, "detail": cp["detail"], "snapshot": True},
+            )
+            assert rc.status_code == 200, rc.text
+            assert (await wait_for_job(env, rc.json()["job_id"]))["status"] == "completed"
+            row = await _action(env, aid)
+            assert (await wait_for_job(env, row.result["rest_job_id"]))["status"] == "completed"
+            imgs = await _images(env, ds["id"])
+            assert all(img.caption_text == FAKE_REPLY for img in imgs.values())
+
+        # 2) Partial failure (2 succeed, 3 fail) + hand edit on 1 failed image ->
+        # remaining_count == 4, and Run the rest leaves the 2 succeeded + 1 hand edit intact.
+        async with api_env(tmp_path / "partial") as env:
+            mixed = [
+                Reply(text="trial cap 1"),
+                Reply(text="trial cap 2"),
+                Reply(status=500, error={"error": {"message": "boom"}}),
+                Reply(status=500, error={"error": {"message": "boom"}}),
+                Reply(status=500, error={"error": {"message": "boom"}}),
+            ]
+            ds, _prov, chat_id, aid, _row, cp = await _run_trial_fixture(env, fake_llm, replies=mixed)
+            assert cp["remaining_count"] == 5
+            ok_samples = [s for s in cp["trial_samples"] if s["captioned"]]
+            failed_samples = [s for s in cp["trial_samples"] if not s["captioned"]]
+            assert len(ok_samples) == 2 and len(failed_samples) == 3
+            assert all(s["caption_text"] == "" for s in failed_samples)
+
+            # Hand-edit one of the failed trial images -> counts as done.
+            edited_id = failed_samples[0]["id"]
+            er = await env.client.put(f"{API}/captions/image/{edited_id}", json={"caption_text": "manual edit"})
+            assert er.status_code == 200, er.text
+            cp2 = (await env.client.get(f"{API}/chats/{chat_id}/actions/{aid}/continue-preview")).json()
+            assert cp2["remaining_count"] == 4
+
+            rc = await env.client.post(
+                f"{API}/chats/{chat_id}/actions/{aid}/continue",
+                json={"expected_count": 4, "detail": cp2["detail"], "snapshot": True},
+            )
+            assert rc.status_code == 200, rc.text
+            assert (await wait_for_job(env, rc.json()["job_id"]))["status"] == "completed"
+            row = await _action(env, aid)
+            assert (await wait_for_job(env, row.result["rest_job_id"]))["status"] == "completed"
+            imgs_by_id = {img.id: img for img in (await _images(env, ds["id"])).values()}
+            assert imgs_by_id[edited_id].caption_text == "manual edit"
+            for s in ok_samples:
+                assert imgs_by_id[s["id"]].caption_text in ("trial cap 1", "trial cap 2")
+
+        # 3) Restoring the pre-trial snapshot resets `captioned_at`, returning all 5
+        # restored trial images to `remaining_ids`.
+        async with api_env(tmp_path / "restore") as env:
+            ds, _prov, chat_id, aid, trial_row, cp = await _run_trial_fixture(env, fake_llm)
+            assert cp["remaining_count"] == 2
+            await _restore(env, ds["id"], trial_row.version_id)
+            cp_after = (await env.client.get(f"{API}/chats/{chat_id}/actions/{aid}/continue-preview")).json()
+            assert cp_after["remaining_count"] == 7
+            assert all(s["captioned"] is False and s["caption_text"] == "" for s in cp_after["trial_samples"])
+
+    run(scenario())
+
+
+def test_rest_reuses_trial_settings_and_catches_provider_drift(fake_llm, tmp_path):
+    """Bug 3: Run the rest reuses the trial's settings even after Captioning page edits,
+    while still catching live provider host/billing changes."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            _ds, prov, chat_id, aid, trial_row, _cp = await _run_trial_fixture(env, fake_llm)
+            # Change every Captioning page setting, including selectedModel -> non-prompt model.
+            await _save_setup(env, {
+                "selectedModel": "florence2_large",
+                "style": "tags",
+                "dedupeTags": True,
+                "stripRefusals": False,
+                "stripHedges": True,
+            })
+            cp = (await env.client.get(f"{API}/chats/{chat_id}/actions/{aid}/continue-preview")).json()
+            assert cp["refusals"] == [] and cp["remaining_count"] == 2
+
+            rc = await env.client.post(
+                f"{API}/chats/{chat_id}/actions/{aid}/continue",
+                json={"expected_count": 2, "detail": cp["detail"], "snapshot": True},
+            )
+            assert rc.status_code == 200, rc.text
+            assert (await wait_for_job(env, rc.json()["job_id"]))["status"] == "completed"
+            row = await _action(env, aid)
+            assert (await wait_for_job(env, row.result["rest_job_id"]))["status"] == "completed"
+
+            first_cfg = (await _job_row(env, trial_row.result["caption_job_id"])).config
+            rest_cfg = (await _job_row(env, row.result["rest_job_id"])).config
+            for key in ("model", "style", "dedupe_tags", "strip_refusals", "strip_hedges"):
+                assert rest_cfg[key] == first_cfg[key], (key, rest_cfg[key], first_cfg[key])
+
+    run(scenario())
+
+
+def test_continuation_failures_cancel_stop_restart_and_pm039_revert_to_done(fake_llm, tmp_path):
+    """Bugs 2 & 4 + PM-039: a continuation that never queues a rest job reverts cleanly to
+    `done` with the trial record, `version_id`, and `snapshot` restored, honest `rest_error`
+    (never 'Nothing was done'), and retrying succeeds."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            from backend.workers.job_queue import job_queue
+
+            ds, prov, chat_id, aid, trial_row, cp = await _run_trial_fixture(env, fake_llm)
+            trial_version_id = trial_row.version_id
+            trial_ids = trial_row.result["trial_ids"]
+
+            # 1) Queued continuation cancelled via DELETE /jobs/{id}.
+            gate = await _hold_worker(env)
+            r = await env.client.post(
+                f"{API}/chats/{chat_id}/actions/{aid}/continue",
+                json={"expected_count": 2, "detail": cp["detail"], "snapshot": True},
+            )
+            assert r.status_code == 200, r.text
+            job_id = r.json()["job_id"]
+            assert (await env.client.delete(f"{API}/jobs/{job_id}")).status_code == 204
+            gate.set()
+            await wait_for_job(env, job_id)
+            row = await _action(env, aid)
+            assert row.status == "done" and row.error is None
+            assert row.version_id == trial_version_id and row.snapshot is True
+            assert row.result["trial_ids"] == trial_ids
+            assert row.result["rest_error"] and "Nothing was done" not in row.result["rest_error"]
+            cp_retry = (await env.client.get(f"{API}/chats/{chat_id}/actions/{aid}/continue-preview")).json()
+            assert cp_retry["refusals"] == []
+
+            # 2) Versioning turned off while continuation waits -> reverts to done with trial intact.
+            gate = await _hold_worker(env)
+            r = await env.client.post(
+                f"{API}/chats/{chat_id}/actions/{aid}/continue",
+                json={"expected_count": 2, "detail": cp_retry["detail"], "snapshot": True},
+            )
+            assert r.status_code == 200, r.text
+            job_id = r.json()["job_id"]
+            await _versioning(env, "off")
+            gate.set()
+            assert (await wait_for_job(env, job_id))["status"] == "failed"
+            row = await _action(env, aid)
+            assert row.status == "done" and row.version_id == trial_version_id
+            assert row.result["trial_ids"] == trial_ids
+            assert "Versioning was turned off" in row.result["rest_error"]
+            await _versioning(env, "auto")
+
+            # 3) Provider billing changed while continuation waits -> reverts to done with trial intact.
+            cp3 = (await env.client.get(f"{API}/chats/{chat_id}/actions/{aid}/continue-preview")).json()
+            gate = await _hold_worker(env)
+            r = await env.client.post(
+                f"{API}/chats/{chat_id}/actions/{aid}/continue",
+                json={"expected_count": 2, "detail": cp3["detail"], "snapshot": True},
+            )
+            assert r.status_code == 200, r.text
+            job_id = r.json()["job_id"]
+            assert (await env.client.patch(f"{API}/providers/{prov['id']}", json={"billed": True})).status_code == 200
+            gate.set()
+            assert (await wait_for_job(env, job_id))["status"] == "failed"
+            row = await _action(env, aid)
+            assert row.status == "done" and row.version_id == trial_version_id
+            assert row.result["trial_ids"] == trial_ids
+            assert "provider" in row.result["rest_error"].lower()
+
+            # 4) Running continuation stopped cooperatively before starting rest.
+            cp4 = (await env.client.get(f"{API}/chats/{chat_id}/actions/{aid}/continue-preview")).json()
+            gate = await _hold_worker(env)
+            r = await env.client.post(
+                f"{API}/chats/{chat_id}/actions/{aid}/continue",
+                json={"expected_count": 2, "detail": cp4["detail"], "snapshot": True},
+            )
+            assert r.status_code == 200, r.text
+            job_id = r.json()["job_id"]
+            job_queue.request_cancel(job_id)
+            gate.set()
+            assert (await wait_for_job(env, job_id))["status"] == "cancelled"
+            row = await _action(env, aid)
+            assert row.status == "done" and row.version_id == trial_version_id
+            assert "Nothing was done" not in row.result["rest_error"]
+            assert "Nothing else was captioned" in row.result["rest_error"]
+
+            # 5) Startup `mark_interrupted()` while continuation is running -> reverts to done.
+            async with env.Session() as db:
+                interrupted_job = BackgroundJob(
+                    job_type=analyst_actions.JOB_TYPE,
+                    label="Analyst: Recaption remaining 2 images",
+                    dataset_id=ds["id"],
+                    status="running",
+                    total_items=2,
+                )
+                db.add(interrupted_job)
+                await db.flush()
+                act = await db.get(ChatAction, aid)
+                act.status = "running"
+                act.version_id = None
+                act.snapshot = True
+                act.job_id = interrupted_job.id
+                await db.commit()
+            assert await analyst_actions.mark_interrupted() == 1
+            row = await _action(env, aid)
+            assert row.status == "done" and row.version_id == trial_version_id and row.snapshot is True
+            assert "Nothing was done" not in row.result["rest_error"]
+            assert "Nothing else was captioned" in row.result["rest_error"]
+
+            # 6) Retrying Run the rest after all those failures clears `rest_error` and succeeds!
+            cp_ok = (await env.client.get(f"{API}/chats/{chat_id}/actions/{aid}/continue-preview")).json()
+            assert cp_ok["refusals"] == []
+            r_ok = await env.client.post(
+                f"{API}/chats/{chat_id}/actions/{aid}/continue",
+                json={"expected_count": 2, "detail": cp_ok["detail"], "snapshot": True},
+            )
+            assert r_ok.status_code == 200, r_ok.text
+            assert (await wait_for_job(env, r_ok.json()["job_id"]))["status"] == "completed"
+            row = await _action(env, aid)
+            assert row.status == "done" and row.result.get("rest_job_id")
+            assert "rest_error" not in row.result
+            assert (await wait_for_job(env, row.result["rest_job_id"]))["status"] == "completed"
+
+        # 7) PM-039 guard: deleted chat + reused rowid during queued continuation never
+        # modifies another chat's card.
+        async with api_env(tmp_path / "pm039") as env:
+            ds, prov, chat_id, aid, _trial_row, cp = await _run_trial_fixture(env, fake_llm)
+            gate = await _hold_worker(env)
+            r = await env.client.post(
+                f"{API}/chats/{chat_id}/actions/{aid}/continue",
+                json={"expected_count": 2, "detail": cp["detail"], "snapshot": True},
+            )
+            assert r.status_code == 200, r.text
+            cont_job_id = r.json()["job_id"]
+            assert (await env.client.delete(f"{API}/chats/{chat_id}")).status_code == 204
+            # Create a second chat whose new action reuses the freed `aid`.
+            c2 = (await env.client.post(f"{API}/datasets/{ds['id']}/chats", json={"provider_id": prov["id"]})).json()
+            (new_a,) = await _propose_block(
+                env, fake_llm, c2["id"],
+                "```crucible-recaption\nscope: all\nprompt: Innocent card.\n```",
+            )
+            assert new_a["id"] == aid
+            await _versioning(env, "off")
+            gate.set()
+            await wait_for_job(env, cont_job_id)
+            innocent = await _action(env, new_a["id"])
+            assert innocent.status == "pending" and innocent.result is None and innocent.error is None
+
+    run(scenario())
+
+
+def test_prose_prompt_defaults_over_saved_tag_style_and_preserves_commas(fake_llm, tmp_path):
+    """Bug 7: a recaption block with no `style:` defaults to prose (`detailed`) even when
+    the Captioning page saved a tag style + `dedupeTags`, so commas in prose are never cut."""
+    setup = caption_setup.parse_setup({"selectedModel": "openai_compat:p", "style": "tags", "dedupeTags": True})
+    fields = analyst_recaption.build_request_fields(setup, "openai_compat:p:m", "Describe it in two sentences.", None)
+    assert fields["style"] == "detailed"
+    assert not (fields["style"] == "tags" and fields["dedupe_tags"])
+    # Explicit `style: tags` still applies tag post-processing.
+    tag_fields = analyst_recaption.build_request_fields(setup, "openai_compat:p:m", "List tags.", "tags")
+    assert tag_fields["style"] == "tags" and tag_fields["dedupe_tags"] is True
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds, prov, chat_id = await _setup(env)
+            await _versioning(env, "auto")
+            await _save_setup(env, {
+                "selectedModel": f"openai_compat:{prov['id']}",
+                "style": "tags",
+                "dedupeTags": True,
+            })
+            (a,) = await _propose_block(
+                env, fake_llm, chat_id,
+                "```crucible-recaption\nscope: all\nprompt: Describe the scene in prose.\n```",
+            )
+            prose = "Behind her, a car, a dog and a red dress with a car in the distance."
+            fake_llm.replies.append(Reply(text=prose))
+            r = await _confirm(env, chat_id, a["id"], 1)
+            assert r.status_code == 200, r.text
+            assert (await wait_for_job(env, r.json()["job_id"]))["status"] == "completed"
+            row = await _action(env, a["id"])
+            assert (await wait_for_job(env, row.result["caption_job_id"]))["status"] == "completed"
+            imgs = await _images(env, ds["id"])
+            assert imgs["a.png"].caption_text == prose
+
+    run(scenario())
+
+
+def test_finding_scope_end_to_end_trial_and_rest(fake_llm, tmp_path):
+    """Finding scope (`uncaptioned`) runs end to end through the 5-image trial and Run the rest."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds, _prov, chat_id, aid, _trial_row, cp = await _run_trial_fixture(
+                env, fake_llm, captions=False,
+                block="```crucible-recaption\nscope: [[finding:uncaptioned]]\nprompt: Caption it.\n```",
+            )
+            assert cp["remaining_count"] == 2
+            assert len(cp["trial_samples"]) == 5
+            assert all(s["captioned"] is True and s["caption_text"] == FAKE_REPLY for s in cp["trial_samples"])
+            rc = await env.client.post(
+                f"{API}/chats/{chat_id}/actions/{aid}/continue",
+                json={"expected_count": 2, "detail": cp["detail"], "snapshot": True},
+            )
+            assert rc.status_code == 200, rc.text
+            assert (await wait_for_job(env, rc.json()["job_id"]))["status"] == "completed"
+            row = await _action(env, aid)
+            assert (await wait_for_job(env, row.result["rest_job_id"]))["status"] == "completed"
+            imgs = await _images(env, ds["id"])
+            assert all(img.caption_text == FAKE_REPLY for img in imgs.values())
+
+    run(scenario())
+
+
+def test_trial_without_snapshot_rest_with_snapshot_preserves_trial_snapshot_flag(fake_llm, tmp_path):
+    """Bug 5 backend contract: trial without snapshot + rest with snapshot keeps
+    `trial_snapshot=False` so the card knows the rest snapshot does not undo the trial."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds, _prov, chat_id, aid, _trial_row, cp = await _run_trial_fixture(env, fake_llm, snapshot=False)
+            rc = await env.client.post(
+                f"{API}/chats/{chat_id}/actions/{aid}/continue",
+                json={"expected_count": 2, "detail": cp["detail"], "snapshot": True},
+            )
+            assert rc.status_code == 200, rc.text
+            assert (await wait_for_job(env, rc.json()["job_id"]))["status"] == "completed"
+            row = await _action(env, aid)
+            assert (await wait_for_job(env, row.result["rest_job_id"]))["status"] == "completed"
+            assert row.result["trial_snapshot"] is False
+            assert row.result["trial_version_id"] is None
+            assert row.version_id is not None
+            await _restore(env, ds["id"], row.version_id)
+            captions = [img.caption_text for img in (await _images(env, ds["id"])).values()]
+            assert captions.count(FAKE_REPLY) == 5
 
     run(scenario())

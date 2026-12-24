@@ -74,11 +74,11 @@ interrupted message, as it does for every job it stops itself). Before this the 
 "Delete duplicates" still deleted, while a stopped caption action still queued its paid
 run. **A new step between the snapshot and `execute` goes before the second read.**
 `execute` itself is not interruptible: the two actions that change rows commit once, and
-the five that queue a job return at once, with that job stoppable on its own.
+the six that queue a job return at once, with that job stoppable on its own.
 
 ## Two actions on one finding
 
-An action with `queues_job` set (`score`, `caption_uncaptioned`, `check_captions`, `upscale`
+An action with `queues_job` set (`score`, `caption_uncaptioned`, `recaption`, `check_captions`, `upscale`
 and `look_for`) is done
 once its job is queued, and its images go on matching the finding until that job reaches
 them. A second action on the same finding, run in between, takes the same ids: a caption
@@ -87,8 +87,10 @@ twice and every call paid twice. The recount does not catch it, because nothing 
 changed yet.
 
 `_in_flight` is the guard: another `ChatAction` with the same `action` on the same scope
-(`Scope.same_as`: the same finding, filter number, image numbers or `all`, and the same
-quoted arguments — plus the same chat via `ChatMessage.chat_id` for `filter` and `images`
+(`Scope.same_target`: the same finding, filter number, image numbers or `all`, and the same
+quoted arguments — ignoring structured payload fields like `recaption`'s prompt and style
+so two recaptions on one scope block each other — plus the same chat via
+`ChatMessage.chat_id` for `filter` and `images`
 scopes, since filter and image numbers are per-chat) whose `analyst_action` job, or the job
 it handed on (`config["analyst_action_id"]`), is
 `pending` or `running` on the dataset. A retry of the handed-on job from the Logs page
@@ -126,6 +128,25 @@ snapshot and has none had not started its work, since the id is committed before
 nothing was done (`INTERRUPTED_EARLY_MSG`) and names no snapshot. One that planned none
 reads its job's `started_at` instead: still queued says nothing was done, started (or a
 job row pruned since) says some of it may have been (`INTERRUPTED_NO_SNAPSHOT_MSG`).
+
+## Recaption continuation job
+
+Continuing a completed `recaption` 5-image trial (`continue_recaption` →
+`_job_continue_recaption` / `_attempt_continue_recaption`) runs a second `analyst_action`
+job on the same `ChatAction` row (`done` → `running` → `done`). Before queuing, it saves
+`trial_version_id` and `trial_snapshot` into `result`, clears `version_id` so crash
+detection sees whether the continuation snapshot ran, and clears any prior `rest_error`.
+
+Unlike a first confirm, an early failure, refusal, stop, queued cancellation
+(`settle_after_job`), or restart (`mark_interrupted`) before `start_caption_job` queues a
+rest job never turns the row into a `failed` dead end or writes "Nothing was done." Instead
+`_revert_continue_recaption` (and the matching branches in `settle_after_job` and
+`mark_interrupted`, all keyed on `_is_this_jobs` per PM-039) returns the row to `done`,
+restores `version_id` and `snapshot` from `trial_version_id` and `trial_snapshot`, keeps the
+trial's `result` intact, and records the honest reason in `result["rest_error"]` so the card
+shows it and still lets the user run the rest. A running row is recognized as a continuation
+by `_is_recaption_continuation` (`result.trial is True` and no `rest_job_id`; during the
+first trial job `result` is still empty).
 
 ## Tests
 

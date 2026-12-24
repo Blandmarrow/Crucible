@@ -676,7 +676,7 @@ A prompt of several lines, the model picked on the card, through `start_caption_
 
 **Done when** a trial of 5, the full run and a restore all pass against `fake_llm`.
 
-*Completed 2026-12-24* on `feat/analyst-step-12-recaption`: added dedicated
+*Completed 2026-12-24* on `feat/analyst-step-12-recaption` (PR #303): added dedicated
 `crucible-recaption` fenced block and linear-time parser in
 `backend/services/analyst_recaption.py` (`scope:`, optional `style:`, verbatim multi-line
 `prompt:` up to 4,000 chars with `{previous_caption}` support; stored in `ChatAction.scope_refs`

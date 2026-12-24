@@ -740,7 +740,7 @@ set. Reuse `_apply_image_ordering` and `_ALLOWED_SORT_FIELDS`; only `video_order
 
 **Done when** `ordered-browse` passes and a paged listing covers every image once.
 
-*Completed 2026-12-24* on `feat/analyst-step-14-ordered-browsing`: executed the queued split
+*Completed 2026-12-24* on `feat/analyst-step-14-ordered-browsing` (PR #305): executed the queued split
 of `docs/dev/analyst/trial-runs.md` → `docs/dev/analyst/trial-runs-2026-12.md`; added
 `video_order` (`(source_video_id, source_timestamp_ms, source_shot_index, images.rowid)` with
 nulls last on all three lineage columns in both directions) to

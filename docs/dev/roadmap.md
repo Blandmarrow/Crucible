@@ -32,12 +32,12 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-24, Step 14 on `feat/analyst-step-14-ordered-browsing`)
+## Next session (updated 2026-12-24, Step 14 in PR #305)
 
 1. **Build decision 25's analyst loop and image-sets plan** ([decision 25](decisions/25-analyst-tool-limits-and-near-duplicates.md);
    plan: [analyst-loop-plan/README.md](analyst-loop-plan/README.md)), 19 steps, about one
-   session and one PR each. Steps 0–14 are done (Step 13 merged in PR #304; Step 14 on
-   `feat/analyst-step-14-ordered-browsing` split `trial-runs.md` → `trial-runs-2026-12.md`,
+   session and one PR each. Steps 0–14 are done (Step 13 merged in PR #304; Step 14 in PR
+   #305 on `feat/analyst-step-14-ordered-browsing` split `trial-runs.md` → `trial-runs-2026-12.md`,
    added `video_order` to `_apply_image_ordering`, added `sort_by`/`sort_order` on
    `view_images`, added compact cap-aware `list_images` with 0-based `offset` paging and
    `file_names` gate on `filename` sort, and passed live `ordered-browse` trials 2/2 on Qwen 4

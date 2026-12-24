@@ -219,8 +219,9 @@ class Action:
     - `arg_hint`: the prompt's sentence on how to write its arguments, with `{scope}` for
       an example scope; `fold_args`: whether two lines whose arguments differ only in
       case are one card (label names match whatever their case; caption text does not).
-    - `invalidates`: what the card refreshes after Confirm and Undo with no job ("labels"
-      or "captions"); "captions" also refreshes the dataset's stats after the commit.
+    - `invalidates`: what the card refreshes after Confirm and Undo with no job
+      ("labels", "captions", "subfolders", or "content_groups"); "captions" and
+      "subfolders" also refresh the dataset's stats (`refresh_stats`) after the commit.
     """
     name: str
     findings: frozenset[str]

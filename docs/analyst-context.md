@@ -13,7 +13,7 @@ Click **What gets sent** at the top of a chat to preview the exact instructions,
 | **Notes** | This dataset's notes and your **About me** notes |
 | **Tags** | Most common tags in tag-style captions, labels and detected objects on images the analyst inspects, label and tag names in past actions, and Auto content group names derived from tags |
 | **Captions** | A sample of up to 20 captions (which also exposes tags written in captions), caption-edit text (`replace_text` and trigger words) in past actions, and Auto content group names derived from prose captions |
-| **File names** | File names for that sample, `rejects/` subfolder names in past `move_to_rejects` actions, plus the file name and subfolder of any image the analyst inspects (full disk paths are never sent) |
+| **File names** | File names for that sample, `rejects/` subfolder names in past `move_to_rejects` actions and folder names in past `move_to_folder` actions, plus the file name and subfolder of any image the analyst inspects (full disk paths are never sent) |
 | **Sources** | Source names and custom license text, shared only when the analyst looks up image sources or inspects an image (source URLs and attributions are never sent) |
 | **Prompts** | Generation prompts stored with an image, shared only when the analyst inspects that image |
 | **Images** | Dataset images you attach or that the analyst requests to view. Images are sent only if this box is checked, the provider's **Allow sending images in Analyst chat and Caption check** is on, and the model passed **Check vision**. The status line under the box shows whether images can be sent or why not |

@@ -350,8 +350,12 @@ class ChatActionChange(Base):
     action_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("chat_actions.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    # `label_added`, `label_removed`, `label_created`, or `caption` (batch E: `before` is
-    # the caption's text before, `after_hash` the `caption_hash` of the text written).
+    # `label_added`, `label_removed`, `label_created`, `caption` (`before` is the old
+    # caption text, `after_hash` the `caption_hash` of the text written),
+    # `content_groups` (`before` is JSON of the prior custom config and grouping state,
+    # `after_hash` the saved `config_fingerprint`), `subfolder` (`before` is the old
+    # subfolder, `after_hash` the target subfolder path — not a hash), or `gate_flags`
+    # (`before` is JSON of the cleared `gate_rejected` and `gate_reasons` flags).
     kind: Mapped[str] = mapped_column(String(16), nullable=False)
     image_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     label_id: Mapped[str | None] = mapped_column(String(36), nullable=True)

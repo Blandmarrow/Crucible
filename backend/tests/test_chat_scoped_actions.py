@@ -569,7 +569,7 @@ async def _bulk_images(env, ds_id: str, n: int) -> None:
         await db.commit()
 
 
-@pytest.mark.parametrize("helper", ["_check_scope_data", "_rejects_detail"])
+@pytest.mark.parametrize("helper", ["_check_scope_data", "_rejects_detail", "_folder_scope_data"])
 def test_batches_look_ids_up_by_primary_key(fake_llm, tmp_path, helper):
     async def scenario():
         async with api_env(tmp_path) as env:
@@ -591,6 +591,8 @@ def test_batches_look_ids_up_by_primary_key(fake_llm, tmp_path, helper):
                 for statement, params in seen:
                     rows = (await conn.exec_driver_sql("EXPLAIN QUERY PLAN " + statement, params)).all()
                     plans.update(r[3] for r in rows if "images" in r[3])
+            assert seen, f"expected PK-chunked queries on images for {helper}"
+            assert plans, f"expected EXPLAIN QUERY PLAN entries for {helper}"
             assert not [p for p in plans if "dataset_id=?" in p], plans
 
     run(scenario())

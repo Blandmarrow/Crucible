@@ -5,7 +5,7 @@
 `look_for` ([look-for.md](look-for.md)) and `update_content_groups`
 ([content-group-actions.md](content-group-actions.md)): the scopes and findings each takes,
 its choices, its refusals and warnings, what `execute` calls, and how its status follows the
-counts. The four image- and file-level actions (`score`, `move_to_rejects`,
+counts. The five image- and file-level actions (`score`, `move_to_rejects`, `move_to_folder`,
 `delete_duplicate_copies`, `upscale`) live in [action-image-jobs.md](action-image-jobs.md),
 and the four caption edits live in [caption-edits.md](caption-edits.md). The machinery every
 action shares — the block and its parser, the registry, the `analyst_action` job and the

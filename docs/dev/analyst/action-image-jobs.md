@@ -214,7 +214,7 @@ surviving late uploads/captions, `move_to_rejects` refusing `all`, skipping exis
 `rejects/`, writing `gate_reasons=["analyst_rejected"]`, export and kept-count exclusions,
 clearing flags on move back out, label-rename survival, snapshot restore, `check_captions` on
 unchecked datasets with `needs_check` narrowing and per-chat `_in_flight` isolation, SQLite PK
-lookup plans in batch helpers, finding thumbnails past `SELECT_ALL_ID_CAP`, `prompt_section`
+lookup plans in batch helpers (including `_folder_scope_data`), finding thumbnails past `SELECT_ALL_ID_CAP`, `prompt_section`
 (including no-tools wording), and `_past_actions_section` privacy for `move_to_rejects`.
 The e2e journey `frontend/e2e/chat-scoped-actions.spec.ts` drives all three actions on a
 `[[filter:N]]` against `[[fake:filter-actions]]`.
@@ -226,6 +226,6 @@ unsafe/`rejects` rejection, case-sensitive dedup and already-in-folder exclusion
 (filter, fixed `ChatImageSet`, `images:`, finding, `all`), Confirm + clean Undo across
 multiple source folders, Undo leaving manually moved images untouched while counting deleted
 images, moving out of `rejects/` clearing flags and Undo restoring them, busy-dataset and
-drift refusals, double Confirm/Undo races, and SQLite PK lookup plans. The e2e journey
+drift refusals, and double Confirm/Undo races. The e2e journey
 `frontend/e2e/chat-folder-action.spec.ts` runs `[[fake:folder-action]]`, confirms inline,
 manually moves one image, and verifies Undo leaves the manually moved image alone.

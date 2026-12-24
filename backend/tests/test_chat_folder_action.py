@@ -19,14 +19,15 @@ Verifies:
 - moving a `gate_rejected` image out of `rejects/` warns on preview, clears `gate_rejected`
   and `gate_reasons` on Confirm, and restores them on Undo (unless moved manually since);
 - busy-dataset refusals on Confirm and Undo, `scope_key` and `rejects_leaving` drift
-  refusals, concurrent double Confirm / Undo, and SQLite PK lookup plans.
+  refusals, and concurrent double Confirm / Undo (SQLite PK lookup plans are covered
+  in `test_chat_scoped_actions.py::test_batches_look_ids_up_by_primary_key`).
 """
 import asyncio
 
-from sqlalchemy import event, select
+from sqlalchemy import select
 
 from backend.models import ChatActionChange, Image
-from backend.services import analyst_actions, analyst_refs, image_set_service
+from backend.services import analyst_refs, image_set_service
 from backend.services.dataset_busy import busy
 from backend.tests.conftest import API, api_env, run
 from backend.tests.test_chat_actions import _action, _confirm, _preview
@@ -371,7 +372,7 @@ def test_finding_and_all_scopes_plus_case_sensitive_already_in_folder(fake_llm, 
     run(scenario())
 
 
-# --- Concurrency, drift, busy guard, and query plans --------------------------
+# --- Concurrency, drift, and busy guard ---------------------------------------
 
 
 def test_busy_guard_drift_refusals_and_double_confirm(fake_llm, tmp_path):
@@ -420,47 +421,5 @@ def test_busy_guard_drift_refusals_and_double_confirm(fake_llm, tmp_path):
             # Double Undo: one succeeds, one 409s.
             u1, u2 = await asyncio.gather(_undo(env, chat_id, a["id"]), _undo(env, chat_id, a["id"]))
             assert sorted([u1.status_code, u2.status_code]) == [200, 409]
-
-    run(scenario())
-
-
-def test_folder_batch_queries_use_sqlite_pk_index(tmp_path):
-    async def scenario():
-        async with api_env(tmp_path) as env:
-            ds, _prov, chat_id = await _setup(env)
-            await _upload(env, ds["id"], ["b.png", "c.png"], subfolder="ep01")
-            imgs = await _images(env, ds["id"])
-            ids = [img.id for img in imgs.values()]
-
-            async with env.Session() as db:
-                conn = await db.connection()
-                plans: list[str] = []
-                seen_queries: list[str] = []
-
-                def _capture(_conn, _cursor, statement, _params, _ctx, _many):
-                    if "FROM images" in statement and "images.id IN" in statement:
-                        seen_queries.append(statement)
-
-                event.listen(conn.sync_connection, "before_cursor_execute", _capture)
-                try:
-                    scope = analyst_actions.Scope(kind="images", arg="dest", image_ids=ids, chat_id=chat_id)
-                    await analyst_actions._folder_scope_data(db, ds["id"], scope)
-                finally:
-                    event.remove(conn.sync_connection, "before_cursor_execute", _capture)
-
-                assert seen_queries, "expected PK-chunked query on images"
-                for stmt in seen_queries:
-                    rows = (await db.execute(
-                        select(Image.id, Image.subfolder, Image.quality_flags).where(Image.id.in_(ids))
-                    )).all()
-                    assert len(rows) == len(ids)
-                    raw_plan = await conn.exec_driver_sql(
-                        "EXPLAIN QUERY PLAN SELECT id, subfolder, quality_flags FROM images WHERE id IN (?, ?, ?)",
-                        tuple(ids),
-                    )
-                    plan_text = " ".join(str(r[-1]) for r in raw_plan.fetchall())
-                    plans.append(plan_text)
-                assert all("SCAN images" not in p for p in plans), plans
-                assert all("SEARCH images USING INDEX sqlite_autoindex_images_1" in p for p in plans), plans
 
     run(scenario())

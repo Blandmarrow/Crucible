@@ -23,7 +23,7 @@ batch E1 a second quoted argument, the `all` scope and `replace_text`, the first
 edit, and E2 the trigger words and `merge_tags`; Decision 24 Stage 4 added
 `update_content_groups` with its own `crucible-content-groups` block
 ([content-group-actions.md](content-group-actions.md)). What each action does is in [action-kinds.md](action-kinds.md) (caption, check, and label
-actions), [action-image-jobs.md](action-image-jobs.md) (score, rejects, duplicate delete, and
+actions), [action-image-jobs.md](action-image-jobs.md) (score, rejects, folder moves, duplicate delete, and
 upscale), and [caption-edits.md](caption-edits.md) (caption edits); this file is the machinery they share.
 
 ## Where things live
@@ -211,7 +211,7 @@ words for the prompt, its card title, and six functions: `scope_count` and `scop
   [action-lifecycle.md](action-lifecycle.md) § Inline execution and Undo.
 
 Each action's own rules live in [action-image-jobs.md](action-image-jobs.md) (`score`,
-`move_to_rejects`, `delete_duplicate_copies`, `upscale`) and
+`move_to_rejects`, `move_to_folder`, `delete_duplicate_copies`, `upscale`) and
 [action-kinds.md](action-kinds.md) (`caption_uncaptioned`, `check_captions`, labels).
 
 ## Tests

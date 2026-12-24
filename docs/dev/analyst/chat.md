@@ -130,7 +130,7 @@ What each category sends:
 | `notes` | Dataset notes and About me, numbered per section; a dismissal shows as a preference naming its finding |
 | `tags` | The top 30 tags over tag-style captions, the ones in nearly every caption, examples used once |
 | `captions` | A sample of up to 20 captions, each cut to 300 characters |
-| `file_names` | The sample's base file names. A tool also sends an image's subfolder under it (`get_image`), never in the context |
+| `file_names` | The sample's base file names, plus folder names in `## Actions in this chat` for past `move_to_rejects` and `move_to_folder` actions. A tool also sends an image's subfolder under it (`get_image`) |
 | `sources` | Nothing in the context: only the `source_stats` and `get_image` tools send it, as source names and custom (`other:`) license text ([tool-catalog.md](tool-catalog.md)). Source URLs and attributions are never sent |
 | `prompts` | Nothing in the context: only `get_image` sends it, an image's prompt and negative prompt from `generation_metadata`, and for a ComfyUI part written at run time the node's name and its instruction (`docs/dev/image-detail.md` § ComfyUI prompts). Prompts describe a dataset as closely as its captions, so they have their own box |
 | `images` | Nothing in the context: pixels, from attachments (F2) and `view_images` (F3), only past the gates in [images.md](images.md). A text item may not carry it |

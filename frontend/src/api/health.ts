@@ -36,11 +36,30 @@ export interface Finding {
   resurfaced: boolean;
 }
 
+export interface OutdatedFlag {
+  check: "blur" | "noise" | "uniformity" | "watermark" | "nsfw";
+  finding_id: string;
+  label: string;
+  setting_key: string;
+  current_threshold: number;
+  recorded_min: number | null;
+  recorded_max: number | null;
+  has_legacy: boolean;
+  outdated_count: number;
+  before_count: number;
+  after_count: number;
+  changed_count: number;
+  before_outside_rejects: number;
+  after_outside_rejects: number;
+  skipped_stale_count: number;
+}
+
 export interface HealthReport {
   dataset_id: string;
   findings: Finding[];
   dismissed: Finding[];
   resolved: { id: string; severity: Severity; was: number }[];
+  outdated_flags: OutdatedFlag[];
   summary: Record<Severity, number>;
   baseline: { version_id: string; version_name: string | null; created_at: string; missing: boolean } | null;
   computed_at: string;

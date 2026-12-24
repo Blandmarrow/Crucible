@@ -14,6 +14,7 @@ import { usePaneStore } from "../../store/paneStore";
 import { TERMINAL_JOB_STATUSES } from "../../constants/jobs";
 import { invalidateDetectionQueries } from "../../utils/detectionQueries";
 import { showImportSummaryToast } from "../../utils/importToast";
+import { formatReflagSuccessMessage } from "../../utils/reflagToast";
 import { invalidateDatasetContentScope } from "../../constants/queryKeys";
 import { createThrottledInvalidator } from "../../utils/throttledInvalidate";
 import { Columns2, Keyboard, RefreshCw } from "lucide-react";
@@ -27,7 +28,7 @@ const RESTART_SLOW_MS = 25_000;
 
 const LIVE_IMAGE_JOB_TYPES = new Set(["caption", "caption_pipeline", "comfy_generate", "video_extract", "video_reextract"]);
 // `run_gate`: an automated run's gate flags images and moves them to `rejects/`.
-const IMAGE_MODIFYING_JOB_TYPES = new Set(["batch_upscale", "batch_lut", "crop_upscale", "crop_to_detection", "batch_inpaint", "quality_score", "caption", "caption_pipeline", "comfy_generate", "video_extract", "video_reextract", "run_gate", "analyst_action"]);
+const IMAGE_MODIFYING_JOB_TYPES = new Set(["batch_upscale", "batch_lut", "crop_upscale", "crop_to_detection", "batch_inpaint", "quality_score", "quality_reflag", "caption", "caption_pipeline", "comfy_generate", "video_extract", "video_reextract", "run_gate", "analyst_action"]);
 const DATASET_MODIFYING_JOB_TYPES = new Set(["duplicate", "import"]);
 // Deliberately in neither set above: comfy_prompts writes queue rows, not images,
 // so the image/dataset invalidations would all be pointless. It gets its own
@@ -393,6 +394,47 @@ export default function TopBar({ onOpenShortcuts }: { onOpenShortcuts?: () => vo
             // little for the five that only queue a job.
             invalidateDatasetContentScope(qc, progress.dataset_id);
             qc.invalidateQueries({ queryKey: ["duplicates", progress.dataset_id] });
+          }
+        }
+        // Background re-flag (`quality_reflag`): ReflagModal closes after submit, so
+        // TopBar is the one place that refreshes Versions/Branches and reports outcome.
+        if (progress.job_type === "quality_reflag") {
+          if (progress.dataset_id) {
+            qc.invalidateQueries({ queryKey: ["versions", progress.dataset_id] });
+            qc.invalidateQueries({ queryKey: ["branches", progress.dataset_id] });
+          }
+          qc.invalidateQueries({ queryKey: ["export-preview"] });
+          qc.invalidateQueries({ queryKey: ["image"] });
+          const toastId = `reflag-${jobId}`;
+          const status = progress.status;
+          if (status === "completed") {
+            jobsApi.get(jobId).then((job) => {
+              const r = job.result_data ?? {};
+              toast.success(
+                formatReflagSuccessMessage(
+                  Number(r.updated_images ?? 0),
+                  Number(r.changed_images ?? 0),
+                ),
+                { id: toastId },
+              );
+            }).catch(() => {
+              toast.success("Re-flag complete", { id: toastId });
+            });
+          } else if (status === "failed") {
+            jobsApi.get(jobId).then((job) => {
+              const msg = job.error_msg || progress.message;
+              toast.error(msg ? `Re-flag failed: ${msg}` : "Re-flag failed — see Logs", {
+                id: toastId,
+                duration: 8000,
+              });
+            }).catch(() => {
+              toast.error(
+                progress.message ? `Re-flag failed: ${progress.message}` : "Re-flag failed — see Logs",
+                { id: toastId, duration: 8000 },
+              );
+            });
+          } else {
+            toast("Re-flag cancelled — already-updated images were kept", { id: toastId });
           }
         }
         if (DATASET_MODIFYING_JOB_TYPES.has(progress.job_type)) {

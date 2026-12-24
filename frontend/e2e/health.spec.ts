@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { createDatasetViaApi, expandFinding, uploadViaApi } from './helpers'
+import { createDatasetViaApi, expandFinding, texturedPng, uploadViaApi } from './helpers'
 import { GALLERY_DEFAULT_CAPTION_KEY } from '../src/constants/storage'
 
 // The Health page (M12 phase 1): open the report, dismiss a finding with a reason,
@@ -237,4 +237,101 @@ test('subfolder and label links narrow the grid; a bad label_filter is refused',
   expect(del.ok(), await del.text()).toBeTruthy()
   await page.goto(`/datasets/${ds.id}/gallery?filter=${filterLinkValue('Labelled', { label_filter: JSON.stringify([label.id]) })}`)
   await expect(page.getByText(/could not be applied|labels this filter named have been deleted/)).toBeVisible()
+})
+
+// Decision 25 Step 15: changing blur_threshold marks Health out of date without changing
+// stored flags; one confirmed click in ReflagModal updates them from stored scores, and
+// a snapshot-backed re-flag loads cleanly on Versions with the Pre-reflag badge.
+test('changing blur threshold marks Health out of date and Re-flag flips stored flags', async ({ page, request }) => {
+  const ds = await createDatasetViaApi(request, `e2e-health-reflag-${Date.now()}`)
+  const upload = await request.post('/api/v1/images/upload', {
+    params: { dataset_id: ds.id, subfolder: '' },
+    multipart: {
+      files: { name: 'textured.png', mimeType: 'image/png', buffer: texturedPng() },
+    },
+  })
+  expect(upload.status(), await upload.text()).toBe(201)
+
+  // Save original threshold settings so we restore them cleanly after the test.
+  const origThresholds = await (await request.get('/api/v1/settings/thresholds')).json()
+  try {
+    // Score technical (GPU-free, OpenCV) at a high blur threshold so the textured image
+    // starts flagged blurry, then read its real non-zero blur_score.
+    await request.patch('/api/v1/settings/thresholds', {
+      data: { blur_threshold: 50000.0, versioning_mode: 'auto' },
+    })
+    const scoreResp = await request.post('/api/v1/quality/score', {
+      data: { dataset_id: ds.id, run_aesthetic: false, run_technical: true },
+    })
+    expect(scoreResp.status(), await scoreResp.text()).toBe(200)
+    const { job_id: scoreJobId } = await scoreResp.json()
+    await expect.poll(async () => {
+      const jobs = await (await request.get(`/api/v1/jobs/?dataset_id=${ds.id}`)).json()
+      return jobs.find((j: { id: string }) => j.id === scoreJobId)?.status
+    }, { timeout: 15_000 }).toBe('completed')
+
+    const listed = await (await request.get('/api/v1/images/', { params: { dataset_id: ds.id } })).json()
+    const blurScore = Number(listed[0].blur_score)
+    expect(blurScore).toBeGreaterThan(1)
+    const lowThreshold = Math.max(1, Math.floor(blurScore / 2))
+    const highThreshold = Math.ceil(blurScore * 2)
+
+    await page.goto(`/datasets/${ds.id}/health`)
+    const blurryCard = page.getByTestId('finding-blurry')
+    await expect(blurryCard).toBeVisible()
+    await expect(page.getByTestId('outdated-flags-banner')).toHaveCount(0)
+
+    // Lower blur_threshold below the image's score so re-flagging flips is_blurry 1 -> 0.
+    await request.patch('/api/v1/settings/thresholds', { data: { blur_threshold: lowThreshold } })
+    await page.reload()
+
+    const banner = page.getByTestId('outdated-flags-banner')
+    await expect(banner).toBeVisible()
+    await expect(banner).toContainText('Blur:')
+    await expect(banner).toContainText(`50000 → ${lowThreshold}`)
+    await expect(banner).toContainText('1 → 0 flagged')
+    await expect(blurryCard).toContainText('Out of date')
+
+    // Keep "Take a snapshot first" ticked (default) and confirm re-flag.
+    await blurryCard.getByRole('button', { name: 'Re-flag: Blurry images' }).click()
+    const modal = page.getByRole('dialog', { name: 'Re-flag from stored scores' })
+    await expect(modal).toBeVisible()
+    await expect(modal).toContainText(`50000 → ${lowThreshold}`)
+    const snapToggle = modal.getByRole('checkbox', { name: /Take a snapshot first/ })
+    await expect(snapToggle).toBeChecked()
+    await modal.getByRole('button', { name: 'Re-flag now' }).click()
+    await expect(modal).toHaveCount(0)
+
+    await expect(page.getByText('1 image changed flags')).toBeVisible()
+    await expect(page.getByTestId('outdated-flags-banner')).toHaveCount(0)
+    await expect(blurryCard).toHaveCount(0)
+
+    // Versions page loads cleanly after a pre-reflag snapshot and shows the Pre-reflag badge.
+    await page.goto(`/datasets/${ds.id}/versions`)
+    await expect(page.getByText('Pre-reflag')).toBeVisible()
+
+    // Raise threshold back above blur_score (0 -> 1) and opt out of taking a snapshot.
+    await request.patch('/api/v1/settings/thresholds', { data: { blur_threshold: highThreshold } })
+    await page.goto(`/datasets/${ds.id}/health`)
+    await expect(page.getByTestId('outdated-flags-banner')).toBeVisible()
+    await page.getByRole('button', { name: 'Re-flag from stored scores…' }).click()
+    const modal2 = page.getByRole('dialog', { name: 'Re-flag from stored scores' })
+    const snapToggle2 = modal2.getByRole('checkbox', { name: /Take a snapshot first/ })
+    await snapToggle2.uncheck()
+    await expect(snapToggle2).not.toBeChecked()
+    await modal2.getByRole('button', { name: 'Re-flag now' }).click()
+    await expect(modal2).toHaveCount(0)
+
+    await expect(page.getByTestId('outdated-flags-banner')).toHaveCount(0)
+    await expect(page.getByTestId('finding-blurry')).toBeVisible()
+    const versionsAfter = await (await request.get(`/api/v1/datasets/${ds.id}/versions`)).json()
+    expect(versionsAfter).toHaveLength(1)
+  } finally {
+    await request.patch('/api/v1/settings/thresholds', {
+      data: {
+        blur_threshold: origThresholds.blur_threshold,
+        versioning_mode: origThresholds.versioning_mode,
+      },
+    })
+  }
 })

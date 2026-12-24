@@ -10,7 +10,7 @@ dataset dialogs and the card badge. The report and the routes they call are
 | File | What |
 |---|---|
 | `frontend/src/pages/HealthPage.tsx` | The page's layout (§ The layout): header, tiles, goal card, the findings grouped by severity, resolved, the folded Dismissed list, and the notes rail |
-| `frontend/src/components/health/SummaryTiles.tsx`, `GoalCard.tsx`, `NotesRail.tsx`, `DismissDialog.tsx` | The severity tiles and their filter, the goal edited in place with the snapshot line, the notes column and its meter, the dismiss dialog |
+| `frontend/src/components/health/SummaryTiles.tsx`, `GoalCard.tsx`, `NotesRail.tsx`, `DismissDialog.tsx`, `ReflagModal.tsx` | The severity tiles and their filter, the goal edited in place with the snapshot line, the notes column and its meter, the dismiss dialog, and the re-flag confirmation dialog with before/after counts and a user-toggleable snapshot checkbox |
 | `frontend/src/components/health/FindingCard.tsx` | One finding as a card, shared with the chat's related-findings strip (`compact` there); `severity.ts` holds the labels, group headings, hints, badge classes and colours |
 | `frontend/src/components/health/notesShare.ts` | `CHARS_PER_TOKEN` and `NOTES_WARN_SHARE`, shared by the notes rail and Settings → Analyst (`chat-settings.md` § Settings → Analyst) |
 | `frontend/src/components/health/useFindingActions.ts`, `useHealthReport.ts` | The "Open in gallery" and fix navigation, and the report's query, both shared with the chat (`chat-ui.md`) |
@@ -92,12 +92,17 @@ basis beside the findings and fills the row when a narrow pane wraps it below th
 The row is `FindingCard`, shared with the chat. On the Health page it folds: `onToggle` turns
 on the folding mode, where the title is an `aria-expanded` button, there is no severity badge
 (the group heading says it), the fix button leads as the primary action, and the evidence
-(`numbers`), the resurfaced line and "Open in gallery" show only when expanded. **A
-resurfaced finding starts expanded** (`openByDefault` in `HealthPage`): its "back after a
-dismissal" line is the only place that says why it came back. The page keeps only the cards
-the user toggled; every other card follows that default. The chat's `compact` card does not
-fold and keeps both links on its row. Specs open a card with the e2e helper
-`expandFinding` before clicking "Open in gallery".
+(`numbers`), the resurfaced line and "Open in gallery" show only when expanded. **A resurfaced finding or one with out-of-date quality flags starts expanded** (`openByDefault`
+in `HealthPage`): its warning line explains why right on the card (and for outdated flags, the
+banner above the findings explains it too). When
+`report.outdated_flags` is non-empty, `HealthPage` also shows an `outdated-flags-banner` above
+the findings (so a threshold change from 0 flagged images to N still surfaces) with **Re-flag
+from stored scores…**, and each affected `FindingCard` carries an `Out of date` badge and a
+per-check **Re-flag…** button opening `ReflagModal`. `SettingsPage` invalidates
+`["dataset-health"]` when thresholds are saved so an open Health pane updates immediately. The
+page keeps only the cards the user toggled; every other card follows that default. The chat's
+`compact` card does not fold and keeps both links on its row. Specs open a card with the e2e
+helper `expandFinding` before clicking "Open in gallery".
 
 A finding's buttons come from its data, never from the page: "Show images" and "Open in
 gallery" only when `filter_spec` is set (the first sends it through `filterSpecParams`, which

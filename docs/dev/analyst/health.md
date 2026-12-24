@@ -76,10 +76,16 @@ run table, so the gate is derived from the rows: `caption_checked` (any
 [caption-check.md](caption-check.md).
 
 **The quality-flag findings read the stored flags**, which the thresholds produced when the
-images were scored. Changing a threshold does not change their counts until a re-score; the
-finding reports the threshold now set, so the two can disagree for a while, and that is
-correct. `duplicates` counts distinct `duplicate_of` roots over flagged rows: a root is never
-flagged itself (`docs/dev/quality/duplicate-detection.md`).
+images were scored. Changing a threshold never re-flags on its own; instead,
+`_health_counts_stmt` checks each of the five score-derived `reflag_service.FLAG_RULES` in the
+same single pinned pass (`HEALTH_ENDPOINT_SCANS` stays 8) against both `Image.flag_thresholds`
+and stored-vs-expected flag parity on every eligible row (skipping `scores_stale` rows and
+watermark rows with no recorded `watermark_threshold`, which protects detection-synced
+watermark flags). Any check with outdated rows appears in
+`HealthReport.outdated_flags` (catching 0 → N transitions where no finding exists yet), and
+any active flag finding for that check also carries `flagged_at_threshold`, `outdated_images`
+and `would_be_count` in `numbers`. `duplicates` counts distinct `duplicate_of` roots over
+flagged rows: a root is never flagged itself (`docs/dev/quality/duplicate-detection.md`).
 
 **The six flag findings leave out images filed under `rejects/`** (the user's ruling 9 of
 2026-12-06), so a finding drops once the analyst's `move_to_rejects`, the run gate or the user

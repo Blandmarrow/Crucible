@@ -1,7 +1,17 @@
 import { useId } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
-import type { Finding } from "../../api/health";
+import type { Finding, OutdatedFlag } from "../../api/health";
 import { SEVERITY_CLASS, SEVERITY_LABEL } from "./severity";
+
+function formatOutdatedLine(od: OutdatedFlag): string {
+  const prev =
+    od.recorded_min === null || od.recorded_max === null
+      ? "an earlier threshold"
+      : Math.abs(od.recorded_min - od.recorded_max) <= 1e-9
+        ? `${od.recorded_min}${od.has_legacy ? " and earlier" : ""}`
+        : `${od.recorded_min}–${od.recorded_max}${od.has_legacy ? " and earlier" : ""}`;
+  return `Flags were made at ${od.label.toLowerCase()} threshold ${prev} (now ${od.current_threshold}). Re-flagging would change this finding from ${od.before_outside_rejects.toLocaleString()} to ${od.after_outside_rejects.toLocaleString()}.`;
+}
 
 const UNIT_LABEL: Record<Finding["unit"], [string, string]> = {
   images: ["image", "images"],
@@ -16,13 +26,16 @@ const UNIT_LABEL: Record<Finding["unit"], [string, string]> = {
  *  for the chat, where the reply already explains it. With `onToggle` the card is the
  *  Health page's: grouped under its severity, so no badge, and folded, with the evidence
  *  and "Open in gallery" shown only when expanded. */
-export default function FindingCard({ finding: f, onShow, onOpenGallery, onFix, onDismiss, compact = false, testId, expanded = false, onToggle }: {
+export default function FindingCard({ finding: f, onShow, onOpenGallery, onFix, onDismiss, outdated, onReflag, compact = false, testId, expanded = false, onToggle }: {
   finding: Finding;
   onShow: () => void;
   onOpenGallery: () => void;
   onFix: () => void;
   /** Absent: no Dismiss button. */
   onDismiss?: () => void;
+  /** Present when stored flags for this finding were made with an earlier threshold. */
+  outdated?: OutdatedFlag;
+  onReflag?: () => void;
   compact?: boolean;
   testId?: string;
   expanded?: boolean;
@@ -34,7 +47,8 @@ export default function FindingCard({ finding: f, onShow, onOpenGallery, onFix, 
     return (
       <FoldingCard
         f={f} bodyId={bodyId} expanded={expanded} onToggle={onToggle}
-        onShow={onShow} onOpenGallery={onOpenGallery} onFix={onFix} onDismiss={onDismiss} testId={testId}
+        onShow={onShow} onOpenGallery={onOpenGallery} onFix={onFix} onDismiss={onDismiss}
+        outdated={outdated} onReflag={onReflag} testId={testId}
       />
     );
   }
@@ -87,7 +101,7 @@ export default function FindingCard({ finding: f, onShow, onOpenGallery, onFix, 
 
 /** The Health page's card. The fix leads, since it is what the finding asks for; the
  *  caret button carries the title, so a screen reader hears what it opens. */
-function FoldingCard({ f, bodyId, expanded, onToggle, onShow, onOpenGallery, onFix, onDismiss, testId }: {
+function FoldingCard({ f, bodyId, expanded, onToggle, onShow, onOpenGallery, onFix, onDismiss, outdated, onReflag, testId }: {
   f: Finding;
   bodyId: string;
   expanded: boolean;
@@ -96,6 +110,8 @@ function FoldingCard({ f, bodyId, expanded, onToggle, onShow, onOpenGallery, onF
   onOpenGallery: () => void;
   onFix: () => void;
   onDismiss?: () => void;
+  outdated?: OutdatedFlag;
+  onReflag?: () => void;
   testId?: string;
 }) {
   const [one, many] = UNIT_LABEL[f.unit];
@@ -128,8 +144,18 @@ function FoldingCard({ f, bodyId, expanded, onToggle, onShow, onOpenGallery, onF
             was {f.was!.toLocaleString()}
           </span>
         )}
+        {outdated && (
+          <span className="badge warn" style={{ fontSize: 10.5 }} title="Flags were made with another threshold">
+            Out of date
+          </span>
+        )}
         <span style={{ marginLeft: "auto", display: "flex", gap: 6, flexWrap: "wrap" }}>
-          {f.fix && <button className="btn sm primary" onClick={onFix}>{f.fix.label}</button>}
+          {outdated && onReflag && (
+            <button className="btn sm primary" onClick={onReflag} aria-label={`Re-flag: ${f.title}`}>
+              Re-flag…
+            </button>
+          )}
+          {f.fix && <button className={outdated && onReflag ? "btn sm" : "btn sm primary"} onClick={onFix}>{f.fix.label}</button>}
           {f.filter_spec && (
             <button className="btn sm" onClick={onShow} aria-label={`Show images: ${f.title}`}>Show images</button>
           )}
@@ -143,6 +169,11 @@ function FoldingCard({ f, bodyId, expanded, onToggle, onShow, onOpenGallery, onF
           {f.resurfaced && f.dismissal && (
             <div style={{ fontSize: 12, color: "var(--warn)" }}>
               Back after a dismissal (“{f.dismissal.reason}”): it was {f.dismissal.count_then ?? "?"} then and has more than doubled.
+            </div>
+          )}
+          {outdated && (
+            <div style={{ fontSize: 12, color: "var(--warn)" }}>
+              {formatOutdatedLine(outdated)}
             </div>
           )}
           <Numbers numbers={f.numbers} />
@@ -174,6 +205,9 @@ const HUMAN_KEYS: Record<string, string> = {
   below_score: "below score",
   iqr_k: "IQR factor",
   tag_style: "tag-style",
+  flagged_at_threshold: "flagged at threshold",
+  outdated_images: "outdated images",
+  would_be_count: "after re-flag",
 };
 
 function formatValue(v: unknown): string {

@@ -41,6 +41,8 @@ NON_COOPERATIVE_GRACE: dict[str, float] = {
     # Its snapshot runs first and commits once; the action it then runs queues a job of
     # its own rather than waiting for one.
     "analyst_action": 120.0,
+    # Its pre-reflag snapshot runs first (non-cooperative) before chunked row updates.
+    "quality_reflag": 120.0,
 }
 
 

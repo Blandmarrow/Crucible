@@ -19,7 +19,7 @@ Crucible sets quality flags automatically when a score crosses its threshold, or
 | **AI artifacts** | No threshold — set by captioning when a caption contains thinking blocks or hedging language ([Captioning](captioning.md#the-ai-artifacts-flag)) |
 | **Gate-rejected** | No threshold — set by an automated run's quality gate on images that fail its bar ([Automated Runs](runs.md#the-gate)) |
 
-The first six thresholds are configurable in **Settings → Quality Thresholds** ([Settings](settings.md)). Changes take effect on your next scoring run.
+The first six thresholds are configurable in **Settings → Quality Thresholds** ([Settings](settings.md)). Crucible never changes existing flags on its own when you edit a threshold. For blur, noise, uniformity, watermark, and NSFW, the [Health](analyst.md) page warns when stored flags were made with an earlier threshold and offers **Re-flag from stored scores…** so you can update one dataset immediately without re-running models (after reviewing the before/after counts, with an optional snapshot toggle). Images with stale scores are skipped so you can re-score them instead, and **Duplicate** groups still update only when you run **Technical · OpenCV** scoring.
 
 **Gate-rejected** images are excluded from exports by default, and their failure reasons are saved beside the flag. Moving an image out of the `rejects` folder—or copying it to another dataset, or renaming or deleting that folder—clears the flag so the image counts again.
 

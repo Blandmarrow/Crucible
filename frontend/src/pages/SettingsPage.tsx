@@ -240,6 +240,7 @@ export default function SettingsPage() {
       // What was sent shows as the server stored it (a trimmed URL), not as typed.
       setForm((form) => ({ ...form, ...Object.fromEntries(Object.keys(sent).map((k) => [k, saved[k as keyof Thresholds]])) }));
       qc.invalidateQueries({ queryKey: ["settings", "thresholds"] });
+      qc.invalidateQueries({ queryKey: ["dataset-health"] });
       toast.success("Thresholds saved");
     },
     onError: () => toast.error("Failed to save thresholds"),

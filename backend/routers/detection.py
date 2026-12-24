@@ -58,13 +58,26 @@ _WATERMARK_SYNC_TASKS = frozenset({"text_prompt", "<CAPTION_TO_PHRASE_GROUNDING>
 
 
 async def _apply_watermark_flag(session: AsyncSession, img_id: str, found: bool) -> None:
-    """Set/clear ``Image.has_watermark`` for one scanned image (copy-then-reassign)."""
+    """Set/clear ``Image.has_watermark`` for one scanned image (copy-then-reassign).
+
+    Marks ``watermark_source = "detection"`` in ``flag_thresholds`` and clears any
+    CLIP ``watermark_threshold`` so re-flagging from CLIP ``watermark_score`` does
+    not silently overwrite detection-sourced watermark flags.
+    """
+    from backend.services.reflag_service import merge_flags_and_thresholds
+
     img = await session.get(Image, img_id)
     if img is None:
         return
-    flags = dict(img.quality_flags or {})     # copy-then-reassign invariant
-    flags["has_watermark"] = found
+    flags, flag_thresholds = merge_flags_and_thresholds(
+        img.quality_flags,
+        img.flag_thresholds,
+        {"has_watermark": found},
+        clear_threshold_keys=("watermark_threshold",),
+        set_meta={"watermark_source": "detection"},
+    )
     img.quality_flags = flags
+    img.flag_thresholds = flag_thresholds
 
 
 @router.post("/run")

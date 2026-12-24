@@ -36,6 +36,7 @@ not a see-also, and says which part of the code it owns.
 | `backend/ml/dino_scorer.py`, `backend/ml/nsfw_scorer.py` | `docs/dev/quality/scoring.md` |
 | `backend/ml/similarity_scorer.py` | `docs/dev/quality/style-similarity.md` |
 | `backend/services/duplicate_service.py` | `docs/dev/quality/duplicate-detection.md` |
+| `backend/services/reflag_service.py` | `docs/dev/quality/scoring.md` § Re-flagging from stored scores |
 | `backend/models/style_run.py` | `docs/dev/quality/style-match.md` |
 | `backend/services/dataset_service.py` (its style half) | `docs/dev/quality/style-match.md` — `get_style_distribution`, `_style_quantiles`, `_style_validator` |
 | `backend/services/threshold_service.py` | `docs/dev/quality/scoring.md` § Flag thresholds; + `docs/dev/settings.md` for the settings surface |

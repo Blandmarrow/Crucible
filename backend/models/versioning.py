@@ -82,6 +82,11 @@ class VersionImageState(Base):
 
     caption_text: Mapped[str] = mapped_column(Text, nullable=False, default="")
     quality_flags: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # Threshold values that produced `quality_flags` (Decision 25 Step 15).
+    # Mirrored and restored alongside `quality_flags` so restoring an older snapshot
+    # never leaves newer threshold numbers attached to restored older flags;
+    # deliberately not diffed (`quality_flags` itself carries the visible change).
+    flag_thresholds: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
     # Quality scores — same rule as the provenance and lineage blocks below: a
     # score column added to `Image` without a mirror here is silently blanked by

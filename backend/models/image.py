@@ -80,6 +80,15 @@ class Image(Base):
     dino_layer_embeddings: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True, deferred=True)
     dino_layer_scores: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     quality_flags: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    # Which threshold value produced each score-derived flag in `quality_flags`
+    # (Decision 25 Step 15): e.g. {"blur_threshold": 100.0, "noise_threshold": 15.0,
+    # "uniformity_threshold": 12.0, "watermark_threshold": 0.6, "nsfw_threshold": 0.5}.
+    # Optional "watermark_source": "detection" marks a watermark flag written by
+    # detection grounding rather than CLIP `watermark_score`. NULL on unscored or
+    # pre-migration rows. Mirrored on `VersionImageState` and carried on every
+    # rebuild path; deliberately excluded from snapshot diff comparisons so
+    # re-flagging does not list images whose flags did not change.
+    flag_thresholds: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
 
     # AI generation metadata (PNG text chunks from SD/ComfyUI/Flux)
     generation_metadata: Mapped[dict | None] = mapped_column(JSON, nullable=True)

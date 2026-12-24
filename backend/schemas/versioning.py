@@ -36,7 +36,8 @@ class VersionOut(BaseModel):
     image_count: int
     created_at: UtcDatetime
     # `analyst_action`: taken before an analyst action the user confirmed (M12).
-    source: Literal["manual", "pre_restore", "branch_init", "analyst_action"]
+    # `reflag`: taken before re-flagging from stored quality scores (Decision 25 Step 15).
+    source: Literal["manual", "pre_restore", "branch_init", "analyst_action", "reflag"]
     is_pinned: bool
 
     model_config = {"from_attributes": True}

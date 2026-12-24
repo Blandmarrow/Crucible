@@ -4,7 +4,8 @@ import toast from "react-hot-toast";
 import { ChevronDown, ChevronRight, MessageSquare, RefreshCw } from "lucide-react";
 import { usePaneDatasetId } from "../hooks/usePaneDatasetId";
 import { datasetsApi } from "../api/datasets";
-import { filterSpecParams, healthApi, type Finding, type HealthReport } from "../api/health";
+import { filterSpecParams, healthApi, type Finding, type HealthReport, type OutdatedFlag } from "../api/health";
+import type { ReflagCheckKey } from "../api/quality";
 import { datasetNotesKey, notesApi } from "../api/notes";
 import { apiErrorDetail } from "../utils/apiError";
 import { formatTimeAgo } from "../utils/duration";
@@ -15,6 +16,7 @@ import DismissDialog from "../components/health/DismissDialog";
 import FindingCard from "../components/health/FindingCard";
 import GoalCard from "../components/health/GoalCard";
 import NotesRail from "../components/health/NotesRail";
+import ReflagModal from "../components/health/ReflagModal";
 import SummaryTiles, { type SeverityFilter } from "../components/health/SummaryTiles";
 import { SEVERITIES, SEVERITY_COLOR, SEVERITY_GROUP, SEVERITY_HINT } from "../components/health/severity";
 import { useFindingActions } from "../components/health/useFindingActions";
@@ -37,6 +39,7 @@ function HealthBody({ datasetId }: { datasetId: string }) {
   const openChatBeside = useOpenChatBeside();
   const [showing, setShowing] = useState<Finding | null>(null);
   const [dismissing, setDismissing] = useState<Finding | null>(null);
+  const [reflagChecks, setReflagChecks] = useState<ReflagCheckKey[] | null>(null);
   const [severity, setSeverity] = useState<SeverityFilter>("all");
   // Cards the user opened or closed; the rest follow their default (`openByDefault`).
   const [toggled, setToggled] = useState<Record<string, boolean>>({});
@@ -44,12 +47,16 @@ function HealthBody({ datasetId }: { datasetId: string }) {
   const { data: dataset } = useQuery({ queryKey: ["dataset", datasetId], queryFn: () => datasetsApi.get(datasetId) });
   const { data: report, isLoading, isFetching, error } = useHealthReport(datasetId);
 
+  const outdatedByFinding = Object.fromEntries(
+    (report?.outdated_flags ?? []).map((o) => [o.finding_id, o]),
+  ) as Record<string, OutdatedFlag>;
+
   const afterChange = () => {
     qc.invalidateQueries({ queryKey: ["dataset-health", datasetId] });
     qc.invalidateQueries({ queryKey: datasetNotesKey(datasetId) });
   };
 
-  const isOpen = (f: Finding) => toggled[f.id] ?? openByDefault(f);
+  const isOpen = (f: Finding) => toggled[f.id] ?? openByDefault(f, outdatedByFinding[f.id]);
   const toggle = (f: Finding) => setToggled((t) => ({ ...t, [f.id]: !isOpen(f) }));
 
   return (
@@ -96,18 +103,26 @@ function HealthBody({ datasetId }: { datasetId: string }) {
               <div style={{ color: "var(--fg-mute)", fontSize: 13, padding: "40px 0" }}>Checking the dataset…</div>
             ) : (
               <>
+                {report.outdated_flags.length > 0 && (
+                  <OutdatedFlagsBanner
+                    items={report.outdated_flags}
+                    onReflag={() => setReflagChecks(report.outdated_flags.map((o) => o.check))}
+                  />
+                )}
                 {report.findings.length === 0 ? (
                   <div className="card" style={{ padding: 16, fontSize: 13 }}>No findings. Nothing here needs attention.</div>
                 ) : (
                   <FindingGroups
                     report={report}
                     severity={severity}
+                    outdatedByFinding={outdatedByFinding}
                     isOpen={isOpen}
                     onToggle={toggle}
                     onShow={setShowing}
                     onOpenGallery={openInGallery}
                     onFix={openFix}
                     onDismiss={setDismissing}
+                    onReflag={(check) => setReflagChecks([check])}
                   />
                 )}
 
@@ -153,25 +168,81 @@ function HealthBody({ datasetId }: { datasetId: string }) {
           }}
         />
       )}
+      {reflagChecks && (
+        <ReflagModal
+          datasetId={datasetId}
+          datasetName={dataset?.name}
+          checks={reflagChecks}
+          onClose={() => setReflagChecks(null)}
+        />
+      )}
     </div>
   );
 }
 
-/** A card starts open when it carries a warning the user has to see: a finding that
- *  came back after a dismissal says why only in its expanded part. */
-const openByDefault = (f: Finding) => f.resurfaced;
+/** A card starts open when it carries a warning the user has to see: a resurfaced
+ *  finding or one whose flags were made with an earlier threshold. */
+const openByDefault = (f: Finding, outdated?: OutdatedFlag) => f.resurfaced || Boolean(outdated);
+
+function OutdatedFlagsBanner({ items, onReflag }: { items: OutdatedFlag[]; onReflag: () => void }) {
+  return (
+    <div
+      className="card"
+      data-testid="outdated-flags-banner"
+      style={{
+        padding: "12px 14px",
+        borderColor: "var(--warn)",
+        display: "flex",
+        alignItems: "center",
+        gap: 12,
+        flexWrap: "wrap",
+      }}
+    >
+      <div style={{ flex: "1 1 320px", display: "flex", flexDirection: "column", gap: 4 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <span className="badge dot warn">Out of date</span>
+          <strong style={{ fontSize: 13 }}>
+            Quality flags were made with {items.length === 1 ? "another threshold" : "other thresholds"}
+          </strong>
+        </div>
+        <div style={{ fontSize: 12, color: "var(--fg-dim)", display: "flex", gap: 12, flexWrap: "wrap" }}>
+          {items.map((o) => {
+            const prev =
+              o.recorded_min === null || o.recorded_max === null
+                ? "earlier"
+                : Math.abs(o.recorded_min - o.recorded_max) <= 1e-9
+                  ? `${o.recorded_min}${o.has_legacy ? "+" : ""}`
+                  : `${o.recorded_min}–${o.recorded_max}`;
+            return (
+              <span key={o.check}>
+                <strong>{o.label}:</strong>{" "}
+                <span className="mono">{prev} → {o.current_threshold}</span>{" "}
+                ({o.before_outside_rejects.toLocaleString()} → {o.after_outside_rejects.toLocaleString()} flagged)
+              </span>
+            );
+          })}
+        </div>
+      </div>
+      <button className="btn sm primary" onClick={onReflag}>
+        Re-flag from stored scores…
+      </button>
+    </div>
+  );
+}
 
 /** The findings in one section per severity, worst first. Under All, a severity with
  *  no findings is left out; picked on its own, it says so. */
-function FindingGroups({ report, severity, isOpen, onToggle, onShow, onOpenGallery, onFix, onDismiss }: {
+function FindingGroups({ report, severity, outdatedByFinding, isOpen, onToggle, onShow, onOpenGallery, onFix, onDismiss, onReflag }: {
   report: HealthReport;
   severity: SeverityFilter;
+  outdatedByFinding: Record<string, OutdatedFlag>;
   isOpen: (f: Finding) => boolean;
   onToggle: (f: Finding) => void;
   onShow: (f: Finding) => void;
   onOpenGallery: (f: Finding) => void;
   onFix: (f: Finding) => void;
   onDismiss: (f: Finding) => void;
+  onReflag: (check: ReflagCheckKey) => void;
 }) {
   const shown = SEVERITIES.filter((s) => severity === "all" || severity === s);
   return (
@@ -189,18 +260,23 @@ function FindingGroups({ report, severity, isOpen, onToggle, onShow, onOpenGalle
             </div>
             {list.length > 0 && (
               <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: 6 }}>
-                {list.map((f) => (
-                  <FindingCard
-                    key={f.id}
-                    finding={f}
-                    expanded={isOpen(f)}
-                    onToggle={() => onToggle(f)}
-                    onShow={() => onShow(f)}
-                    onOpenGallery={() => onOpenGallery(f)}
-                    onFix={() => onFix(f)}
-                    onDismiss={() => onDismiss(f)}
-                  />
-                ))}
+                {list.map((f) => {
+                  const od = outdatedByFinding[f.id];
+                  return (
+                    <FindingCard
+                      key={f.id}
+                      finding={f}
+                      outdated={od}
+                      onReflag={od ? () => onReflag(od.check) : undefined}
+                      expanded={isOpen(f)}
+                      onToggle={() => onToggle(f)}
+                      onShow={() => onShow(f)}
+                      onOpenGallery={() => onOpenGallery(f)}
+                      onFix={() => onFix(f)}
+                      onDismiss={() => onDismiss(f)}
+                    />
+                  );
+                })}
               </ul>
             )}
           </section>

@@ -219,7 +219,7 @@ async def _write_object_atomically(
 # were measured on the surviving pixels; the geometry is re-measured on top.
 # Never `source_meta`: it is deferred, and it is provenance, not pixels.
 _PIXEL_QUALIFIERS = (
-    "aesthetic_model", "scores_stale", "quality_flags", "dino_layer_scores",
+    "aesthetic_model", "scores_stale", "quality_flags", "flag_thresholds", "dino_layer_scores",
     "processing_history", "width", "height", "file_size_bytes", "format", "phash",
     # A caption-check verdict was given on these pixels (and a caption), so a failed
     # file write puts it back with them (PM-032's class). The caption keeps the
@@ -784,7 +784,8 @@ async def create_snapshot(
             file_size_bytes=img.file_size_bytes,
             format=img.format,
             caption_text=img.caption_text or "",
-            quality_flags=img.quality_flags,
+            quality_flags=dict(img.quality_flags or {}) if img.quality_flags is not None else None,
+            flag_thresholds=dict(img.flag_thresholds) if img.flag_thresholds else None,
             nsfw_score=img.nsfw_score,
             aesthetic_score=img.aesthetic_score,
             aesthetic_model=img.aesthetic_model,
@@ -2008,7 +2009,8 @@ async def restore_snapshot(
             # timestamp keeps `captioned_at` honest when reverting a newer caption
             # (e.g. restoring a recaption trial's pre-trial snapshot).
             img.captioned_at = ver.created_at
-        img.quality_flags = state.quality_flags or {}
+        img.quality_flags = dict(state.quality_flags or {})
+        img.flag_thresholds = dict(state.flag_thresholds) if state.flag_thresholds else None
         img.filename = state.filename
         img.original_filename = state.original_filename
         img.file_path = p.target_path

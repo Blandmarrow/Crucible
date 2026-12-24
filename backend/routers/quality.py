@@ -8,7 +8,7 @@ from datetime import datetime
 from typing import Literal
 
 import numpy as np
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from pydantic import BaseModel
 
 from sqlalchemy import and_, delete, func, null, or_, select, update
@@ -30,6 +30,12 @@ from backend.services.dataset_service import get_style_distribution, refresh_sta
 from backend.services.duplicate_service import (
     apply_duplicate_groups,
     prune_orphaned_duplicate_flags,
+)
+from backend.services.reflag_service import (
+    CheckKey,
+    merge_flags_and_thresholds,
+    preview_reflag,
+    start_reflag,
 )
 from backend.utils import chunked, normalize_subfolder, score_columns
 from backend.workers.job_queue import job_queue, run_job_config, run_job_label
@@ -154,6 +160,15 @@ class DuplicateResolve(BaseModel):
     delete_ids: list[str]
 
 
+class ReflagRequest(BaseModel):
+    dataset_id: str
+    checks: list[CheckKey] | None = None
+    expected_thresholds: dict[str, float] | None = None
+    # None = default (True when versioning is enabled, False when off); False = skip
+    # snapshot in any mode; True = take snapshot (400 if versioning is off).
+    take_snapshot: bool | None = None
+
+
 class StyleSimilarityRequest(BaseModel):
     dataset_id: str
     image_ids: list[str] | None = None  # scope scoring to these images only (None = whole dataset)
@@ -176,6 +191,26 @@ class StyleSimilarityRequest(BaseModel):
 @router.post("/score")
 async def score_quality(body: ScoreRequest, db: AsyncSession = Depends(get_db)):
     return await start_score_job(db, body)
+
+
+@router.get("/reflag/preview")
+async def get_reflag_preview(
+    dataset_id: str,
+    checks: list[CheckKey] | None = Query(default=None),
+    db: AsyncSession = Depends(get_db),
+):
+    return await preview_reflag(db, dataset_id, checks=checks)
+
+
+@router.post("/reflag")
+async def execute_reflag(body: ReflagRequest, db: AsyncSession = Depends(get_db)):
+    return await start_reflag(
+        db,
+        body.dataset_id,
+        checks=list(body.checks) if body.checks is not None else None,
+        expected_thresholds=body.expected_thresholds,
+        take_snapshot=body.take_snapshot,
+    )
 
 
 # How many images one check scores between commits. Small enough that a crash loses at
@@ -590,7 +625,7 @@ async def start_score_job(
                         if written_ids:
                             await _write_score_chunk(
                                 AsyncSessionLocal, check, written_ids, values, flag_values,
-                                done_cols, stale_at_start - missed,
+                                done_cols, stale_at_start - missed, thresholds=thresholds,
                             )
                         rows_done += len(todo)
 
@@ -662,6 +697,8 @@ async def _write_score_chunk(
     flag_values: list[dict],
     done_cols: set[str],
     clearable: set[str],
+    *,
+    thresholds=None,
 ) -> None:
     """Write one chunk of one check's results and commit it.
 
@@ -678,7 +715,7 @@ async def _write_score_chunk(
     state_cols = [Image.id, Image.scores_stale]
     state_cols += [getattr(Image, c) for c in sorted(_JOB_SCORE_COLUMNS)]
     if check.writes_flags:
-        state_cols.append(Image.quality_flags)
+        state_cols.extend((Image.quality_flags, Image.flag_thresholds))
     async with session_factory() as session:
         state = {
             r.id: r for r in (await session.execute(
@@ -692,12 +729,46 @@ async def _write_score_chunk(
             row = state.get(img_id)
             if row is None:
                 continue
-            upd = {"id": img_id, **values[i]}
+            val = values[i]
+            upd = {"id": img_id, **val}
             if check.writes_flags:
-                # Copy, then reassign — never mutate the loaded dict.
-                flags = dict(row.quality_flags or {})
-                flags.update(flag_values[i])
-                upd["quality_flags"] = flags
+                t_updates: dict[str, float] = {}
+                t_clears: list[str] = []
+                meta_clears: list[str] = []
+                if thresholds is not None:
+                    if check.key == "technical":
+                        for score_col, t_key in (
+                            ("blur_score", "blur_threshold"),
+                            ("noise_score", "noise_threshold"),
+                            ("uniformity_score", "uniformity_threshold"),
+                        ):
+                            if val.get(score_col) is not None:
+                                t_updates[t_key] = float(getattr(thresholds, t_key))
+                            else:
+                                t_clears.append(t_key)
+                    elif check.key == "watermark":
+                        if val.get("watermark_score") is not None:
+                            t_updates["watermark_threshold"] = float(thresholds.watermark_threshold)
+                            # CLIP watermark scoring re-claims ownership from an earlier detection run.
+                            meta_clears.append("watermark_source")
+                        else:
+                            t_clears.append("watermark_threshold")
+                    elif check.key == "nsfw":
+                        if val.get("nsfw_score") is not None:
+                            t_updates["nsfw_threshold"] = float(thresholds.nsfw_threshold)
+                        else:
+                            t_clears.append("nsfw_threshold")
+                # Copy-then-reassign through the shared writer (never mutate in place).
+                new_flags, new_thresholds = merge_flags_and_thresholds(
+                    row.quality_flags,
+                    row.flag_thresholds,
+                    flag_values[i],
+                    t_updates,
+                    clear_threshold_keys=t_clears,
+                    clear_meta=meta_clears,
+                )
+                upd["quality_flags"] = new_flags
+                upd["flag_thresholds"] = new_thresholds
             updates.append(upd)
 
             # The one place `scores_stale` is cleared. Set-covering over what this

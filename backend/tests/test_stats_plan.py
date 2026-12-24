@@ -66,6 +66,8 @@ from backend.services.analyst_breakdown import (
 )
 from backend.services.analyst_tools import _source_license_stmt
 from backend.services.health_service import _health_captions_stmt, _health_counts_stmt
+from backend.services.reflag_service import FLAG_RULES, _reflag_preview_stmt
+from backend.services.threshold_service import DEFAULTS as THRESHOLD_DEFAULTS
 from backend.services.version_service import _live_diff_rows_stmt
 from backend.tests.conftest import API, api_env, png_bytes, run, upload_image
 from backend.tests.test_image_sort_plan import _plan, _sql
@@ -93,6 +95,11 @@ SCANS = {
     "duplicates flagged": _duplicate_flagged_stmt,
     # Analyst `breakdown(by="video_frames")` single-pass frame counts, not sent by `/stats` or `/health`.
     "video frames counts": _video_frames_counts_stmt,
+    # Re-flag preview scan (Decision 25 Step 15), not sent by `/stats` or `/health`.
+    "reflag preview": lambda dataset_id, subfolder: _reflag_preview_stmt(
+        dataset_id, subfolder, list(FLAG_RULES),
+        {r.setting_key: float(THRESHOLD_DEFAULTS[r.setting_key]) for r in FLAG_RULES},
+    ),
 }
 STATS_ENDPOINT_SCANS = 6  # the six `/stats` builders: SCANS less "score values" and the health two
 HEALTH_ENDPOINT_SCANS = STATS_ENDPOINT_SCANS + 2

@@ -17,8 +17,11 @@ is [action-card.md](action-card.md), what each action does is in
   `ChatActionChange` (table `chat_action_changes`, migration `f3a9c7e5b2d4`).
 - `backend/routers/chats.py`: `GET /chats/{id}/actions/{aid}/preview`, `POST …/confirm`
   with `{expected_count, choice, detail, snapshot}` (§ The snapshot setting) and an
-  optional `label` for the job, and `POST …/reject` and `…/undo`.
-- `backend/schemas/chat.py`: `ActionPreviewOut`, `ChoiceOut` and `ActionConfirm`.
+  optional `label` for the job, `GET …/continue-preview` and `POST …/continue` (for
+  continuing a `recaption` 5-image trial onto the remaining images, claiming `done → running`
+  atomically), and `POST …/reject` and `…/undo`.
+- `backend/schemas/chat.py`: `ActionPreviewOut`, `ChoiceOut`, `ActionConfirm`,
+  `RecaptionContinuePreviewOut`, and `ActionContinue`.
 
 ## Preview, confirm, reject and undo
 
@@ -114,13 +117,15 @@ action with its own Undo, or for one that changes no image (`Action.changes_imag
 `look_for`, whose card says so rather than blaming the setting). `_snapshot_options` works
 out the plans Confirm may send.
 
-**An action can ask** (batch D's ruling 7). `Action.asks` names a choice value that
-overwrites the originals (`("mode", "replace")` on `upscale`); with the setting off, that
-value has two plans, a snapshot or none, and the card shows a button for each with neither
-a default. Preview returns `snapshot_key` and a plan list per value of that choice
-(`snapshot_plans`), and `snapshot_refusal` for a value whose one plan is a snapshot while
-versioning is off, since which value is picked is the card's. Confirm refuses a request that
-sends no plan where there are two ("Pick whether to take a snapshot first").
+**An action can ask** (batch D's ruling 7; extended in Decision 25 Step 12). `Action.asks`
+names a choice value that overwrites the originals (`("mode", "replace")` on `upscale`) or
+`True` when the action always overwrites (`recaption`); with the setting off, that
+action/value has two plans, a snapshot or none, and the card shows a button for each with
+neither a default. Preview returns `snapshot_key` and `snapshot_plans` for choice-keyed
+asking, or `snapshot_asks_always` and `snapshot_options` for unconditional asking, plus
+`snapshot_refusal` when the one plan is a snapshot while versioning is off. Confirm (and
+`recaption`'s `continue`) refuses a request that sends no plan where there are two ("Pick
+whether to take a snapshot first").
 
 - **Pinned at confirm.** The plan goes to the job as `_job(..., snapshot=)`, and in its
   config and on the row (`ChatAction.snapshot`) for the record; the job never reads the

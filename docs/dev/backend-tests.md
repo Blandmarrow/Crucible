@@ -103,7 +103,7 @@ After them, in this order:
   `length` stop well under `max_tokens`, as a full context ends a reply; `length` itself
   reports `max_tokens` as its completion tokens), `overflow` (a 400
   `exceed_context_size_error`), `notes`, `notes-malformed`, `settings`, `settings-malformed`, `actions`,
-  `actions-malformed`, `caption-action`, `check-action`, `label-action`, `look-for-action`,
+  `actions-malformed`, `caption-action`, `recaption-action`, `check-action`, `label-action`, `look-for-action`,
   `caption-edit`, `tool`, `refs`, `view` (calls `view_images` with `{}`),
   `no-usage`, `no` (a caption check's "no", with logprobs, so a marker inside one image's
   caption answers that image alone), `slow`, `stall`, `429`, `500` and `401`. An unknown

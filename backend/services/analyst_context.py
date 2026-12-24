@@ -623,6 +623,7 @@ LOOK_FOR_RUNS_SHOWN = 10
 PAST_ACTIONS_SHOWN = 20
 
 _HANDED_ON_JOB_KEYS = (
+    "rest_job_id",
     "score_job_id",
     "caption_job_id",
     "check_job_id",
@@ -714,6 +715,14 @@ def _format_past_action(
             if a.arg2:
                 arg_part += f' (not "{_clean(a.arg2, 64)}")'
             exposed_model_text = True
+    elif a.action == "recaption":
+        prompt_text = str((a.scope_refs or {}).get("prompt") or "").strip()
+        if prompt_text:
+            if parent_withheld:
+                arg_part = " (prompt not shared)"
+            else:
+                arg_part = f' "{_clean(prompt_text, 80)}"'
+                exposed_model_text = True
 
     # Status + counts.
     status = a.status or "pending"
@@ -778,6 +787,20 @@ def _format_past_action(
             else:
                 mode_note = "regrouped" if r.get("did_regroup") else "saved"
                 detail_parts.append(f"{_n_word(int(a.count_at_proposal or 0), 'change')} ({mode_note})")
+        elif a.action == "recaption":
+            if r.get("rest_job_id") and r.get("rest_images") is not None:
+                detail_parts.append(
+                    f"{_n_word(int(r.get('images') or 0), 'trial image')} + "
+                    f"{_n_word(int(r['rest_images']), 'remaining image')}"
+                )
+            elif r.get("trial"):
+                rem = int(r.get("remaining_count") or 0)
+                s = _n_word(int(r.get("images") or 0), "trial image")
+                if rem > 0:
+                    s += f" ({rem} remaining)"
+                detail_parts.append(s)
+            elif r.get("images") is not None:
+                detail_parts.append(_n_word(int(r["images"]), "image"))
         elif r.get("images") is not None:
             s = _n_word(int(r["images"]), "image")
             if a.action == "score" and r.get("checks"):

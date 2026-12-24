@@ -69,7 +69,8 @@ through are `docs/dev/image-filters.md`; the Stats cache and index pin the repor
 | `cached_tokens` in `backend/ml/chat_stream.py`, `tokens_cached` on `LlmUsage` and `ChatMessage`, `HISTORY_STEP_SHARE` and `_step_start` in `backend/services/analyst_context.py`, the order of `build_context`'s sections | `docs/dev/analyst/request-cost.md` |
 | `backend/services/note_proposals.py`, `backend/models/chat.py` (`ChatProposal`), `frontend/src/components/chat/ProposalList.tsx` | `docs/dev/analyst/proposals.md` |
 | `backend/services/analyst_actions.py`, `backend/models/chat.py` (`ChatAction`, `ChatActionChange`), `actions_offered` in `build_context` | `docs/dev/analyst/actions.md`; + `docs/dev/analyst/action-lifecycle.md` for preview/confirm/reject/undo, inline execution and the snapshot setting, `docs/dev/analyst/action-job.md` for the job, `docs/dev/analyst/action-kinds.md` and `docs/dev/analyst/action-image-jobs.md` for each action's own rules |
-| Action routes in `backend/routers/chats.py` (`preview`, `confirm`, `reject`, `undo`), `ThresholdSettings.analyst_snapshot_before_action` | `docs/dev/analyst/action-lifecycle.md` |
+| Action routes in `backend/routers/chats.py` (`preview`, `confirm`, `continue-preview`, `continue`, `reject`, `undo`), `ThresholdSettings.analyst_snapshot_before_action` | `docs/dev/analyst/action-lifecycle.md` |
+| `backend/services/analyst_recaption.py` | `docs/dev/analyst/action-kinds.md` § `recaption` |
 | `backend/services/analyst_content_groups.py` | `docs/dev/analyst/content-group-actions.md` |
 | `frontend/src/components/chat/ActionList.tsx` | `docs/dev/analyst/action-card.md` |
 | `backend/services/caption_setup.py` | `docs/dev/analyst/action-kinds.md` § `caption_uncaptioned` |

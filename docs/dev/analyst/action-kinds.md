@@ -1,7 +1,7 @@
 # Action kinds
 
 **Status: living.** What the LLM-provider caption/check actions (`caption_uncaptioned`,
-`check_captions`) and label actions (`add_label`, `remove_label`) do, plus pointers to
+`recaption`, `check_captions`) and label actions (`add_label`, `remove_label`) do, plus pointers to
 `look_for` ([look-for.md](look-for.md)) and `update_content_groups`
 ([content-group-actions.md](content-group-actions.md)): the scopes and findings each takes,
 its choices, its refusals and warnings, what `execute` calls, and how its status follows the
@@ -64,6 +64,57 @@ Each preview, confirm and job asks Ollama for its models (`list_vision_models`, 
 timeout). A refused connection answers at once; an unreachable host would hold each for the
 timeout, and a pending card re-previews whenever any job ends. Cache the listing if that
 shows up in use.
+
+## `recaption`
+
+Decision 25 Step 12 (`backend/services/analyst_recaption.py`, wired in
+`backend/services/analyst_actions.py`). Captions or rewrites images with a custom multi-line
+prompt (supporting `{previous_caption}` to refine existing captions) on any active finding,
+numbered filter or fixed image set, numbered images, or `all`
+(`scopes = {"finding", "filter", "images", "all"}`, `findings = frozenset()`, `needs = frozenset()`).
+
+- **Dedicated `crucible-recaption` block (no DB migration).** Because multi-line prompts do
+  not fit `crucible-actions`'s 64-character single-line grammar, `analyst_recaption.parse_with_dropped`
+  parses fenced `crucible-recaption` blocks in strictly linear time (`MAX_BLOCK_CHARS = 8192`,
+  `MAX_PROMPT_CHARS = 4000`): `scope:` first, optional `style:` (allowlisted caption styles;
+  `"prose"` maps to `"detailed"`), and `prompt:` last (consuming everything to the closing
+  fence verbatim). Each valid block stores `prompt` and optional `style` inside
+  `ChatAction.scope_refs` beside the scope reference. Writing `recaption` inside
+  `crucible-actions` records a privacy-safe drop reason pointing to `crucible-recaption`.
+  `frontend/src/api/chats.ts::stripBlocks` hides the fence from chat bubbles (including
+  mid-stream), and `chat_runner._SUGGESTION_BLOCKS_RE` excludes it from prose `invalid_refs`.
+- **Prompt-taking models only, cached per preview.** `prompt_model_options` filters
+  `caption_setup.model_options` through `caption_setup.takes_prompt` (JoyCaption, Ollama,
+  OpenAI-compatible providers; Florence-2, PaliGemma-2, and WD14 are left off because they
+  ignore `custom_prompt`), caching `(setup, options)` on `Scope.cache["recaption_env"]` so
+  `choices`, `detail`, and `refusals` probe Ollama once per preview. Each option shows its
+  post-processing mode (`style` tag vs. prose) and `caption_setup.provider_warning` (remote
+  and billed warnings). When the user's saved model does not take a prompt, the choice starts
+  unset with a note saying why.
+- **Overwrites, asks about the snapshot, and tries 5 images first.** Runs through
+  `captioning.py::start_caption_job` (kept inside `analyst_actions.py` to satisfy
+  `test_router_import_guard.py`) with `overwrite=True`, `delimiter_mode="overwrite"`,
+  `rename_on_caption=False`, and the saved clean-up/sizing/backup flags from `caption_setup`.
+  Never passes an empty ID list to `start_caption_job` (`execute` ends `stale` first;
+  continuation fails with nothing queued). Sets `asks = True` so with
+  `analyst_snapshot_before_action` off and versioning on, the card asks with two buttons
+  (**Snapshot, then recaption** vs. **Recaption without a snapshot**). When more than
+  `RECAPTION_TRIAL_SIZE` (5) images match, `run_mode` defaults to `"trial"` (**Try on 5
+  images first**, taking `ids[:5]`) alongside `"all"`.
+- **In-card trial review and **Run the rest**.** A trial stores its 5 `trial_ids` (never the
+  full remaining list) on `ChatAction.result`. Once the trial job finishes,
+  `GET /chats/{id}/actions/{aid}/continue-preview` returns the 5 trial images' filenames and
+  newly written captions (`load_trial_samples`), the live remaining count (`scope_ids - trial_ids`),
+  model warning, pinned `detail` (`providers_key`, `setup`, `scope_key`, `model_value`),
+  snapshot options, and refusals. `POST /chats/{id}/actions/{aid}/continue` claims
+  `done → running` atomically (`_claim`), preserves `trial_version_id`/`trial_snapshot` in
+  `result`, clears `version_id` for accurate `mark_interrupted` bookkeeping, and enqueues
+  `_job_continue_recaption` (optional snapshot + `start_caption_job` on `remaining_ids`),
+  merging `rest_job_id` and `rest_images` onto `result`. `_in_flight` compares `Scope.same_target`
+  so overlapping `recaption` cards on the same scope block each other even with different prompts.
+- **Past-actions privacy.** `_format_past_action` in `analyst_context.py` summarizes the
+  prompt (up to 80 chars) and trial/rest counts when the parent reply is not withheld, and
+  emits `(prompt not shared)` when withheld.
 
 ## `check_captions`
 
@@ -176,6 +227,20 @@ host or billing, or an Ollama model changed after the card captioning nothing; t
 style with no prompt; and never an empty id list. `backend/tests/test_caption_setup.py`
 covers the reader, the style rule, the overrides, and the mirrors. The e2e journey adds a
 second run whose every image fails, which the card must not call finished.
+
+`backend/tests/test_chat_recaption_action.py` covers Decision 25 Step 12 (`recaption`):
+linear-time `crucible-recaption` parsing (multi-line prompts, `{previous_caption}`, optional
+styles, all four scopes, 40k-space performance, privacy-safe drop reasons, and `crucible-actions`
+redirect hint); privacy gating (`numbers` off, `captions` off still offered, and parent-reply
+withholding in `_past_actions_section`); `takes_prompt` model filtering, saved non-prompt
+model note, remote/billed warnings, and `providers_key` drift; unconditional snapshot asking
+(`asks=True`, setting ON/OFF × versioning ON/OFF, flipped setting 409); full trial-of-5 →
+`continue-preview` → concurrent-safe `continue` → trial-snapshot restore against `fake_llm`
+(verifying substituted `{previous_caption}` in requests and exact remaining IDs); direct
+`run_mode="all"` and small-scope runs; and empty-ID, trial-in-progress, zero-remaining, and
+`_in_flight` guards. The e2e journey `frontend/e2e/chat-recaption-action.spec.ts` drives
+`[[fake:recaption-action]]` through the 5-image trial, in-card sample review, **Run the
+rest**, and snapshot restore.
 
 `backend/tests/test_chat_check_action.py` covers 5b-4: a real check against the fake LLM on
 the unchecked image only, tagged and labelled, a current verdict left alone and a restore

@@ -662,7 +662,7 @@ returning under `rejects/`), `_after_inline` `refresh_stats` + `ActionList.tsx`
 `backend/tests/test_chat_folder_action.py`, `[[fake:folder-action]]`, and
 `frontend/e2e/chat-folder-action.spec.ts`. Next is Step 12 (`recaption`).
 
-### [ ] Step 12 — `recaption`
+### [x] Step 12 — `recaption`
 
 A prompt of several lines, the model picked on the card, through `start_caption_job`. With
 `{previous_caption}` it also rewrites captions. This needs structured arguments beyond the two
@@ -675,6 +675,21 @@ A prompt of several lines, the model picked on the card, through `start_caption_
 - Never pass an empty id list to `start_caption_job`, which widens it to the whole dataset.
 
 **Done when** a trial of 5, the full run and a restore all pass against `fake_llm`.
+
+*Completed 2026-12-24* on `feat/analyst-step-12-recaption`: added dedicated
+`crucible-recaption` fenced block and linear-time parser in
+`backend/services/analyst_recaption.py` (`scope:`, optional `style:`, verbatim multi-line
+`prompt:` up to 4,000 chars with `{previous_caption}` support; stored in `ChatAction.scope_refs`
+with no migration; hidden by `stripBlocks` and excluded from prose `invalid_refs`),
+prompt-taking model filtering (`caption_setup.takes_prompt`, cached once per preview on
+`Scope.cache["recaption_env"]`) with remote/billed warnings, unconditional snapshot asking
+(`Action.asks = True`, `snapshot_asks_always`/`snapshot_options`), 5-image trial default
+(`RECAPTION_TRIAL_SIZE = 5`, `ids[:5]`) with `GET …/continue-preview` (in-card 5-caption
+sample review + remaining count + pinned detail + snapshot options) and atomic
+`done → running` `POST …/continue` (**Run the rest** with snapshot asking, non-empty ID
+guards, and `Scope.same_target` in-flight overlap detection), `[[fake:recaption-action]]`,
+`backend/tests/test_chat_recaption_action.py`, and
+`frontend/e2e/chat-recaption-action.spec.ts`. Next is Step 13 (counts per group).
 
 ### [ ] Step 13 — Counts per group
 

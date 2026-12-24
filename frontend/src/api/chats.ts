@@ -136,7 +136,7 @@ export interface Action {
    *  image (`all`, batch E), or custom content groups (`content_groups`, Decision 24). */
   scope_kind: "finding" | "filter" | "images" | "all" | "content_groups";
   finding_id: string | null;
-  scope_refs: { filter?: number; images?: number[]; ops?: Record<string, unknown>[] } | null;
+  scope_refs: { filter?: number; images?: number[]; ops?: Record<string, unknown>[]; prompt?: string; style?: string } | null;
   /** A label action's label name, a folder path (`""` for root), or a caption edit's text to find / tag to merge. */
   arg: string | null;
   /** A caption edit's replacement (`""` deletes), or the tag to keep (batch E). */
@@ -210,6 +210,9 @@ export interface ActionPreview {
   /** The value of that choice that overwrites the originals ("replace"). */
   snapshot_asks: string | null;
   snapshot_plans: Record<string, boolean[]> | null;
+  /** True when the action unconditionally asks about a snapshot when the setting is off (`recaption`). */
+  snapshot_asks_always?: boolean;
+  snapshot_options?: boolean[] | null;
   snapshot_refusal: string | null;
   versioning_mode: string;
   /** Whether confirming now would take a snapshot first: the Settings → Analyst setting,
@@ -221,11 +224,34 @@ export interface ActionPreview {
   stale: boolean;
 }
 
-/** A reply's `crucible-notes`, `crucible-actions`, and `crucible-content-groups` blocks,
- *  closed or not: hidden from the displayed text, which shows the parsed proposals and
- *  action cards instead. A closing fence counts only at the start of a line; the end of
- *  the text closes an unclosed block. */
-const BLOCKS = /```[ \t]*crucible-(?:notes|actions|content-groups)[ \t]*\r?\n[\s\S]*?(?:^[ \t]*```|(?![\s\S]))/gim;
+/** One image from a `recaption` 5-image trial, with its newly written caption. */
+export interface RecaptionTrialSample {
+  id: string;
+  filename: string;
+  caption_text: string;
+}
+
+/** Preview for continuing a completed `recaption` trial onto the remaining images. */
+export interface RecaptionContinuePreview {
+  trial_samples: RecaptionTrialSample[];
+  remaining_count: number;
+  model_label: string;
+  model_warning: string | null;
+  detail: Record<string, unknown>;
+  versioning_mode: string;
+  snapshot: boolean;
+  snapshot_asks_always: boolean;
+  snapshot_options: boolean[];
+  snapshot_refusal: string | null;
+  refusals: string[];
+  trial_job_status: string | null;
+}
+
+/** A reply's `crucible-notes`, `crucible-actions`, `crucible-content-groups`, and
+ *  `crucible-recaption` blocks, closed or not: hidden from the displayed text, which
+ *  shows the parsed proposals and action cards instead. A closing fence counts only at
+ *  the start of a line; the end of the text closes an unclosed block. */
+const BLOCKS = /```[ \t]*crucible-(?:notes|actions|content-groups|recaption)[ \t]*\r?\n[\s\S]*?(?:^[ \t]*```|(?![\s\S]))/gim;
 /** A fence line still arriving at the end of a reply being written, such as
  *  "```crucible-no": hidden until its newline shows what it opens. */
 const PARTIAL_FENCE = /(^|\n)[ \t]*```[^\n]*$/;
@@ -400,6 +426,8 @@ export const chatsKey = (datasetId: string) => ["chats", datasetId] as const;
 export const chatKey = (chatId: string) => ["chat", chatId] as const;
 export const chatPreviewKey = (chatId: string) => ["chat-preview", chatId] as const;
 export const actionPreviewKey = (chatId: string, actionId: number) => ["chat-action-preview", chatId, actionId] as const;
+export const actionContinuePreviewKey = (chatId: string, actionId: number) =>
+  ["chat-action-preview", "continue", chatId, actionId] as const;
 export const imageSetKey = (datasetId: string, setId: string, part?: string) =>
   ["image-set", datasetId, setId, part ?? ""] as const;
 
@@ -422,6 +450,10 @@ export const chatsApi = {
     client.get<ActionPreview>(`/chats/${chatId}/actions/${actionId}/preview`).then((r) => r.data),
   confirmAction: (chatId: string, actionId: number, body: { expected_count: number; choice: Record<string, string>; detail: Record<string, unknown>; snapshot: boolean }) =>
     client.post<Action>(`/chats/${chatId}/actions/${actionId}/confirm`, body).then((r) => r.data),
+  actionContinuePreview: (chatId: string, actionId: number) =>
+    client.get<RecaptionContinuePreview>(`/chats/${chatId}/actions/${actionId}/continue-preview`).then((r) => r.data),
+  continueAction: (chatId: string, actionId: number, body: { expected_count: number; detail: Record<string, unknown>; snapshot: boolean }) =>
+    client.post<Action>(`/chats/${chatId}/actions/${actionId}/continue`, body).then((r) => r.data),
   actOnAction: (chatId: string, actionId: number, verb: "reject" | "undo") =>
     client.post<Action>(`/chats/${chatId}/actions/${actionId}/${verb}`).then((r) => r.data),
   cancel: (chatId: string, messageId: number) =>

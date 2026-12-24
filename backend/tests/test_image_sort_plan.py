@@ -33,7 +33,7 @@ Two things this file records because they were measured rather than assumed:
 import re
 
 import pytest
-from sqlalchemy import create_engine, delete
+from sqlalchemy import create_engine, delete, select
 from sqlalchemy.dialects import sqlite
 
 import backend.models  # noqa: F401 — register every model on Base
@@ -41,6 +41,7 @@ from backend.database import Base
 from backend.models import Image
 from backend.services.image_filters import (
     _ALLOWED_SORT_FIELDS,
+    _apply_image_ordering,
     _ordered_ids_query,
     _page_ids_query,
 )
@@ -276,3 +277,27 @@ def test_content_group_rank_sort_carries_ids_and_same_direction_rowid(conn, orde
     assert order_clause.strip().endswith(expected_tail), sql
     assert "content_group_members.rank" in order_clause, sql
     assert any(SORT_STEP in step for step in _plan(conn, stmt))
+
+
+@pytest.mark.parametrize("order", ["asc", "desc"])
+@pytest.mark.parametrize("sort", sorted(INDEXED))
+def test_nulls_last_indexed_sort_stays_on_index_without_sorting(conn, sort, order):
+    """The analyst's `view_images` and `list_images` pass `nulls_last=True` so unscored
+    images never float ahead of scored ones on ascending score sorts. Verify SQLite keeps
+    every indexed sort on its index with zero `TEMP B-TREE` steps and a same-direction
+    `images.rowid` tie-breaker (PM-036)."""
+    base = select(Image.id).where(Image.dataset_id == "d")
+    stmt = _apply_image_ordering(base, sort, order, nulls_last=True).offset(2000).limit(50)
+    plan = _plan(conn, stmt)
+    label = f"{sort}/{order} (nulls_last=True): {plan}"
+    assert not any(SORT_STEP in step for step in plan), (
+        f"{label} — nulls_last=True dropped the index (PM-036)")
+    if INDEXED[sort]:
+        assert any(INDEXED[sort] in step for step in plan), label
+
+    sql = _sql(_apply_image_ordering(base, sort, order, nulls_last=True))
+    terms = re.search(r"ORDER BY (.+)$", sql, re.S).group(1).split(",")
+    descending = order == "desc" and sort != "sort_order"
+    assert "NULLS LAST" in terms[0], sql
+    assert terms[-1].strip() == f"images.rowid {'DESC' if descending else 'ASC'}", sql
+    assert len(terms) == 2, sql

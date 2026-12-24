@@ -38,7 +38,8 @@ in [content-groups.md](content-groups.md), and confirmed custom content-group ed
   `"filter": {...}`, and passing `"filter_number"` inside `"filter"` hints to put it at the
   top level. In Decision 25 Step 8, `sample_captions` dropped its inline `filter` argument
   so `_FILTER_SCHEMA` is sent only once (on `count_images`); passing `filter` or a
-  `ToolFilter` key to `sample_captions` returns a hint pointing to `count_images` first.
+  `ToolFilter` key to `sample_captions`, `list_images`, or `view_images` returns a hint
+  pointing to `count_images` first.
 - **Content-group filtering (Decision 24 Stage 2):** `content_group` matches an active
   group case-insensitively by name (under that group's privacy category: `identity` for
   Custom, `tags` or `captions` for Auto), `"Other / Unmatched"`, or `"Group N"` (`numbers`
@@ -79,14 +80,17 @@ in [content-groups.md](content-groups.md), and confirmed custom content-group ed
   A filter the builder refuses becomes a tool error, not a 400.
   - `ANALYST_SORT_FIELDS` reuses `image_filters._ALLOWED_SORT_FIELDS` verbatim plus
     `video_order` (22 values total). When `sort_by` is passed without `sort_order`,
-    `video_order`, `source_timestamp_ms`, `source_shot_index`, `filename`, `sort_order`,
-    and `caption_match_logodds` default to `"asc"` while scores, dates, sizes, and counts
-    default to `"desc"`; `sort_order` requires `sort_by`, and `sort_by="filename"` is
-    refused whenever `file_names` is off (`_sort_privacy_refusal`). `sample_captions`
-    deliberately omits `sort_by`/`sort_order` (returning a hint pointing to `list_images` or
+    `video_order`, `source_timestamp_ms`, `source_shot_index`, `filename`, and
+    `caption_match_logodds` default to `"asc"` while scores, dates, sizes, and counts
+    default to `"desc"`, and custom order (`sort_order`) is always `"asc"` regardless of
+    direction; `sort_order` requires `sort_by`, and `sort_by="filename"` is refused
+    whenever `file_names` is off (`_sort_privacy_refusal`). `sample_captions` deliberately
+    omits `sort_by`/`sort_order` (returning a hint pointing to `list_images` or
     `view_images`).
   - When `sort_by` is passed to `_sample_page` (via `view_images`), it orders via
-    `_apply_image_ordering` with SQL `OFFSET`/`LIMIT`. Otherwise, when `spec` carries a
+    `_apply_image_ordering(..., nulls_last=True)` with SQL `OFFSET`/`LIMIT` so unscored
+    images sort last even on ascending score sorts, and reports how many matching images
+    lack that score in the lead (computed alongside the total in one query). Otherwise, when `spec` carries a
     `content_group`, `_sample_page` orders by `content_groups_service.rank_subquery(spec.content_group)`
     (`asc` = most typical first by default, `desc` = least typical first when
     `content_typical == "least"`, nulls last, `images.rowid` tie-break) and paginates with
@@ -105,8 +109,14 @@ in [content-groups.md](content-groups.md), and confirmed custom content-group ed
     0-based `offset`). With `sort_by` omitted, it defaults to `content_group_rank` (for a
     content-group filter), set rank (for a fixed `image_set`), `video_order (asc)` (for a
     `source_video_id` filter), or `created_at (desc)` otherwise; passing `sort_by` overrides
-    every default. It selects `Image.id` first for sorting, then loads only lightweight
-    metadata columns (never deferred blobs, `generation_metadata`, or `caption_text`).
+    every default and calls `_apply_image_ordering(..., nulls_last=True)` so unscored images
+    sort last in both directions. When sorting by a score column, it computes total and
+    unscored counts in one query and embeds the missing-score note inside `_make_header` so
+    row packing measures its width; scores use `_fmt_score` (fixed-point 1 decimal from 100
+    up, `.3g` below, shared with `get_image`) to avoid scientific notation on large blur
+    scores, and rows with `scores_stale=True` mark displayed scores as stale. It selects
+    `Image.id` first for sorting, then loads only lightweight metadata columns (never
+    deferred blobs, `generation_metadata`, or `caption_text`).
     Because `render_tool_result` enforces a per-call character cap (`ctx.max_chars`),
     `_list_images` peeks exact ref numbers via `analyst_refs.peek_numbers`, measures each
     candidate row and the header using the shared `tool_result_budget` and `format_tool_item`
@@ -128,9 +138,10 @@ in [content-groups.md](content-groups.md), and confirmed custom content-group ed
   `[[filter:N]]` (Decision 25 Step 5).** It accepts `filter`, optional `filter_number`, or
   both (`_merge_filters`): `_load_stored_filter` runs `_stored_refusal` and then checks
   via `analyst_refs.missing_filter_target` that any referenced content group, look-for run,
-  or source video still exists in the dataset (the same check runs on `sample_captions`,
-  `view_images`, and `search_visual` so stale numbers return an actionable error instead of
-  a silent 0 and never mint a dead `ChatRef`), while `_filter_refusal` checks the new
+  or source video still exists in the dataset (the same check runs on every other tool that
+  takes `filter_number` — `sample_captions`, `view_images`, `list_images`, `breakdown`,
+  `search_visual`, `find_near_duplicates`, and `make_set` — so stale numbers return an
+  actionable error instead of a silent 0 and never mint a dead `ChatRef`), while `_filter_refusal` checks the new
   `ToolFilter` and `_stored_refusal` re-checks the merged spec. Disjoint keys combine
   (`detection_class` and `detection_score_*` apply to the same detection row, matching
   `_apply_image_filters`), identical values are idempotent, disjoint-field `score_filters`
@@ -295,6 +306,10 @@ are in [tool-sets.md](tool-sets.md) § Tests):
   `test_view_images_scopes_paging_and_caps`,
   `test_render_lets_images_through_only_past_every_gate`,
   `test_view_images_sort_by_order_privacy_and_validation`,
-  `test_list_images_scopes_sorting_and_privacy`, and
-  `test_list_images_cap_aware_paging_covers_every_image_once` (plus fixed-set `list_images`
+  `test_list_images_scopes_sorting_and_privacy`,
+  `test_list_images_cap_aware_paging_covers_every_image_once`,
+  `test_step14_score_sort_nulls_last_and_unscored_notes`,
+  `test_step14_high_score_formatting_and_stale_marks`,
+  `test_step14_sort_order_always_asc_and_inline_filter_hints`, and
+  `test_step14_list_images_paging_all_22_sorts_both_directions` (plus fixed-set `list_images`
   in `test_image_sets.py` and the `ordered-browse` loop in `test_chat_view_images.py`).

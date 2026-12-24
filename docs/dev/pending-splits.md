@@ -113,10 +113,17 @@ deletes its entry below and adds a paragraph to the top of that record.
   (`image_gate`), the per-model vision probe (`vision_probe.py`), and the pixel payload
   (`encode_for_chat`, ~1,750 words, 50%). What moves is how chat turns carry images — user
   attachments and `view_images` (~1,780 words, 51%) — putting both halves near 50% of budget.
-- **Watch for:** `docs/dev/analyst.md`, `docs/dev/analyst/tool-registry.md`,
-  `docs/dev/analyst/tool-catalog.md`, `docs/dev/analyst/tool-loop.md`,
-  `docs/dev/analyst/chat-ui.md`, `docs/dev/analyst/trials.md`, and
-  `docs/dev/gallery/drag-drop.md` cite `images.md § view_images` or `images.md § Attachments`;
-  grep `images.md` before splitting and repoint every cross-file `§` pointer.
+- **Watch for:** `docs/dev/analyst.md`, `docs/dev/analyst/chat.md`,
+  `docs/dev/analyst/context-window.md`, `docs/dev/analyst/refs.md`,
+  `docs/dev/analyst/tool-registry.md`, `docs/dev/analyst/tool-catalog.md`,
+  `docs/dev/analyst/tool-loop.md`, `docs/dev/analyst/chat-ui.md`,
+  `docs/dev/analyst/trials.md`, `docs/dev/frontend/core.md`,
+  `docs/dev/gallery/drag-drop.md`,
+  `backend/models/chat.py`,
+  `backend/alembic/versions/c2e8a4f6d1b3_chat_message_attachments.py`,
+  `backend/alembic/versions/d4f1a7c3e9b2_chat_tool_call_images.py`, and
+  `frontend/src/components/chat/chatDrop.ts` cite `images.md § view_images` or
+  `images.md § Attachments`; grep `images.md` before splitting and repoint every cross-file
+  `§` pointer.
 
 

@@ -352,3 +352,38 @@ def test_video_order_groups_by_video_sorts_chronologically_and_puts_non_frames_l
                 assert r_ids.json()["ids"] == [ids_by_name[n] for n in expected], order
 
     run(scenario())
+
+
+def test_gallery_keeps_nulls_first_asc_while_nulls_last_puts_unscored_last(tmp_path):
+    """Gallery endpoints (`nulls_last=False`) keep SQLite's default NULL placement
+    (NULLs first on ascending score sorts), while `_apply_image_ordering(..., nulls_last=True)`
+    (used by the analyst) puts NULLs last in both directions."""
+    from backend.services.image_filters import _apply_image_ordering
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("d")
+            await _column(env, ds["id"], "blur_score", [
+                ("low.png", 12.0), ("high.png", 40.0), ("unscored.png", None),
+            ])
+
+            # Gallery stays unchanged: NULLs first on asc.
+            r = await env.client.get(f"{API}/images/", params={
+                "dataset_id": ds["id"], "sort": "blur_score", "order": "asc",
+            })
+            assert r.status_code == 200, r.text
+            assert _names(r.json()) == ["unscored.png", "low.png", "high.png"]
+
+            # `nulls_last=True` puts NULLs last in both asc and desc.
+            async with env.Session() as db:
+                base = select(Image.filename).where(Image.dataset_id == ds["id"])
+                asc_names = list((await db.scalars(
+                    _apply_image_ordering(base, "blur_score", "asc", nulls_last=True)
+                )).all())
+                desc_names = list((await db.scalars(
+                    _apply_image_ordering(base, "blur_score", "desc", nulls_last=True)
+                )).all())
+                assert asc_names == ["low.png", "high.png", "unscored.png"]
+                assert desc_names == ["high.png", "low.png", "unscored.png"]
+
+    run(scenario())

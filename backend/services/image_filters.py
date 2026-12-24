@@ -385,7 +385,14 @@ def _apply_image_filters(q, f: ImageFilterParams):
     return q
 
 
-def _apply_image_ordering(q, sort: str, order: str, content_group: str | None = None):
+def _apply_image_ordering(
+    q,
+    sort: str,
+    order: str,
+    content_group: str | None = None,
+    *,
+    nulls_last: bool = False,
+):
     """Order `q` the way the gallery grid is ordered.
 
     Split out of the filter chain so `GET /images/ids` hands back the *first N
@@ -398,6 +405,14 @@ def _apply_image_ordering(q, sort: str, order: str, content_group: str | None = 
     skip an image, and a sort on an indexed column still reads straight off its
     index (PM-036; `backend/tests/test_image_sort_plan.py` reads the plan of
     every sort and fails on a lost index).
+
+    `nulls_last=False` (the default, used by the gallery) keeps SQLite's native
+    NULL placement on generic columns (NULLs first ascending, last descending)
+    while `_NULLS_LAST_SORT_FIELDS`, `sort_order`, `video_order`, and
+    `content_group_rank` always place NULLs last. Passing `nulls_last=True`
+    (used by the analyst's `view_images` and `list_images`) puts NULLs last on
+    generic columns too so unscored images never float ahead of scored ones on
+    ascending score sorts; SQLite keeps every score index under `NULLS LAST`.
 
     What `rowid` promises: it is unique at any moment, which is all paging needs
     between two requests. It is not permanent — a `VACUUM` or a table rebuild
@@ -455,11 +470,10 @@ def _apply_image_ordering(q, sort: str, order: str, content_group: str | None = 
     descending = order == "desc"
     direction = sort_col.desc() if descending else sort_col.asc()
     tie_breaker = _ROWID.desc() if descending else _ROWID.asc()
-    if sort in _NULLS_LAST_SORT_FIELDS:
-        # NULL here means "not a video frame", which belongs at the end whichever
-        # direction the frames run in. The tie-breaker settles the order of two
-        # frames at the same timestamp or in the same shot, which would otherwise
-        # be SQLite's scan order.
+    if nulls_last or sort in _NULLS_LAST_SORT_FIELDS:
+        # NULL here means "not a video frame", "unchecked", or (with `nulls_last`)
+        # an unscored/missing value, which belongs at the end whichever direction
+        # the sort runs in. The tie-breaker settles ties deterministically.
         return q.order_by(direction.nulls_last(), tie_breaker)
     # `filename` is unique within a dataset and needs no tie-breaker. It takes
     # one anyway: the plan is the same, and one rule has no special case to

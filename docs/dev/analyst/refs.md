@@ -69,17 +69,20 @@ Where numbers come from:
 - An attachment is numbered when its message is sent (`chat_runner._start`), and
   `view_images` numbers what it shows ([images.md](images.md) § Attachments,
   § view_images).
+- `list_images` peeks ref numbers via `peek_numbers` to measure exact rendered widths
+  against the tool-result character cap, then calls `number_images` only for the shown
+  prefix ([tool-catalog.md](tool-catalog.md) § `ToolFilter` and sampling).
 - `breakdown(by="video_frames")` (Decision 25 Step 13) numbers each shown extracted video
   (`{"source_video_id": video.id}`) via `number_filter` while `file_names` is shared (skipping
   unextracted 0-frame videos and minting no refs when `file_names` is off) so the model can
   cite a video's frames in its reply, pass `filter_number=N` to `count_images`,
-  `sample_captions`, `view_images`, or `find_near_duplicates`, pass `N` in `make_set`'s
-  `all_of` or `any_of`, or write `filter:N` in an action
+  `sample_captions`, `view_images`, `list_images`, or `find_near_duplicates`, pass `N` in
+  `make_set`'s `all_of` or `any_of`, or write `filter:N` in an action
   ([tool-catalog.md](tool-catalog.md) § Breakdown views and `summary_line`).
 - `breakdown(by="content")` numbers each shown content group (`{"content_group": id}`) via
   `number_filter` so the model can cite `[[filter:N]]`, pass `filter_number=N` to
-  `sample_captions`, `view_images`, or an action, or combine it with other filters via
-  `ToolFilter.content_group_filter` ([tool-catalog.md](tool-catalog.md) § `ToolFilter` and
+  `sample_captions`, `view_images`, `list_images`, or an action, or combine it with other
+  filters via `ToolFilter.content_group_filter` ([tool-catalog.md](tool-catalog.md) § `ToolFilter` and
   sampling, [content-groups.md](content-groups.md)).
 - `search_visual` numbers its top and borderline hits via `number_images` so the model can
   cite `[[image:N]]`, inspect them with `view_images`, or attach them as `examples:` in

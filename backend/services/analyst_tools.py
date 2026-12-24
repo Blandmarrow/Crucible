@@ -825,6 +825,28 @@ class _Page:
     pages: int
     ids: list[str]  # the page's image ids, shortest caption first or rank-ordered
     order_note: str = "spread across caption lengths"
+    unscored: int = 0
+
+
+def _fmt_score(val: float) -> str:
+    """Format a numeric score cleanly without scientific notation on large values
+    (e.g. unbounded Laplacian variance `blur_score` >= 1,000)."""
+    if val == 0:
+        val = 0.0
+    if abs(val) >= 100:
+        return f"{val:.1f}".rstrip("0").rstrip(".")
+    return f"{val:.3g}"
+
+
+def _unscored_note(sort_by: str | None, unscored: int, total: int) -> str:
+    if not sort_by or unscored <= 0:
+        return ""
+    if unscored == total:
+        if total == 1:
+            return f" 1 has no {sort_by}."
+        return f" All {total} have no {sort_by}."
+    verb = "has" if unscored == 1 else "have"
+    return f" {unscored} {verb} no {sort_by} (sorted last)."
 
 
 async def _sample_page(
@@ -847,7 +869,18 @@ async def _sample_page(
     if params is None:
         return _fail(spec_values)
     try:
-        n = int(await db.scalar(_apply_image_filters(select(func.count()).select_from(Image), params)) or 0)
+        if sort_by is not None and sort_by in _SCORE_COLUMNS:
+            cnt_row = (await db.execute(
+                _apply_image_filters(
+                    select(func.count(), func.count(getattr(Image, sort_by))).select_from(Image),
+                    params,
+                )
+            )).one()
+            n, scored = int(cnt_row[0] or 0), int(cnt_row[1] or 0)
+            unscored = n - scored
+        else:
+            n = int(await db.scalar(_apply_image_filters(select(func.count()).select_from(Image), params)) or 0)
+            unscored = 0
         if not n:
             return Outcome([ContextItem("numbers", f"No images match {scope}.", own=True)])
         k = min(limit, n)
@@ -859,13 +892,15 @@ async def _sample_page(
             eff_order = _effective_sort_order(sort_by, sort_order)
             q = (
                 _apply_image_ordering(
-                    _apply_image_filters(select(Image.id), params), sort_by, eff_order,
+                    _apply_image_filters(select(Image.id), params), sort_by, eff_order, nulls_last=True,
                 )
                 .offset((page - 1) * k)
                 .limit(k)
             )
             ids = list((await db.scalars(q)).all())
-            return _Page(total=n, pages=pages, ids=ids, order_note=f"ordered by {sort_by} ({eff_order})")
+            return _Page(
+                total=n, pages=pages, ids=ids, order_note=f"ordered by {sort_by} ({eff_order})", unscored=unscored,
+            )
         if spec is not None and spec.content_group:
             pages = (n + k - 1) // k
             if page > pages:
@@ -1273,7 +1308,7 @@ async def _get_image(db: AsyncSession, ds: Dataset, args: GetImageArgs, ctx: Too
     else:
         items.append(ContextItem("numbers", "No caption.", own=True))
 
-    scores = [f"{c.removesuffix('_score').replace('_', ' ')} {getattr(img, c):.3g}"
+    scores = [f"{c.removesuffix('_score').replace('_', ' ')} {_fmt_score(getattr(img, c))}"
               for c in _SCORE_COLUMNS if getattr(img, c) is not None]
     if scores:
         model = f" (aesthetic model {img.aesthetic_model})" if img.aesthetic_model else ""
@@ -1459,7 +1494,7 @@ async def _view_images(db: AsyncSession, ds: Dataset, args: ViewImagesArgs, ctx:
         shown = [(numbers[i], i, names.get(i)) for i in got.ids[:left]]
         held_ns = []
         lead = (f"{got.total} images match {scope}; showing {len(shown)}, {got.order_note}."
-                f"{_paged(args.page, got.pages)}")
+                f"{_paged(args.page, got.pages)}{_unscored_note(args.sort_by, got.unscored, got.total)}")
         if len(got.ids) > left:
             if ctx.images_window_capped:
                 lead += f" This page has {len(got.ids)}, but only {left} more fit in the model's context window."
@@ -1511,7 +1546,7 @@ def _format_list_sort_value(sort_by: str | None, val) -> str | None:
         return None
     if sort_by.endswith("_score"):
         label = sort_by.removesuffix("_score").replace("_", " ")
-        return f"{label} {val:.3g}" if val is not None else f"{label} —"
+        return f"{label} {_fmt_score(val)}" if val is not None else f"{label} —"
     if sort_by == "file_size_bytes":
         return _size(val)
     if sort_by == "caption_token_count":
@@ -1560,7 +1595,18 @@ async def _list_images(db: AsyncSession, ds: Dataset, args: ListImagesArgs, ctx:
     if params is None:
         return _fail(spec_values)
     try:
-        total = int(await db.scalar(_apply_image_filters(select(func.count()).select_from(Image), params)) or 0)
+        if args.sort_by is not None and args.sort_by in _SCORE_COLUMNS:
+            cnt_row = (await db.execute(
+                _apply_image_filters(
+                    select(func.count(), func.count(getattr(Image, args.sort_by))).select_from(Image),
+                    params,
+                )
+            )).one()
+            total, scored = int(cnt_row[0] or 0), int(cnt_row[1] or 0)
+            unscored = total - scored
+        else:
+            total = int(await db.scalar(_apply_image_filters(select(func.count()).select_from(Image), params)) or 0)
+            unscored = 0
         if not total:
             return Outcome([ContextItem("numbers", f"No images match {scope}.", own=True)])
         if args.offset >= total:
@@ -1572,7 +1618,7 @@ async def _list_images(db: AsyncSession, ds: Dataset, args: ListImagesArgs, ctx:
         id_q = _apply_image_filters(select(Image.id), params)
         if args.sort_by is not None:
             eff_order = _effective_sort_order(args.sort_by, args.sort_order)
-            id_q = _apply_image_ordering(id_q, args.sort_by, eff_order)
+            id_q = _apply_image_ordering(id_q, args.sort_by, eff_order, nulls_last=True)
             order_note = f"ordered by {args.sort_by} ({eff_order})"
         elif spec is not None and spec.content_group:
             descending = spec.content_typical == "least"
@@ -1614,10 +1660,11 @@ async def _list_images(db: AsyncSession, ds: Dataset, args: ListImagesArgs, ctx:
         Image.source_shot_index,
         Image.aesthetic_score,
         Image.blur_score,
+        Image.scores_stale,
     ]
     base_names = {
         "id", "filename", "width", "height", "source_timestamp_ms", "source_shot_index",
-        "aesthetic_score", "blur_score",
+        "aesthetic_score", "blur_score", "scores_stale",
     }
     extra_col_name = args.sort_by if (args.sort_by in _ALLOWED_SORT_FIELDS and args.sort_by not in base_names) else None
     select_cols = [*base_cols, getattr(Image, extra_col_name)] if extra_col_name else base_cols
@@ -1632,6 +1679,7 @@ async def _list_images(db: AsyncSession, ds: Dataset, args: ListImagesArgs, ctx:
     peeked = await analyst_refs.peek_numbers(db, ctx.chat_id, [r[0] for r in raw_rows])
     cap = ctx.max_chars or TOOL_RESULT_MAX_CHARS
     total_budget = tool_result_budget("Result of list_images", ctx.max_chars)
+    unscored_note = _unscored_note(args.sort_by, unscored, total)
 
     def _make_header(count: int, *, capped: bool) -> ContextItem:
         start = args.offset + 1
@@ -1645,15 +1693,15 @@ async def _list_images(db: AsyncSession, ds: Dataset, args: ListImagesArgs, ctx:
         return ContextItem(
             "numbers",
             f"Showing {start}–{end} of {total} image{'s' if total != 1 else ''} matching {scope}, "
-            f"{order_note}{cap_note}.{tail}",
+            f"{order_note}{cap_note}.{unscored_note}{tail}",
             own=True,
         )
 
     candidates: list[tuple[str, ContextItem, int]] = []
     for row in raw_rows:
-        iid, fname, width, height, ts_ms, shot_idx, aes, blur = row[:8]
+        iid, fname, width, height, ts_ms, shot_idx, aes, blur, scores_stale = row[:9]
         if extra_col_name:
-            sort_val = row[8]
+            sort_val = row[9]
         elif args.sort_by == "aesthetic_score":
             sort_val = aes
         elif args.sort_by == "blur_score":
@@ -1673,12 +1721,19 @@ async def _list_images(db: AsyncSession, ds: Dataset, args: ListImagesArgs, ctx:
             bits.append(" ".join(vparts))
         sort_bit = _format_list_sort_value(args.sort_by, sort_val)
         if sort_bit:
+            if scores_stale and args.sort_by in _SCORE_COLUMNS and sort_val is not None:
+                sort_bit += " (stale)"
             bits.append(sort_bit)
         elif args.sort_by is None:
+            showed_score = False
             if aes is not None:
-                bits.append(f"aes {aes:.3g}")
+                bits.append(f"aes {_fmt_score(aes)}")
+                showed_score = True
             if blur is not None:
-                bits.append(f"blur {blur:.3g}")
+                bits.append(f"blur {_fmt_score(blur)}")
+                showed_score = True
+            if scores_stale and showed_score:
+                bits.append("scores stale")
 
         item = ContextItem(
             "numbers",
@@ -3061,8 +3116,8 @@ _SORT_ORDER_SCHEMA = {
     "type": "string",
     "enum": ["asc", "desc"],
     "description": "Sort direction (requires sort_by). Defaults to asc for video_order, filename, "
-                   "source_timestamp_ms, source_shot_index, sort_order, and caption_match_logodds; "
-                   "desc for scores, dates, sizes, and counts.",
+                   "source_timestamp_ms, source_shot_index, and caption_match_logodds; "
+                   "desc for scores, dates, sizes, and counts. Custom order (sort_order) is always asc.",
 }
 
 
@@ -3444,7 +3499,7 @@ def _validation_message(exc: ValidationError, *, tool_name: str | None = None) -
     parts = []
     misplaced_count_key = False
     misplaced_filter_number = False
-    inline_sample_filter = False
+    inline_filter_tool: str | None = None
     sample_sort_hint = False
     for err in exc.errors(include_input=False, include_url=False)[:5]:
         loc = err.get("loc") or ()
@@ -3455,8 +3510,10 @@ def _validation_message(exc: ValidationError, *, tool_name: str | None = None) -
                 key = str(loc[0])
                 if tool_name == "count_images" and key in ToolFilter.model_fields:
                     misplaced_count_key = True
-                elif tool_name == "sample_captions" and (key == "filter" or key in ToolFilter.model_fields):
-                    inline_sample_filter = True
+                elif tool_name in ("sample_captions", "list_images", "view_images") and (
+                    key == "filter" or key in ToolFilter.model_fields
+                ):
+                    inline_filter_tool = tool_name
                 elif tool_name == "sample_captions" and key in ("sort_by", "sort_order"):
                     sample_sort_hint = True
             elif tool_name == "count_images" and tuple(str(p) for p in loc) == ("filter", "filter_number"):
@@ -3466,9 +3523,14 @@ def _validation_message(exc: ValidationError, *, tool_name: str | None = None) -
         msg += '. Put filter fields inside the "filter" object (e.g. {"filter": {...}}).'
     if misplaced_filter_number:
         msg += '. Put "filter_number" at the top level alongside "filter", not inside "filter".'
-    if inline_sample_filter:
+    if inline_filter_tool:
+        takes = (
+            "images, finding_id, or filter_number"
+            if inline_filter_tool == "view_images"
+            else "finding_id or filter_number"
+        )
         msg += (
-            ". sample_captions takes finding_id or filter_number (not an inline filter). "
+            f". {inline_filter_tool} takes {takes} (not an inline filter). "
             "Call count_images(filter={...}) first, then pass its filter_number."
         )
     if sample_sort_hint:

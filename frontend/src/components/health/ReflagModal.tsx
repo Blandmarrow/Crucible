@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import toast from "react-hot-toast";
 import { qualityApi, type ReflagCheckKey, type ReflagCheckPreview } from "../../api/quality";
 import { invalidateDatasetContentScope } from "../../constants/queryKeys";
 import { apiErrorDetail } from "../../utils/apiError";
+import { formatReflagSuccessMessage } from "../../utils/reflagToast";
 import ModalShell from "../common/ModalShell";
 
 function formatPreviousThreshold(c: Pick<ReflagCheckPreview, "recorded_min" | "recorded_max" | "has_legacy">): string {
@@ -39,12 +40,6 @@ export default function ReflagModal({
     gcTime: 0,
   });
 
-  useEffect(() => {
-    if (preview && takeSnapshot === null) {
-      setTakeSnapshot(preview.default_take_snapshot);
-    }
-  }, [preview, takeSnapshot]);
-
   const effectiveTakeSnapshot = preview?.can_snapshot ? (takeSnapshot ?? preview.default_take_snapshot) : false;
 
   const mutation = useMutation({
@@ -74,9 +69,7 @@ export default function ReflagModal({
         qc.invalidateQueries({ queryKey: ["versions", datasetId] });
         qc.invalidateQueries({ queryKey: ["branches", datasetId] });
       }
-      const changedText = res.changed_images === 1 ? "1 flag changed" : `${res.changed_images.toLocaleString()} flags changed`;
-      const updatedText = res.updated_images === 1 ? "1 image updated" : `${res.updated_images.toLocaleString()} images updated`;
-      toast.success(`Re-flagged: ${updatedText} (${changedText})`);
+      toast.success(formatReflagSuccessMessage(res.updated_images, res.changed_images));
       onClose();
     },
     onError: (err) => {
@@ -89,6 +82,9 @@ export default function ReflagModal({
   const shownChecks = preview
     ? (checks ? preview.checks : preview.checks.filter((c) => c.outdated_count > 0 || c.changed_count > 0))
     : [];
+  const hasRejectsDiff = shownChecks.some(
+    (c) => c.before_count !== c.before_outside_rejects || c.after_count !== c.after_outside_rejects,
+  );
   const blocked = !preview || preview.refusals.length > 0 || preview.total_images_to_update === 0;
 
   return (
@@ -129,9 +125,9 @@ export default function ReflagModal({
                         {formatPreviousThreshold(c)} → {c.current_threshold}
                       </td>
                       <td className="mono" style={{ padding: "7px 10px", textAlign: "right", fontSize: 12 }}>
-                        <span>{c.before_count.toLocaleString()}</span>
+                        <span>{c.before_outside_rejects.toLocaleString()}</span>
                         {" → "}
-                        <strong>{c.after_count.toLocaleString()}</strong>
+                        <strong>{c.after_outside_rejects.toLocaleString()}</strong>
                         <span style={{ color: "var(--fg-mute)", marginLeft: 6 }}>
                           ({c.changed_count.toLocaleString()} {c.changed_count === 1 ? "change" : "changes"})
                         </span>
@@ -140,6 +136,13 @@ export default function ReflagModal({
                   ))}
                 </tbody>
               </table>
+            </div>
+          )}
+
+          {hasRejectsDiff && (
+            <div style={{ fontSize: 12, color: "var(--fg-dim)" }}>
+              Counts match Health (excluding <code>rejects/</code>); flagged images inside{" "}
+              <code>rejects/</code> are updated too.
             </div>
           )}
 

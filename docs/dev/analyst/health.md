@@ -78,9 +78,10 @@ run table, so the gate is derived from the rows: `caption_checked` (any
 **The quality-flag findings read the stored flags**, which the thresholds produced when the
 images were scored. Changing a threshold never re-flags on its own; instead,
 `_health_counts_stmt` checks each of the five score-derived `reflag_service.FLAG_RULES` in the
-same single pinned pass (`HEALTH_ENDPOINT_SCANS` stays 8) against `Image.flag_thresholds`
-(and against stored-vs-expected flag parity for legacy `NULL` rows, skipping `scores_stale`
-and detection-sourced watermark rows). Any check with outdated rows appears in
+same single pinned pass (`HEALTH_ENDPOINT_SCANS` stays 8) against both `Image.flag_thresholds`
+and stored-vs-expected flag parity on every eligible row (skipping `scores_stale` rows and
+watermark rows with no recorded `watermark_threshold`, which protects detection-synced
+watermark flags). Any check with outdated rows appears in
 `HealthReport.outdated_flags` (catching 0 → N transitions where no finding exists yet), and
 any active flag finding for that check also carries `flagged_at_threshold`, `outdated_images`
 and `would_be_count` in `numbers`. `duplicates` counts distinct `duplicate_of` roots over

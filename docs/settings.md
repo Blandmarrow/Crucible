@@ -41,7 +41,7 @@ Preferences that take effect immediately (browser-local unless noted):
 
 ## Quality Thresholds
 
-Click **Save** after editing thresholds; changes apply to the next scoring or detection run only. Click the inline **?** tips in this tab for metric notes.
+Click **Save** after editing thresholds; changes apply to the next scoring or detection run, and **Health** also offers **Re-flag from stored scores…** to update blur, noise, uniformity, watermark, and NSFW flags without re-running models. Click the inline **?** tips in this tab for metric notes.
 
 | Setting | Controls |
 |---|---|

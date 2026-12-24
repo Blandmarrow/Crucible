@@ -1114,7 +1114,7 @@ def _numbers_section(
             prev = format_recorded_threshold(od.recorded_min, od.recorded_max, od.has_legacy)
             parts.append(
                 f"{od.label} (made at {_fmt(prev)}, now {_fmt(od.current_threshold)}: "
-                f"{od.before_count} -> {od.after_count} flagged)"
+                f"{od.before_outside_rejects} -> {od.after_outside_rejects} flagged)"
             )
         lines.append("Out-of-date quality flags (made with an earlier threshold; can be re-flagged on Health without re-running models): " + "; ".join(parts) + ".")
     if report.dismissed:

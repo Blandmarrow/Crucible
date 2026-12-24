@@ -93,7 +93,8 @@ The row is `FindingCard`, shared with the chat. On the Health page it folds: `on
 on the folding mode, where the title is an `aria-expanded` button, there is no severity badge
 (the group heading says it), the fix button leads as the primary action, and the evidence
 (`numbers`), the resurfaced line and "Open in gallery" show only when expanded. **A resurfaced finding or one with out-of-date quality flags starts expanded** (`openByDefault`
-in `HealthPage`): its warning line is the only place that explains why. When
+in `HealthPage`): its warning line explains why right on the card (and for outdated flags, the
+banner above the findings explains it too). When
 `report.outdated_flags` is non-empty, `HealthPage` also shows an `outdated-flags-banner` above
 the findings (so a threshold change from 0 flagged images to N still surfaces) with **Re-flag
 from stored scores…**, and each affected `FindingCard` carries an `Out of date` badge and a

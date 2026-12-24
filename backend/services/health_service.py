@@ -43,6 +43,7 @@ from backend.services import notes_service
 from backend.services.gate_flags import under_rejects
 from backend.services.reflag_service import (
     FLAG_RULES,
+    RULE_BY_FINDING,
     format_recorded_threshold,
     rule_aggregate_columns,
 )
@@ -187,6 +188,10 @@ def _health_counts_stmt(
     # offering the same move. The same test `quality_flag` + `in_rejects=false` filter on.
     outside = ~under_rejects()
     for _k, fid, _s, _t, flag_key, _set in _FLAG_FINDINGS:
+        # The five score-derived flag findings reuse `rf_<check>_before_outside` below
+        # instead of parsing the same `quality_flags` key twice per row.
+        if fid in RULE_BY_FINDING:
+            continue
         flagged = Image.quality_flags[flag_key].as_boolean() == True  # noqa: E712
         cols.append(func.coalesce(func.sum(case((flagged & outside, 1), else_=0)), 0).label(f"flag_{fid}"))
     # Out-of-date quality flag checks (Decision 25 Step 15), folded into this same
@@ -194,7 +199,7 @@ def _health_counts_stmt(
     t_obj = thresholds if thresholds is not None else SimpleNamespace(**THRESHOLD_DEFAULTS)
     for rule in FLAG_RULES:
         cols.extend(rule_aggregate_columns(
-            rule, float(getattr(t_obj, rule.setting_key)), outside, prefix="rf_",
+            rule, float(getattr(t_obj, rule.setting_key)), outside, prefix="rf_", include_eligible=False,
         ))
     # The caption check's counts (M12 5b): any verdict at all, a current "no", and the
     # captioned images that still need a check (no verdict, or a stale one).
@@ -423,7 +428,11 @@ def _build_findings(
     flags = stats.get("quality_flag_counts") or {}
     outdated_map = outdated_by_finding or {}
     for _stats_key, fid, severity, title, flag_key, setting in _FLAG_FINDINGS:
-        n = int(getattr(counts, f"flag_{fid}") or 0)
+        rule = RULE_BY_FINDING.get(fid)
+        raw = getattr(counts, f"flag_{fid}", None)
+        if raw is None and rule is not None:
+            raw = getattr(counts, f"rf_{rule.check}_before_outside", 0)
+        n = int(raw or 0)
         if n:
             numbers: dict = {setting: getattr(thresholds, setting)} if setting else {}
             od = outdated_map.get(fid)

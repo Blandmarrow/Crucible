@@ -217,7 +217,7 @@ function OutdatedFlagsBanner({ items, onReflag }: { items: OutdatedFlag[]; onRef
               <span key={o.check}>
                 <strong>{o.label}:</strong>{" "}
                 <span className="mono">{prev} → {o.current_threshold}</span>{" "}
-                ({o.before_count.toLocaleString()} → {o.after_count.toLocaleString()} flagged)
+                ({o.before_outside_rejects.toLocaleString()} → {o.after_outside_rejects.toLocaleString()} flagged)
               </span>
             );
           })}

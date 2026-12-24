@@ -318,6 +318,32 @@ export function solidPng(r: number, g: number, b: number, text: Record<string, s
   ])
 }
 
+/** A 32x32 PNG with alternating gray stripes so OpenCV technical scoring produces a
+ *  deterministic, non-zero `blur_score` (unlike solid-colour PNGs whose variance is 0). */
+export function texturedPng(): Buffer {
+  const size = 32
+  const ihdr = Buffer.alloc(13)
+  ihdr.writeUInt32BE(size, 0)
+  ihdr.writeUInt32BE(size, 4)
+  ihdr[8] = 8
+  ihdr[9] = 2
+  const rows: Buffer[] = []
+  for (let y = 0; y < size; y++) {
+    const pixels: number[] = []
+    for (let x = 0; x < size; x++) {
+      const v = (x + y) % 2 === 0 ? 110 : 130
+      pixels.push(v, v, v)
+    }
+    rows.push(Buffer.concat([Buffer.from([0]), Buffer.from(pixels)]))
+  }
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk('IHDR', ihdr),
+    chunk('IDAT', deflateSync(Buffer.concat(rows))),
+    chunk('IEND', Buffer.alloc(0)),
+  ])
+}
+
 // The throwaway DB `serve.mjs` created for this run, for the specs that stage what no
 // route writes: a score exactly on a bucket edge (stats.spec), a CLIP vector
 // (content-groups.spec), both written by models CI does not have.

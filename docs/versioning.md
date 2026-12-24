@@ -29,7 +29,7 @@ Snapshots capture **images and their metadata** — image files, captions, label
 
 ## Features
 
-- **Snapshots** — create named, timestamped checkpoints with an optional description. Each snapshot carries a source badge: **Manual** (user-created), **Pre-restore** (created automatically before a restore), **Branch init** (created when starting a new branch), or **Analyst action** (saved before confirming a change in [Analyst chat](analyst-suggestions.md#suggested-actions)).
+- **Snapshots** — create named, timestamped checkpoints with an optional description. Each snapshot carries a source badge: **Manual** (user-created), **Pre-restore** (created automatically before a restore), **Pre-reflag** (saved before re-flagging from stored scores on [Health](analyst.md)), **Branch init** (created when starting a new branch), or **Analyst action** (saved before confirming a change in [Analyst chat](analyst-suggestions.md#suggested-actions)).
 - **Pin** — pin a snapshot using its pin icon to keep it at the top of the list regardless of date.
 - **Branches** — create named branches with independent snapshot histories. Switch branches or restore recent snapshots from the **sidebar accordion** without leaving your current page, or use the full selector on **Versions**. Delete any inactive branch (and its snapshots) via the trash icon; switch away from the active branch before deleting it.
 - **Diff** — compare any two snapshots to see added, removed, and modified images with field-level changes.

@@ -1,24 +1,33 @@
 """Re-flagging from stored scores and out-of-date flag detection (Decision 25 Step 15).
 
 Covers:
-- Exact rounding parity between scorers (`score_technical_sync`, watermark, NSFW) and
-  `reflag_service.evaluate_flag`, including boundary values that round onto the threshold.
+- Exact rounding parity between scorers (`score_technical_sync` under `needs_cv2`, and
+  `aesthetic_scorer.infer_watermark` / `nsfw_scorer.score_images_nsfw_batch` under
+  `needs_torch`) and `reflag_service.evaluate_flag`, including boundary values that round
+  both up and down onto the threshold.
 - Recording `Image.flag_thresholds` during scoring (and omitting keys on unmeasured/failed rows).
 - Health out-of-date detection (both on an existing finding card and on 0 -> N transitions
   where no finding exists yet), legacy NULL-threshold rows, mixed partial-run thresholds,
-  and skipping `scores_stale=True` / detection-sourced watermark rows.
+  skipping `scores_stale=True` rows, and leaving watermark rows without a recorded
+  `watermark_threshold` (both pre-migration and post-migration detection-synced rows) alone.
 - Never re-flagging automatically on threshold change.
 - Preview & execute safety: one-dataset isolation, copy-then-reassign persistence,
   preserving unrelated `quality_flags` (`is_duplicate`, `duplicate_of`, `has_ai_artifacts`,
   `gate_rejected`, `gate_reasons`), `expected_thresholds` 409 conflict, busy / running-job 409,
-  user-toggleable pre-reflag snapshots (auto, off, and manual background-job handoff),
-  and restoring a pre-reflag snapshot bringing back old flags + old thresholds.
-- Analyst context privacy: out-of-date summary appears strictly under `numbers`.
+  user-toggleable pre-reflag snapshots (auto, off, and large-dataset background-job handoff
+  in both auto and manual modes), Versions API compatibility (`source="reflag"`),
+  shutdown grace (`NON_COOPERATIVE_GRACE`), and restoring a pre-reflag snapshot bringing
+  back old flags + old thresholds.
+- Analyst context privacy and `rejects/` parity: out-of-date summary appears strictly under
+  `numbers` and reports counts outside `rejects/` to match the finding cards.
 """
 from __future__ import annotations
 
+import math
 from pathlib import Path
+from types import SimpleNamespace
 
+import numpy as np
 from sqlalchemy import select
 
 from backend.models import BackgroundJob, DatasetVersion, Image
@@ -33,6 +42,7 @@ from backend.tests.conftest import (
     API,
     api_env,
     needs_cv2,
+    needs_torch,
     png_bytes,
     run,
     upload_image,
@@ -101,26 +111,93 @@ def test_evaluate_flag_boundaries_and_rounding_parity():
 @needs_cv2
 def test_score_technical_sync_matches_evaluate_flag_at_exact_threshold(tmp_path):
     """A full technical score right at the stored score value must give the exact same
-    flags as re-flagging from that stored score."""
+    flags as re-flagging from that stored score on textured images whose raw scores round
+    both up and down (a solid colour is 0.0 everywhere and never tests rounding)."""
+    from PIL import Image as PILImage
+
     from backend.ml.technical_scorer import score_technical_sync
 
-    p = tmp_path / "img.png"
-    p.write_bytes(png_bytes((120, 80, 40)))
-    base = score_technical_sync(str(p))
+    for seed in range(12):
+        rng = np.random.default_rng(seed)
+        p = tmp_path / f"{seed}.png"
+        PILImage.fromarray(rng.integers(100, 140, (48, 48, 3), dtype=np.uint8)).save(p)
+        base = score_technical_sync(str(p))
+        assert base["blur_score"] > 0
+        assert base["noise_score"] > 0
+        assert base["uniformity_score"] > 0
 
-    # Re-run with thresholds set EXACTLY equal to the stored rounded scores.
-    at_edge = score_technical_sync(
-        str(p),
-        blur_threshold=base["blur_score"],
-        noise_threshold=base["noise_score"],
-        uniformity_threshold=base["uniformity_score"],
-    )
-    assert at_edge["is_blurry"] is evaluate_flag(RULE_BY_CHECK["blur"], at_edge["blur_score"], base["blur_score"])
-    assert at_edge["is_noisy"] is evaluate_flag(RULE_BY_CHECK["noise"], at_edge["noise_score"], base["noise_score"])
-    assert at_edge["is_uniform"] is evaluate_flag(RULE_BY_CHECK["uniformity"], at_edge["uniformity_score"], base["uniformity_score"])
-    assert at_edge["is_blurry"] is False
-    assert at_edge["is_noisy"] is False
-    assert at_edge["is_uniform"] is False
+        # Re-run with thresholds set EXACTLY equal to the stored rounded scores.
+        at_edge = score_technical_sync(
+            str(p),
+            blur_threshold=base["blur_score"],
+            noise_threshold=base["noise_score"],
+            uniformity_threshold=base["uniformity_score"],
+        )
+        assert at_edge["is_blurry"] is evaluate_flag(RULE_BY_CHECK["blur"], at_edge["blur_score"], base["blur_score"])
+        assert at_edge["is_noisy"] is evaluate_flag(RULE_BY_CHECK["noise"], at_edge["noise_score"], base["noise_score"])
+        assert at_edge["is_uniform"] is evaluate_flag(RULE_BY_CHECK["uniformity"], at_edge["uniformity_score"], base["uniformity_score"])
+        # All three technical rules are strict (<, >, <), so equality must be False.
+        assert (at_edge["is_blurry"], at_edge["is_noisy"], at_edge["is_uniform"]) == (False, False, False), seed
+
+
+@needs_torch
+def test_watermark_and_nsfw_scorers_match_evaluate_flag_at_threshold(monkeypatch):
+    """Watermark and NSFW scorers evaluate flags on the 4-dp rounded score via
+    `evaluate_flag`, agreeing with re-flagging even when raw probability rounds onto the
+    threshold from below."""
+    import contextlib
+
+    import torch
+
+    from backend.ml import aesthetic_scorer, device as _device, nsfw_scorer, prefetch
+
+    monkeypatch.setattr(_device, "get_device", lambda: "cpu")
+    monkeypatch.setattr(_device, "autocast_ctx", contextlib.nullcontext)
+
+    # Watermark: unit text_features [[1, 0], [0, 1]] and unit img_feats [x, y] with
+    # 100 * (x - y) = ln(p / (1 - p)) yields softmax prob[0] == p.
+    text_features = torch.tensor([[1.0, 0.0], [0.0, 1.0]], dtype=torch.float64)
+    for target_p, expected_score, expected_flag in (
+        (0.59999, 0.6, True),     # rounds up onto threshold 0.6 -> >= 0.6 is True
+        (0.59994, 0.5999, False), # rounds down below 0.6 -> False
+    ):
+        d = math.log(target_p / (1.0 - target_p)) / 100.0
+        x = (d + math.sqrt(2.0 - d * d)) / 2.0
+        y = x - d
+        vec = torch.tensor([[x, y]], dtype=torch.float64)
+        fake_clip = SimpleNamespace(encode_image=lambda _t, v=vec: v)
+        res = aesthetic_scorer.infer_watermark(
+            torch.zeros((1, 3, 4, 4), dtype=torch.float64),
+            {"clip": fake_clip},
+            text_features,
+            watermark_threshold=0.6,
+        )
+        assert res["watermark_score"] == expected_score
+        assert res["has_watermark"] is expected_flag
+        assert res["has_watermark"] is evaluate_flag(RULE_BY_CHECK["watermark"], res["watermark_score"], 0.6)
+
+    # NSFW: infer_nsfw rounds to 4 dp, and score_images_nsfw_batch flags via evaluate_flag.
+    for target_p, expected_score, expected_flag in (
+        (0.49999, 0.5, True),
+        (0.49994, 0.4999, False),
+    ):
+        logits = torch.tensor([[0.0, math.log(target_p / (1.0 - target_p))]], dtype=torch.float64)
+        fake_model = lambda **kw: SimpleNamespace(logits=logits)  # noqa: E731
+        score = nsfw_scorer.infer_nsfw({"pixel_values": torch.zeros(1)}, {"model": fake_model, "nsfw_idx": 1})
+        assert score == expected_score
+
+        async def _fake_prefetch(*_args, s=score, **_kwargs):
+            return [s, None]
+
+        monkeypatch.setattr(prefetch, "run_prefetched", _fake_prefetch)
+        batch = run(nsfw_scorer.score_images_nsfw_batch(
+            ["a.png", "b.png"], {"model": fake_model, "processor": None, "nsfw_idx": 1}, threshold=0.5,
+        ))
+        assert batch == [
+            {"nsfw_score": expected_score, "is_nsfw": expected_flag},
+            {"nsfw_score": None, "is_nsfw": False},
+        ]
+        assert batch[0]["is_nsfw"] is evaluate_flag(RULE_BY_CHECK["nsfw"], batch[0]["nsfw_score"], 0.5)
 
 
 def test_merge_flags_and_thresholds_copies_without_mutating_inputs():
@@ -494,7 +571,7 @@ def test_reflag_snapshot_toggle_and_restore_roundtrip(tmp_path):
 
 
 def test_reflag_manual_mode_large_dataset_runs_background_job(tmp_path, monkeypatch):
-    monkeypatch.setattr(reflag_service, "REFLAG_MANUAL_INLINE_LIMIT", 1)
+    monkeypatch.setattr(reflag_service, "REFLAG_SNAPSHOT_INLINE_LIMIT", 1)
 
     async def scenario():
         async with api_env(tmp_path) as env:
@@ -521,6 +598,153 @@ def test_reflag_manual_mode_large_dataset_runs_background_job(tmp_path, monkeypa
             r1 = await _get_image(env, i1["id"])
             assert r1.quality_flags["is_blurry"] is True
             assert r1.flag_thresholds == {"blur_threshold": 150.0}
+
+    run(scenario())
+
+
+def test_reflag_auto_mode_large_dataset_runs_background_job(tmp_path, monkeypatch):
+    monkeypatch.setattr(reflag_service, "REFLAG_SNAPSHOT_INLINE_LIMIT", 1)
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("auto-job")
+            for i in range(2):
+                img = await upload_image(env, ds["id"], f"{i}.png", png_bytes((i, 2, 3)))
+                await _set_image(
+                    env, img["id"], blur_score=120.0,
+                    quality_flags={"is_blurry": False}, flag_thresholds={"blur_threshold": 100.0},
+                )
+            await env.client.patch(f"{API}/settings/thresholds", json={"versioning_mode": "auto", "blur_threshold": 150.0})
+            r = await env.client.post(f"{API}/quality/reflag", json={"dataset_id": ds["id"]})
+            assert r.status_code == 200, r.text
+            body = r.json()
+            assert body["job_id"] is not None
+            job = await wait_for_job(env, body["job_id"])
+            assert job["status"] == "completed", job
+            assert job["result_data"]["version_id"] is not None
+
+    run(scenario())
+
+
+def test_versions_endpoints_work_after_reflag_snapshot(tmp_path):
+    """Bug 1 regression: VersionOut.source must accept 'reflag' across list, detail, and pin."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("versions-reflag")
+            img = await upload_image(env, ds["id"], "a.png", png_bytes((7, 8, 9)))
+            await _set_image(
+                env, img["id"], blur_score=110.0,
+                quality_flags={"is_blurry": False}, flag_thresholds={"blur_threshold": 100.0},
+            )
+            await env.client.patch(f"{API}/settings/thresholds", json={"versioning_mode": "auto", "blur_threshold": 150.0})
+            r = await env.client.post(f"{API}/quality/reflag", json={"dataset_id": ds["id"]})
+            assert r.status_code == 200, r.text
+            vid = r.json()["version_id"]
+            assert r.json()["snapshot_taken"] is True and vid is not None
+
+            listed = await env.client.get(f"{API}/datasets/{ds['id']}/versions")
+            assert listed.status_code == 200, listed.text
+            assert [v["source"] for v in listed.json()] == ["reflag"]
+
+            detail = await env.client.get(f"{API}/datasets/{ds['id']}/versions/{vid}")
+            assert detail.status_code == 200, detail.text
+            assert detail.json()["source"] == "reflag"
+
+            pinned = await env.client.patch(
+                f"{API}/datasets/{ds['id']}/versions/{vid}", json={"is_pinned": True},
+            )
+            assert pinned.status_code == 200, pinned.text
+            assert pinned.json()["is_pinned"] is True
+            assert pinned.json()["source"] == "reflag"
+
+    run(scenario())
+
+
+def test_legacy_watermark_without_recorded_threshold_is_not_overwritten(tmp_path):
+    """Bug 2 regression: a detection sync from before migration left flag_thresholds=None.
+    Even when the same row is visited for another check (blur), has_watermark stays intact."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("legacy-watermark")
+            img = await upload_image(env, ds["id"], "a.png", png_bytes((7, 8, 9)))
+            await _set_image(
+                env, img["id"], watermark_score=0.10, blur_score=110.0,
+                quality_flags={"has_watermark": True, "is_blurry": False}, flag_thresholds=None,
+            )
+            await env.client.patch(f"{API}/settings/thresholds", json={"versioning_mode": "off", "blur_threshold": 150.0})
+            health = (await env.client.get(f"{API}/datasets/{ds['id']}/health")).json()
+            assert [o["check"] for o in health["outdated_flags"]] == ["blur"]
+
+            r = await env.client.post(f"{API}/quality/reflag", json={"dataset_id": ds["id"]})
+            assert r.status_code == 200, r.text
+            row = await _get_image(env, img["id"])
+            assert row.quality_flags["has_watermark"] is True
+            assert row.quality_flags["is_blurry"] is True
+
+    run(scenario())
+
+
+def test_clip_watermark_with_recorded_threshold_is_reflagged(tmp_path):
+    """Guard for Bug 2: a CLIP watermark flag with a recorded watermark_threshold still re-flags."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("clip-watermark")
+            img = await upload_image(env, ds["id"], "a.png", png_bytes((7, 8, 9)))
+            await _set_image(
+                env, img["id"], watermark_score=0.7,
+                quality_flags={"has_watermark": True}, flag_thresholds={"watermark_threshold": 0.6},
+            )
+            await env.client.patch(f"{API}/settings/thresholds", json={"versioning_mode": "off", "watermark_threshold": 0.8})
+            health = (await env.client.get(f"{API}/datasets/{ds['id']}/health")).json()
+            assert [o["check"] for o in health["outdated_flags"]] == ["watermark"]
+            r = await env.client.post(f"{API}/quality/reflag", json={"dataset_id": ds["id"]})
+            assert r.status_code == 200, r.text
+            assert (await _get_image(env, img["id"])).quality_flags["has_watermark"] is False
+
+    run(scenario())
+
+
+def test_reflag_job_has_snapshot_shutdown_grace():
+    """Bug 3 regression: snapshot-backed quality_reflag gets the 120 s shutdown grace."""
+    from backend.workers.job_queue import NON_COOPERATIVE_GRACE
+
+    assert "quality_reflag" in NON_COOPERATIVE_GRACE
+    assert NON_COOPERATIVE_GRACE["quality_reflag"] >= 120.0
+
+
+def test_analyst_context_outdated_counts_exclude_rejects(tmp_path):
+    """Bug 5 regression: Health and analyst context out-of-date counts exclude rejects/ so
+    they match the finding cards."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("rejects-parity")
+            kept = await upload_image(env, ds["id"], "kept.png", png_bytes((1, 2, 3)))
+            rej = await upload_image(env, ds["id"], "rej.png", png_bytes((4, 5, 6)), subfolder="rejects")
+            for img in (kept, rej):
+                await _set_image(
+                    env, img["id"], blur_score=80.0,
+                    quality_flags={"is_blurry": True}, flag_thresholds={"blur_threshold": 100.0},
+                )
+            await env.client.patch(f"{API}/settings/thresholds", json={"blur_threshold": 50.0})
+
+            health = (await env.client.get(f"{API}/datasets/{ds['id']}/health")).json()
+            od = health["outdated_flags"][0]
+            assert od["before_count"] == 2
+            assert od["after_count"] == 0
+            assert od["before_outside_rejects"] == 1
+            assert od["after_outside_rejects"] == 0
+            blur_f = next(f for f in health["findings"] if f["id"] == "blurry")
+            assert blur_f["count"] == 1
+            assert blur_f["numbers"]["would_be_count"] == 0
+
+            chat_r = await env.client.post(f"{API}/datasets/{ds['id']}/chats", json={"title": "t"})
+            chat_id = chat_r.json()["id"]
+            ctx = await env.client.post(f"{API}/chats/{chat_id}/preview-context", json={"content": "hi"})
+            text = "\n".join(
+                m["content"] if isinstance(m["content"], str) else str(m["content"])
+                for m in ctx.json()["messages"]
+            )
+            assert "Blur (made at 100, now 50: 1 -> 0 flagged)" in text
 
     run(scenario())
 

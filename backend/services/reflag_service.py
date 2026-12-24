@@ -48,10 +48,10 @@ THRESHOLD_EPS = 1e-9
 # Chunk size for re-flagging rows (matches routers/quality.py::SCORE_CHUNK).
 REFLAG_CHUNK = 1000
 
-# In "manual" versioning mode, taking a snapshot eagerly copies every image file on disk.
-# Above this image count, snapshot + re-flag runs in a background job so the HTTP request
-# never times out (matches routers/versioning.py::_SNAPSHOT_INLINE_LIMIT).
-REFLAG_MANUAL_INLINE_LIMIT = 100
+# When a re-flag takes a snapshot first (in either "auto" or "manual" versioning mode),
+# datasets above this image count run snapshot + re-flag in a background job so the HTTP
+# request never times out (matches routers/versioning.py::_SNAPSHOT_INLINE_LIMIT).
+REFLAG_SNAPSHOT_INLINE_LIMIT = 100
 
 CheckKey = Literal["blur", "noise", "uniformity", "watermark", "nsfw"]
 
@@ -145,18 +145,50 @@ def sql_expected_flag(rule: FlagRule, threshold: float):
     return col >= threshold
 
 
+def _sql_watermark_clip_sourced():
+    """Watermark rows whose flag came from a CLIP watermark run (recorded threshold).
+
+    Requires `flag_thresholds.watermark_threshold` to be recorded, which protects both
+    pre-migration detection-synced rows (`flag_thresholds` is NULL) and post-migration
+    detection-synced rows (detection clears `watermark_threshold` and sets
+    `watermark_source="detection"`). Pre-migration CLIP watermark rows are left alone
+    until a full watermark scoring run re-stamps their threshold.
+    """
+    return func.json_extract(Image.flag_thresholds, "$.watermark_threshold").is_not(None)
+
+
 def sql_eligible(rule: FlagRule):
     """Rows whose flag for `rule` can be re-evaluated from stored scores.
 
     Excludes unscored rows, `scores_stale=True` rows (pixels changed since scoring —
     including watermark-inpainted rows whose old `watermark_score` is still stored), and
-    watermark rows whose `has_watermark` was set by detection grounding rather than CLIP.
+    watermark rows without a recorded `watermark_threshold` (detection-synced or
+    pre-migration unknown-origin watermark flags).
     """
     col = getattr(Image, rule.score_col)
     cond = col.is_not(None) & Image.scores_stale.is_(False)
     if rule.check == "watermark":
-        cond = cond & func.json_extract(Image.flag_thresholds, "$.watermark_source").is_(None)
+        cond = cond & _sql_watermark_clip_sourced()
     return cond
+
+
+def sql_stale_eligible(rule: FlagRule):
+    """Scored rows skipped solely because `scores_stale=True`, matching `sql_eligible`'s
+    source gate for watermark rows."""
+    col = getattr(Image, rule.score_col)
+    cond = col.is_not(None) & Image.scores_stale.is_(True)
+    if rule.check == "watermark":
+        cond = cond & _sql_watermark_clip_sourced()
+    return cond
+
+
+def _is_row_rule_eligible(rule: FlagRule, score: float | None, old_thresholds: dict[str, Any]) -> bool:
+    """Python counterpart to `sql_eligible` (for rows already filtered to `scores_stale=False`)."""
+    if score is None:
+        return False
+    if rule.check == "watermark" and old_thresholds.get("watermark_threshold") is None:
+        return False
+    return True
 
 
 def sql_stored_flag_int(rule: FlagRule):
@@ -187,10 +219,10 @@ def rule_aggregate_columns(
     outside_rejects,
     *,
     prefix: str = "",
+    include_eligible: bool = True,
 ) -> list:
     """Aggregate SQL columns for one rule, shared between `_health_counts_stmt` and
     `_reflag_preview_stmt` so Health and the confirm modal compute identical numbers."""
-    col = getattr(Image, rule.score_col)
     eligible = sql_eligible(rule)
     stored_int = sql_stored_flag_int(rule)
     expected_int = sql_expected_flag_int(rule, threshold)
@@ -202,11 +234,11 @@ def rule_aggregate_columns(
     )
     after_int = case((eligible, expected_int), else_=stored_int)
     p = f"{prefix}{rule.check}_"
-    stale_cond = col.is_not(None) & Image.scores_stale.is_(True)
-    if rule.check == "watermark":
-        stale_cond = stale_cond & func.json_extract(Image.flag_thresholds, "$.watermark_source").is_(None)
-    return [
-        func.coalesce(func.sum(case((eligible, 1), else_=0)), 0).label(f"{p}eligible"),
+    stale_cond = sql_stale_eligible(rule)
+    cols: list = []
+    if include_eligible:
+        cols.append(func.coalesce(func.sum(case((eligible, 1), else_=0)), 0).label(f"{p}eligible"))
+    cols.extend([
         func.coalesce(func.sum(case((outdated, 1), else_=0)), 0).label(f"{p}outdated"),
         func.coalesce(func.sum(case((eligible & differs, 1), else_=0)), 0).label(f"{p}changed"),
         func.coalesce(func.sum(stored_int), 0).label(f"{p}before"),
@@ -215,9 +247,10 @@ def rule_aggregate_columns(
         func.coalesce(func.sum(case((outside_rejects, after_int), else_=0)), 0).label(f"{p}after_outside"),
         func.min(case((outdated & recorded.is_not(None), recorded), else_=None)).label(f"{p}rec_min"),
         func.max(case((outdated & recorded.is_not(None), recorded), else_=None)).label(f"{p}rec_max"),
-        func.coalesce(func.sum(case((outdated & recorded.is_(None), 1), else_=0)), 0).label(f"{p}legacy"),
+        func.coalesce(func.sum(case((eligible & recorded.is_(None) & differs, 1), else_=0)), 0).label(f"{p}legacy"),
         func.coalesce(func.sum(case((stale_cond, 1), else_=0)), 0).label(f"{p}stale"),
-    ]
+    ])
+    return cols
 
 
 def _resolve_rules(checks: list[str] | None) -> list[FlagRule]:
@@ -261,11 +294,7 @@ def _reflag_preview_stmt(
             )
         )
         changed_exprs.append(eligible & differs)
-        score_col = getattr(Image, rule.score_col)
-        sc = score_col.is_not(None) & Image.scores_stale.is_(True)
-        if rule.check == "watermark":
-            sc = sc & func.json_extract(Image.flag_thresholds, "$.watermark_source").is_(None)
-        stale_exprs.append(sc)
+        stale_exprs.append(sql_stale_eligible(rule))
     cols.append(func.coalesce(func.sum(case((or_(*outdated_exprs), 1), else_=0)), 0).label("total_outdated_images"))
     cols.append(func.coalesce(func.sum(case((or_(*changed_exprs), 1), else_=0)), 0).label("total_changed_images"))
     cols.append(func.coalesce(func.sum(case((or_(*stale_exprs), 1), else_=0)), 0).label("total_skipped_stale"))
@@ -397,13 +426,7 @@ async def reflag_dataset_rows(
         select(Image.id).where(Image.dataset_id == dataset_id, eligible_any).order_by(Image.id)
     )).scalars().all())
 
-    stale_clauses = []
-    for r in rules:
-        sc = getattr(Image, r.score_col).is_not(None) & Image.scores_stale.is_(True)
-        if r.check == "watermark":
-            sc = sc & func.json_extract(Image.flag_thresholds, "$.watermark_source").is_(None)
-        stale_clauses.append(sc)
-    stale_any = or_(*stale_clauses)
+    stale_any = or_(*(sql_stale_eligible(r) for r in rules))
     skipped_stale = int((await db.execute(
         select(func.count(Image.id)).where(Image.dataset_id == dataset_id, stale_any)
     )).scalar() or 0)
@@ -444,10 +467,8 @@ async def reflag_dataset_rows(
 
             for r in rules:
                 score = getattr(row, r.score_col)
-                if score is None:
-                    continue
-                if r.check == "watermark" and old_thresholds.get("watermark_source") is not None:
-                    # Detection-sourced watermark flag: already counted in ~sql_eligible(r) above.
+                if not _is_row_rule_eligible(r, score, old_thresholds):
+                    # Unscored or non-CLIP watermark flag: already counted in ~sql_eligible(r) above.
                     continue
                 t = threshold_map[r.setting_key]
                 old_val = bool(old_flags.get(r.flag_key))
@@ -558,13 +579,14 @@ async def start_reflag(
     check_names = ", ".join(r.label.lower() for r in rules)
     snap_desc = f"Taken before re-flagging from stored scores ({check_names})."
 
-    # Large dataset in manual versioning mode: copy-on-snapshot reads every file on disk,
-    # so run snapshot + re-flag in a background job to avoid HTTP timeouts.
-    if do_snapshot and mode == "manual":
+    # Large dataset with snapshot enabled (auto or manual): snapshot creation + chunked
+    # updates can take tens of seconds at scale, so run them in a background job to avoid
+    # HTTP timeouts and show progress (matches routers/versioning.py::_SNAPSHOT_INLINE_LIMIT).
+    if do_snapshot:
         image_count = int((await db.execute(
             select(func.count(Image.id)).where(Image.dataset_id == dataset_id)
         )).scalar() or 0)
-        if image_count > REFLAG_MANUAL_INLINE_LIMIT:
+        if image_count > REFLAG_SNAPSHOT_INLINE_LIMIT:
             job = BackgroundJob(
                 job_type="quality_reflag",
                 label=f"Re-flag ({check_names}) — {image_count:,} images",

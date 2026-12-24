@@ -36,8 +36,8 @@ restates its stages.
 
 1. **Build decision 25's analyst loop and image-sets plan** ([decision 25](decisions/25-analyst-tool-limits-and-near-duplicates.md);
    plan: [analyst-loop-plan/README.md](analyst-loop-plan/README.md)), 19 steps, about one
-   session and one PR each. Steps 0–11 are done (Step 10 merged in PR #301; Step 11 on
-   `feat/analyst-step-11-move-to-folder` added inline `move_to_folder` through
+   session and one PR each. Steps 0–11 are done (Step 10 merged in PR #301; Step 11 in
+   PR #302 on `feat/analyst-step-11-move-to-folder` added inline `move_to_folder` through
    `image_move.move_to_subfolder`, gated on `file_names` and route-matching
    `normalize_subfolder` guards, blocking `rejects/` destinations in favor of
    `move_to_rejects`, with `chat_action_changes` Undo that leaves manually moved images

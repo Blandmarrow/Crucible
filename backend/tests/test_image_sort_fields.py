@@ -277,3 +277,113 @@ def test_every_ui_sort_option_is_on_the_allowlist():
         f"the gallery offers these sorts but the backend allowlist coerces them "
         f"away: {sorted(missing)}"
     )
+
+
+def test_video_order_groups_by_video_sorts_chronologically_and_puts_non_frames_last(tmp_path):
+    """Decision 25 Step 14: `video_order` groups frames per video, sorts chronologically by
+    timestamp then shot index then rowid, puts detached frames after live-video frames, and
+    keeps non-frames last in both directions, matching `/images/ids`."""
+    from backend.models import Video
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("vo")
+            async with env.Session() as db:
+                v1 = Video(id="00000000-0000-0000-0000-000000000001", dataset_id=ds["id"],
+                           filename="ep1.mp4", file_path="videos/ep1.mp4")
+                v2 = Video(id="00000000-0000-0000-0000-000000000002", dataset_id=ds["id"],
+                           filename="ep2.mp4", file_path="videos/ep2.mp4")
+                db.add_all([v1, v2])
+                await db.commit()
+
+            # Upload in scrambled order so rowid and filename disagree with video_order.
+            spec = [
+                ("plain_a.png", None, None, None),
+                ("v2_late.png", v2.id, 5000, 2),
+                ("v1_tie_s1.png", v1.id, 2000, 1),
+                ("detached_early.png", None, 1500, 0),
+                ("v1_early.png", v1.id, 1000, 0),
+                ("v2_early.png", v2.id, 1000, 0),
+                ("v1_tie_s0.png", v1.id, 2000, 0),
+                ("plain_b.png", None, None, None),
+            ]
+            ids_by_name = {}
+            for i, (name, _vid, _ts, _shot) in enumerate(spec):
+                row = await upload_image(env, ds["id"], name, png_bytes((15 * i + 10, 30, 50)))
+                ids_by_name[name] = row["id"]
+            async with env.Session() as db:
+                for name, vid, ts, shot in spec:
+                    img = await db.get(Image, ids_by_name[name])
+                    img.source_video_id = vid
+                    img.source_timestamp_ms = ts
+                    img.source_shot_index = shot
+                await db.commit()
+
+            r_asc = await env.client.get(f"{API}/images/", params={
+                "dataset_id": ds["id"], "sort": "video_order", "order": "asc",
+            })
+            assert r_asc.status_code == 200, r_asc.text
+            expected_asc = [
+                "v1_early.png", "v1_tie_s0.png", "v1_tie_s1.png",
+                "v2_early.png", "v2_late.png",
+                "detached_early.png",
+                "plain_a.png", "plain_b.png",
+            ]
+            assert _names(r_asc.json()) == expected_asc
+
+            r_desc = await env.client.get(f"{API}/images/", params={
+                "dataset_id": ds["id"], "sort": "video_order", "order": "desc",
+            })
+            assert r_desc.status_code == 200, r_desc.text
+            expected_desc = [
+                "v2_late.png", "v2_early.png",
+                "v1_tie_s1.png", "v1_tie_s0.png", "v1_early.png",
+                "detached_early.png",
+                "plain_b.png", "plain_a.png",
+            ]
+            assert _names(r_desc.json()) == expected_desc
+
+            # `/images/ids` agrees row for row in both directions.
+            for order, expected in (("asc", expected_asc), ("desc", expected_desc)):
+                r_ids = await env.client.get(f"{API}/images/ids", params={
+                    "dataset_id": ds["id"], "sort": "video_order", "order": order,
+                })
+                assert r_ids.status_code == 200, r_ids.text
+                assert r_ids.json()["ids"] == [ids_by_name[n] for n in expected], order
+
+    run(scenario())
+
+
+def test_gallery_keeps_nulls_first_asc_while_nulls_last_puts_unscored_last(tmp_path):
+    """Gallery endpoints (`nulls_last=False`) keep SQLite's default NULL placement
+    (NULLs first on ascending score sorts), while `_apply_image_ordering(..., nulls_last=True)`
+    (used by the analyst) puts NULLs last in both directions."""
+    from backend.services.image_filters import _apply_image_ordering
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("d")
+            await _column(env, ds["id"], "blur_score", [
+                ("low.png", 12.0), ("high.png", 40.0), ("unscored.png", None),
+            ])
+
+            # Gallery stays unchanged: NULLs first on asc.
+            r = await env.client.get(f"{API}/images/", params={
+                "dataset_id": ds["id"], "sort": "blur_score", "order": "asc",
+            })
+            assert r.status_code == 200, r.text
+            assert _names(r.json()) == ["unscored.png", "low.png", "high.png"]
+
+            # `nulls_last=True` puts NULLs last in both asc and desc.
+            async with env.Session() as db:
+                base = select(Image.filename).where(Image.dataset_id == ds["id"])
+                asc_names = list((await db.scalars(
+                    _apply_image_ordering(base, "blur_score", "asc", nulls_last=True)
+                )).all())
+                desc_names = list((await db.scalars(
+                    _apply_image_ordering(base, "blur_score", "desc", nulls_last=True)
+                )).all())
+                assert asc_names == ["low.png", "high.png", "unscored.png"]
+                assert desc_names == ["high.png", "low.png", "unscored.png"]
+
+    run(scenario())

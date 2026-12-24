@@ -2,7 +2,7 @@
 
 Some local inference servers (Strata/llama.cpp for Qwen, LM Studio for Gemma 4) occasionally
 emit raw tool-call markup as plain assistant text instead of structured `tool_calls` — both
-on wrap-up rounds and on normal rounds (measured in Step 1, `docs/dev/analyst/trial-runs.md`).
+on wrap-up rounds and on normal rounds (measured in Step 1, `docs/dev/analyst/trial-runs-2026-12.md`).
 
 `ToolCallLeakFilter` wraps `on_text` during a stream so raw leaked blocks are held back and
 dropped before they reach SSE listeners, `run.parts`, or the database. `strip_leaked_tool_calls`

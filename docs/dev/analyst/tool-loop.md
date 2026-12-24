@@ -78,7 +78,7 @@ role order for servers such as Mistral — or merges it into `view_images`'s tra
 message when the last round sent pictures (so strict templates never see consecutive `user`
 turns), and keeps `tool_choice="auto"`: Strata (Qwen 4) and LM Studio (Gemma 4) both disable
 tool-call parsing under `tool_choice="none"` and leak raw tags instead
-([trial-runs.md](trial-runs.md) § Wrap-up probe). If the model still makes structured tool
+([trial-runs-2026-12.md](trial-runs-2026-12.md) § Wrap-up probe). If the model still makes structured tool
 calls on that wrap-up round **and writes no answer text**, `_execute` records that round's
 usage, refuses the calls once with `WRAPUP_REFUSAL` (never running them or storing
 `ChatToolCall` rows), and allows one final call under `tool_choice="auto"`. If the wrap-up

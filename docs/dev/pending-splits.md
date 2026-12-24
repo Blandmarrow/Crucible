@@ -102,22 +102,28 @@ deletes its entry below and adds a paragraph to the top of that record.
   again before splitting and repoint every cross-file `§` pointer.
 
 
-## docs/dev/analyst/trial-runs.md
+## docs/dev/analyst/images.md
 
-- **Moves:** § Analyst expansion (Parts A–C), § Full 29-conversation sweep (2026-12-20),
-  § Analyst visual search and custom content groups (2026-12-22), and Decision 25's Steps 1–4
-  subsections (Wrap-up probe, Full 38-conversation "before" sweep, and Steps 2–4 "after"
-  sweep) — about 2,450 words
-- **New file:** docs/dev/analyst/trial-runs-2026-12.md, with a row in `docs/dev/analyst.md`'s
+- **Moves:** § Attachments, § view_images, and their matching paragraphs of § The live check
+  (2026-12-12) and § Tests — about 1,750 words
+- **New file:** docs/dev/analyst/images-chat.md, with a row in `docs/dev/analyst.md`'s
   routing table (the analyst family is hubbed, so no CLAUDE.md row)
-- **Why here:** 3,789 words on 2026-12-23 after adding Decision 25 Step 8's "after" sweep.
-  Archiving the Dec 20–23 pre-Step-5 runs (~2,450 words, ~65%) leaves the active Decision 25
-  Step 5+ runs (Steps 5, 7, 8, and upcoming steps) at ~1,335 words (~38%), giving both
-  halves clean headroom under 60%.
-- **Watch for:** `docs/dev/analyst.md`, `docs/dev/analyst/trials.md`,
-  `docs/dev/analyst/trial-results.md`, `docs/dev/analyst/tool-loop.md`,
-  `docs/dev/analyst/trial-runs-m12.md`, `docs/dev/analyst-loop-plan/README.md`, and
-  `docs/dev/roadmap.md` link to `trial-runs.md`; repoint any section links into the archived
-  sweeps when executing.
+- **Why here:** 3,536 words on 2026-12-24 after adding Decision 25 Step 14's `sort_by` /
+  `sort_order` notes on `view_images`. What stays is the shared image-sending layer: the gates
+  (`image_gate`), the per-model vision probe (`vision_probe.py`), and the pixel payload
+  (`encode_for_chat`, ~1,750 words, 50%). What moves is how chat turns carry images — user
+  attachments and `view_images` (~1,780 words, 51%) — putting both halves near 50% of budget.
+- **Watch for:** `docs/dev/analyst.md`, `docs/dev/analyst/chat.md`,
+  `docs/dev/analyst/context-window.md`, `docs/dev/analyst/refs.md`,
+  `docs/dev/analyst/tool-registry.md`, `docs/dev/analyst/tool-catalog.md`,
+  `docs/dev/analyst/tool-loop.md`, `docs/dev/analyst/chat-ui.md`,
+  `docs/dev/analyst/trials.md`, `docs/dev/frontend/core.md`,
+  `docs/dev/gallery/drag-drop.md`,
+  `backend/models/chat.py`,
+  `backend/alembic/versions/c2e8a4f6d1b3_chat_message_attachments.py`,
+  `backend/alembic/versions/d4f1a7c3e9b2_chat_tool_call_images.py`, and
+  `frontend/src/components/chat/chatDrop.ts` cite `images.md § view_images` or
+  `images.md § Attachments`; grep `images.md` before splitting and repoint every cross-file
+  `§` pointer.
 
 

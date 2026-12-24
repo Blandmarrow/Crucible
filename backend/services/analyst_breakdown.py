@@ -648,9 +648,9 @@ async def breakdown(
             if can_link and any(c > 0 for _, c, _ in shown_v):
                 items.append(ContextItem("numbers", (
                     "Each extracted video has a [[filter:N]] link. Cite it in your reply, or pass "
-                    "filter_number=N to count_images, sample_captions, view_images, or "
-                    "find_near_duplicates. For make_set, put N in all_of or any_of; in an action, "
-                    "write filter:N."), own=True))
+                    "filter_number=N to count_images, sample_captions, list_images, view_images "
+                    "(with sort_by='video_order' for chronological order), or find_near_duplicates. "
+                    "For make_set, put N in all_of or any_of; in an action, write filter:N."), own=True))
             for name, c, vid in shown_v:
                 fref = ""
                 if can_link and c > 0:

@@ -3,7 +3,8 @@
 **Status: living.** The end of M12 phase 2: scripted conversations run against real models,
 to set the "minimum model we recommend" line in `docs/analyst-chat.md`. This file covers the
 trial script, what it checks, and the history recall trial; the dated runs are in
-[trial-runs.md](trial-runs.md) (2026-12-20 onward) and
+[trial-runs.md](trial-runs.md) (Decision 25 Step 5 onward),
+[trial-runs-2026-12.md](trial-runs-2026-12.md) (2026-12-20 through Steps 2–4), and
 [trial-runs-m12.md](trial-runs-m12.md) (earlier M12 runs), and what they showed is in
 [trial-results.md](trial-results.md). The chat it drives is
 [chat.md](chat.md) and [sending.md](sending.md); the notes block it checks is

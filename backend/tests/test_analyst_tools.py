@@ -8,9 +8,10 @@ column the tools do not read.
 """
 import itertools
 import json
+import random
 import re
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from backend.config import settings
 from backend.models import (
@@ -272,11 +273,17 @@ def _calls(
         ("make_set", {"all_of": [f_cap], "take": 2, "per": "label"}),
         ("make_set", {"all_of": [f_cap], "take": 2, "per": "content_group"}),
         ("make_set", {"all_of": [f_cap], "rank_by": [{"field": "blur_score"}], "take": 2}),
-        # Batch F3: run with Images on and every image gate open (`_gated`).
+        # Batch F3 + Decision 25 Step 14: ordered browsing (`list_images` and `view_images` sort_by).
+        ("list_images", {}),
+        ("list_images", {"filter_number": f_sub}),
+        ("list_images", {"sort_by": "filename"}),
+        ("list_images", {"sort_by": "video_order"}),
         ("view_images", {}),
         ("view_images", {"images": [4]}),
         ("view_images", {"finding_id": filtered}),
         ("view_images", {"limit": 2, "page": 2}),
+        ("view_images", {"sort_by": "filename"}),
+        ("view_images", {"sort_by": "video_order"}),
     ]
 
 
@@ -343,7 +350,7 @@ def test_each_schema_names_its_models_fields():
         }
         | {"labels", "detection_class", "licenses", "content_group_filter", "scores"})
     # The filter's allowed values are the filter service's, which validates them.
-    from backend.services.image_filters import _ALLOWED_SCORE_FIELDS
+    from backend.services.image_filters import _ALLOWED_SCORE_FIELDS, _ALLOWED_SORT_FIELDS
 
     props = TOOLS["count_images"].parameters["properties"]["filter"]["properties"]
     assert set(props["score_field"]["enum"]) == set(_ALLOWED_SCORE_FIELDS) == set(analyst_tools.SCORE_FIELDS)
@@ -351,6 +358,13 @@ def test_each_schema_names_its_models_fields():
     assert set(
         TOOLS["make_set"].parameters["properties"]["rank_by"]["items"]["properties"]["field"]["enum"]
     ) == set(_ALLOWED_SCORE_FIELDS)
+    # Step 14: `view_images` and `list_images` share `_ALLOWED_SORT_FIELDS | {"video_order"}`;
+    # `sample_captions` takes no `sort_by` or `sort_order`.
+    expected_sorts = set(_ALLOWED_SORT_FIELDS) | {"video_order"}
+    assert set(TOOLS["view_images"].parameters["properties"]["sort_by"]["enum"]) == expected_sorts
+    assert set(TOOLS["list_images"].parameters["properties"]["sort_by"]["enum"]) == expected_sorts
+    assert "sort_by" not in TOOLS["sample_captions"].parameters["properties"]
+    assert "sort_order" not in TOOLS["sample_captions"].parameters["properties"]
     # First and argument-free, for the e2e suite's `[[fake:tool]]`.
     first = next(iter(TOOLS.values()))
     assert first.name == "list_snapshots" and not first.parameters["required"]
@@ -358,8 +372,8 @@ def test_each_schema_names_its_models_fields():
 
 def test_a_tool_is_offered_only_with_its_categories():
     assert [t.name for t in offered(_privacy({"numbers"}))] == [
-        "list_snapshots", "get_finding", "count_images", "get_image", "compare_snapshot", "breakdown",
-        "source_stats", "search_visual", "find_near_duplicates", "make_set"]
+        "list_snapshots", "get_finding", "count_images", "get_image", "list_images", "compare_snapshot",
+        "breakdown", "source_stats", "search_visual", "find_near_duplicates", "make_set"]
     assert [t.name for t in offered(_privacy({"captions"}))] == ["sample_captions"]
     assert [t.name for t in offered(_privacy({"tags"}))] == ["tag_stats"]
     assert offered(_privacy(set())) == []
@@ -460,6 +474,8 @@ def test_no_tool_sends_a_disabled_category(tmp_path):
                         assert out.error and ("identity" in text or "content group names" in text), (name, sorted(on))
                     elif "file_name" in args and "file_names" not in on:
                         assert out.error and "file names" in text, (name, on)
+                    elif args.get("sort_by") == "filename" and "file_names" not in on:
+                        assert out.error and "file names" in text, (name, args, sorted(on))
                     elif per in ("folder", "video") and "file_names" not in on:
                         assert out.error and "file names" in text, (name, args, sorted(on))
                     elif per == "label" and "tags" not in on:
@@ -3086,5 +3102,644 @@ def test_breakdown_video_frames_hints_match_tool_schemas(tmp_path):
             assert not filt.error, filt.text
             assert "via count_images" not in filt.text, filt.text
             assert f"make_set(all_of=[{f_cap}, N])" in filt.text, filt.text
+
+    run(scenario())
+
+
+def test_view_images_sort_by_order_privacy_and_validation(tmp_path):
+    """Decision 25 Step 14: `view_images` supports `sort_by` and `sort_order` (including
+    `video_order`), enforces `file_names` for `filename`, rejects invalid combinations,
+    and `sample_captions` gives a clear hint if passed `sort_by`."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            did = (await env.create_dataset("view-sort"))["id"]
+            async with env.Session() as db:
+                vid = Video(dataset_id=did, filename="ep.mp4", file_path="videos/ep.mp4")
+                db.add(vid)
+                await db.flush()
+                specs = [
+                    ("frame_d.png", 4000, 3, 120.0),
+                    ("frame_a.png", 3000, 2, 250.0),
+                    ("frame_e.png", 2000, 1, 90.0),
+                    ("frame_b.png", 5000, 4, 180.0),
+                    ("frame_c.png", 1000, 0, 300.0),
+                ]
+                for fname, ts, shot, blur in specs:
+                    db.add(Image(
+                        dataset_id=did, filename=fname, original_filename=fname, file_path=fname,
+                        width=128, height=128, format="PNG",
+                        source_video_id=vid.id, source_timestamp_ms=ts, source_shot_index=shot,
+                        blur_score=blur,
+                    ))
+                await db.commit()
+
+            chat_id = await _chat(env, did)
+            async with env.Session() as db:
+                ds = await db.get(Dataset, did)
+                # `video_order` defaults to asc (chronological earliest -> latest).
+                v_asc = await run_tool(
+                    db, ds, "view_images",
+                    json.dumps({"sort_by": "video_order", "limit": 5}),
+                    ALL_ON, chat_id=chat_id, vision=True, images_left=8,
+                )
+                assert not v_asc.error, v_asc.text
+                assert "ordered by video_order (asc)" in v_asc.text
+                chrono = ["frame_c.png", "frame_e.png", "frame_a.png", "frame_d.png", "frame_b.png"]
+                pos = [v_asc.text.index(f) for f in chrono]
+                assert pos == sorted(pos), v_asc.text
+
+                # `video_order` desc reverses chronological order.
+                v_desc = await run_tool(
+                    db, ds, "view_images",
+                    json.dumps({"sort_by": "video_order", "sort_order": "desc", "limit": 5}),
+                    ALL_ON, chat_id=chat_id, vision=True, images_left=8,
+                )
+                assert not v_desc.error, v_desc.text
+                assert "ordered by video_order (desc)" in v_desc.text
+                pos_d = [v_desc.text.index(f) for f in reversed(chrono)]
+                assert pos_d == sorted(pos_d), v_desc.text
+
+                # `blur_score` defaults to desc (sharpest first).
+                v_blur = await run_tool(
+                    db, ds, "view_images",
+                    json.dumps({"sort_by": "blur_score", "limit": 3}),
+                    ALL_ON, chat_id=chat_id, vision=True, images_left=8,
+                )
+                assert not v_blur.error, v_blur.text
+                assert "ordered by blur_score (desc)" in v_blur.text
+                b_pos = [v_blur.text.index(f) for f in ("frame_c.png", "frame_a.png", "frame_b.png")]
+                assert b_pos == sorted(b_pos), v_blur.text
+
+                # Privacy safeguard: `sort_by="filename"` refused when `file_names` is off.
+                no_fn = {**ALL_ON, "file_names": False}
+                v_fn_off = await run_tool(
+                    db, ds, "view_images",
+                    json.dumps({"sort_by": "filename"}),
+                    no_fn, chat_id=chat_id, vision=True, images_left=8,
+                )
+                assert v_fn_off.error and "file names" in v_fn_off.text.lower(), v_fn_off.text
+
+                # Validation guards: `sort_order` without `sort_by`, and `sort_by` with `images`.
+                bad1 = await run_tool(
+                    db, ds, "view_images", json.dumps({"sort_order": "asc"}),
+                    ALL_ON, chat_id=chat_id, vision=True, images_left=8,
+                )
+                assert bad1.error and "sort_order requires sort_by" in bad1.text, bad1.text
+                bad2 = await run_tool(
+                    db, ds, "view_images", json.dumps({"images": [1], "sort_by": "video_order"}),
+                    ALL_ON, chat_id=chat_id, vision=True, images_left=8,
+                )
+                assert bad2.error and "not an explicit images list" in bad2.text, bad2.text
+
+                # `sample_captions` has no `sort_by` and gives an actionable hint.
+                sc_bad = await run_tool(
+                    db, ds, "sample_captions", json.dumps({"sort_by": "video_order"}),
+                    ALL_ON, chat_id=chat_id,
+                )
+                assert sc_bad.error and "list_images or view_images" in sc_bad.text, sc_bad.text
+
+    run(scenario())
+
+
+def test_list_images_scopes_sorting_and_privacy(tmp_path):
+    """Decision 25 Step 14: `list_images` supports whole dataset, finding_id, live filter,
+    source_video_id default video_order, content_group default rank + override, stale
+    filter refusal, filename privacy gate, offset-past-end error, and zero matches."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            did = (await env.create_dataset("list-scopes"))["id"]
+            async with env.Session() as db:
+                vid = Video(dataset_id=did, filename="seq.mp4", file_path="videos/seq.mp4")
+                db.add(vid)
+                await db.flush()
+                rows = [
+                    Image(dataset_id=did, filename="c.png", original_filename="c.png", file_path="c.png",
+                          width=100, height=100, format="PNG", source_video_id=vid.id,
+                          source_timestamp_ms=1000, source_shot_index=0, aesthetic_score=6.0, blur_score=100.0),
+                    Image(dataset_id=did, filename="a.png", original_filename="a.png", file_path="a.png",
+                          width=200, height=200, format="PNG", source_video_id=vid.id,
+                          source_timestamp_ms=3000, source_shot_index=2, aesthetic_score=9.0, blur_score=200.0),
+                    Image(dataset_id=did, filename="b.png", original_filename="b.png", file_path="b.png",
+                          width=300, height=300, format="PNG", source_video_id=vid.id,
+                          source_timestamp_ms=2000, source_shot_index=1, aesthetic_score=7.5, blur_score=150.0),
+                    Image(dataset_id=did, filename="plain.png", original_filename="plain.png", file_path="plain.png",
+                          width=400, height=400, format="PNG", aesthetic_score=8.0, blur_score=50.0,
+                          caption_text="hello"),
+                ]
+                db.add_all(rows)
+                await db.flush()
+                grp_parent = ContentGrouping(
+                    dataset_id=did, mode="custom", strictness="balanced",
+                    k=1, image_total=4, vector_count=4, seconds=0.01,
+                )
+                db.add(grp_parent)
+                await db.flush()
+                cg = ContentGroup(
+                    grouping_id=grp_parent.id, index=0, kind="custom", size=3,
+                    name="TestGroup", category="Custom", terms=[],
+                )
+                db.add(cg)
+                await db.flush()
+                # Rank order: b.png (0), c.png (1), a.png (2)
+                db.add_all([
+                    ContentGroupMember(group_id=cg.id, image_id=rows[2].id, cosine=0.95, rank=0),
+                    ContentGroupMember(group_id=cg.id, image_id=rows[0].id, cosine=0.85, rank=1),
+                    ContentGroupMember(group_id=cg.id, image_id=rows[1].id, cosine=0.75, rank=2),
+                ])
+                chat = Chat(dataset_id=did)
+                db.add(chat)
+                await db.flush()
+                f_vid = await analyst_refs.number_filter(db, chat.id, {"source_video_id": vid.id})
+                f_cg = await analyst_refs.number_filter(db, chat.id, {"content_group": cg.id})
+                f_empty = await analyst_refs.number_filter(db, chat.id, {"format_filter": "WEBP"})
+                f_stale = await analyst_refs.number_filter(db, chat.id, {"source_video_id": "missing-video-id"})
+                await db.commit()
+                chat_id = chat.id
+
+            async with env.Session() as db:
+                ds = await db.get(Dataset, did)
+                # Video filter defaults to chronological video_order (asc): c -> b -> a.
+                out_v = await run_tool(db, ds, "list_images", json.dumps({"filter_number": f_vid}),
+                                       ALL_ON, chat_id=chat_id)
+                assert not out_v.error, out_v.text
+                assert "Showing 1–3 of 3 images" in out_v.text and "video_order (asc)" in out_v.text
+                assert "End of list." in out_v.text
+                assert [out_v.text.index(f) for f in ("c.png", "b.png", "a.png")] == sorted(
+                    out_v.text.index(f) for f in ("c.png", "b.png", "a.png")
+                )
+
+                # Content group filter defaults to rank order (b -> c -> a), overridden by sort_by.
+                out_cg = await run_tool(db, ds, "list_images", json.dumps({"filter_number": f_cg}),
+                                        ALL_ON, chat_id=chat_id)
+                assert not out_cg.error and "ordered most typical first" in out_cg.text, out_cg.text
+                assert [out_cg.text.index(f) for f in ("b.png", "c.png", "a.png")] == sorted(
+                    out_cg.text.index(f) for f in ("b.png", "c.png", "a.png")
+                )
+                out_cg_aes = await run_tool(
+                    db, ds, "list_images",
+                    json.dumps({"filter_number": f_cg, "sort_by": "aesthetic_score"}),
+                    ALL_ON, chat_id=chat_id,
+                )
+                assert not out_cg_aes.error and "aesthetic_score (desc)" in out_cg_aes.text, out_cg_aes.text
+                assert [out_cg_aes.text.index(f) for f in ("a.png", "b.png", "c.png")] == sorted(
+                    out_cg_aes.text.index(f) for f in ("a.png", "b.png", "c.png")
+                )
+
+                # Finding scope (`uncaptioned` matches c, a, b).
+                out_f = await run_tool(db, ds, "list_images", json.dumps({"finding_id": "uncaptioned"}),
+                                       ALL_ON, chat_id=chat_id)
+                assert not out_f.error and "Showing 1–3 of 3 images matching [[finding:uncaptioned]]" in out_f.text
+
+                # Zero matches and offset past end.
+                out_0 = await run_tool(db, ds, "list_images", json.dumps({"filter_number": f_empty}),
+                                       ALL_ON, chat_id=chat_id)
+                assert not out_0.error and "No images match" in out_0.text
+                out_past = await run_tool(db, ds, "list_images", json.dumps({"offset": 10}),
+                                          ALL_ON, chat_id=chat_id)
+                assert out_past.error and "past the end" in out_past.text
+
+                # Stale filter target refused.
+                out_stale = await run_tool(db, ds, "list_images", json.dumps({"filter_number": f_stale}),
+                                           ALL_ON, chat_id=chat_id)
+                assert out_stale.error and "no longer in this dataset" in out_stale.text
+
+                # Privacy safeguard: `filename` sort refused when `file_names=False`, while
+                # `blur_score` works with `file_names=False` and omits filenames.
+                no_fn = {**ALL_ON, "file_names": False}
+                out_fn = await run_tool(db, ds, "list_images", json.dumps({"sort_by": "filename"}),
+                                        no_fn, chat_id=chat_id)
+                assert out_fn.error and "file names" in out_fn.text.lower()
+                out_blur = await run_tool(db, ds, "list_images", json.dumps({"sort_by": "blur_score"}),
+                                          no_fn, chat_id=chat_id)
+                assert not out_blur.error and "a.png" not in out_blur.text and "blur 200" in out_blur.text
+
+    run(scenario())
+
+
+def test_list_images_cap_aware_paging_covers_every_image_once(tmp_path):
+    """Decision 25 Step 14 safeguard: under tight or varying `max_chars` (including long
+    filenames), `list_images` never lets `render_tool_result` cut a line (`cut == 0`), never
+    numbers unshown images, and following `Next: offset=K` visits every image in exact sorted
+    order once with zero skips and zero duplicates."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            did = (await env.create_dataset("list-cap"))["id"]
+            n_images = 60
+            expected_order: list[str] = []
+            async with env.Session() as db:
+                for i in range(n_images):
+                    # Mix short and long (120-char) filenames so line widths vary across pages.
+                    pad = ("_longname" * 12) if i % 3 == 0 else ""
+                    fname = f"item_{i:03d}{pad}.png"
+                    expected_order.append(fname)
+                    db.add(Image(
+                        dataset_id=did, filename=fname, original_filename=fname, file_path=fname,
+                        width=1024, height=768, format="PNG",
+                        blur_score=float(1000 - i),  # strict descending order matches item_000..item_059
+                    ))
+                chat = Chat(dataset_id=did)
+                db.add(chat)
+                await db.commit()
+                chat_id = chat.id
+
+            # Walk 1: `file_names=True` with alternating tight `max_chars` (1,500 and 2,100).
+            seen_names: list[str] = []
+            seen_nums: list[int] = []
+            offset = 0
+            caps = (1_500, 2_100)
+            step = 0
+            async with env.Session() as db:
+                ds = await db.get(Dataset, did)
+                while True:
+                    cap = caps[step % len(caps)]
+                    out = await run_tool(
+                        db, ds, "list_images",
+                        json.dumps({"sort_by": "blur_score", "limit": 50, "offset": offset}),
+                        ALL_ON, max_chars=cap, chat_id=chat_id,
+                    )
+                    assert not out.error, out.text
+                    assert out.cut == 0, f"render_tool_result must never silently cut list_images: {out.text}"
+                    assert out.chars <= cap, (out.chars, cap)
+                    rows_found = re.findall(r"^- (item_\d{3}[^:]*\.png): \[\[image:(\d+)\]\]", out.text, re.MULTILINE)
+                    assert rows_found, out.text
+                    seen_names.extend(fn for fn, _n in rows_found)
+                    seen_nums.extend(int(n) for _fn, n in rows_found)
+                    # Only the images actually shown so far have ChatRef rows.
+                    ref_count = int(await db.scalar(
+                        select(func.count(ChatRef.id)).where(ChatRef.chat_id == chat_id, ChatRef.kind == "image")
+                    ) or 0)
+                    assert ref_count == len(seen_nums), (ref_count, len(seen_nums))
+                    step += 1
+                    m_next = re.search(r"Next: offset=(\d+)\.", out.text)
+                    if m_next:
+                        next_off = int(m_next.group(1))
+                        assert next_off == offset + len(rows_found)
+                        offset = next_off
+                    else:
+                        assert "End of list." in out.text, out.text
+                        break
+            assert step >= 3, "expected multiple cap-bounded pages"
+            assert seen_names == expected_order
+            assert len(set(seen_nums)) == n_images
+
+            # Walk 2: `file_names=False` under tight `max_chars=1500` covers all 60 image numbers once.
+            no_fn = {**ALL_ON, "file_names": False}
+            seen_nums_nofn: list[int] = []
+            offset = 0
+            async with env.Session() as db:
+                ds = await db.get(Dataset, did)
+                while True:
+                    out = await run_tool(
+                        db, ds, "list_images",
+                        json.dumps({"sort_by": "blur_score", "limit": 50, "offset": offset}),
+                        no_fn, max_chars=1_500, chat_id=chat_id,
+                    )
+                    assert not out.error and out.cut == 0, out.text
+                    assert "item_" not in out.text
+                    nums = [int(x) for x in re.findall(r"^- \[\[image:(\d+)\]\]", out.text, re.MULTILINE)]
+                    assert nums, out.text
+                    seen_nums_nofn.extend(nums)
+                    m_next = re.search(r"Next: offset=(\d+)\.", out.text)
+                    if m_next:
+                        offset = int(m_next.group(1))
+                    else:
+                        assert "End of list." in out.text
+                        break
+            assert seen_nums_nofn == seen_nums
+
+            # Abnormally tiny cap refuses cleanly rather than stalling offset.
+            async with env.Session() as db:
+                ds = await db.get(Dataset, did)
+                tiny = await run_tool(
+                    db, ds, "list_images", json.dumps({"sort_by": "blur_score"}),
+                    ALL_ON, max_chars=260, chat_id=chat_id,
+                )
+                assert tiny.error and "too small" in tiny.text, tiny.text
+
+    run(scenario())
+
+
+def test_step14_score_sort_nulls_last_and_unscored_notes(tmp_path):
+    """Decision 25 Step 14 review (Bug 1): ascending score sorts in `view_images` and
+    `list_images` place unscored images last (`nulls_last=True`) and report how many
+    matching images lack that score (inside `_make_header` for `list_images` so cap-aware
+    packing stays exact)."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            did = (await env.create_dataset("step14-nulls"))["id"]
+            # Upload order: unscored rows are newest, matching a second import after scoring.
+            blurs = [12.0, 40.0, 1523.7, 1519.2, None, None, None, None]
+            async with env.Session() as db:
+                for i, val in enumerate(blurs):
+                    name = f"{'unscored' if val is None else 'scored'}_{i:03d}.png"
+                    db.add(Image(
+                        dataset_id=did, filename=name, original_filename=name, file_path=name,
+                        width=64, height=64, format="PNG",
+                        blur_score=val, aesthetic_score=val, noise_score=val,
+                    ))
+                chat = Chat(dataset_id=did)
+                db.add(chat)
+                await db.commit()
+                chat_id = chat.id
+
+            def _names(text: str) -> list[str]:
+                return re.findall(r"^- ((?:un)?scored_\d+)\.png", text, re.MULTILINE)
+
+            async with env.Session() as db:
+                ds = await db.get(Dataset, did)
+                # `view_images`: scored images appear first in ascending order with unscored note.
+                for field in ("blur_score", "aesthetic_score", "noise_score"):
+                    out_v = await run_tool(
+                        db, ds, "view_images",
+                        json.dumps({"sort_by": field, "sort_order": "asc", "limit": 4}),
+                        ALL_ON, chat_id=chat_id, vision=True, images_left=8,
+                    )
+                    assert not out_v.error, out_v.text
+                    assert _names(out_v.text) == ["scored_000", "scored_001", "scored_003", "scored_002"], out_v.text
+                    assert f"4 have no {field} (sorted last)." in out_v.text, out_v.text
+
+                # `list_images`: asc and desc both put unscored last and report the count in header.
+                out_l_asc = await run_tool(
+                    db, ds, "list_images",
+                    json.dumps({"sort_by": "blur_score", "sort_order": "asc"}),
+                    ALL_ON, chat_id=chat_id,
+                )
+                assert not out_l_asc.error, out_l_asc.text
+                asc_names = _names(out_l_asc.text)
+                assert len(asc_names) == 8, asc_names
+                assert asc_names[:4] == ["scored_000", "scored_001", "scored_003", "scored_002"]
+                assert all(n.startswith("unscored_") for n in asc_names[4:]), asc_names
+                assert "4 have no blur_score (sorted last)." in out_l_asc.text, out_l_asc.text
+
+                out_l_desc = await run_tool(
+                    db, ds, "list_images",
+                    json.dumps({"sort_by": "blur_score", "sort_order": "desc"}),
+                    ALL_ON, chat_id=chat_id,
+                )
+                assert not out_l_desc.error, out_l_desc.text
+                desc_names = _names(out_l_desc.text)
+                assert len(desc_names) == 8, desc_names
+                assert desc_names[:4] == ["scored_002", "scored_003", "scored_001", "scored_000"]
+                assert all(n.startswith("unscored_") for n in desc_names[4:]), desc_names
+                assert "4 have no blur_score (sorted last)." in out_l_desc.text, out_l_desc.text
+
+                # License filter adds `JOIN datasets`; single-query total+scored count stays exact.
+                f_lic = await analyst_refs.number_filter(db, chat_id, {"license_missing": True})
+                out_lic = await run_tool(
+                    db, ds, "list_images",
+                    json.dumps({"filter_number": f_lic, "sort_by": "blur_score", "sort_order": "asc"}),
+                    ALL_ON, chat_id=chat_id,
+                )
+                assert not out_lic.error, out_lic.text
+                assert _names(out_lic.text)[:4] == ["scored_000", "scored_001", "scored_003", "scored_002"]
+                assert "4 have no blur_score (sorted last)." in out_lic.text, out_lic.text
+
+                # Tight cap still measures the header including the unscored note (never cuts a row).
+                out_tight = await run_tool(
+                    db, ds, "list_images",
+                    json.dumps({"sort_by": "blur_score", "sort_order": "asc"}),
+                    ALL_ON, max_chars=600, chat_id=chat_id,
+                )
+                assert not out_tight.error and out_tight.cut == 0 and out_tight.chars <= 600, out_tight.text
+                assert "4 have no blur_score (sorted last)." in out_tight.text, out_tight.text
+                assert "Next: offset=" in out_tight.text, out_tight.text
+
+            # Singular unscored (1 of 2), all-unscored (2 of 2, 1 of 1), and 0 unscored.
+            did2 = (await env.create_dataset("step14-null-grammar"))["id"]
+            async with env.Session() as db:
+                db.add_all([
+                    Image(dataset_id=did2, filename="a.png", original_filename="a.png", file_path="a.png",
+                          width=64, height=64, format="PNG", blur_score=10.0, aesthetic_score=None,
+                          noise_score=5.0, subfolder="one"),
+                    Image(dataset_id=did2, filename="b.png", original_filename="b.png", file_path="b.png",
+                          width=64, height=64, format="PNG", blur_score=None, aesthetic_score=None,
+                          noise_score=6.0, subfolder="two"),
+                ])
+                chat2 = Chat(dataset_id=did2)
+                db.add(chat2)
+                await db.flush()
+                f_two = await analyst_refs.number_filter(db, chat2.id, {"subfolder": "two"})
+                await db.commit()
+                c2_id = chat2.id
+
+            async with env.Session() as db:
+                ds2 = await db.get(Dataset, did2)
+                # Singular partial: "1 has no blur_score (sorted last)."
+                out_one = await run_tool(
+                    db, ds2, "list_images", json.dumps({"sort_by": "blur_score", "sort_order": "asc"}),
+                    ALL_ON, chat_id=c2_id,
+                )
+                assert not out_one.error and "1 has no blur_score (sorted last)." in out_one.text, out_one.text
+                # All unscored (plural): "All 2 have no aesthetic_score."
+                out_all = await run_tool(
+                    db, ds2, "view_images", json.dumps({"sort_by": "aesthetic_score", "sort_order": "asc"}),
+                    ALL_ON, chat_id=c2_id, vision=True, images_left=8,
+                )
+                assert not out_all.error and "All 2 have no aesthetic_score." in out_all.text, out_all.text
+                # All unscored (single matching row): "1 has no blur_score."
+                out_single = await run_tool(
+                    db, ds2, "list_images",
+                    json.dumps({"filter_number": f_two, "sort_by": "blur_score", "sort_order": "asc"}),
+                    ALL_ON, chat_id=c2_id,
+                )
+                assert not out_single.error and "1 has no blur_score." in out_single.text, out_single.text
+                assert "(sorted last)" not in out_single.text, out_single.text
+                # Zero unscored: omits any missing-score note.
+                out_zero = await run_tool(
+                    db, ds2, "list_images", json.dumps({"sort_by": "noise_score", "sort_order": "asc"}),
+                    ALL_ON, chat_id=c2_id,
+                )
+                assert not out_zero.error and "no noise_score" not in out_zero.text, out_zero.text
+
+    run(scenario())
+
+
+def test_step14_high_score_formatting_and_stale_marks(tmp_path):
+    """Decision 25 Step 14 review (Bug 2 + stale marks): scores >= 100 use fixed-point
+    (avoiding scientific notation like `1.52e+03` in `list_images` and `get_image`), and
+    `list_images` marks stale scores only when displaying a score."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            did = (await env.create_dataset("step14-fmt"))["id"]
+            async with env.Session() as db:
+                db.add_all([
+                    Image(dataset_id=did, filename="s_low.png", original_filename="s_low.png",
+                          file_path="s_low.png", width=64, height=64, format="PNG",
+                          blur_score=12.0, aesthetic_score=5.25),
+                    Image(dataset_id=did, filename="s_exact.png", original_filename="s_exact.png",
+                          file_path="s_exact.png", width=64, height=64, format="PNG",
+                          blur_score=200.0, aesthetic_score=7.5),
+                    Image(dataset_id=did, filename="s_high1.png", original_filename="s_high1.png",
+                          file_path="s_high1.png", width=64, height=64, format="PNG",
+                          blur_score=1519.2, aesthetic_score=8.1, noise_score=12.5),
+                    Image(dataset_id=did, filename="s_high2.png", original_filename="s_high2.png",
+                          file_path="s_high2.png", width=64, height=64, format="PNG",
+                          blur_score=1523.7, aesthetic_score=8.9, noise_score=125.4, scores_stale=True),
+                    Image(dataset_id=did, filename="s_unscored_stale.png", original_filename="s_unscored_stale.png",
+                          file_path="s_unscored_stale.png", width=64, height=64, format="PNG",
+                          blur_score=None, aesthetic_score=None, noise_score=None, scores_stale=True),
+                ])
+                chat = Chat(dataset_id=did)
+                db.add(chat)
+                await db.commit()
+                chat_id = chat.id
+
+            async with env.Session() as db:
+                ds = await db.get(Dataset, did)
+                # `list_images` sorted by blur_score: distinct fixed-point values, stale marked on scored row only.
+                out_blur = await run_tool(
+                    db, ds, "list_images", json.dumps({"sort_by": "blur_score"}),
+                    ALL_ON, chat_id=chat_id,
+                )
+                assert not out_blur.error, out_blur.text
+                values = re.findall(r"blur ([\d.e+]+)", out_blur.text)
+                assert values == ["1523.7", "1519.2", "200", "12"], values
+                assert not any("e+" in v for v in values), values
+                assert "s_high2.png: [[image:1]] · 64×64 · blur 1523.7 (stale)" in out_blur.text, out_blur.text
+                assert "s_high1.png: [[image:2]] · 64×64 · blur 1519.2\n" in out_blur.text, out_blur.text
+                assert "s_unscored_stale.png: [[image:5]] · 64×64 · blur —\n" in out_blur.text, out_blur.text
+
+                # `list_images` default (no sort_by): fixed-point blur + `scores stale` on scored stale row only.
+                out_def = await run_tool(
+                    db, ds, "list_images", json.dumps({}),
+                    ALL_ON, chat_id=chat_id,
+                )
+                assert not out_def.error, out_def.text
+                assert "e+" not in out_def.text, out_def.text
+                assert "blur 1523.7 · scores stale" in out_def.text, out_def.text
+                assert "blur 1519.2\n" in out_def.text, out_def.text
+                # Unscored stale row shows no score, so no stale marker.
+                stale_line = [ln for ln in out_def.text.splitlines() if "s_unscored_stale.png" in ln][0]
+                assert "scores stale" not in stale_line and "(stale)" not in stale_line, stale_line
+
+                # Non-score sort (`width`) does not show scores, so no stale marker.
+                out_w = await run_tool(
+                    db, ds, "list_images", json.dumps({"sort_by": "width"}),
+                    ALL_ON, chat_id=chat_id,
+                )
+                assert not out_w.error and "scores stale" not in out_w.text and "(stale)" not in out_w.text, out_w.text
+
+                # Extra-column score sort (`noise_score`, unpacked via `row[9]`) shares `_fmt_score` + stale mark.
+                out_noise = await run_tool(
+                    db, ds, "list_images", json.dumps({"sort_by": "noise_score"}),
+                    ALL_ON, chat_id=chat_id,
+                )
+                assert not out_noise.error, out_noise.text
+                assert "noise 125.4 (stale)" in out_noise.text, out_noise.text
+                assert "noise 12.5\n" in out_noise.text, out_noise.text
+                assert "s_unscored_stale.png: [[image:5]] · 64×64 · noise —\n" in out_noise.text, out_noise.text
+
+                # `get_image` shares the same fixed-point formatter.
+                out_get = await run_tool(
+                    db, ds, "get_image", json.dumps({"file_name": "s_high2.png"}),
+                    ALL_ON, chat_id=chat_id,
+                )
+                assert not out_get.error and "blur 1523.7" in out_get.text and "e+" not in out_get.text, out_get.text
+
+    run(scenario())
+
+
+def test_step14_sort_order_always_asc_and_inline_filter_hints(tmp_path):
+    """Custom `sort_order` is always ascending even when `sort_order='desc'` is passed,
+    and passing an inline `filter` or `ToolFilter` key to `list_images` or `view_images`
+    returns the `count_images` hint."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            did = (await env.create_dataset("step14-hints"))["id"]
+            async with env.Session() as db:
+                db.add_all([
+                    Image(dataset_id=did, filename="third.png", original_filename="third.png",
+                          file_path="third.png", width=64, height=64, format="PNG", sort_order=3),
+                    Image(dataset_id=did, filename="first.png", original_filename="first.png",
+                          file_path="first.png", width=64, height=64, format="PNG", sort_order=1),
+                    Image(dataset_id=did, filename="unplaced.png", original_filename="unplaced.png",
+                          file_path="unplaced.png", width=64, height=64, format="PNG", sort_order=None),
+                    Image(dataset_id=did, filename="second.png", original_filename="second.png",
+                          file_path="second.png", width=64, height=64, format="PNG", sort_order=2),
+                ])
+                chat = Chat(dataset_id=did)
+                db.add(chat)
+                await db.commit()
+                chat_id = chat.id
+
+            async with env.Session() as db:
+                ds = await db.get(Dataset, did)
+                out_l = await run_tool(
+                    db, ds, "list_images", json.dumps({"sort_by": "sort_order", "sort_order": "desc"}),
+                    ALL_ON, chat_id=chat_id,
+                )
+                assert not out_l.error and "ordered by sort_order (asc)" in out_l.text, out_l.text
+                order_names = re.findall(r"^- (\w+\.png):", out_l.text, re.MULTILINE)
+                assert order_names == ["first.png", "second.png", "third.png", "unplaced.png"], order_names
+
+                out_v = await run_tool(
+                    db, ds, "view_images", json.dumps({"sort_by": "sort_order", "sort_order": "desc", "limit": 4}),
+                    ALL_ON, chat_id=chat_id, vision=True, images_left=8,
+                )
+                assert not out_v.error and "ordered by sort_order (asc)" in out_v.text, out_v.text
+                v_names = re.findall(r"^- (\w+\.png):", out_v.text, re.MULTILINE)
+                assert v_names == ["first.png", "second.png", "third.png", "unplaced.png"], v_names
+
+                for tool, payload, expected_takes in (
+                    ("list_images", {"filter": {"captioned": False}}, "finding_id or filter_number"),
+                    ("list_images", {"captioned": False}, "finding_id or filter_number"),
+                    ("view_images", {"filter": {"captioned": False}}, "images, finding_id, or filter_number"),
+                    ("view_images", {"quality_flag": "is_blurry"}, "images, finding_id, or filter_number"),
+                ):
+                    bad = await run_tool(
+                        db, ds, tool, json.dumps(payload),
+                        ALL_ON, chat_id=chat_id, vision=True, images_left=8,
+                    )
+                    assert bad.error and f"{tool} takes {expected_takes}" in bad.text, bad.text
+                    assert "count_images(filter={...})" in bad.text, bad.text
+
+    run(scenario())
+
+
+def test_step14_list_images_paging_all_22_sorts_both_directions(tmp_path):
+    """Exhaustive paging guard: walks all 22 `ANALYST_SORT_FIELDS` in both `asc` and `desc`
+    under varying `max_chars` and `limit`, with NULLs and large scores present, asserting
+    every image is visited exactly once with zero cuts and exact `ChatRef` counts."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            rnd = random.Random(1)
+            blurs = [rnd.choice([None, 12.0, 999.6, 1234.5, 15820.123]) for _ in range(60)]
+            did = (await env.create_dataset("step14-all-sorts"))["id"]
+            async with env.Session() as db:
+                for i, blur in enumerate(blurs):
+                    name = f"{'unscored' if blur is None else 'scored'}_{i:03d}.png"
+                    db.add(Image(
+                        dataset_id=did, filename=name, original_filename=name, file_path=name,
+                        width=64, height=64, format="PNG", blur_score=blur, aesthetic_score=blur,
+                    ))
+                await db.commit()
+            async with env.Session() as db:
+                ds = await db.get(Dataset, did)
+                for sort_by in analyst_tools.ANALYST_SORT_FIELDS:
+                    for order in ("asc", "desc"):
+                        chat = Chat(dataset_id=did)
+                        db.add(chat)
+                        await db.commit()
+                        cid, offset, seen = chat.id, 0, []
+                        while True:
+                            cap = rnd.choice([1500, 1777, 6000])
+                            args = {
+                                "sort_by": sort_by, "sort_order": order,
+                                "offset": offset, "limit": rnd.choice([7, 50, 200]),
+                            }
+                            out = await run_tool(
+                                db, ds, "list_images", json.dumps(args),
+                                ALL_ON, max_chars=cap, chat_id=cid,
+                            )
+                            assert not out.error and out.cut == 0 and out.chars <= cap, out.text
+                            seen += re.findall(r"^- ((?:un)?scored_\d+)\.png", out.text, re.MULTILINE)
+                            refs = await db.scalar(select(func.count(ChatRef.id)).where(
+                                ChatRef.chat_id == cid, ChatRef.kind == "image"))
+                            assert refs == len(seen)
+                            nxt = re.search(r"Next: offset=(\d+)", out.text)
+                            if not nxt:
+                                break
+                            offset = int(nxt[1])
+                        assert len(seen) == 60 == len(set(seen)), (sort_by, order)
 
     run(scenario())

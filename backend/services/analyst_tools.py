@@ -46,25 +46,65 @@ from backend.services.analyst_breakdown import VIEWS as _VIEWS
 from backend.services.analyst_images import VIEW_PER_CALL, VIEW_PER_REPLY
 from backend.services.analyst_context import (
     TOOL_LOOP_LIMIT_MAX,
+    TOOL_RESULT_MAX_CHARS,
     ContextItem,
     ImageItem,
     ToolRender,
     base_name,
     finding_line,
+    format_tool_item,
     render_tool_result,
     summary_changes,
     summary_of,
+    tool_result_budget,
 )
 from backend.services.dataset_service import _stats_scan, get_dataset_stats
+from backend.services.image_filters import _ALLOWED_SORT_FIELDS
 from backend.utils import ALLOWED_FLAG_KEYS, CAPTION_MATCH_VALUES, _subfolder_parts
 
 logger = logging.getLogger(__name__)
 
 SAMPLE_MAX = 20
+LIST_IMAGES_DEFAULT = 50
+LIST_IMAGES_MAX = 200
+LIST_OFFSET_MAX = 1_000_000
 SNAPSHOTS_MAX = 20
 TAGS_MAX = 100
 SOURCES_MAX = 50
 DIFF_EXAMPLES = 5
+
+# Shared sort allowlist for `view_images` and `list_images` (Decision 25 Step 14):
+# reuses `image_filters._ALLOWED_SORT_FIELDS` verbatim plus `video_order`.
+ANALYST_SORT_FIELDS: tuple[str, ...] = tuple(sorted(_ALLOWED_SORT_FIELDS | {"video_order"}))
+_ASC_DEFAULT_SORT_FIELDS = frozenset({
+    "video_order",
+    "source_timestamp_ms",
+    "source_shot_index",
+    "filename",
+    "sort_order",
+    "caption_match_logodds",
+})
+
+
+def _default_sort_order(sort_by: str) -> str:
+    return "asc" if sort_by in _ASC_DEFAULT_SORT_FIELDS else "desc"
+
+
+def _effective_sort_order(sort_by: str, sort_order: str | None) -> str:
+    # Custom drag-and-drop `sort_order` is ascending by definition (`_apply_image_ordering`).
+    if sort_by == "sort_order":
+        return "asc"
+    return sort_order or _default_sort_order(sort_by)
+
+
+def _sort_privacy_refusal(sort_by: str | None, privacy: dict) -> str | None:
+    """Sorting by `filename` reveals alphabetical order of hidden file names (Step 14 safeguard)."""
+    if sort_by == "filename" and not privacy.get("file_names"):
+        return (
+            "Sorting by filename needs file names, which this chat does not share. "
+            "Choose another sort_by."
+        )
+    return None
 
 
 @dataclass(frozen=True)
@@ -83,12 +123,15 @@ class ToolCtx:
     tool may *query* by (its output goes through the filter whatever the handler does),
     and the chat, whose numbers a tool gives images and filters (`analyst_refs`).
     `images_left` is how many more images this reply may be shown (`max_images_per_reply`,
-    or less when the model's context window is tight); only `view_images` reads it."""
+    or less when the model's context window is tight); only `view_images` reads it.
+    `max_chars` is the character cap `render_tool_result` will apply (read by `list_images`
+    so cap-aware offset paging never skips truncated rows)."""
     privacy: dict
     chat_id: str
     images_left: int = 0
     images_window_capped: bool = False
     max_images_per_reply: int = VIEW_PER_REPLY
+    max_chars: int | None = None
 
 
 # (db, dataset, validated args, the call's context).
@@ -782,29 +825,82 @@ class _Page:
     pages: int
     ids: list[str]  # the page's image ids, shortest caption first or rank-ordered
     order_note: str = "spread across caption lengths"
+    unscored: int = 0
+
+
+def _fmt_score(val: float) -> str:
+    """Format a numeric score cleanly without scientific notation on large values
+    (e.g. unbounded Laplacian variance `blur_score` >= 1,000)."""
+    if val == 0:
+        val = 0.0
+    if abs(val) >= 100:
+        return f"{val:.1f}".rstrip("0").rstrip(".")
+    return f"{val:.3g}"
+
+
+def _unscored_note(sort_by: str | None, unscored: int, total: int) -> str:
+    if not sort_by or unscored <= 0:
+        return ""
+    if unscored == total:
+        if total == 1:
+            return f" 1 has no {sort_by}."
+        return f" All {total} have no {sort_by}."
+    verb = "has" if unscored == 1 else "have"
+    return f" {unscored} {verb} no {sort_by} (sorted last)."
 
 
 async def _sample_page(
     db: AsyncSession, ds: Dataset, spec: FilterSpec | None, scope: str, limit: int, page: int,
+    *, sort_by: str | None = None, sort_order: str | None = None,
 ) -> "_Page | Outcome":
-    """One page of images `spec` selects: ordered by `content_group_rank` when `spec`
-    carries `content_group` (most typical first by default, least typical first when
-    `content_typical == 'least'`), or a fixed stratified sample across caption lengths
-    otherwise. Returns `_Page` or an `Outcome` (no match, page past end, refused filter)."""
+    """One page of images `spec` selects: ordered via `_apply_image_ordering` when
+    `sort_by` is given, ordered by `content_group_rank` when `spec` carries `content_group`
+    (most typical first by default, least typical first when `content_typical == 'least'`),
+    ordered by set rank when `spec` carries `image_set`, or a fixed stratified sample across
+    caption lengths otherwise. Returns `_Page` or an `Outcome` (no match, page past end,
+    refused filter)."""
     from fastapi import HTTPException
     from sqlalchemy import literal_column
 
     from backend.services import content_groups_service
-    from backend.services.image_filters import _apply_image_filters
+    from backend.services.image_filters import _apply_image_filters, _apply_image_ordering
 
     params, spec_values = await _filter_params(ds, spec)
     if params is None:
         return _fail(spec_values)
     try:
-        n = int(await db.scalar(_apply_image_filters(select(func.count()).select_from(Image), params)) or 0)
+        if sort_by is not None and sort_by in _SCORE_COLUMNS:
+            cnt_row = (await db.execute(
+                _apply_image_filters(
+                    select(func.count(), func.count(getattr(Image, sort_by))).select_from(Image),
+                    params,
+                )
+            )).one()
+            n, scored = int(cnt_row[0] or 0), int(cnt_row[1] or 0)
+            unscored = n - scored
+        else:
+            n = int(await db.scalar(_apply_image_filters(select(func.count()).select_from(Image), params)) or 0)
+            unscored = 0
         if not n:
             return Outcome([ContextItem("numbers", f"No images match {scope}.", own=True)])
         k = min(limit, n)
+        if sort_by is not None:
+            pages = (n + k - 1) // k
+            if page > pages:
+                return _fail(f"{n} images match {scope}, {pages} page{'s' if pages != 1 else ''} of {k}; "
+                             f"page {page} is past the end.")
+            eff_order = _effective_sort_order(sort_by, sort_order)
+            q = (
+                _apply_image_ordering(
+                    _apply_image_filters(select(Image.id), params), sort_by, eff_order, nulls_last=True,
+                )
+                .offset((page - 1) * k)
+                .limit(k)
+            )
+            ids = list((await db.scalars(q)).all())
+            return _Page(
+                total=n, pages=pages, ids=ids, order_note=f"ordered by {sort_by} ({eff_order})", unscored=unscored,
+            )
         if spec is not None and spec.content_group:
             pages = (n + k - 1) // k
             if page > pages:
@@ -1212,7 +1308,7 @@ async def _get_image(db: AsyncSession, ds: Dataset, args: GetImageArgs, ctx: Too
     else:
         items.append(ContextItem("numbers", "No caption.", own=True))
 
-    scores = [f"{c.removesuffix('_score').replace('_', ' ')} {getattr(img, c):.3g}"
+    scores = [f"{c.removesuffix('_score').replace('_', ' ')} {_fmt_score(getattr(img, c))}"
               for c in _SCORE_COLUMNS if getattr(img, c) is not None]
     if scores:
         model = f" (aesthetic model {img.aesthetic_model})" if img.aesthetic_model else ""
@@ -1304,6 +1400,8 @@ class ViewImagesArgs(_Args):
         default=None, min_length=1, max_length=TOOL_LOOP_LIMIT_MAX)
     filter_number: int | None = Field(default=None, ge=1, le=IMAGE_NUMBER_MAX)
     finding_id: str | None = Field(default=None, min_length=1, max_length=64)
+    sort_by: Literal[ANALYST_SORT_FIELDS] | None = None  # type: ignore[valid-type]
+    sort_order: Literal["asc", "desc"] | None = None
     limit: int | None = Field(default=None, ge=1, le=TOOL_LOOP_LIMIT_MAX)
     page: int = Field(default=1, ge=1, le=PAGES_MAX)
 
@@ -1312,6 +1410,10 @@ class ViewImagesArgs(_Args):
         given = [k for k in ("images", "filter_number", "finding_id") if getattr(self, k) is not None]
         if len(given) > 1:
             raise ValueError("give one of images, filter_number and finding_id, or none for the whole dataset")
+        if self.sort_order is not None and self.sort_by is None:
+            raise ValueError("sort_order requires sort_by")
+        if self.images is not None and self.sort_by is not None:
+            raise ValueError("sort_by applies to a filter, finding, or the whole dataset, not an explicit images list")
         cap = (info.context or {}).get("max_images", VIEW_PER_REPLY)
         if self.images is not None and len(self.images) > cap:
             raise ValueError(f"images: list should have at most {cap} item{'s' if cap != 1 else ''}")
@@ -1323,11 +1425,15 @@ class ViewImagesArgs(_Args):
 
 
 async def _view_images(db: AsyncSession, ds: Dataset, args: ViewImagesArgs, ctx: ToolCtx) -> Outcome:
-    """Images for the model to look at (batch F3, ruling 6; Decision 25 Step 4): the ones
-    it names by number, or a page of a fixed sample of a filter's, a finding's or the whole
-    dataset's. One call may use all images remaining in the reply's budget. The result names
-    each image; the pixels are `ImageItem`s, which `render_tool_result` lets through only
-    while every image gate is open, and the loop sends after the results."""
+    """Images for the model to look at (batch F3, ruling 6; Decision 25 Steps 4 & 14):
+    the ones it names by number, or a page of a filter's, a finding's or the whole
+    dataset's (stratified/rank-ordered by default, or sorted by `sort_by`/`sort_order`).
+    One call may use all images remaining in the reply's budget. The result names each
+    image; the pixels are `ImageItem`s, which `render_tool_result` lets through only while
+    every image gate is open, and the loop sends after the results."""
+    sort_refusal = _sort_privacy_refusal(args.sort_by, ctx.privacy)
+    if sort_refusal:
+        return _fail(sort_refusal)
     left = ctx.images_left
     max_imgs = ctx.max_images_per_reply
     if left <= 0:
@@ -1374,7 +1480,10 @@ async def _view_images(db: AsyncSession, ds: Dataset, args: ViewImagesArgs, ctx:
             spec = FilterSpec(**stored)
             scope = f"[[filter:{args.filter_number}]]"
         assert args.limit is not None
-        got = await _sample_page(db, ds, spec, scope, args.limit, args.page)
+        got = await _sample_page(
+            db, ds, spec, scope, args.limit, args.page,
+            sort_by=args.sort_by, sort_order=args.sort_order,
+        )
         if isinstance(got, Outcome):
             return got
         # The page is the page at `limit`, so a later call can ask for the next one; past
@@ -1385,7 +1494,7 @@ async def _view_images(db: AsyncSession, ds: Dataset, args: ViewImagesArgs, ctx:
         shown = [(numbers[i], i, names.get(i)) for i in got.ids[:left]]
         held_ns = []
         lead = (f"{got.total} images match {scope}; showing {len(shown)}, {got.order_note}."
-                f"{_paged(args.page, got.pages)}")
+                f"{_paged(args.page, got.pages)}{_unscored_note(args.sort_by, got.unscored, got.total)}")
         if len(got.ids) > left:
             if ctx.images_window_capped:
                 lead += f" This page has {len(got.ids)}, but only {left} more fit in the model's context window."
@@ -1407,6 +1516,262 @@ async def _view_images(db: AsyncSession, ds: Dataset, args: ViewImagesArgs, ctx:
                                  + f", {why_cap}.", own=True))
     items += [ImageItem(number=n, image_id=image_id) for n, image_id, _name in shown]
     return Outcome(items)
+
+
+# --- list_images ----------------------------------------------------------------------
+
+
+class ListImagesArgs(_Args):
+    filter_number: int | None = Field(default=None, ge=1, le=IMAGE_NUMBER_MAX)
+    finding_id: str | None = Field(default=None, min_length=1, max_length=64)
+    sort_by: Literal[ANALYST_SORT_FIELDS] | None = None  # type: ignore[valid-type]
+    sort_order: Literal["asc", "desc"] | None = None
+    limit: int = Field(default=LIST_IMAGES_DEFAULT, ge=1, le=LIST_IMAGES_MAX)
+    offset: int = Field(default=0, ge=0, le=LIST_OFFSET_MAX)
+
+    @model_validator(mode="after")
+    def _validate(self):
+        if self.filter_number is not None and self.finding_id is not None:
+            raise ValueError("give at most one of filter_number or finding_id")
+        if self.sort_order is not None and self.sort_by is None:
+            raise ValueError("sort_order requires sort_by")
+        return self
+
+
+def _format_list_sort_value(sort_by: str | None, val) -> str | None:
+    """Compact `numbers`-only display of the active `sort_by` value for one `list_images` row."""
+    if sort_by is None or sort_by in (
+        "filename", "width", "height", "video_order", "source_timestamp_ms", "source_shot_index",
+    ):
+        return None
+    if sort_by.endswith("_score"):
+        label = sort_by.removesuffix("_score").replace("_", " ")
+        return f"{label} {_fmt_score(val)}" if val is not None else f"{label} —"
+    if sort_by == "file_size_bytes":
+        return _size(val)
+    if sort_by == "caption_token_count":
+        return f"{int(val or 0)} tok"
+    if sort_by in ("created_at", "updated_at"):
+        return f"{val:%Y-%m-%d %H:%M}" if val is not None else "date unknown"
+    if sort_by == "sort_order":
+        return f"order {val}" if val is not None else "unpositioned"
+    if sort_by == "caption_match_logodds":
+        return f"match {val:.2f}" if val is not None else "unchecked"
+    return None
+
+
+async def _list_images(db: AsyncSession, ds: Dataset, args: ListImagesArgs, ctx: ToolCtx) -> Outcome:
+    """Compact, ordered, cap-aware image listing (Decision 25 Step 14).
+
+    Measures each candidate row against the exact character budget `render_tool_result`
+    uses, emits only the prefix that fits with `cut == 0`, numbers only the shown rows,
+    and returns `Next: offset=<offset + shown>` so paging never skips truncated images.
+    """
+    from fastapi import HTTPException
+    from sqlalchemy import literal_column
+
+    from backend.services import content_groups_service, image_set_service
+    from backend.services.image_filters import _apply_image_filters, _apply_image_ordering
+
+    sort_refusal = _sort_privacy_refusal(args.sort_by, ctx.privacy)
+    if sort_refusal:
+        return _fail(sort_refusal)
+
+    scope = "the whole dataset"
+    spec: FilterSpec | None = None
+    if args.finding_id is not None:
+        spec, scope, instead = await _finding_spec(db, ds, args.finding_id)
+        if instead is not None:
+            return instead
+    elif args.filter_number is not None:
+        stored, instead = await _load_stored_filter(db, ds.id, ctx.chat_id, args.filter_number, ctx.privacy)
+        if instead is not None:
+            return instead
+        assert stored is not None
+        spec = FilterSpec(**stored)
+        scope = f"[[filter:{args.filter_number}]]"
+
+    params, spec_values = await _filter_params(ds, spec)
+    if params is None:
+        return _fail(spec_values)
+    try:
+        if args.sort_by is not None and args.sort_by in _SCORE_COLUMNS:
+            cnt_row = (await db.execute(
+                _apply_image_filters(
+                    select(func.count(), func.count(getattr(Image, args.sort_by))).select_from(Image),
+                    params,
+                )
+            )).one()
+            total, scored = int(cnt_row[0] or 0), int(cnt_row[1] or 0)
+            unscored = total - scored
+        else:
+            total = int(await db.scalar(_apply_image_filters(select(func.count()).select_from(Image), params)) or 0)
+            unscored = 0
+        if not total:
+            return Outcome([ContextItem("numbers", f"No images match {scope}.", own=True)])
+        if args.offset >= total:
+            return _fail(
+                f"{total} image{'s' if total != 1 else ''} match {scope}; offset {args.offset} is past "
+                f"the end (valid offsets: 0–{total - 1})."
+            )
+
+        id_q = _apply_image_filters(select(Image.id), params)
+        if args.sort_by is not None:
+            eff_order = _effective_sort_order(args.sort_by, args.sort_order)
+            id_q = _apply_image_ordering(id_q, args.sort_by, eff_order, nulls_last=True)
+            order_note = f"ordered by {args.sort_by} ({eff_order})"
+        elif spec is not None and spec.content_group:
+            descending = spec.content_typical == "least"
+            rank_col = content_groups_service.rank_subquery(spec.content_group)
+            rowid_col = literal_column("images.rowid")
+            direction = rank_col.desc() if descending else rank_col.asc()
+            tie = rowid_col.desc() if descending else rowid_col.asc()
+            id_q = id_q.order_by(direction.nulls_last(), tie)
+            order_note = "ordered least typical first" if descending else "ordered most typical first"
+        elif spec is not None and spec.image_set:
+            rank_col = image_set_service.rank_subquery(spec.image_set, dataset_id=ds.id)
+            rowid_col = literal_column("images.rowid")
+            id_q = id_q.order_by(rank_col.asc().nulls_last(), rowid_col.asc())
+            order_note = "ordered by set rank"
+        elif spec is not None and spec.source_video_id:
+            id_q = _apply_image_ordering(id_q, "video_order", "asc")
+            order_note = "ordered by video_order (asc)"
+        else:
+            id_q = _apply_image_ordering(id_q, "created_at", "desc")
+            order_note = "ordered by created_at (desc)"
+
+        ids = list((await db.scalars(id_q.offset(args.offset).limit(args.limit))).all())
+    except HTTPException as exc:
+        return _fail(f"The filter was refused: {exc.detail}")
+
+    if not ids:
+        return _fail(
+            f"{total} image{'s' if total != 1 else ''} match {scope}; offset {args.offset} returned no rows."
+        )
+
+    # Fetch only lightweight metadata columns for the page's IDs (never deferred blobs,
+    # `generation_metadata`, or `caption_text`).
+    base_cols = [
+        Image.id,
+        Image.filename,
+        Image.width,
+        Image.height,
+        Image.source_timestamp_ms,
+        Image.source_shot_index,
+        Image.aesthetic_score,
+        Image.blur_score,
+        Image.scores_stale,
+    ]
+    base_names = {
+        "id", "filename", "width", "height", "source_timestamp_ms", "source_shot_index",
+        "aesthetic_score", "blur_score", "scores_stale",
+    }
+    extra_col_name = args.sort_by if (args.sort_by in _ALLOWED_SORT_FIELDS and args.sort_by not in base_names) else None
+    select_cols = [*base_cols, getattr(Image, extra_col_name)] if extra_col_name else base_cols
+    order_pos = {iid: idx for idx, iid in enumerate(ids)}
+    raw_rows = sorted(
+        (await db.execute(select(*select_cols).where(Image.id.in_(ids)))).all(),
+        key=lambda r: order_pos[r[0]],
+    )
+
+    # Peek exact ref numbers first so we measure true rendered line widths without writing
+    # `ChatRef` rows for any image that gets trimmed by the character cap.
+    peeked = await analyst_refs.peek_numbers(db, ctx.chat_id, [r[0] for r in raw_rows])
+    cap = ctx.max_chars or TOOL_RESULT_MAX_CHARS
+    total_budget = tool_result_budget("Result of list_images", ctx.max_chars)
+    unscored_note = _unscored_note(args.sort_by, unscored, total)
+
+    def _make_header(count: int, *, capped: bool) -> ContextItem:
+        start = args.offset + 1
+        end = args.offset + count
+        cap_note = f" (capped to fit the {cap:,}-char tool result limit)" if capped else ""
+        tail = (
+            f" Next: offset={args.offset + count}."
+            if args.offset + count < total
+            else " End of list."
+        )
+        return ContextItem(
+            "numbers",
+            f"Showing {start}–{end} of {total} image{'s' if total != 1 else ''} matching {scope}, "
+            f"{order_note}{cap_note}.{unscored_note}{tail}",
+            own=True,
+        )
+
+    candidates: list[tuple[str, ContextItem, int]] = []
+    for row in raw_rows:
+        iid, fname, width, height, ts_ms, shot_idx, aes, blur, scores_stale = row[:9]
+        if extra_col_name:
+            sort_val = row[9]
+        elif args.sort_by == "aesthetic_score":
+            sort_val = aes
+        elif args.sort_by == "blur_score":
+            sort_val = blur
+        else:
+            sort_val = None
+
+        bits: list[str] = [f"[[image:{peeked[iid]}]]"]
+        if width and height:
+            bits.append(f"{width}×{height}")
+        if ts_ms is not None or shot_idx is not None:
+            vparts: list[str] = []
+            if ts_ms is not None:
+                vparts.append(f"{ts_ms / 1000:.1f}s")
+            if shot_idx is not None:
+                vparts.append(f"shot {shot_idx}")
+            bits.append(" ".join(vparts))
+        sort_bit = _format_list_sort_value(args.sort_by, sort_val)
+        if sort_bit:
+            if scores_stale and args.sort_by in _SCORE_COLUMNS and sort_val is not None:
+                sort_bit += " (stale)"
+            bits.append(sort_bit)
+        elif args.sort_by is None:
+            showed_score = False
+            if aes is not None:
+                bits.append(f"aes {_fmt_score(aes)}")
+                showed_score = True
+            if blur is not None:
+                bits.append(f"blur {_fmt_score(blur)}")
+                showed_score = True
+            if scores_stale and showed_score:
+                bits.append("scores stale")
+
+        item = ContextItem(
+            "numbers",
+            " · ".join(bits),
+            own=True,
+            label=base_name(fname or ""),
+            label_category="file_names",
+        )
+        rendered, _, _ = format_tool_item(item, ctx.privacy)
+        assert rendered is not None
+        candidates.append((iid, item, len(rendered) + 1))
+
+    # Fit the longest prefix guaranteed not to be cut by `render_tool_result`.
+    kept_ids: list[str] = []
+    kept_items: list[ContextItem] = []
+    used_rows_chars = 0
+    total_candidates = len(candidates)
+    for idx, (iid, item, line_len) in enumerate(candidates, 1):
+        tentative_capped = idx < total_candidates
+        hdr_line, _, _ = format_tool_item(_make_header(idx, capped=tentative_capped), ctx.privacy)
+        assert hdr_line is not None
+        hdr_len = len(hdr_line) + 1
+        if hdr_len + used_rows_chars + line_len > total_budget:
+            break
+        kept_ids.append(iid)
+        kept_items.append(item)
+        used_rows_chars += line_len
+
+    if not kept_ids:
+        return _fail(
+            f"The remaining tool-result budget ({cap:,} chars) is too small to list an image; "
+            "retry with fewer parallel tool calls."
+        )
+
+    # Commit ref numbers ONLY for the shown prefix (exact match to `peek_numbers`).
+    await analyst_refs.number_images(db, ctx.chat_id, kept_ids)
+    header_item = _make_header(len(kept_ids), capped=len(kept_ids) < total_candidates)
+    return Outcome([header_item, *kept_items])
 
 
 # --- tag_stats ---------------------------------------------------------------------
@@ -2741,13 +3106,29 @@ _FILTER_SCHEMA = _object({
                                        "least typical 25% of that group."},
 })
 
+_SORT_BY_SCHEMA = {
+    "type": "string",
+    "enum": list(ANALYST_SORT_FIELDS),
+    "description": "Optional sort field (e.g. video_order for chronological video frames, blur_score, "
+                   "aesthetic_score, filename, created_at). Sorting by filename requires File names on.",
+}
+_SORT_ORDER_SCHEMA = {
+    "type": "string",
+    "enum": ["asc", "desc"],
+    "description": "Sort direction (requires sort_by). Defaults to asc for video_order, filename, "
+                   "source_timestamp_ms, source_shot_index, and caption_match_logodds; "
+                   "desc for scores, dates, sizes, and counts. Custom order (sort_order) is always asc.",
+}
+
+
 def _view_images_description(max_images: int) -> str:
     return (
         f"Look at images: up to {max_images} in one reply (one call may ask for up to {max_images}). "
         "Name them by number (images), or give a filter's number (filter_number) or a finding's id "
-        "(finding_id) for a sample of its images (ordered by typicality for content-group filters); "
-        "with none, a sample of the whole dataset. The images follow the result in the next message. "
-        "A sample is the same on every call; a later page with the same limit shows others."
+        "(finding_id) for images from that scope (with none, the whole dataset). Pass sort_by (and "
+        "optional sort_order) to view in sorted order — e.g. sort_by='video_order' for chronological "
+        "video frames; omit sort_by for a fixed sample (or rank order on content groups/sets). "
+        "The images follow the result in the next message."
     )
 
 
@@ -2760,9 +3141,11 @@ def _view_images_parameters(max_images: int) -> dict:
         "filter_number": {"type": "integer", "minimum": 1, "maximum": IMAGE_NUMBER_MAX,
                           "description": "A filter's number, as in [[filter:N]] from this chat."},
         "finding_id": {"type": "string", "maxLength": 64, "description": "A finding's id, as in [[finding:id]]."},
+        "sort_by": _SORT_BY_SCHEMA,
+        "sort_order": _SORT_ORDER_SCHEMA,
         "limit": {**_LIMIT, "maximum": max_images,
-                  "description": f"How many in a sample (default {default_limit}, max {max_images})."},
-        "page": {**_LIMIT, "maximum": PAGES_MAX, "description": "Which page of a sample (default 1)."},
+                  "description": f"How many in a page (default {default_limit}, max {max_images})."},
+        "page": {**_LIMIT, "maximum": PAGES_MAX, "description": "Which page (default 1)."},
     })
 
 
@@ -2840,6 +3223,29 @@ TOOLS: dict[str, Tool] = {t.name: t for t in (
         description=_view_images_description(VIEW_PER_REPLY),
         parameters=_view_images_parameters(VIEW_PER_REPLY),
         args=ViewImagesArgs, needs=frozenset({"numbers", "images"}), handler=_view_images, vision=True,
+    ),
+    Tool(
+        name="list_images",
+        description="Compact, ordered listing of images (number, filename if shared, size, video time/shot, "
+                    "and sort value) for a filter or set (filter_number), a finding (finding_id), or the "
+                    "whole dataset. Defaults to set/group rank, video_order for video filters, or created_at "
+                    "desc; pass sort_by (e.g. video_order, blur_score, aesthetic_score, filename) and "
+                    "optional sort_order to choose the order. Uses 0-based offset paging adjusted to fit the "
+                    "result size cap: pass the returned Next offset to continue without skipping any image.",
+        parameters=_object({
+            "filter_number": {"type": "integer", "minimum": 1, "maximum": IMAGE_NUMBER_MAX,
+                              "description": "A filter or set number from this chat, as in [[filter:N]]."},
+            "finding_id": {"type": "string", "maxLength": 64,
+                           "description": "A finding's id, as in [[finding:id]]."},
+            "sort_by": _SORT_BY_SCHEMA,
+            "sort_order": _SORT_ORDER_SCHEMA,
+            "limit": {**_LIMIT, "maximum": LIST_IMAGES_MAX,
+                      "description": f"Max images to list per call (default {LIST_IMAGES_DEFAULT}, max {LIST_IMAGES_MAX}); "
+                                     "fewer may be returned to fit the tool-result character cap."},
+            "offset": {"type": "integer", "minimum": 0, "maximum": LIST_OFFSET_MAX,
+                       "description": "0-based starting offset (default 0). Pass the returned Next offset to continue."},
+        }),
+        args=ListImagesArgs, needs=frozenset({"numbers"}), handler=_list_images,
     ),
     Tool(
         name="tag_stats",
@@ -3093,7 +3499,8 @@ def _validation_message(exc: ValidationError, *, tool_name: str | None = None) -
     parts = []
     misplaced_count_key = False
     misplaced_filter_number = False
-    inline_sample_filter = False
+    inline_filter_tool: str | None = None
+    sample_sort_hint = False
     for err in exc.errors(include_input=False, include_url=False)[:5]:
         loc = err.get("loc") or ()
         where = ".".join(str(p) for p in loc) or "arguments"
@@ -3103,8 +3510,12 @@ def _validation_message(exc: ValidationError, *, tool_name: str | None = None) -
                 key = str(loc[0])
                 if tool_name == "count_images" and key in ToolFilter.model_fields:
                     misplaced_count_key = True
-                elif tool_name == "sample_captions" and (key == "filter" or key in ToolFilter.model_fields):
-                    inline_sample_filter = True
+                elif tool_name in ("sample_captions", "list_images", "view_images") and (
+                    key == "filter" or key in ToolFilter.model_fields
+                ):
+                    inline_filter_tool = tool_name
+                elif tool_name == "sample_captions" and key in ("sort_by", "sort_order"):
+                    sample_sort_hint = True
             elif tool_name == "count_images" and tuple(str(p) for p in loc) == ("filter", "filter_number"):
                 misplaced_filter_number = True
     msg = "; ".join(parts)
@@ -3112,11 +3523,18 @@ def _validation_message(exc: ValidationError, *, tool_name: str | None = None) -
         msg += '. Put filter fields inside the "filter" object (e.g. {"filter": {...}}).'
     if misplaced_filter_number:
         msg += '. Put "filter_number" at the top level alongside "filter", not inside "filter".'
-    if inline_sample_filter:
+    if inline_filter_tool:
+        takes = (
+            "images, finding_id, or filter_number"
+            if inline_filter_tool == "view_images"
+            else "finding_id or filter_number"
+        )
         msg += (
-            ". sample_captions takes finding_id or filter_number (not an inline filter). "
+            f". {inline_filter_tool} takes {takes} (not an inline filter). "
             "Call count_images(filter={...}) first, then pass its filter_number."
         )
+    if sample_sort_hint:
+        msg += ". sample_captions does not take sort_by/sort_order; use list_images or view_images for ordered browsing."
     return msg
 
 
@@ -3174,7 +3592,8 @@ async def run_tool(
         outcome = await tool.handler(
             db, ds, args,
             ToolCtx(privacy=privacy, chat_id=chat_id, images_left=images_left,
-                    images_window_capped=images_window_capped, max_images_per_reply=max_images),
+                    images_window_capped=images_window_capped, max_images_per_reply=max_images,
+                    max_chars=max_chars),
         )
     except Exception:  # noqa: BLE001 — the model gets an error, the log gets the detail
         logger.error("Analyst tool %s failed for dataset %s", name, ds.id, exc_info=True)

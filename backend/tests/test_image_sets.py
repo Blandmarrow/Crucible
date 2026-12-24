@@ -630,6 +630,7 @@ def test_image_set_256_privacy_matrix(tmp_path):
                     for tool_name, payload, need_set1 in (
                         ("count_images", {"filter_number": f1, "filter": {"captioned": True}}, True),
                         ("sample_captions", {"filter_number": f1}, True),
+                        ("list_images", {"filter_number": f1}, True),
                         ("count_images", {"filter_number": f2, "filter": {"captioned": True}}, False),
                     ):
                         out = await analyst_tools.run_tool(
@@ -741,6 +742,68 @@ def test_cross_chat_example_numbers_and_deep_nested_sets(tmp_path):
                 assert "deleted" not in text, (depth, text)
                 assert "deleted" not in f_latest["label"], (depth, f_latest["label"])
                 assert "deleted" not in info["label"], (depth, info["label"])
+
+    run(scenario())
+
+
+def test_list_images_on_fixed_set_rank_override_and_stale(tmp_path):
+    """Decision 25 Step 14: `list_images` on a fixed `ChatImageSet` defaults to set rank
+    order, allows overriding with `sort_by`, and refuses a deleted set cleanly."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("list-set")
+            ids = {}
+            for name, blur in (("a.png", 100.0), ("b.png", 300.0), ("c.png", 200.0)):
+                row = await upload_image(env, ds["id"], name, png_bytes((10, 20, 30)))
+                ids[name] = row["id"]
+            async with env.Session() as db:
+                for name, blur in (("a.png", 100.0), ("b.png", 300.0), ("c.png", 200.0)):
+                    (await db.get(Image, ids[name])).blur_score = blur
+                chat = Chat(dataset_id=ds["id"], title="list-set")
+                db.add(chat)
+                await db.flush()
+                # Set rank order: c (0), a (1), b (2)
+                img_set = await image_set_service.create_set(
+                    db, chat_id=chat.id, dataset_id=ds["id"], kind="make_set",
+                    recipe={"all_of_specs": []}, privacy_categories=["numbers"],
+                    members=[
+                        (ids["c.png"], None, None, 0.9, 0),
+                        (ids["a.png"], None, None, 0.5, 1),
+                        (ids["b.png"], None, None, 0.2, 2),
+                    ],
+                )
+                fnum = await analyst_refs.number_filter(db, chat.id, {"image_set": img_set.id})
+                await db.commit()
+                chat_id, set_id = chat.id, img_set.id
+
+            async with env.Session() as db:
+                ds_row = await db.get(backend.models.Dataset, ds["id"])
+                out_rank = await analyst_tools.run_tool(
+                    db, ds_row, "list_images", json.dumps({"filter_number": fnum}),
+                    ALL_ON, 6_000, chat_id=chat_id,
+                )
+                assert not out_rank.error and "ordered by set rank" in out_rank.text, out_rank.text
+                pos = [out_rank.text.index(f) for f in ("c.png", "a.png", "b.png")]
+                assert pos == sorted(pos), out_rank.text
+
+                out_blur = await analyst_tools.run_tool(
+                    db, ds_row, "list_images",
+                    json.dumps({"filter_number": fnum, "sort_by": "blur_score"}),
+                    ALL_ON, 6_000, chat_id=chat_id,
+                )
+                assert not out_blur.error and "ordered by blur_score (desc)" in out_blur.text, out_blur.text
+                pos_b = [out_blur.text.index(f) for f in ("b.png", "c.png", "a.png")]
+                assert pos_b == sorted(pos_b), out_blur.text
+
+                # Deleting the set makes `list_images` refuse cleanly.
+                set_row = await db.get(backend.models.ChatImageSet, set_id)
+                await db.delete(set_row)
+                await db.commit()
+                out_stale = await analyst_tools.run_tool(
+                    db, ds_row, "list_images", json.dumps({"filter_number": fnum}),
+                    ALL_ON, 6_000, chat_id=chat_id,
+                )
+                assert out_stale.error and "no longer available" in out_stale.text, out_stale.text
 
     run(scenario())
 

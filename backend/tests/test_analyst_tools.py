@@ -943,9 +943,16 @@ def test_an_action_called_as_a_tool_is_told_how_to_write_it(tmp_path):
                 dataset = await db.get(Dataset, ds["id"])
                 out = await run_tool(db, dataset, "look_for", "{}", _privacy({"numbers"}), chat_id="c")
                 assert "look_for is an action, not a tool" in out.text and "crucible-actions block" in out.text
+                # `recaption` uses its own fenced block, never `crucible-actions` (Bug 6).
+                out_recap = await run_tool(db, dataset, "recaption", "{}", _privacy({"numbers"}), chat_id="c")
+                assert "recaption is an action, not a tool" in out_recap.text
+                assert "crucible-recaption block" in out_recap.text
+                assert "crucible-actions" not in out_recap.text
                 # Without the numbers, no action is offered: the plain answer.
                 out = await run_tool(db, dataset, "look_for", "{}", _privacy({"captions"}), chat_id="c")
                 assert "There is no tool called 'look_for'" in out.text
+                out_recap_off = await run_tool(db, dataset, "recaption", "{}", _privacy({"captions"}), chat_id="c")
+                assert "There is no tool called 'recaption'" in out_recap_off.text
 
     run(scenario())
 

@@ -1,7 +1,15 @@
 import { useEffect, useId, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import toast from "react-hot-toast";
-import { actionPreviewKey, chatKey, chatsApi, type Action, type ActionChoice, type ActionPreview } from "../../api/chats";
+import {
+  actionContinuePreviewKey,
+  actionPreviewKey,
+  chatKey,
+  chatsApi,
+  type Action,
+  type ActionChoice,
+  type ActionPreview,
+} from "../../api/chats";
 import { contentGroupKeys } from "../../api/contentGroups";
 import type { FilterSpec } from "../../api/health";
 import { imagesApi } from "../../api/images";
@@ -164,7 +172,7 @@ function ActionCard({ chatId, datasetId, action: a, onShowImages, onEditContentG
 
       {a.status === "running" && <RunningLine chatId={chatId} jobId={a.job_id} snapshot={a.snapshot !== false} />}
       {(a.status === "done" || a.status === "partial" || a.status === "failed" || a.status === "stale" || a.status === "undone") && (
-        <Outcome datasetId={datasetId} action={a} />
+        <Outcome chatId={chatId} datasetId={datasetId} action={a} />
       )}
 
       <div style={{ display: "flex", gap: 6, alignItems: "center", justifyContent: "flex-end", flexWrap: "wrap" }}>
@@ -173,6 +181,8 @@ function ActionCard({ chatId, datasetId, action: a, onShowImages, onEditContentG
           const off = busy || !preview || preview.refusals.length > 0 || !choiceComplete(preview.choices, picked)
             || plans.length === 0;
           const verb = preview && typeof preview.detail.verb === "string" ? preview.detail.verb : "run";
+          const replacing = Boolean(preview?.snapshot_asks_always)
+            || (!!preview?.snapshot_key && pickedValue(preview, picked) === preview.snapshot_asks);
           // Two plans: the card asks, with no default (decision 21's batch D amendment, ruling 7).
           return plans.length === 2 ? (
             <>
@@ -188,8 +198,7 @@ function ActionCard({ chatId, datasetId, action: a, onShowImages, onEditContentG
           ) : (
             <button className="btn sm primary" aria-describedby={titleId} disabled={off}
               onClick={() => preview && confirm.mutate({ p: preview, snapshot: plans[0] })}>
-              {preview?.snapshot_key && plans[0] === false && pickedValue(preview, picked) === preview.snapshot_asks
-                ? `${capitalize(verb)} without a snapshot` : "Confirm"}
+              {plans[0] === false && replacing ? `${capitalize(verb)} without a snapshot` : "Confirm"}
             </button>
           );
         })()}
@@ -236,6 +245,7 @@ function PendingBody({ preview: p, picked, onPick }: {
   // What the action does, in the server's words (where a reject goes, that files are
   // deleted, frames of one video): shown as they are, so the card needs no case per action.
   const notes = Array.isArray(p.detail.notes) ? (p.detail.notes as unknown[]).filter((n): n is string => typeof n === "string") : [];
+  const recaptionPrompt = typeof p.detail.prompt === "string" && p.detail.prompt.trim() ? p.detail.prompt : null;
   return (
     <>
       <Thumbnails preview={p} />
@@ -243,6 +253,29 @@ function PendingBody({ preview: p, picked, onPick }: {
         <div style={{ color: "var(--fg-mute)" }} data-testid="action-checks">
           Runs the {joinWords(checks.map(checkWord))} check{checks.length === 1 ? "" : "s"}; each loads a model.
           {checks.includes("technical") && " A technical score also re-checks duplicates across the whole dataset."}
+        </div>
+      )}
+      {recaptionPrompt && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+          <span style={{ color: "var(--fg-mute)" }}>Prompt</span>
+          <pre
+            data-testid="action-recaption-prompt"
+            style={{
+              margin: 0,
+              padding: "6px 8px",
+              fontSize: 12,
+              fontFamily: "inherit",
+              whiteSpace: "pre-wrap",
+              wordBreak: "break-word",
+              background: "var(--surface-2)",
+              border: "1px solid var(--line)",
+              borderRadius: "var(--r-sm)",
+              maxHeight: 160,
+              overflowY: "auto",
+            }}
+          >
+            {recaptionPrompt}
+          </pre>
         </div>
       )}
       {notes.map((n, i) => (
@@ -377,6 +410,9 @@ function Examples({ detail }: { detail: Record<string, unknown> }) {
 /** The snapshot plans Confirm may send for the choice picked now: one, or two when the
  *  card asks; none when the one plan is a snapshot and versioning is off. */
 function snapshotPlans(p: ActionPreview, picked: Record<string, string>): boolean[] {
+  if (p.snapshot_options && p.snapshot_options.length > 0) {
+    return p.snapshot_options.length === 1 && p.snapshot_options[0] && p.snapshot_refusal ? [] : p.snapshot_options;
+  }
   if (!p.snapshot_key || !p.snapshot_plans) return [p.snapshot];
   const value = pickedValue(p, picked);
   const plans = (value && p.snapshot_plans[value]) || [p.snapshot];
@@ -393,7 +429,8 @@ const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 /** What the card says about the snapshot, for the choice picked now. */
 function SnapshotPlan({ preview: p, picked }: { preview: ActionPreview; picked: Record<string, string> }) {
   const plans = snapshotPlans(p, picked);
-  const replacing = !!p.snapshot_key && pickedValue(p, picked) === p.snapshot_asks;
+  const replacing = Boolean(p.snapshot_asks_always)
+    || (!!p.snapshot_key && pickedValue(p, picked) === p.snapshot_asks);
   let words: string;
   let warn = false;
   if (plans.length === 0) {
@@ -479,9 +516,15 @@ function RunningLine({ chatId, jobId, snapshot }: { chatId: string; jobId: strin
 }
 
 /** How a confirmed action ended: its snapshot, then what it handed on, or why it failed. */
-function Outcome({ datasetId, action: a }: { datasetId: string; action: Action }) {
+function Outcome({ chatId, datasetId, action: a }: { chatId: string; datasetId: string; action: Action }) {
   const scoreJobId = typeof a.result?.score_job_id === "string" ? a.result.score_job_id : null;
   const captionJobId = typeof a.result?.caption_job_id === "string" ? a.result.caption_job_id : null;
+  const restJobId = typeof a.result?.rest_job_id === "string" ? a.result.rest_job_id : null;
+  const trialVersionId = typeof a.result?.trial_version_id === "string" ? a.result.trial_version_id : null;
+  const trialSnapshot = typeof a.result?.trial_snapshot === "boolean" ? a.result.trial_snapshot : null;
+  const restError = typeof a.result?.rest_error === "string" && a.result.rest_error ? a.result.rest_error : null;
+  const isRecaptionTrial = a.action === "recaption" && a.result?.trial === true;
+  const hasRest = isRecaptionTrial && !!restJobId;
   const checkJobId = typeof a.result?.check_job_id === "string" ? a.result.check_job_id : null;
   const upscaleJobId = typeof a.result?.upscale_job_id === "string" ? a.result.upscale_job_id : null;
   const lookForRunId = typeof a.result?.look_for_run_id === "string" ? a.result.look_for_run_id : null;
@@ -490,17 +533,78 @@ function Outcome({ datasetId, action: a }: { datasetId: string; action: Action }
   const summary = typeof a.result?.summary === "string" ? a.result.summary : null;
   return (
     <>
-      {a.version_id && <SnapshotLine datasetId={datasetId} versionId={a.version_id} />}
+      {hasRest ? (
+        <>
+          {trialVersionId && (
+            <SnapshotLine
+              datasetId={datasetId}
+              versionId={trialVersionId}
+              prefix="Trial snapshot taken"
+              suffix="Restore it to undo the trial and the rest."
+            />
+          )}
+          {a.version_id && a.version_id !== trialVersionId && (
+            <SnapshotLine
+              datasetId={datasetId}
+              versionId={a.version_id}
+              prefix="Snapshot before the rest"
+              suffix={
+                trialSnapshot === false
+                  ? "Restore it to undo only the remaining images (not the trial)."
+                  : "Restore it to undo only the remaining images."
+              }
+            />
+          )}
+          {trialSnapshot === false && a.snapshot === false && !trialVersionId && !a.version_id ? (
+            <div style={{ color: "var(--fg-mute)" }} data-testid="action-no-snapshot">
+              No snapshot was taken for the trial or the remaining images.
+            </div>
+          ) : trialSnapshot === false && !trialVersionId ? (
+            <div style={{ color: "var(--fg-mute)" }} data-testid="action-no-snapshot">
+              No snapshot was taken before the trial.
+            </div>
+          ) : a.snapshot === false && !a.version_id ? (
+            <div style={{ color: "var(--fg-mute)" }} data-testid="action-no-snapshot">
+              No separate snapshot was taken before the remaining images.
+            </div>
+          ) : null}
+        </>
+      ) : (
+        <>
+          {trialVersionId && trialVersionId !== a.version_id && (
+            <SnapshotLine datasetId={datasetId} versionId={trialVersionId} prefix="Trial snapshot taken" />
+          )}
+          {a.version_id && <SnapshotLine datasetId={datasetId} versionId={a.version_id} />}
+          {a.snapshot === false && a.changes_images && a.status !== "stale" && !a.undoable && a.status !== "undone" && (
+            <div style={{ color: "var(--fg-mute)" }} data-testid="action-no-snapshot">
+              {isRecaptionTrial
+                ? "No snapshot was taken before the trial."
+                : "No snapshot was taken (turned off in Settings → Analyst)."}
+            </div>
+          )}
+        </>
+      )}
       {a.status === "undone" && typeof a.result?.undo_summary === "string" && (
         <div role="status" style={{ color: "var(--fg-mute)" }} data-testid="action-undone">{a.result.undo_summary}</div>
       )}
-      {a.snapshot === false && a.changes_images && a.status !== "stale" && !a.undoable && a.status !== "undone" && (
-        <div style={{ color: "var(--fg-mute)" }} data-testid="action-no-snapshot">
-          No snapshot was taken (turned off in Settings → Analyst).
+      {a.status === "done" && scoreJobId && <HandedOnJobLine jobId={scoreJobId} words={SCORING} />}
+      {!isRecaptionTrial && a.status === "done" && captionJobId && (
+        <HandedOnJobLine jobId={captionJobId} words={CAPTIONING} />
+      )}
+      {isRecaptionTrial && (a.status === "done" || a.status === "failed") && captionJobId && (
+        <HandedOnJobLine jobId={captionJobId} words={TRIAL_CAPTIONING} />
+      )}
+      {isRecaptionTrial && a.status === "done" && restJobId && (
+        <HandedOnJobLine jobId={restJobId} words={REST_CAPTIONING} />
+      )}
+      {isRecaptionTrial && a.status === "done" && !restJobId && restError && (
+        <div role="status" style={{ color: "var(--bad)" }} data-testid="recaption-rest-error">
+          {restError}
         </div>
       )}
-      {a.status === "done" && scoreJobId && <HandedOnJobLine jobId={scoreJobId} words={SCORING} />}
-      {a.status === "done" && captionJobId && <HandedOnJobLine jobId={captionJobId} words={CAPTIONING} />}
+      {isRecaptionTrial && a.status === "done" && !restJobId && captionJobId && (
+        <RecaptionTrialFollowup chatId={chatId} actionId={a.id} trialJobId={captionJobId} />
+      )}
       {a.status === "done" && checkJobId && <HandedOnJobLine jobId={checkJobId} words={CHECKING} />}
       {a.status === "done" && upscaleJobId && <HandedOnJobLine jobId={upscaleJobId} words={UPSCALING} />}
       {a.status === "done" && lookForRunId && (
@@ -519,7 +623,12 @@ function Outcome({ datasetId, action: a }: { datasetId: string; action: Action }
 }
 
 /** The snapshot the action took first, with the way to it: a restore is the undo. */
-function SnapshotLine({ datasetId, versionId }: { datasetId: string; versionId: string }) {
+function SnapshotLine({ datasetId, versionId, prefix = "Snapshot taken", suffix = "Restore it to undo." }: {
+  datasetId: string;
+  versionId: string;
+  prefix?: string;
+  suffix?: string;
+}) {
   // Beside the chat, never over it: see `useFindingActions`.
   const openBeside = useOpenBeside();
   const { data: version, error } = useQuery({
@@ -534,7 +643,7 @@ function SnapshotLine({ datasetId, versionId }: { datasetId: string; versionId: 
       <span style={{ flex: 1, minWidth: 0 }}>
         {deleted
           ? "Its snapshot was deleted."
-          : `Snapshot taken${version ? `: ${version.name || new Date(version.created_at).toLocaleString()}` : ""}. Restore it to undo.`}
+          : `${prefix}${version ? `: ${version.name || new Date(version.created_at).toLocaleString()}` : ""}. ${suffix}`}
       </span>
       {!deleted && (
         <button className="btn sm ghost" onClick={() => openBeside(`/datasets/${datasetId}/versions`, { page: "versions", datasetId }, { split: true })}>
@@ -572,6 +681,16 @@ const CAPTIONING: JobWords = {
   stopped: "Captioning was stopped. Captions already written are kept.", testId: "action-caption-job",
 };
 
+const TRIAL_CAPTIONING: JobWords = {
+  noun: "trial captioning job", doing: "Trial captioning", finished: "Trial captioning finished.",
+  stopped: "Trial captioning was stopped. Captions already written are kept.", testId: "action-caption-job",
+};
+
+const REST_CAPTIONING: JobWords = {
+  noun: "remaining captioning job", doing: "Captioning the rest", finished: "Remaining captions finished.",
+  stopped: "Remaining captioning was stopped. Captions already written are kept.", testId: "action-recaption-rest-job",
+};
+
 const CHECKING: JobWords = {
   noun: "caption check", doing: "Checking captions", finished: "Check finished.",
   stopped: "The check was stopped. Verdicts already written are kept.", testId: "action-check-job",
@@ -605,6 +724,186 @@ const LOOKING: JobWords = {
     return { text: `${Number.isFinite(yes) ? yes : 0} of ${asked} answered yes.`, warn: false };
   },
 };
+
+/** Follow-up on a completed `recaption` 5-image trial: displays the 5 written captions
+ *  right on the card so the user can judge the prompt, then offers Run the rest with
+ *  the same snapshot and provider-warning safeguards as Confirm. */
+function RecaptionTrialFollowup({ chatId, actionId, trialJobId }: {
+  chatId: string;
+  actionId: number;
+  trialJobId: string;
+}) {
+  const qc = useQueryClient();
+  const live = useJobStore((s) => s.activeJobs.get(trialJobId));
+  const { data: job, error: jobErr } = useQuery({
+    queryKey: ["job", trialJobId],
+    queryFn: () => jobsApi.get(trialJobId),
+    retry: false,
+  });
+  const trialEnded =
+    (!!job && TERMINAL_JOB_STATUSES.has(job.status))
+    || (!!live && TERMINAL_JOB_STATUSES.has(live.status))
+    || httpStatus(jobErr) === 404;
+
+  const { data: preview, error: previewErr } = useQuery({
+    queryKey: actionContinuePreviewKey(chatId, actionId),
+    queryFn: () => chatsApi.actionContinuePreview(chatId, actionId),
+    enabled: trialEnded,
+    retry: false,
+  });
+
+  const cont = useMutation({
+    mutationFn: ({ snapshot }: { snapshot: boolean }) =>
+      chatsApi.continueAction(chatId, actionId, {
+        expected_count: preview!.remaining_count,
+        detail: preview!.detail,
+        snapshot,
+      }),
+    onSettled: () => Promise.all([
+      qc.invalidateQueries({ queryKey: chatKey(chatId) }),
+      qc.invalidateQueries({ queryKey: actionContinuePreviewKey(chatId, actionId) }),
+    ]),
+    onError: (err) => toast.error(apiErrorDetail(err, "Could not start the remaining captions")),
+  });
+
+  if (!trialEnded) return null;
+  if (previewErr) {
+    return (
+      <div style={{ color: "var(--warn)", fontSize: 12 }}>
+        {apiErrorDetail(previewErr, "Could not inspect the trial results.")}
+      </div>
+    );
+  }
+  if (!preview) {
+    return <div style={{ color: "var(--fg-mute)", fontSize: 12 }}>Loading trial results…</div>;
+  }
+
+  const plans = preview.snapshot_options.length === 1 && preview.snapshot_options[0] && preview.snapshot_refusal
+    ? []
+    : preview.snapshot_options;
+  const off = cont.isPending || preview.refusals.length > 0 || preview.remaining_count <= 0 || plans.length === 0;
+
+  let snapText: string;
+  let snapWarn = false;
+  if (plans.length === 0) {
+    snapText = preview.snapshot_refusal ?? "Versioning is off.";
+    snapWarn = true;
+  } else if (plans.length === 2) {
+    snapText = "Take a snapshot before running the rest? Without one, the remaining captions cannot be restored separately.";
+  } else if (plans[0]) {
+    snapText = "A snapshot is taken before running the rest, so you can restore what it changes.";
+  } else if (preview.versioning_mode === "off") {
+    snapText = "No snapshot can be taken with versioning off, so the remaining previous captions cannot be recovered.";
+    snapWarn = true;
+  } else {
+    snapText = "No snapshot will be taken before running the rest (disabled in Settings → Analyst).";
+  }
+
+  const captionedCount = preview.trial_samples.filter((s) => s.captioned !== false).length;
+  const failedCount = preview.trial_samples.length - captionedCount;
+
+  return (
+    <div
+      data-testid="recaption-trial-followup"
+      style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 2, paddingTop: 6, borderTop: "1px solid var(--line)" }}
+    >
+      {preview.trial_samples.length > 0 && captionedCount === 0 && (
+        <div style={{ color: "var(--warn)", fontSize: 12 }} data-testid="recaption-trial-none">
+          None of the {preview.trial_samples.length} trial {preview.trial_samples.length === 1 ? "image" : "images"} received a new caption.
+          {preview.remaining_count > 0 && ` Run the rest will include all ${preview.remaining_count} matching ${preview.remaining_count === 1 ? "image" : "images"}.`}
+        </div>
+      )}
+
+      {preview.trial_samples.length > 0 && captionedCount > 0 && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+          <span style={{ color: "var(--fg-mute)", fontSize: 11.5 }}>
+            {failedCount > 0
+              ? `Trial results (${captionedCount} of ${preview.trial_samples.length} captioned; ${failedCount} failed and will be included in Run the rest):`
+              : `Trial results (${preview.trial_samples.length} ${preview.trial_samples.length === 1 ? "image" : "images"}):`}
+          </span>
+          <div style={{ display: "flex", flexDirection: "column", gap: 4, maxHeight: 220, overflowY: "auto" }}>
+            {preview.trial_samples.map((s) => (
+              <div
+                key={s.id}
+                data-testid="recaption-trial-sample"
+                style={{ display: "flex", gap: 8, alignItems: "flex-start", padding: "4px 6px", borderRadius: "var(--r-sm)", background: "var(--surface-2)" }}
+              >
+                <img
+                  src={imagesApi.thumbnailUrl(s.id)}
+                  alt=""
+                  loading="lazy"
+                  style={{ width: 40, height: 40, objectFit: "cover", borderRadius: "var(--r-sm)", flexShrink: 0 }}
+                />
+                <div style={{ flex: 1, minWidth: 0, fontSize: 12, wordBreak: "break-word" }}>
+                  <div style={{ fontSize: 11, color: "var(--fg-mute)" }}>{s.filename}</div>
+                  <div>
+                    {s.captioned === false
+                      ? <em style={{ color: "var(--warn)" }}>No new caption — will be included in Run the rest.</em>
+                      : (s.caption_text || <em style={{ color: "var(--fg-mute)" }}>(no caption)</em>)}
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {preview.model_warning && (
+        <div style={{ fontSize: 11.5, color: "var(--warn)" }} data-testid="recaption-continue-warning">
+          {preview.model_warning}
+        </div>
+      )}
+
+      {preview.remaining_count > 0 && (
+        <div style={{ fontSize: 11.5, color: snapWarn ? "var(--warn)" : "var(--fg-mute)" }} data-testid="recaption-continue-snapshot-plan">
+          {snapText}
+        </div>
+      )}
+
+      {preview.refusals.map((r) => (
+        <div key={r} style={{ color: "var(--warn)", fontSize: 12 }} data-testid="recaption-continue-refusal">{r}</div>
+      ))}
+
+      {preview.remaining_count > 0 && (
+        <div style={{ display: "flex", gap: 6, justifyContent: "flex-end", flexWrap: "wrap" }}>
+          {plans.length === 2 ? (
+            <>
+              <button
+                className="btn sm primary"
+                disabled={off}
+                data-testid="action-recaption-continue-snapshot"
+                onClick={() => cont.mutate({ snapshot: true })}
+              >
+                {cont.isPending ? "Starting…" : `Snapshot, then run the rest (${preview.remaining_count})`}
+              </button>
+              <button
+                className="btn sm primary"
+                disabled={off}
+                data-testid="action-recaption-continue-no-snapshot"
+                onClick={() => cont.mutate({ snapshot: false })}
+              >
+                {cont.isPending ? "Starting…" : "Run the rest without a snapshot"}
+              </button>
+            </>
+          ) : (
+            <button
+              className="btn sm primary"
+              disabled={off}
+              data-testid="action-recaption-continue"
+              onClick={() => cont.mutate({ snapshot: plans[0] ?? false })}
+            >
+              {cont.isPending
+                ? "Starting…"
+                : plans[0] === false
+                  ? `Run the rest without a snapshot (${preview.remaining_count})`
+                  : `Run the rest (${preview.remaining_count})`}
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
 
 /** A look-for run the action started (batch G2c): its newest job, its counts, and the two
  *  things to do next, as the gallery's dialog offers them. The run's own query, under

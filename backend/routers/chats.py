@@ -14,6 +14,7 @@ from backend.database import get_db
 from backend.models import Chat, ChatAction, ChatMessage, ChatProposal, Dataset, OpenAIProvider
 from backend.schemas.chat import (
     ActionConfirm,
+    ActionContinue,
     ActionOut,
     ActionPreviewOut,
     ChatCreate,
@@ -27,6 +28,7 @@ from backend.schemas.chat import (
     PreviewOut,
     PreviewRequest,
     ProposalOut,
+    RecaptionContinuePreviewOut,
     SendRequest,
 )
 from backend.services import (
@@ -300,6 +302,23 @@ async def confirm_action(chat_id: str, action_id: int, body: ActionConfirm, db: 
     chat = await _get_chat(db, chat_id)
     a = await _get_action(db, chat, action_id)
     return ActionOut.model_validate(await analyst_actions.confirm(db, chat, a, body))
+
+
+@router.get("/chats/{chat_id}/actions/{action_id}/continue-preview", response_model=RecaptionContinuePreviewOut)
+async def continue_action_preview(chat_id: str, action_id: int, db: AsyncSession = Depends(get_db)):
+    """Inspect a completed `recaption` 5-image trial's captions and preview running the
+    remaining images in scope. Read-only."""
+    chat = await _get_chat(db, chat_id)
+    a = await _get_action(db, chat, action_id)
+    return RecaptionContinuePreviewOut(**await analyst_actions.continue_recaption_preview(db, chat, a))
+
+
+@router.post("/chats/{chat_id}/actions/{action_id}/continue", response_model=ActionOut)
+async def continue_action(chat_id: str, action_id: int, body: ActionContinue, db: AsyncSession = Depends(get_db)):
+    """Continue a completed `recaption` 5-image trial onto the remaining images in scope."""
+    chat = await _get_chat(db, chat_id)
+    a = await _get_action(db, chat, action_id)
+    return ActionOut.model_validate(await analyst_actions.continue_recaption(db, chat, a, body))
 
 
 @router.get("/datasets/{dataset_id}/image-sets/{set_id}", response_model=ImageSetInfoOut)

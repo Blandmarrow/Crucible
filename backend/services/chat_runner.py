@@ -112,7 +112,7 @@ ARGUMENTS_MAX_CHARS = 20_000
 FINDING_REF_RE = re.compile(r"\[\[finding:([a-z0-9_]+)\]\]")
 NUMBER_REF_RE = re.compile(r"\[\[(image|filter):(\d{1,7})\]\]")
 _SUGGESTION_BLOCKS_RE = re.compile(
-    r"```[ \t]*crucible-(?:notes|actions|content-groups)[ \t]*\r?\n.*?(?:^[ \t]*```|\Z)",
+    r"```[ \t]*crucible-(?:notes|actions|content-groups|recaption)[ \t]*\r?\n.*?(?:^[ \t]*```|\Z)",
     re.DOTALL | re.IGNORECASE | re.MULTILINE,
 )
 MAX_INVALID_REFS = 20

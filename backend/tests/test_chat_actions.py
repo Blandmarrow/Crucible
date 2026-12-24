@@ -177,7 +177,7 @@ def test_an_actions_reply_stores_pending_actions(fake_llm, tmp_path):
             # content-group actions are offered too.
             assert body["manifest"]["actions_offered"] == ["score", "move_to_rejects", "move_to_folder",
                                                           "delete_duplicate_copies",
-                                                          "caption_uncaptioned", "check_captions",
+                                                          "caption_uncaptioned", "recaption", "check_captions",
                                                           "upscale", "look_for", "add_label", "remove_label", "replace_text",
                                                           "add_trigger_word", "remove_trigger_word", "merge_tags",
                                                           "update_content_groups"]

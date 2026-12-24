@@ -32,19 +32,21 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-24, Step 11 ready)
+## Next session (updated 2026-12-24, Step 12 in PR #303)
 
 1. **Build decision 25's analyst loop and image-sets plan** ([decision 25](decisions/25-analyst-tool-limits-and-near-duplicates.md);
    plan: [analyst-loop-plan/README.md](analyst-loop-plan/README.md)), 19 steps, about one
-   session and one PR each. Steps 0–11 are done (Step 10 merged in PR #301; Step 11 in
-   PR #302 on `feat/analyst-step-11-move-to-folder` added inline `move_to_folder` through
-   `image_move.move_to_subfolder`, gated on `file_names` and route-matching
-   `normalize_subfolder` guards, blocking `rejects/` destinations in favor of
-   `move_to_rejects`, with `chat_action_changes` Undo that leaves manually moved images
-   untouched and restores cleared reject flags when undoing moves out of `rejects/`;
-   remember the Step 5 gallery `search` filename note in the next release notes).
-   **Next is step 12** (branching from `main` once Step 11 merges): `recaption` with a
-   multi-line prompt and model picker on the card, 5-image trial first, and snapshot prompt.
+   session and one PR each. Steps 0–12 are done (Step 11 merged in PR #302; Step 12 in PR #303
+   on `feat/analyst-step-12-recaption` added `recaption` with its dedicated
+   `crucible-recaption` multi-line block, `{previous_caption}` rewrite support, prompt-taking
+   model picker with remote/billed warnings, prose default when `style:` is omitted,
+   unconditional snapshot asking, 5-image trial first with `captioned_at` tracking,
+   in-card sample review, recoverable **Run the rest** continuation reusing the trial's
+   settings, and non-empty ID guards; remember the Step 5 gallery `search` filename note in
+   the next release notes).
+   **Next is step 13** (branching from `main` once PR #303 merges): counts per group
+   (`breakdown` takes `filter_number` with matching/total per group, and
+   `breakdown(by="video_frames")` numbers a filter per video; check query plans).
 2. **Split `docs/dev/gallery/drag-drop.md`, `docs/dev/analyst/chat.md`,
    `docs/dev/analyst/trial-runs.md`, `docs/dev/analyst/tool-catalog.md`, or
    `docs/analyst-context.md` first** when next appending to any of them (`pending-splits.md`).

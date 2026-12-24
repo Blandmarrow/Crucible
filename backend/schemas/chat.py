@@ -220,6 +220,10 @@ class ActionPreviewOut(BaseModel):
     # The value of that choice that overwrites the originals ("replace").
     snapshot_asks: str | None = None
     snapshot_plans: dict[str, list[bool]] | None = None
+    # Unconditional snapshot asking (`Action.asks = True`, e.g. `recaption`): always asks
+    # when the setting is off, independent of any choice value.
+    snapshot_asks_always: bool = False
+    snapshot_options: list[bool] | None = None
     snapshot_refusal: str | None = None
     versioning_mode: str
     # Whether confirming now would take a snapshot first: the user's setting, or always
@@ -229,6 +233,39 @@ class ActionPreviewOut(BaseModel):
     refusals: list[str] = Field(default_factory=list)
     # The finding has gone since the reply (fixed, dismissed or no longer computed).
     stale: bool = False
+
+
+class RecaptionTrialSampleOut(BaseModel):
+    """One image from a `recaption` 5-image trial, with its current caption for review."""
+    id: str
+    filename: str
+    caption_text: str
+    captioned: bool = True
+
+
+class RecaptionContinuePreviewOut(BaseModel):
+    """Preview for continuing a completed `recaption` 5-image trial onto the remaining
+    images (`GET /chats/{id}/actions/{aid}/continue-preview`)."""
+    trial_samples: list[RecaptionTrialSampleOut] = Field(default_factory=list)
+    remaining_count: int
+    model_label: str
+    model_warning: str | None = None
+    detail: dict = Field(default_factory=dict)
+    versioning_mode: str
+    snapshot: bool = True
+    snapshot_asks_always: bool = True
+    snapshot_options: list[bool] = Field(default_factory=lambda: [True])
+    snapshot_refusal: str | None = None
+    refusals: list[str] = Field(default_factory=list)
+    trial_job_status: str | None = None
+
+
+class ActionContinue(BaseModel):
+    """Request body for `POST /chats/{id}/actions/{aid}/continue`."""
+    expected_count: int = Field(..., ge=0)
+    detail: dict | None = None
+    snapshot: bool | None = None
+    label: str | None = Field(default=None, max_length=200)
 
 
 class ActionConfirm(BaseModel):

@@ -104,11 +104,29 @@ so unchecking the last box keeps `""` instead of snapping back to `default`) and
 non-finding `score` cards, `action-checks` reads the currently ticked checks dynamically so
 the live model-load and duplicate-rescan note tracks the checkboxes.
 
-**Two buttons where the card asks** (batch D3): for an action with `asks`, the card reads the
-plans for the value picked now (`snapshotPlans`). Two show "Snapshot, then upscale" and
-"Upscale without a snapshot", the verb from the detail; one plan of no snapshot on Replace
-names that on its single button, and with versioning off the line warns, in warning colour,
-that the originals cannot be recovered; a value whose one plan is a snapshot while
-versioning is off shows `snapshot_refusal` and a disabled Confirm. Which value overwrites
-the originals is the server's `snapshot_asks`, never a name the card assumes. The upscale job it hands on is
-followed like the others (`UPSCALING`, `result.upscale_job_id`).
+**Two buttons where the card asks** (batch D3; extended for `recaption` in Decision 25 Step
+12): for an action with `asks`, the card reads the plans for the value picked now
+(`snapshotPlans`, supporting both choice-keyed `snapshot_key`/`snapshot_plans` on `upscale`
+and unconditional `snapshot_asks_always`/`snapshot_options` on `recaption`). Two show
+"Snapshot, then upscale/recaption" and "Upscale/Recaption without a snapshot", the verb from
+the detail; one plan of no snapshot names that on its single button, and with versioning off
+the line warns, in warning colour, that the originals cannot be recovered; a plan of a
+snapshot while versioning is off shows `snapshot_refusal` and a disabled Confirm. Which
+value overwrites the originals is the server's `snapshot_asks` (or `snapshot_asks_always`),
+never a name the card assumes. The upscale job it hands on is followed like the others
+(`UPSCALING`, `result.upscale_job_id`).
+
+**Multi-line recaption prompt and trial review** (Decision 25 Step 12): when `detail.prompt`
+is present on a pending `recaption` card, `PendingBody` renders the verbatim multi-line
+prompt inside a scrollable pre-wrap box (`action-recaption-prompt`). When confirmed as a
+5-image trial (`result.trial === true`), `Outcome` tracks the trial job (`TRIAL_CAPTIONING`)
+and mounts `RecaptionTrialFollowup` once the trial ends: it fetches
+`GET …/continue-preview` (under the `["chat-action-preview", "continue", chatId, actionId]`
+prefix so `TopBar` and `SettingsPage` invalidate it automatically), displays the 5 trial
+thumbnails with their newly written captions (`recaption-trial-sample`), shows any remote or
+billed `model_warning` and snapshot plan, and offers **Run the rest (N)** (or both snapshot
+buttons when the setting is off and versioning is on). Once continued, `Outcome` links both
+`trial_version_id` and `version_id` snapshots when distinct and follows `result.rest_job_id`
+(`REST_CAPTIONING`, `action-recaption-rest-job`). `frontend/e2e/chat-recaption-action.spec.ts`
+drives the full 5-image trial, in-card sample review, **Run the rest**, and snapshot restore
+against `[[fake:recaption-action]]`.

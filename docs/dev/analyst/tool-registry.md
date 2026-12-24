@@ -94,7 +94,8 @@ are not a JSON object (nested deep enough to exhaust the parser included) or fai
 validation, and a handler that raises all become a short error the model can act on; a
 raise is also logged. **An offered action called as a tool** gets its own error explaining
 that it is an action and naming its fenced block (`crucible-content-groups` for
-`update_content_groups`, `crucible-actions` for every other action), not "There is no tool
+`update_content_groups`, `crucible-recaption` for `recaption`, and `crucible-actions` for
+every other action), not "There is no tool
 called…", which Gemma 4 12B read as "it cannot be done" (G2d's trials,
 [trial-runs-m12.md](trial-runs-m12.md) § Batch G, look for). **The one thing a tool writes is the
 chat's numbering** (`analyst_refs`), flushed by the tool and committed by the loop with the

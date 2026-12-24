@@ -30,10 +30,11 @@ from sqlalchemy import and_, case, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.models import BackgroundJob, Chat, ChatAction, ChatActionChange, ChatMessage, Image
-from backend.schemas.chat import ActionConfirm, ChoiceOptionOut, ChoiceOut
+from backend.schemas.chat import ActionConfirm, ActionContinue, ChoiceOptionOut, ChoiceOut
 from backend.schemas.health import Finding
 from backend.services import analyst_caption_edits as caption_edits
 from backend.services import analyst_content_groups as content_group_actions
+from backend.services import analyst_recaption as recaption_actions
 from backend.services import health_service
 from backend.services.dataset_busy import busy, ensure_not_busy
 from backend.services.gate_flags import REJECTS_FOLDER
@@ -99,6 +100,11 @@ STOPPED_MSG = "The action was stopped before it finished. Check its snapshot on 
 STOPPED_NO_SNAPSHOT_MSG = ("The action was stopped before it finished, and it took no snapshot. "
                            "Check what it changed.")
 STOPPED_EARLY_MSG = "The action was stopped before it changed anything. Nothing was done."
+CONTINUE_STOPPED_EARLY_MSG = "The remaining captions were stopped before they started. Nothing else was captioned."
+CONTINUE_STOPPED_MSG = ("The remaining captions were stopped before they finished. "
+                        "Check its snapshot on the Versions page.")
+CONTINUE_STOPPED_NO_SNAPSHOT_MSG = ("The remaining captions were stopped before they finished, and they took no "
+                                    "snapshot. Check what changed.")
 INTERRUPTED_EARLY_MSG = "Crucible stopped before this action changed anything. Nothing was done."
 INTERRUPTED_NO_SNAPSHOT_MSG = ("Crucible stopped while this action was waiting or running, and it took no "
                                "snapshot. Some of it may have been done; check what it changed.")
@@ -169,9 +175,17 @@ class Scope:
             return "every image in the dataset"
         return f"the finding {self.finding_id}"
 
-    def same_as(self, a: ChatAction) -> bool:
+    def same_target(self, a: ChatAction) -> bool:
+        """Whether `a` targets the same image scope (ignoring structured payload fields
+        like `recaption`'s prompt/style so two recaptions on one scope block each other)."""
+        def _target_refs(refs: dict | None) -> dict | None:
+            if not refs:
+                return None
+            out = {k: v for k, v in refs.items() if k in ("filter", "images", "ops")}
+            return out or None
+
         return (a.scope_kind or "finding") == self.kind and a.finding_id == self.finding_id \
-            and (a.scope_refs or None) == (self.refs or None) and a.arg == self.arg and a.arg2 == self.arg2
+            and _target_refs(a.scope_refs) == _target_refs(self.refs) and a.arg == self.arg and a.arg2 == self.arg2
 
 
 @dataclass(frozen=True)
@@ -240,9 +254,10 @@ class Action:
     needs: frozenset[str] = frozenset()
     inline: bool = False
     undo: Callable[..., Awaitable[dict]] | None = None
-    # (choice key, value) that overwrites the originals, for which the card asks about the
-    # snapshot when the setting is off (`_snapshot_options`); with `snapshot="setting"`.
-    asks: tuple[str, str] | None = None
+    # (choice key, value) that overwrites the originals, or True when the action always
+    # overwrites (`recaption`), for which the card asks about the snapshot when the
+    # setting is off (`_snapshot_options`); with `snapshot="setting"`.
+    asks: tuple[str, str] | bool | None = None
     clean_args: Callable[[AsyncSession, str, str | None], Awaitable[tuple[str, str] | None]] | None = None
     arg_hint: str = ""
     fold_args: bool = True
@@ -1306,6 +1321,77 @@ async def _caption_execute(
                                    "caption_job_id": res["job_id"]})
 
 
+# --- recaption (Decision 25 Step 12) ----------------------------------------------------
+# Dedicated `crucible-recaption` block with multi-line prompts (including
+# `{previous_caption}` rewrites), prompt-taking model picker with remote/billed warnings,
+# unconditional snapshot asking when the setting is off, and a 5-image trial first when
+# over 5 images match. Keeps `start_caption_job` inside `analyst_actions.py` so
+# `analyst_recaption.py` stays off `backend.routers` (`test_router_import_guard.py`).
+
+
+async def _recaption_execute(
+    db: AsyncSession, dataset_id: str, s: Scope, ids: list[str], choice: dict, *,
+    action_id: int, confirmed: dict,
+) -> Outcome:
+    """Queue a caption job overwriting `ids` (or the first 5 when running a trial) with
+    the custom prompt from `s.refs["prompt"]`.
+
+    Never pass an empty id list to `start_caption_job`, which widens it to the whole
+    dataset."""
+    from backend.routers.captioning import CaptionJobRequest, start_caption_job
+    from backend.services.caption_setup import providers_key, read_setup
+
+    if not ids:
+        return Outcome("stale", error="No images were left to recaption by the time the action ran.")
+    setup = await read_setup(db)
+    options_list = await recaption_actions.prompt_model_options(db, setup)
+    options = {o.value: o for o in options_list}
+    prompt = recaption_actions.prompt_of(s)
+    exp_style = recaption_actions.explicit_style_of(s)
+    if (
+        setup.pinned() != confirmed.get("setup")
+        or providers_key(options_list) != confirmed.get("providers_key")
+        or prompt != confirmed.get("prompt")
+        or (exp_style or "detailed") != confirmed.get("style")
+    ):
+        return Outcome("failed", error="Your Captioning page setup or a provider's settings changed after you "
+                                       "confirmed, so this is no longer what the card showed. Nothing was "
+                                       "captioned; ask again.")
+    model = choice.get("model")
+    if not model or model not in options:
+        return Outcome("failed", error="The model you picked is no longer offered (Ollama stopped, or the provider "
+                                       "changed). Nothing was captioned; ask again.")
+    is_trial = len(ids) > recaption_actions.RECAPTION_TRIAL_SIZE and choice.get("run_mode", "trial") == "trial"
+    run_ids = list(ids[:recaption_actions.RECAPTION_TRIAL_SIZE]) if is_trial else list(ids)
+    if not run_ids:
+        return Outcome("stale", error="No images were left to recaption by the time the action ran.")
+    job_label = (
+        f"Recaption trial ({_plural(len(run_ids))} of {len(ids)})"
+        if is_trial else f"Recaption ({_plural(len(run_ids))})"
+    )
+    fields = recaption_actions.build_request_fields(setup, model, prompt, exp_style)
+    trial_started_at = datetime.utcnow().isoformat() if is_trial else None
+    body = CaptionJobRequest(dataset_id=dataset_id, image_ids=run_ids, label=job_label, **fields)
+    res = await start_caption_job(db, body, label_prefix="Analyst: ",
+                                  extra_config={"analyst_action_id": action_id})
+    if res.get("job_id") is None:
+        return Outcome("stale", error="None of the images was left to recaption by the time the action ran.")
+    out_result: dict = {
+        "images": len(run_ids),
+        "total_scope": len(ids),
+        "remaining_count": (len(ids) - len(run_ids)) if is_trial else 0,
+        "model": options[model].label,
+        "model_value": model,
+        "caption_job_id": res["job_id"],
+        "trial": is_trial,
+        "trial_ids": list(run_ids) if is_trial else [],
+    }
+    if is_trial:
+        out_result["trial_started_at"] = trial_started_at
+        out_result["trial_settings"] = recaption_actions.trial_settings_from_fields(fields)
+    return Outcome("done", result=out_result)
+
+
 # --- check_captions --------------------------------------------------------------------
 # Phase 5b-4 (docs/dev/analyst/caption-check-job.md, caption-check-panel.md): the caption check the Captioning page's
 # panel runs, on the finding's images. The model is a card choice from the providers that
@@ -2028,6 +2114,22 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
         queues_job=True,
     ),
     Action(
+        name="recaption",
+        findings=frozenset(),
+        prompt="recaption images with a custom multi-line prompt (and optional {previous_caption} to rewrite "
+               "existing captions), using a prompt-taking model the user picks; written in its own "
+               "crucible-recaption block",
+        title=recaption_actions.action_title,
+        execute=_recaption_execute,
+        choices=recaption_actions.choices,
+        detail=recaption_actions.detail,
+        refusals=recaption_actions.refusals,
+        scopes=frozenset({"finding", "filter", "images", "all"}),
+        queues_job=True,
+        snapshot="setting",
+        asks=True,
+    ),
+    Action(
         name="check_captions",
         findings=frozenset({"captions_unchecked"}),
         prompt="check captions against their images with a vision model the user picks: the captioned images "
@@ -2257,9 +2359,15 @@ def prompt_section(names: list[str] | None = None, tools: bool = True) -> str:
     no way to get, sent the user to the gallery for one (D4's live check, 2026-12-11)."""
     all_actions = [ACTIONS[n] for n in (names if names is not None else list(ACTIONS)) if n in ACTIONS]
     has_content_groups = any(a.name == "update_content_groups" for a in all_actions)
-    actions = [a for a in all_actions if "content_groups" not in a.scopes]
+    has_recaption = any(a.name == "recaption" for a in all_actions)
+    actions = [a for a in all_actions if "content_groups" not in a.scopes and a.name != "recaption"]
     if not actions:
-        return content_group_actions.prompt_section(tools=tools) if has_content_groups else ""
+        extra = []
+        if has_recaption:
+            extra.append(recaption_actions.prompt_section(tools=tools))
+        if has_content_groups:
+            extra.append(content_group_actions.prompt_section(tools=tools))
+        return "\n\n".join(extra)
     first = actions[0]
     if first.findings:
         example = f"{first.name} {sorted(first.findings)[0]}"
@@ -2315,6 +2423,8 @@ def prompt_section(names: list[str] | None = None, tools: bool = True) -> str:
         "action only when the user wants that done.",
     ]
     out = "\n".join(lines)
+    if has_recaption:
+        out += "\n\n" + recaption_actions.prompt_section(tools=tools)
     if has_content_groups:
         out += "\n\n" + content_group_actions.prompt_section(tools=tools)
     return out
@@ -2336,8 +2446,8 @@ class ParsedAction:
 
 def _names() -> str:
     # An action's `_` also matches a space or a hyphen ("move to rejects").
-    # Actions with their own fenced block (`content_groups`) are parsed separately.
-    block_actions = [n for n, a in ACTIONS.items() if "content_groups" not in a.scopes]
+    # Actions with their own fenced block (`content_groups`, `recaption`) are parsed separately.
+    block_actions = [n for n, a in ACTIONS.items() if "content_groups" not in a.scopes and n != "recaption"]
     return "|".join(n.replace("_", "[ _-]+") for n in sorted(block_actions, key=len, reverse=True))
 
 
@@ -2372,6 +2482,7 @@ def _head_re() -> re.Pattern:
 
 
 _CG_HEAD_RE = re.compile(r"^update[ _-]+content[ _-]+groups\b", re.IGNORECASE | re.ASCII)
+_RECAPTION_HEAD_RE = re.compile(r"^recaption\b", re.IGNORECASE | re.ASCII)
 _IMG_LIST_HINT_RE = re.compile(r"(?:\bimages?\s*:|\[\[\s*image\s*:)", re.IGNORECASE | re.ASCII)
 
 
@@ -2383,6 +2494,11 @@ def _classify_unparsed_line(line: str, head_re: re.Pattern) -> dict:
         return {
             "action": "update_content_groups",
             "reason": "update_content_groups uses a crucible-content-groups block",
+        }
+    if _RECAPTION_HEAD_RE.match(sample):
+        return {
+            "action": "recaption",
+            "reason": "recaption uses a crucible-recaption block",
         }
     m = head_re.match(sample)
     if m is None:
@@ -2519,6 +2635,9 @@ async def _resolve(db: AsyncSession, chat: Chat, a: ChatAction) -> Scope | None:
     s = await _scope_from(db, chat.id, chat.dataset_id, kind, a.finding_id, numbers, a.arg, active, a.arg2)
     if s is not None:
         s.chat_id = chat.id
+        payload = {k: refs[k] for k in ("prompt", "style") if k in refs}
+        if payload:
+            s.refs = {**(s.refs or {}), **payload}
     return s
 
 
@@ -2552,11 +2671,17 @@ async def store(db: AsyncSession, msg: ChatMessage, dataset_id: str) -> None:
         for block in content_group_actions.BLOCK_RE.findall(text)
         for raw in block.splitlines()
     )
+    has_recaption_blocks = bool(recaption_actions.BLOCK_RE.search(text))
     if not offered_now or msg.findings_summary is None:
         for block in BLOCK_RE.findall(text):
             for raw in block.splitlines():
                 if _LIST_MARKER.sub("", raw).strip():
                     _drop(None, "actions are not available under this chat's privacy settings")
+        if has_recaption_blocks:
+            _drop(
+                "recaption",
+                "recaption is not offered under this chat's privacy settings",
+            )
         if has_cg_lines:
             _drop(
                 "update_content_groups",
@@ -2668,6 +2793,72 @@ async def store(db: AsyncSession, msg: ChatMessage, dataset_id: str) -> None:
         ))
         seq += 1
 
+    if has_recaption_blocks:
+        if "recaption" not in offered_now:
+            _drop("recaption", "recaption is not offered under this chat's privacy settings")
+        else:
+            recap_items, recap_dropped = recaption_actions.parse_with_dropped(text)
+            for reason in recap_dropped:
+                _drop("recaption", reason)
+            if any(r.scope_kind == "finding" for r in recap_items) and not active:
+                active = await _active(db, dataset_id)
+            recap_action = ACTIONS["recaption"]
+            for r in recap_items:
+                if r.scope_kind == "finding" and r.finding_id not in seen:
+                    _drop("recaption", "finding was not in this reply's report")
+                    continue
+                scope = await _scope_from(
+                    db, msg.chat_id, dataset_id, r.scope_kind, r.finding_id, list(r.numbers), None, active, None
+                )
+                if scope is None:
+                    if r.scope_kind == "finding":
+                        _drop("recaption", "finding is no longer active")
+                    elif r.scope_kind == "filter":
+                        _drop("recaption", f"unknown filter number {r.numbers[0]}")
+                    elif r.scope_kind == "images":
+                        _drop("recaption", "none of those image numbers are in this dataset")
+                    else:
+                        _drop("recaption", "scope could not be resolved")
+                    continue
+                payload: dict = {"prompt": r.prompt}
+                if r.style is not None:
+                    payload["style"] = r.style
+                full_refs = {**(scope.refs or {}), **payload}
+                scope.refs = full_refs
+                key = ("recaption", scope.kind, scope.finding_id, json.dumps(full_refs, sort_keys=True), None, None)
+                if key in stored:
+                    continue
+                if seq >= MAX_ACTIONS:
+                    _drop("recaption", f"past the limit of {MAX_ACTIONS} actions per reply")
+                    continue
+                stored.add(key)
+                if r.scope_kind == "images":
+                    requested = list(dict.fromkeys(r.numbers))
+                    resolved = set(full_refs.get("images") or [])
+                    missing = [n for n in requested if n not in resolved]
+                    if missing:
+                        from backend.services import analyst_refs
+
+                        issued = await analyst_refs.issued_image_numbers(db, msg.chat_id, missing)
+                        reason = (
+                            "some image numbers were not issued by this chat"
+                            if any(n not in issued for n in missing)
+                            else "some image numbers are no longer in this dataset"
+                        )
+                        _drop("recaption", reason, partial=True)
+                n = await recap_action.count(db, dataset_id, scope)
+                msg.actions.append(ChatAction(
+                    seq=seq,
+                    action="recaption",
+                    scope_kind=r.scope_kind,
+                    finding_id=r.finding_id,
+                    scope_refs=full_refs,
+                    arg=None,
+                    arg2=None,
+                    count_at_proposal=n,
+                ))
+                seq += 1
+
     if has_cg_lines:
         if "update_content_groups" not in offered_now:
             _drop(
@@ -2734,7 +2925,9 @@ async def _snapshot_options(db: AsyncSession, action: Action, choice: dict | Non
     if action.snapshot == "never":
         return [False]
     setting = bool((await get_thresholds(db)).analyst_snapshot_before_action)
-    if action.asks is not None and not setting and (choice or {}).get(action.asks[0]) == action.asks[1]:
+    if action.asks is True and not setting:
+        return [True, False] if await _versioning_mode(db) != "off" else [False]
+    if isinstance(action.asks, tuple) and not setting and (choice or {}).get(action.asks[0]) == action.asks[1]:
         return [True, False] if await _versioning_mode(db) != "off" else [False]
     return [setting]
 
@@ -2786,7 +2979,7 @@ async def _in_flight(db: AsyncSession, dataset_id: str, a: ChatAction, *, handed
         .where(ChatAction.id.in_(others), ChatAction.action == a.action)
     )).all()
     chat_id = await db.scalar(select(ChatMessage.chat_id).where(ChatMessage.id == a.message_id))
-    return any(mine.same_as(r) and (mine.kind not in ("filter", "images") or c == chat_id) for r, c in rows)
+    return any(mine.same_target(r) and (mine.kind not in ("filter", "images") or c == chat_id) for r, c in rows)
 
 
 async def preview(db: AsyncSession, chat: Chat, a: ChatAction) -> dict:
@@ -2845,16 +3038,20 @@ async def _preview(db: AsyncSession, chat: Chat, a: ChatAction) -> dict:
     n = await action.count(db, chat.dataset_id, s)
     snapshot = await _snapshot_plan(db, action)
     choices = await action.choices_for(db, chat.dataset_id, s)
-    # An action that asks has a plan per value of its choice: the card shows the one for
-    # the value picked, two buttons where there are two plans, and the versioning refusal
-    # only for a value whose one plan is a snapshot.
+    # An action that asks has a plan per value of its choice (upscale) or unconditional
+    # snapshot options (recaption): the card shows two buttons where there are two plans,
+    # and the versioning refusal only when the one plan is a snapshot.
     plans = None
-    if action.asks is not None:
+    snap_options = None
+    asks_always = action.asks is True
+    if isinstance(action.asks, tuple):
         key = action.asks[0]
         c = next((c for c in choices if c.key == key), None)
         plans = {o.value: await _snapshot_options(db, action, {key: o.value}) for o in c.options} if c else {}
+    elif asks_always:
+        snap_options = await _snapshot_options(db, action, None)
     refusals = []
-    if snapshot and mode == "off" and plans is None:
+    if snapshot and mode == "off" and plans is None and not asks_always:
         refusals.append(_versioning_off_msg(action))
     try:
         ensure_not_busy(chat.dataset_id)
@@ -2886,10 +3083,12 @@ async def _preview(db: AsyncSession, chat: Chat, a: ChatAction) -> dict:
         "choices": choices,
         "detail": await action.detail_for(db, chat.dataset_id, s),
         "snapshot": snapshot,
-        "snapshot_key": action.asks[0] if action.asks else None,
-        "snapshot_asks": action.asks[1] if action.asks else None,
+        "snapshot_key": action.asks[0] if isinstance(action.asks, tuple) else None,
+        "snapshot_asks": action.asks[1] if isinstance(action.asks, tuple) else None,
         "snapshot_plans": plans,
-        "snapshot_refusal": _versioning_off_msg(action) if plans is not None and mode == "off" else None,
+        "snapshot_asks_always": asks_always,
+        "snapshot_options": snap_options,
+        "snapshot_refusal": _versioning_off_msg(action) if (plans is not None or asks_always) and mode == "off" else None,
         "refusals": refusals,
     }
 
@@ -3434,7 +3633,7 @@ async def _attempt(action_id: int, title: str, job_id: str, snapshot: bool) -> O
         action = ACTIONS[a.action]
         if snapshot and await _versioning_mode(s) == "off":
             way_out = ("" if action.snapshot == "always" else
-                       " Turn it back on and ask again." if action.asks is not None else
+                       " Turn it back on and ask again." if action.asks else
                        " Turn it back on, or turn off \"Take a snapshot before each action\" in "
                        "Settings \u2192 Analyst, and ask again.")
             raise _Refused("Versioning was turned off before the action ran. Nothing was done." + way_out)
@@ -3503,11 +3702,56 @@ async def _attempt(action_id: int, title: str, job_id: str, snapshot: bool) -> O
                                     confirmed=confirmed)
 
 
+def _is_recaption_continuation(a: ChatAction) -> bool:
+    """True when `a` is a recaption trial currently running its continuation job (not the
+    first trial job, whose `result` is still empty, and not already handed off to a rest job)."""
+    return (
+        a.action == "recaption"
+        and isinstance(a.result, dict)
+        and a.result.get("trial") is True
+        and not a.result.get("rest_job_id")
+    )
+
+
+async def _revert_continue_recaption(action_id: int, job_id: str, error: str) -> bool:
+    """When a recaption continuation fails, stops, or is refused before queuing a rest job,
+    return the row to `done` with its trial record, `version_id`, and `snapshot` intact,
+    and store the reason in `result["rest_error"]` so the card can show it and let the user
+    try again. Every write goes through `_is_this_jobs` (PM-039)."""
+    from backend.database import AsyncSessionLocal
+
+    async with AsyncSessionLocal() as s:
+        row = (await s.execute(
+            select(ChatAction).where(*_is_this_jobs(action_id, job_id), ChatAction.status == "running")
+        )).scalar_one_or_none()
+        if row is None or not _is_recaption_continuation(row):
+            return False
+        restored = dict(row.result or {})
+        restored["rest_error"] = error[:500]
+        res = await s.execute(
+            update(ChatAction)
+            .where(*_is_this_jobs(action_id, job_id), ChatAction.status == "running")
+            .values(
+                status="done",
+                version_id=restored.get("trial_version_id"),
+                snapshot=restored.get("trial_snapshot"),
+                result=restored,
+                error=None,
+                updated_at=datetime.utcnow(),
+            )
+            .execution_options(synchronize_session=False)
+        )
+        await s.commit()
+        return (res.rowcount or 0) == 1
+
+
 async def settle_after_job(job_id: str, job_status: str, job_error: str | None = None) -> int:
     """Settle an action whose `analyst_action` job ended without recording an outcome:
     cancelled while it waited in the queue (the worker then never calls the job), or a
     job that failed before or while writing one. Called by the cancel route and by the
-    queue's post-terminal hook; a no-op for an action that recorded its own outcome."""
+    queue's post-terminal hook; a no-op for an action that recorded its own outcome.
+    A recaption continuation whose rest job never started goes back to `done` with its
+    trial intact and `rest_error` set, rather than becoming a failed dead end."""
     from backend.database import AsyncSessionLocal
 
     if job_status == "cancelled":
@@ -3518,15 +3762,44 @@ async def settle_after_job(job_id: str, job_status: str, job_error: str | None =
         errors = {True: ended + "Check its snapshot on the Versions page.",
                   False: ended + "It took no snapshot; check what it changed."}
     async with AsyncSessionLocal() as s:
+        rows = (await s.execute(
+            select(ChatAction).where(ChatAction.job_id == job_id, ChatAction.status == "running")
+        )).scalars().all()
         total = 0
-        # A row confirmed before the setting existed has NULL here, and took a snapshot.
-        for took, error in errors.items():
-            planned = ChatAction.snapshot.is_not(False) if took else ChatAction.snapshot.is_(False)
-            res = await s.execute(
-                update(ChatAction).where(ChatAction.job_id == job_id, ChatAction.status == "running", planned)
-                .values(status="failed", error=error[:500], updated_at=datetime.utcnow())
-            )
-            total += res.rowcount or 0
+        now = datetime.utcnow()
+        for row in rows:
+            if _is_recaption_continuation(row):
+                if job_status == "cancelled":
+                    msg = "The remaining captions were cancelled before they started. Nothing else was captioned."
+                else:
+                    base = f"The job for the remaining captions ended without starting them ({job_error or job_status}). "
+                    msg = base + ("Check its snapshot on the Versions page." if row.version_id else "Nothing else was captioned.")
+                restored = dict(row.result or {})
+                restored["rest_error"] = msg[:500]
+                res = await s.execute(
+                    update(ChatAction)
+                    .where(*_is_this_jobs(row.id, job_id), ChatAction.status == "running")
+                    .values(
+                        status="done",
+                        version_id=restored.get("trial_version_id"),
+                        snapshot=restored.get("trial_snapshot"),
+                        result=restored,
+                        error=None,
+                        updated_at=now,
+                    )
+                    .execution_options(synchronize_session=False)
+                )
+                total += res.rowcount or 0
+            else:
+                # A row confirmed before the setting existed has NULL here, and took a snapshot.
+                took = row.snapshot is not False
+                res = await s.execute(
+                    update(ChatAction)
+                    .where(*_is_this_jobs(row.id, job_id), ChatAction.status == "running")
+                    .values(status="failed", error=errors[took][:500], updated_at=now)
+                    .execution_options(synchronize_session=False)
+                )
+                total += res.rowcount or 0
         await s.commit()
         return total
 
@@ -3540,21 +3813,70 @@ class _Stopped(Exception):
     message, nothing done, and the job ends `cancelled`."""
 
 
-def _raise_if_stopped(job_id: str, *, snapshot: bool) -> None:
+def _raise_if_stopped(job_id: str, *, snapshot: bool, early_msg: str = STOPPED_EARLY_MSG) -> None:
     from backend.workers.job_queue import job_queue
 
     if job_queue.cancel_requested(job_id):
-        raise _Stopped(STOPPED_EARLY_MSG + (" The snapshot it took is kept." if snapshot else ""))
+        raise _Stopped(early_msg + (" The snapshot it took is kept." if snapshot else ""))
 
 
 async def mark_interrupted() -> int:
     """At startup: an action left `running` by a crash or a forced stop becomes
-    `failed`. Its job did not survive the restart, and the queue has no other way
-    to say so. A snapshot it took is kept and still linked."""
+    `failed` (or, for a recaption continuation that never started its rest job, returns
+    to `done` with its trial record intact and `rest_error` recorded). Its job did not
+    survive the restart, and the queue has no other way to say so. A snapshot it took
+    is kept and still linked."""
     from backend.database import AsyncSessionLocal
 
     async with AsyncSessionLocal() as s:
         total = 0
+        now = datetime.utcnow()
+        # Handle running recaption continuations first so they return to `done` with the
+        # trial intact and honest wording rather than being marked `failed`.
+        cont_rows = (await s.execute(
+            select(ChatAction).where(ChatAction.status == "running", ChatAction.action == "recaption")
+        )).scalars().all()
+        for row in cont_rows:
+            if not _is_recaption_continuation(row):
+                continue
+            planned_snap = row.snapshot is not False
+            if planned_snap and row.version_id is not None:
+                msg = ("Crucible stopped while preparing the remaining captions. "
+                       "The snapshot it took is kept on the Versions page; check it or try again.")
+            elif planned_snap:
+                msg = "Crucible stopped before the remaining captions started. Nothing else was captioned."
+            else:
+                started_at = (
+                    await s.scalar(select(BackgroundJob.started_at).where(BackgroundJob.id == row.job_id))
+                    if row.job_id else None
+                )
+                if row.job_id and started_at is None:
+                    msg = "Crucible stopped before the remaining captions started. Nothing else was captioned."
+                else:
+                    msg = ("Crucible stopped while starting the remaining captions, and they took no snapshot. "
+                           "Check what changed before trying again.")
+            restored = dict(row.result or {})
+            restored["rest_error"] = msg[:500]
+            where_owner = (
+                _is_this_jobs(row.id, row.job_id)
+                if row.job_id is not None
+                else (ChatAction.id == row.id, ChatAction.job_id.is_(None))
+            )
+            res = await s.execute(
+                update(ChatAction)
+                .where(*where_owner, ChatAction.status == "running")
+                .values(
+                    status="done",
+                    version_id=restored.get("trial_version_id"),
+                    snapshot=restored.get("trial_snapshot"),
+                    result=restored,
+                    error=None,
+                    updated_at=now,
+                )
+                .execution_options(synchronize_session=False)
+            )
+            total += res.rowcount or 0
+
         # With no snapshot stored, an action that planned one had not started its work: the
         # snapshot's id is committed before `execute` runs. So there is no snapshot to send
         # the user to. One that planned none leaves no such mark, so it may have begun.
@@ -3572,8 +3894,416 @@ async def mark_interrupted() -> int:
         ):
             res = await s.execute(
                 update(ChatAction).where(ChatAction.status == "running", taken)
-                .values(status="failed", updated_at=datetime.utcnow(), error=error)
+                .values(status="failed", updated_at=now, error=error)
             )
             total += res.rowcount or 0
         await s.commit()
         return total
+
+
+# --- Recaption trial continuation (Decision 25 Step 12) ---------------------------------
+
+
+async def _resolve_trial_settings(
+    db: AsyncSession,
+    result: dict,
+    trial_job: BackgroundJob | None,
+    model_value: str,
+    prompt: str,
+    exp_style: str | None,
+) -> dict:
+    """Return the captioning settings the trial used, stored on `result` (falling back
+    to the trial job's config for legacy rows, then live setup)."""
+    from backend.services import caption_setup
+
+    stored = result.get("trial_settings")
+    if isinstance(stored, dict):
+        return recaption_actions.trial_settings_from_fields(stored)
+    if trial_job is not None and isinstance(trial_job.config, dict):
+        return recaption_actions.trial_settings_from_fields(trial_job.config)
+    setup = await caption_setup.read_setup(db)
+    return recaption_actions.trial_settings_from_fields(
+        recaption_actions.build_request_fields(setup, model_value, prompt, exp_style)
+    )
+
+
+async def _recaption_continue_state(db: AsyncSession, chat: Chat, a: ChatAction) -> dict:
+    """Compute live trial samples, remaining scope ids, pinned detail, snapshot plans,
+    and refusals for continuing a `recaption` 5-image trial onto the rest of its scope."""
+    from backend.services import caption_setup
+
+    if a.action != "recaption":
+        raise HTTPException(409, "Only a recaption trial can be continued.")
+    result = dict(a.result or {})
+    if not result.get("trial"):
+        raise HTTPException(409, "This recaption action was not a trial.")
+    action = ACTIONS["recaption"]
+    trial_ids = [str(i) for i in (result.get("trial_ids") or []) if i]
+    trial_job_id = result.get("caption_job_id")
+    trial_job: BackgroundJob | None = None
+    trial_job_status: str | None = None
+    if isinstance(trial_job_id, str) and trial_job_id:
+        trial_job = await db.get(BackgroundJob, trial_job_id)
+        if trial_job is not None:
+            trial_job_status = trial_job.status
+    since = recaption_actions.parse_trial_started_at(result.get("trial_started_at"))
+    if since is None and trial_job is not None:
+        since = recaption_actions.parse_trial_started_at(trial_job.created_at)
+
+    trial_samples = await recaption_actions.load_trial_samples(db, chat.dataset_id, trial_ids, since=since)
+    done_trial_ids = {sample["id"] for sample in trial_samples if sample["captioned"]}
+    s = await _resolve(db, chat, a)
+    if s is not None:
+        all_ids = await action.ids(db, chat.dataset_id, s)
+        remaining_ids = [i for i in all_ids if i not in done_trial_ids]
+    else:
+        remaining_ids = []
+
+    model_value = str(result.get("model_value") or (a.choice or {}).get("model") or "")
+    # Pass `setup=None` and `pinned_model=model_value` so `providers_key` and model
+    # availability reflect live provider settings/warnings without drifting when the
+    # user changes `selectedModel` on the Captioning page.
+    prompt_options = await recaption_actions.prompt_model_options(db, None, pinned_model=model_value)
+    picked = next((o for o in prompt_options if o.value == model_value), None)
+    model_label = picked.label if picked is not None else str(result.get("model") or model_value)
+    model_warning = (
+        caption_setup.provider_warning(picked.is_remote, picked.is_billed, picked.host)
+        if picked is not None else None
+    )
+    prompt = recaption_actions.prompt_of(s) if s is not None else str((a.scope_refs or {}).get("prompt") or "")
+    exp_style = (
+        recaption_actions.explicit_style_of(s)
+        if s is not None else ((a.scope_refs or {}).get("style") or None)
+    )
+    trial_settings = await _resolve_trial_settings(db, result, trial_job, model_value, prompt, exp_style)
+    detail = {
+        "prompt": prompt,
+        "style": trial_settings["style"],
+        "trial_settings": trial_settings,
+        "providers_key": caption_setup.providers_key(prompt_options),
+        "model_value": model_value,
+        "scope_key": _ids_key(remaining_ids),
+    }
+
+    mode = await _versioning_mode(db)
+    snap_opts = await _snapshot_options(db, action, None)
+    refusals: list[str] = []
+    if result.get("rest_job_id"):
+        refusals.append("The remaining images were already queued.")
+    elif a.status != "done":
+        refusals.append("This recaption trial is not ready to continue.")
+    if trial_job_status in ("pending", "running"):
+        refusals.append(
+            f"Wait for the {recaption_actions.RECAPTION_TRIAL_SIZE}-image trial to finish before running the rest."
+        )
+    if s is None or not remaining_ids:
+        refusals.append("No remaining images match any more, so there is nothing left to recaption.")
+    elif len(remaining_ids) > _cap():
+        refusals.append(f"{len(remaining_ids)} images is more than one action can take ({_cap()}).")
+    if picked is None:
+        refusals.append(
+            "The model picked for the trial is no longer offered (Ollama stopped, or the provider changed). "
+            "Ask again."
+        )
+    try:
+        ensure_not_busy(chat.dataset_id)
+    except HTTPException as e:
+        refusals.append(e.detail)
+    if await _in_flight(db, chat.dataset_id, a):
+        refusals.append(IN_FLIGHT_MSG)
+
+    return {
+        "result": result,
+        "scope": s,
+        "trial_ids": trial_ids,
+        "trial_started_at": since.isoformat() if since is not None else None,
+        "trial_settings": trial_settings,
+        "remaining_ids": remaining_ids,
+        "picked": picked,
+        "model_value": model_value,
+        "model_label": model_label,
+        "model_warning": model_warning,
+        "detail": detail,
+        "trial_samples": trial_samples,
+        "trial_job_status": trial_job_status,
+        "versioning_mode": mode,
+        "snapshot": snap_opts[0],
+        "snapshot_options": snap_opts,
+        "snapshot_refusal": _versioning_off_msg(action) if mode == "off" else None,
+        "refusals": refusals,
+    }
+
+
+async def continue_recaption_preview(db: AsyncSession, chat: Chat, a: ChatAction) -> dict:
+    """Read-only preview for continuing a `recaption` 5-image trial."""
+    st = await _recaption_continue_state(db, chat, a)
+    return {
+        "trial_samples": st["trial_samples"],
+        "remaining_count": len(st["remaining_ids"]),
+        "model_label": st["model_label"],
+        "model_warning": st["model_warning"],
+        "detail": st["detail"],
+        "versioning_mode": st["versioning_mode"],
+        "snapshot": st["snapshot"],
+        "snapshot_asks_always": True,
+        "snapshot_options": st["snapshot_options"],
+        "snapshot_refusal": st["snapshot_refusal"],
+        "refusals": st["refusals"],
+        "trial_job_status": st["trial_job_status"],
+    }
+
+
+async def continue_recaption(db: AsyncSession, chat: Chat, a: ChatAction, body: ActionContinue) -> ChatAction:
+    """Queue the remaining images of a completed `recaption` 5-image trial inside a new
+    `analyst_action` job (claiming `done -> running` atomically so double clicks cannot
+    queue two full runs)."""
+    from backend.workers.job_queue import job_queue
+
+    st = await _recaption_continue_state(db, chat, a)
+    result = st["result"]
+    if result.get("rest_job_id"):
+        raise HTTPException(409, "The remaining images were already queued.")
+    if a.status != "done":
+        raise HTTPException(409, CHANGED_MSG)
+    if st["trial_job_status"] in ("pending", "running"):
+        raise HTTPException(
+            409,
+            f"Wait for the {recaption_actions.RECAPTION_TRIAL_SIZE}-image trial to finish before running the rest.",
+        )
+
+    options = st["snapshot_options"]
+    if body.snapshot is None:
+        if len(options) > 1:
+            raise HTTPException(409, "Pick whether to take a snapshot first.")
+        snapshot = options[0]
+    elif body.snapshot not in options:
+        raise HTTPException(409, SNAPSHOT_CHANGED_MSG)
+    else:
+        snapshot = body.snapshot
+    if snapshot and st["versioning_mode"] == "off":
+        raise HTTPException(409, _versioning_off_msg(ACTIONS["recaption"]))
+    ensure_not_busy(chat.dataset_id)
+    if await _in_flight(db, chat.dataset_id, a):
+        raise HTTPException(409, IN_FLIGHT_MSG)
+
+    remaining_ids: list[str] = st["remaining_ids"]
+    if st["scope"] is None or not remaining_ids:
+        raise HTTPException(409, "No remaining images match any more, so there is nothing left to recaption.")
+    if len(remaining_ids) > _cap():
+        raise HTTPException(409, f"{len(remaining_ids)} images is more than one action can take ({_cap()}).")
+    if len(remaining_ids) != body.expected_count:
+        raise HTTPException(
+            409,
+            f"The remaining images changed since the card was shown: {len(remaining_ids)} now, not "
+            f"{body.expected_count}. Check them and try again.",
+        )
+    if st["picked"] is None:
+        raise HTTPException(
+            409,
+            "The model picked for the trial is no longer offered (Ollama stopped, or the provider changed). "
+            "Ask again.",
+        )
+    if body.detail is not None and body.detail != st["detail"]:
+        raise HTTPException(
+            409,
+            "A provider's settings or the remaining images changed since the card was shown. "
+            "Check it and try again.",
+        )
+
+    await _claim(db, a, "done", "running")
+    merged_result = dict(result)
+    if "trial_version_id" not in merged_result:
+        merged_result["trial_version_id"] = a.version_id
+    if "trial_snapshot" not in merged_result:
+        merged_result["trial_snapshot"] = a.snapshot
+    if st["trial_started_at"] and "trial_started_at" not in merged_result:
+        merged_result["trial_started_at"] = st["trial_started_at"]
+    if "trial_settings" not in merged_result:
+        merged_result["trial_settings"] = st["trial_settings"]
+    merged_result.pop("rest_error", None)
+    a.result = merged_result
+    a.error = None
+    # Clear `version_id` before the continuation snapshot runs so `mark_interrupted` knows
+    # accurately whether the continuation snapshot was created before any crash.
+    a.version_id = None
+    a.snapshot = snapshot
+
+    n = len(remaining_ids)
+    title = f"Recaption remaining {_plural(n)}"
+    job = BackgroundJob(
+        job_type=JOB_TYPE,
+        label=(body.label or f"Analyst: {title}")[:200],
+        dataset_id=chat.dataset_id,
+        total_items=n,
+        config={
+            "action_id": a.id,
+            "chat_id": chat.id,
+            "action": a.action,
+            "scope_kind": a.scope_kind,
+            "continue_recaption": True,
+            "trial_ids": st["trial_ids"],
+            "model_value": st["model_value"],
+            "detail": st["detail"],
+            "snapshot": snapshot,
+        },
+    )
+    db.add(job)
+    await db.flush()
+    a.job_id = job.id
+    await db.commit()
+    await job_queue.enqueue(job, _job_continue_recaption(a.id, title, snapshot=snapshot))
+    return a
+
+
+def _job_continue_recaption(action_id: int, title: str, *, snapshot: bool = True):
+    async def _run(job_id: str) -> None:
+        try:
+            outcome = await _attempt_continue_recaption(action_id, title, job_id, snapshot)
+        except (HTTPException, _Refused) as e:
+            message = str(e.detail) if isinstance(e, HTTPException) else str(e)
+            await _revert_continue_recaption(action_id, job_id, message)
+            raise RuntimeError(message) from e
+        except _Stopped as e:
+            await _revert_continue_recaption(action_id, job_id, str(e))
+            raise asyncio.CancelledError() from e
+        except BaseException as e:
+            stopped = CONTINUE_STOPPED_MSG if snapshot else CONTINUE_STOPPED_NO_SNAPSHOT_MSG
+            message = stopped if isinstance(e, asyncio.CancelledError) else (str(e) or type(e).__name__)
+            await asyncio.shield(_revert_continue_recaption(action_id, job_id, message))
+            raise
+        if outcome is None:
+            return
+        if outcome.status == "failed":
+            msg = outcome.error or "The remaining captions could not start."
+            await _revert_continue_recaption(action_id, job_id, msg)
+            raise RuntimeError(msg)
+        await _end(action_id, job_id, outcome.status, result=outcome.result, error=outcome.error)
+
+    return _run
+
+
+async def _attempt_continue_recaption(
+    action_id: int, title: str, job_id: str, snapshot: bool,
+) -> Outcome | None:
+    """Run the continuation `analyst_action` job: optional snapshot inside `busy`, then
+    verify pinned scope/providers and queue `start_caption_job` on `remaining_ids` using
+    the trial's stored settings."""
+    from backend.database import AsyncSessionLocal
+    from backend.routers.captioning import CaptionJobRequest, start_caption_job
+    from backend.services import caption_setup, version_service
+
+    async with AsyncSessionLocal() as s:
+        a = await s.get(ChatAction, action_id)
+        if a is None or a.status != "running" or a.job_id != job_id:
+            return None
+        msg = await s.get(ChatMessage, a.message_id)
+        chat = await s.get(Chat, msg.chat_id) if msg is not None else None
+        if chat is None:
+            return None
+        dataset_id = chat.dataset_id
+        prev_result = dict(a.result or {})
+        job = await s.get(BackgroundJob, job_id)
+        config = (job.config or {}) if job is not None else {}
+        confirmed = dict(config.get("detail") or {})
+        trial_ids = [str(i) for i in (config.get("trial_ids") or prev_result.get("trial_ids") or []) if i]
+        model_value = str(config.get("model_value") or prev_result.get("model_value") or "")
+        action = ACTIONS["recaption"]
+
+        trial_job_id = prev_result.get("caption_job_id")
+        trial_job = (
+            await s.get(BackgroundJob, trial_job_id)
+            if isinstance(trial_job_id, str) and trial_job_id else None
+        )
+        since = recaption_actions.parse_trial_started_at(prev_result.get("trial_started_at"))
+        if since is None and trial_job is not None:
+            since = recaption_actions.parse_trial_started_at(trial_job.created_at)
+
+        if snapshot and await _versioning_mode(s) == "off":
+            raise _Refused("Versioning was turned off before the remaining captions ran. Nothing else was captioned. "
+                           "Turn it back on and try again.")
+        f = await _resolve(s, chat, a)
+        if f is None:
+            return Outcome("failed", error="The scope is gone by the time the remaining run started. "
+                                           "Nothing else was captioned.")
+        if await _in_flight(s, dataset_id, a, handed_on_only=True):
+            raise _Refused("An earlier recaption action still has a job running on these images. "
+                           "Nothing else was captioned.")
+        _raise_if_stopped(job_id, snapshot=False, early_msg=CONTINUE_STOPPED_EARLY_MSG)
+        async with busy(dataset_id, "analyst action"):
+            if not snapshot:
+                alive = await s.execute(
+                    update(ChatAction).where(*_is_this_jobs(action_id, job_id)).values(updated_at=datetime.utcnow())
+                    .execution_options(synchronize_session=False)
+                )
+                await s.commit()
+                if alive.rowcount != 1:
+                    return None
+                all_ids = await action.ids(s, dataset_id, f)
+            else:
+                try:
+                    version = await version_service.create_snapshot(
+                        s, dataset_id, name=None,
+                        description=f"Taken by the analyst before: {title}.",
+                        job_id=job_id, source="analyst_action", require_complete=True,
+                    )
+                except version_service.SnapshotIncomplete as e:
+                    raise _Refused(f"The snapshot could not save every file ({e}). Nothing else was captioned.") from e
+                stored = await s.execute(
+                    update(ChatAction).where(*_is_this_jobs(action_id, job_id)).values(version_id=version.id)
+                    .execution_options(synchronize_session=False)
+                )
+                await s.commit()
+                if stored.rowcount != 1:
+                    return None
+                a.version_id = version.id
+                all_ids = await action.ids(s, dataset_id, f)
+            done_trial_ids = set(await recaption_actions.trial_succeeded_ids(s, dataset_id, trial_ids, since))
+            remaining_ids = [i for i in all_ids if i not in done_trial_ids]
+
+        _raise_if_stopped(job_id, snapshot=snapshot, early_msg=CONTINUE_STOPPED_EARLY_MSG)
+        if not remaining_ids:
+            return Outcome("failed", error="No remaining images were left to recaption. Nothing else was captioned.")
+        if confirmed.get("scope_key") not in (None, _ids_key(remaining_ids)):
+            raise _Refused("The remaining images changed between confirming and the job running. "
+                           "Nothing else was captioned; try again.")
+        if len(remaining_ids) > _cap():
+            raise _Refused(f"{len(remaining_ids)} images is more than one action can take ({_cap()}). "
+                           "Nothing else was captioned.")
+
+        prompt_options = await recaption_actions.prompt_model_options(s, None, pinned_model=model_value)
+        options = {o.value: o for o in prompt_options}
+        prompt = recaption_actions.prompt_of(f)
+        exp_style = recaption_actions.explicit_style_of(f)
+        trial_settings = await _resolve_trial_settings(s, prev_result, trial_job, model_value, prompt, exp_style)
+        if (
+            trial_settings != confirmed.get("trial_settings")
+            or caption_setup.providers_key(prompt_options) != confirmed.get("providers_key")
+            or prompt != confirmed.get("prompt")
+            or trial_settings["style"] != confirmed.get("style")
+        ):
+            return Outcome("failed", error="A provider's settings changed after you pressed Run the rest. "
+                                           "Nothing else was captioned; review the card and try again.")
+        if not model_value or model_value not in options:
+            return Outcome("failed", error="The model picked for the trial is no longer offered. "
+                                           "Nothing else was captioned; try again.")
+
+        fields = recaption_actions.request_fields_from_trial(trial_settings, model_value, prompt)
+        body = CaptionJobRequest(
+            dataset_id=dataset_id,
+            image_ids=remaining_ids,
+            label=f"Recaption rest ({_plural(len(remaining_ids))})",
+            **fields,
+        )
+        res = await start_caption_job(
+            s, body, label_prefix="Analyst: ", extra_config={"analyst_action_id": action_id}
+        )
+        if res.get("job_id") is None:
+            return Outcome("failed", error="None of the remaining images was left to recaption.")
+        done_result = {
+            **prev_result,
+            "rest_job_id": res["job_id"],
+            "rest_images": len(remaining_ids),
+            "remaining_count": 0,
+        }
+        done_result.pop("rest_error", None)
+        return Outcome("done", result=done_result)

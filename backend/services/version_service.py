@@ -1997,7 +1997,17 @@ async def restore_snapshot(
         if img is None:
             continue
         state = p.state
+        prev_caption = img.caption_text or ""
         img.caption_text = state.caption_text
+        if not state.caption_text:
+            img.captioned_at = None
+            img.caption_style = ""
+            img.captioned_by = ""
+        elif state.caption_text != prev_caption:
+            # `captioned_at` is unmirrored; clamping to the restored snapshot's
+            # timestamp keeps `captioned_at` honest when reverting a newer caption
+            # (e.g. restoring a recaption trial's pre-trial snapshot).
+            img.captioned_at = ver.created_at
         img.quality_flags = state.quality_flags or {}
         img.filename = state.filename
         img.original_filename = state.original_filename

@@ -36,6 +36,7 @@ What it models:
   `[[fake:empty]]`, `[[fake:length]]`, `[[fake:notes]]`, `[[fake:notes-malformed]]`,
   `[[fake:settings]]`, `[[fake:settings-malformed]]`,
   `[[fake:actions]]`, `[[fake:actions-malformed]]`, `[[fake:caption-action]]`,
+  `[[fake:recaption-action]]`,
   `[[fake:check-action]]`, `[[fake:label-action]]`, `[[fake:look-for-action]]`
   (`look_for "red" all`), `[[fake:caption-edit]]`
   (`replace_text "cat" "dog" all`), `[[fake:content-groups]]`,
@@ -164,6 +165,15 @@ CAPTION_ACTION_TEXT = (
     "Some images have no caption yet.\n\n"
     "```crucible-actions\n"
     "caption_uncaptioned [[finding:uncaptioned]]\n"
+    "```\n"
+)
+RECAPTION_ACTION_TEXT = (
+    "Here is a multi-line recaption prompt that rewrites each caption.\n\n"
+    "```crucible-recaption\n"
+    "scope: all\n"
+    "prompt:\n"
+    "Describe the main subject and lighting in two short sentences.\n"
+    "Refine the existing caption accurately: {previous_caption}\n"
     "```\n"
 )
 CHECK_ACTION_TEXT = (
@@ -472,6 +482,7 @@ PRESETS: dict[str, Callable[[dict], Reply]] = {
     "actions-malformed": lambda _b: Reply(text=ACTIONS_MALFORMED_TEXT),
     "invented-ref": lambda _b: Reply(text=INVENTED_REF_TEXT),
     "caption-action": lambda _b: Reply(text=CAPTION_ACTION_TEXT),
+    "recaption-action": lambda _b: Reply(text=RECAPTION_ACTION_TEXT),
     "check-action": lambda _b: Reply(text=CHECK_ACTION_TEXT),
     "label-action": lambda _b: Reply(text=LABEL_ACTION_TEXT),
     "look-for-action": lambda _b: Reply(text=LOOK_FOR_ACTION_TEXT),

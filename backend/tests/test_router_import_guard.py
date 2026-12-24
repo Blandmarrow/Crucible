@@ -169,6 +169,7 @@ ISOLATED_MODULES = (
     "backend.routers.labels",
     "backend.services.analyst_actions",
     "backend.services.analyst_caption_edits",
+    "backend.services.analyst_recaption",
     "backend.services.analyst_context",
     "backend.services.analyst_tools",
     "backend.services.content_groups_service",

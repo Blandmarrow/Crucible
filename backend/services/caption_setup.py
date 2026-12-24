@@ -241,7 +241,12 @@ def provider_value(provider_id: str, model: str) -> str:
     return f"openai_compat:{provider_id}:{model}"
 
 
-async def model_options(db: AsyncSession, setup: Setup | None = None) -> list[ModelOption]:
+async def model_options(
+    db: AsyncSession,
+    setup: Setup | None = None,
+    *,
+    extra_provider_model: str | None = None,
+) -> list[ModelOption]:
     """Every captioning model on offer now, in the Captioning page's order: the local
     captioners, the WD14 taggers, the models Ollama reports at this moment (none when it
     is down), and each OpenAI-compatible provider at its default model. A provider with
@@ -249,7 +254,10 @@ async def model_options(db: AsyncSession, setup: Setup | None = None) -> list[Mo
 
     One addition to ruling 11: when the saved setup names a provider with a model other
     than its default, that pairing is offered too. It is the server's value, read from
-    what the user saved, not the model's, and ruling 12 starts the card on it."""
+    what the user saved, not the model's, and ruling 12 starts the card on it.
+    `extra_provider_model` lets a recaption continuation keep the provider+model pairing
+    its trial used even if the user later changed `selectedModel` on the Captioning page,
+    while still reading the provider's live host/remote/billing flags."""
     from backend.routers.captioning import list_models
 
     data = await list_models(db)
@@ -261,15 +269,23 @@ async def model_options(db: AsyncSession, setup: Setup | None = None) -> list[Mo
     for m in data["ollama_models"]:
         out.append(ModelOption(m["id"], f"Ollama: {m['name']}"))
     saved_provider = _saved_provider(setup)
+    extra_provider = _provider_model_parts(extra_provider_model)
     for p in data["openai_compat_models"]:
         host = urlparse(p["base_url"]).hostname or p["base_url"]
         kw = {"is_remote": bool(p["is_remote"]), "is_billed": bool(p["is_billed"]), "host": host}
+        seen_models: set[str] = set()
         if p["default_model"]:
             out.append(ModelOption(provider_value(p["id"], p["default_model"]),
                                    f"{p['name']}: {p['default_model']}", **kw))
-        if saved_provider and saved_provider[0] == p["id"] and saved_provider[1] != p["default_model"]:
+            seen_models.add(p["default_model"])
+        if saved_provider and saved_provider[0] == p["id"] and saved_provider[1] not in seen_models:
             out.append(ModelOption(provider_value(p["id"], saved_provider[1]),
                                    f"{p['name']}: {saved_provider[1]} (your saved model)", **kw))
+            seen_models.add(saved_provider[1])
+        if extra_provider and extra_provider[0] == p["id"] and extra_provider[1] not in seen_models:
+            out.append(ModelOption(provider_value(p["id"], extra_provider[1]),
+                                   f"{p['name']}: {extra_provider[1]}", **kw))
+            seen_models.add(extra_provider[1])
     return out
 
 
@@ -284,14 +300,19 @@ def providers_key(options: list[ModelOption]) -> str:
     return hashlib.sha256(repr(rows).encode()).hexdigest()[:16]
 
 
-def _saved_provider(setup: Setup | None) -> tuple[str, str] | None:
-    """The saved setup's provider and model, when it names a model of its own."""
-    if setup is None or not setup.model.startswith("openai_compat:"):
+def _provider_model_parts(model: str | None) -> tuple[str, str] | None:
+    """Split `openai_compat:{provider_id}:{model}` into `(provider_id, model)`."""
+    if not model or not model.startswith("openai_compat:"):
         return None
-    parts = setup.model.split(":", 2)
+    parts = model.split(":", 2)
     if len(parts) < 3 or not parts[1] or not parts[2]:
         return None
     return parts[1], parts[2]
+
+
+def _saved_provider(setup: Setup | None) -> tuple[str, str] | None:
+    """The saved setup's provider and model, when it names a model of its own."""
+    return _provider_model_parts(setup.model) if setup is not None else None
 
 
 def saved_value(setup: Setup, options: list[ModelOption]) -> str | None:

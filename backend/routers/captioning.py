@@ -542,7 +542,8 @@ async def start_caption_job(
     extra_config: dict | None = None,
 ) -> dict:
     """Queue a caption job; the `/run` route, an automated run and the analyst's
-    `caption_uncaptioned` action (`extra_config={"analyst_action_id": ...}`) all start here.
+    `caption_uncaptioned` and `recaption` actions (`extra_config={"analyst_action_id": ...}`)
+    all start here.
 
     Answers `{"job_id": None, ...}` when nothing is in scope. **`image_ids: []` widens
     to the whole dataset** (`if body.image_ids:`), so a caller from code must not pass

@@ -32,12 +32,12 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-24, Step 13 on `feat/analyst-step-13-counts-per-group`)
+## Next session (updated 2026-12-24, Step 13 in PR #304)
 
 1. **Build decision 25's analyst loop and image-sets plan** ([decision 25](decisions/25-analyst-tool-limits-and-near-duplicates.md);
    plan: [analyst-loop-plan/README.md](analyst-loop-plan/README.md)), 19 steps, about one
-   session and one PR each. Steps 0–13 are done (Step 12 merged in PR #303; Step 13 on
-   `feat/analyst-step-13-counts-per-group` split `tool-catalog.md` → `tool-sets.md` and
+   session and one PR each. Steps 0–13 are done (Step 12 merged in PR #303; Step 13 in PR
+   #304 on `feat/analyst-step-13-counts-per-group` split `tool-catalog.md` → `tool-sets.md` and
    `docs/analyst-context.md` → `docs/analyst-tools.md`, added optional `filter_number` across
    all 11 `breakdown` views with pinned query plans guarded in `test_stats_plan.py`, replaced
    `video_frames`'s nested-loop `LEFT JOIN` with a single pinned scan, and added per-video

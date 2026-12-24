@@ -703,7 +703,7 @@ index.
 
 **Done when** one call answers "how many pass per episode" on a 10,000-image dataset.
 
-*Completed 2026-12-24* on `feat/analyst-step-13-counts-per-group`: executed the queued splits
+*Completed 2026-12-24* on `feat/analyst-step-13-counts-per-group` (PR #304): executed the queued splits
 of `docs/dev/analyst/tool-catalog.md` → `tool-sets.md` and `docs/analyst-context.md` →
 `docs/analyst-tools.md`; extracted shared `dataset_service.compute_score_spread`; added
 optional `filter_number` on `BreakdownArgs` / `TOOLS["breakdown"]` (validated through

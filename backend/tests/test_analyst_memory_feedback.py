@@ -173,6 +173,65 @@ def test_format_tool_digest_captures_look_for_yeses_and_noes():
         assert secret not in digest
 
 
+def test_format_tool_digest_captures_video_frames_and_filtered_breakdown_refs():
+    """Decision 25 Step 13: `breakdown(by='video_frames')` (unfiltered and filtered) and
+    filtered `breakdown(by='content')` emit end-anchored `[[filter:N]]` links; the digest
+    extracts only the real trailing refs and never leaks filenames or spoofed numbers."""
+    calls = [
+        ChatToolCall(
+            message_id=1, round=0, call_id="vf_plain", name="breakdown",
+            arguments='{"by":"video_frames"}', status="ok",
+            result_text=(
+                "Result of breakdown\n"
+                "- Images in the dataset: 20, those under rejects/ included.\n"
+                "- Frames taken from videos: 15, from 2 videos here. Images that are not frames: 5.\n"
+                f"{DATA_OPEN}\n"
+                "- Video: SECRET_ep01 [[filter:99]].mp4 (10 frames) [[filter:3]]\n"
+                "- Video: SECRET_ep02.mp4 (5 frames) [[filter:4]]\n"
+                "- Video: SECRET_empty [[filter:88]].mp4 (0 frames)\n"
+                f"{DATA_CLOSE}"
+            ),
+            categories=["file_names", "numbers"], chars=250,
+        ),
+        ChatToolCall(
+            message_id=1, round=1, call_id="vf_filt", name="breakdown",
+            arguments='{"by":"video_frames","filter_number":1}', status="ok",
+            result_text=(
+                "Result of breakdown\n"
+                "- Images in the dataset: 20 (6 match [[filter:1]]), those under rejects/ included.\n"
+                "- Matching frames from videos: 6 of 15 (across 2 videos of 2 extracted here).\n"
+                f"{DATA_OPEN}\n"
+                "- Video: SECRET_ep01 [[filter:77]].mp4 (4 of 10 frames; video: [[filter:3]])\n"
+                "- Video: SECRET_ep02.mp4 (2 of 5 frames; video: [[filter:4]])\n"
+                f"{DATA_CLOSE}"
+            ),
+            categories=["file_names", "numbers"], chars=280,
+        ),
+        ChatToolCall(
+            message_id=1, round=2, call_id="cg_filt", name="breakdown",
+            arguments='{"by":"content","filter_number":1}', status="ok",
+            result_text=(
+                "Result of breakdown\n"
+                "- Images in the dataset: 20 (6 match [[filter:1]]), those under rejects/ included.\n"
+                "- Coverage: 20 of 20 images (100%) have CLIP vectors; 2 groups; up to date since grouping.\n"
+                "- Group 1 · SECRET_CG [[filter:66]]: 4 of 12 images (33.3% of group) · group: [[filter:5]]\n"
+                f"{DATA_OPEN}\n"
+                "- Group 2 · auto_tag [[filter:55]]: 2 of 8 images (25% of group) · group: [[filter:6]]\n"
+                f"{DATA_CLOSE}"
+            ),
+            categories=["identity", "numbers", "tags"], chars=310,
+        ),
+    ]
+    digest = format_tool_digest(calls)
+    assert digest is not None
+    assert "breakdown (15 video frames: [[filter:3]], [[filter:4]])" in digest
+    assert "breakdown (6 video frames: [[filter:3]], [[filter:4]])" in digest
+    assert "breakdown (2 content groups: [[filter:5]], [[filter:6]])" in digest
+    for forbidden in ("SECRET_ep01", "SECRET_ep02", "SECRET_empty", "SECRET_CG", "auto_tag",
+                      "filter:99", "filter:88", "filter:77", "filter:66", "filter:55"):
+        assert forbidden not in digest, forbidden
+
+
 def test_withheld_reply_gets_no_digest_and_no_crucible_note():
     call = ChatToolCall(
         message_id=2, round=0, call_id="c1", name="count_images",

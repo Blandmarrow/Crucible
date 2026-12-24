@@ -25,7 +25,7 @@ drafts), a compact `numbers`-only cue in `analyst_breakdown.summary_line`, `Tool
 content-group filtering (by active group name under its privacy category, `"Other / Unmatched"`,
 `"Group N"`, or a `content_group_filter` `[[filter:N]]` number from `breakdown(by="content")`,
 plus optional `content_typical`), user-attached gallery filters, and the read-only
-`search_visual` tool ([tool-catalog.md](tool-catalog.md)). Confirmed custom group creation,
+`search_visual` tool ([tool-sets.md](tool-sets.md)). Confirmed custom group creation,
 editing, pausing, removing, and regrouping go through `update_content_groups`
 ([content-group-actions.md](content-group-actions.md)); Auto regroup and Clear active groups
 stay in the Health/Gallery modal. Every chat output frames groups as CLIP-estimated
@@ -160,7 +160,7 @@ its message ends "Your group settings were saved.", and the old grouping stays a
 Both modals refetch the config on such an error, so they never show the pre-save copy.
 Read-only `content_groups_service.search_visual` reuses `_compute_visual_search` /
 `group_custom(..., independent=True, example_vecs=...)` with the same `on_cpu` setting
-without mutating either table ([tool-catalog.md](tool-catalog.md) § Visual search (`search_visual`)).
+without mutating either table ([tool-sets.md](tool-sets.md) § Visual search (`search_visual`)).
 
 ## The routes
 

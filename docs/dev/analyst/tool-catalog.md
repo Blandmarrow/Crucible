@@ -1,29 +1,22 @@
 # The analyst's tool catalog and breakdown views
 
 **Status: living.** Per-tool behavior, `ToolFilter` resolution and privacy gates,
-rank-ordered sampling, read-only CLIP visual search (`search_visual`), read-only CPU
-near-duplicate search (`find_near_duplicates`), filter combination and set building
-(`make_set`), and `backend/services/analyst_breakdown.py`'s eleven breakdown views and
-context `summary_line`.
-Split from [tool-registry.md](tool-registry.md) on 2026-12-22; see
-[tool-registry.md](tool-registry.md) for `ContextItem`, `ImageItem`, `render_tool_result`,
-the `TOOLS` registry contract, the summary table, and adding a tool. Image and filter
-numbering live in [refs.md](refs.md), content-group storage and algorithms in
-[content-groups.md](content-groups.md), and confirmed custom content-group edits in
+rank-ordered sampling, and `backend/services/analyst_breakdown.py`'s eleven breakdown views
+and context `summary_line`.
+Split from [tool-registry.md](tool-registry.md) on 2026-12-22; the three fixed-set tools
+(`make_set`, `search_visual`, `find_near_duplicates`) moved to [tool-sets.md](tool-sets.md)
+on 2026-12-24. See [tool-registry.md](tool-registry.md) for `ContextItem`, `ImageItem`,
+`render_tool_result`, the `TOOLS` registry contract, the summary table, and adding a tool.
+Image and filter numbering live in [refs.md](refs.md), content-group storage and algorithms
+in [content-groups.md](content-groups.md), and confirmed custom content-group edits in
 [content-group-actions.md](content-group-actions.md).
 
 ## Where things live
 
 - `backend/services/analyst_tools.py`: `ToolFilter`, `_filter_refusal`, `_stored_refusal`,
-  `resolve_filter`, `stratified_page`, `_sample_page`, `SearchVisualArgs`, `_search_visual`,
-  `FindNearDuplicatesArgs`, `_find_near_duplicates`, `MakeSetArgs`, `_make_set`, and each
-  tool handler.
-- `backend/services/near_duplicate_service.py`: pure-NumPy CPU pairwise CLIP cosine
-  near-duplicate grouping (`find_near_duplicates`, `compute_near_duplicates_sync`,
-  `phash_distance`).
-- `backend/services/make_set_service.py`: read-only boolean set algebra, look-for `"not"`
-  accounting, midrank percentile ranking, deterministic shuffle, and per-group capping
-  (`build_make_set`, `_midrank_percentiles`, `_slice_count`).
+  `resolve_filter`, `stratified_page`, `_sample_page`, and each tool handler (fixed-set
+  tools `search_visual`, `find_near_duplicates`, and `make_set` are in
+  [tool-sets.md](tool-sets.md)).
 - `backend/services/analyst_breakdown.py`: `VIEWS`, `breakdown`, `summary_line`, and
   `_summary_validator`.
 
@@ -123,140 +116,6 @@ numbering live in [refs.md](refs.md), content-group storage and algorithms in
   via `analyst_refs.number_filter`, and the reply's `[[filter:N]]` becomes a live gallery
   chip ([refs.md](refs.md)).
 
-## Combining filters and building sets (`make_set`)
-
-Added in Decision 25 Step 8 (`backend/services/make_set_service.py`,
-`analyst_tools._make_set`): one flat tool over numbered `[[filter:N]]` refs with no nesting:
-
-- **Set algebra and live-filter fast path:** accepts `all_of` (AND), `any_of` (OR), and
-  `none_of` (NOT), up to 20 filter numbers each, evaluated as
-  `((∩ all_of) ∩ (∪ any_of)) \ (∪ none_of)` (or over the whole dataset when both `all_of`
-  and `any_of` are omitted). When the request is a pure `all_of` (no `any_of`, `none_of`,
-  ranking, shuffling, or slicing), detection-`EXISTS` keys (`detection_label_exact`,
-  `detection_score_min`/`max`/`null`) do not come from multiple source filters with
-  different constraints, and folding `_merge_filters` across all specs succeeds (including
-  refusing conflicting effective `look_for_answer` `"yes"` vs. `"no"` on the same
-  `look_for_run`), `_make_set` returns a **live gallery filter** instead of creating a fixed
-  `ChatImageSet`. When `all_of` has ≥ 2 filters and returns 0 matches, it emits a hint
-  suggesting `any_of` for mutually exclusive filters (such as two subfolders).
-- **Look-for `"not"` safeguard:** in `none_of`, a filter with `look_for_run` keeps only
-  images that answered the opposite (`"no"` when excluding `"yes"`, `"yes"` when excluding
-  `"no"`), excluding and counting images whose `LookForResult.answer` is `NULL`, `"failed"`,
-  or absent (order-independent across multiple `none_of` runs, and scoped to any extra keys
-  carried alongside `look_for_run`). An excluded `image_set` whose recipe references
-  `look_for_run` (directly or transitively via `get_sets_recursive` and
-  `collect_recipe_specs`, including `make_set`, `visual_search`, and `near_duplicates`
-  scoped by a look-for filter) takes the same safeguard so unanswered images never leak
-  through. Passing a `look_for_answer="no"` filter into `none_of` also emits a note
-  clarifying that excluding `"no"` keeps `"yes"`, and to put `noes` filters in `all_of` or
-  `yeses` filters in `none_of`.
-- **Ranking and shuffling:** optional `rank_by` takes 1–3 `{field, direction}` entries over
-  `SCORE_FIELDS` (`desc` default, `asc` lowest first), drops and counts images missing any
-  requested score, averages midrank percentiles in `[0, 1]` across terms (ties share their
-  midrank and break on the raw score values in `rank_by` order first, then `images.rowid`),
-  and warns when `"aesthetic_score"` spans multiple `Image.aesthetic_model`s. Mutually
-  exclusive `random=true` shuffles deterministically via SHA-1 seeded on
-  `(chat_id, canonical_recipe)`. Without either, source rank is preserved whenever positive
-  filters (`all_of` and `any_of`) carry one unique `image_set` or `content_group` (falling
-  back to `images.rowid ASC` for any unranked members); otherwise `images.rowid ASC`. The
-  chosen `order_note` is always included in the reply whenever `rank_by`, `random`, `take`,
-  or `take_percent` is given.
-- **Slicing and `per` grouping:** optional `take` (count `1..100,000`) or `take_percent`
-  (`>0..100`, nearest whole number half-up, at least 1 per non-empty group), optionally
-  scoped `per` `"folder"`, `"video"`, `"label"`, or `"content_group"`. Overlapping groups
-  (`label`, Independent `content_group`) take each group's top slice independently and
-  deduplicate keeping each image's best overall rank—reporting `"top N from each …"` and
-  emitting an explicit note whenever overlapping memberships put any group over the slice
-  cap. Images without a video, label, or active content group are left out and counted
-  (top-level `""` is its own folder).
-- **Privacy and persistence:** every input filter passes `_load_stored_filter`;
-  `per="folder"`/`"video"` require `file_names`, `per="label"` requires `tags`, and
-  `per="content_group"` requires only `numbers` (no group names emitted). Non-empty results
-  store `ChatImageSet(kind="make_set")` with transitive `privacy_categories`, structured
-  `recipe` (`all_of_specs`/`any_of_specs`/`none_of_specs`/ranking/slicing rendered by
-  `image_set_service.describe_set`), and chunked DB reads (`utils.chunked`). Empty results
-  create no set. `format_tool_digest` emits `make_set -> [[filter:N]] (K images)` or
-  `make_set (0 images)` without reading arguments.
-
-## Visual search (`search_visual`)
-
-Added under [decision 24](../decisions/24-analyst-custom-content-groups.md) Stage 3: a fast,
-read-only CLIP search over stored image vectors that never mutates `content_custom_configs`
-or `content_groupings`.
-
-- **Arguments (`SearchVisualArgs`):** `phrases` (up to `SEARCH_VISUAL_PHRASES_MAX = 20`,
-  max `SEARCH_VISUAL_PHRASE_CHARS = 120` chars each), optional `exclude_phrases` (same
-  caps), optional `example_images` (up to `SEARCH_VISUAL_EXAMPLES_MAX = 20` chat
-  `[[image:N]]` numbers), `strictness` (`"loose"`, `"balanced"` default, or `"strict"`),
-  optional `filter_number` (a chat `[[filter:N]]` checked by `_stored_refusal`), and
-  `limit` (default 12, max `SEARCH_VISUAL_LIMIT_MAX = 30`). Requires at least one phrase or
-  example image; needs only `numbers`.
-- **Execution (`_search_visual` → `content_groups_service.search_visual`):** resolves
-  `example_images` via `analyst_refs.resolve_images` (loading vectors for valid
-  same-dataset examples even when they sit outside a `filter_number` subset, passed via
-  `example_vecs`), reads `ThresholdSettings.clip_text_on_cpu` to pass `on_cpu` to
-  `clip_text.encode_texts`, and runs `content_grouping.group_custom(..., independent=True)`
-  in memory on the default CPU executor. Example-only queries skip CLIP text encoding
-  entirely and work on torch-free installs.
-- **Output:** reports vector coverage (`with_vector` of `total_candidates`), match count at
-  the chosen strictness, an explicit CLIP-estimated caveat ("approximate, not ground
-  truth"), any skipped/missing/vectorless example images, top `limit` ranked hits, and up
-  to `SEARCH_VISUAL_BORDERLINE_MAX = 4` lowest-scoring matches still above the cutoff so
-  the model can verify threshold accuracy with `view_images`. When at least one image
-  matches (Decision 25 Step 6), it stores all matches in `chat_image_sets` /
-  `chat_image_set_members` via `image_set_service.create_set` (inheriting the query-gating
-  `privacy_categories` of any `filter_number` scope), numbers `{"image_set": set.id}` as a
-  fixed-set `[[filter:N]]` (also recorded in `[Tools used: ...]` digests as
-  `search_visual -> [[filter:N]] (M matches)`), and prints the privacy-redacted recipe so
-  the model can link all matches in the gallery, narrow them with `count_images`, inspect
-  more pages with `view_images`, or act on them (e.g. `add_label`). Shown images are numbered via
-  `analyst_refs.number_images`, with base file names gated under `file_names`. When zero
-  images pass the cutoff (including a 1-vector candidate pool where z-scores are 0.0), it
-  creates no set and suggests `strictness="loose"`, broader phrases, or different examples.
-
-## Near-duplicate search (`find_near_duplicates`)
-
-Added under [decision 25](../decisions/25-analyst-tool-limits-and-near-duplicates.md)
-Step 7: a read-only, pure-NumPy CPU tool over stored CLIP image vectors
-(`backend/services/near_duplicate_service.py`) that never writes `quality_flags` and works
-on torch-free installs.
-
-- **Arguments (`FindNearDuplicatesArgs`, `allow_inf_nan=False`):** optional `filter_number`
-  (`[[filter:N]]` checked by `_load_stored_filter`), `similarity_min` (`0.50`–`1.0`,
-  default `0.96` calibrated on `Anime-2000s` and `test2`), `include_flagged` (default
-  `false`: skips rows with `quality_flags["is_duplicate"] == True` while keeping unflagged
-  roots active so a third unflagged copy is still caught), `across_videos` (default `false`:
-  video frames compare only within the same `source_video_id`, non-video images compare
-  within scope; `true` compares all candidates in one bucket), and `keep_by` (`"blur_score"`
-  default = sharpest, `"aesthetic_score"`, `"resolution"`, or `"earliest"`). Needs only
-  `numbers`.
-- **Execution (`near_duplicate_service.find_near_duplicates`):** streams candidate metadata
-  and `clip_embedding` blobs in 2,000-row partitions, decodes and L2-normalizes float16
-  vectors in 4,096-row slices (counting missing/corrupt/zero-norm vectors), enforces a
-  per-bucket ceiling (`MAX_POOL_SIZE = 25_000`), runs chunked float32 upper-triangle
-  matrix blocks (`BLOCK_SIZE = 1024`) on the default CPU executor, and groups pairs with
-  cosine ≥ `similarity_min - 1e-6` (`_MATCH_EPS = 1e-6`, compensating for float32
-  normalization rounding at `1.0`) via iterative Union-Find, skipping already-connected
-  blocks and columns in bulk so low thresholds stay fast on dense pools. Inside each group
-  it selects one `keep` image (always ranking images under `rejects/` last via
-  `gate_flags.is_under_rejects`, so a rejected copy is kept only when the whole group is
-  rejected), marks the rest `extra`, computes exact `min_pair_cos` (exact up to 512
-  members, deterministic 512-member sample beyond) to flag chaining drift
-  (`min_pair_cos < similarity_min - 1e-4`), and computes advisory pHash Hamming distances
-  via `technical_scorer.POPCNT` (never used as a gate).
-- **Output & fixed sets:** when groups are found, stores all grouped members in one
-  `ChatImageSet` (`kind="near_duplicates"`, `part="keep"|"extra"`, 0-based `group_id`,
-  monotonic group-order `rank`, inheriting `spec_query_privacy_categories` from any
-  `filter_number` scope) and numbers two fixed-set filters via `analyst_refs.number_filter`:
-  extras (`{"image_set": id, "image_set_part": "extra"}`) and all members
-  (`{"image_set": id}`), both recorded in `[Tools used: ...]` digests. Reports vector
-  coverage, missing-vector and skipped-flagged counts, what actually decided the kept image
-  when the requested score is missing on some or all groups, largest group size + weakest
-  pair cosine, any chaining-drift note, mixed-`aesthetic_model` warnings when
-  `keep_by="aesthetic_score"`, the dataset-wide `duplicate_threshold` alternative, and up
-  to 5 sample groups (4 extras each, always including a drifted group when drift occurred)
-  numbered via `number_images` with `file_names`-gated labels.
-
 ## Breakdown views and `summary_line`
 
 `backend/services/analyst_breakdown.py` implements `breakdown`, one tool with eleven views
@@ -270,9 +129,28 @@ its own privacy category so with Numbers alone it still answers with counts:
   images directly in each folder; `label` and `detection_class` count distinct images, not
   rows; `captioned_by` separates `manual`, `import`, and `comfyui` from models; `edits`
   groups `processing_history` ops via `json_each`.
-- **`video_frames`:** uses a `LEFT OUTER JOIN` from `Video` to `Image` so unextracted
-  videos appear with `0 frames` (even on a zero-image dataset), while still counting frames
-  whose video is no longer in this dataset.
+- **`video_frames`:** queries `Video.id` and `Video.filename` plus a single `_stats_scan`-pinned
+  pass over `images` (`_video_frames_counts_stmt`, registered in `test_stats_plan.py::SCANS`,
+  replacing the earlier O(videos × images) `LEFT OUTER JOIN` scan) so unextracted videos
+  still appear with `0 frames` (even on a zero-image dataset) while counting detached frames
+  whose video is no longer in this dataset. When `file_names` is shared (Decision 25 Step 13),
+  each shown extracted video (`total_frames > 0`) gets a `[[filter:N]]` link for
+  `{"source_video_id": video.id}` (captured in `[Tools used: ...]` digests via end-anchored
+  patterns so spoofed filenames cannot forge refs); unextracted 0-frame videos and
+  `file_names`-off calls mint no refs.
+- **Scoped breakdowns (`filter_number`, Decision 25 Step 13):** `breakdown` accepts optional
+  `filter_number` (`[[filter:N]]`, validated by `_load_stored_filter` for privacy and live
+  targets) across all eleven views, reporting matching and total counts per group (sorted by
+  matching count descending, keeping 0-match groups visible) alongside the privacy-redacted
+  filter description. Dataset-wide filtered queries pin `ix_images_dataset_id` via
+  `_filtered_scan`, `source_video_id`-scoped filters pin `ix_images_source_video_id`, and
+  `look_for` drives unpinned from `ix_look_for_results_run_answer_rank` (all guarded by
+  `test_stats_plan.py::test_filtered_breakdown_scans_pin_dataset_wide_and_keep_selective_indexes`).
+  In filtered `video_frames` and `content`, per-row `[[filter:N]]` links remain the whole
+  video or whole group (labeled `video: [[filter:N]]` / `group: [[filter:N]]`) with a header
+  note pointing to `count_images` or `make_set` for the intersection. Filtered `scores`
+  computes nearest-rank spread via shared `dataset_service.compute_score_spread`; filtered
+  `duplicates` checks group-member membership in chunks and labels matching members.
 - **`content`:** works on zero-image datasets too (so saved drafts remain visible). Reads
   `content_groups_service.summary_for_analyst` (skipping thumbnail ends), frames active Auto
   and Custom groups as CLIP-estimated (approximate, not ground truth) with coverage and
@@ -352,7 +230,8 @@ its own privacy category so with Numbers alone it still answers with counts:
 ## Tests
 
 In `backend/tests/test_analyst_tools.py` (mechanism, filter, and the 256-combination
-sentinel matrix are in [tool-registry.md](tool-registry.md) § Tests):
+sentinel matrix are in [tool-registry.md](tool-registry.md) § Tests; fixed-set tool tests
+are in [tool-sets.md](tool-sets.md) § Tests):
 
 - **Filters and paging:** `test_the_new_filters_and_paging`,
   `test_stratified_page_spans_every_stratum`,
@@ -369,32 +248,18 @@ sentinel matrix are in [tool-registry.md](tool-registry.md) § Tests):
   name / `"Other / Unmatched"` / `"Group N"` / `content_group_filter` with raw UUID refusal
   and privacy gates, and `rank_subquery` ordering in `sample_captions` and `view_images`
   (`most` vs `least`).
-- **Stage 3 visual search (`test_search_visual_tool`):** example-only search without CLIP,
-  phrase + exclude search passing `on_cpu=True` when `clip_text_on_cpu` is on,
-  `filter_number` scoping with external same-dataset example vectors, top + borderline
-  numbering, zero-match messaging, and validation errors.
-- **Step 7 near-duplicate search (`backend/tests/test_near_duplicates.py`):** within-video
-  and cross-video (`across_videos`) bucketing, chunked block-size equivalence, synthetic
-  A–B–C–D chaining-drift detection and warning, all four `keep_by` modes plus mixed
-  `aesthetic_model` warning, `include_flagged` semantics (skipping flagged copies while
-  keeping roots active), missing/zero-norm vectors, advisory pHash distances, extras and
-  all-members fixed sets (`add_label` + Undo, gallery endpoints, transitive privacy, tool
-  digest), and pool-cap/validation refusals.
-- **Step 8 `make_set` (`backend/tests/test_make_set.py`):** live-filter fast path vs.
-  conflicting-`all_of` fixed-set fallback, Step 5 `_merge_filters` `make_set` refusal hints,
-  look-for `"not"` safeguard (pure and compound `none_of`, unanswered/failed counts, and
-  double-negation note), 1–3 score midrank percentile ranking, missing-score counts, mixed
-  `aesthetic_model` warning, deterministic `random`, `take` / `take_percent` rounding, `per`
-  folder/video/label/content_group capping and privacy gates, structured recipe rendering,
-  tool digest, and single-copy `_FILTER_SCHEMA` (`sample_captions` inline `filter` removed);
-  256-combination privacy matrix coverage lives in `test_analyst_tools.py` and the E2E
-  journey (`[[fake:make-set]]`) in `frontend/e2e/chat-image-sets.spec.ts`.
 - **Breakdown views:** `test_breakdown_counts_each_view`,
   `test_breakdown_look_for_privacy_and_filter_links`,
   `test_breakdown_scores_spread_edge_cases`,
-  `test_breakdown_duplicates_groups_deleted_root_and_cross_dataset`, and
-  `test_breakdown_video_frames_with_zero_images_and_unextracted_video` cover every view's
-  edge cases, numbers-only output, and `summary_line` cache invalidation.
+  `test_breakdown_duplicates_groups_deleted_root_and_cross_dataset`,
+  `test_breakdown_video_frames_with_zero_images_and_unextracted_video`,
+  `test_breakdown_video_frames_filter_links_and_privacy`,
+  `test_breakdown_filter_number_all_eleven_views_and_fixed_sets`, and
+  `test_breakdown_video_frames_filter_number_10k_images` cover every view's edge cases,
+  per-video `[[filter:N]]` links, filtered counts per group across live and fixed-set
+  filters (including 10,000 video frames across 20 episodes in one call), numbers-only
+  output, and `summary_line` cache invalidation. Query plans are guarded in
+  `backend/tests/test_stats_plan.py`.
 - **`get_image` and `view_images`:** per-category gating on `get_image`, and
   `test_view_images_scopes_paging_and_caps` /
   `test_render_lets_images_through_only_past_every_gate`.

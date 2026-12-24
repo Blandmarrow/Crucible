@@ -33,7 +33,8 @@ from sqlalchemy import create_engine, event, select, text
 
 import backend.models  # noqa: F401 — register every model on Base
 from backend.database import Base, indexed_by
-from backend.models import Image
+from backend.models import Dataset, Image
+from backend.schemas.image import ImageFilterParams
 from backend.services import dataset_service
 from backend.services.dataset_service import (
     STATS_SCAN_INDEX,
@@ -46,7 +47,21 @@ from backend.services.dataset_service import (
     _stats_license_stmt,
     _stats_rows_stmt,
 )
-from backend.services.analyst_breakdown import _duplicate_flagged_stmt
+from backend.services.analyst_breakdown import (
+    _duplicate_flagged_stmt,
+    _filtered_captioned_by_stmt,
+    _filtered_content_stmt,
+    _filtered_detection_class_stmt,
+    _filtered_edits_stmt,
+    _filtered_generated_stmt,
+    _filtered_label_stmt,
+    _filtered_look_for_stmt,
+    _filtered_scores_stmt,
+    _filtered_subfolder_stmt,
+    _filtered_total_stmt,
+    _filtered_video_frames_stmt,
+    _video_frames_counts_stmt,
+)
 from backend.services.analyst_tools import _source_license_stmt
 from backend.services.health_service import _health_captions_stmt, _health_counts_stmt
 from backend.services.version_service import _live_diff_rows_stmt
@@ -74,6 +89,8 @@ SCANS = {
     "live diff": _live_diff_rows_stmt,
     # Analyst `breakdown(by="duplicates")` flagged copy scan, not sent by `/stats` or `/health`.
     "duplicates flagged": _duplicate_flagged_stmt,
+    # Analyst `breakdown(by="video_frames")` single-pass frame counts, not sent by `/stats` or `/health`.
+    "video frames counts": _video_frames_counts_stmt,
 }
 STATS_ENDPOINT_SCANS = 6  # the six `/stats` builders: SCANS less "score values" and the health two
 HEALTH_ENDPOINT_SCANS = STATS_ENDPOINT_SCANS + 2
@@ -145,6 +162,7 @@ def test_the_pin_changes_the_order_of_the_scan_and_not_its_rows(conn):
             "license": "cc0-1.0" if i % 5 == 0 else None,
             "quality_flags": {"is_blurry": i % 6 == 0, "is_duplicate": i % 8 == 1},
             "caption_text": "fox, snow" if i % 2 else "",
+            "source_timestamp_ms": i * 1000 if i % 4 == 1 else None,
         })
     conn.execute(Image.__table__.insert(), rows)
     for name, build in SCANS.items():
@@ -276,3 +294,55 @@ def test_every_scan_the_health_report_sends_is_pinned(tmp_path):
     assert validators and not [v for v in validators if "INDEXED BY" in v], sent
     assert all(PIN in s for s in others), [s for s in others if PIN not in s]
     assert len(others) == HEALTH_ENDPOINT_SCANS, others
+
+
+def test_filtered_breakdown_scans_pin_dataset_wide_and_keep_selective_indexes(conn):
+    """Decision 25 Step 13 safeguard: dataset-wide filtered `breakdown` queries pin to
+    `ix_images_dataset_id` so SQLite never falls back to `ix_images_dataset_updated_at` or
+    `ix_images_dataset_similarity`; `source_video_id`-scoped queries keep
+    `ix_images_source_video_id`, and `look_for` drives from `look_for_results`."""
+    ds = Dataset(id="d", name="d", folder_path="d", license="cc0-1.0")
+    wide_filters = (
+        ("quality_flag", ImageFilterParams(dataset_id="d", quality_flag="is_blurry")),
+        ("image_set", ImageFilterParams(dataset_id="d", image_set="s1")),
+        ("subfolder", ImageFilterParams(dataset_id="d", subfolder="ep1")),
+        ("license_filter", ImageFilterParams(dataset_id="d", license_filter='["CC-BY-4.0"]')),
+    )
+    builders = (
+        ("total", lambda f: _filtered_total_stmt(f)),
+        ("subfolder", lambda f: _filtered_subfolder_stmt(f)),
+        ("label", lambda f: _filtered_label_stmt(f)),
+        ("detection_class", lambda f: _filtered_detection_class_stmt(f)),
+        ("edits", lambda f: _filtered_edits_stmt(f)),
+        ("captioned_by", lambda f: _filtered_captioned_by_stmt(f)),
+        ("video_frames", lambda f: _filtered_video_frames_stmt(f)),
+        ("generated", lambda f: _filtered_generated_stmt(ds, f)),
+        ("content", lambda f: _filtered_content_stmt("g1", f)),
+        ("scores", lambda f: _filtered_scores_stmt(f)),
+    )
+    for filter_name, fparams in wide_filters:
+        for view_name, build in builders:
+            stmt = build(fparams)
+            assert PIN in " ".join(_sql(stmt).split()), (filter_name, view_name)
+            plan = _plan(conn, stmt)
+            assert any(f"USING INDEX {STATS_SCAN_INDEX} (dataset_id=?)" in step for step in plan), (
+                filter_name, view_name, plan,
+            )
+            assert not any("ix_images_dataset_updated_at" in step for step in plan), (filter_name, view_name, plan)
+            assert not any("ix_images_dataset_similarity" in step for step in plan), (filter_name, view_name, plan)
+
+    # `source_video_id` filters pin to `ix_images_source_video_id` so SQLite scans only that video's frames.
+    vid_filter = ImageFilterParams(dataset_id="d", source_video_id="v1")
+    for view_name, build in builders:
+        stmt = build(vid_filter)
+        assert "FROM images INDEXED BY ix_images_source_video_id" in " ".join(_sql(stmt).split()), view_name
+        plan = _plan(conn, stmt)
+        assert any("ix_images_source_video_id" in step for step in plan), (view_name, plan)
+        assert not any("ix_images_dataset_updated_at" in step for step in plan), (view_name, plan)
+        assert not any("ix_images_dataset_similarity" in step for step in plan), (view_name, plan)
+
+    # `look_for` filtered breakdown stays unpinned and drives from `look_for_results`.
+    lf_stmt = _filtered_look_for_stmt(["r1", "r2"], ImageFilterParams(dataset_id="d", quality_flag="is_blurry"))
+    assert "INDEXED BY" not in _sql(lf_stmt)
+    lf_plan = _plan(conn, lf_stmt)
+    assert any("ix_look_for_results_run_answer_rank" in step for step in lf_plan), lf_plan

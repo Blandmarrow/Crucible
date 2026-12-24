@@ -19,7 +19,7 @@ Key safeguards:
 - **Chunked DB reads:** every `IN` clause uses `utils.chunked` to stay well below
   SQLite's 32,766 bind-parameter limit on large datasets.
 
-No router imports (`test_router_import_guard.py`). See `docs/dev/analyst/tool-catalog.md`.
+No router imports (`test_router_import_guard.py`). See `docs/dev/analyst/tool-sets.md`.
 """
 from __future__ import annotations
 

@@ -27,7 +27,7 @@ Replies support headings, lists, tables, and links. External images in markdown 
 
 ## What the analyst sees
 
-Click **What gets sent** at the top of a chat to inspect the exact payload for your next message and choose which data categories the chat may share. Privacy controls, tool lookups, clickable image/filter references, context limits, and token budgets are covered in [What the Analyst Sees](analyst-context.md).
+Click **What gets sent** at the top of a chat to inspect the exact payload for your next message and choose which data categories the chat may share. Privacy controls, context limits, and token budgets are covered in [What the Analyst Sees](analyst-context.md); read-only tool lookups and clickable image/filter references are in [Analyst Tools](analyst-tools.md).
 
 ## Choosing a model
 
@@ -35,7 +35,7 @@ Any OpenAI-compatible chat model—local or hosted—can be used with Analyst Ch
 
 Setup tips that apply to any model:
 
-- **Tool support**: Labeling images from a filter or custom selection requires [tools](analyst-context.md#tools), which Crucible enables after the model passes **Check tool support**. Without tools, the analyst can only label images belonging to a Health finding.
+- **Tool support**: Labeling images from a filter or custom selection requires [tools](analyst-tools.md), which Crucible enables after the model passes **Check tool support**. Without tools, the analyst can only label images belonging to a Health finding.
 - **Local context window**: Load local models with at least a **32,000-token** context window. Up to **64,000** preserves more history in long chats—only go that high if it fits inside your GPU's VRAM, since spilling to system RAM slows every reply drastically.
 - **Max tokens for reasoning models**: Models that reason before answering spend thinking tokens out of **Max tokens**. Set a generous limit (16,000 works well for reasoning models).
 - **Unexpected or missing cards**: A model may occasionally propose an action you did not ask for—because nothing runs until you click **Confirm**, simply click **Reject** and continue. Conversely, if a model describes an action or asks *"Would you like me to…?"* instead of showing a card, reply yes to trigger it.

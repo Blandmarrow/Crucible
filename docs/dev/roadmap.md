@@ -32,24 +32,24 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-24, Step 12 in PR #303)
+## Next session (updated 2026-12-24, Step 13 on `feat/analyst-step-13-counts-per-group`)
 
 1. **Build decision 25's analyst loop and image-sets plan** ([decision 25](decisions/25-analyst-tool-limits-and-near-duplicates.md);
    plan: [analyst-loop-plan/README.md](analyst-loop-plan/README.md)), 19 steps, about one
-   session and one PR each. Steps 0–12 are done (Step 11 merged in PR #302; Step 12 in PR #303
-   on `feat/analyst-step-12-recaption` added `recaption` with its dedicated
-   `crucible-recaption` multi-line block, `{previous_caption}` rewrite support, prompt-taking
-   model picker with remote/billed warnings, prose default when `style:` is omitted,
-   unconditional snapshot asking, 5-image trial first with `captioned_at` tracking,
-   in-card sample review, recoverable **Run the rest** continuation reusing the trial's
-   settings, and non-empty ID guards; remember the Step 5 gallery `search` filename note in
-   the next release notes).
-   **Next is step 13** (branching from `main` once PR #303 merges): counts per group
-   (`breakdown` takes `filter_number` with matching/total per group, and
-   `breakdown(by="video_frames")` numbers a filter per video; check query plans).
-2. **Split `docs/dev/gallery/drag-drop.md`, `docs/dev/analyst/chat.md`,
-   `docs/dev/analyst/trial-runs.md`, `docs/dev/analyst/tool-catalog.md`, or
-   `docs/analyst-context.md` first** when next appending to any of them (`pending-splits.md`).
+   session and one PR each. Steps 0–13 are done (Step 12 merged in PR #303; Step 13 on
+   `feat/analyst-step-13-counts-per-group` split `tool-catalog.md` → `tool-sets.md` and
+   `docs/analyst-context.md` → `docs/analyst-tools.md`, added optional `filter_number` across
+   all 11 `breakdown` views with pinned query plans guarded in `test_stats_plan.py`, replaced
+   `video_frames`'s nested-loop `LEFT JOIN` with a single pinned scan, and added per-video
+   `[[filter:N]]` links; remember the Step 5 gallery `search` filename note in the next
+   release notes).
+   **Next is step 14** (branching from `main` once Step 13 merges): ordered browsing
+   (`sort_by` and `sort_order` on `view_images`, compact `list_images` reusing
+   `_apply_image_ordering` + new `video_order`, paging from what fit the character cap, and
+   `file_names` gate on `filename` sort).
+2. **Split `docs/dev/gallery/drag-drop.md`, `docs/dev/analyst/chat.md`, or
+   `docs/dev/analyst/trial-runs.md` first** when next appending to any of them
+   (`pending-splits.md`).
 3. **M7's Stage 3 stays open in Now**: dense features for prompt-free subject masks
    (untested, no design; starts with the user).
 4. **Gemma 4 31B has no result** in batch F's trials: retry at a 32k context only with the
@@ -198,7 +198,7 @@ Each line links the record that holds the full text.
   and the plan's untimed
   [open questions](throughput-plan/README.md#open-questions-for-later).
 - Queued doc seams live in [pending-splits.md](pending-splits.md) (`drag-drop.md`,
-  `chat.md`, `trial-runs.md`, `tool-catalog.md`, `docs/analyst-context.md`).
+  `chat.md`, `trial-runs.md`).
 - `model_manager._load_aesthetic_sync`'s first-run check looks for CLIP in
   `openai/clip-vit-large-patch14`, but open_clip loads it from
   `timm/vit_large_patch14_clip_224.openai`. Only the "Downloading…" progress message is

@@ -121,38 +121,3 @@ deletes its entry below and adds a paragraph to the top of that record.
   sweeps when executing.
 
 
-## docs/analyst-context.md
-
-- **Moves:** § Tools (including § Images and filters in a reply) — about 1,155 words
-- **New file:** docs/analyst-tools.md, with a row in `README.md` (Docs table) and
-  `docs/features.md` if appropriate, and a cross-reference from `docs/analyst-context.md`
-- **Why here:** 2,551 words on 2026-12-23 after adding Decision 25 Step 8's `make_set`
-  entry and `per` privacy rules. Moving the read-only lookup tools guide (~1,155 words,
-  46%) into docs/analyst-tools.md leaves privacy toggles, context window sizing, history
-  trimming, prompt caching, and token budgets (~1,395 words, 56%) cleanly separated, with
-  both halves under 60%.
-- **Watch for:** `docs/analyst-chat.md`, `docs/analyst.md`, `docs/analyst-suggestions.md`,
-  `docs/llm-providers.md`, `docs/dev/analyst.md`, and `README.md` link to
-  `analyst-context.md` (check `#tools` anchors in particular and repoint them to the new
-  file).
-
-
-## docs/dev/analyst/tool-catalog.md
-
-- **Moves:** § Combining filters and building sets (`make_set`), § Visual search
-  (`search_visual`), § Near-duplicate search (`find_near_duplicates`), and their matching
-  test bullets in § Tests — about 1,350 words
-- **New file:** docs/dev/analyst/tool-sets.md, with a row in `docs/dev/analyst.md`'s
-  routing table (the analyst family is hubbed, so no CLAUDE.md row)
-- **Why here:** 3,623 words on 2026-12-23 after updating Decision 25 Step 8's `make_set`
-  safeguards, source-rank rules, and overlapping `per` behavior. Moving the three
-  fixed-set tools (`make_set`, `search_visual`, `find_near_duplicates`, ~1,350 words, 39%)
-  leaves `ToolFilter` and sampling, `breakdown`'s eleven views, and the remaining read-only
-  tools (~2,100 words, ~60%) cleanly separated along subsystem lines.
-- **Watch for:** `docs/dev/analyst.md`, `docs/dev/analyst/tool-registry.md`,
-  `docs/dev/analyst/refs.md`, `docs/dev/analyst/content-groups.md`, and docstrings in
-  `backend/services/make_set_service.py` and `backend/services/near_duplicate_service.py`
-  cite `tool-catalog.md` (and `§ Visual search` / `§ Near-duplicate search` / `§ Combining
-  filters and building sets`); grep across `docs/dev/` and `backend/` before splitting.
-
-

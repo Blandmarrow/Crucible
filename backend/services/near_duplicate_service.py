@@ -18,7 +18,7 @@ float32 matrix blocks on the default CPU executor (never GPU, pure numpy, torch-
   beside sample extras when both images carry equal-length hex pHashes, never used as a
   filter gate.
 
-No router imports (`test_router_import_guard.py`). See `docs/dev/analyst/tool-catalog.md`.
+No router imports (`test_router_import_guard.py`). See `docs/dev/analyst/tool-sets.md`.
 """
 from __future__ import annotations
 

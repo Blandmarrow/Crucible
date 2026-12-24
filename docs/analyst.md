@@ -128,4 +128,4 @@ Working with notes:
 
 ## The analyst chat
 
-For chat setup, model choices, privacy controls, tools, and budgets, see [Analyst Chat](analyst-chat.md) and [What the Analyst Sees](analyst-context.md). For proposed note edits, setting updates, and actions, see [Analyst Suggestions](analyst-suggestions.md).
+For chat setup, model choices, privacy controls, and budgets, see [Analyst Chat](analyst-chat.md) and [What the Analyst Sees](analyst-context.md). For read-only lookups and reply links, see [Analyst Tools](analyst-tools.md); for proposed note edits, setting updates, and actions, see [Analyst Suggestions](analyst-suggestions.md).

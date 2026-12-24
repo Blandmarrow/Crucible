@@ -39,9 +39,9 @@ restates its stages.
    session and one PR each. Steps 0–9 are done (Step 8 merged in PR #299; Step 9 on
    `feat/analyst-step-9-back-to-filters` adds **Back to my filters** + dismiss **×** beside
    the gallery `?filter=` chip and for control-only links, persisted in `gallery-state-*`
-   through `writeSavedState` with dual-half debounce seeding against PM-012, surviving
-   reloads and consecutive links; remember the Step 5 gallery `search` filename note in the
-   next release notes). **Next is step 10** (branching from `main` once Step 9 merges):
+   via `writeSavedState` with `activeLinkSpec` link-ownership tracking, dual-half debounce
+   seeding against PM-012, Custom-order restore guard, and subfolder move/rename/delete
+   bookkeeping; remember the Step 5 gallery `search` filename note in the next release notes). **Next is step 10** (branching from `main` once Step 9 merges):
    existing actions (`score`, `move_to_rejects`, `check_captions`) on any filter, image list,
    or set — split `docs/dev/analyst/action-kinds.md` first.
 2. **Split `docs/dev/gallery/drag-drop.md`, `docs/dev/analyst/action-kinds.md`,

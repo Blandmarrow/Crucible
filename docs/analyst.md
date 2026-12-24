@@ -34,7 +34,7 @@ Findings are grouped worst-first. Each card shows the affected count ("12 of 340
 - **Show images**: Opens a quick preview of the affected images, where you can inspect details or delete images.
 - **Dismiss…**: Hides an intentional finding (see [Dismissing a finding](#dismissing-a-finding)).
 
-Click a finding's title to expand its thresholds and click **Open in gallery** to load those images in the Gallery for batch selection. Opening from Health clears other gallery filters and adds a finding chip (or sets the matching filter); remove the chip to view all images again. A dismissed finding that reappears starts expanded so you can see why.
+Click a finding's title to expand its thresholds and click **Open in gallery** to load those images in the Gallery for batch selection. Opening from Health clears other gallery filters and adds a finding chip (or sets the matching filter); remove the chip to view all images again. If you already had gallery filters active, **Back to my filters** appears beside the chip so you can return to them in one click (see [Gallery](gallery.md#filtering-and-pinning)). A dismissed finding that reappears starts expanded so you can see why.
 
 Crucible intentionally avoids a single numeric health score—what counts as healthy depends on your training goal.
 

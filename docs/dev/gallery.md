@@ -17,7 +17,7 @@ filter sends is `docs/dev/image-filters.md`.
 | [subfolder-rename.md](gallery/subfolder-rename.md) | `PATCH /datasets/{id}/subfolders`, `repath_subfolder`, `repathSubfolderMutation`'s path-keyed bookkeeping, the inline rename, `MoveSubfolderModal` |
 | [filters.md](gallery/filters.md) | The toolbar's two flex groups, every filter control and what it persists, `SORT_OPTIONS` and the server's sort allowlist |
 | [drag-drop.md](gallery/drag-drop.md) | The `DndContext`, droppable-id namespaces and collision detection, dragging cards and folders onto subfolder rows, dropping cards onto the analyst chat beside (`chatDrop.ts`), manual `sort_order` ordering |
-| [state.md](gallery/state.md) | The `gallery-state-*` blob, the debounce rules (PM-012), the save effect and unmount flush, **Reset filters**, the `?filter=` deep link and its chip |
+| [state.md](gallery/state.md) | The `gallery-state-*` blob, the debounce rules (PM-012), the save effect and unmount flush, **Reset filters**, the `?filter=` deep link, its chip, and **Back to my filters** |
 | [nav.md](gallery/nav.md) | The `gallery-nav-*` context the detail view's arrows walk, `injectNavId`, `atEnd`, the live refresh and live total |
 | [compare.md](gallery/compare.md) | The Compare page the selection toolbar opens: routing by id list, opening beside the gallery (`neighbourLeafId`), `POST /images/by-ids`, the actions in the view and what was left unbuilt |
 | [compare-viewer.md](gallery/compare-viewer.md) | The Compare viewer: `useLinkedViewport`, the pane (`ComparePane`), the A/B frame (`ABView`) |

@@ -582,19 +582,23 @@ debounce rules).
 a reload.
 
 *Completed 2026-12-24* on `feat/analyst-step-9-back-to-filters`: added `PreviousGalleryFilters`
-(`hasAnyFilter`, `serializePreviousFilters`, `sanitizePreviousFilters`) persisted inside
-`gallery-state-${datasetId}` via `writeSavedState`, capturing active pre-link filters (plus
-`page` and `sortIdx`, keeping the first snapshot across consecutive links, and leaving layout
-`expandedPaths`/`pins` live) whenever a valid `?filter=` link is applied; flushed
-`writeSavedState` atomically in the link-consume effect before stripping `?filter=`; added
-**Back to my filters** (`restore-previous-filters`) + dismiss **×** (`dismiss-previous-filters`)
-beside the link chip (and for control-only links with no chip) restoring through
-`writeSavedState` with both halves of `search`/`searchInput` and
-`detectionLabel`/`detectionLabelInput` seeded synchronously (PM-012), plus subfolder
-repath/delete bookkeeping; added Playwright E2E coverage in
-`frontend/e2e/gallery-restore.spec.ts` and updated `docs/dev/gallery/state.md` and
-`docs/gallery.md`. Next is Step 10 (existing actions on any filter — split
-`docs/dev/analyst/action-kinds.md` first).
+(`hasAnyFilter`, `serializePreviousFilters`, `sanitizePreviousFilters`) and persisted
+`activeLinkSpec` (`sanitizeFilterSpec` + `isLinkSpecStillActive`) inside
+`gallery-state-${datasetId}` via `writeSavedState`, capturing active user filters (plus `page`
+and `sortIdx`, leaving layout `expandedPaths`/`pins` live) whenever a valid `?filter=` link
+arrives from a user-owned view (consecutive links from an unfiltered gallery save nothing;
+narrowing a link keeps the original save; clearing everything a link set returns ownership to
+the user so new filters replace the save while an empty cleared view preserves an older save);
+flushed `writeSavedState` atomically in the link-consume effect before stripping `?filter=`;
+added **Back to my filters** (`restore-previous-filters`) + dismiss **×**
+(`dismiss-previous-filters`) beside the link chip (and for control-only links with no chip)
+restoring through `writeSavedState` with both halves of `search`/`searchInput` and
+`detectionLabel`/`detectionLabelInput` seeded synchronously (PM-012) and `prevSortIdxRef`
+synced so restoring **Custom order** never writes `sort_order` onto outgoing link tiles, plus
+subfolder repath/delete/cross-dataset-move bookkeeping; added Playwright E2E coverage in
+`frontend/e2e/gallery-restore.spec.ts` and updated `docs/dev/gallery/state.md`,
+`docs/dev/gallery.md`, `docs/gallery.md`, and `docs/analyst.md`. Next is Step 10 (existing
+actions on any filter — split `docs/dev/analyst/action-kinds.md` first).
 
 ### [ ] Step 10 — Existing actions on any filter
 

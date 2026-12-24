@@ -64,7 +64,7 @@ Health checks images only; videos are excluded.
 | Tags used only once | Info | With 20+ unique tags, some tags appear in only one caption |
 | Tag-style and prose captions mixed | Info | The smaller caption style makes up at least 10% of all captions |
 
-Quality flags follow the thresholds in [Settings](settings.md), and each finding displays the active threshold. Because flags are written during scoring, threshold changes take effect after you run **Score images** again. Images inside any `rejects` folder (at any nesting depth) are excluded from the six quality-flag findings.
+Quality flags follow the thresholds in [Settings](settings.md), and each finding displays the active threshold. Crucible never re-flags images automatically when you change a threshold, because flags control export exclusions and automated run gates. Instead, when blur, noise, uniformity, watermark, or NSFW flags were made with an earlier threshold, Health shows an **Out of date** banner (and marks affected finding cards) with **Re-flag from stored scores…**. Confirming shows exact before/after counts for that dataset, updates flags immediately without re-running any models, skips stale-scored images, and offers a **Take a snapshot first** toggle when versioning is enabled. Duplicate groups still require re-running **Technical · OpenCV** scoring. Images inside any `rejects` folder (at any nesting depth) are excluded from the six quality-flag findings.
 
 ## Checking captions against images
 

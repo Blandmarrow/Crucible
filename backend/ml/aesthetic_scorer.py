@@ -155,8 +155,12 @@ def infer_watermark(tensor: torch.Tensor, model_entry: dict,
         img_feats = img_feats / img_feats.norm(dim=-1, keepdim=True)
         logits = (img_feats @ text_features.T) * 100.0
         probs = logits.softmax(dim=-1)[0]
-    score = float(probs[0].item())
-    return {"watermark_score": round(score, 4), "has_watermark": score >= watermark_threshold}
+    score = round(float(probs[0].item()), 4)
+    from backend.services.reflag_service import RULE_BY_CHECK, evaluate_flag
+    return {
+        "watermark_score": score,
+        "has_watermark": evaluate_flag(RULE_BY_CHECK["watermark"], score, watermark_threshold),
+    }
 
 
 def score_watermark_sync(image_path: str, model_entry: dict,

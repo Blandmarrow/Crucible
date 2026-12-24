@@ -68,13 +68,15 @@ async def score_images_nsfw_batch(
         job_id=job_id, progress=progress,
         message="NSFW scoring", failure="NSFW scoring", log=logger,
     )
+    from backend.services.reflag_service import RULE_BY_CHECK, evaluate_flag
+    nsfw_rule = RULE_BY_CHECK["nsfw"]
     return [
         {
             "nsfw_score": score,
             # False rather than None: routers/quality.py folds this into a JSON
             # flags dict where None is not expressible. An unmeasured image is
             # simply not flagged.
-            "is_nsfw": score is not None and score >= threshold,
+            "is_nsfw": evaluate_flag(nsfw_rule, score, threshold),
         }
         for score in scores
     ]

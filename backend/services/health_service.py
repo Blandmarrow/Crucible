@@ -22,6 +22,7 @@ import asyncio
 import logging
 from collections import Counter
 from datetime import datetime
+from types import SimpleNamespace
 
 from sqlalchemy import case, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -35,10 +36,16 @@ from backend.schemas.health import (
     FindingFix,
     HealthReport,
     HealthSummary,
+    OutdatedFlagOut,
     ResolvedFinding,
 )
 from backend.services import notes_service
 from backend.services.gate_flags import under_rejects
+from backend.services.reflag_service import (
+    FLAG_RULES,
+    format_recorded_threshold,
+    rule_aggregate_columns,
+)
 from backend.services.dataset_service import (
     DEFAULT_CAPTION_TOKEN_LIMIT,
     _image_validator,
@@ -50,7 +57,7 @@ from backend.services.dataset_service import (
     get_style_distribution,
 )
 from backend.services.similar_captions_service import is_tag_like
-from backend.services.threshold_service import get_thresholds
+from backend.services.threshold_service import DEFAULTS as THRESHOLD_DEFAULTS, get_thresholds
 from backend.utils import caption_match_clause
 
 logger = logging.getLogger(__name__)
@@ -143,6 +150,7 @@ def _health_counts_stmt(
     style_fence: float | None,
     dataset_license: str | None = None,
     token_limit: int = DEFAULT_CAPTION_TOKEN_LIMIT,
+    thresholds=None,
 ):
     """The counts the Stats payload lacks, in one pinned pass.
 
@@ -181,6 +189,13 @@ def _health_counts_stmt(
     for _k, fid, _s, _t, flag_key, _set in _FLAG_FINDINGS:
         flagged = Image.quality_flags[flag_key].as_boolean() == True  # noqa: E712
         cols.append(func.coalesce(func.sum(case((flagged & outside, 1), else_=0)), 0).label(f"flag_{fid}"))
+    # Out-of-date quality flag checks (Decision 25 Step 15), folded into this same
+    # single pinned scan so Health stays at HEALTH_ENDPOINT_SCANS with zero extra I/O.
+    t_obj = thresholds if thresholds is not None else SimpleNamespace(**THRESHOLD_DEFAULTS)
+    for rule in FLAG_RULES:
+        cols.extend(rule_aggregate_columns(
+            rule, float(getattr(t_obj, rule.setting_key)), outside, prefix="rf_",
+        ))
     # The caption check's counts (M12 5b): any verdict at all, a current "no", and the
     # captioned images that still need a check (no verdict, or a stale one).
     cols.append(func.coalesce(
@@ -275,6 +290,36 @@ def _style_fence(dist: dict) -> float | None:
     return q1 - STYLE_OUTLIER_IQR_K * (q3 - q1)
 
 
+def _outdated_flags_from_counts(counts, thresholds) -> list[OutdatedFlagOut]:
+    """Build per-check out-of-date flag entries from `_health_counts_stmt`'s `rf_*` columns."""
+    out: list[OutdatedFlagOut] = []
+    for rule in FLAG_RULES:
+        p = f"rf_{rule.check}_"
+        outdated = int(getattr(counts, f"{p}outdated", 0) or 0)
+        if not outdated:
+            continue
+        rec_min = getattr(counts, f"{p}rec_min", None)
+        rec_max = getattr(counts, f"{p}rec_max", None)
+        out.append(OutdatedFlagOut(
+            check=rule.check,
+            finding_id=rule.finding_id,
+            label=rule.label,
+            setting_key=rule.setting_key,
+            current_threshold=float(getattr(thresholds, rule.setting_key)),
+            recorded_min=float(rec_min) if rec_min is not None else None,
+            recorded_max=float(rec_max) if rec_max is not None else None,
+            has_legacy=bool(getattr(counts, f"{p}legacy", 0)),
+            outdated_count=outdated,
+            before_count=int(getattr(counts, f"{p}before", 0) or 0),
+            after_count=int(getattr(counts, f"{p}after", 0) or 0),
+            changed_count=int(getattr(counts, f"{p}changed", 0) or 0),
+            before_outside_rejects=int(getattr(counts, f"{p}before_outside", 0) or 0),
+            after_outside_rejects=int(getattr(counts, f"{p}after_outside", 0) or 0),
+            skipped_stale_count=int(getattr(counts, f"{p}stale", 0) or 0),
+        ))
+    return out
+
+
 def _build_findings(
     ds: Dataset,
     stats: dict,
@@ -283,6 +328,7 @@ def _build_findings(
     thresholds,
     target_short_side: int,
     style_fence: float | None,
+    outdated_by_finding: dict[str, OutdatedFlagOut] | None = None,
 ) -> list[Finding]:
     total = int(stats.get("image_count") or 0)
     out: list[Finding] = []
@@ -375,10 +421,18 @@ def _build_findings(
     # Quality flags, from the stored flags, which the thresholds below produced. Counted
     # here rather than read from the Stats payload, which counts `rejects/` too.
     flags = stats.get("quality_flag_counts") or {}
+    outdated_map = outdated_by_finding or {}
     for _stats_key, fid, severity, title, flag_key, setting in _FLAG_FINDINGS:
         n = int(getattr(counts, f"flag_{fid}") or 0)
         if n:
-            numbers = {setting: getattr(thresholds, setting)} if setting else {}
+            numbers: dict = {setting: getattr(thresholds, setting)} if setting else {}
+            od = outdated_map.get(fid)
+            if od is not None:
+                numbers["flagged_at_threshold"] = format_recorded_threshold(
+                    od.recorded_min, od.recorded_max, od.has_legacy,
+                )
+                numbers["outdated_images"] = od.outdated_count
+                numbers["would_be_count"] = od.after_outside_rejects
             add(id=fid, severity=severity, title=title, count=n, numbers=numbers,
                 filter_spec=FilterSpec(quality_flag=flag_key, in_rejects=False),
                 fix=_fix("quality", "Review on Score images"))
@@ -469,9 +523,10 @@ def _summary(findings: list[Finding]) -> HealthSummary:
     return s
 
 
-async def compute_findings(db: AsyncSession, ds: Dataset) -> list[Finding]:
-    """Every finding, dismissed or not, uncached. The building block of the report and
-    of a snapshot's summary."""
+async def compute_findings_and_outdated(
+    db: AsyncSession, ds: Dataset,
+) -> tuple[list[Finding], list[OutdatedFlagOut]]:
+    """Every finding (dismissed or not) plus out-of-date quality flag summaries, uncached."""
     stats = await get_dataset_stats(db, ds.id)
     thresholds = await get_thresholds(db)
     target = ds.target_resolution or DEFAULT_TARGET_SHORT_SIDE
@@ -479,11 +534,26 @@ async def compute_findings(db: AsyncSession, ds: Dataset) -> list[Finding]:
     if await db.scalar(select(StyleSimilarityRun.id).where(StyleSimilarityRun.dataset_id == ds.id)):
         style_fence = _style_fence(await get_style_distribution(db, ds.id))
     counts = (await db.execute(
-        _health_counts_stmt(ds.id, None, target, style_fence, ds.license, caption_token_limit(ds))
+        _health_counts_stmt(
+            ds.id, None, target, style_fence, ds.license, caption_token_limit(ds), thresholds=thresholds,
+        )
     )).one()
     image_validator = await _image_validator(db, ds.id, None)
     captions = await _caption_stats(db, ds.id, image_validator)
-    return _build_findings(ds, stats, counts, captions, thresholds, target, style_fence)
+    outdated_flags = _outdated_flags_from_counts(counts, thresholds) if stats.get("image_count") else []
+    outdated_by_finding = {o.finding_id: o for o in outdated_flags}
+    findings = _build_findings(
+        ds, stats, counts, captions, thresholds, target, style_fence,
+        outdated_by_finding=outdated_by_finding,
+    )
+    return findings, outdated_flags
+
+
+async def compute_findings(db: AsyncSession, ds: Dataset) -> list[Finding]:
+    """Every finding, dismissed or not, uncached. The building block of the report and
+    of a snapshot's summary."""
+    findings, _outdated = await compute_findings_and_outdated(db, ds)
+    return findings
 
 
 async def _validator(db: AsyncSession, ds: Dataset, head_id: str | None) -> tuple:
@@ -534,7 +604,7 @@ async def get_health(db: AsyncSession, dataset_id: str, *, write_back: bool = Tr
 
 
 async def _build_report(db: AsyncSession, ds: Dataset, version: DatasetVersion | None) -> HealthReport:
-    findings = await compute_findings(db, ds)
+    findings, outdated_flags = await compute_findings_and_outdated(db, ds)
     dismissals = await notes_service.live_dismissals(db, ds.id)
 
     baseline = None
@@ -578,6 +648,7 @@ async def _build_report(db: AsyncSession, ds: Dataset, version: DatasetVersion |
         findings=active,
         dismissed=dismissed,
         resolved=resolved,
+        outdated_flags=outdated_flags,
         summary=_summary(active),
         baseline=baseline,
         computed_at=datetime.utcnow(),

@@ -400,6 +400,26 @@ def test_every_rebuild_path_carries_scores_stale():
     assert not mismatched, f"`scores_stale` copied from the wrong attribute: {mismatched}"
 
 
+def test_flag_thresholds_is_mirrored_carried_and_not_diffed():
+    """`flag_thresholds` (Decision 25 Step 15) travels with `quality_flags` across
+    snapshots, restores, and every rebuild path, sits in `_PIXEL_QUALIFIERS`, and is
+    deliberately omitted from `_DIFF_COLS` / `_DIFF_COMPARE_FIELDS` so re-flagging does
+    not list thousands of unchanged-flag images as modified in a snapshot diff."""
+    assert "flag_thresholds" in _columns(VersionImageState)
+    assert "flag_thresholds" in version_service._PIXEL_QUALIFIERS
+    selected = {c.key for c in version_service._DIFF_COLS}
+    assert "flag_thresholds" not in selected
+    assert "flag_thresholds" not in version_service._DIFF_COMPARE_FIELDS
+    missing = [
+        label for label, kwargs in _score_carriers().items()
+        if "flag_thresholds" not in kwargs
+    ]
+    assert not missing, (
+        f"these rebuild paths drop `flag_thresholds`: {missing} — copy it from the "
+        "source row alongside `quality_flags`"
+    )
+
+
 def test_version_image_state_does_not_carry_a_video_foreign_key():
     """Matching `image_id`, which is FK-free because a snapshot outlives the
     image it names — deleted, or moved to another dataset (restore's Pass 0b).

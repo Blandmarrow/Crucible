@@ -2411,7 +2411,7 @@ async def duplicate_dataset(
             Image.original_filename, Image.subfolder, Image.is_auto_named,
             Image.width, Image.height, Image.file_size_bytes, Image.format,
             Image.phash, Image.caption_text, Image.caption_style, Image.captioned_by, Image.captioned_at,
-            Image.quality_flags, Image.nsfw_score, Image.aesthetic_score, Image.aesthetic_model,
+            Image.quality_flags, Image.flag_thresholds, Image.nsfw_score, Image.aesthetic_score, Image.aesthetic_model,
             Image.blur_score,
             Image.noise_score, Image.uniformity_score, Image.watermark_score, Image.color_score,
             Image.saturation_score, Image.luminance_score, Image.style_similarity_score,
@@ -2581,6 +2581,7 @@ async def duplicate_dataset(
                     # the trap the CLAUDE.md JSON invariant is about. The
                     # duplicate keys inside it are rewritten after the loop.
                     quality_flags=dict(row.quality_flags or {}),
+                    flag_thresholds=dict(row.flag_thresholds) if row.flag_thresholds else None,
                     nsfw_score=row.nsfw_score,
                     aesthetic_score=row.aesthetic_score,
                     aesthetic_model=row.aesthetic_model,
@@ -2721,6 +2722,7 @@ async def duplicate_dataset(
                     # Copied, not shared with the snapshot row's own dict; the
                     # duplicate keys are rewritten after the loop.
                     quality_flags=dict(state.quality_flags or {}),
+                    flag_thresholds=dict(state.flag_thresholds) if state.flag_thresholds else None,
                     width=state.width,
                     height=state.height,
                     file_size_bytes=state.file_size_bytes,

@@ -117,6 +117,59 @@ export interface EmbeddingCoverage {
   dino_layers: number;
 }
 
+export type ReflagCheckKey = "blur" | "noise" | "uniformity" | "watermark" | "nsfw";
+
+export interface ReflagCheckPreview {
+  check: ReflagCheckKey;
+  finding_id: string;
+  label: string;
+  flag_key: string;
+  setting_key: string;
+  current_threshold: number;
+  recorded_min: number | null;
+  recorded_max: number | null;
+  has_legacy: boolean;
+  eligible_count: number;
+  outdated_count: number;
+  before_count: number;
+  after_count: number;
+  changed_count: number;
+  before_outside_rejects: number;
+  after_outside_rejects: number;
+  skipped_stale_count: number;
+}
+
+export interface ReflagPreview {
+  dataset_id: string;
+  versioning_mode: "off" | "manual" | "auto";
+  can_snapshot: boolean;
+  default_take_snapshot: boolean;
+  checks: ReflagCheckPreview[];
+  total_images_to_update: number;
+  total_images_changing_flags: number;
+  skipped_stale_count: number;
+  refusals: string[];
+}
+
+export interface ReflagRequest {
+  dataset_id: string;
+  checks?: ReflagCheckKey[];
+  expected_thresholds?: Record<string, number>;
+  take_snapshot?: boolean;
+}
+
+export interface ReflagResult {
+  dataset_id: string;
+  job_id: string | null;
+  snapshot_taken: boolean;
+  version_id: string | null;
+  version_name: string | null;
+  updated_images: number;
+  changed_images: number;
+  skipped_stale_count: number;
+  per_check: Record<string, { before: number; after: number; changed: number }>;
+}
+
 export const qualityApi = {
   score: (params: {
     dataset_id: string;
@@ -220,4 +273,18 @@ export const qualityApi = {
         params: subfolder !== undefined ? { subfolder } : undefined,
       })
       .then((r) => r.data),
+
+  /** Preview before/after counts for re-flagging one dataset from stored scores. */
+  previewReflag: (dataset_id: string, checks?: ReflagCheckKey[]) => {
+    const sp = new URLSearchParams();
+    sp.set("dataset_id", dataset_id);
+    if (checks) {
+      for (const c of checks) sp.append("checks", c);
+    }
+    return client.get<ReflagPreview>(`/quality/reflag/preview?${sp.toString()}`).then((r) => r.data);
+  },
+
+  /** Re-flag one dataset from stored scores without running any models. */
+  reflag: (body: ReflagRequest) =>
+    client.post<ReflagResult>("/quality/reflag", body).then((r) => r.data),
 };

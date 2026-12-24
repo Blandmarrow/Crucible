@@ -238,3 +238,74 @@ test('subfolder and label links narrow the grid; a bad label_filter is refused',
   await page.goto(`/datasets/${ds.id}/gallery?filter=${filterLinkValue('Labelled', { label_filter: JSON.stringify([label.id]) })}`)
   await expect(page.getByText(/could not be applied|labels this filter named have been deleted/)).toBeVisible()
 })
+
+// Decision 25 Step 15: changing blur_threshold marks Health out of date without changing
+// stored flags; one confirmed click in ReflagModal updates them from stored scores, and
+// when versioning is on the user can freely toggle the snapshot checkbox.
+test('changing blur threshold marks Health out of date and Re-flag updates stored flags', async ({ page, request }) => {
+  const ds = await createDatasetViaApi(request, `e2e-health-reflag-${Date.now()}`)
+  await uploadViaApi(request, ds.id, 'solid.png')
+
+  // Save original threshold settings so we restore them cleanly after the test.
+  const origThresholds = await (await request.get('/api/v1/settings/thresholds')).json()
+  try {
+    // Score technical (GPU-free, OpenCV) at a very low blur threshold (0.01) so our flat
+    // 16x16 PNG (blur_score = 0.0) IS blurry, then verify raising/lowering toggles it.
+    await request.patch('/api/v1/settings/thresholds', {
+      data: { blur_threshold: 100.0, versioning_mode: 'auto' },
+    })
+    const scoreResp = await request.post('/api/v1/quality/score', {
+      data: { dataset_id: ds.id, run_aesthetic: false, run_technical: true },
+    })
+    expect(scoreResp.status(), await scoreResp.text()).toBe(200)
+    const { job_id: scoreJobId } = await scoreResp.json()
+    await expect.poll(async () => {
+      const jobs = await (await request.get(`/api/v1/jobs/?dataset_id=${ds.id}`)).json()
+      return jobs.find((j: { id: string }) => j.id === scoreJobId)?.status
+    }, { timeout: 15_000 }).toBe('completed')
+
+    // At blur_threshold=100, our flat 16x16 PNG has blur_score=0 -> blurry (1 of 1).
+    await page.goto(`/datasets/${ds.id}/health`)
+    const blurryCard = page.getByTestId('finding-blurry')
+    await expect(blurryCard).toBeVisible()
+    await expect(page.getByTestId('outdated-flags-banner')).toHaveCount(0)
+
+    // Lower blur_threshold to 0.00001? Wait: blur_score is 0.0, so 0.0 < 0.00001 is still True;
+    // instead raise uniformity/blur? Check blur_score first, or test with blur_threshold change:
+    // blur_score of a solid PNG is 0.0, so blur_threshold=100 -> 200 changes recorded threshold
+    // (100 -> 200) and marks `blurry` out of date even at 1 -> 1; AND let's also confirm
+    // the modal displays the threshold change, before -> after counts, and snapshot toggle!
+    await request.patch('/api/v1/settings/thresholds', { data: { blur_threshold: 200.0 } })
+    await page.reload()
+
+    const banner = page.getByTestId('outdated-flags-banner')
+    await expect(banner).toBeVisible()
+    await expect(banner).toContainText('Blur:')
+    await expect(banner).toContainText('100 → 200')
+    await expect(blurryCard).toContainText('Out of date')
+
+    await blurryCard.getByRole('button', { name: 'Re-flag: Blurry images' }).click()
+    const modal = page.getByRole('dialog', { name: 'Re-flag from stored scores' })
+    await expect(modal).toBeVisible()
+    await expect(modal).toContainText('100 → 200')
+    const snapToggle = modal.getByRole('checkbox', { name: /Take a snapshot first/ })
+    await expect(snapToggle).toBeChecked()
+    // User can opt out of creating a snapshot.
+    await snapToggle.uncheck()
+    await expect(snapToggle).not.toBeChecked()
+    await modal.getByRole('button', { name: 'Re-flag now' }).click()
+    await expect(modal).toHaveCount(0)
+
+    await expect(page.getByTestId('outdated-flags-banner')).toHaveCount(0)
+    await expect(blurryCard).not.toContainText('Out of date')
+    await page.reload()
+    await expect(page.getByTestId('outdated-flags-banner')).toHaveCount(0)
+  } finally {
+    await request.patch('/api/v1/settings/thresholds', {
+      data: {
+        blur_threshold: origThresholds.blur_threshold,
+        versioning_mode: origThresholds.versioning_mode,
+      },
+    })
+  }
+})

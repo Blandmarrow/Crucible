@@ -219,11 +219,32 @@ class HealthSummary(BaseModel):
     info: int = 0
 
 
+class OutdatedFlagOut(BaseModel):
+    """One score-derived quality flag whose stored values were made with an earlier threshold."""
+
+    check: Literal["blur", "noise", "uniformity", "watermark", "nsfw"]
+    finding_id: str
+    label: str
+    setting_key: str
+    current_threshold: float
+    recorded_min: float | None = None
+    recorded_max: float | None = None
+    has_legacy: bool = False
+    outdated_count: int
+    before_count: int
+    after_count: int
+    changed_count: int
+    before_outside_rejects: int
+    after_outside_rejects: int
+    skipped_stale_count: int = 0
+
+
 class HealthReport(BaseModel):
     dataset_id: str
     findings: list[Finding]
     dismissed: list[Finding]
     resolved: list[ResolvedFinding] = Field(default_factory=list)
+    outdated_flags: list[OutdatedFlagOut] = Field(default_factory=list)
     summary: HealthSummary
     baseline: Baseline | None = None
     computed_at: UtcDatetime

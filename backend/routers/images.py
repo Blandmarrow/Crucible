@@ -2249,7 +2249,7 @@ async def batch_copy_dataset(body: BatchMoveDatasetRequest, db: AsyncSession = D
         Image.id, Image.filename, Image.file_path, Image.dataset_id, Image.thumbnail_path,
         Image.original_filename, Image.width, Image.height, Image.file_size_bytes, Image.format,
         Image.phash, Image.caption_text, Image.caption_style, Image.captioned_by, Image.captioned_at,
-        Image.quality_flags, Image.nsfw_score, Image.aesthetic_score, Image.aesthetic_model,
+        Image.quality_flags, Image.flag_thresholds, Image.nsfw_score, Image.aesthetic_score, Image.aesthetic_model,
         Image.blur_score,
         Image.noise_score, Image.uniformity_score, Image.watermark_score, Image.color_score,
         Image.saturation_score, Image.luminance_score, Image.style_similarity_score,
@@ -2373,6 +2373,7 @@ async def batch_copy_dataset(body: BatchMoveDatasetRequest, db: AsyncSession = D
             # the CLAUDE.md JSON invariant is about. The duplicate keys inside it
             # are rewritten by the pass below.
             quality_flags=dict(row.quality_flags or {}),
+            flag_thresholds=dict(row.flag_thresholds) if row.flag_thresholds else None,
             nsfw_score=row.nsfw_score,
             aesthetic_score=row.aesthetic_score,
             aesthetic_model=row.aesthetic_model,

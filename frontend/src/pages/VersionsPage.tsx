@@ -20,6 +20,7 @@ import PageGuide from "../components/common/PageGuide";
 const SOURCE_BADGE: Record<string, { label: string; cls: string }> = {
   manual:      { label: "Manual",      cls: "badge solid" },
   pre_restore: { label: "Pre-restore", cls: "badge warn" },
+  reflag:      { label: "Pre-reflag",  cls: "badge warn" },
   branch_init: { label: "Branch init", cls: "badge info" },
   analyst_action: { label: "Analyst action", cls: "badge info" },
 };

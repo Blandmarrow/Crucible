@@ -167,7 +167,7 @@ _SAMPLE_SLOT = "analyst_sample"
 # Values from a finding's `numbers` that are Crucible's own words or fixed vocabulary,
 # safe under the Numbers toggle. Anything else that is not a plain number is dropped:
 # the tag lists of `tag_everywhere` and `tags_once` go out under Tags instead.
-_SAFE_TEXT_NUMBERS = frozenset({"hint", "target_from", "limit_from"})
+_SAFE_TEXT_NUMBERS = frozenset({"hint", "target_from", "limit_from", "flagged_at_threshold"})
 _SAFE_DICT_NUMBERS = frozenset({"sparse_buckets"})
 
 # Added to the system prompt when tools are offered (phase 3).
@@ -1106,6 +1106,17 @@ def _numbers_section(
         lines += [finding_line(f) for f in report.findings]
     else:
         lines.append("No open findings.")
+    if report.outdated_flags:
+        from backend.services.reflag_service import format_recorded_threshold
+
+        parts = []
+        for od in report.outdated_flags:
+            prev = format_recorded_threshold(od.recorded_min, od.recorded_max, od.has_legacy)
+            parts.append(
+                f"{od.label} (made at {_fmt(prev)}, now {_fmt(od.current_threshold)}: "
+                f"{od.before_count} -> {od.after_count} flagged)"
+            )
+        lines.append("Out-of-date quality flags (made with an earlier threshold; can be re-flagged on Health without re-running models): " + "; ".join(parts) + ".")
     if report.dismissed:
         lines.append("Dismissed by the user (their reasons, when notes are shared, are under Notes):")
         lines += [f"- [[finding:{f.id}]] {f.title}: {f.count} {f.unit}" for f in report.dismissed]

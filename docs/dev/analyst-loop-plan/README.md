@@ -760,7 +760,7 @@ passed), and live `--only ordered-browse` trials passing **2/2** (Qwen 4 35B-A3B
 / 2 rounds, Gemini 2.5 Flash in 7.2 s / 4 rounds, 0 leaks, recorded in
 `docs/dev/analyst/trial-runs.md`). Next is Step 15 (re-flag from stored scores).
 
-### [ ] Step 15 — Re-flag from stored scores
+### [x] Step 15 — Re-flag from stored scores
 
 1. **Record which threshold made the flags.** Nothing stores it today, so Health cannot tell
    that flags are out of date. Decide where first: a column on `Image` must be mirrored on
@@ -781,6 +781,31 @@ passed), and live `--only ordered-browse` trials passing **2/2** (Qwen 4 35B-A3B
 
 **Done when** changing the blur threshold marks Health's finding out of date, and one
 confirmed click corrects it.
+
+*Completed 2026-12-24* on `feat/analyst-step-15-reflag`: added nullable JSON `flag_thresholds`
+on `Image` and `VersionImageState` (migration `e1a9c5b3d7f2`, mirrored in `_PIXEL_QUALIFIERS`
+and all 5 rebuild paths, deliberately omitted from snapshot diffs so unchanged-flag rows do
+not clutter diffs); created `backend/services/reflag_service.py` with the 5 `FLAG_RULES`
+(`blur`, `noise`, `uniformity`, `watermark`, `nsfw`), `evaluate_flag` over rounded stored
+precision (and updated `technical_scorer.py`, `aesthetic_scorer.py`, `nsfw_scorer.py` to
+evaluate through it so full re-score == re-flag even at the threshold boundary), single
+copy-then-reassign writer `merge_flags_and_thresholds` (shared by `quality._write_score_chunk`,
+`detection._apply_watermark_flag` which records `"watermark_source": "detection"`, and
+`reflag_dataset_rows`), `_stats_scan`-pinned `preview_reflag` (accepting optional
+`threshold_overrides` for Step 16), and `start_reflag` (validating `expected_thresholds`,
+`dataset_busy` and active `quality_score`/`quality_reflag` jobs, skipping `scores_stale=True`
+rows so inpainted watermarks are not re-flagged, and offering a user-toggleable `take_snapshot`
+option — default on when versioning is enabled, freely unchecked by the user, background
+`quality_reflag` job in manual mode above 100 images); folded per-rule out-of-date counts into
+`health_service._health_counts_stmt` (`HEALTH_ENDPOINT_SCANS` stays 8), added
+`HealthReport.outdated_flags`, per-finding `flagged_at_threshold`/`outdated_images`/`would_be_count`,
+`numbers`-only analyst context notice, Health `outdated-flags-banner`, `FindingCard` badge +
+button, `ReflagModal` with before/after counts and snapshot toggle, `SettingsPage` Health
+invalidation, `VersionsPage` `Pre-reflag` badge, and `TopBar` `quality_reflag` invalidation.
+Verified with `pytest backend/tests/ -q` (`3,566` passed, `17` skipped), `check_migrations.py`,
+`check_docs.py`, `ruff`, `npm run build`, `npm run typecheck:e2e`, and Playwright E2E (`374`
+tests). Next is Step 15b (faster custom content groups) or Step 16 (threshold suggestions and
+closing the plan).
 
 ### [ ] Step 15b — Faster custom content groups
 

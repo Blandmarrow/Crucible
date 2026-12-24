@@ -32,20 +32,20 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-24, Step 14 in PR #305)
+## Next session (updated 2026-12-24, Step 15 on `feat/analyst-step-15-reflag`)
 
 1. **Build decision 25's analyst loop and image-sets plan** ([decision 25](decisions/25-analyst-tool-limits-and-near-duplicates.md);
    plan: [analyst-loop-plan/README.md](analyst-loop-plan/README.md)), 19 steps, about one
-   session and one PR each. Steps 0–14 are done (Step 13 merged in PR #304; Step 14 in PR
-   #305 on `feat/analyst-step-14-ordered-browsing` split `trial-runs.md` → `trial-runs-2026-12.md`,
-   added `video_order` to `_apply_image_ordering`, added `sort_by`/`sort_order` on
-   `view_images`, added compact cap-aware `list_images` with 0-based `offset` paging and
-   `file_names` gate on `filename` sort, and passed live `ordered-browse` trials 2/2 on Qwen 4
-   Q8 and Gemini 2.5 Flash; remember the Step 5 gallery `search` filename note in the next
-   release notes).
-   **Next is step 15** (branching from `main` once Step 14 merges): re-flag from stored scores
-   (record which threshold produced the flags, re-flag one dataset without re-running models
-   after confirmation and snapshot, and warn on Health when flags are out of date).
+   session and one PR each. Steps 0–15 are done (Step 14 merged in PR #305; Step 15 on
+   `feat/analyst-step-15-reflag` added `Image.flag_thresholds` + snapshot mirror, shared
+   rounded-score `reflag_service.py`, preview/execute `/quality/reflag` endpoints with a
+   user-toggleable pre-reflag snapshot, Health `outdated_flags` banner + per-finding badge,
+   and `ReflagModal`; remember the Step 5 gallery `search` filename note in the next release
+   notes).
+   **Next is step 15b** (branching from `main` once Step 15 merges): faster custom content
+   groups at 10,000 images (benchmark Independent mode and CLIP load, cache encoded phrases,
+   skip CLIP's random weight fill on build, one-pass member counts, bulk member inserts),
+   followed by **step 16** (analyst threshold suggestions and closing the plan).
 2. **Split `docs/dev/gallery/drag-drop.md`, `docs/dev/analyst/chat.md`, or
    `docs/dev/analyst/images.md` first** when next appending to any of them
    (`pending-splits.md`).

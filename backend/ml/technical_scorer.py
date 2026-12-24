@@ -106,13 +106,19 @@ def score_technical_sync(
     # so it costs one pass over an array already in cache and no extra decode.
     luminance_score = float(np.mean(gray) / 255.0)
 
+    blur_rounded = round(blur_score, 3)
+    noise_rounded = round(noise_score, 3)
+    uniformity_rounded = round(uniformity_score, 3)
+
+    from backend.services.reflag_service import RULE_BY_CHECK, evaluate_flag
+
     return {
-        "blur_score": round(blur_score, 3),
-        "noise_score": round(noise_score, 3),
-        "is_blurry": blur_score < blur_threshold,
-        "is_noisy": noise_score > noise_threshold,
-        "uniformity_score": round(uniformity_score, 3),
-        "is_uniform": uniformity_score < uniformity_threshold,
+        "blur_score": blur_rounded,
+        "noise_score": noise_rounded,
+        "is_blurry": evaluate_flag(RULE_BY_CHECK["blur"], blur_rounded, blur_threshold),
+        "is_noisy": evaluate_flag(RULE_BY_CHECK["noise"], noise_rounded, noise_threshold),
+        "uniformity_score": uniformity_rounded,
+        "is_uniform": evaluate_flag(RULE_BY_CHECK["uniformity"], uniformity_rounded, uniformity_threshold),
         "color_score": round(color_score, 3),
         "saturation_score": round(saturation_score, 4),
         "luminance_score": round(luminance_score, 4),  # 0.0 = black, 1.0 = white

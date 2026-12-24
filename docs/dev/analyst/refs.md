@@ -72,8 +72,9 @@ Where numbers come from:
 - `breakdown(by="video_frames")` (Decision 25 Step 13) numbers each shown extracted video
   (`{"source_video_id": video.id}`) via `number_filter` while `file_names` is shared (skipping
   unextracted 0-frame videos and minting no refs when `file_names` is off) so the model can
-  cite a video's frames in its reply or pass `filter_number=N` to `count_images`,
-  `sample_captions`, `view_images`, `find_near_duplicates`, `make_set`, or an action
+  cite a video's frames in its reply, pass `filter_number=N` to `count_images`,
+  `sample_captions`, `view_images`, or `find_near_duplicates`, pass `N` in `make_set`'s
+  `all_of` or `any_of`, or write `filter:N` in an action
   ([tool-catalog.md](tool-catalog.md) § Breakdown views and `summary_line`).
 - `breakdown(by="content")` numbers each shown content group (`{"content_group": id}`) via
   `number_filter` so the model can cite `[[filter:N]]`, pass `filter_number=N` to

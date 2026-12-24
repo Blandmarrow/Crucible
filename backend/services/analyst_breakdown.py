@@ -200,51 +200,43 @@ def _filtered_subfolder_stmt(filter_params: ImageFilterParams):
     )
 
 
-def _filtered_label_stmt(filter_params: ImageFilterParams):
+def _filtered_ids_subq(filter_params: ImageFilterParams):
+    """Matching `Image.id` subquery pinned via `_filtered_scan` and isolated from any
+    outer table (`correlate(None)`), so filters with `EXISTS`/scalar subqueries over
+    `detections` or `image_labels` never auto-correlate away their own FROM clause."""
     return _filtered_scan(
-        _apply_image_filters(
-            select(ImageLabel.label_id, func.count(func.distinct(ImageLabel.image_id)))
-            .select_from(Image)
-            .join(ImageLabel, ImageLabel.image_id == Image.id),
-            filter_params,
-        ).group_by(ImageLabel.label_id),
+        _apply_image_filters(select(Image.id).select_from(Image), filter_params),
         filter_params,
+    ).correlate(None)
+
+
+def _filtered_label_stmt(filter_params: ImageFilterParams):
+    return (
+        select(ImageLabel.label_id, func.count(func.distinct(ImageLabel.image_id)))
+        .where(ImageLabel.image_id.in_(_filtered_ids_subq(filter_params)))
+        .group_by(ImageLabel.label_id)
     )
 
 
 def _filtered_labelled_count_stmt(filter_params: ImageFilterParams):
-    return _filtered_scan(
-        _apply_image_filters(
-            select(func.count(func.distinct(ImageLabel.image_id)))
-            .select_from(Image)
-            .join(ImageLabel, ImageLabel.image_id == Image.id),
-            filter_params,
-        ),
-        filter_params,
+    return (
+        select(func.count(func.distinct(ImageLabel.image_id)))
+        .where(ImageLabel.image_id.in_(_filtered_ids_subq(filter_params)))
     )
 
 
 def _filtered_detection_class_stmt(filter_params: ImageFilterParams):
-    return _filtered_scan(
-        _apply_image_filters(
-            select(Detection.label, func.count(func.distinct(Detection.image_id)))
-            .select_from(Image)
-            .join(Detection, Detection.image_id == Image.id),
-            filter_params,
-        ).group_by(Detection.label),
-        filter_params,
+    return (
+        select(Detection.label, func.count(func.distinct(Detection.image_id)))
+        .where(Detection.image_id.in_(_filtered_ids_subq(filter_params)))
+        .group_by(Detection.label)
     )
 
 
 def _filtered_detected_count_stmt(filter_params: ImageFilterParams):
-    return _filtered_scan(
-        _apply_image_filters(
-            select(func.count(func.distinct(Detection.image_id)))
-            .select_from(Image)
-            .join(Detection, Detection.image_id == Image.id),
-            filter_params,
-        ),
-        filter_params,
+    return (
+        select(func.count(func.distinct(Detection.image_id)))
+        .where(Detection.image_id.in_(_filtered_ids_subq(filter_params)))
     )
 
 
@@ -655,9 +647,10 @@ async def breakdown(
                 f"Images that are not frames: {total - frames}.{unext}"), own=True))
             if can_link and any(c > 0 for _, c, _ in shown_v):
                 items.append(ContextItem("numbers", (
-                    "Each extracted video has a [[filter:N]] link; cite it in your reply or pass "
-                    "filter_number=N to count_images, sample_captions, view_images, find_near_duplicates, "
-                    "make_set, or an action."), own=True))
+                    "Each extracted video has a [[filter:N]] link. Cite it in your reply, or pass "
+                    "filter_number=N to count_images, sample_captions, view_images, or "
+                    "find_near_duplicates. For make_set, put N in all_of or any_of; in an action, "
+                    "write filter:N."), own=True))
             for name, c, vid in shown_v:
                 fref = ""
                 if can_link and c > 0:
@@ -694,7 +687,7 @@ async def breakdown(
         if can_link and any(tc > 0 for _, _, tc, _ in shown_vf):
             items.append(ContextItem("numbers", (
                 f"Each video's [[filter:N]] link selects all frames of that video; combine it with "
-                f"[[filter:{filter_number}]] via count_images or make_set(all_of=[{filter_number}, N]) "
+                f"[[filter:{filter_number}]] via make_set(all_of=[{filter_number}, N]) "
                 "to open only the matching frames."), own=True))
         for name, mc, tc, vid in shown_vf:
             if can_link and tc > 0:

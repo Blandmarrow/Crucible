@@ -708,8 +708,9 @@ of `docs/dev/analyst/tool-catalog.md` → `tool-sets.md` and `docs/analyst-conte
 `docs/analyst-tools.md`; extracted shared `dataset_service.compute_score_spread`; added
 optional `filter_number` on `BreakdownArgs` / `TOOLS["breakdown"]` (validated through
 `_load_stored_filter` for privacy and live targets) supporting matching and total counts per
-group across all 11 views (`video_frames`, `subfolder`, `label`, `detection_class`, `edits`,
-`captioned_by`, `generated`, `content`, `look_for`, `scores`, `duplicates`) with both live
+group across the grouped views (`video_frames`, `subfolder`, `label`, `detection_class`,
+`edits`, `captioned_by`, `generated`, `content`, plus `look_for` newest-first, `scores`
+filtered spread only, and `duplicates` omitting 0-match groups) with both live
 filters and fixed `ChatImageSet`s; replaced `video_frames`'s O(videos × images) `LEFT OUTER
 JOIN` with a single `_stats_scan`-pinned pass (`_video_frames_counts_stmt`, in
 `test_stats_plan.py::SCANS`) + `Video.id`/`Video.filename` query and numbered

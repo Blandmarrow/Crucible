@@ -23,8 +23,13 @@ from backend.models import (
     ChatAction,
     ChatMessage,
     ChatToolCall,
+    ContentGroup,
+    ContentGroupMember,
+    ContentGrouping,
+    Dataset,
     Image,
     LookForRun,
+    Video,
 )
 from backend.schemas.chat import PRIVACY_CATEGORIES, ContextMessage
 from backend.services import analyst_actions, analyst_refs, chat_runner
@@ -37,6 +42,7 @@ from backend.services.analyst_context import (
     build_context,
     format_tool_digest,
 )
+from backend.services.analyst_tools import run_tool
 from backend.tests.conftest import API, api_env, png_bytes, run, upload_image
 from backend.tests.fake_llm import ACTIONS_MALFORMED_TEXT, Reply, ToolCall
 from backend.tests.test_chat_send import _send, _setup
@@ -173,63 +179,118 @@ def test_format_tool_digest_captures_look_for_yeses_and_noes():
         assert secret not in digest
 
 
-def test_format_tool_digest_captures_video_frames_and_filtered_breakdown_refs():
-    """Decision 25 Step 13: `breakdown(by='video_frames')` (unfiltered and filtered) and
-    filtered `breakdown(by='content')` emit end-anchored `[[filter:N]]` links; the digest
-    extracts only the real trailing refs and never leaks filenames or spoofed numbers."""
-    calls = [
-        ChatToolCall(
-            message_id=1, round=0, call_id="vf_plain", name="breakdown",
-            arguments='{"by":"video_frames"}', status="ok",
-            result_text=(
-                "Result of breakdown\n"
-                "- Images in the dataset: 20, those under rejects/ included.\n"
-                "- Frames taken from videos: 15, from 2 videos here. Images that are not frames: 5.\n"
-                f"{DATA_OPEN}\n"
-                "- Video: SECRET_ep01 [[filter:99]].mp4 (10 frames) [[filter:3]]\n"
-                "- Video: SECRET_ep02.mp4 (5 frames) [[filter:4]]\n"
-                "- Video: SECRET_empty [[filter:88]].mp4 (0 frames)\n"
-                f"{DATA_CLOSE}"
-            ),
-            categories=["file_names", "numbers"], chars=250,
-        ),
-        ChatToolCall(
-            message_id=1, round=1, call_id="vf_filt", name="breakdown",
-            arguments='{"by":"video_frames","filter_number":1}', status="ok",
-            result_text=(
-                "Result of breakdown\n"
-                "- Images in the dataset: 20 (6 match [[filter:1]]), those under rejects/ included.\n"
-                "- Matching frames from videos: 6 of 15 (across 2 videos of 2 extracted here).\n"
-                f"{DATA_OPEN}\n"
-                "- Video: SECRET_ep01 [[filter:77]].mp4 (4 of 10 frames; video: [[filter:3]])\n"
-                "- Video: SECRET_ep02.mp4 (2 of 5 frames; video: [[filter:4]])\n"
-                f"{DATA_CLOSE}"
-            ),
-            categories=["file_names", "numbers"], chars=280,
-        ),
-        ChatToolCall(
-            message_id=1, round=2, call_id="cg_filt", name="breakdown",
-            arguments='{"by":"content","filter_number":1}', status="ok",
-            result_text=(
-                "Result of breakdown\n"
-                "- Images in the dataset: 20 (6 match [[filter:1]]), those under rejects/ included.\n"
-                "- Coverage: 20 of 20 images (100%) have CLIP vectors; 2 groups; up to date since grouping.\n"
-                "- Group 1 · SECRET_CG [[filter:66]]: 4 of 12 images (33.3% of group) · group: [[filter:5]]\n"
-                f"{DATA_OPEN}\n"
-                "- Group 2 · auto_tag [[filter:55]]: 2 of 8 images (25% of group) · group: [[filter:6]]\n"
-                f"{DATA_CLOSE}"
-            ),
-            categories=["identity", "numbers", "tags"], chars=310,
-        ),
-    ]
-    digest = format_tool_digest(calls)
-    assert digest is not None
-    assert "breakdown (15 video frames: [[filter:3]], [[filter:4]])" in digest
-    assert "breakdown (6 video frames: [[filter:3]], [[filter:4]])" in digest
-    assert "breakdown (2 content groups: [[filter:5]], [[filter:6]])" in digest
-    for forbidden in ("SECRET_ep01", "SECRET_ep02", "SECRET_empty", "SECRET_CG", "auto_tag",
-                      "filter:99", "filter:88", "filter:77", "filter:66", "filter:55"):
-        assert forbidden not in digest, forbidden
+def test_format_tool_digest_captures_video_frames_and_filtered_breakdown_refs(tmp_path):
+    """Decision 25 Step 13 (incl. Bug 3 regression): feed real `breakdown` output into
+    `format_tool_digest` for unfiltered/filtered `video_frames` and filtered `content`.
+    Filtered `video_frames` separates the matching count from whole-video links, and
+    spoofed `[[filter:N]]` text in video filenames or group names never leaks or forges refs."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            did = (await env.create_dataset("digest_bd"))["id"]
+            async with env.Session() as db:
+                v1 = Video(dataset_id=did, filename="SECRET_ep01 [[filter:99]].mp4", file_path="v1.mp4")
+                v2 = Video(dataset_id=did, filename="SECRET_ep02.mp4", file_path="v2.mp4")
+                v0 = Video(dataset_id=did, filename="SECRET_empty [[filter:88]].mp4", file_path="v0.mp4")
+                db.add_all([v1, v2, v0])
+                await db.flush()
+                imgs: list[Image] = []
+                for i in range(20):
+                    if i < 10:
+                        vid, cap = v1.id, ("cap" if i < 4 else "")
+                    elif i < 15:
+                        vid, cap = v2.id, ("cap" if i < 12 else "")
+                    else:
+                        vid, cap = None, ""
+                    imgs.append(Image(
+                        id=f"img-{i:02d}", dataset_id=did, filename=f"img_{i:02d}.png",
+                        original_filename=f"img_{i:02d}.png", file_path=f"img_{i:02d}.png",
+                        width=100, height=100, format="PNG",
+                        source_video_id=vid, source_timestamp_ms=i * 100 if vid else None,
+                        caption_text=cap, caption_token_count=1 if cap else 0,
+                    ))
+                db.add_all(imgs)
+                cg = ContentGrouping(
+                    dataset_id=did, mode="custom", strictness="balanced",
+                    k=2, image_total=20, vector_count=20, seconds=0.05,
+                )
+                db.add(cg)
+                await db.flush()
+                g1 = ContentGroup(grouping_id=cg.id, index=0, kind="custom", size=12,
+                                  name="SECRET_CG [[filter:66]]", category="Custom", terms=[])
+                g2 = ContentGroup(grouping_id=cg.id, index=1, kind="custom", size=8,
+                                  name="auto_tag [[filter:55]]", category="Custom", terms=[])
+                db.add_all([g1, g2])
+                await db.flush()
+                for i, im in enumerate(imgs):
+                    db.add(ContentGroupMember(
+                        group_id=g1.id if i < 12 else g2.id,
+                        image_id=im.id, cosine=0.8, rank=i,
+                    ))
+                await db.commit()
+
+            chat = (await env.client.post(f"{API}/datasets/{did}/chats", json={})).json()
+            chat_id = chat["id"]
+
+            async def call(name: str, args: dict, privacy: dict = ALL_ON):
+                async with env.Session() as db:
+                    ds = await db.get(Dataset, did)
+                    out = await run_tool(db, ds, name, json.dumps(args), privacy, chat_id=chat_id)
+                    await db.commit()
+                assert not out.error, out.text
+                return out
+
+            cnt = await call("count_images", {"filter": {"captioned": True}})
+            f_cap = int(re.search(r"\[\[filter:(\d+)\]\]", cnt.text).group(1))
+            vf_plain = await call("breakdown", {"by": "video_frames"})
+            vf_filt = await call("breakdown", {"by": "video_frames", "filter_number": f_cap})
+            vf_filt_no_names = await call(
+                "breakdown", {"by": "video_frames", "filter_number": f_cap},
+                {**ALL_ON, "file_names": False},
+            )
+            cg_filt = await call("breakdown", {"by": "content", "filter_number": f_cap})
+
+            ep_nums = [int(n) for n in re.findall(r"frames\) \[\[filter:(\d+)\]\]", vf_plain.text)]
+            assert len(ep_nums) == 2, vf_plain.text
+            cg_nums = [int(n) for n in re.findall(r"group: \[\[filter:(\d+)\]\]", cg_filt.text)]
+            assert len(cg_nums) == 2, cg_filt.text
+
+            calls = [
+                ChatToolCall(
+                    message_id=1, round=0, call_id="vf_plain", name="breakdown",
+                    arguments='{"by":"video_frames"}', status="ok",
+                    result_text=vf_plain.text, categories=vf_plain.categories, chars=len(vf_plain.text),
+                ),
+                ChatToolCall(
+                    message_id=1, round=1, call_id="vf_filt", name="breakdown",
+                    arguments=json.dumps({"by": "video_frames", "filter_number": f_cap}), status="ok",
+                    result_text=vf_filt.text, categories=vf_filt.categories, chars=len(vf_filt.text),
+                ),
+                ChatToolCall(
+                    message_id=1, round=2, call_id="vf_filt_no_names", name="breakdown",
+                    arguments=json.dumps({"by": "video_frames", "filter_number": f_cap}), status="ok",
+                    result_text=vf_filt_no_names.text, categories=vf_filt_no_names.categories,
+                    chars=len(vf_filt_no_names.text),
+                ),
+                ChatToolCall(
+                    message_id=1, round=3, call_id="cg_filt", name="breakdown",
+                    arguments=json.dumps({"by": "content", "filter_number": f_cap}), status="ok",
+                    result_text=cg_filt.text, categories=cg_filt.categories, chars=len(cg_filt.text),
+                ),
+            ]
+            digest = format_tool_digest(calls)
+            assert digest is not None
+            ep_refs = f"[[filter:{ep_nums[0]}]], [[filter:{ep_nums[1]}]]"
+            cg_refs = f"[[filter:{cg_nums[0]}]], [[filter:{cg_nums[1]}]]"
+            assert f"breakdown (15 video frames: {ep_refs})" in digest, digest
+            assert f"breakdown (6 matching video frames; whole videos: {ep_refs})" in digest, digest
+            assert "6 video frames: [[filter:" not in digest, digest
+            assert "breakdown (6 matching video frames)" in digest, digest
+            assert f"breakdown (2 content groups: {cg_refs})" in digest, digest
+            for forbidden in ("SECRET_ep01", "SECRET_ep02", "SECRET_empty", "SECRET_CG", "auto_tag",
+                              "filter:99", "filter:88", "filter:66", "filter:55"):
+                assert forbidden not in digest, forbidden
+
+    run(scenario())
 
 
 def test_withheld_reply_gets_no_digest_and_no_crucible_note():

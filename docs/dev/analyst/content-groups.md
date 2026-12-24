@@ -275,8 +275,9 @@ paging and `/images/ids` alignment (plus the PM-036 tie-breaker guard in
 ranked lowest-score-first, 1-group strictness rules, custom config survival across Auto
 regroups, `example_states` for deleted and vectorless examples, the 1-vector custom minimum
 vs 30-vector Auto minimum, 503 when CLIP is absent for phrases, `/candidates` filtering, and
-dataset cascade. Analyst `search_visual` and `ToolFilter`'s raw-UUID refusal are tested in
-`backend/tests/test_analyst_tools.py` ([tool-catalog.md](tool-catalog.md) § Tests), chat
+dataset cascade. Analyst `search_visual` ([tool-sets.md](tool-sets.md) § Tests) and `ToolFilter`'s raw-UUID
+refusal ([tool-catalog.md](tool-catalog.md) § Tests) are tested in
+`backend/tests/test_analyst_tools.py`, chat
 action tests live in `backend/tests/test_chat_content_groups_action.py`
 ([content-group-actions.md](content-group-actions.md)) and chat e2e journeys in
 `frontend/e2e/chat-content-groups.spec.ts`. The harness keeps its own tests

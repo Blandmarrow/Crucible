@@ -287,7 +287,7 @@ Each line links the record that holds the full text.
   (`crucible-content-groups`) with **Save & Regroup** / **Save only** and Undo, 50/52 model
   trials across five models, and torch-free Playwright E2E. Topic files:
   `docs/dev/analyst/content-groups.md`, `docs/dev/analyst/content-group-actions.md`,
-  `docs/dev/analyst/tool-catalog.md`.
+  `docs/dev/analyst/tool-catalog.md`, `docs/dev/analyst/tool-sets.md`.
 - **Handoff notes, 20 December 2026**: the closed Steps 1–4b of the 2026-12-20 Next session
   block, moved out on 2026-12-22 once shipped in `v1.7.0`. Record:
   [roadmap-archive/handoff-2026-12-20.md](roadmap-archive/handoff-2026-12-20.md).

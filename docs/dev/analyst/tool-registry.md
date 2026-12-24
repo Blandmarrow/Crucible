@@ -1,9 +1,10 @@
 # The analyst's tools and their privacy filter
 
 **Status: living.** M12 phase 3c: the read-only tools a model that passed the tool-call
-probe can call, how a tool's result is built, and the filter it goes through. Per-tool
-behavior, `ToolFilter`, `search_visual`, and `analyst_breakdown.py`'s eleven views live in
-[tool-catalog.md](tool-catalog.md) (split from this file on 2026-12-22). The probe and the
+probe can call, how a tool's result is built, and the filter it goes through. Per-tool behavior, `ToolFilter`, and `analyst_breakdown.py`'s eleven views live in
+[tool-catalog.md](tool-catalog.md) (split from this file on 2026-12-22); the three fixed-set
+tools (`search_visual`, `find_near_duplicates`, and `make_set`) live in
+[tool-sets.md](tool-sets.md). The probe and the
 stream's tool calls are [tools.md](tools.md); the context and its filter, which this one
 mirrors, are [chat.md](chat.md) § `build_context`: the one choke point. The loop that
 offers the tools and calls them is [tool-loop.md](tool-loop.md).
@@ -14,9 +15,9 @@ offers the tools and calls them is [tool-loop.md](tool-loop.md).
   `render_tool_result`, the tools' privacy filter. It sits beside `build_context` on
   purpose: these two are the only code that turns dataset data into text an LLM sees.
 - `backend/services/analyst_tools.py`: the registry `TOOLS`, `offered`, `tool_specs`, and
-  `run_tool`. Per-tool handlers, `ToolFilter`, `search_visual`, and
-  `backend/services/analyst_breakdown.py` are documented in
-  [tool-catalog.md](tool-catalog.md).
+  `run_tool`. Per-tool handlers, `ToolFilter`, and `backend/services/analyst_breakdown.py`
+  are documented in [tool-catalog.md](tool-catalog.md); `search_visual`,
+  `find_near_duplicates`, and `make_set` are documented in [tool-sets.md](tool-sets.md).
 
 ## A tool returns items, never text
 

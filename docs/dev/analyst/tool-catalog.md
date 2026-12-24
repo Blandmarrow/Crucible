@@ -140,17 +140,22 @@ its own privacy category so with Numbers alone it still answers with counts:
   `file_names`-off calls mint no refs.
 - **Scoped breakdowns (`filter_number`, Decision 25 Step 13):** `breakdown` accepts optional
   `filter_number` (`[[filter:N]]`, validated by `_load_stored_filter` for privacy and live
-  targets) across all eleven views, reporting matching and total counts per group (sorted by
-  matching count descending, keeping 0-match groups visible) alongside the privacy-redacted
-  filter description. Dataset-wide filtered queries pin `ix_images_dataset_id` via
-  `_filtered_scan`, `source_video_id`-scoped filters pin `ix_images_source_video_id`, and
-  `look_for` drives unpinned from `ix_look_for_results_run_answer_rank` (all guarded by
+  targets) across all eleven views alongside the privacy-redacted filter description. Grouped
+  views report matching and total counts per group, sorted by matching count descending with
+  0-match groups kept visible — with three exceptions: `scores` reports the nearest-rank
+  spread of matching images only (via shared `dataset_service.compute_score_spread`),
+  `look_for` keeps its newest-first run order, and `duplicates` omits 0-match groups
+  (checking group-member membership in chunks and labeling matching members). Dataset-wide
+  filtered queries pin `ix_images_dataset_id` via `_filtered_scan` (with `label` and
+  `detection_class` isolating the pinned `Image.id` subquery via `correlate(None)` so
+  same-table `EXISTS`/scalar filters never auto-correlate), `source_video_id`-scoped filters
+  pin `ix_images_source_video_id`, and `look_for` drives unpinned from
+  `ix_look_for_results_run_answer_rank` (all guarded by
   `test_stats_plan.py::test_filtered_breakdown_scans_pin_dataset_wide_and_keep_selective_indexes`).
   In filtered `video_frames` and `content`, per-row `[[filter:N]]` links remain the whole
   video or whole group (labeled `video: [[filter:N]]` / `group: [[filter:N]]`) with a header
-  note pointing to `count_images` or `make_set` for the intersection. Filtered `scores`
-  computes nearest-rank spread via shared `dataset_service.compute_score_spread`; filtered
-  `duplicates` checks group-member membership in chunks and labels matching members.
+  note pointing to `make_set` for `video_frames`, or to `count_images` or `make_set` for
+  `content`.
 - **`content`:** works on zero-image datasets too (so saved drafts remain visible). Reads
   `content_groups_service.summary_for_analyst` (skipping thumbnail ends), frames active Auto
   and Custom groups as CLIP-estimated (approximate, not ground truth) with coverage and

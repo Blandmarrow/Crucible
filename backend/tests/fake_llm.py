@@ -408,6 +408,19 @@ def _make_set_tool(body: dict) -> Reply:
     )
 
 
+def _filter_actions_tool(body: dict) -> Reply:
+    """Decision 25 Step 10 E2E helper: round 0 counts subfolder `batch1` into `[[filter:N]]`;
+    round 1 proposes `score`, `check_captions`, and `move_to_rejects` on `filter:N`."""
+    offered = {(t.get("function") or {}).get("name") for t in body.get("tools") or [] if isinstance(t, dict)}
+    if "count_images" not in offered:
+        return Reply(text="[[fake:filter-actions]] needs count_images.")
+    return Reply(
+        text="",
+        tool_calls=[ToolCall("count_images", json.dumps({"filter": {"subfolder": "batch1"}}))],
+        finish_reason="tool_calls",
+    )
+
+
 # The tool-call probe's tool (`services/tool_probe.py`) and how its prompt names the word.
 PROBE_TOOL = "crucible_echo"
 _PROBE_WORD_RE = re.compile(r"with the word '([^']*)'")
@@ -460,6 +473,7 @@ PRESETS: dict[str, Callable[[dict], Reply]] = {
     "near-dupes": _near_dupes_tool,
     "narrow-filter": _narrow_filter_tool,
     "make-set": _make_set_tool,
+    "filter-actions": _filter_actions_tool,
     "no-usage": lambda _b: Reply(usage=False),
     "cached": lambda _b: Reply(text=FAKE_REPLY, cached_tokens=12),
     "slow": lambda _b: Reply(text=FAKE_REPLY + " It arrives slowly, a few characters at a time.",
@@ -720,6 +734,21 @@ class FakeLLM:
                             }))],
                             finish_reason="tool_calls",
                         )
+            if "[[fake:filter-actions]]" in _text_of((last_user or {}).get("content")):
+                joined = "\n".join(answers)
+                m_fa = re.search(r"\[\[filter:(\d+)\]\]", joined)
+                if m_fa:
+                    n_f = m_fa.group(1)
+                    return Reply(
+                        text=(
+                            f"Found batch1 in [[filter:{n_f}]]. Confirm any action below.\n\n"
+                            "```crucible-actions\n"
+                            f"score filter:{n_f}\n"
+                            f"check_captions filter:{n_f}\n"
+                            f"move_to_rejects filter:{n_f}\n"
+                            "```\n"
+                        )
+                    )
             if "[[fake:narrow-filter]]" in _text_of((last_user or {}).get("content")):
                 joined = "\n".join(answers)
                 if "Result of breakdown" in joined:

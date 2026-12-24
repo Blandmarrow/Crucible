@@ -79,24 +79,6 @@ deletes its entry below and adds a paragraph to the top of that record.
   `drag-drop.md` "for the `DndContext` and every drop".
 
 
-## docs/dev/analyst/action-kinds.md
-
-- **Moves:** § `score`, § `move_to_rejects`, § `delete_duplicate_copies`, § `upscale`, and
-  their matching test paragraphs in § Tests (`test_chat_file_actions.py`,
-  `test_chat_upscale_action.py`) — about 1,550 words
-- **New file:** docs/dev/analyst/action-image-jobs.md, with a row in `docs/dev/analyst.md`'s
-  routing table (the analyst family is hubbed, so no CLAUDE.md row)
-- **Why here:** 3,509 words on 2026-12-22 after adding the terse `## update_content_groups`
-  pointer. Moving the four image/file-level actions (scoring, rejects, duplicate deletion,
-  upscaling) leaves the LLM-provider caption/check jobs and label actions (~1,960 words,
-  56%) in `action-kinds.md` and puts the image/file actions (~1,550 words, 44%) in
-  `action-image-jobs.md`, giving both halves headroom under 60%.
-- **Watch for:** `docs/dev/analyst.md` routes `caption_setup.py` to
-  `action-kinds.md § caption_uncaptioned` (stays); grep for `action-kinds.md` across
-  `docs/dev/analyst/` and `docs/dev/roadmap-archive/` to repoint any citations of `score`,
-  `move_to_rejects`, `delete_duplicate_copies`, or `upscale`.
-
-
 ## docs/dev/analyst/chat.md
 
 - **Moves:** § History, § Sizing to the window — about 1,300 words

@@ -13,6 +13,15 @@ Splits executed before 2026-11-14 are in
 
 ## December 2026
 
+One analyst doc split ran on 2026-12-24 on `feat/analyst-step-10-scoped-actions` ahead of
+Step 10 of [analyst-loop-plan/README.md](../analyst-loop-plan/README.md).
+`docs/dev/analyst/action-kinds.md` (3,509 words) → `docs/dev/analyst/action-image-jobs.md`
+(1,579 words, 45%), leaving `action-kinds.md` at 2,062 words (59%): the recorded seam held
+as written — moving `§ score`, `§ move_to_rejects`, `§ delete_duplicate_copies`, `§ upscale`,
+and their test paragraphs gave both halves clean headroom under 60%, with inbound citations
+repointed across `analyst.md`, `actions.md`, `action-lifecycle.md`,
+`image-processing-models.md`, `m12-dataset-analyst-followups.md`, and the two test docstrings.
+
 Three analyst doc splits ran on 2026-12-22 on `docs/analyst-step-0-splits` as Step 0 of
 [analyst-loop-plan/README.md](../analyst-loop-plan/README.md), ahead of Steps 1–4 appending
 to all three.

@@ -3,7 +3,7 @@
 health report's flag findings leaving out `rejects/`. The user's rulings 6 to 9 of
 2026-12-06 are in decision 21's amendment of 2026-12-05
 (`docs/dev/decisions/21-dataset-analyst-phases.md`); the record is
-docs/dev/analyst/action-kinds.md.
+docs/dev/analyst/action-image-jobs.md.
 """
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -459,7 +459,7 @@ def test_other_images_behind_the_same_folders_are_not_moved(fake_llm, tmp_path):
             gate.set()
             await wait_for_job(env, r.json()["job_id"])
             row = await _action(env, a["id"])
-            assert row.status == "failed" and "Nothing was moved" in row.error
+            assert row.status == "failed" and "Nothing was done" in row.error
             assert {img.subfolder for img in (await _images(env, ds["id"])).values()} == {""}
 
     run(scenario())

@@ -5,8 +5,8 @@ confirm (its check order and refusals), inline execution and Undo, reject, and t
 setting (M12 phase 4 and follow-up batches D and E). Split from [actions.md](actions.md),
 which covers the `crucible-actions` block grammar, parser, scopes and registry contract; the
 `analyst_action` job and startup sweep are [action-job.md](action-job.md), the confirm card
-is [action-card.md](action-card.md), what each action does is
-[action-kinds.md](action-kinds.md), and the family hub is [../analyst.md](../analyst.md).
+is [action-card.md](action-card.md), what each action does is in
+[action-kinds.md](action-kinds.md) and [action-image-jobs.md](action-image-jobs.md), and the family hub is [../analyst.md](../analyst.md).
 
 ## Where things live
 
@@ -153,4 +153,5 @@ none, and the sweep's for every kind of row; a chat deleted as a no-snapshot job
 running nothing; and a forced stop saying there is no snapshot.
 
 Parser, storage and scope tests are in [actions.md](actions.md) § Tests, and each action's
-own rules are in [action-kinds.md](action-kinds.md) § Tests.
+own rules are in [action-kinds.md](action-kinds.md) § Tests and
+[action-image-jobs.md](action-image-jobs.md) § Tests.

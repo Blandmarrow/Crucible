@@ -93,6 +93,15 @@ trimming the common start and end (`splitChange`), with no diff library. Like th
 any action's detail may carry them, so the card has no case per action
 ([caption-edits.md](caption-edits.md) § Counting and the card).
 
+**Multi-select and conditional choices** (Decision 25 Step 10): `ChoiceOut` supports
+`multiple: true` (rendered as a checkbox `<fieldset>`, `action-choice-<key>-<value>`,
+serialized as comma-separated canonical option values; `multiValues` checks `hasOwnProperty`
+so unchecking the last box keeps `""` instead of snapping back to `default`) and
+`when_key` / `when_value` (the choice is shown and required only while `when_key` includes
+`when_value`, used by `score`'s `aesthetic_model` when `checks` includes `aesthetic`). On
+non-finding `score` cards, `action-checks` reads the currently ticked checks dynamically so
+the live model-load and duplicate-rescan note tracks the checkboxes.
+
 **Two buttons where the card asks** (batch D3): for an action with `asks`, the card reads the
 plans for the value picked now (`snapshotPlans`). Two show "Snapshot, then upscale" and
 "Upscale without a snapshot", the verb from the detail; one plan of no snapshot on Replace

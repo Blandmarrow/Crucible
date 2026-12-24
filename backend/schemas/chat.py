@@ -177,10 +177,17 @@ class ChoiceOut(BaseModel):
     key: str
     label: str
     options: list[ChoiceOptionOut]
-    # Pre-selected, or None to make the user pick.
+    # Pre-selected, or None to make the user pick. For a `multiple` choice, a
+    # comma-separated list of option values, or None for nothing ticked.
     default: str | None = None
     # Crucible's own words under the choice (a stale scope's model split).
     note: str | None = None
+    # True for a checkbox group where the user picks one or more options, sent as
+    # comma-separated values in `ActionConfirm.choice[key]`.
+    multiple: bool = False
+    # When set, shown and required only while choice `when_key` includes `when_value`.
+    when_key: str | None = None
+    when_value: str | None = None
 
 
 class ActionPreviewOut(BaseModel):

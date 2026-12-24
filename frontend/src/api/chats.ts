@@ -174,9 +174,14 @@ export interface ActionChoice {
   /** `note` and `warning` are shown while the option is the one picked: the style a
    *  captioning model will use, and a model that sends the images away or bills. */
   options: { value: string; label: string; note?: string | null; warning?: string | null }[];
-  /** Pre-selected, or null to make the user pick. */
+  /** Pre-selected, or null to make the user pick. For `multiple`, comma-separated values. */
   default: string | null;
   note: string | null;
+  /** True for a checkbox group serialized as comma-separated values. */
+  multiple?: boolean;
+  /** Shown and required only while choice `when_key` includes `when_value`. */
+  when_key?: string | null;
+  when_value?: string | null;
 }
 
 /** What confirming would do now. Fetching it changes nothing. */

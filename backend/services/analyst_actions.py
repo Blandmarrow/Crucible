@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from fastapi import HTTPException
-from sqlalchemy import and_, func, select, update
+from sqlalchemy import and_, case, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.models import BackgroundJob, Chat, ChatAction, ChatActionChange, ChatMessage, Image
@@ -249,6 +249,9 @@ class Action:
     # False for an action that changes no image (`look_for`, batch G2c): with no snapshot
     # and no Undo, the card says why, rather than blaming the user's setting.
     changes_images: bool = True
+    # Optional builder for the preview's "Show images" filter spec (default: `_spec(s)`),
+    # letting a scoped action narrow a filter link to the exact eligible subset.
+    preview_filter: Callable[[Scope], dict] | None = None
 
     @property
     def scoped(self) -> bool:
@@ -260,6 +263,9 @@ class Action:
 
     def title_for(self, s: Scope, n: int) -> str:
         return self.title(s, n) if self.scoped else self.title(s.finding_id, n)
+
+    def preview_spec(self, s: Scope) -> dict:
+        return self.preview_filter(s) if self.preview_filter is not None else _spec(s)
 
     async def count(self, db: AsyncSession, dataset_id: str, s: Scope) -> int:
         return await (self.scope_count or _filter_count)(db, dataset_id, self._x(s))
@@ -301,6 +307,11 @@ def _params(dataset_id: str, x: Finding | Scope):
 
 
 def _filtered(query, dataset_id: str, f: Finding | Scope):
+    if isinstance(f, Scope) and f.kind == "images":
+        ids = list(f.image_ids or [])
+        if not ids:
+            return query.where(False)
+        return query.where(Image.dataset_id == dataset_id, Image.id.in_(ids))
     from backend.services.image_filters import _apply_image_filters
 
     return _apply_image_filters(query, _params(dataset_id, f))
@@ -330,6 +341,23 @@ def _plural(n: int, word: str = "image") -> str:
     return f"{n} {word}{'' if n == 1 else 's'}"
 
 
+def _parse_multi_choice(raw: str | None) -> list[str]:
+    return [v.strip() for v in (raw or "").split(",") if v.strip()]
+
+
+async def _scope_note(db: AsyncSession, dataset_id: str, s: Scope) -> list[str]:
+    if s.kind == "filter":
+        from backend.services import analyst_refs
+
+        desc = await analyst_refs.describe_filter_for_db(db, dataset_id, s.spec or {}, chat_id=s.chat_id)
+        return [f"The images: {s.words()}, {desc}."]
+    if s.kind == "images":
+        return [f"The images: {s.words()}."]
+    if s.kind == "all":
+        return ["The images: every image in the dataset."]
+    return []
+
+
 # --- score -------------------------------------------------------------------------------
 
 # The Score images picker's names (`frontend/src/constants/aestheticModels.ts`), in its
@@ -340,19 +368,28 @@ AESTHETIC_OPTIONS = (
 )
 # The check names the score job's own label uses, in the job's order.
 _CHECK_ORDER = ("technical", "aesthetic", "watermark", "nsfw")
+# Top-level scoring checks offered on non-finding cards (Decision 25 Step 10).
+SCORE_CHECK_OPTIONS: tuple[tuple[str, str, str], ...] = (
+    ("technical", "Technical", "Blur, noise, uniformity, color, and dataset-wide duplicate check."),
+    ("aesthetic", "Aesthetic", "Requires picking an aesthetic model below."),
+    ("watermark", "Watermark", "Detects watermarks."),
+    ("nsfw", "NSFW", "Detects NSFW content."),
+    ("embeddings", "CLIP embeddings", "Used by visual search, near-duplicates, and content groups."),
+    ("dino", "DINOv2 embeddings", "Used by style similarity."),
+)
 
 
-async def _score_checks(db: AsyncSession, dataset_id: str, f: Finding) -> list[str]:
-    """The checks a score action runs for `f` (the user's ruling of 2026-12-05).
+async def _score_checks(db: AsyncSession, dataset_id: str, s: Scope) -> list[str]:
+    """The checks a score action runs for a finding `s` (the user's ruling of 2026-12-05).
 
     An unscored finding runs the check that fills it. Stale scores run every check that
     wrote a score the scope holds, since an image loses its stale mark only when every
     score it holds is measured again in one job (`docs/dev/quality/scores-stale.md`
     § The clear predicate); with none held, the technical check alone, since any
     measurement clears an image with no scores."""
-    if f.id == "unscored_aesthetic":
+    if s.finding_id == "unscored_aesthetic":
         return ["aesthetic"]
-    if f.id == "unscored_technical":
+    if s.finding_id == "unscored_technical":
         return ["technical"]
     from backend.routers.quality import _TECHNICAL_SCORE_COLUMNS
 
@@ -360,68 +397,116 @@ async def _score_checks(db: AsyncSession, dataset_id: str, f: Finding) -> list[s
     row = (await db.execute(_filtered(select(
         func.count(technical), func.count(Image.aesthetic_score),
         func.count(Image.watermark_score), func.count(Image.nsfw_score),
-    ), dataset_id, f))).one()
+    ), dataset_id, s))).one()
     held = {"technical": row[0], "aesthetic": row[1], "watermark": row[2], "nsfw": row[3]}
     checks = [c for c in _CHECK_ORDER if held[c]]
     return checks or ["technical"]
 
 
-async def _aesthetic_split(db: AsyncSession, dataset_id: str, f: Finding) -> dict[str, int]:
+async def _score_missing_note(db: AsyncSession, dataset_id: str, s: Scope) -> str:
+    """Summarize which checks images in `s` are currently missing, for a non-finding card."""
+    from backend.routers.quality import _TECHNICAL_SCORE_COLUMNS
+
+    missing_tech = or_(*(getattr(Image, c).is_(None) for c in sorted(_TECHNICAL_SCORE_COLUMNS)))
+    row = (await db.execute(_filtered(select(
+        func.coalesce(func.sum(case((missing_tech, 1), else_=0)), 0),
+        func.coalesce(func.sum(case((Image.aesthetic_score.is_(None), 1), else_=0)), 0),
+        func.coalesce(func.sum(case((Image.watermark_score.is_(None), 1), else_=0)), 0),
+        func.coalesce(func.sum(case((Image.nsfw_score.is_(None), 1), else_=0)), 0),
+        func.coalesce(func.sum(case((Image.clip_embedding.is_(None), 1), else_=0)), 0),
+        func.coalesce(func.sum(case((Image.dino_embedding.is_(None), 1), else_=0)), 0),
+    ), dataset_id, s))).one()
+    labels = ("technical", "aesthetic", "watermark", "NSFW", "CLIP", "DINOv2")
+    parts = [f"{int(n)} {lbl}" for n, lbl in zip(row, labels) if int(n) > 0]
+    if parts:
+        return "Missing in scope: " + ", ".join(parts) + "."
+    return "Every image in scope already has all scores; ticking a check re-scores it."
+
+
+async def _aesthetic_split(db: AsyncSession, dataset_id: str, s: Scope) -> dict[str, int]:
     """How many images in the scope each aesthetic model scored, largest first."""
     rows = (await db.execute(_filtered(
         select(Image.aesthetic_model, func.count(Image.id)).where(Image.aesthetic_score.isnot(None)),
-        dataset_id, f,
+        dataset_id, s,
     ).group_by(Image.aesthetic_model))).all()
     return dict(sorted(((m or "unknown", int(n)) for m, n in rows), key=lambda kv: (-kv[1], kv[0])))
 
 
-async def _score_choices(db: AsyncSession, dataset_id: str, f: Finding) -> list[ChoiceOut]:
-    if "aesthetic" not in await _score_checks(db, dataset_id, f):
-        return []
+async def _score_choices(db: AsyncSession, dataset_id: str, s: Scope) -> list[ChoiceOut]:
     valid = [v for v, _ in AESTHETIC_OPTIONS]
-    default = note = None
-    if f.id == "stale_scores":
-        # Pre-select the model most of the scope already used (the user's ruling of
-        # 2026-12-05). A marker no picker offers (`laion_gelu`) is shown, never chosen.
-        split = await _aesthetic_split(db, dataset_id, f)
-        default = next((m for m in split if m in valid), None)
-        if split:
-            note = "Scored now with " + ", ".join(f"{n} {m}" for m, n in split.items()) + "."
-    return [ChoiceOut(
-        key="aesthetic_model", label="Aesthetic model",
-        options=[ChoiceOptionOut(value=v, label=label) for v, label in AESTHETIC_OPTIONS],
-        default=default, note=note,
-    )]
+    if s.kind == "finding":
+        if "aesthetic" not in await _score_checks(db, dataset_id, s):
+            return []
+        default = note = None
+        if s.finding_id == "stale_scores":
+            # Pre-select the model most of the scope already used (the user's ruling of
+            # 2026-12-05). A marker no picker offers (`laion_gelu`) is shown, never chosen.
+            split = await _aesthetic_split(db, dataset_id, s)
+            default = next((m for m in split if m in valid), None)
+            if split:
+                note = "Scored now with " + ", ".join(f"{n} {m}" for m, n in split.items()) + "."
+        return [ChoiceOut(
+            key="aesthetic_model", label="Aesthetic model",
+            options=[ChoiceOptionOut(value=v, label=label) for v, label in AESTHETIC_OPTIONS],
+            default=default, note=note,
+        )]
+    split = await _aesthetic_split(db, dataset_id, s)
+    model_default = next((m for m in split if m in valid), None)
+    model_note = ("Scored now with " + ", ".join(f"{n} {m}" for m, n in split.items()) + ".") if split else None
+    return [
+        ChoiceOut(
+            key="checks", label="Checks to run",
+            options=[ChoiceOptionOut(value=v, label=label, note=opt_note)
+                     for v, label, opt_note in SCORE_CHECK_OPTIONS],
+            default=None, note=await _score_missing_note(db, dataset_id, s), multiple=True,
+        ),
+        ChoiceOut(
+            key="aesthetic_model", label="Aesthetic model",
+            options=[ChoiceOptionOut(value=v, label=label) for v, label in AESTHETIC_OPTIONS],
+            default=model_default, note=model_note, when_key="checks", when_value="aesthetic",
+        ),
+    ]
 
 
-async def _score_detail(db: AsyncSession, dataset_id: str, f: Finding) -> dict:
-    return {"checks": await _score_checks(db, dataset_id, f)}
+async def _score_detail(db: AsyncSession, dataset_id: str, s: Scope) -> dict:
+    if s.kind == "finding":
+        return {"checks": await _score_checks(db, dataset_id, s)}
+    return {"notes": await _scope_note(db, dataset_id, s)}
 
 
 async def _score_execute(
-    db: AsyncSession, dataset_id: str, f: Finding, ids: list[str], choice: dict, *,
+    db: AsyncSession, dataset_id: str, s: Scope, ids: list[str], choice: dict, *,
     action_id: int, confirmed: dict,
 ) -> Outcome:
     """Queue the score job the Quality page's Score images button queues, on exactly
-    `ids`, running the checks the card listed. The queue has one worker, so this never
-    waits for it: the action is done when the job is queued, and the card follows the job.
+    `ids`, running the checks the card listed (or for a non-finding scope, the checks the
+    user picked on the card). The queue has one worker, so this never waits for it: the
+    action is done when the job is queued, and the card follows the job.
 
-    The checks are worked out again here, on the scope the snapshot saw. If they differ
-    from the ones confirmed (the images gained a watermark score, or an aesthetic score
-    when the card asked for no model), nothing runs: each check loads a model, and the
-    user agreed to a list (the user's rulings 2 and 4)."""
+    On a finding scope, the checks are worked out again here, on the scope the snapshot
+    saw. If they differ from the ones confirmed (the images gained a watermark score, or
+    an aesthetic score when the card asked for no model), nothing runs: each check loads a
+    model, and the user agreed to a list (the user's rulings 2 and 4)."""
     from backend.routers.quality import ScoreRequest, start_score_job
 
-    checks = await _score_checks(db, dataset_id, f)
     model = choice.get("aesthetic_model")
-    if checks != confirmed.get("checks") or ("aesthetic" in checks and model is None):
-        return Outcome("failed", error="The images changed after you confirmed, so scoring them now needs "
-                                       f"other checks ({', '.join(checks)}). Nothing was scored; ask again.")
+    if s.kind == "finding":
+        checks = await _score_checks(db, dataset_id, s)
+        if checks != confirmed.get("checks") or ("aesthetic" in checks and model is None):
+            return Outcome("failed", error="The images changed after you confirmed, so scoring them now needs "
+                                           f"other checks ({', '.join(checks)}). Nothing was scored; ask again.")
+    else:
+        valid_checks = {v for v, _, _ in SCORE_CHECK_OPTIONS}
+        checks = _parse_multi_choice(choice.get("checks"))
+        if not checks or any(c not in valid_checks for c in checks) or ("aesthetic" in checks and model is None):
+            return Outcome("failed", error="The checks chosen for this action are no longer valid. Nothing was "
+                                           "scored; ask again.")
     body = ScoreRequest(
         dataset_id=dataset_id, image_ids=ids,
         run_technical="technical" in checks, run_aesthetic="aesthetic" in checks,
         aesthetic_model=model or "laion",
         run_watermark="watermark" in checks, run_nsfw="nsfw" in checks,
+        run_embeddings="embeddings" in checks, run_dino="dino" in checks,
     )
     res = await start_score_job(db, body, label_prefix="Analyst: ", extra_config={"analyst_action_id": action_id})
     if res.get("job_id") is None:
@@ -431,10 +516,12 @@ async def _score_execute(
                                    "aesthetic_model": model if "aesthetic" in checks else None})
 
 
-def _score_title(finding_id: str, n: int) -> str:
-    if finding_id == "stale_scores":
+def _score_title(s: Scope, n: int) -> str:
+    if s.kind != "finding":
+        return f"Score {_plural(n)}"
+    if s.finding_id == "stale_scores":
         return f"Re-score {_plural(n, 'image')} with stale scores"
-    kind = "aesthetic" if finding_id == "unscored_aesthetic" else "technical"
+    kind = "aesthetic" if s.finding_id == "unscored_aesthetic" else "technical"
     return f"Score {_plural(n, 'image')} with no {kind} score"
 
 
@@ -460,6 +547,11 @@ def _changed(verb: str) -> Outcome:
 # flags its rejects, so an export and a folder's kept count leave it out. Subfolders are
 # database labels, so no file moves and nothing is deleted.
 
+# Explicit `gate_reasons` entry when `move_to_rejects` runs on a filter, set, or image
+# list with no Health finding (Decision 25 Step 10). Privacy-safe (no dataset text) and
+# cleared with `gate_rejected` when an image leaves `rejects/`.
+ANALYST_REJECT_REASON = "analyst_rejected"
+
 # The card's words for each flag finding: (one, many).
 _REJECT_WORDS: dict[str, tuple[str, str]] = {
     "blurry": ("blurry image", "blurry images"),
@@ -471,38 +563,89 @@ _REJECT_WORDS: dict[str, tuple[str, str]] = {
 }
 
 
-def _rejects_title(finding_id: str, n: int) -> str:
-    one, many = _REJECT_WORDS.get(finding_id, ("flagged image", "flagged images"))
-    return f"Move {n} {one if n == 1 else many} to rejects/"
+def _rejects_title(s: Scope, n: int) -> str:
+    if s.kind != "finding":
+        return f"Move {_plural(n)} to {REJECTS_FOLDER}/"
+    one, many = _REJECT_WORDS.get(s.finding_id or "", ("flagged image", "flagged images"))
+    return f"Move {n} {one if n == 1 else many} to {REJECTS_FOLDER}/"
 
 
-async def _rejects_folders(db: AsyncSession, dataset_id: str, f: Finding) -> dict[str, int]:
-    """Where the scope's images would be filed, with how many go to each."""
-    rows = (await db.execute(
-        _filtered(select(Image.subfolder, func.count(Image.id)), dataset_id, f).group_by(Image.subfolder)
-    )).all()
+async def _rejects_scope_data(db: AsyncSession, dataset_id: str, s: Scope) -> tuple[list[str], int]:
+    """Eligible image ids (never those already under `rejects/`) and how many were skipped.
+    Cached on `s.cache` for one request."""
+    cached = s.cache.get("rejects")
+    if cached is not None:
+        return cached
+    raw_ids = await _filter_ids(db, dataset_id, s)
+    if s.kind == "finding" or not raw_ids:
+        res = (raw_ids, 0)
+    else:
+        from backend.services.gate_flags import under_rejects
+
+        eligible: set[str] = set()
+        for chunk in chunked(raw_ids, 900):
+            eligible.update((await db.execute(
+                select(Image.id).where(Image.id.in_(chunk), Image.dataset_id == dataset_id, ~under_rejects())
+            )).scalars().all())
+        kept = [i for i in raw_ids if i in eligible]
+        res = (kept, len(raw_ids) - len(kept))
+    s.cache["rejects"] = res
+    return res
+
+
+async def _rejects_ids(db: AsyncSession, dataset_id: str, s: Scope) -> list[str]:
+    return (await _rejects_scope_data(db, dataset_id, s))[0]
+
+
+async def _rejects_count(db: AsyncSession, dataset_id: str, s: Scope) -> int:
+    return len(await _rejects_ids(db, dataset_id, s))
+
+
+def _rejects_preview_filter(s: Scope) -> dict:
+    spec = _spec(s)
+    if s.kind == "filter" and "in_rejects" not in spec:
+        return {**spec, "in_rejects": False}
+    return spec
+
+
+async def _rejects_folders(db: AsyncSession, dataset_id: str, ids: list[str]) -> dict[str, int]:
+    """Where `ids` would be filed, with how many go to each."""
     out: dict[str, int] = {}
-    for sub, n in rows:
-        target = join_subfolder(REJECTS_FOLDER, sub or "")
-        out[target] = out.get(target, 0) + int(n)
+    for chunk in chunked(ids, 900):
+        rows = (await db.execute(
+            select(Image.subfolder, func.count(Image.id))
+            .where(Image.id.in_(chunk), Image.dataset_id == dataset_id)
+            .group_by(Image.subfolder)
+        )).all()
+        for sub, n in rows:
+            target = join_subfolder(REJECTS_FOLDER, sub or "")
+            out[target] = out.get(target, 0) + int(n)
     return dict(sorted(out.items()))
 
 
-async def _rejects_detail(db: AsyncSession, dataset_id: str, f: Finding) -> dict:
-    folders = await _rejects_folders(db, dataset_id, f)
+async def _rejects_detail(db: AsyncSession, dataset_id: str, s: Scope) -> dict:
+    ids, skipped = await _rejects_scope_data(db, dataset_id, s)
+    folders = await _rejects_folders(db, dataset_id, ids)
     shown = ", ".join(f"{t}/" for t in list(folders)[:3]) + (", …" if len(folders) > 3 else "")
     where = (f"Files them in {shown}" if len(folders) <= 1
              else f"Files them in {len(folders)} folders ({shown})")
+    notes = await _scope_note(db, dataset_id, s)
+    if skipped:
+        notes.append(f"{_plural(skipped)} already in {REJECTS_FOLDER}/ {'is' if skipped == 1 else 'are'} left out.")
+    if folders:
+        notes.append(
+            f"{where}, so each image keeps its own folder inside {REJECTS_FOLDER}/, and flags them so an "
+            "export and a folder's kept count leave them out. No file is moved or deleted."
+        )
     return {
         "folders": folders,
-        "ids_key": _ids_key(await _filter_ids(db, dataset_id, f)),
-        "notes": [f"{where}, so each image keeps its own folder inside {REJECTS_FOLDER}/, and flags them so an "
-                  "export and a folder's kept count leave them out. No file is moved or deleted."],
+        "ids_key": _ids_key(ids),
+        "notes": notes,
     }
 
 
 async def _rejects_execute(
-    db: AsyncSession, dataset_id: str, f: Finding, ids: list[str], choice: dict, *,
+    db: AsyncSession, dataset_id: str, s: Scope, ids: list[str], choice: dict, *,
     action_id: int, confirmed: dict,
 ) -> Outcome:
     """Flag and file `ids` as the gate files its rejects (`run_gate.apply_gate`): every
@@ -512,9 +655,12 @@ async def _rejects_execute(
     from backend.services.dataset_service import refresh_stats
     from backend.services.image_move import move_to_subfolder
 
-    if await _rejects_detail(db, dataset_id, f) != confirmed:
+    # Strip `scope_key` (added by `Action.detail_for` and already verified by `_attempt`)
+    # before comparing destination folders and `ids_key`.
+    expected = {k: v for k, v in confirmed.items() if k != "scope_key"}
+    if await _rejects_detail(db, dataset_id, s) != expected:
         return _changed("moved")
-    reason = health_service.FLAG_FINDING_KEYS[f.id]
+    reason = health_service.FLAG_FINDING_KEYS[s.finding.id] if s.kind == "finding" else ANALYST_REJECT_REASON
     by_target: dict[str, list[str]] = {}
     for chunk in chunked(ids):
         images = (await db.execute(
@@ -908,8 +1054,57 @@ def _model_and_side(config: str) -> str:
     return _THINKING_PART.sub("", config)
 
 
-def _check_title(finding_id: str, n: int) -> str:
+def _check_title(s: Scope, n: int) -> str:
     return f"Check {_plural(n, 'caption')} against {'its image' if n == 1 else 'their images'}"
+
+
+async def _check_scope_data(db: AsyncSession, dataset_id: str, s: Scope) -> tuple[list[str], int, int]:
+    """Eligible image ids (captioned with no verdict or a stale verdict, matching
+    `start_caption_check(..., recheck_all=False)`) plus `(skipped_uncaptioned,
+    skipped_current)` counts for non-finding scopes. Cached on `s.cache`."""
+    cached = s.cache.get("check")
+    if cached is not None:
+        return cached
+    raw_ids = await _filter_ids(db, dataset_id, s)
+    if s.kind == "finding" or not raw_ids:
+        res = (raw_ids, 0, 0)
+    else:
+        from backend.utils import caption_match_clause
+
+        eligible: set[str] = set()
+        uncaptioned = 0
+        for chunk in chunked(raw_ids, 900):
+            eligible.update((await db.execute(
+                select(Image.id).where(
+                    Image.id.in_(chunk), Image.dataset_id == dataset_id,
+                    caption_match_clause("needs_check"),
+                )
+            )).scalars().all())
+            uncaptioned += int(await db.scalar(
+                select(func.count(Image.id)).where(
+                    Image.id.in_(chunk), Image.dataset_id == dataset_id, Image.caption_text == "",
+                )
+            ) or 0)
+        kept = [i for i in raw_ids if i in eligible]
+        current = max(len(raw_ids) - len(kept) - uncaptioned, 0)
+        res = (kept, uncaptioned, current)
+    s.cache["check"] = res
+    return res
+
+
+async def _check_ids(db: AsyncSession, dataset_id: str, s: Scope) -> list[str]:
+    return (await _check_scope_data(db, dataset_id, s))[0]
+
+
+async def _check_count(db: AsyncSession, dataset_id: str, s: Scope) -> int:
+    return len(await _check_ids(db, dataset_id, s))
+
+
+def _check_preview_filter(s: Scope) -> dict:
+    spec = _spec(s)
+    if s.kind in ("filter", "all") and "caption_match" not in spec:
+        return {**spec, "caption_match": "needs_check"}
+    return spec
 
 
 async def _check_options(db: AsyncSession) -> tuple[list[_CheckOption], int]:
@@ -948,7 +1143,7 @@ async def _verdict_split(db: AsyncSession, dataset_id: str) -> dict[str, int]:
     return dict(sorted(split.items(), key=lambda kv: (-kv[1], kv[0])))
 
 
-async def _check_choices(db: AsyncSession, dataset_id: str, f: Finding) -> list[ChoiceOut]:
+async def _check_choices(db: AsyncSession, dataset_id: str, s: Scope) -> list[ChoiceOut]:
     options, _ = await _check_options(db)
     if not options:
         return []  # nothing to pick: `_check_refusals` says why, and confirm answers with it
@@ -982,17 +1177,29 @@ async def _check_choices(db: AsyncSession, dataset_id: str, f: Finding) -> list[
     )]
 
 
-async def _check_detail(db: AsyncSession, dataset_id: str, f: Finding) -> dict:
+async def _check_detail(db: AsyncSession, dataset_id: str, s: Scope) -> dict:
     """Pins every option's provider and probe state, as `_caption_detail` pins
     `providers_key`: a switch turned off, a probe cleared or re-run, a new URL, billing or
     image side changes it, so confirm refuses and the job checks nothing."""
     options, _ = await _check_options(db)
     key = hashlib.sha256(repr(sorted(o.pin for o in options)).encode()).hexdigest()[:16]
-    return {"options_key": key, "notes": [
+    notes = await _scope_note(db, dataset_id, s)
+    if s.kind != "finding":
+        _ids, uncaptioned, current = await _check_scope_data(db, dataset_id, s)
+        skipped_parts = []
+        if uncaptioned:
+            skipped_parts.append(_plural(uncaptioned, "uncaptioned image"))
+        if current:
+            skipped_parts.append(f"{_plural(current)} with a current verdict")
+        if skipped_parts:
+            verb = "is" if (uncaptioned + current) == 1 else "are"
+            notes.append(f"{' and '.join(skipped_parts).capitalize()} {verb} left out.")
+    notes += [
         "Checks each captioned image with no verdict, or whose caption or pixels changed since its "
         "verdict; current verdicts are kept.",
         "Each image is sent to the provider with its caption.",
-    ]}
+    ]
+    return {"options_key": key, "notes": notes}
 
 
 async def _no_check_option_refusal(db: AsyncSession, lead: str) -> list[str]:
@@ -1017,12 +1224,12 @@ async def _no_check_option_refusal(db: AsyncSession, lead: str) -> list[str]:
             "page's Check captions panel." + tried]
 
 
-async def _check_refusals(db: AsyncSession, dataset_id: str, f: Finding) -> list[str]:
+async def _check_refusals(db: AsyncSession, dataset_id: str, s: Scope) -> list[str]:
     return await _no_check_option_refusal(db, "No provider can check captions yet")
 
 
 async def _check_execute(
-    db: AsyncSession, dataset_id: str, f: Finding, ids: list[str], choice: dict, *,
+    db: AsyncSession, dataset_id: str, s: Scope, ids: list[str], choice: dict, *,
     action_id: int, confirmed: dict,
 ) -> Outcome:
     """Queue the check the Captioning page's panel queues, on exactly `ids`, with the
@@ -1032,7 +1239,9 @@ async def _check_execute(
 
     if not ids:
         return Outcome("stale", error="No captions were left to check by the time the action ran.")
-    if await _check_detail(db, dataset_id, f) != confirmed:
+    # The providers' pin only: a scoped action's confirmed detail also carries its
+    # `scope_key`, which `_attempt` has already checked.
+    if (await _check_detail(db, dataset_id, s))["options_key"] != confirmed.get("options_key"):
         return Outcome("failed", error="A provider's settings or a model's logprobs check changed after you "
                                        "confirmed, so this is no longer what the card showed. Nothing was "
                                        "checked; ask again.")
@@ -1114,24 +1323,11 @@ async def _remove_label_count(db: AsyncSession, dataset_id: str, s: Scope) -> in
     return len(await _remove_label_ids(db, dataset_id, s))
 
 
-async def _label_scope_note(db: AsyncSession, dataset_id: str, s: Scope) -> list[str]:
-    if s.kind == "filter":
-        from backend.services import analyst_refs
-
-        desc = await analyst_refs.describe_filter_for_db(db, dataset_id, s.spec or {}, chat_id=s.chat_id)
-        return [f"The images: {s.words()}, {desc}."]
-    if s.kind == "images":
-        return [f"The images: {s.words()}."]
-    if s.kind == "all":
-        return ["The images: every image in the dataset."]
-    return []
-
-
 async def _add_label_detail(db: AsyncSession, dataset_id: str, s: Scope) -> dict:
     from backend.services import label_service
 
     label = await label_service.label_by_name(db, s.arg or "")
-    notes = await _label_scope_note(db, dataset_id, s)
+    notes = await _scope_note(db, dataset_id, s)
     if label is None:
         notes.append(f'Creates the new label "{s.arg}". Labels are shared by all datasets.')
     else:
@@ -1146,7 +1342,7 @@ async def _remove_label_detail(db: AsyncSession, dataset_id: str, s: Scope) -> d
     from backend.services import label_service
 
     label = await label_service.label_by_name(db, s.arg or "")
-    return {"label_id": label.id if label is not None else None, "notes": await _label_scope_note(db, dataset_id, s)}
+    return {"label_id": label.id if label is not None else None, "notes": await _scope_note(db, dataset_id, s)}
 
 
 def _label_changed(confirmed: dict, label_id: str) -> bool:
@@ -1475,21 +1671,27 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
     Action(
         name="score",
         findings=frozenset({"unscored_aesthetic", "unscored_technical", "stale_scores"}),
-        prompt="measure the scores the images lack, or measure stale scores again",
+        prompt="measure scores on images (for a finding, the scores it lacks or stale scores; for a filter, "
+               "images, or all, the checks the user picks on the card)",
         title=_score_title,
         execute=_score_execute,
         choices=_score_choices,
         detail=_score_detail,
+        scopes=frozenset({"finding", "filter", "images", "all"}),
         queues_job=True,
     ),
     Action(
         name="move_to_rejects",
         findings=frozenset(health_service.FLAG_FINDING_KEYS),
-        prompt="file the flagged images under rejects/, each keeping its folder there, and flag them so an "
-               "export leaves them out; nothing is deleted",
+        prompt="file images under rejects/, each keeping its folder there, and flag them so an export and "
+               "kept counts leave them out; nothing is deleted",
         title=_rejects_title,
         execute=_rejects_execute,
         detail=_rejects_detail,
+        scope_count=_rejects_count,
+        scope_ids=_rejects_ids,
+        scopes=frozenset({"finding", "filter", "images"}),
+        preview_filter=_rejects_preview_filter,
     ),
     Action(
         name="delete_duplicate_copies",
@@ -1524,7 +1726,11 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
         choices=_check_choices,
         detail=_check_detail,
         refusals=_check_refusals,
+        scope_count=_check_count,
+        scope_ids=_check_ids,
+        scopes=frozenset({"finding", "filter", "images", "all"}),
         queues_job=True,
+        preview_filter=_check_preview_filter,
     ),
     Action(
         name="upscale",
@@ -2344,9 +2550,10 @@ async def _preview(db: AsyncSession, chat: Chat, a: ChatAction) -> dict:
         **base,
         "title": action.title_for(s, n),
         "count": n,
-        # "Show images": a finding's or a filter's own spec; an image scope is shown by
-        # its thumbnails, all of them (at most MAX_SCOPE_IMAGES).
-        "filter_spec": _spec(s) if s.kind not in ("images", "content_groups") else None,
+        # "Show images": a finding's or a filter's own spec (narrowed to eligible rows
+        # where the action defines `preview_filter`); an image scope is shown by its
+        # thumbnails, all of them (at most MAX_SCOPE_IMAGES).
+        "filter_spec": action.preview_spec(s) if s.kind not in ("images", "content_groups") else None,
         "sample_ids": await _sample_ids(db, chat.dataset_id, action, s, n),
         "scope_words": None if s.kind == "finding" else s.words(),
         "choices": choices,
@@ -2361,20 +2568,42 @@ async def _preview(db: AsyncSession, chat: Chat, a: ChatAction) -> dict:
 
 
 def _check_choice(choices: list[ChoiceOut], given: dict[str, str]) -> dict[str, str]:
-    """The choice to store: every key the card asked for, each value one the server
-    offered, a missing one filled from its default. Anything else is a 422."""
+    """The choice to store: every applicable key the card asked for, each value one the
+    server offered, a missing one filled from its default. Anything else is a 422."""
     keys = {c.key for c in choices}
     extra = set(given) - keys
     if extra:
         raise HTTPException(422, f"This action takes no choice named {', '.join(sorted(extra))}.")
+    by_key = {c.key: c for c in choices}
     out: dict[str, str] = {}
     for c in choices:
-        value = given.get(c.key, c.default)
-        if value is None:
-            raise HTTPException(422, f"Pick a value for {c.label}.")
-        if value not in {o.value for o in c.options}:
-            raise HTTPException(422, f"{value!r} is not one of the choices for {c.label}.")
-        out[c.key] = value
+        if c.when_key is not None and c.when_value is not None:
+            parent = by_key.get(c.when_key)
+            parent_val = out.get(c.when_key)
+            active_vals = _parse_multi_choice(parent_val) if (parent and parent.multiple) else (
+                [parent_val] if parent_val is not None else []
+            )
+            if c.when_value not in active_vals:
+                continue
+        valid = [o.value for o in c.options]
+        valid_set = set(valid)
+        if c.multiple:
+            raw = given.get(c.key, c.default)
+            picked = _parse_multi_choice(raw)
+            if not picked:
+                raise HTTPException(422, f"Pick at least one value for {c.label}.")
+            bad = [v for v in picked if v not in valid_set]
+            if bad:
+                raise HTTPException(422, f"{bad[0]!r} is not one of the choices for {c.label}.")
+            picked_set = set(picked)
+            out[c.key] = ",".join(v for v in valid if v in picked_set)
+        else:
+            value = given.get(c.key, c.default)
+            if value is None:
+                raise HTTPException(422, f"Pick a value for {c.label}.")
+            if value not in valid_set:
+                raise HTTPException(422, f"{value!r} is not one of the choices for {c.label}.")
+            out[c.key] = value
     return out
 
 

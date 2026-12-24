@@ -22,8 +22,9 @@ two label actions, `add_label` and `remove_label`, under decision 21's batch D a
 batch E1 a second quoted argument, the `all` scope and `replace_text`, the first caption
 edit, and E2 the trigger words and `merge_tags`; Decision 24 Stage 4 added
 `update_content_groups` with its own `crucible-content-groups` block
-([content-group-actions.md](content-group-actions.md)). What each action does is in [action-kinds.md](action-kinds.md), and the caption edits
-in [caption-edits.md](caption-edits.md); this file is the machinery they share.
+([content-group-actions.md](content-group-actions.md)). What each action does is in [action-kinds.md](action-kinds.md) (caption, check, and label
+actions), [action-image-jobs.md](action-image-jobs.md) (score, rejects, duplicate delete, and
+upscale), and [caption-edits.md](caption-edits.md) (caption edits); this file is the machinery they share.
 
 ## Where things live
 
@@ -158,14 +159,17 @@ what this chat gave out ([refs.md](refs.md)).
   `Finding` (`Action._x`), and its title is still `title(finding_id, n)`. One that takes
   more gets the `Scope`, and its title is `title(scope, n)`; `ActionOut.title` builds the
   scope from the row without resolving it.
-- **In D only the label actions and `upscale` take filter and image scopes** (ruling 2); the
-  five earlier actions stay on findings, since `move_to_rejects` and the duplicate delete
-  depend on their finding. The caption edits take `all` (batch E), and so do the label
-  actions since E3's trials, where a model asked to act on "every image" wrote `all` for
-  one. `look_for` takes a filter, images or `all`, and no finding (batch G's ruling 17).
-  `update_content_groups` uses its own `content_groups` scope (`scope_refs={"ops": [...]}`)
-  parsed from `crucible-content-groups` blocks
-  ([content-group-actions.md](content-group-actions.md)).
+- **Which actions take which scopes:** `score` and `check_captions` take their findings, a
+  filter or fixed image set, images, or `all` (Decision 25 Step 10); `move_to_rejects` takes
+  its flag findings, a filter/set, or images (deliberately not `all`), and `upscale` takes
+  `low_resolution`, a filter/set, or images; `delete_duplicate_copies` and
+  `caption_uncaptioned` stay finding-only. Label actions and caption edits take any finding,
+  a filter/set, images, or `all`. `look_for` takes a filter/set, images, or `all`, and no
+  finding (batch G's ruling 17). `update_content_groups` uses its own `content_groups` scope
+  (`scope_refs={"ops": [...]}`) parsed from `crucible-content-groups` blocks
+  ([content-group-actions.md](content-group-actions.md)). An action may set `preview_filter`
+  to narrow "Show images" on a filter/`all` card to its eligible subset (`in_rejects: False`
+  for `move_to_rejects`, `caption_match: "needs_check"` for `check_captions`).
 
 ## The registry
 
@@ -197,8 +201,9 @@ words for the prompt, its card title, and six functions: `scope_count` and `scop
   rollback, and `chat_action_changes`-backed Undo) live in
   [action-lifecycle.md](action-lifecycle.md) § Inline execution and Undo.
 
-Each action's own rules, `score`, `move_to_rejects`, `delete_duplicate_copies`,
-`caption_uncaptioned` and `check_captions`, are in [action-kinds.md](action-kinds.md).
+Each action's own rules live in [action-image-jobs.md](action-image-jobs.md) (`score`,
+`move_to_rejects`, `delete_duplicate_copies`, `upscale`) and
+[action-kinds.md](action-kinds.md) (`caption_uncaptioned`, `check_captions`, labels).
 
 ## Tests
 
@@ -215,6 +220,7 @@ numbers; the label actions offered only with Tags on. The label actions' own tes
 [action-kinds.md](action-kinds.md) § Tests.
 
 Preview, confirm, snapshot and lifecycle tests are in
-[action-lifecycle.md](action-lifecycle.md) § Tests, the tests for each action's own rules are
-in [action-kinds.md](action-kinds.md) § Tests, and dropped/adjusted action feedback is tested
+[action-lifecycle.md](action-lifecycle.md) § Tests, each action's own rules are tested in
+[action-kinds.md](action-kinds.md) § Tests and
+[action-image-jobs.md](action-image-jobs.md) § Tests, and dropped/adjusted action feedback is tested
 in `backend/tests/test_analyst_memory_feedback.py`.

@@ -3,7 +3,7 @@
 Replace pre-selected and Copy offered; each result shrunk to the dataset's target short
 side; and, with the snapshot setting off, the card asking whether to snapshot before it
 overwrites the originals. The rulings are decision 21's batch D amendment, rulings 6 and 7;
-the record is docs/dev/analyst/action-kinds.md § upscale.
+the record is docs/dev/analyst/action-image-jobs.md § upscale.
 
 The job itself is replaced by a recorder, as the score job is in test_chat_actions.py: it
 needs torch, which CI lacks. The resize rule is tested on its own, with Pillow alone.

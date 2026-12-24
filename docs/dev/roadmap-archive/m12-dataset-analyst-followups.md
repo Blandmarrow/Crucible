@@ -57,7 +57,7 @@ The box as it stood in the roadmap's M12 section when that was archived, word fo
       `docs/dev/analyst/actions.md` § Scopes, `action-kinds.md` § `add_label` and
       `remove_label`): PR #239 into `feat/analyst`, 2026-12-11.
     - [x] D3, the upscale action, shrinking to the target short side, with the two buttons
-      when it replaces images and the setting is off (record: `docs/dev/analyst/action-kinds.md`
+      when it replaces images and the setting is off (record: `docs/dev/analyst/action-image-jobs.md`
       § `upscale`): PR #240 into `feat/analyst`, 2026-12-11.
     - [x] D4, the trials with label and upscale conversations on local models, a live check
       in the app, four prompt lines and the doc audit (record: `docs/dev/analyst/trial-runs-m12.md`

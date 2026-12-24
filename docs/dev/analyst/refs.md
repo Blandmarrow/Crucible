@@ -69,6 +69,13 @@ Where numbers come from:
 - An attachment is numbered when its message is sent (`chat_runner._start`), and
   `view_images` numbers what it shows ([images.md](images.md) § Attachments,
   § view_images).
+- `breakdown(by="video_frames")` (Decision 25 Step 13) numbers each shown extracted video
+  (`{"source_video_id": video.id}`) via `number_filter` while `file_names` is shared (skipping
+  unextracted 0-frame videos and minting no refs when `file_names` is off) so the model can
+  cite a video's frames in its reply, pass `filter_number=N` to `count_images`,
+  `sample_captions`, `view_images`, or `find_near_duplicates`, pass `N` in `make_set`'s
+  `all_of` or `any_of`, or write `filter:N` in an action
+  ([tool-catalog.md](tool-catalog.md) § Breakdown views and `summary_line`).
 - `breakdown(by="content")` numbers each shown content group (`{"content_group": id}`) via
   `number_filter` so the model can cite `[[filter:N]]`, pass `filter_number=N` to
   `sample_captions`, `view_images`, or an action, or combine it with other filters via
@@ -79,17 +86,17 @@ Where numbers come from:
   `update_content_groups`, and (Decision 25 Step 6) saves its full match as a fixed
   `ChatImageSet` numbered via `number_filter` (`{"image_set": id}`) so the reply can link
   all matches in the gallery, narrow them with `count_images`, or act on them
-  ([tool-catalog.md](tool-catalog.md) § Visual search (`search_visual`)).
+  ([tool-sets.md](tool-sets.md) § Visual search (`search_visual`)).
 - `find_near_duplicates` (Decision 25 Step 7) stores all grouped members in one fixed
   `ChatImageSet` (`kind="near_duplicates"`, `part="keep"|"extra"`) and numbers two filters
   via `number_filter`: extras (`{"image_set": id, "image_set_part": "extra"}`) and all
   members (`{"image_set": id}`), plus up to 5 sample groups via `number_images`
-  ([tool-catalog.md](tool-catalog.md) § Near-duplicate search (`find_near_duplicates`)).
+  ([tool-sets.md](tool-sets.md) § Near-duplicate search (`find_near_duplicates`)).
 - `make_set` (Decision 25 Step 8) returns a live filter via `number_filter` when a pure
   `all_of` fits in one `FilterSpec`, or saves a fixed `ChatImageSet` (`kind="make_set"`)
   holding structured `all_of_specs` / `any_of_specs` / `none_of_specs` plus ranking and
   slicing options rendered by `image_set_service.describe_set`
-  ([tool-catalog.md](tool-catalog.md) § Combining filters and building sets (`make_set`)).
+  ([tool-sets.md](tool-sets.md) § Combining filters and building sets (`make_set`)).
 - A look-for run's line in the context numbers both its yeses (`{"look_for_run": id}`) and
   its noes (`{"look_for_run": id, "look_for_answer": "no"}`) via `number_filter` in
   `analyst_context` ([look-for.md](look-for.md)), and `breakdown(by="look_for")` numbers

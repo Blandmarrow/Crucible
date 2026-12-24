@@ -35,6 +35,8 @@ from backend.models import (
 from backend.models.versioning import DatasetBranch
 from backend.schemas.chat import PRIVACY_CATEGORIES
 from backend.schemas.health import FilterSpec
+from backend.schemas.image import ImageFilterParams
+from backend.services.analyst_breakdown import VIEWS
 from backend.services.analyst_context import (
     DATA_CLOSE,
     DATA_OPEN,
@@ -44,6 +46,7 @@ from backend.services.analyst_context import (
 )
 from backend.services import analyst_refs, analyst_tools
 from backend.services.analyst_tools import TOOLS, offered, run_tool, tool_specs
+from backend.services.image_filters import _apply_image_filters
 from backend.tests.conftest import API, api_env, png_bytes, run, upload_image, wait_for_job
 from backend.utils import ALLOWED_FLAG_KEYS
 
@@ -252,6 +255,11 @@ def _calls(
         ("breakdown", {"by": "look_for"}),
         ("breakdown", {"by": "scores"}),
         ("breakdown", {"by": "duplicates"}),
+        # Decision 25 Step 13: breakdown with filter_number across privacy-gated scopes.
+        ("breakdown", {"by": "video_frames", "filter_number": f_cap}),
+        ("breakdown", {"by": "subfolder", "filter_number": f_sub}),
+        ("breakdown", {"by": "label", "filter_number": f_det}),
+        ("breakdown", {"by": "content", "filter_number": f_search}),
         # Stage 3: read-only example-only visual search (torch-free, tests file_names gating).
         ("search_visual", {"example_images": [1], "strictness": "loose"}),
         # Decision 25 Step 7: read-only near-duplicate search (0-group within-video and grouped across-videos).
@@ -442,7 +450,7 @@ def test_no_tool_sends_a_disabled_category(tmp_path):
                         assert out.error and "not available" in text, (name, on)
                     elif ("search" in flt or fnum == f_search) and not {"file_names", "captions"} <= on:
                         assert out.error and ("does not share both" in text or "no longer shares both" in text), (name, sorted(on))
-                    elif ("subfolder" in flt or f_sub in none_of) and "file_names" not in on:
+                    elif ("subfolder" in flt or fnum == f_sub or f_sub in none_of) and "file_names" not in on:
                         assert out.error and ("file names" in text or "subfolder" in text), (name, sorted(on))
                     elif ({"labels", "detection_class", "detection_label"} & set(flt) or fnum == f_det) and "tags" not in on:
                         assert out.error and ("need tags" in text or "tags" in text), (name, sorted(on))
@@ -2437,10 +2445,11 @@ def test_stale_filter_number_refused_across_tools(tmp_path):
             lb = await _run(env, ds["id"], "breakdown", {"by": "look_for"}, ALL_ON)
             assert not lb.error
             ln = int(re.search(r"yeses: \[\[filter:(\d+)\]\]", lb.text).group(1))
+            vb = await _run(env, ds["id"], "breakdown", {"by": "video_frames"}, ALL_ON)
+            assert not vb.error
+            vn = int(re.search(r"clip\.mp4 \(1 frame\) \[\[filter:(\d+)\]\]", vb.text).group(1))
             chat_id = await _chat(env, ds["id"])
             async with env.Session() as db:
-                vn = await analyst_refs.number_filter(db, chat_id, {"source_video_id": vid_id})
-                await db.commit()
                 refs_before = len((await db.execute(
                     select(ChatRef).where(ChatRef.chat_id == chat_id, ChatRef.kind == "filter")
                 )).scalars().all())
@@ -2467,6 +2476,7 @@ def test_stale_filter_number_refused_across_tools(tmp_path):
                     ("view_images", {"filter_number": fnum}, {**ALL_ON, "images": True}, True),
                     ("search_visual", {"example_images": [1], "filter_number": fnum}, ALL_ON, False),
                     ("find_near_duplicates", {"filter_number": fnum}, ALL_ON, False),
+                    ("breakdown", {"by": "video_frames", "filter_number": fnum}, ALL_ON, False),
                 ):
                     out = await _run(env, ds["id"], tool_name, payload, priv, vision=vis)
                     assert out.error and why in out.text and hint in out.text, (tool_name, fnum, out.text)
@@ -2485,5 +2495,596 @@ def test_stale_filter_number_refused_across_tools(tmp_path):
             )
             assert priv_out.error and "file names" in priv_out.text.lower()
             assert "no longer" not in priv_out.text.lower()
+
+    run(scenario())
+
+
+# --- Decision 25 Step 13: counts per group & video filter links ---------------------------
+
+
+def test_breakdown_video_frames_filter_links_and_privacy(tmp_path):
+    """`breakdown(by="video_frames")` numbers a `[[filter:N]]` per extracted video (not
+    0-frame unextracted videos, and not when `file_names` is off); the emitted ref works in
+    `count_images`, `sample_captions`, `make_set`, and `GET /chats/{id}`."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("vf_links")
+            imgs = [
+                await upload_image(env, ds["id"], name=f"f{i}.png", data=png_bytes((i * 30, 10, 20)))
+                for i in range(4)
+            ]
+            async with env.Session() as db:
+                v1 = Video(dataset_id=ds["id"], filename="ep01.mp4", file_path="ep01.mp4")
+                v2 = Video(dataset_id=ds["id"], filename="ep02.mp4", file_path="ep02.mp4")
+                v0 = Video(dataset_id=ds["id"], filename="unextracted.mp4", file_path="unextracted.mp4")
+                db.add_all([v1, v2, v0])
+                await db.flush()
+                r0 = await db.get(Image, imgs[0]["id"])
+                r1 = await db.get(Image, imgs[1]["id"])
+                r2 = await db.get(Image, imgs[2]["id"])
+                r3 = await db.get(Image, imgs[3]["id"])
+                r0.source_video_id, r0.source_timestamp_ms, r0.caption_text = v1.id, 1000, "ep01 sharp"
+                r1.source_video_id, r1.source_timestamp_ms, r1.caption_text = v1.id, 2000, ""
+                r2.source_video_id, r2.source_timestamp_ms, r2.caption_text = v2.id, 1000, "ep02 frame"
+                # Detached frame (deleted/copied video): timestamp only, no source_video_id.
+                r3.source_timestamp_ms, r3.caption_text = 3000, "away frame"
+                await db.commit()
+
+            chat_id = await _chat(env, ds["id"])
+            # With file_names OFF: filenames withheld and NO filter refs minted.
+            off_out = await _run(env, ds["id"], "breakdown", {"by": "video_frames"}, _privacy({"numbers"}))
+            assert not off_out.error
+            assert "Frames taken from videos: 4, from 2 videos here, and 1 whose video is not in this dataset" in off_out.text
+            assert "ep01.mp4" not in off_out.text and "[[filter:" not in off_out.text
+            async with env.Session() as db:
+                refs_off = (await db.execute(
+                    select(ChatRef).where(ChatRef.chat_id == chat_id, ChatRef.kind == "filter")
+                )).scalars().all()
+            assert refs_off == []
+
+            # With file_names ON: extracted videos get [[filter:N]], unextracted 0-frame does not.
+            on_out = await _run(env, ds["id"], "breakdown", {"by": "video_frames"}, ALL_ON)
+            assert not on_out.error
+            m1 = re.search(r"Video: ep01\.mp4 \(2 frames\) \[\[filter:(\d+)\]\]", on_out.text)
+            m2 = re.search(r"Video: ep02\.mp4 \(1 frame\) \[\[filter:(\d+)\]\]", on_out.text)
+            assert m1 and m2, on_out.text
+            assert "Video: unextracted.mp4 (0 frames)\n" in on_out.text or on_out.text.endswith("Video: unextracted.mp4 (0 frames)")
+            assert "unextracted.mp4 (0 frames) [[filter:" not in on_out.text
+
+            ep1_n, ep2_n = int(m1.group(1)), int(m2.group(1))
+            # Narrowing with count_images works directly on the video filter number.
+            narrowed = await _run(env, ds["id"], "count_images", {"filter_number": ep1_n, "filter": {"captioned": True}}, ALL_ON)
+            assert not narrowed.error and "- 1 images match [[filter:" in narrowed.text
+            # Sampling captions on the video filter number works.
+            sc = await _run(env, ds["id"], "sample_captions", {"filter_number": ep2_n}, ALL_ON)
+            assert not sc.error and "ep02 frame" in sc.text
+            # Combining two video filters with make_set(any_of=[...]) works.
+            union = await _run(env, ds["id"], "make_set", {"any_of": [ep1_n, ep2_n]}, ALL_ON)
+            assert not union.error and "- 3 images in [[filter:" in union.text
+            # GET /chats/{id} resolves human-readable video labels for chips.
+            detail = (await env.client.get(f"{API}/chats/{chat_id}")).json()
+            by_n = {f["n"]: f for f in detail["refs"]["filters"]}
+            assert by_n[ep1_n]["label"] == 'frames from "ep01.mp4"'
+            assert by_n[ep2_n]["label"] == 'frames from "ep02.mp4"'
+
+    run(scenario())
+
+
+def test_breakdown_filter_number_all_eleven_views_and_fixed_sets(tmp_path):
+    """Decision 25 Step 13: `breakdown(by=..., filter_number=N)` works across all 11 views
+    with both live filters and fixed `ChatImageSet` filters, reporting matching and total
+    per group, keeping 0-match groups visible, and refusing invalid/privacy-blocked refs."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("bd_all11")
+            imgs = [
+                await upload_image(env, ds["id"], name=f"img_{i}.png", data=png_bytes((i * 35, 25, 45)))
+                for i in range(6)
+            ]
+            async with env.Session() as db:
+                v1 = Video(dataset_id=ds["id"], filename="ep01.mp4", file_path="ep01.mp4")
+                v2 = Video(dataset_id=ds["id"], filename="ep02.mp4", file_path="ep02.mp4")
+                v3 = Video(dataset_id=ds["id"], filename="ep03_empty.mp4", file_path="ep03_empty.mp4")
+                db.add_all([v1, v2, v3])
+                l_keep = Label(name="keep")
+                l_other = Label(name="other")
+                db.add_all([l_keep, l_other])
+                await db.flush()
+
+                rows = [await db.get(Image, im["id"]) for im in imgs]
+                # Matching filter will be `blur_score >= 100`: matches rows[0], rows[1], rows[2].
+                # rows[0]: ep01, sub "a", label keep+other, det cat, edited crop, model_a, gen a1111, score aes 8 (laion), dup root
+                rows[0].blur_score, rows[0].aesthetic_score, rows[0].aesthetic_model = 150.0, 8.0, "laion"
+                rows[0].subfolder = "a"
+                rows[0].source_video_id, rows[0].source_timestamp_ms = v1.id, 1000
+                rows[0].caption_text, rows[0].captioned_by = "cat photo", "model_a"
+                rows[0].processing_history = [{"op": "crop", "at": "2026-01-01"}]
+                rows[0].generation_metadata = {"source": "a1111", "prompt": "cat"}
+
+                # rows[1]: ep01, sub "a", label keep, det dog, edited crop+upscale, manual, synthetic, score aes 6 (v2_5), dup copy of 0
+                rows[1].blur_score, rows[1].aesthetic_score, rows[1].aesthetic_model = 120.0, 6.0, "v2_5"
+                rows[1].subfolder = "a"
+                rows[1].source_video_id, rows[1].source_timestamp_ms = v1.id, 2000
+                rows[1].caption_text, rows[1].captioned_by = "dog photo", "manual"
+                rows[1].processing_history = [{"op": "crop", "at": "2026-01-01"}, {"op": "upscale", "at": "2026-01-02"}]
+                rows[1].license = "synthetic"
+                rows[1].quality_flags = {"is_duplicate": True, "duplicate_of": rows[0].id}
+
+                # rows[2]: away frame, top-level "", no label, det cat, unedited, unknown captioned_by, score aes 4 (laion)
+                rows[2].blur_score, rows[2].aesthetic_score, rows[2].aesthetic_model = 100.0, 4.0, "laion"
+                rows[2].subfolder = ""
+                rows[2].source_timestamp_ms = 5000
+                rows[2].caption_text, rows[2].captioned_by = "plain", ""
+
+                # rows[3]: NOT matching (blur 40), ep01, sub "a", label keep, det cat, model_a
+                rows[3].blur_score, rows[3].aesthetic_score, rows[3].aesthetic_model = 40.0, 9.0, "laion"
+                rows[3].subfolder = "a"
+                rows[3].source_video_id, rows[3].source_timestamp_ms = v1.id, 3000
+                rows[3].caption_text, rows[3].captioned_by = "blurry ep01", "model_a"
+
+                # rows[4]: NOT matching (blur 30), ep02, sub "b", label other, det bird, edited crop, model_b, dup root of group 2
+                rows[4].blur_score, rows[4].aesthetic_score, rows[4].aesthetic_model = 30.0, 2.0, "laion"
+                rows[4].subfolder = "b"
+                rows[4].source_video_id, rows[4].source_timestamp_ms = v2.id, 1000
+                rows[4].caption_text, rows[4].captioned_by = "blurry ep02", "model_b"
+                rows[4].processing_history = [{"op": "crop", "at": "2026-01-01"}]
+
+                # rows[5]: NOT matching (blur 20), non-frame, sub "b", uncaptioned, dup copy of 4
+                rows[5].blur_score = 20.0
+                rows[5].subfolder = "b"
+                rows[5].quality_flags = {"is_duplicate": True, "duplicate_of": rows[4].id}
+
+                db.add_all([
+                    ImageLabel(image_id=rows[0].id, label_id=l_keep.id),
+                    ImageLabel(image_id=rows[0].id, label_id=l_other.id),
+                    ImageLabel(image_id=rows[1].id, label_id=l_keep.id),
+                    ImageLabel(image_id=rows[3].id, label_id=l_keep.id),
+                    ImageLabel(image_id=rows[4].id, label_id=l_other.id),
+                ])
+                db.add_all([
+                    Detection(image_id=rows[0].id, label="cat", bbox=[0, 0, 1, 1], score=0.9, model="m", task="t"),
+                    Detection(image_id=rows[1].id, label="dog", bbox=[0, 0, 1, 1], score=0.8, model="m", task="t"),
+                    Detection(image_id=rows[2].id, label="cat", bbox=[0, 0, 1, 1], score=0.7, model="m", task="t"),
+                    Detection(image_id=rows[3].id, label="cat", bbox=[0, 0, 1, 1], score=0.6, model="m", task="t"),
+                    Detection(image_id=rows[4].id, label="bird", bbox=[0, 0, 1, 1], score=0.5, model="m", task="t"),
+                ])
+                cg_ing = ContentGrouping(
+                    dataset_id=ds["id"], mode="custom", strictness="balanced",
+                    k=2, image_total=6, vector_count=6, seconds=0.05,
+                )
+                db.add(cg_ing)
+                await db.flush()
+                g1 = ContentGroup(grouping_id=cg_ing.id, index=0, kind="custom", size=3,
+                                  name="Closeups", category="Custom", terms=[])
+                g2 = ContentGroup(grouping_id=cg_ing.id, index=1, kind="custom", size=3,
+                                  name="Wide", category="Custom", terms=[])
+                db.add_all([g1, g2])
+                await db.flush()
+                db.add_all([
+                    ContentGroupMember(group_id=g1.id, image_id=rows[0].id, cosine=0.9, rank=0),
+                    ContentGroupMember(group_id=g1.id, image_id=rows[1].id, cosine=0.85, rank=1),
+                    ContentGroupMember(group_id=g1.id, image_id=rows[3].id, cosine=0.8, rank=2),
+                    ContentGroupMember(group_id=g2.id, image_id=rows[2].id, cosine=0.9, rank=0),
+                    ContentGroupMember(group_id=g2.id, image_id=rows[4].id, cosine=0.85, rank=1),
+                    ContentGroupMember(group_id=g2.id, image_id=rows[5].id, cosine=0.8, rank=2),
+                ])
+                lf = LookForRun(
+                    dataset_id=ds["id"], phrase="animals", exclude=None,
+                    model="m", config="c", scope={}, trial_size=0, ordered=False, chat_action_id=None,
+                )
+                db.add(lf)
+                await db.flush()
+                db.add_all([
+                    LookForResult(run_id=lf.id, image_id=rows[0].id, rank=0, answer="yes"),
+                    LookForResult(run_id=lf.id, image_id=rows[1].id, rank=1, answer="no"),
+                    LookForResult(run_id=lf.id, image_id=rows[3].id, rank=2, answer="yes"),
+                    LookForResult(run_id=lf.id, image_id=rows[4].id, rank=3, answer=None),
+                ])
+                await db.commit()
+
+            # Build filter 1: blur_score >= 100 (matches 3 of 6 images).
+            cnt = await _run(env, ds["id"], "count_images", {
+                "filter": {"score_field": "blur_score", "min_score": 100.0},
+            }, ALL_ON)
+            assert not cnt.error and "- 3 images match [[filter:" in cnt.text
+            f_sharp = int(re.search(r"\[\[filter:(\d+)\]\]", cnt.text).group(1))
+
+            # 1) video_frames: ep01 has 2 of 3, ep02 has 0 of 1, ep03_empty has 0 of 0, away has 1 of 1.
+            vf = await _run(env, ds["id"], "breakdown", {"by": "video_frames", "filter_number": f_sharp}, ALL_ON)
+            assert not vf.error, vf.text
+            assert f"Images in the dataset: 6 (3 match [[filter:{f_sharp}]])" in vf.text
+            assert "Matching frames from videos: 3 of 5 (across 1 of 2 extracted videos here, and 1 of 1 whose video is not in this dataset" in vf.text
+            assert re.search(r"Video: ep01\.mp4 \(2 of 3 frames; video: \[\[filter:\d+\]\]\)", vf.text), vf.text
+            assert re.search(r"Video: ep02\.mp4 \(0 of 1 frame; video: \[\[filter:\d+\]\]\)", vf.text), vf.text
+            assert "Video: ep03_empty.mp4 (0 of 0 frames)" in vf.text
+            assert "ep03_empty.mp4 (0 of 0 frames; video:" not in vf.text
+
+            # 2) subfolder: a (2 of 3), b (0 of 2), top-level (1 of 1).
+            sf = await _run(env, ds["id"], "breakdown", {"by": "subfolder", "filter_number": f_sharp}, ALL_ON)
+            assert not sf.error, sf.text
+            assert "2 subfolders (1 with matching images); 1 of 1 image in the top-level folder." in sf.text
+            assert "Subfolder: a (2 of 3 images)" in sf.text
+            assert "Subfolder: b (0 of 2 images)" in sf.text
+
+            # 3) label: keep (2 of 3), other (1 of 2), labelled 2 of 4, unlabelled 1 of 2.
+            lb = await _run(env, ds["id"], "breakdown", {"by": "label", "filter_number": f_sharp}, ALL_ON)
+            assert not lb.error, lb.text
+            assert "2 labels in use (2 with matching images). Matching images with at least one: 2 (of 4 labelled); with none: 1 (of 2)." in lb.text
+            assert "Label: keep (2 of 3 images)" in lb.text
+            assert "Label: other (1 of 2 images)" in lb.text
+
+            # 4) detection_class: cat (2 of 3), dog (1 of 1), bird (0 of 1).
+            dc = await _run(env, ds["id"], "breakdown", {"by": "detection_class", "filter_number": f_sharp}, ALL_ON)
+            assert not dc.error, dc.text
+            assert "3 detection classes (2 with matching images)." in dc.text
+            assert "Detected: cat (2 of 3 images)" in dc.text
+            assert "Detected: dog (1 of 1 image)" in dc.text
+            assert "Detected: bird (0 of 1 image)" in dc.text
+
+            # 5) edits: crop (2 of 3 images, 2 of 3 times), upscale (1 of 1 image, 1 of 1 time).
+            ed = await _run(env, ds["id"], "breakdown", {"by": "edits", "filter_number": f_sharp}, ALL_ON)
+            assert not ed.error, ed.text
+            assert "Matching images edited in place (cropped, resized, upscaled and so on): 2 of 3; not edited: 1 of 3." in ed.text
+            assert "Edit: crop (2 of 3 images, 2 of 3 times)" in ed.text
+            assert "Edit: upscale (1 of 1 image, 1 of 1 time)" in ed.text
+
+            # 6) captioned_by: 3 of 5 captioned; model_a (1 of 2), model_b (0 of 1), manual (1 of 1), unknown (1 of 1).
+            cb = await _run(env, ds["id"], "breakdown", {"by": "captioned_by", "filter_number": f_sharp}, ALL_ON)
+            assert not cb.error, cb.text
+            assert "Captioned matching images: 3 of 5. By a captioning model: 1 of 3, from 2 models." in cb.text
+            assert "Captions typed or edited by hand: 1 of 1." in cb.text
+            assert "Captions with no source recorded (older rows, or a bulk edit): 1 of 1." in cb.text
+            assert "Captioned by: model_a (1 of 2 images)" in cb.text
+            assert "Captioned by: model_b (0 of 1 image)" in cb.text
+
+            # 7) generated: 2 of 2 either (1 of 1 meta, 1 of 1 synthetic).
+            gn = await _run(env, ds["id"], "breakdown", {"by": "generated", "filter_number": f_sharp}, ALL_ON)
+            assert not gn.error, gn.text
+            assert "Matching images that show they were generated: at least 2 of 2 in the dataset." in gn.text
+            assert "With a generator's metadata or prompt in the file: 1 of 1." in gn.text
+            assert "Licensed as synthetic (ComfyUI's stamp, or the dataset's default): 1 of 1." in gn.text
+
+            # 8) content: Closeups (2 of 3, 66.7%), Wide (1 of 3, 33.3%), labeled `group: [[filter:N]]`.
+            cg = await _run(env, ds["id"], "breakdown", {"by": "content", "filter_number": f_sharp}, ALL_ON)
+            assert not cg.error, cg.text
+            assert re.search(r"Group 1 · Closeups: 2 of 3 images \(66\.7% of group\) · group: \[\[filter:\d+\]\]", cg.text), cg.text
+            assert re.search(r"Group 2 · Wide: 1 of 3 images \(33\.3% of group\) · group: \[\[filter:\d+\]\]", cg.text), cg.text
+
+            # 9) look_for: 1 of 2 yes, 1 of 1 no (2 of 4 images), 0 of 1 unasked.
+            lf_out = await _run(env, ds["id"], "breakdown", {"by": "look_for", "filter_number": f_sharp}, ALL_ON)
+            assert not lf_out.error, lf_out.text
+            assert "1 of 2 yes, 1 of 1 no (2 of 4 images), 0 of 1 unasked" in lf_out.text
+
+            # 10) scores: spread computed over the 3 matching images only (blur 100..150, aes 4..8, mixed laion/v2_5).
+            sc = await _run(env, ds["id"], "breakdown", {"by": "scores", "filter_number": f_sharp}, ALL_ON)
+            assert not sc.error, sc.text
+            assert f"Score spread across [[filter:{f_sharp}]]" in sc.text
+            assert "Aesthetic models: laion (2), v2_5 (1) (mixed scales — not directly comparable)." in sc.text
+            assert "Blur (n=3): min 100, p10 100, median 120, p90 150, max 150" in sc.text
+            assert "Aesthetic (n=3): min 4, p10 4, median 6, p90 8, max 8" in sc.text
+
+            # 11) duplicates: only group 1 (rows[0]+rows[1]) matches (2 of 2); group 2 (rows[4]+rows[5]) excluded.
+            dp = await _run(env, ds["id"], "breakdown", {"by": "duplicates", "filter_number": f_sharp}, ALL_ON)
+            assert not dp.error, dp.text
+            assert f"1 duplicate group (of 2 in the dataset) contain images matching [[filter:{f_sharp}]] (2 of 2 images in those groups)" in dp.text
+            assert f"Group 1: 2 of 2 images match [[filter:{f_sharp}]]." in dp.text
+            assert "(root, matches)" in dp.text and "(duplicate, matches)" in dp.text
+            assert "img_4.png" not in dp.text
+
+            # Fixed ChatImageSet filter (from make_set with rank_by + take=2) works in breakdown too!
+            ms = await _run(env, ds["id"], "make_set", {
+                "all_of": [f_sharp], "rank_by": [{"field": "blur_score"}], "take": 2,
+            }, ALL_ON)
+            assert not ms.error
+            f_set = int(re.search(r"\[\[filter:(\d+)\]\]", ms.text).group(1))
+            vf_set = await _run(env, ds["id"], "breakdown", {"by": "video_frames", "filter_number": f_set}, ALL_ON)
+            assert not vf_set.error, vf_set.text
+            assert f"Images in the dataset: 6 (2 match [[filter:{f_set}]])" in vf_set.text
+            assert "Video: ep01.mp4 (2 of 3 frames; video:" in vf_set.text
+            assert "Video: ep02.mp4 (0 of 1 frame; video:" in vf_set.text
+
+            # Truncation tail (`limit=1`) reports matching of total for hidden groups.
+            vf_lim = await _run(env, ds["id"], "breakdown", {
+                "by": "video_frames", "filter_number": f_sharp, "limit": 1,
+            }, ALL_ON)
+            assert not vf_lim.error and "2 more videos covering 0 of 1 frame." in vf_lim.text
+
+            # 0-match filter: groups show 0 of N; scores and duplicates give clear 0-match lines.
+            zero_cnt = await _run(env, ds["id"], "count_images", {
+                "filter": {"score_field": "blur_score", "min_score": 9999.0},
+            }, ALL_ON)
+            f_zero = int(re.search(r"\[\[filter:(\d+)\]\]", zero_cnt.text).group(1))
+            sc_zero = await _run(env, ds["id"], "breakdown", {"by": "scores", "filter_number": f_zero}, ALL_ON)
+            assert not sc_zero.error and f"No images match [[filter:{f_zero}]]" in sc_zero.text
+            dp_zero = await _run(env, ds["id"], "breakdown", {"by": "duplicates", "filter_number": f_zero}, ALL_ON)
+            assert not dp_zero.error and f"No duplicate groups contain images matching [[filter:{f_zero}]]." in dp_zero.text
+
+            # Unknown filter_number is refused.
+            bad = await _run(env, ds["id"], "breakdown", {"by": "video_frames", "filter_number": 999}, ALL_ON)
+            assert bad.error and "no filter 999" in bad.text.lower()
+
+    run(scenario())
+
+
+def test_breakdown_video_frames_filter_number_10k_images(tmp_path):
+    """Decision 25 Step 13 done-when: one `breakdown(by="video_frames", filter_number=N)`
+    call answers 'how many pass per episode' accurately on a 10,000-image video dataset."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("ep_10k")
+            n_videos = 20
+            per_video = 500  # 20 * 500 = 10,000 images
+            expected_pass: dict[str, int] = {}
+
+            async with env.Session() as db:
+                videos = [
+                    Video(dataset_id=ds["id"], filename=f"ep_{i:02d}.mp4", file_path=f"ep_{i:02d}.mp4")
+                    for i in range(1, n_videos + 1)
+                ]
+                db.add_all(videos)
+                await db.flush()
+
+                img_rows = []
+                for v_idx, v in enumerate(videos, start=1):
+                    want_pass = v_idx * 10  # 10, 20, ..., 200 passing per episode (2,100 total)
+                    expected_pass[v.filename] = want_pass
+                    for j in range(per_video):
+                        passes = j < want_pass
+                        img_rows.append({
+                            "id": f"img-{v_idx:02d}-{j:03d}",
+                            "dataset_id": ds["id"],
+                            "filename": f"ep_{v_idx:02d}_{j:04d}.png",
+                            "original_filename": v.filename,
+                            "file_path": f"ep_{v_idx:02d}_{j:04d}.png",
+                            "subfolder": f"ep_{v_idx:02d}",
+                            "width": 1024,
+                            "height": 1024,
+                            "format": "PNG",
+                            "source_video_id": v.id,
+                            "source_timestamp_ms": j * 1000,
+                            "blur_score": 150.0 if passes else 25.0,
+                            "quality_flags": {"has_watermark": False} if passes else {"has_watermark": True},
+                            "caption_text": "sharp frame" if passes else "",
+                            "caption_token_count": 2 if passes else 0,
+                        })
+                await db.execute(Image.__table__.insert(), img_rows)
+                await db.commit()
+
+            # Build the passing filter once (`blur_score >= 100` & captioned & outside rejects).
+            cnt = await _run(env, ds["id"], "count_images", {
+                "filter": {"score_field": "blur_score", "min_score": 100.0, "captioned": True, "in_rejects": False},
+            }, ALL_ON)
+            assert not cnt.error and "- 2100 images match [[filter:" in cnt.text
+            f_pass = int(re.search(r"\[\[filter:(\d+)\]\]", cnt.text).group(1))
+
+            # One call answers "how many pass per episode" across all 10,000 images.
+            out = await _run(env, ds["id"], "breakdown", {
+                "by": "video_frames", "filter_number": f_pass, "limit": 20,
+            }, ALL_ON)
+            assert not out.error, out.text
+            assert f"Images in the dataset: 10000 (2100 match [[filter:{f_pass}]])" in out.text
+            assert "Matching frames from videos: 2100 of 10000 (across 20 of 20 extracted videos here)." in out.text
+            # Verify every episode's exact count and descending order (ep_20 first, ep_01 last).
+            positions = []
+            for v_idx in range(n_videos, 0, -1):
+                fname = f"ep_{v_idx:02d}.mp4"
+                m = re.search(rf"Video: {re.escape(fname)} \({expected_pass[fname]} of 500 frames; video: \[\[filter:\d+\]\]\)", out.text)
+                assert m is not None, (fname, out.text)
+                positions.append(m.start())
+            assert positions == sorted(positions), "episodes must be sorted by matching count descending"
+
+    run(scenario())
+
+
+def test_breakdown_filter_number_all_filter_types_across_all_views(tmp_path):
+    """Regression for Step 13 Bug 1: every filter type (31 specs, including detection and
+    label-missing subqueries that share a table with `by='detection_class'` / `by='label'`,
+    plus a null-score detection so `detection_score_null` matches rows) works across all
+    11 breakdown views with exact counts."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = await env.create_dataset("bd_matrix", license="cc0-1.0")
+            did = ds["id"]
+            async with env.Session() as db:
+                vs = [Video(dataset_id=did, filename=f"v{i}.mp4", file_path=f"v{i}.mp4") for i in range(3)]
+                ls = [Label(name="keep"), Label(name="other")]
+                db.add_all([*vs, *ls])
+                await db.flush()
+                rows = []
+                for i in range(24):
+                    rows.append(Image(
+                        id=f"i{i:02d}", dataset_id=did, filename=f"i{i:02d}.png", original_filename="x",
+                        file_path=f"i{i:02d}.png", width=400 + 50 * i, height=500, format="PNG",
+                        subfolder=["", "a", "a/b", "rejects"][i % 4],
+                        source_video_id=vs[i % 3].id if i % 5 and i % 3 < 2 else None,
+                        source_timestamp_ms=i * 10 if i % 5 else None,
+                        blur_score=float(i * 10), aesthetic_score=float(i % 10) if i % 2 else None,
+                        aesthetic_model="laion" if i % 2 else None,
+                        caption_text="a, b c" if i % 3 else "", caption_token_count=3 if i % 3 else 0,
+                        captioned_by=["m1", "manual", ""][i % 3],
+                        license=["", "synthetic", None, "other:zz"][i % 4],
+                        quality_flags={"is_duplicate": True, "duplicate_of": f"i{i - 1:02d}"} if i % 6 == 1 else {},
+                        processing_history=[{"op": "crop"}, {"op": "crop"}] if i % 4 == 0 else None,
+                        generation_metadata={"source": "comfyui"} if i % 7 == 0 else None,
+                    ))
+                db.add_all(rows)
+                await db.flush()
+                for i in range(24):
+                    if i % 2 == 0:
+                        db.add(ImageLabel(image_id=f"i{i:02d}", label_id=ls[0].id))
+                    if i % 3 == 0:
+                        db.add(ImageLabel(image_id=f"i{i:02d}", label_id=ls[1].id))
+                    if i % 4 < 2:
+                        for lab in (["cat", "dog"] if i % 4 == 0 else ["cat", "cat"]):
+                            # Leave one detection with score=None so `detection_score_null` matches rows.
+                            det_score = None if (i == 4 and lab == "dog") else i / 24
+                            db.add(Detection(image_id=f"i{i:02d}", label=lab, bbox=[0, 0, 1, 1],
+                                             score=det_score, mask_area=0.2, model="m", task="t"))
+                cg = ContentGrouping(dataset_id=did, mode="custom", strictness="balanced", k=2,
+                                     image_total=24, vector_count=24, seconds=0.1)
+                db.add(cg)
+                await db.flush()
+                gs = [ContentGroup(grouping_id=cg.id, index=k, kind="custom", size=12, name=f"G{k}",
+                                   category="Custom", terms=[]) for k in range(2)]
+                db.add_all(gs)
+                lf = LookForRun(dataset_id=did, phrase="p", exclude=None, model="m", config="c", scope={},
+                                trial_size=0, ordered=False, chat_action_id=None)
+                db.add(lf)
+                await db.flush()
+                for i in range(24):
+                    db.add(ContentGroupMember(group_id=gs[i % 2].id, image_id=f"i{i:02d}", cosine=0.5, rank=i // 2))
+                    if i < 18:
+                        db.add(LookForResult(run_id=lf.id, image_id=f"i{i:02d}", rank=i,
+                                             answer=["yes", "no", None][i % 3]))
+                await db.commit()
+                v0, l0, l1, g0, lfid = vs[0].id, ls[0].id, ls[1].id, gs[0].id, lf.id
+
+            chat_id = await _chat(env, did)
+
+            J = json.dumps
+            specs = {
+                "captioned": {"captioned": True}, "search": {"search": "b c"},
+                "score": {"score_field": "blur_score", "min_score": 100.0},
+                "score_null": {"score_is_null": True},
+                "score_filters": {"score_filters": J([{"field": "blur_score", "min": 50}])},
+                "flag": {"quality_flag": "is_duplicate"}, "short_side": {"short_side_max": 480},
+                "ar": {"ar_min": 1.0}, "rejects": {"in_rejects": True},
+                "subfolder": {"subfolder": "a"}, "top": {"subfolder": ""},
+                "video": {"source_video_id": v0},
+                "det_sub": {"detection_label": "ca"}, "det_exact": {"detection_label_exact": "cat"},
+                "det_score": {"detection_score_min": 0.4}, "det_null": {"detection_score_null": True},
+                "det_count": {"detection_count_min": 1}, "det_count0": {"detection_count_max": 0},
+                "mask": {"mask_coverage_min": 0.1},
+                "label_any": {"label_filter": J([l0, l1])},
+                "label_all": {"label_filter": J([l0, l1]), "label_match": "all"},
+                "label_missing": {"label_missing": True}, "label_has": {"label_missing": False},
+                "license": {"license_filter": J(["synthetic"])}, "license_missing": {"license_missing": False},
+                "caption_match": {"caption_match": "unchecked"},
+                "look_yes": {"look_for_run": lfid}, "look_no": {"look_for_run": lfid, "look_for_answer": "no"},
+                "group": {"content_group": g0}, "group_typ": {"content_group": g0, "content_typical": "most"},
+                "video_det": {"source_video_id": v0, "detection_label_exact": "cat"},
+            }
+            bad = []
+            for fname, spec in specs.items():
+                async with env.Session() as db:
+                    n = await analyst_refs.number_filter(db, chat_id, spec)
+                    await db.commit()
+                    ids = set((await db.scalars(_apply_image_filters(
+                        select(Image.id), ImageFilterParams(dataset_id=did, **spec)))).all())
+                    imgs = {i.id: i for i in (await db.scalars(select(Image))).all()}
+                if fname == "det_null":
+                    assert ids == {"i04"}, f"det_null must match at least one row to exercise subquery path: {ids}"
+                for view in VIEWS:
+                    async with env.Session() as db:
+                        d = await db.get(Dataset, did)
+                        out = await run_tool(db, d, "breakdown", J({"by": view, "filter_number": n}), ALL_ON,
+                                             chat_id=chat_id)
+                        await db.commit()
+                    if out.error:
+                        bad.append((fname, view, "ERROR", out.text[-160:]))
+                        continue
+                    t = out.text
+                    if f"24 ({len(ids)} match" not in t:
+                        bad.append((fname, view, "total", t[:200]))
+                    exp = []
+                    matched = [imgs[i] for i in ids]
+                    if view == "subfolder":
+                        exp = [f"Subfolder: {s} ({sum(m.subfolder == s for m in matched)} of 6 images)"
+                               for s in ("a", "a/b", "rejects")]
+                        exp.append(f"{sum(m.subfolder == '' for m in matched)} of 6 images in the top-level")
+                    elif view == "label":
+                        exp = [
+                            f"Label: keep ({sum(int(m.id[1:]) % 2 == 0 for m in matched)} of 12",
+                            f"Label: other ({sum(int(m.id[1:]) % 3 == 0 for m in matched)} of 8",
+                            f"at least one: {sum(int(m.id[1:]) % 2 == 0 or int(m.id[1:]) % 3 == 0 for m in matched)} (of 16",
+                        ]
+                    elif view == "detection_class":
+                        exp = [
+                            f"Detected: cat ({sum(int(m.id[1:]) % 4 < 2 for m in matched)} of 12",
+                            f"Detected: dog ({sum(int(m.id[1:]) % 4 == 0 for m in matched)} of 6",
+                            f"at least one detection: {sum(int(m.id[1:]) % 4 < 2 for m in matched)} (of 12",
+                        ]
+                    elif view == "edits":
+                        c = sum(int(m.id[1:]) % 4 == 0 for m in matched)
+                        exp = [f"Edit: crop ({c} of 6 images, {2 * c} of 12 times)"]
+                    elif view == "captioned_by":
+                        exp = [f"Captioned matching images: {sum(m.caption_text != '' for m in matched)} of 16"]
+                    elif view == "video_frames":
+                        for v in vs[:2]:
+                            tot = sum(i.source_video_id == v.id for i in imgs.values())
+                            exp.append(f"Video: {v.filename} ({sum(m.source_video_id == v.id for m in matched)} of {tot} frames")
+                        m_fr = sum(bool(m.source_video_id or m.source_timestamp_ms is not None) for m in matched)
+                        t_fr = sum(bool(i.source_video_id or i.source_timestamp_ms is not None) for i in imgs.values())
+                        exp.append(f"Matching frames from videos: {m_fr} of {t_fr}")
+                    elif view == "generated":
+                        g_cnt = sum(bool(m.generation_metadata) or m.license == "synthetic" for m in matched)
+                        exp = [f"at least {g_cnt} of "]
+                    elif view == "content":
+                        exp = [f"Group {k + 1} · G{k}: {sum(int(m.id[1:]) % 2 == k for m in matched)} of 12 images"
+                               for k in range(2)]
+                    elif view == "look_for":
+                        a0 = sum(int(m.id[1:]) < 18 and int(m.id[1:]) % 3 == 0 for m in matched)
+                        a1 = sum(int(m.id[1:]) < 18 and int(m.id[1:]) % 3 == 1 for m in matched)
+                        a2 = sum(int(m.id[1:]) < 18 and int(m.id[1:]) % 3 == 2 for m in matched)
+                        exp = [f"{a0} of 6 yes, {a1} of 6 no ({a0 + a1 + a2} of 18 images), {a2} of 6 unasked"]
+                    elif view == "scores" and ids:
+                        exp = [f"Blur (n={len(ids)})"]
+                        aes_n = sum(m.aesthetic_score is not None for m in matched)
+                        if aes_n:
+                            exp.append(f"Aesthetic (n={aes_n})")
+                    elif view == "duplicates":
+                        mg = sum((f"i{g:02d}" in ids or f"i{g + 1:02d}" in ids) for g in (0, 6, 12, 18))
+                        if mg == 0:
+                            exp = ["No duplicate groups contain images matching"]
+                        else:
+                            noun = "duplicate group" if mg == 1 else "duplicate groups"
+                            exp = [f"{mg} {noun} (of 4 in the dataset) contain images matching"]
+                    for e in exp:
+                        if e not in t:
+                            bad.append((fname, view, "MISSING " + e, t))
+            assert not bad, bad
+
+    run(scenario())
+
+
+def test_breakdown_video_frames_hints_match_tool_schemas(tmp_path):
+    """Regression for Step 13 Bug 2: unfiltered `video_frames` only names tools that accept
+    `filter_number` in its `filter_number=N to ...` clause (routing `make_set` to `all_of`/
+    `any_of` and actions to `filter:N`), and filtered `video_frames` does not offer
+    `count_images` to intersect a video filter with another filter."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            did = (await env.create_dataset("vf_hints"))["id"]
+            async with env.Session() as db:
+                v = Video(dataset_id=did, filename="v.mp4", file_path="v.mp4")
+                db.add(v)
+                await db.flush()
+                for i in range(4):
+                    db.add(Image(
+                        dataset_id=did, filename=f"{i}.png", original_filename="x", file_path=f"{i}.png",
+                        width=9, height=9, format="PNG", source_video_id=v.id,
+                        caption_text="a" if i > 1 else "",
+                    ))
+                await db.commit()
+            await _chat(env, did)
+
+            plain = await _run(env, did, "breakdown", {"by": "video_frames"}, ALL_ON)
+            assert not plain.error, plain.text
+            m_clause = re.search(r"filter_number=N to ([^.\n]*)", plain.text)
+            assert m_clause is not None, plain.text
+            named = m_clause.group(1)
+            wrong = [t for t in TOOLS if re.search(rf"\b{t}\b", named)
+                     and "filter_number" not in TOOLS[t].args.model_fields]
+            assert not wrong, (wrong, named)
+            assert "make_set" in plain.text and "all_of or any_of" in plain.text
+            assert "write filter:N" in plain.text
+
+            cnt = await _run(env, did, "count_images", {"filter": {"captioned": True}}, ALL_ON)
+            assert not cnt.error, cnt.text
+            f_cap = int(re.search(r"\[\[filter:(\d+)\]\]", cnt.text).group(1))
+            filt = await _run(env, did, "breakdown", {"by": "video_frames", "filter_number": f_cap}, ALL_ON)
+            assert not filt.error, filt.text
+            assert "via count_images" not in filt.text, filt.text
+            assert f"make_set(all_of=[{f_cap}, N])" in filt.text, filt.text
 
     run(scenario())

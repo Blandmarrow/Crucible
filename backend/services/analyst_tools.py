@@ -1633,14 +1633,43 @@ class BreakdownArgs(_Args):
     # `Literal` over a tuple is the same as listing its values: one list, three uses.
     by: Literal[_VIEWS]  # type: ignore[valid-type]
     limit: int | None = Field(default=None, ge=1, le=BREAKDOWN_MAX)
+    filter_number: int | None = Field(default=None, ge=1, le=IMAGE_NUMBER_MAX)
 
 
 async def _breakdown(db: AsyncSession, ds: Dataset, args: BreakdownArgs, ctx: ToolCtx) -> Outcome:
+    from fastapi import HTTPException
+
     from backend.services import analyst_breakdown
 
     default_limit = analyst_breakdown.DUPLICATE_GROUPS_DEFAULT if args.by == "duplicates" else 20
     limit = args.limit if args.limit is not None else default_limit
-    return Outcome(await analyst_breakdown.breakdown(db, ds, args.by, limit, chat_id=ctx.chat_id))
+    filter_params = None
+    filter_desc: str | None = None
+    if args.filter_number is not None:
+        stored, instead = await _load_stored_filter(db, ds.id, ctx.chat_id, args.filter_number, ctx.privacy)
+        if instead is not None:
+            return instead
+        assert stored is not None
+        spec = FilterSpec(**stored)
+        filter_params, err = await _filter_params(ds, spec)
+        if filter_params is None:
+            return _fail(err)
+        filter_desc = await analyst_refs.describe_filter_for_model(db, ctx.chat_id, ds.id, stored, ctx.privacy)
+    try:
+        items = await analyst_breakdown.breakdown(
+            db,
+            ds,
+            args.by,
+            limit,
+            chat_id=ctx.chat_id,
+            filter_number=args.filter_number,
+            filter_params=filter_params,
+            filter_desc=filter_desc,
+            share_file_names=bool(ctx.privacy.get("file_names")),
+        )
+    except HTTPException as exc:
+        return _fail(f"The filter was refused: {exc.detail}")
+    return Outcome(items)
 
 
 # --- search_visual -----------------------------------------------------------------
@@ -2837,18 +2866,28 @@ TOOLS: dict[str, Tool] = {t.name: t for t in (
         name="breakdown",
         description="Image counts and summaries by one thing: subfolder, label, detection_class (detected objects), "
                     "edits (cropped, resized, upscaled...), captioned_by (the captioning model), video_frames "
-                    "(frames per source video, including unextracted videos), generated (images showing signs of "
+                    "(frames per source video, including unextracted videos, with [[filter:N]] links per extracted "
+                    "video when file names are shared), generated (images showing signs of "
                     "being AI-generated), content (CLIP-estimated content groups plus any saved/paused custom "
                     "group definitions, approximate, not ground truth, with [[filter:N]] links), look_for "
                     "(recent look-for runs with [[filter:N]] links), scores (min/p10/median/p90/max spread per "
-                    "score), or duplicates (duplicate groups with [[image:N]] links). Names found here can be "
-                    "used in a filter (including active content groups via content_group or content_group_filter), "
-                    "except look-for runs (use their [[filter:N]] number with filter_number) and duplicates "
-                    "(use [[image:N]] with view_images or get_image).",
+                    "score), or duplicates (duplicate groups with [[image:N]] links). Pass optional filter_number "
+                    "([[filter:N]] from this chat) to count how many images match that filter alongside each "
+                    "group's total in one call (e.g. how many images pass per video or subfolder). Names found "
+                    "here can be used in a filter (including active content groups via content_group or "
+                    "content_group_filter), except videos and look-for runs (use their [[filter:N]] number with "
+                    "filter_number) and duplicates (use [[image:N]] with view_images or get_image).",
         parameters=_object({
             "by": {"type": "string", "enum": list(_VIEWS), "description": "What to count or summarize by."},
             "limit": {**_LIMIT, "maximum": BREAKDOWN_MAX,
                       "description": "How many groups or entries to list (default 20; duplicates default 10, max 20)."},
+            "filter_number": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": IMAGE_NUMBER_MAX,
+                "description": "Optional [[filter:N]] number from this chat to count matching images alongside "
+                               "each group's total in one call.",
+            },
         }, ("by",)),
         args=BreakdownArgs, needs=frozenset({"numbers"}), handler=_breakdown,
     ),

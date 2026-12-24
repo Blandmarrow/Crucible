@@ -6,7 +6,7 @@ Duplicate detection runs automatically during a scoring job (see [Quality Scorin
 
 Available from: the **Score images** sidebar item on any dataset page, below the scoring controls. The gallery's duplicate badge and **Duplicate** filter also point to these images.
 
-> **Tip:** To find near-duplicates that perceptual hashing misses—such as cropped, re-lit, or slightly shifted video frames—ask [Analyst Chat](analyst-chat.md) to search for near-duplicates over stored CLIP embeddings (see [What the Analyst Sees](analyst-context.md#tools)). That search is read-only and saves fixed sets you can inspect or label in the Gallery without changing quality flags.
+> **Tip:** To find near-duplicates that perceptual hashing misses—such as cropped, re-lit, or slightly shifted video frames—ask [Analyst Chat](analyst-chat.md) to search for near-duplicates over stored CLIP embeddings (see [Analyst Tools](analyst-tools.md)). That search is read-only and saves fixed sets you can inspect or label in the Gallery without changing quality flags.
 
 > **Warning:** Resolving duplicates permanently **deletes files**. Check the confirmation dialogs carefully; there is no undo unless you created a [version snapshot](versioning.md).
 

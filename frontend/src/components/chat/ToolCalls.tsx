@@ -35,6 +35,9 @@ const BREAKDOWN_WORDS: Record<string, string> = {
   video_frames: "source video",
   generated: "signs of being generated",
   content: "content group",
+  look_for: "look-for run",
+  scores: "score spread",
+  duplicates: "duplicate group",
 };
 
 /** A call in words: what the analyst looked up. An unknown tool shows its name. */
@@ -77,7 +80,8 @@ function describeCall(name: string, raw: string): string {
     case "breakdown": {
       // Own keys only: a model's `by: "constructor"` must not find the prototype's.
       const by = typeof a.by === "string" && Object.hasOwn(BREAKDOWN_WORDS, a.by) ? BREAKDOWN_WORDS[a.by] : undefined;
-      return by ? `Counted images by ${by}` : "Counted images";
+      const scope = typeof a.filter_number === "number" ? " for a filter" : "";
+      return by ? `Counted images by ${by}${scope}` : `Counted images${scope}`;
     }
     case "compare_snapshot":
       return "Compared with a snapshot";

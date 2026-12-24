@@ -1347,17 +1347,25 @@ _DIGEST_NEAR_DUPES_REFS_RE = re.compile(
 _DIGEST_MAKE_SET_RE = re.compile(
     r"^- (\d+)\s+images?\s+(?:in|match)\s+\[\[filter:(\d{1,7})\]\]", re.MULTILINE
 )
-_DIGEST_CG_DATA_FILTER_RE = re.compile(r"\b\d+\s+images?\s+\(\d+(?:\.\d+)?%\)\s+\[\[filter:(\d{1,7})\]\]$")
+_DIGEST_CG_DATA_FILTER_RE = re.compile(
+    r"(?:\b\d+\s+images?\s+\(\d+(?:\.\d+)?%\)\s+\[\[filter:(\d{1,7})\]\]"
+    r"|\b\d+\s+of\s+\d+\s+images?\s+\(\d+(?:\.\d+)?%\s+of\s+group\)\s+·\s+group:\s+\[\[filter:(\d{1,7})\]\])$"
+)
+_DIGEST_VF_DATA_FILTER_RE = re.compile(
+    r"(?:\(\d+\s+frames?\)\s+\[\[filter:(\d{1,7})\]\]"
+    r"|\(\d+\s+of\s+\d+\s+frames?;\s+video:\s+\[\[filter:(\d{1,7})\]\]\))$"
+)
 _DIGEST_LF_TAIL_RE = re.compile(r"(?: · (?:yeses|noes): \[\[filter:\d{1,7}\]\])+$")
 _DIGEST_BREAKDOWN_RES: tuple[tuple[re.Pattern, str], ...] = (
     (re.compile(r"(\d+)\s+duplicate\s+groups?"), "{0} duplicate groups"),
     (re.compile(r"(\d+)\s+subfolders?"), "{0} subfolders"),
     (re.compile(r"(\d+)\s+labels?\s+in\s+use"), "{0} labels"),
     (re.compile(r"(\d+)\s+detection\s+class(?:es)?"), "{0} detection classes"),
-    (re.compile(r"Images edited in place[^:]*:\s*(\d+)"), "{0} edited"),
-    (re.compile(r"Captioned images:\s*(\d+)"), "{0} captioned"),
-    (re.compile(r"Frames taken from videos:\s*(\d+)"), "{0} video frames"),
-    (re.compile(r"Images that show they were generated:\s*at least\s*(\d+)"), "{0} generated"),
+    (re.compile(r"(?:Matching\s+)?[Ii]mages\s+edited\s+in\s+place[^:]*:\s*(\d+)"), "{0} edited"),
+    (re.compile(r"Captioned\s+(?:matching\s+)?images:\s*(\d+)"), "{0} captioned"),
+    (re.compile(r"Matching\s+frames\s+from\s+videos:\s*(\d+)"), "{0} matching video frames"),
+    (re.compile(r"Frames\s+taken\s+from\s+videos:\s*(\d+)"), "{0} video frames"),
+    (re.compile(r"(?:Matching\s+[Ii]|I)mages\s+that\s+show\s+they\s+were\s+generated:\s*at\s+least\s*(\d+)"), "{0} generated"),
     (re.compile(r"(\d+)\s+look-for\s+runs?"), "{0} look-for runs"),
     (re.compile(r";\s*(\d+)\s+groups?"), "{0} content groups"),
 )
@@ -1486,7 +1494,9 @@ def _digest_one_call(c: ChatToolCall) -> str:
         fnums: list[int] = []
         for bline in (*facts_lines, *data_lines):
             if m := _DIGEST_CG_DATA_FILTER_RE.search(bline):
-                fnums.append(int(m.group(1)))
+                fnums.append(int(m.group(1) or m.group(2)))
+            elif m := _DIGEST_VF_DATA_FILTER_RE.search(bline):
+                fnums.append(int(m.group(1) or m.group(2)))
             elif m := _DIGEST_LF_TAIL_RE.search(bline):
                 fnums.extend(int(x) for x in _DIGEST_FILTER_RE.findall(m.group(0)))
         label = ""
@@ -1501,6 +1511,8 @@ def _digest_one_call(c: ChatToolCall) -> str:
                 label = "0 items"
         refs = _fmt_filter_refs(fnums)
         if label and refs:
+            if label.endswith("matching video frames"):
+                return f"breakdown ({label}; whole videos: {refs})"
             return f"breakdown ({label}: {refs})"
         if label:
             return f"breakdown ({label})"

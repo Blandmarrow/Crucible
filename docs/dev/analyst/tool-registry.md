@@ -1,9 +1,10 @@
 # The analyst's tools and their privacy filter
 
 **Status: living.** M12 phase 3c: the read-only tools a model that passed the tool-call
-probe can call, how a tool's result is built, and the filter it goes through. Per-tool
-behavior, `ToolFilter`, `search_visual`, and `analyst_breakdown.py`'s eleven views live in
-[tool-catalog.md](tool-catalog.md) (split from this file on 2026-12-22). The probe and the
+probe can call, how a tool's result is built, and the filter it goes through. Per-tool behavior, `ToolFilter`, and `analyst_breakdown.py`'s eleven views live in
+[tool-catalog.md](tool-catalog.md) (split from this file on 2026-12-22); the three fixed-set
+tools (`search_visual`, `find_near_duplicates`, and `make_set`) live in
+[tool-sets.md](tool-sets.md). The probe and the
 stream's tool calls are [tools.md](tools.md); the context and its filter, which this one
 mirrors, are [chat.md](chat.md) § `build_context`: the one choke point. The loop that
 offers the tools and calls them is [tool-loop.md](tool-loop.md).
@@ -14,9 +15,9 @@ offers the tools and calls them is [tool-loop.md](tool-loop.md).
   `render_tool_result`, the tools' privacy filter. It sits beside `build_context` on
   purpose: these two are the only code that turns dataset data into text an LLM sees.
 - `backend/services/analyst_tools.py`: the registry `TOOLS`, `offered`, `tool_specs`, and
-  `run_tool`. Per-tool handlers, `ToolFilter`, `search_visual`, and
-  `backend/services/analyst_breakdown.py` are documented in
-  [tool-catalog.md](tool-catalog.md).
+  `run_tool`. Per-tool handlers, `ToolFilter`, and `backend/services/analyst_breakdown.py`
+  are documented in [tool-catalog.md](tool-catalog.md); `search_visual`,
+  `find_near_duplicates`, and `make_set` are documented in [tool-sets.md](tool-sets.md).
 
 ## A tool returns items, never text
 
@@ -111,14 +112,15 @@ call's row ([refs.md](refs.md) § Written by tools, committed by the loop).
 | `view_images` | `images` (up to the send's `max_images_per_reply` numbers), `filter_number`, `finding_id`, or none; `limit` (up to `max_images_per_reply`, defaults to 4); `page` | numbers, images, and `vision` | images by number (`resolve_image`), or `_sample_page` (rank-ordered for content-group filters, else stratified) | match count, shown count, order note, page, each `[[image:N]]`, held numbers (numbers); each file name (file_names label); each image (images, as `ImageItem`) |
 | `tag_stats` | `contains`, `limit` ≤ 100 | tags | `health_service.caption_summary`'s `ranked` (top 500 tags) | tag-style and prose counts (numbers); each tag with its count (tags) |
 | `compare_snapshot` | `version_id`, optional `other_version_id` | numbers | live diff (`diff_version_to_live`) by default, or two-snapshot diff (`diff_versions`) when `other_version_id` is set | image counts, finding changes, added/removed/changed counts, changes by column (numbers); snapshot names (identity labels); up to 5 added and 5 changed file names with `[[image:N]]` (changed lines include the changed columns) and 5 removed (file_names) |
-| `breakdown` | `by` (one of eleven views), `limit` ≤ 50 (default 20; `duplicates` default 10, max 20; `look_for` max 20) | numbers | `analyst_breakdown.breakdown`: subfolders, labels, detections, edits, `captioned_by`, `video_frames`, `generated`, `content` (active groups + saved/paused custom configs), `look_for`, cached `scores`, or `duplicates` | totals and counts (numbers); subfolders, video names, duplicate file names (file_names); labels, detection classes, Tags-named Auto groups (tags); Captions-named Auto groups (captions); Custom group names, saved/paused custom definitions (phrases/excludes/examples), and gallery/other-chat look-for phrases (identity); edit ops, captioning models, this-chat look-for phrases (numbers); `[[filter:N]]` and `[[image:N]]` refs (numbers) |
+| `breakdown` | `by` (one of eleven views), `limit` ≤ 50 (default 20; `duplicates` default 10, max 20; `look_for` max 20), optional `filter_number` | numbers (plus `filter_number`'s privacy categories via `_stored_refusal`) | `analyst_breakdown.breakdown`: subfolders, labels, detections, edits, `captioned_by`, `video_frames`, `generated`, `content` (active groups + saved/paused custom configs), `look_for`, `scores` (cached when unfiltered, computed on demand when filtered), or `duplicates` — optionally counting matches for `filter_number` alongside totals per group | totals and matching/total counts (numbers); subfolders, video names (with `[[filter:N]]` links per extracted video when `file_names` is on), duplicate file names (file_names); labels, detection classes, Tags-named Auto groups (tags); Captions-named Auto groups (captions); Custom group names, saved/paused custom definitions (phrases/excludes/examples), and gallery/other-chat look-for phrases (identity); edit ops, captioning models, this-chat look-for phrases (numbers); `[[filter:N]]` and `[[image:N]]` refs (numbers) |
 | `source_stats` | `limit` ≤ 50 | numbers | `Image.source_name` and `Image.license` coalesced with dataset default | image, source, and vocabulary licence counts (numbers); source names and custom licence text (sources) |
 | `search_visual` | `phrases`, `exclude_phrases`, `example_images`, `strictness`, `filter_number`, `limit` ≤ 30 | numbers | `content_groups_service.search_visual` over stored CLIP vectors (`independent=True`, read-only; honors `clip_text_on_cpu`); saves the full match as a fixed `ChatImageSet` numbered as `[[filter:N]]` | vector coverage, match count, fixed set `[[filter:N]]`, CLIP-estimated caveat, skipped examples, top and up to 4 borderline `[[image:N]]` scores (numbers); base file names (file_names labels) |
 | `find_near_duplicates` | `filter_number`, `similarity_min` (`0.50`–`1.0`, default `0.96`), `include_flagged`, `across_videos`, `keep_by` (`blur_score` / `aesthetic_score` / `resolution` / `earliest`) | numbers | `near_duplicate_service.find_near_duplicates` (CPU-only, pure NumPy over stored CLIP vectors, within each video by default or across all candidates); saves all grouped members in one fixed `ChatImageSet` (`part="keep"|"extra"`) numbered as two `[[filter:N]]` sets (extras and all members) | vector coverage, missing-vector and skipped-flagged counts, group/extra counts, fixed-set `[[filter:N]]` links, largest group size and chaining-drift note, `duplicate_threshold` note, sample groups with CLIP cosine and advisory pHash distances (numbers); base file names (file_names labels) |
 | `make_set` | `all_of`, `any_of`, `none_of` (up to 20 filter numbers each), `rank_by` (1–3 `{field, direction}` score columns) or `random`, `take` or `take_percent`, `per` (`folder` / `video` / `label` / `content_group`) | numbers (`per` adds `file_names` for `folder`/`video`, `tags` for `label`) | `make_set_service.build_make_set`: combines numbered filters (inverting look-for runs in `none_of` to opposite answer while excluding/counting unanswered images), averages midrank score percentiles or shuffles deterministically, slices overall or per group; returns a live filter on pure compatible `all_of`, else saves a fixed `ChatImageSet` (`kind="make_set"`) | match count, `[[filter:N]]`, `describe_filter_for_model` recipe, live-vs-fixed note, unanswered look-for count, missing-score and ungrouped counts, mixed `aesthetic_model` warning (numbers) |
 
 Per-tool notes, filter rules, and breakdown view details are in
-[tool-catalog.md](tool-catalog.md).
+[tool-catalog.md](tool-catalog.md); the three fixed-set tools (`make_set`,
+`search_visual`, `find_near_duplicates`) are in [tool-sets.md](tool-sets.md).
 
 ## Adding a tool
 
@@ -132,15 +134,17 @@ Per-tool notes, filter rules, and breakdown view details are in
 
 ## Tests
 
-`backend/tests/test_analyst_tools.py` (per-tool, filter, breakdown, and `search_visual`
-tests are listed in [tool-catalog.md](tool-catalog.md) § Tests):
+`backend/tests/test_analyst_tools.py` (per-tool, filter, and breakdown tests are listed in
+[tool-catalog.md](tool-catalog.md) § Tests; fixed-set tool tests are in
+[tool-sets.md](tool-sets.md) § Tests):
 
 - **The sentinel matrix:** a dataset with 16 sentinels across every privacy category
   (snapshot name and description, branch name, active and paused custom content-group names
   and phrases/excludes, gallery look-for phrase/exclude, dismissal reason, captions, tags,
   file names, subfolder, source names and custom license, label, detection class, and
-  generation prompts), and 48 tool calls (including `scores`, `content_group` filters,
-  `breakdown(by="content")`, `breakdown(by="look_for")` with yes/no answers, example-only
+  generation prompts), and 52 tool calls (including `scores`, `content_group` filters,
+  `breakdown(by="content")`, `breakdown(by="look_for")` with yes/no answers, filtered
+  `breakdown` calls with `filter_number`, example-only
   `search_visual`, `find_near_duplicates` both within-video and `across_videos=True`, and
   `make_set` combinations and `per` gates)
   under all 256 combinations of toggles. A tool needing an off category is not offered and refuses to run. One that

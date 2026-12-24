@@ -289,7 +289,8 @@ Start at the [feature index](docs/features.md), or jump straight to a topic:
 | Look for: find images by what they show | [docs/look-for.md](docs/look-for.md) |
 | Content groups: what a dataset is made of | [docs/content-groups.md](docs/content-groups.md) |
 | Analyst Chat | [docs/analyst-chat.md](docs/analyst-chat.md) |
-| What the Analyst Sees — what is sent, lookups, context, and budgets | [docs/analyst-context.md](docs/analyst-context.md) |
+| What the Analyst Sees — what is sent, context limits, and budgets | [docs/analyst-context.md](docs/analyst-context.md) |
+| Analyst Tools — read-only lookups, privacy rules, and reply links | [docs/analyst-tools.md](docs/analyst-tools.md) |
 | Analyst Suggestions — notes and actions | [docs/analyst-suggestions.md](docs/analyst-suggestions.md) |
 | Dataset Versioning | [docs/versioning.md](docs/versioning.md) |
 | Source & License Provenance | [docs/provenance.md](docs/provenance.md) |

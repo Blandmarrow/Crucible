@@ -90,6 +90,27 @@ _STATS_SCORE_FIELDS: tuple[str, ...] = (
 _SPREAD_SCORE_FIELDS: tuple[str, ...] = (*_STATS_SCORE_FIELDS, "nsfw_score")
 
 
+def compute_score_spread(score_vals: dict[str, list[float]]) -> dict[str, dict[str, float | int]]:
+    """Nearest-rank score spread (`min / p10 / median / p90 / max`) using
+    `_style_quantiles`'s formula (`round((n - 1) * pct / 100)`). Shared by
+    `_aggregate_dataset_stats` and filtered `breakdown(by="scores")`."""
+    spread: dict[str, dict[str, float | int]] = {}
+    for field, raw_vals in score_vals.items():
+        if not raw_vals:
+            continue
+        vals = sorted(raw_vals)
+        n = len(vals)
+        spread[field] = {
+            "n": n,
+            "min": vals[0],
+            "p10": vals[min(round((n - 1) * 10 / 100), n - 1)],
+            "median": vals[min(round((n - 1) * 50 / 100), n - 1)],
+            "p90": vals[min(round((n - 1) * 90 / 100), n - 1)],
+            "max": vals[-1],
+        }
+    return spread
+
+
 def _stats_cache_get(key: tuple[str, str | None, str], validator: tuple) -> dict | None:
     entry = _stats_cache.get(key)
     return entry[1] if entry is not None and entry[0] == validator else None
@@ -2113,20 +2134,7 @@ def _aggregate_dataset_stats(rows, ds, subfolder, score_cov, flag_counts) -> dic
     # Score spread (`min / p10 / median / p90 / max`) using `_style_quantiles`'s
     # nearest-rank formula (`round((n - 1) * pct / 100)`), computed over the same
     # row scan at zero extra DB cost.
-    score_spread: dict[str, dict[str, float | int]] = {}
-    for field, vals in score_vals.items():
-        if not vals:
-            continue
-        vals.sort()
-        n = len(vals)
-        score_spread[field] = {
-            "n": n,
-            "min": vals[0],
-            "p10": vals[min(round((n - 1) * 10 / 100), n - 1)],
-            "median": vals[min(round((n - 1) * 50 / 100), n - 1)],
-            "p90": vals[min(round((n - 1) * 90 / 100), n - 1)],
-            "max": vals[-1],
-        }
+    score_spread = compute_score_spread(score_vals)
 
     # Sort ordered distributions to preserve bucket order in JSON
     def _ordered(dist: dict[str, int], labels: list[str]) -> dict[str, int]:

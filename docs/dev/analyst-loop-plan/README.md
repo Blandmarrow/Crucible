@@ -691,7 +691,7 @@ guards, and `Scope.same_target` in-flight overlap detection), `[[fake:recaption-
 `backend/tests/test_chat_recaption_action.py`, and
 `frontend/e2e/chat-recaption-action.spec.ts`. Next is Step 13 (counts per group).
 
-### [ ] Step 13 — Counts per group
+### [x] Step 13 — Counts per group
 
 1. **`breakdown` takes `filter_number`** and gives matching and total per group, so "how many
    pass per episode" is one call.
@@ -702,6 +702,28 @@ guards, and `Scope.same_target` in-flight overlap detection), `[[fake:recaption-
 index.
 
 **Done when** one call answers "how many pass per episode" on a 10,000-image dataset.
+
+*Completed 2026-12-24* on `feat/analyst-step-13-counts-per-group` (PR #304): executed the queued splits
+of `docs/dev/analyst/tool-catalog.md` → `tool-sets.md` and `docs/analyst-context.md` →
+`docs/analyst-tools.md`; extracted shared `dataset_service.compute_score_spread`; added
+optional `filter_number` on `BreakdownArgs` / `TOOLS["breakdown"]` (validated through
+`_load_stored_filter` for privacy and live targets) supporting matching and total counts per
+group across the grouped views (`video_frames`, `subfolder`, `label`, `detection_class`,
+`edits`, `captioned_by`, `generated`, `content`, plus `look_for` newest-first, `scores`
+filtered spread only, and `duplicates` omitting 0-match groups) with both live
+filters and fixed `ChatImageSet`s; replaced `video_frames`'s O(videos × images) `LEFT OUTER
+JOIN` with a single `_stats_scan`-pinned pass (`_video_frames_counts_stmt`, in
+`test_stats_plan.py::SCANS`) + `Video.id`/`Video.filename` query and numbered
+`{"source_video_id": video.id}` as `[[filter:N]]` per extracted video while `file_names` is
+shared (skipping unextracted 0-frame videos and `file_names`-off calls; labeling per-row refs
+`video: [[filter:N]]` / `group: [[filter:N]]` when filtered); pinned dataset-wide filtered
+scans to `ix_images_dataset_id` and `source_video_id` scans to `ix_images_source_video_id`
+while keeping `look_for` unpinned on `ix_look_for_results_run_answer_rank` (guarded by
+`test_stats_plan.py::test_filtered_breakdown_scans_pin_dataset_wide_and_keep_selective_indexes`);
+updated `format_tool_digest` in `analyst_context.py` for end-anchored video/filtered breakdown
+refs, updated `ToolCalls.tsx` labels for all 11 views + `"for a filter"`, added 256-combo
+privacy matrix coverage, 11-view + fixed-set tests, and a 10,000-image 20-episode test in
+`backend/tests/test_analyst_tools.py`. Next is Step 14 (ordered browsing).
 
 ### [ ] Step 14 — Ordered browsing
 

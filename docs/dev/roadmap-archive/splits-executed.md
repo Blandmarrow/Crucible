@@ -13,6 +13,22 @@ Splits executed before 2026-11-14 are in
 
 ## December 2026
 
+Two analyst doc splits ran on 2026-12-24 on `feat/analyst-step-13-counts-per-group` ahead of
+Step 13 of [analyst-loop-plan/README.md](../analyst-loop-plan/README.md).
+`docs/dev/analyst/tool-catalog.md` (3,623 words) → `docs/dev/analyst/tool-sets.md` (1,519
+words, 43%), leaving `tool-catalog.md` at 2,211 words (63%): the recorded seam held as
+written — moving `§ Combining filters and building sets (make_set)`, `§ Visual search
+(search_visual)`, `§ Near-duplicate search (find_near_duplicates)`, and their matching test
+bullets into `tool-sets.md` registered in `docs/dev/analyst.md`, with inbound pointers
+repointed across `analyst.md`, `tool-registry.md`, `refs.md`, `content-groups.md`,
+`make_set_service.py`, and `near_duplicate_service.py`.
+`docs/analyst-context.md` (2,551 words) → `docs/analyst-tools.md` (1,215 words, 49%),
+leaving `analyst-context.md` at 1,432 words (57%): the recorded seam held as written —
+moving `§ Tools` and `§ Images and filters in a reply` into `docs/analyst-tools.md`, adding
+rows in `README.md` and `docs/features.md`, and repointing `#tools` anchors across
+`docs/analyst-chat.md`, `docs/analyst.md`, `docs/duplicates.md` (missed by Watch-for),
+`docs/llm-providers.md`, and `docs/dev/analyst.md`.
+
 One analyst doc split ran on 2026-12-24 on `feat/analyst-step-10-scoped-actions` ahead of
 Step 10 of [analyst-loop-plan/README.md](../analyst-loop-plan/README.md).
 `docs/dev/analyst/action-kinds.md` (3,509 words) → `docs/dev/analyst/action-image-jobs.md`

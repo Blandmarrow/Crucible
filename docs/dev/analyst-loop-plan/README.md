@@ -568,7 +568,7 @@ Next is Step 8 (`make_set`).
 *Completed 2026-12-23* on `feat/analyst-step-8-make-set`: added
 `backend/services/make_set_service.py` (pure service with chunked DB reads, `(∩ all_of) ∩ (∪ any_of) \ (∪ none_of)` set algebra, order-independent look-for `"not"` safeguard keeping only opposite answers while counting unanswered/failed/out-of-run images across both direct look-for filters and nested `image_set` recipes via `get_sets_recursive` + `collect_recipe_specs`, 1–3 score midrank percentile averaging with raw-score then `rowid` tie-breaks, mixed `aesthetic_model` warning and missing-score counts, deterministic SHA-1 `random` shuffle, single-source `image_set`/`content_group` rank preservation across positive filters, nearest-integer half-up `take_percent` and `take` slicing, and `per` folder/video/label/content_group capping with overlapping-group deduplication and over-cap detection); upgraded `image_set_service.describe_set` (plus `describe_set_brief`) and `analyst_refs.py` (2-level nested set depth cap, 500-char label cap, DAG-safe privacy/category traversal); wired `make_set` into `analyst_tools.py` (with pure-`all_of` live-filter fast path guarding same-run `look_for_answer` conflicts and multi-source detection-`EXISTS` splits, always printing `order_note` on `take`/`take_percent`, `per` privacy gates and overlapping-group wording/notes, transitive `privacy_categories`, double-negated look-for `noes`-in-`none_of` note, 0-match `all_of` → `any_of` hint, and Step 5 `_merge_filters` `make_set` pointers); dropped `sample_captions`'s inline `filter` so `_FILTER_SCHEMA` is sent once (with migration hint in `_validation_message`, updating `bench_scaling.py` and `test_chat_tools.py`); updated `TOOLS_PROMPT`, `format_tool_digest`, `ToolCalls.tsx`, `fake_llm.py` (`[[fake:make-set]]`), `frontend/e2e/chat-image-sets.spec.ts`, `test_make_set.py` (including a 1,122-pair ID-set fast-path parity matrix), `test_analyst_tools.py` (256-combo matrix, 48 tool calls), and `test_router_import_guard.py`. Post-fix Step 8 trials matched or improved Existing 33 across all three models with `0/123` leaked replies: Qwen 4 35B-A3B Q8 **39/39** (`33/33` existing, `6/6` Step 1+5), Gemma 4 12B **37/39** (`32/33` existing [only `label-images`], `5/6` Step 1+5 including `build-a-set` and `look-for-combine`), and Gemini 2.5 Flash **32/39** full sweep (`30/33` existing, `2/6` Step 1+5, plus `look-for-combine` passing on transient retry for `33/39`; `build-a-set` hit the 4-round billed cap on retry after passing in 2 rounds pre-fix). Next is Step 9 ("Back to my filters").
 
-### [ ] Step 9 — "Back to my filters"
+### [x] Step 9 — "Back to my filters"
 
 A `?filter=` link clears the filters the user had. Keep them when a link is applied and offer
 "Back to my filters" beside the chip. It serves every link, Health's too, and is gallery work
@@ -580,6 +580,25 @@ debounce rules).
 
 **Done when** an e2e test applies a link over existing filters and gets them back, also after
 a reload.
+
+*Completed 2026-12-24* on `feat/analyst-step-9-back-to-filters`: added `PreviousGalleryFilters`
+(`hasAnyFilter`, `serializePreviousFilters`, `sanitizePreviousFilters`) and persisted
+`activeLinkSpec` (`sanitizeFilterSpec` + `isLinkSpecStillActive`) inside
+`gallery-state-${datasetId}` via `writeSavedState`, capturing active user filters (plus `page`
+and `sortIdx`, leaving layout `expandedPaths`/`pins` live) whenever a valid `?filter=` link
+arrives from a user-owned view (consecutive links from an unfiltered gallery save nothing;
+narrowing a link keeps the original save; clearing everything a link set returns ownership to
+the user so new filters replace the save while an empty cleared view preserves an older save);
+flushed `writeSavedState` atomically in the link-consume effect before stripping `?filter=`;
+added **Back to my filters** (`restore-previous-filters`) + dismiss **×**
+(`dismiss-previous-filters`) beside the link chip (and for control-only links with no chip)
+restoring through `writeSavedState` with both halves of `search`/`searchInput` and
+`detectionLabel`/`detectionLabelInput` seeded synchronously (PM-012) and `prevSortIdxRef`
+synced so restoring **Custom order** never writes `sort_order` onto outgoing link tiles, plus
+subfolder repath/delete/cross-dataset-move bookkeeping; added Playwright E2E coverage in
+`frontend/e2e/gallery-restore.spec.ts` and updated `docs/dev/gallery/state.md`,
+`docs/dev/gallery.md`, `docs/gallery.md`, and `docs/analyst.md`. Next is Step 10 (existing
+actions on any filter — split `docs/dev/analyst/action-kinds.md` first).
 
 ### [ ] Step 10 — Existing actions on any filter
 

@@ -1,8 +1,8 @@
 # Gallery persisted state
 
 What `GalleryPage` remembers between visits: the `gallery-state-*` blob, the debounce rules that
-protect it, the save effect and its unmount flush, **Reset filters**, and the `?filter=` deep
-link that replaces it on arrival. The sibling key
+protect it, the save effect and its unmount flush, **Reset filters**, the `?filter=` deep
+link that replaces it on arrival, and **Back to my filters**. The sibling key
 `gallery-nav-*` — the ordered id list the detail view's arrows walk — is in
 `docs/dev/gallery/nav.md`. The grid itself is in the rest of the Gallery family — the hub,
 `docs/dev/gallery.md`, routes from a code path to the file that owns it — and the detail view
@@ -14,7 +14,7 @@ in `docs/dev/image-detail.md`.
 
 | Key | Storage | Contents | Purpose |
 |---|---|---|---|
-| `gallery-state-${datasetId}` | `localStorage` | `{ page, sortIdx, captionedFilter, qualityFilter, licenseFilter, labelFilter, labelMatch, labelMissing, search, detectionLabel, scoreFilters, scrollTop, activeSubfolder, frameVideoId, contentGroupId, contentTypical, contentSort, expandedPaths, linkFilter, pins, defaultPinsSeen }` | Restores page/sort/filter/scroll when returning from detail view — survives browser restart. `pins` is the filter keys pinned to the row (`docs/dev/gallery/filters.md` § The filter row), read through `hydratePins`, which drops unknown keys and turns on any `DEFAULT_PINS` entry (`["content"]`) not yet in `defaultPinsSeen` once until explicitly unpinned. `expandedPaths` is the subfolder tree's open branches, a `Set<string>` stored as `string[]` (see `docs/dev/gallery/subfolders.md` § Gallery subfolder sidebar). `scoreFilters` is the chip array **as the component holds it** — `{field, min, max}` with *string* bounds, where `""` means "no bound" and is not `0` — never the `score_filters` request param, which has already parsed those to numbers and collapsed that distinction; it is re-validated on read by `GalleryPage`'s module-local `sanitizeScoreFilters` (see `docs/dev/gallery/filters.md` § Gallery filters). `linkFilter` is a deep link's chip (§ The `?filter=` deep link), `null` when there is none, re-validated on read by `sanitizeFilterLink`. `captionedFilter` is `true`/`false`, `"all"` for a remembered "any caption", or `null`: only `null` falls back to the Settings default caption filter. Writing `null` for "all" let the default replace a deliberate choice, and emptied a deep link's grid on the way back from the detail view. **`"all"` is written only when the Settings default is not "any"**; with the default at "any" the two mean the same and `null` is written, because `main`'s reader (before M12) passes any non-null value through as the filter, and reads a blob this branch wrote after a rollback or from a second install on the same browser origin. What is left of that exposure is a non-"any" default together with such a read. The cost on this side: "any" remembered under an "any" default is replaced if the default is changed later |
+| `gallery-state-${datasetId}` | `localStorage` | `{ page, sortIdx, captionedFilter, qualityFilter, licenseFilter, labelFilter, labelMatch, labelMissing, search, detectionLabel, scoreFilters, scrollTop, activeSubfolder, frameVideoId, contentGroupId, contentTypical, contentSort, expandedPaths, linkFilter, activeLinkSpec, previousFilters, pins, defaultPinsSeen }` | Restores page/sort/filter/scroll when returning from detail view — survives browser restart. `pins` is the filter keys pinned to the row (`docs/dev/gallery/filters.md` § The filter row), read through `hydratePins`, which drops unknown keys and turns on any `DEFAULT_PINS` entry (`["content"]`) not yet in `defaultPinsSeen` once until explicitly unpinned. `expandedPaths` is the subfolder tree's open branches, a `Set<string>` stored as `string[]` (see `docs/dev/gallery/subfolders.md` § Gallery subfolder sidebar). `scoreFilters` is the chip array **as the component holds it** — `{field, min, max}` with *string* bounds, where `""` means "no bound" and is not `0` — never the `score_filters` request param, which has already parsed those to numbers and collapsed that distinction; it is re-validated on read by `GalleryPage`'s module-local `sanitizeScoreFilters` (see `docs/dev/gallery/filters.md` § Gallery filters). `linkFilter` is a deep link's chip (§ The `?filter=` deep link), `null` when there is none, re-validated on read by `sanitizeFilterLink`. `activeLinkSpec` is the full `FilterSpec` of the last applied `?filter=` link, re-validated on read by `sanitizeFilterSpec` and cleared to `null` once nothing the link set remains active, on restore, or on reset (§ Back to my filters). `previousFilters` is the pre-link filter snapshot saved when a `?filter=` link replaces active user filters (§ Back to my filters), re-validated on read by `sanitizePreviousFilters`, `null` when none is waiting. `captionedFilter` is `true`/`false`, `"all"` for a remembered "any caption", or `null`: only `null` falls back to the Settings default caption filter. Writing `null` for "all" let the default replace a deliberate choice, and emptied a deep link's grid on the way back from the detail view. **`"all"` is written only when the Settings default is not "any"**; with the default at "any" the two mean the same and `null` is written, because `main`'s reader (before M12) passes any non-null value through as the filter, and reads a blob this branch wrote after a rollback or from a second install on the same browser origin. What is left of that exposure is a non-"any" default together with such a read. The cost on this side: "any" remembered under an "any" default is replaced if the default is changed later |
 
 **The blob is read only in `useState` initializers, so only a remount re-seeds it** — which for the one gesture that changes `datasetId` under a live page (a pane's dataset `<select>`) is guaranteed by `PageRenderer`'s `key={view.datasetId}`; see `docs/dev/panes-routing.md` § A pane's dataset is part of a page's identity.
 
@@ -26,13 +26,13 @@ in `docs/dev/image-detail.md`.
 
 ## The save effect and the unmount flush
 
-The main save effect is a 350ms-debounced write on `[datasetId, page, sortIdx, captionedFilter, qualityFilter, licenseFilter, labelFilter, labelMatch, labelMissing, search, detectionLabel, scoreFilters, activeSubfolder, frameVideoId, contentGroupId, contentTypical, contentSort, expandedPaths, linkFilter, pins]` changes (to `localStorage`), through `writeSavedState`, the blob's one writer (the unmount flush and Reset use it too). **That array is not optional bookkeeping**: `applyScoreFilter` calls `resetPage()`, a no-op on `page` when it is already 1, so adding the first score chip moves no *other* dep — without `scoreFilters` listed, the write is only ever scheduled by some unrelated later change or by the unmount flush, and a browser reload (this page has no `pagehide` listener) drops it. A separate unmount-only effect rewrites the **whole** key from a live-state ref plus a freshly sampled `scrollTop: scrollRef.current?.scrollTop`. `writeSavedState` does not read or merge the existing entry, so a field missing from its literal is silently dropped on every write, not preserved; `GalleryViewState` types the writer's input, so a field missing from `liveStateRef` or the debounced save's object is a compile error instead. Kept separate because scrollTop changes on every scroll event with no tracked state, and debouncing it into the main effect would thrash localStorage. This pair is deliberately **not** on `useDebouncedPersist`: that hook's `value` is computed during render, while `scrollTop` must be sampled at flush time from a DOM ref. See `docs/dev/persistence.md` (§ Three persistence shapes) — this effect is the prior art the hook generalized from.
+The main save effect is a 350ms-debounced write on `[datasetId, page, sortIdx, captionedFilter, qualityFilter, licenseFilter, labelFilter, labelMatch, labelMissing, search, detectionLabel, scoreFilters, activeSubfolder, frameVideoId, contentGroupId, contentTypical, contentSort, expandedPaths, linkFilter, activeLinkSpec, previousFilters, pins]` changes (to `localStorage`), through `writeSavedState`, the blob's one writer (the unmount flush, Reset, link consume, and "Back to my filters" restore/dismiss use it too). **That array is not optional bookkeeping**: `applyScoreFilter` calls `resetPage()`, a no-op on `page` when it is already 1, so adding the first score chip moves no *other* dep — without `scoreFilters` listed, the write is only ever scheduled by some unrelated later change or by the unmount flush, and a browser reload (this page has no `pagehide` listener) drops it. A separate unmount-only effect rewrites the **whole** key from a live-state ref plus a freshly sampled `scrollTop: scrollRef.current?.scrollTop`. `writeSavedState` does not read or merge the existing entry, so a field missing from its literal is silently dropped on every write, not preserved; `GalleryViewState` types the writer's input, so a field missing from `liveStateRef` or the debounced save's object is a compile error instead. Kept separate because scrollTop changes on every scroll event with no tracked state, and debouncing it into the main effect would thrash localStorage. This pair is deliberately **not** on `useDebouncedPersist`: that hook's `value` is computed during render, while `scrollTop` must be sampled at flush time from a DOM ref. See `docs/dev/persistence.md` (§ Three persistence shapes) — this effect is the prior art the hook generalized from.
 
 ## Reset filters
 
 **Reset filters button**: since the M12 review pass, **Reset sort and filters** in the Filters panel's footer (`docs/dev/gallery/filters.md` § The filter row). Follows the per-page "Reset to defaults" pattern — see Persistent page state in `docs/dev/persistence.md`.
 
-- **What it resets.** `handleResetFilters` resets `page`, `sortIdx`, `captionedFilter`, `qualityFilter`, `licenseFilter`, `labelFilter`/`labelMatch`/`labelMissing`, `search`/`searchInput`, `detectionLabel`/`detectionLabelInput`, `scoreFilters`, `activeSubfolder`, `frameVideoId`, `contentGroupId`/`contentTypical`/`contentSort` and `linkFilter` to their Settings-configured defaults (`licenseFilter` and `contentGroupId` have no setting — they reset to "no filter", and `contentSort` resets to `"most"`); it calls `dropScrollRestore()` to skip the restore, and additionally zeroes `scrollTop` on the spot, because a direct gesture wants feedback now rather than when the new page renders.
+- **What it resets.** `handleResetFilters` resets `page`, `sortIdx`, `captionedFilter`, `qualityFilter`, `licenseFilter`, `labelFilter`/`labelMatch`/`labelMissing`, `search`/`searchInput`, `detectionLabel`/`detectionLabelInput`, `scoreFilters`, `activeSubfolder`, `frameVideoId`, `contentGroupId`/`contentTypical`/`contentSort`, `linkFilter`, `activeLinkSpec` and `previousFilters` to their Settings-configured defaults (`licenseFilter` and `contentGroupId` have no setting — they reset to "no filter", and `contentSort` resets to `"most"`); it calls `dropScrollRestore()` to skip the restore, syncs `prevSortIdxRef.current = cleared.sortIdx` so resetting to a Custom-order default never initializes `sort_order` against outgoing tiles, and additionally zeroes `scrollTop` on the spot, because a direct gesture wants feedback now rather than when the new page renders.
 - **What it leaves alone.** `expandedPaths` and `pins` ride in the same blob and are deliberately left alone — the subfolder tree's open branches and the row's pins are layout, not filters. The score form's drafts `showAddScore`/`draftField`/`draftMin`/`draftMax` are left alone for the mirror-image reason, being form state rather than a filter.
 - **It writes the cleared blob at once, never removes it.** It builds the reset state as one `GalleryViewState` (`cleared`, carrying the live `expandedPaths` and `pins`), writes it with `writeSavedState` and a zero `scrollTop`, then sets each piece of state from it. It used to `removeItem` the key and leave the debounced save to write it back 350 ms later; a reload inside that window found no blob at all and lost the pins and the open branches with the filters. `frontend/e2e/gallery-filter-row.spec.ts` reloads straight after Reset to cover it.
 - **A filter this handler forgets is worse than unreset once it is persisted**: the debounced write puts it straight back 350 ms later, so Reset visibly undoes itself. The last three were exactly that oversight while they were still unpersisted, when the omission was merely cosmetic. `frontend/e2e/gallery-restore.spec.ts` guards it by asserting the cleared state twice — immediately and a debounce window later — alongside a case for the search box's × (which clears both halves of its pair synchronously, bypassing the debounce rather than racing it).
@@ -100,11 +100,61 @@ leftovers, spread into `filterParams`.
 **Then consumed.** `subfolder` and `source_video_id` stay in the URL harmlessly, since applying
 them again is idempotent. This link resets every filter, so left in place it would be applied
 again on the next mount (back from the detail view) over what the user has since chosen. An
-effect therefore strips it, with `setSearchParams(..., {replace: true})` (no history entry), or
-clears `PaneView.filter`. A consumed link reads `undefined`, which resets the applied value, so
-the same finding opened again later applies again. `frontend/e2e/health.spec.ts` covers the
-chip, its removal, the strip surviving a reload, a malformed link, and the subfolder and label
-links (a bad `label_filter` is refused with the toast).
+effect therefore flushes `writeSavedState(datasetId, liveStateRef.current, 0)` (when the link
+was valid, so an immediate reload cannot lose the link or `previousFilters` inside the 350 ms
+debounce window) and strips the link with `setSearchParams(..., {replace: true})` (no history
+entry), or clears `PaneView.filter`. A consumed link reads `undefined`, which resets the
+applied value, so the same finding opened again later applies again. `frontend/e2e/health.spec.ts`
+covers the chip, its removal, the strip surviving a reload, a malformed link, and the subfolder
+and label links (a bad `label_filter` is refused with the toast).
+
+### Back to my filters
+
+Because every `?filter=` link replaces the gallery's current filters (Decision 25 Step 9),
+applying a valid link captures the user's pre-link filter state (`PreviousGalleryFilters`: every
+filter field plus `page`, `sortIdx`, and any prior `linkFilter`, excluding layout
+`expandedPaths` and `pins`) into `previousFilters` when the current view belongs to the user
+and at least one filter is active (`hasAnyFilter`).
+
+To tell a user's own filters from a previous link's view — including control-only links such as
+`{captioned: false}` that render no chip — the blob also persists `activeLinkSpec` (the last
+applied link's full `FilterSpec`, validated via `sanitizeFilterSpec`). `isLinkSpecStillActive`
+compares `activeLinkSpec`'s keys against the current controls and `linkFilter` chip:
+
+- **Still on a link's view** (at least one constraint from `activeLinkSpec` is still in force,
+  even if the user narrowed it with extra filters): the next `?filter=` link leaves
+  `previousFilters` untouched. Opening consecutive links from an unfiltered gallery therefore
+  saves nothing (no spurious button), and clicking several links in a row after a real user
+  filter still returns to the user's original filters.
+- **Back to the user's own view** (once nothing `activeLinkSpec` set remains in force, for
+  example after removing its chip and clearing any link-set controls): `activeLinkSpec` clears
+  to `null` during render so later manual edits are not mistaken for the old link. When the next
+  link arrives, active filters replace `previousFilters` with the newer snapshot; if no filter
+  is active, any older `previousFilters` save is kept so nothing is lost.
+
+When `previousFilters` is set, the filter row renders **Back to my filters** beside the
+`linkFilter` chip (and in the same slot for control-only links that render no chip), alongside
+a small **×** dismiss button. Narrowing a link's results keeps the saved filters intact; they
+clear only when restored, dismissed, or cleared by **Reset sort and filters**. Subfolder
+renames (`repathSubfolderMutation`, which also rewrites `activeLinkSpec.subfolder`), deletes
+(`deleteSubfolderMutation`), and cross-dataset moves (`moveSubfolderToDatasetMutation`, matching
+exact level `prev.activeSubfolder === moved` to match `batchMoveDataset`'s one-level contract)
+update or prune `previousFilters.activeSubfolder` in place; deleted labels, source videos, or
+replaced content groups are caught by the existing render-phase bounds checks on restore.
+
+`handleRestorePreviousFilters` writes the restored `GalleryViewState` immediately through
+`writeSavedState` (with `previousFilters: null`, `activeLinkSpec: null`, and live
+`expandedPaths`/`pins`), syncs `prevSortIdxRef.current = restored.sortIdx` before `setSortIdx`
+so restoring into **Custom order** never triggers the custom-order initializer against the
+outgoing link's tiles in `imagesRef`, and seeds **both halves** of each debounced text filter
+synchronously (`search`/`searchInput` and `detectionLabel`/`detectionLabelInput`) so PM-012
+cannot reset `page` 350 ms later. Inside the serialized snapshot, `captionedFilter` is always
+written as `boolean | "all"` (never `null`) so restoring "All images" never falls back to a
+non-"any" Settings default. `frontend/e2e/gallery-restore.spec.ts` covers full restore with
+`page` + `search` + `subfolder` across reloads and the debounce window, control-only and
+consecutive links (both filtered and unfiltered), narrowing guard, replacing vs. keeping saves
+after clearing, Custom order restore without `sort_order` writes, cross-dataset subfolder move
+pruning, and dismissal.
 
 The render-phase block calls `dropScrollRestore`, which reads a ref during render, like the two
 deep-link blocks above it; `react-hooks` lint reports all three (the lint backlog, which never

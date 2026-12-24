@@ -183,18 +183,15 @@ function valid(kind: Kind, v: unknown): boolean {
   }
 }
 
-/** A link's spec and label, checked; null when anything about it is wrong.
+/** A link's `FilterSpec`, checked; null when anything about it is wrong.
  *
  *  `asChip` is for a chip read back from the `gallery-state-*` blob: it must not hold
  *  a key a toolbar control owns, since it is spread last into the request and would
  *  override the control silently. */
-export function sanitizeFilterLink(raw: unknown, { asChip = false } = {}): FilterLink | null {
-  if (!raw || typeof raw !== "object") return null;
-  const { label, spec } = raw as { label?: unknown; spec?: unknown };
-  if (typeof label !== "string" || !label.trim() || label.length > LABEL_MAX) return null;
-  if (!spec || typeof spec !== "object" || Array.isArray(spec)) return null;
+export function sanitizeFilterSpec(raw: unknown, { asChip = false } = {}): FilterSpec | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(spec)) {
+  for (const [k, v] of Object.entries(raw)) {
     if (v === null || v === undefined) continue;
     // Own keys only: `__proto__` or `constructor` must not find a kind on the prototype.
     if (!Object.hasOwn(FILTER_SPEC_KINDS, k)) return null;
@@ -213,7 +210,16 @@ export function sanitizeFilterLink(raw: unknown, { asChip = false } = {}): Filte
   if (out.look_for_answer !== undefined && out.look_for_run === undefined) return null;
   if (out.image_set_part !== undefined && out.image_set === undefined) return null;
   if (out.label_missing === true && out.label_filter !== undefined) return null;
-  return { label, spec: out as FilterSpec };
+  return out as FilterSpec;
+}
+
+/** A link's spec and label, checked; null when anything about it is wrong. */
+export function sanitizeFilterLink(raw: unknown, { asChip = false } = {}): FilterLink | null {
+  if (!raw || typeof raw !== "object") return null;
+  const { label, spec } = raw as { label?: unknown; spec?: unknown };
+  if (typeof label !== "string" || !label.trim() || label.length > LABEL_MAX) return null;
+  const cleanSpec = sanitizeFilterSpec(spec, { asChip });
+  return cleanSpec ? { label, spec: cleanSpec } : null;
 }
 
 // base64url over UTF-8, so a label in any script survives the URL.

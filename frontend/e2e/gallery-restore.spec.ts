@@ -479,3 +479,326 @@ test('the search box × clears the query and returns to page 1', async ({ page, 
   await page.waitForTimeout(PERSIST_DEBOUNCE_MS * 3)
   await expect(page.getByText('Page 1 of 3 · 6 images')).toBeVisible()
 })
+
+function encodeFilterLinkParam(label: string, spec: Record<string, unknown>): string {
+  return Buffer.from(JSON.stringify({ label, spec }), 'utf-8').toString('base64url')
+}
+
+// Decision 25 Step 9: a `?filter=` link replaces the user's filters, so the gallery keeps
+// them and offers "Back to my filters". Must survive a reload both before and after
+// restoring, and seed both halves of each debounced pair so PM-012 does not reset `page`.
+test('Back to my filters restores pre-link filters and page across reloads without PM-012 regression', async ({ page, request }) => {
+  test.setTimeout(30_000 + PERSIST_DEBOUNCE_MS * 10)
+  const ds = await createDatasetViaApi(request, `back-to-filters-${Date.now()}`)
+  // Include a non-matching decoy inside `alpha` so the footer changes from 5 -> 4
+  // only once the 350 ms search debounce has actually committed (before clicking Next).
+  for (const n of ['keep-a.png', 'keep-b.png', 'keep-c.png', 'keep-d.png', 'decoy-e.png']) {
+    await uploadViaApi(request, ds.id, n, 'alpha')
+  }
+  const shortName = await uploadViaApi(request, ds.id, 'other-short.png')
+  await uploadViaApi(request, ds.id, 'other-long.png')
+  const listed: { id: string; filename: string }[] = await (
+    await request.get('/api/v1/images/', { params: { dataset_id: ds.id, limit: '50' } })
+  ).json()
+  const shortId = listed.find((i) => i.filename === shortName)!.id
+  await request.put(`/api/v1/captions/image/${shortId}`, {
+    data: { caption_text: 'fox' },
+  })
+
+  await page.addInitScript(() => localStorage.setItem('gallery-page-size', '2'))
+  await page.goto(`/datasets/${ds.id}/gallery`)
+  await expect(page.getByText('Page 1 of 4 · 7 images')).toBeVisible()
+
+  await page.getByTitle('alpha', { exact: true }).click()
+  await expect(page.getByText('Page 1 of 3 · 5 images')).toBeVisible()
+  await page.getByPlaceholder('Search filename or caption…').fill('keep')
+  await expect(page.getByText('Page 1 of 2 · 4 images')).toBeVisible()
+  await page.getByRole('button', { name: 'Next →' }).click()
+  await expect(page.getByText('Page 2 of 2 · 4 images')).toBeVisible()
+  await page.waitForTimeout(PERSIST_DEBOUNCE_MS * 3)
+
+  // Open a Health-style `?filter=` link over the active filters.
+  const link = encodeFilterLinkParam('Very short captions', { captioned: true, caption_tokens_max: 5 })
+  await page.goto(`/datasets/${ds.id}/gallery?filter=${link}`)
+  await expect(page).toHaveURL(new RegExp(`/datasets/${ds.id}/gallery$`))
+  await expect(page.getByTestId('link-filter')).toContainText('Very short captions')
+  await expect(page.getByRole('button', { name: 'Back to my filters' })).toBeVisible()
+  await expect(page.getByPlaceholder('Search filename or caption…')).toHaveValue('')
+  await expect(page.getByTestId('gallery-tile')).toHaveCount(1)
+
+  // Immediate reload (no wait): the consume effect flushed `writeSavedState`, so both the
+  // link chip and the saved pre-link filters survive.
+  await page.reload()
+  await expect(page.getByTestId('link-filter')).toContainText('Very short captions')
+  await expect(page.getByRole('button', { name: 'Back to my filters' })).toBeVisible()
+  await expect(page.getByTestId('gallery-tile')).toHaveCount(1)
+
+  // Restore previous filters: search, subfolder, and page 2 come back together.
+  await page.getByRole('button', { name: 'Back to my filters' }).click()
+  await expect(page.getByTestId('link-filter')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Back to my filters' })).toHaveCount(0)
+  await expect(page.getByPlaceholder('Search filename or caption…')).toHaveValue('keep')
+  await expect(page.getByText('Page 2 of 2 · 4 images')).toBeVisible()
+
+  // PM-012 guard: waiting out the debounce must not reset page 2 back to page 1.
+  await page.waitForTimeout(PERSIST_DEBOUNCE_MS * 3)
+  await expect(page.getByPlaceholder('Search filename or caption…')).toHaveValue('keep')
+  await expect(page.getByText('Page 2 of 2 · 4 images')).toBeVisible()
+
+  // Reloading after restore keeps the restored filters and page, without bringing the button back.
+  await page.reload()
+  await expect(page.getByPlaceholder('Search filename or caption…')).toHaveValue('keep')
+  await expect(page.getByText('Page 2 of 2 · 4 images')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Back to my filters' })).toHaveCount(0)
+})
+
+// Control-only links (no `link-filter` chip) and consecutive links must still return to the
+// user's original filters, including `detectionLabel` (the second debounced pair) and score chips.
+test('Back to my filters works for control-only and consecutive links and restores Objects and scores', async ({ page, request }) => {
+  test.setTimeout(30_000 + PERSIST_DEBOUNCE_MS * 10)
+  const ds = await createDatasetViaApi(request, `back-to-filters-chain-${Date.now()}`)
+  const a = await uploadViaApi(request, ds.id, 'alpha-one.png')
+  await uploadViaApi(request, ds.id, 'beta-two.png')
+  const listed: { id: string; filename: string }[] = await (
+    await request.get('/api/v1/images/', { params: { dataset_id: ds.id, limit: '50' } })
+  ).json()
+  const aId = listed.find((i) => i.filename === a)!.id
+  await request.put(`/api/v1/captions/image/${aId}`, {
+    data: { caption_text: 'a captioned image' },
+  })
+
+  await page.goto(`/datasets/${ds.id}/gallery`)
+  await page.getByPlaceholder('Search filename or caption…').fill('alpha')
+  const filters = await openFilters(page)
+  await filters.getByPlaceholder('Objects: cat, dog…').fill('cat')
+  await filters.getByRole('button', { name: 'Score filter' }).click()
+  await filters.getByPlaceholder('min', { exact: true }).fill('5')
+  await filters.getByRole('button', { name: 'Apply' }).click()
+  await expect(page.getByTitle('Remove filter')).toHaveCount(1)
+  await page.waitForTimeout(PERSIST_DEBOUNCE_MS * 3)
+
+  // First link: control-only (`captioned: false`), so no `link-filter` chip renders.
+  const firstLink = encodeFilterLinkParam('Images with no caption', { captioned: false })
+  await page.goto(`/datasets/${ds.id}/gallery?filter=${firstLink}`)
+  await expect(page.getByTestId('link-filter')).toHaveCount(0)
+  await expect(page.getByLabel('Captions')).toHaveValue('false')
+  await expect(page.getByRole('button', { name: 'Back to my filters' })).toBeVisible()
+  await expect(page.getByTestId('gallery-tile')).toHaveCount(1)
+
+  // Second link before restoring: must keep the user's original filters, not overwrite with link 1.
+  const secondLink = encodeFilterLinkParam('Low resolution', { short_side_max: 512 })
+  await page.goto(`/datasets/${ds.id}/gallery?filter=${secondLink}`)
+  await expect(page.getByTestId('link-filter')).toContainText('Low resolution')
+  await expect(page.getByRole('button', { name: 'Back to my filters' })).toBeVisible()
+
+  await page.getByRole('button', { name: 'Back to my filters' }).click()
+  await expect(page.getByTestId('link-filter')).toHaveCount(0)
+  await expect(page.getByLabel('Captions')).toHaveValue('')
+  await expect(page.getByPlaceholder('Search filename or caption…')).toHaveValue('alpha')
+  await expect(page.getByRole('button', { name: 'Remove filter: Objects: cat' })).toBeVisible()
+  await expect(page.getByTitle('Remove filter')).toHaveCount(1)
+
+  // Wait out debounce and reload immediately: both debounced inputs and score chip must hold.
+  await page.waitForTimeout(PERSIST_DEBOUNCE_MS * 3)
+  await page.reload()
+  await expect(page.getByPlaceholder('Search filename or caption…')).toHaveValue('alpha')
+  await expect(page.getByRole('button', { name: 'Remove filter: Objects: cat' })).toBeVisible()
+  await expect(page.getByTitle('Remove filter')).toHaveCount(1)
+  const restoredPanel = await openFilters(page)
+  await expect(restoredPanel.getByPlaceholder('Objects: cat, dog…')).toHaveValue('cat')
+})
+
+// No spurious button when arriving from an unfiltered gallery, and × discards saved filters.
+test('Back to my filters stays hidden when unfiltered and can be dismissed', async ({ page, request }) => {
+  test.setTimeout(30_000 + PERSIST_DEBOUNCE_MS * 6)
+  const ds = await createDatasetViaApi(request, `back-to-filters-dismiss-${Date.now()}`)
+  await uploadViaApi(request, ds.id, 'only.png')
+
+  const link = encodeFilterLinkParam('Low resolution', { short_side_max: 512 })
+  await page.goto(`/datasets/${ds.id}/gallery?filter=${link}`)
+  await expect(page.getByTestId('link-filter')).toContainText('Low resolution')
+  await expect(page.getByRole('button', { name: 'Back to my filters' })).toHaveCount(0)
+
+  // Now set a filter, apply a link over it, and dismiss the saved filters.
+  await page.getByRole('button', { name: 'Remove filter: Low resolution' }).click()
+  await page.getByPlaceholder('Search filename or caption…').fill('only')
+  await page.waitForTimeout(PERSIST_DEBOUNCE_MS * 3)
+
+  await page.goto(`/datasets/${ds.id}/gallery?filter=${link}`)
+  await expect(page.getByRole('button', { name: 'Back to my filters' })).toBeVisible()
+  await page.getByRole('button', { name: 'Dismiss saved filters' }).click()
+  await expect(page.getByRole('button', { name: 'Back to my filters' })).toHaveCount(0)
+
+  // Immediate reload: dismissal wrote through `writeSavedState`, so it stays gone.
+  await page.reload()
+  await expect(page.getByRole('button', { name: 'Back to my filters' })).toHaveCount(0)
+})
+
+// Opening consecutive links from an unfiltered gallery — whether chip-based or control-only
+// (like `{ captioned: false }`, which renders no chip) — must never treat the first link's
+// filters as the user's own.
+test('consecutive links from an unfiltered gallery offer no Back button', async ({ page, request }) => {
+  test.setTimeout(30_000 + PERSIST_DEBOUNCE_MS * 6)
+  const ds = await createDatasetViaApi(request, `back-unfiltered-chain-${Date.now()}`)
+  await uploadViaApi(request, ds.id, 'one.png')
+
+  const lowRes = encodeFilterLinkParam('Low resolution', { short_side_max: 512 })
+  const shortCap = encodeFilterLinkParam('Short captions', { caption_tokens_max: 5 })
+  const uncaptioned = encodeFilterLinkParam('Uncaptioned', { captioned: false })
+
+  await page.goto(`/datasets/${ds.id}/gallery?filter=${lowRes}`)
+  await expect(page.getByTestId('link-filter')).toContainText('Low resolution')
+  await expect(page.getByTestId('restore-previous-filters')).toHaveCount(0)
+
+  await page.goto(`/datasets/${ds.id}/gallery?filter=${shortCap}`)
+  await expect(page.getByTestId('link-filter')).toContainText('Short captions')
+  await expect(page.getByTestId('restore-previous-filters')).toHaveCount(0)
+
+  // Control-only link (no chip) followed by another link must stay silent too.
+  await page.goto(`/datasets/${ds.id}/gallery?filter=${uncaptioned}`)
+  await expect(page.getByTestId('link-filter')).toHaveCount(0)
+  await expect(page.getByLabel('Captions')).toHaveValue('false')
+  await expect(page.getByTestId('restore-previous-filters')).toHaveCount(0)
+
+  await page.goto(`/datasets/${ds.id}/gallery?filter=${lowRes}`)
+  await expect(page.getByTestId('link-filter')).toContainText('Low resolution')
+  await expect(page.getByTestId('restore-previous-filters')).toHaveCount(0)
+})
+
+// Clearing everything a link set returns ownership of the view to the user, so new filters
+// built afterwards replace any older saved snapshot on the next link.
+test('clearing a link and setting new filters replaces the saved filters on the next link', async ({ page, request }) => {
+  test.setTimeout(30_000 + PERSIST_DEBOUNCE_MS * 10)
+  const ds = await createDatasetViaApi(request, `back-replace-save-${Date.now()}`)
+  await uploadViaApi(request, ds.id, 'one.png')
+
+  const lowRes = encodeFilterLinkParam('Low resolution', { short_side_max: 512 })
+  const shortCap = encodeFilterLinkParam('Short captions', { caption_tokens_max: 5 })
+
+  await page.goto(`/datasets/${ds.id}/gallery`)
+  await page.getByPlaceholder('Search filename or caption…').fill('oldquery')
+  await page.waitForTimeout(PERSIST_DEBOUNCE_MS * 3)
+
+  await page.goto(`/datasets/${ds.id}/gallery?filter=${lowRes}`)
+  await expect(page.getByTestId('link-filter')).toBeVisible()
+  await page.getByRole('button', { name: 'Clear all filters' }).click()
+  await page.getByPlaceholder('Search filename or caption…').fill('newquery')
+  await page.waitForTimeout(PERSIST_DEBOUNCE_MS * 3)
+
+  await page.goto(`/datasets/${ds.id}/gallery?filter=${shortCap}`)
+  await expect(page.getByTestId('link-filter')).toContainText('Short captions')
+  await page.getByTestId('restore-previous-filters').click()
+  await expect(page.getByPlaceholder('Search filename or caption…')).toHaveValue('newquery')
+})
+
+// If the user clears a link and leaves no filters active before opening the next link,
+// the older saved snapshot is kept so nothing is lost.
+test('clearing a link with no new filters keeps the older saved filters', async ({ page, request }) => {
+  test.setTimeout(30_000 + PERSIST_DEBOUNCE_MS * 10)
+  const ds = await createDatasetViaApi(request, `back-keep-save-${Date.now()}`)
+  await uploadViaApi(request, ds.id, 'one.png')
+
+  const lowRes = encodeFilterLinkParam('Low resolution', { short_side_max: 512 })
+  const shortCap = encodeFilterLinkParam('Short captions', { caption_tokens_max: 5 })
+
+  await page.goto(`/datasets/${ds.id}/gallery`)
+  await page.getByPlaceholder('Search filename or caption…').fill('oldquery')
+  await page.waitForTimeout(PERSIST_DEBOUNCE_MS * 3)
+
+  await page.goto(`/datasets/${ds.id}/gallery?filter=${lowRes}`)
+  await expect(page.getByTestId('link-filter')).toBeVisible()
+  await page.getByRole('button', { name: 'Clear all filters' }).click()
+  await page.waitForTimeout(PERSIST_DEBOUNCE_MS * 3)
+
+  await page.goto(`/datasets/${ds.id}/gallery?filter=${shortCap}`)
+  await expect(page.getByTestId('link-filter')).toContainText('Short captions')
+  await page.getByTestId('restore-previous-filters').click()
+  await expect(page.getByPlaceholder('Search filename or caption…')).toHaveValue('oldquery')
+})
+
+// Narrowing a link's view (adding filters while the link is still active) does not turn
+// it into the user's own view — a second link still keeps the original saved filters.
+test('narrowing a link keeps the original saved filters across a second link', async ({ page, request }) => {
+  test.setTimeout(30_000 + PERSIST_DEBOUNCE_MS * 10)
+  const ds = await createDatasetViaApi(request, `back-narrow-guard-${Date.now()}`)
+  await uploadViaApi(request, ds.id, 'one.png')
+
+  const lowRes = encodeFilterLinkParam('Low resolution', { short_side_max: 512 })
+  const shortCap = encodeFilterLinkParam('Short captions', { caption_tokens_max: 5 })
+
+  await page.goto(`/datasets/${ds.id}/gallery`)
+  await page.getByPlaceholder('Search filename or caption…').fill('original')
+  await page.waitForTimeout(PERSIST_DEBOUNCE_MS * 3)
+
+  await page.goto(`/datasets/${ds.id}/gallery?filter=${lowRes}`)
+  await expect(page.getByTestId('link-filter')).toBeVisible()
+  await page.getByPlaceholder('Search filename or caption…').fill('narrowed')
+  await page.waitForTimeout(PERSIST_DEBOUNCE_MS * 3)
+
+  await page.goto(`/datasets/${ds.id}/gallery?filter=${shortCap}`)
+  await expect(page.getByTestId('link-filter')).toContainText('Short captions')
+  await page.getByTestId('restore-previous-filters').click()
+  await expect(page.getByPlaceholder('Search filename or caption…')).toHaveValue('original')
+})
+
+// Restoring a saved Custom order view after reloading must not trigger the custom-order
+// initializer against the outgoing link's images still sitting in `imagesRef`.
+test('Back to my filters into Custom order writes no sort_order to the link images', async ({ page, request }) => {
+  test.setTimeout(60_000)
+  const ds = await createDatasetViaApi(request, `back-custom-order-${Date.now()}`)
+  for (const n of ['a1.png', 'a2.png']) await uploadViaApi(request, ds.id, n, 'alpha')
+  const rootName = await uploadViaApi(request, ds.id, 'root.png')
+  const list = async () =>
+    (await (await request.get('/api/v1/images/', { params: { dataset_id: ds.id, limit: '50' } })).json()) as
+      { id: string; filename: string; sort_order: number | null }[]
+  const root = async () => (await list()).find((i) => i.filename === rootName)!
+  await request.put(`/api/v1/captions/image/${(await root()).id}`, { data: { caption_text: 'fox' } })
+
+  await page.goto(`/datasets/${ds.id}/gallery`)
+  await page.getByTitle('alpha', { exact: true }).click()
+  await expect(page.getByTestId('gallery-tile')).toHaveCount(2)
+  await page.getByLabel('Sort').selectOption({ label: 'Custom order' })
+  await page.waitForTimeout(PERSIST_DEBOUNCE_MS * 3)
+
+  await page.goto(`/datasets/${ds.id}/gallery?filter=${encodeFilterLinkParam('Captioned', { captioned: true })}`)
+  await expect(page.getByTestId('gallery-tile')).toHaveCount(1)
+  await page.getByLabel('Sort').selectOption({ label: 'Name A-Z' })
+  await page.waitForTimeout(PERSIST_DEBOUNCE_MS * 3)
+
+  // Reload clears the cached folder query so the link's list stays on screen until the
+  // restored folder's fetch lands.
+  await page.reload()
+  await expect(page.getByTestId('gallery-tile')).toHaveCount(1)
+  await page.getByTestId('restore-previous-filters').click()
+  await expect(page.getByTestId('gallery-tile')).toHaveCount(2)
+  await page.waitForTimeout(PERSIST_DEBOUNCE_MS * 3)
+  expect((await root()).sort_order).toBeNull()
+})
+
+// Moving the saved subfolder to another dataset drops it from `previousFilters` (and
+// hides the button when that folder was the only saved filter).
+test('moving the saved subfolder to another dataset drops it from Back to my filters', async ({ page, request }) => {
+  test.setTimeout(60_000)
+  const stamp = Date.now()
+  const ds = await createDatasetViaApi(request, `back-move-ds-${stamp}`)
+  await createDatasetViaApi(request, `back-move-target-${stamp}`)
+  await uploadViaApi(request, ds.id, 'a1.png', 'alpha')
+  await uploadViaApi(request, ds.id, 'root.png')
+
+  await page.goto(`/datasets/${ds.id}/gallery`)
+  await page.getByTitle('alpha', { exact: true }).click()
+  await expect(page.getByTestId('gallery-tile')).toHaveCount(1)
+  await page.waitForTimeout(PERSIST_DEBOUNCE_MS * 3)
+
+  const lowRes = encodeFilterLinkParam('Low resolution', { short_side_max: 512 })
+  await page.goto(`/datasets/${ds.id}/gallery?filter=${lowRes}`)
+  await expect(page.getByTestId('gallery-tile')).toHaveCount(2)
+
+  await page.getByTitle('alpha', { exact: true }).click({ button: 'right' })
+  await page.getByText('Move to another dataset…').click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('button', { name: `back-move-target-${stamp}` }).click()
+  await dialog.getByRole('button', { name: /^Move/ }).click()
+  await expect(page.getByTestId('gallery-tile')).toHaveCount(1)
+  await expect(page.getByTestId('restore-previous-filters')).toHaveCount(0)
+})

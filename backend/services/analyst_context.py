@@ -698,6 +698,14 @@ def _format_past_action(
             exposed_model_text = True
         else:
             arg_part = " (word not shared)"
+    elif a.action == "move_to_folder" and a.arg is not None:
+        if privacy.get("file_names") and not parent_withheld:
+            shown = "/" if a.arg == "" else _clean(a.arg, 64)
+            arg_part = f' "{shown}"'
+            used.add("file_names")
+            exposed_model_text = True
+        else:
+            arg_part = " (folder not shared)"
     elif a.action == "look_for" and a.arg:
         if parent_withheld:
             arg_part = " (phrase not shared)"
@@ -738,6 +746,11 @@ def _format_past_action(
                     where = f"to {shown}"
                     used.add("file_names")
                 detail_parts.append(f"moved {_n_word(int(moved), 'image')} {where}")
+        elif a.action == "move_to_folder":
+            if r.get("moved") is not None:
+                detail_parts.append(f"moved {_n_word(int(r['moved']), 'image')}")
+            if status == "undone" and r.get("undo_restored") is not None:
+                detail_parts.append(f"moved {_n_word(int(r['undo_restored']), 'image')} back")
         elif a.action == "delete_duplicate_copies":
             deleted = r.get("deleted")
             groups = r.get("groups")

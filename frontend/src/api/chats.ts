@@ -137,7 +137,7 @@ export interface Action {
   scope_kind: "finding" | "filter" | "images" | "all" | "content_groups";
   finding_id: string | null;
   scope_refs: { filter?: number; images?: number[]; ops?: Record<string, unknown>[] } | null;
-  /** A label action's label name; a caption edit's text to find, or tag to merge. */
+  /** A label action's label name, a folder path (`""` for root), or a caption edit's text to find / tag to merge. */
   arg: string | null;
   /** A caption edit's replacement (`""` deletes), or the tag to keep (batch E). */
   arg2: string | null;
@@ -146,7 +146,7 @@ export interface Action {
   /** False for an action that changes no image (look_for, update_content_groups). */
   changes_images: boolean;
   /** What the card refreshes after an action with no job runs or is undone. */
-  invalidates: "labels" | "captions" | "content_groups" | null;
+  invalidates: "labels" | "captions" | "subfolders" | "content_groups" | null;
   /** The heading at the count the reply proposed; a pending card's preview has the
    *  count as it is now. */
   title: string;

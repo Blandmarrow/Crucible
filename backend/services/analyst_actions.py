@@ -219,8 +219,9 @@ class Action:
     - `arg_hint`: the prompt's sentence on how to write its arguments, with `{scope}` for
       an example scope; `fold_args`: whether two lines whose arguments differ only in
       case are one card (label names match whatever their case; caption text does not).
-    - `invalidates`: what the card refreshes after Confirm and Undo with no job ("labels"
-      or "captions"); "captions" also refreshes the dataset's stats after the commit.
+    - `invalidates`: what the card refreshes after Confirm and Undo with no job
+      ("labels", "captions", "subfolders", or "content_groups"); "captions" and
+      "subfolders" also refresh the dataset's stats (`refresh_stats`) after the commit.
     """
     name: str
     findings: frozenset[str]
@@ -702,6 +703,280 @@ async def _rejects_execute(
         "moved": moved, "folders": sorted(by_target),
         "summary": f"Moved {_plural(moved, 'image')} to {REJECTS_FOLDER}/ and flagged them.",
     })
+
+
+# --- move_to_folder (Decision 25 Step 11) -----------------------------------------------
+# Moves images to a virtual subfolder (or "/" for the top level) through
+# `image_move.move_to_subfolder(..., rename_on_move=False)`, inline at Confirm with no
+# snapshot and its own Undo in `chat_action_changes`. Requires `file_names` on, passes
+# the route's own `normalize_subfolder` guard, and refuses `rejects` destinations so
+# unflagged images are never filed under `rejects/` (use `move_to_rejects` for those).
+
+_FOLDER_HINT = ('Write the folder path in quotes before what it acts on, as '
+                'move_to_folder "curated/best" {scope} (use "/" for the top level).')
+
+
+def _normalize_folder_raw(raw: str) -> str | None:
+    """Validate and normalize a folder path from a model line using the route's own
+    `normalize_subfolder` guard. Returns None on blank/control chars, `..` segments, or
+    paths past `ChatAction.arg`'s 64-char width."""
+    from backend.utils import normalize_subfolder
+
+    if not raw.strip() or any(ord(ch) < 32 or ord(ch) == 127 for ch in raw):
+        return None
+    try:
+        clean = normalize_subfolder(raw)
+    except HTTPException:
+        return None
+    if len(clean) > 64:
+        return None
+    return clean
+
+
+def _is_rejects_folder_arg(raw: str) -> bool:
+    from backend.services.gate_flags import is_under_rejects
+
+    clean = _normalize_folder_raw(raw)
+    return clean is not None and is_under_rejects(clean)
+
+
+async def _clean_folder(db: AsyncSession, raw: str) -> str | None:
+    from backend.services.gate_flags import is_under_rejects
+
+    clean = _normalize_folder_raw(raw)
+    if clean is None or is_under_rejects(clean):
+        return None
+    return clean
+
+
+def _folder_where(target: str) -> str:
+    return f'"{target}/"' if target else "the top level"
+
+
+def _folder_title(s: Scope, n: int) -> str:
+    target = s.arg or ""
+    return f"Move {_plural(n)} to {_folder_where(target)}"
+
+
+async def _folder_exists(db: AsyncSession, dataset_id: str, target: str) -> bool:
+    if not target:
+        return True
+    from backend.models import Dataset
+
+    ds = await db.get(Dataset, dataset_id)
+    if ds is not None and target in (ds.declared_subfolders or []):
+        return True
+    found = await db.scalar(
+        select(Image.id).where(Image.dataset_id == dataset_id, Image.subfolder == target).limit(1)
+    )
+    return found is not None
+
+
+async def _folder_scope_data(db: AsyncSession, dataset_id: str, s: Scope) -> tuple[list[str], int, int]:
+    """Eligible image ids (excluding images already in `target`, case-sensitive), how
+    many were already there, and how many carry `gate_rejected` that will be cleared on
+    move out of `rejects/`. Cached on `s.cache` for one request."""
+    cached = s.cache.get("move_folder")
+    if cached is not None:
+        return cached
+    target = s.arg or ""
+    raw_ids = await _filter_ids(db, dataset_id, s)
+    if not raw_ids:
+        res = ([], 0, 0)
+    else:
+        from backend.services.gate_flags import is_under_rejects
+
+        clears_rejects = not is_under_rejects(target)
+        by_id: dict[str, tuple[str, bool]] = {}
+        # PK-only lookup (`raw_ids` are already limited to `dataset_id`); see `_rejects_scope_data`.
+        for chunk in chunked(raw_ids, 900):
+            rows = (await db.execute(
+                select(Image.id, Image.subfolder, Image.quality_flags).where(Image.id.in_(chunk))
+            )).all()
+            for img_id, sub, qflags in rows:
+                by_id[img_id] = (sub or "", bool((qflags or {}).get("gate_rejected")))
+        kept: list[str] = []
+        rejects_leaving = 0
+        for img_id in raw_ids:
+            info = by_id.get(img_id)
+            if info is None or info[0] == target:
+                continue
+            kept.append(img_id)
+            if clears_rejects and info[1]:
+                rejects_leaving += 1
+        res = (kept, len(raw_ids) - len(kept), rejects_leaving)
+    s.cache["move_folder"] = res
+    return res
+
+
+async def _folder_ids(db: AsyncSession, dataset_id: str, s: Scope) -> list[str]:
+    return (await _folder_scope_data(db, dataset_id, s))[0]
+
+
+async def _folder_count(db: AsyncSession, dataset_id: str, s: Scope) -> int:
+    return len(await _folder_ids(db, dataset_id, s))
+
+
+async def _folder_detail(db: AsyncSession, dataset_id: str, s: Scope) -> dict:
+    target = s.arg or ""
+    ids, already, rejects_leaving = await _folder_scope_data(db, dataset_id, s)
+    notes = await _scope_note(db, dataset_id, s)
+    if target and not await _folder_exists(db, dataset_id, target):
+        notes.append(f'Creates the new folder "{target}/".')
+    if already:
+        notes.append(
+            f"{_plural(already)} already in {_folder_where(target)} "
+            f"{'is' if already == 1 else 'are'} left as {'it is' if already == 1 else 'they are'}."
+        )
+    if rejects_leaving:
+        notes.append(
+            f"{_plural(rejects_leaving)} from {REJECTS_FOLDER}/ will have "
+            f"{'its' if rejects_leaving == 1 else 'their'} reject flag cleared when moved out."
+        )
+    notes.append("Moves them in the gallery only; no file is moved or renamed on disk.")
+    return {
+        "subfolder": target,
+        "ids_key": _ids_key(ids),
+        "rejects_leaving": rejects_leaving,
+        "notes": notes,
+    }
+
+
+async def _folder_execute(
+    db: AsyncSession, dataset_id: str, s: Scope, ids: list[str], choice: dict, *,
+    action_id: int, confirmed: dict,
+) -> Outcome:
+    """Move `ids` to `s.arg` through `image_move.move_to_subfolder(..., rename_on_move=False,
+    commit=False)` and record each image's old folder (plus any cleared reject flags) in
+    `chat_action_changes`. `_run_inline` commits claim, move, changes and outcome together."""
+    from backend.services.gate_flags import is_under_rejects
+    from backend.services.image_move import move_to_subfolder
+    from backend.utils import normalize_subfolder
+
+    target = normalize_subfolder(s.arg or "")
+    if is_under_rejects(target):
+        return Outcome("failed", error=f"Use move_to_rejects to file images under {REJECTS_FOLDER}/. Nothing was moved.")
+    loaded: dict[str, Image] = {}
+    for chunk in chunked(ids, 900):
+        rows = (await db.execute(select(Image).where(Image.id.in_(chunk)))).scalars().all()
+        for img in rows:
+            if img.dataset_id == dataset_id:
+                loaded[img.id] = img
+    to_move = [loaded[i] for i in ids if i in loaded and (loaded[i].subfolder or "") != target]
+    if not to_move:
+        return Outcome("failed", error="No images needed moving any more. Nothing was done.")
+    moved_ids = [img.id for img in to_move]
+    rejects_leaving = sum(1 for img in to_move if bool((img.quality_flags or {}).get("gate_rejected")))
+    if (
+        target != confirmed.get("subfolder")
+        or _ids_key(moved_ids) != confirmed.get("ids_key")
+        or rejects_leaving != confirmed.get("rejects_leaving")
+    ):
+        return _changed("moved")
+    changes: list[ChatActionChange] = []
+    for img in to_move:
+        changes.append(ChatActionChange(
+            action_id=action_id, kind="subfolder", image_id=img.id,
+            before=(img.subfolder or ""), after_hash=target,
+        ))
+        qflags = img.quality_flags or {}
+        if qflags.get("gate_rejected"):
+            changes.append(ChatActionChange(
+                action_id=action_id, kind="gate_flags", image_id=img.id,
+                before=json.dumps({
+                    "gate_rejected": True,
+                    "gate_reasons": list(qflags.get("gate_reasons") or []),
+                }),
+            ))
+    res = await move_to_subfolder(
+        db, moved_ids, target, rename_on_move=False, commit=False, clear_gate_flags=True,
+    )
+    return Outcome(
+        "done",
+        result={
+            "moved": res["moved"],
+            "subfolder": target,
+            "summary": f"Moved {_plural(res['moved'])} to {_folder_where(target)}.",
+        },
+        changes=changes,
+    )
+
+
+async def _folder_undo(db: AsyncSession, chat: Chat, a: ChatAction) -> dict:
+    """Move back only images that are still in the folder this action moved them to; an
+    image moved again since by the user is left where it is and counted. Restores cleared
+    `gate_rejected`/`gate_reasons` flags when returning an image back under `rejects/`."""
+    from backend.services.gate_flags import clear_gate_flags_outside_rejects, is_under_rejects
+    from backend.services.image_move import move_to_subfolder
+
+    rows = (await db.execute(select(ChatActionChange).where(ChatActionChange.action_id == a.id))).scalars().all()
+    sub_rows = [r for r in rows if r.kind == "subfolder" and r.image_id]
+    gate_rows = {r.image_id: r.before for r in rows if r.kind == "gate_flags" and r.image_id and r.before}
+    if not sub_rows:
+        return {"undo_summary": "There was nothing to take back.",
+                "undo_restored": 0, "undo_moved_since": 0, "undo_gone": 0}
+    fallback_after = (a.result or {}).get("subfolder") or ""
+    by_id = {
+        r.image_id: (r.before or "", r.after_hash if r.after_hash is not None else fallback_after)
+        for r in sub_rows
+    }
+    images: list[Image] = []
+    for chunk in chunked(list(by_id), 900):
+        chunk_rows = (await db.execute(select(Image).where(Image.id.in_(chunk)))).scalars().all()
+        images.extend(img for img in chunk_rows if img.dataset_id == chat.dataset_id)
+    by_old: dict[str, list[str]] = {}
+    restored_imgs: list[tuple[Image, str]] = []
+    moved_since = 0
+    for img in images:
+        old_sub, expected_after = by_id[img.id]
+        if (img.subfolder or "") != expected_after:
+            moved_since += 1
+            continue
+        by_old.setdefault(old_sub, []).append(img.id)
+        restored_imgs.append((img, old_sub))
+    gone = len(by_id) - len(images)
+
+    # Restore saved reject flags before staging subfolder UPDATEs so ORM flush never
+    # races with `move_to_subfolder`'s bulk `sa_update`, then clear any flags outside
+    # `rejects/` once at the end.
+    restored_flags = False
+    for img, old_sub in restored_imgs:
+        raw_gate = gate_rows.get(img.id)
+        if raw_gate and is_under_rejects(old_sub):
+            saved = json.loads(raw_gate)
+            flags = dict(img.quality_flags or {})
+            flags["gate_rejected"] = True
+            if saved.get("gate_reasons"):
+                flags["gate_reasons"] = list(saved["gate_reasons"])
+            img.quality_flags = flags
+            restored_flags = True
+    if restored_flags:
+        await db.flush()
+    for old_sub, group_ids in sorted(by_old.items()):
+        await move_to_subfolder(
+            db, group_ids, old_sub, rename_on_move=False, commit=False, clear_gate_flags=False,
+        )
+    if by_old:
+        await clear_gate_flags_outside_rejects(db, chat.dataset_id)
+
+    restored = len(restored_imgs)
+    if restored:
+        noun = "its previous folder" if restored == 1 else "their previous folders"
+        summary = f"Moved {_plural(restored)} back to {noun}"
+    else:
+        summary = "Nothing was moved back"
+    if moved_since:
+        summary += (f"; {moved_since} {'was' if moved_since == 1 else 'were'} moved since and left "
+                    f"where {'it is' if moved_since == 1 else 'they are'}")
+    if gone:
+        summary += f"; {_plural(gone)} {'is' if gone == 1 else 'are'} gone"
+    summary += "."
+    return {
+        "undo_summary": summary,
+        "undo_restored": restored,
+        "undo_moved_since": moved_since,
+        "undo_gone": gone,
+    }
 
 
 # --- delete_duplicate_copies -----------------------------------------------------------
@@ -1709,6 +1984,27 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
         finding_sample_from_filter=True,
     ),
     Action(
+        name="move_to_folder",
+        findings=frozenset(),
+        prompt="move images to a subfolder in this dataset (creating it if needed; moves them in the gallery "
+               "only without renaming files; to reject images, use move_to_rejects). The user can undo it "
+               "from the card",
+        title=_folder_title,
+        execute=_folder_execute,
+        detail=_folder_detail,
+        scope_count=_folder_count,
+        scope_ids=_folder_ids,
+        scopes=frozenset({"finding", "filter", "images", "all"}),
+        clean_arg=_clean_folder,
+        needs=frozenset({"file_names"}),
+        inline=True,
+        snapshot="never",
+        undo=_folder_undo,
+        arg_hint=_FOLDER_HINT,
+        fold_args=False,
+        invalidates="subfolders",
+    ),
+    Action(
         name="delete_duplicate_copies",
         findings=frozenset({"duplicates"}),
         prompt="delete duplicates, keeping one image per group (the user picks the best-scored or the first); "
@@ -2316,7 +2612,16 @@ async def store(db: AsyncSession, msg: ChatMessage, dataset_id: str) -> None:
                 continue
             arg = await action.clean_arg(db, p.arg)
             if arg is None:
-                reason = "label does not exist" if p.action == "remove_label" else f"invalid argument for {p.action}"
+                if p.action == "remove_label":
+                    reason = "label does not exist"
+                elif p.action == "move_to_folder":
+                    reason = (
+                        f"use move_to_rejects to file images under {REJECTS_FOLDER}/"
+                        if _is_rejects_folder_arg(p.arg)
+                        else "invalid folder path for move_to_folder"
+                    )
+                else:
+                    reason = f"invalid argument for {p.action}"
                 _drop(p.action, reason)
                 continue
         elif p.arg:
@@ -2334,11 +2639,11 @@ async def store(db: AsyncSession, msg: ChatMessage, dataset_id: str) -> None:
             else:
                 _drop(p.action, "scope could not be resolved")
             continue
-        # Label names match whatever their case, so the name does too; caption text does
-        # not (`fold_args`).
+        # Label names match whatever their case, so the name does too; caption text and
+        # subfolder paths do not (`fold_args`).
         fold = (lambda t: t.casefold()) if action.fold_args else (lambda t: t)
         key = (p.action, scope.kind, scope.finding_id, json.dumps(scope.refs, sort_keys=True),
-               fold(arg) if arg else None, fold(arg2) if arg2 is not None else None)
+               fold(arg) if arg is not None else None, fold(arg2) if arg2 is not None else None)
         if key in stored:
             continue
         stored.add(key)
@@ -2857,11 +3162,12 @@ async def _run_inline(db: AsyncSession, chat: Chat, a: ChatAction, action: Actio
 
 
 async def _after_inline(db: AsyncSession, chat: Chat, action: Action) -> None:
-    """After an inline action's or its Undo's commit: a caption edit moves the dataset's
-    caption stats, so they are refreshed, as the Bulk Edit route does. `refresh_stats`
-    commits on its own, and the edit is already committed, so a failure here is logged
-    and never changes the outcome (CLAUDE.md, nothing fallible before the commit)."""
-    if action.invalidates != "captions":
+    """After an inline action's or its Undo's commit: a caption edit moves caption stats
+    and a subfolder move changes subfolder/reject-flag stats (via `Dataset.updated_at`),
+    so refresh them. `refresh_stats` commits on its own, and the edit is already
+    committed, so a failure here is logged and never changes the outcome (CLAUDE.md,
+    nothing fallible before the commit)."""
+    if action.invalidates not in ("captions", "subfolders"):
         return
     from backend.services.dataset_service import refresh_stats
 

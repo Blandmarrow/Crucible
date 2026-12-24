@@ -9,7 +9,12 @@ import { jobsApi } from "../../api/jobs";
 import { lookForApi, lookForKeys } from "../../api/lookFor";
 import { versioningApi } from "../../api/versioning";
 import { TERMINAL_JOB_STATUSES } from "../../constants/jobs";
-import { invalidateCaptionScope, invalidateContentGroupChatQueries, invalidateLabelScope } from "../../constants/queryKeys";
+import {
+  invalidateCaptionScope,
+  invalidateContentGroupChatQueries,
+  invalidateDatasetContentScope,
+  invalidateLabelScope,
+} from "../../constants/queryKeys";
 import { useOpenBeside } from "../../hooks/useOpenBeside";
 import { useJobStore } from "../../store/jobStore";
 import { apiErrorDetail } from "../../utils/apiError";
@@ -87,6 +92,12 @@ function ActionCard({ chatId, datasetId, action: a, onShowImages, onEditContentG
   const inlineChanged = () => {
     if (a.invalidates === "labels") invalidateLabelScope(qc);
     if (a.invalidates === "captions") invalidateCaptionScope(qc, datasetId);
+    if (a.invalidates === "subfolders") {
+      invalidateDatasetContentScope(qc, datasetId);
+      qc.invalidateQueries({ queryKey: ["image"] });
+      qc.invalidateQueries({ queryKey: ["export-preview"] });
+      qc.invalidateQueries({ queryKey: ["chat-preview"] });
+    }
     if (a.invalidates === "content_groups") {
       qc.invalidateQueries({ queryKey: contentGroupKeys.summary(datasetId) });
       qc.invalidateQueries({ queryKey: ["images", datasetId] });

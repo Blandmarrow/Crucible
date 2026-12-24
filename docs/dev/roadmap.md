@@ -32,18 +32,19 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-24, Step 10 ready)
+## Next session (updated 2026-12-24, Step 11 ready)
 
 1. **Build decision 25's analyst loop and image-sets plan** ([decision 25](decisions/25-analyst-tool-limits-and-near-duplicates.md);
    plan: [analyst-loop-plan/README.md](analyst-loop-plan/README.md)), 19 steps, about one
-   session and one PR each. Steps 0–10 are done (Step 9 merged in PR #300; Step 10 on
-   `feat/analyst-step-10-scoped-actions` split `action-kinds.md` → `action-image-jobs.md` and
-   extended `score`, `move_to_rejects`, and `check_captions` to `filter` / fixed-set /
-   `images` scopes — plus `all` for `score` and `check_captions` — with `score`'s 6-check
-   card picker and conditional `aesthetic_model`, and `move_to_rejects`' `analyst_rejected`
-   reason; remember the Step 5 gallery `search` filename note in the next release notes).
-   **Next is step 11** (branching from `main` once Step 10 merges): `move_to_folder` through
-   `image_move.move_to_subfolder` with Undo in `chat_action_changes` (needs `file_names` on).
+   session and one PR each. Steps 0–11 are done (Step 10 merged in PR #301; Step 11 on
+   `feat/analyst-step-11-move-to-folder` added inline `move_to_folder` through
+   `image_move.move_to_subfolder`, gated on `file_names` and route-matching
+   `normalize_subfolder` guards, blocking `rejects/` destinations in favor of
+   `move_to_rejects`, with `chat_action_changes` Undo that leaves manually moved images
+   untouched and restores cleared reject flags when undoing moves out of `rejects/`;
+   remember the Step 5 gallery `search` filename note in the next release notes).
+   **Next is step 12** (branching from `main` once Step 11 merges): `recaption` with a
+   multi-line prompt and model picker on the card, 5-image trial first, and snapshot prompt.
 2. **Split `docs/dev/gallery/drag-drop.md`, `docs/dev/analyst/chat.md`,
    `docs/dev/analyst/trial-runs.md`, `docs/dev/analyst/tool-catalog.md`, or
    `docs/analyst-context.md` first** when next appending to any of them (`pending-splits.md`).

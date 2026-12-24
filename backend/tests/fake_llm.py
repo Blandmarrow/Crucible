@@ -421,6 +421,19 @@ def _filter_actions_tool(body: dict) -> Reply:
     )
 
 
+def _folder_action_tool(body: dict) -> Reply:
+    """Decision 25 Step 11 E2E helper: round 0 counts uncaptioned images into `[[filter:N]]`;
+    round 1 proposes `move_to_folder "curated/picks" filter:N`."""
+    offered = {(t.get("function") or {}).get("name") for t in body.get("tools") or [] if isinstance(t, dict)}
+    if "count_images" not in offered:
+        return Reply(text="[[fake:folder-action]] needs count_images.")
+    return Reply(
+        text="",
+        tool_calls=[ToolCall("count_images", json.dumps({"filter": {"captioned": False}}))],
+        finish_reason="tool_calls",
+    )
+
+
 # The tool-call probe's tool (`services/tool_probe.py`) and how its prompt names the word.
 PROBE_TOOL = "crucible_echo"
 _PROBE_WORD_RE = re.compile(r"with the word '([^']*)'")
@@ -474,6 +487,7 @@ PRESETS: dict[str, Callable[[dict], Reply]] = {
     "narrow-filter": _narrow_filter_tool,
     "make-set": _make_set_tool,
     "filter-actions": _filter_actions_tool,
+    "folder-action": _folder_action_tool,
     "no-usage": lambda _b: Reply(usage=False),
     "cached": lambda _b: Reply(text=FAKE_REPLY, cached_tokens=12),
     "slow": lambda _b: Reply(text=FAKE_REPLY + " It arrives slowly, a few characters at a time.",
@@ -746,6 +760,19 @@ class FakeLLM:
                             f"score filter:{n_f}\n"
                             f"check_captions filter:{n_f}\n"
                             f"move_to_rejects filter:{n_f}\n"
+                            "```\n"
+                        )
+                    )
+            if "[[fake:folder-action]]" in _text_of((last_user or {}).get("content")):
+                joined = "\n".join(answers)
+                m_ff = re.search(r"\[\[filter:(\d+)\]\]", joined)
+                if m_ff:
+                    n_f = m_ff.group(1)
+                    return Reply(
+                        text=(
+                            f"I counted those images in [[filter:{n_f}]]. Confirm below to file them.\n\n"
+                            "```crucible-actions\n"
+                            f'move_to_folder "curated/picks" filter:{n_f}\n'
                             "```\n"
                         )
                     )

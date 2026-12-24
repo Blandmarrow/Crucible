@@ -167,13 +167,14 @@ what this chat gave out ([refs.md](refs.md)).
   filter or fixed image set, images, or `all` (Decision 25 Step 10); `move_to_rejects` takes
   its flag findings, a filter/set, or images (deliberately not `all`), and `upscale` takes
   `low_resolution`, a filter/set, or images; `delete_duplicate_copies` and
-  `caption_uncaptioned` stay finding-only. Label actions and caption edits take any finding,
-  a filter/set, images, or `all`. `look_for` takes a filter/set, images, or `all`, and no
-  finding (batch G's ruling 17). `update_content_groups` uses its own `content_groups` scope
-  (`scope_refs={"ops": [...]}`) parsed from `crucible-content-groups` blocks
-  ([content-group-actions.md](content-group-actions.md)). An action may set `preview_filter`
-  to narrow "Show images" on a filter/`all` card to its eligible subset (`in_rejects: False`
-  for `move_to_rejects`, `caption_match: "needs_check"` for `check_captions`).
+  `caption_uncaptioned` stay finding-only. `move_to_folder`, label actions, and caption edits
+  take any finding, a filter/set, images, or `all`. `look_for` takes a filter/set, images, or
+  `all`, and no finding (batch G's ruling 17). `update_content_groups` uses its own
+  `content_groups` scope (`scope_refs={"ops": [...]}`) parsed from `crucible-content-groups`
+  blocks ([content-group-actions.md](content-group-actions.md)). An action may set
+  `preview_filter` to narrow "Show images" on a filter/`all` card to its eligible subset
+  (`in_rejects: False` for `move_to_rejects`, `caption_match: "needs_check"` for
+  `check_captions`).
 
 ## The registry
 
@@ -201,10 +202,10 @@ words for the prompt, its card title, and six functions: `scope_count` and `scop
   without one drops a line that has one; **`clean_args`** does both of an action that takes
   two (batch E), and an action without it drops a line with a second. **`arg_hint`** is the
   prompt's sentence on writing them; **`fold_args`** says whether two lines whose arguments
-  differ only in case are one card (label names, yes; caption text, no). **`needs`** names
-  privacy categories that must be on for the prompt to offer the action: a label name is a
-  tag, so the label actions need Tags, and the caption edits Captions or Tags
-  (`offered(privacy)`).
+  differ only in case are one card (label names, yes; caption text and folder paths, no).
+  **`needs`** names privacy categories that must be on for the prompt to offer the action: a
+  label name is a tag, so the label actions need Tags, the caption edits need Captions or
+  Tags, and `move_to_folder` needs File names (`offered(privacy)`).
 - **`inline`**, **`invalidates`** and **`undo`** (in-request execution, sidecar writes and
   rollback, and `chat_action_changes`-backed Undo) live in
   [action-lifecycle.md](action-lifecycle.md) § Inline execution and Undo.

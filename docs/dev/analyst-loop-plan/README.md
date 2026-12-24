@@ -635,7 +635,7 @@ skipped-counts notes and `options_key` + `scope_key` guards); added
 `frontend/e2e/chat-scoped-actions.spec.ts` while leaving Health finding cards unchanged. Next
 is Step 11 (`move_to_folder`).
 
-### [ ] Step 11 — `move_to_folder`
+### [x] Step 11 — `move_to_folder`
 
 Through `image_move.move_to_subfolder`, on any filter, images or set, with its own Undo that
 keeps each image's old folder in `chat_action_changes`. It needs File names on.
@@ -643,6 +643,24 @@ keeps each image's old folder in `chat_action_changes`. It needs File names on.
 **Safeguard:** a folder name from the model passes the same guards as the route's own.
 
 **Done when** a move, its Undo, and an Undo after the user moved one image again all pass.
+
+*Completed 2026-12-24* on `feat/analyst-step-11-move-to-folder`: added inline
+`move_to_folder` action (`scopes = {"finding", "filter", "images", "all"}`,
+`needs = {"file_names"}`, `fold_args = False`, `snapshot = "never"`,
+`invalidates = "subfolders"`) calling `image_move.move_to_subfolder(..., rename_on_move=False,
+commit=False, clear_gate_flags=True)` with `_clean_folder` validating via
+`utils.normalize_subfolder` (normalizing `"/"` to top level `""`, rejecting `..`,
+whitespace-only, control chars, >64 chars, and `rejects` destinations with privacy-safe drop
+reason `"use move_to_rejects to file images under rejects/"`), PK-only `_folder_scope_data`
+excluding images already in the target folder (case-sensitive) and pinning `subfolder`,
+`ids_key`, `rejects_leaving`, and `scope_key`, atomic `chat_action_changes` rows
+(`kind="subfolder"` + `kind="gate_flags"` when leaving `rejects/`), `_folder_undo` restoring
+only images still in the target folder (leaving manually moved images untouched, counting
+moved-since and gone images, and restoring cleared `gate_rejected`/`gate_reasons` when
+returning under `rejects/`), `_after_inline` `refresh_stats` + `ActionList.tsx`
+`"subfolders"` invalidation, `_format_past_action` `file_names` + withholding gating,
+`backend/tests/test_chat_folder_action.py`, `[[fake:folder-action]]`, and
+`frontend/e2e/chat-folder-action.spec.ts`. Next is Step 12 (`recaption`).
 
 ### [ ] Step 12 — `recaption`
 

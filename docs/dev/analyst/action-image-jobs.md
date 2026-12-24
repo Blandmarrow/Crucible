@@ -1,9 +1,9 @@
 # Image and file action kinds
 
-**Status: living.** What four of the analyst's image- and file-level actions do (M12 phase 4
-and follow-up batch D3): `score`, `move_to_rejects`, `delete_duplicate_copies`, and
-`upscale` — the scopes and findings each takes, its choices, its refusals and warnings, what
-`execute` calls, and how its status follows the counts. Split from
+**Status: living.** What five of the analyst's image- and file-level actions do (M12 phase 4,
+follow-up batch D3, and Decision 25 Step 11): `score`, `move_to_rejects`, `move_to_folder`,
+`delete_duplicate_copies`, and `upscale` — the scopes and findings each takes, its choices,
+its refusals and warnings, what `execute` calls, and how its status follows the counts. Split from
 [action-kinds.md](action-kinds.md) (which covers the LLM-provider caption/check jobs, labels,
 and pointers to `look_for` and `update_content_groups`). The shared action machinery is in
 [actions.md](actions.md), preview/confirm/undo/snapshots in
@@ -72,6 +72,42 @@ label, so no file moves and the action cannot end `partial`. `detail.folders` na
 they go, with counts; `_rejects_execute` compares `folders` and `ids_key` only (ignoring
 `notes`, which hold label/filter descriptions, and `scope_key`, which `_attempt` already
 verified).
+
+## `move_to_folder`
+
+Decision 25 Step 11. Moves images into a virtual subfolder (or `/` for the top level, `""`)
+through `image_move.move_to_subfolder(..., rename_on_move=False, commit=False, clear_gate_flags=True)`,
+on any finding, numbered filter or fixed image set, numbered images, or `all`
+(`scopes = {"finding", "filter", "images", "all"}`, `findings = frozenset()`), with the folder
+path in quotes before the scope (`move_to_folder "curated/best" filter:3`). Offered only while
+the chat's `file_names` privacy category is on (`needs = {"file_names"}`), and `_format_past_action`
+in `analyst_context.py` gates the folder argument on `file_names` (and parent-reply withholding).
+
+- **Route-matching guards and `rejects` separation.** `_clean_folder` validates through
+  `utils.normalize_subfolder` (rejecting `..` segments, converting `\` to `/`, stripping
+  slashes and whitespace per segment, and normalizing `/` to `""`), rejects whitespace-only
+  inputs, ASCII control characters, and paths over `ChatAction.arg`'s 64-character column
+  width, and drops destinations inside `rejects/` (`is_under_rejects`) with the privacy-safe
+  drop reason `"use move_to_rejects to file images under rejects/"` so unflagged images are
+  never filed under `rejects/`. Subfolder names are case-sensitive (PM-034), so
+  `fold_args = False`.
+- **Excludes images already in the target folder.** `_folder_scope_data` loads current
+  `(subfolder, quality_flags)` via PK-only `Image.id.in_(chunk)` lookups, excludes images
+  whose `subfolder == target` (exact case), notes the skipped count (and whether `target` is
+  a new folder), and counts `rejects_leaving` (images carrying `gate_rejected` that will lose
+  their reject flag when moved out of `rejects/`). `detail` pins `subfolder`, `ids_key`, and
+  `rejects_leaving` alongside `scope_key`.
+- **Inline at Confirm with `chat_action_changes` Undo.** Runs with `inline = True`,
+  `snapshot = "never"`, and `invalidates = "subfolders"` (refreshing `Dataset.updated_at`
+  via `refresh_stats` in `_after_inline`, and invalidating dataset content, image detail,
+  export preview, and chat preview queries in `ActionList`). `_folder_execute` records one
+  `ChatActionChange(kind="subfolder", before=old_subfolder, after_hash=target)` per moved
+  image, plus a `kind="gate_flags"` change row for any image whose `gate_rejected` flag is
+  cleared by leaving `rejects/`. `_folder_undo` moves back only images still in `after_hash`
+  (leaving images moved manually since by the user where they are and counting them and any
+  deleted images in `undo_summary`), restores saved `gate_rejected`/`gate_reasons` before
+  staging subfolder updates for images returning under `rejects/`, and calls
+  `clear_gate_flags_outside_rejects` once at the end.
 
 ## `delete_duplicate_copies`
 
@@ -182,3 +218,14 @@ lookup plans in batch helpers, finding thumbnails past `SELECT_ALL_ID_CAP`, `pro
 (including no-tools wording), and `_past_actions_section` privacy for `move_to_rejects`.
 The e2e journey `frontend/e2e/chat-scoped-actions.spec.ts` drives all three actions on a
 `[[filter:N]]` against `[[fake:filter-actions]]`.
+
+`backend/tests/test_chat_folder_action.py` covers Decision 25 Step 11 (`move_to_folder`):
+`file_names` privacy gating (offering, prompt, dropped-action feedback, and past-action
+context including parent-reply withholding), route-matching subfolder normalization and
+unsafe/`rejects` rejection, case-sensitive dedup and already-in-folder exclusion, all scopes
+(filter, fixed `ChatImageSet`, `images:`, finding, `all`), Confirm + clean Undo across
+multiple source folders, Undo leaving manually moved images untouched while counting deleted
+images, moving out of `rejects/` clearing flags and Undo restoring them, busy-dataset and
+drift refusals, double Confirm/Undo races, and SQLite PK lookup plans. The e2e journey
+`frontend/e2e/chat-folder-action.spec.ts` runs `[[fake:folder-action]]`, confirms inline,
+manually moves one image, and verifies Undo leaves the manually moved image alone.

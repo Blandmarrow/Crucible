@@ -72,11 +72,12 @@ can undo this action from this card after it runs."). Once an undoable action is
 `partial` (`ActionOut.undoable`), the card offers **Undo**, and an `undone` card shows
 `undo_summary` (`action-undone`) beside what it did. Because inline actions run no job,
 Confirm and Undo invalidate directly by `ActionOut.invalidates`: `"labels"` calls
-`invalidateLabelScope`, `"captions"` calls `invalidateCaptionScope`, and `"content_groups"`
-invalidates `contentGroupKeys.summary(datasetId)` (prefix-matching `customConfig` and
-`summaryLite`), `["images", datasetId]`, and calls `invalidateContentGroupChatQueries`
-with `groupingChanged: true` (invalidating `["chat-action-preview"]`, `["chat-preview"]`,
-and `["chat"]`).
+`invalidateLabelScope`, `"captions"` calls `invalidateCaptionScope`, `"subfolders"` calls
+`invalidateDatasetContentScope` plus `["image"]`, `["export-preview"]`, and
+`["chat-preview"]`, and `"content_groups"` invalidates `contentGroupKeys.summary(datasetId)`
+(prefix-matching `customConfig` and `summaryLite`), `["images", datasetId]`, and calls
+`invalidateContentGroupChatQueries` with `groupingChanged: true` (invalidating
+`["chat-action-preview"]`, `["chat-preview"]`, and `["chat"]`).
 
 **Content-group cards and button wrap**: for `update_content_groups` (`pending`, `done`,
 `partial`, or `undone`), `ActionCard` renders **Edit groups…**

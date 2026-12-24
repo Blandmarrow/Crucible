@@ -50,6 +50,7 @@ function describeCall(name: string, raw: string): string {
     case "sample_captions": {
       const id = quoted(a.finding_id);
       if (id) return `Read captions for ${id}`;
+      if (typeof a.filter_number === "number") return "Read captions for a filter";
       return a.filter ? "Read captions matching a filter" : "Read sample captions";
     }
     case "count_images":
@@ -101,6 +102,42 @@ function describeCall(name: string, raw: string): string {
       return sim !== null
         ? `Searched for near-duplicates${across} (CLIP ≥ ${sim})`
         : `Searched for near-duplicates${across}`;
+    }
+    case "make_set": {
+      const bits: string[] = [];
+      const hasRankBy = Array.isArray(a.rank_by) && a.rank_by.length > 0;
+      const isRandom = a.random === true;
+      const takeStr =
+        typeof a.take === "number" && Number.isFinite(a.take)
+          ? `${a.take}`
+          : typeof a.take_percent === "number" && Number.isFinite(a.take_percent)
+            ? `${a.take_percent}%`
+            : null;
+      if (takeStr !== null) {
+        bits.push(isRandom ? `random ${takeStr}` : hasRankBy ? `top ${takeStr}` : `first ${takeStr}`);
+      } else if (isRandom) {
+        bits.push("random");
+      }
+      const perMap: Record<string, string> = {
+        folder: "folder",
+        video: "video",
+        label: "label",
+        content_group: "content group",
+      };
+      if (typeof a.per === "string" && Object.hasOwn(perMap, a.per)) {
+        bits.push(`per ${perMap[a.per]}`);
+      }
+      if (!isRandom && hasRankBy) {
+        const fields = (a.rank_by as unknown[])
+          .map((t) =>
+            t && typeof t === "object" && typeof (t as { field?: unknown }).field === "string"
+              ? (t as { field: string }).field.replace(/_score$/, "").replace(/_/g, " ")
+              : null,
+          )
+          .filter((f): f is string => f !== null);
+        if (fields.length) bits.push(`by ${fields.join(" & ")}`);
+      }
+      return bits.length ? `Built an image set (${bits.join(" ")})` : "Combined filters into an image set";
     }
     default:
       return `Called ${quoted(name) ?? "a tool"}`;

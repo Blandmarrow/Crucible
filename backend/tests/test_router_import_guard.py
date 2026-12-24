@@ -164,6 +164,7 @@ def test_router_import_guard_catches_seeded_imports_and_stale_allowlist():
 ISOLATED_MODULES = (
     "backend.services.image_filters",
     "backend.services.image_set_service",
+    "backend.services.make_set_service",
     "backend.routers.images",
     "backend.routers.labels",
     "backend.services.analyst_actions",

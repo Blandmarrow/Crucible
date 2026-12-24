@@ -275,3 +275,126 @@ test('analyst step 7: find_near_duplicates returns extras & all-members fixed se
     await request.delete(`/api/v1/providers/${providerId}`)
   }
 })
+
+function plantMakeSetScores(
+  db: string,
+  rows: { id: string; subfolder: string; aesthetic: number; blur: number; watermark?: boolean }[],
+) {
+  const py = `import json, sqlite3, sys
+c = sqlite3.connect(sys.argv[1])
+for r in json.loads(sys.argv[2]):
+    flags = json.dumps({'has_watermark': True}) if r.get('watermark') else '{}'
+    c.execute(
+        'update images set subfolder = ?, aesthetic_score = ?, aesthetic_model = ?, blur_score = ?, quality_flags = ? where id = ?',
+        (r['subfolder'], r['aesthetic'], 'laion', r['blur'], flags, r['id']),
+    )
+c.commit()`
+  const python = process.platform === 'win32' ? 'python' : 'python3'
+  execFileSync(python, ['-I', '-c', py, db, JSON.stringify(rows)])
+}
+
+test('analyst step 8: make_set combines filters with ranking and per-folder cap, opens in gallery, labels set, and shows gone on chat delete', async ({ page, request }) => {
+  const stamp = `${Date.now()}-${Math.floor(Math.random() * 1e4)}`
+  const name = `e2e-step8-${stamp}`
+  const providerId = await createFakeProvider(request, name)
+  try {
+    const ds = await createDatasetViaApi(request, name)
+    const specs = [
+      { file: 'sa01.png', subfolder: 'scene_a', aesthetic: 8.8, blur: 240, watermark: true },
+      { file: 'sa02.png', subfolder: 'scene_a', aesthetic: 8.2, blur: 200 },
+      { file: 'sa03.png', subfolder: 'scene_a', aesthetic: 7.6, blur: 170 },
+      { file: 'sa04.png', subfolder: 'scene_a', aesthetic: 7.1, blur: 130 },
+      { file: 'sb01.png', subfolder: 'scene_b', aesthetic: 8.5, blur: 90 },
+      { file: 'sb02.png', subfolder: 'scene_b', aesthetic: 8.4, blur: 210 },
+      { file: 'sb03.png', subfolder: 'scene_b', aesthetic: 7.9, blur: 185 },
+      { file: 'sb04.png', subfolder: 'scene_b', aesthetic: 7.3, blur: 140 },
+    ]
+    for (const s of specs) await uploadViaApi(request, ds.id, s.file)
+
+    const listed: { id: string; filename: string }[] = await (
+      await request.get('/api/v1/images/', { params: { dataset_id: ds.id, limit: '100' } })
+    ).json()
+    const byName = Object.fromEntries(listed.map((i) => [i.filename, i.id]))
+    plantMakeSetScores(
+      e2eDbPath(ds.folder_path),
+      specs.map((s) => ({
+        id: byName[s.file],
+        subfolder: s.subfolder,
+        aesthetic: s.aesthetic,
+        blur: s.blur,
+        watermark: s.watermark,
+      })),
+    )
+
+    const createdChat = await request.post(`/api/v1/datasets/${ds.id}/chats`, {
+      data: { provider_id: providerId },
+    })
+    expect(createdChat.status(), await createdChat.text()).toBe(201)
+
+    await page.goto(`/datasets/${ds.id}/gallery`)
+    await expect(page.getByTestId('gallery-tile')).toHaveCount(8)
+    await page.getByTestId('select-sa02.png').click()
+    await clickBarAction(page, 'Ask the analyst')
+
+    const panes = page.getByTestId('pane-leaf')
+    await expect(panes).toHaveCount(2)
+    const gallery = panes.nth(0)
+    const chat = panes.nth(1)
+
+    await chat.getByLabel('Message').fill('[[fake:make-set]] Build top 2 sharpest per folder without watermarks.')
+    await chat.getByRole('button', { name: 'Send' }).click()
+
+    const reply = chat.getByTestId('chat-reply').last()
+    await expect(reply).toHaveAttribute('data-status', 'complete', { timeout: 30_000 })
+
+    // Collapsible tool call renders the custom make_set summary.
+    const makeSetCall = reply.locator('[data-testid="chat-tool-call"][data-tool="make_set"]')
+    await expect(makeSetCall).toContainText('Built an image set (top 2 per folder by blur)')
+
+    // Fixed set chip shows Crucible's structured make_set recipe and 4-image count.
+    const setChip = reply.getByTestId('filter-ref-5').first()
+    await expect(setChip).toHaveAttribute('data-set', 'true')
+    await expect(setChip).toContainText('4 images')
+    await expect(setChip).toContainText('top 2 per folder by blur')
+    await expect(setChip).toContainText('excluding flagged has_watermark')
+
+    // Clicking the chip opens only the 4 selected images in the gallery.
+    await setChip.click()
+    const galleryChip = gallery.getByTestId('link-filter')
+    await expect(galleryChip).toHaveAttribute('data-set', 'true')
+    await expect(galleryChip).toContainText('top 2 per folder by blur')
+    await expect(gallery.getByTestId('gallery-tile')).toHaveCount(4)
+
+    // Confirming add_label labels only the 4 exact curated images.
+    const card = reply.getByTestId('action-card')
+    await expect(card).toHaveCount(1)
+    await expect(card).toContainText('4 images')
+    await card.getByRole('button', { name: 'Confirm' }).click()
+    await expect(card).toHaveAttribute('data-status', 'done')
+
+    const labels: { id: string; name: string }[] = await (await request.get('/api/v1/labels/')).json()
+    const curatedLabel = labels.find((l) => l.name === 'curated')
+    expect(curatedLabel).toBeTruthy()
+    const labeledImgs: { filename: string }[] = await (
+      await request.get('/api/v1/images/', {
+        params: { dataset_id: ds.id, label_filter: JSON.stringify([curatedLabel!.id]) },
+      })
+    ).json()
+    expect(labeledImgs.map((i) => i.filename).sort()).toEqual(['sa02.png', 'sa03.png', 'sb02.png', 'sb03.png'])
+
+    // Deleting the chat cascades its set -> gallery chip marks gone and matches 0 images.
+    await chat.getByRole('button', { name: 'Delete this chat' }).click()
+    await page.getByRole('dialog').getByRole('button', { name: /Delete/i }).click()
+    await expect(galleryChip).toHaveAttribute('data-set-gone', 'true')
+    await expect(galleryChip).toContainText('Fixed set · gone (matches nothing)')
+    await expect(gallery.getByTestId('gallery-tile')).toHaveCount(0)
+  } finally {
+    const labelsRes = await request.get('/api/v1/labels/')
+    if (labelsRes.ok()) {
+      const allLabels: { id: string; name: string }[] = await labelsRes.json()
+      const left = allLabels.find((l) => l.name === 'curated')
+      if (left) await request.delete(`/api/v1/labels/${left.id}`)
+    }
+    await request.delete(`/api/v1/providers/${providerId}`)
+  }
+})

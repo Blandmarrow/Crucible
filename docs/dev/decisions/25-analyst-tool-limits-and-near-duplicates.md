@@ -104,6 +104,9 @@
     their routers: the cleanup plan already rejected moving all job bodies as high churn.
     The user requires that everything the move affects, or could affect, is rigorously tested
     before and after it; the step lists the checks.
+  - **2026-12-24 (requested by the user): step 15b added, 19 steps in all.** Custom content
+    groups felt slow at 10,000 images. The timings and four fixes go last, before the step that
+    closes the plan, rather than interrupting the steps in progress.
   - **2026-12-22 (approved by the user): item 2 uses `tool_choice="auto"` with a `tool`-message
     wrap-up notice and single refusal.** Step 1's `--probe-wrapup` runs on Strata (Qwen 4) and
     LM Studio (Gemma 4) showed that `tool_choice="none"` disables server tool-call parsing and

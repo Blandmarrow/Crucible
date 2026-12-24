@@ -120,3 +120,57 @@ deletes its entry below and adds a paragraph to the top of that record.
   again before splitting and repoint every cross-file `§` pointer.
 
 
+## docs/dev/analyst/trial-runs.md
+
+- **Moves:** § Analyst expansion (Parts A–C), § Full 29-conversation sweep (2026-12-20),
+  § Analyst visual search and custom content groups (2026-12-22), and Decision 25's Steps 1–4
+  subsections (Wrap-up probe, Full 38-conversation "before" sweep, and Steps 2–4 "after"
+  sweep) — about 2,450 words
+- **New file:** docs/dev/analyst/trial-runs-2026-12.md, with a row in `docs/dev/analyst.md`'s
+  routing table (the analyst family is hubbed, so no CLAUDE.md row)
+- **Why here:** 3,789 words on 2026-12-23 after adding Decision 25 Step 8's "after" sweep.
+  Archiving the Dec 20–23 pre-Step-5 runs (~2,450 words, ~65%) leaves the active Decision 25
+  Step 5+ runs (Steps 5, 7, 8, and upcoming steps) at ~1,335 words (~38%), giving both
+  halves clean headroom under 60%.
+- **Watch for:** `docs/dev/analyst.md`, `docs/dev/analyst/trials.md`,
+  `docs/dev/analyst/trial-results.md`, `docs/dev/analyst/tool-loop.md`,
+  `docs/dev/analyst/trial-runs-m12.md`, `docs/dev/analyst-loop-plan/README.md`, and
+  `docs/dev/roadmap.md` link to `trial-runs.md`; repoint any section links into the archived
+  sweeps when executing.
+
+
+## docs/analyst-context.md
+
+- **Moves:** § Tools (including § Images and filters in a reply) — about 1,155 words
+- **New file:** docs/analyst-tools.md, with a row in `README.md` (Docs table) and
+  `docs/features.md` if appropriate, and a cross-reference from `docs/analyst-context.md`
+- **Why here:** 2,551 words on 2026-12-23 after adding Decision 25 Step 8's `make_set`
+  entry and `per` privacy rules. Moving the read-only lookup tools guide (~1,155 words,
+  46%) into docs/analyst-tools.md leaves privacy toggles, context window sizing, history
+  trimming, prompt caching, and token budgets (~1,395 words, 56%) cleanly separated, with
+  both halves under 60%.
+- **Watch for:** `docs/analyst-chat.md`, `docs/analyst.md`, `docs/analyst-suggestions.md`,
+  `docs/llm-providers.md`, `docs/dev/analyst.md`, and `README.md` link to
+  `analyst-context.md` (check `#tools` anchors in particular and repoint them to the new
+  file).
+
+
+## docs/dev/analyst/tool-catalog.md
+
+- **Moves:** § Combining filters and building sets (`make_set`), § Visual search
+  (`search_visual`), § Near-duplicate search (`find_near_duplicates`), and their matching
+  test bullets in § Tests — about 1,350 words
+- **New file:** docs/dev/analyst/tool-sets.md, with a row in `docs/dev/analyst.md`'s
+  routing table (the analyst family is hubbed, so no CLAUDE.md row)
+- **Why here:** 3,623 words on 2026-12-23 after updating Decision 25 Step 8's `make_set`
+  safeguards, source-rank rules, and overlapping `per` behavior. Moving the three
+  fixed-set tools (`make_set`, `search_visual`, `find_near_duplicates`, ~1,350 words, 39%)
+  leaves `ToolFilter` and sampling, `breakdown`'s eleven views, and the remaining read-only
+  tools (~2,100 words, ~60%) cleanly separated along subsystem lines.
+- **Watch for:** `docs/dev/analyst.md`, `docs/dev/analyst/tool-registry.md`,
+  `docs/dev/analyst/refs.md`, `docs/dev/analyst/content-groups.md`, and docstrings in
+  `backend/services/make_set_service.py` and `backend/services/near_duplicate_service.py`
+  cite `tool-catalog.md` (and `§ Visual search` / `§ Near-duplicate search` / `§ Combining
+  filters and building sets`); grep across `docs/dev/` and `backend/` before splitting.
+
+

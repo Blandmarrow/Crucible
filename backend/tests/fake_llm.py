@@ -381,6 +381,33 @@ def _narrow_filter_tool(body: dict) -> Reply:
     )
 
 
+def _make_set_tool(body: dict) -> Reply:
+    """Decision 25 Step 8 E2E helper: round 0 creates 4 component filters (`scene_a`,
+    `scene_b`, two-score bounds, `has_watermark`); round 1 calls `make_set` combining
+    them with `all_of`, `any_of`, `none_of`, `rank_by`, `take=2`, `per='folder'`; round 2
+    cites `[[filter:N]]` and proposes `add_label "curated" filter:N`."""
+    offered = {(t.get("function") or {}).get("name") for t in body.get("tools") or [] if isinstance(t, dict)}
+    if "count_images" not in offered or "make_set" not in offered:
+        return Reply(text="[[fake:make-set]] needs count_images and make_set.")
+    return Reply(
+        text="",
+        tool_calls=[
+            ToolCall("count_images", json.dumps({"filter": {"subfolder": "scene_a"}})),
+            ToolCall("count_images", json.dumps({"filter": {"subfolder": "scene_b"}})),
+            ToolCall("count_images", json.dumps({
+                "filter": {
+                    "scores": [
+                        {"field": "aesthetic_score", "min": 7},
+                        {"field": "blur_score", "min": 120},
+                    ],
+                },
+            })),
+            ToolCall("count_images", json.dumps({"filter": {"quality_flag": "has_watermark"}})),
+        ],
+        finish_reason="tool_calls",
+    )
+
+
 # The tool-call probe's tool (`services/tool_probe.py`) and how its prompt names the word.
 PROBE_TOOL = "crucible_echo"
 _PROBE_WORD_RE = re.compile(r"with the word '([^']*)'")
@@ -432,6 +459,7 @@ PRESETS: dict[str, Callable[[dict], Reply]] = {
     "visual-set": _visual_set_tool,
     "near-dupes": _near_dupes_tool,
     "narrow-filter": _narrow_filter_tool,
+    "make-set": _make_set_tool,
     "no-usage": lambda _b: Reply(usage=False),
     "cached": lambda _b: Reply(text=FAKE_REPLY, cached_tokens=12),
     "slow": lambda _b: Reply(text=FAKE_REPLY + " It arrives slowly, a few characters at a time.",
@@ -656,6 +684,42 @@ class FakeLLM:
                             "```\n"
                         )
                     )
+            if "[[fake:make-set]]" in _text_of((last_user or {}).get("content")):
+                ordered_answers = list(reversed(answers))
+                joined = "\n".join(ordered_answers)
+                if "Result of make_set" in joined:
+                    m_ms = re.search(r"in\s+\[\[filter:(\d+)\]\]", joined)
+                    if m_ms:
+                        n_set = m_ms.group(1)
+                        return Reply(
+                            text=(
+                                f"Built the curated set in [[filter:{n_set}]]. "
+                                "Open it in the gallery or confirm below to label those images.\n\n"
+                                "```crucible-actions\n"
+                                f'add_label "curated" filter:{n_set}\n'
+                                "```\n"
+                            )
+                        )
+                elif len(ordered_answers) == 4 and all("Result of count_images" in a for a in ordered_answers):
+                    fnums = []
+                    for a in ordered_answers:
+                        m_f = re.search(r"\[\[filter:(\d+)\]\]", a)
+                        if m_f:
+                            fnums.append(int(m_f.group(1)))
+                    if len(fnums) == 4:
+                        f_a, f_b, f_scores, f_wm = fnums
+                        return Reply(
+                            text="",
+                            tool_calls=[ToolCall("make_set", json.dumps({
+                                "all_of": [f_scores],
+                                "any_of": [f_a, f_b],
+                                "none_of": [f_wm],
+                                "rank_by": [{"field": "blur_score"}],
+                                "take": 2,
+                                "per": "folder",
+                            }))],
+                            finish_reason="tool_calls",
+                        )
             if "[[fake:narrow-filter]]" in _text_of((last_user or {}).get("content")):
                 joined = "\n".join(answers)
                 if "Result of breakdown" in joined:

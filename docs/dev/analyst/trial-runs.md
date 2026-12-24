@@ -238,3 +238,50 @@ Notes from the Step 5 sweep:
   groups / `26` extras as `[[filter:2]]`, and proposed `add_label "near-dup-review"
   filter:2` whose preview count matched the gallery (`26`). Both local runs also ran after
   that hint with `0` tool errors.
+
+### Step 8 "after" sweep (`make_set` and single-copy filter schema, 2026-12-23)
+
+Re-run of all 39 conversations after Step 8 and its review fixes (`make_set` with
+`all_of`/`any_of`/`none_of`, recursive look-for `"not"` safeguard over fixed sets,
+`rank_by`/`random`, source-rank preservation, `take`/`take_percent`, `per`, detection- and
+look-for-safe live-filter fast path, Step 5 refusal pointers, bounded nested set chip
+descriptions, and dropping `sample_captions`'s inline `filter` so `_FILTER_SCHEMA` is sent
+once), with `clip_text_on_cpu=True` for `clip-search` and Max tokens 16,000:
+
+| Model | Engine & context | Passed (all 39) | Existing 33 | Step 1+5 (6) | `build-a-set` | `look-for-combine` | Max rounds | Leaked replies | Wall time |
+|---|---|---|---|---|---|---|---|---|---|
+| Qwen 4 35B-A3B Q8 (`qwen4-35b-a3b-ud-q8_k_xl`) | Strata, 32k (`-Comfy yes`) | 39 / 39 (+3) | 33 / 33 | 6 / 6 | pass (5 rds) | pass (2 rds) | 5 | 0 / 41 | 3m 59s |
+| Gemma 4 12B (`google/gemma-4-12b-qat`, Q4_0) | LM Studio, 64k (`--parallel 1`) | 37 / 39 (+5) | 32 / 33 | 5 / 6 | pass (3 rds) | pass (2 rds) | 3 | 0 / 41 | 4m 25s |
+| Gemini 2.5 Flash (`models/gemini-2.5-flash`) | Hosted (`--pause 8` + transient retry) | 32 / 39 full (33 / 39 w/ retry)* | 30 / 33 | 2 / 6 full (3 / 6 w/ retry)* | fail (4 rds, retry)* | pass (3 rds, retry)* | 4 | 0 / 41 | 8m 31s |
+
+\* On Gemini's full `--pause 8` sweep, 30/33 existing conversations and 2/6 Step 1+5
+conversations (`go-on`, `near-dupes-video`) passed (`30 + 2 = 32`), `ordered-browse`
+(awaiting Step 14) and `narrow-filter` (hit the 4-round billed cap) failed cleanly, and 2
+conversations hit transient HTTP errors (`build-a-set` HTTP 503; `look-for-combine` HTTP
+429). Retrying only those two transient errors passed `look-for-combine` (3 rounds, 4.4 s;
+`30 + 3 = 33 / 39` across completed runs), while `build-a-set` spent round 2 passing
+`scores` to `make_set` and round 4 calling `make_set(all_of=[4,5])`, exhausting its 4-round
+billed cap (`error (tools)`) before it could act on the 0-match `any_of` hint (it had
+passed in 2 rounds on the pre-fix Step 8 retry).
+
+Notes from the post-fix Step 8 sweep:
+- **Zero regressions on Existing 33 vs. Step 5 across all three models** (and **0/123
+  leaked replies**):
+  - **Qwen 4 35B-A3B Q8:** **39/39** (**33/33** existing, **6/6** Step 1+5, including
+    `ordered-browse` via `get_image`, self-correcting `build-a-set` from `all_of` to
+    `any_of` via the 0-match hint in 5 rounds).
+  - **Gemma 4 12B:** **37/39** (**32/33** existing — only `label-images` failed, emitting
+    two `add_label "one word"` cards instead of one — and **5/6** Step 1+5, passing
+    `go-on`, `near-dupes-video`, `build-a-set`, `look-for-combine`, and `narrow-filter`;
+    only `ordered-browse`, awaiting Step 14, failed). The earlier pre-fix drop (`28/33`)
+    did not reproduce.
+  - **Gemini 2.5 Flash:** **30/33** existing (matching Step 5; failing older conversations:
+    `actions-check` [also emitted extra `score` actions], `look-for` [passed `"watermark"`
+    as `"not this"`], and `context-gaps` [ran one `breakdown` instead of both `scores` and
+    `duplicates`]).
+- **Open Question 3 answered (12B usability):** Gemma 4 12B passed **5/5** built Decision
+  25 conversations, passing `build-a-set` in 3 rounds (5 parallel `count_images` calls,
+  then `make_set` with `any_of`, `none_of`, `rank_by`, `take=2`, `per="folder"`) and
+  `look-for-combine` in 2 rounds.
+- **Single-copy filter schema safe:** dropping `sample_captions`'s inline `filter` caused
+  zero regressions on `tools`, `widened-filter`, or `label-filter` across all three models.

@@ -16,7 +16,7 @@ finding ids already follow. The tools that hand numbers out are
   `d8f2a6c4e1b9`, Decision 25 Step 6).
 - `backend/services/image_set_service.py`: `create_set`, `get_set`, `get_sets`,
   `get_sets_recursive`, `set_filter`, `rank_subquery`, `spec_query_privacy_categories`,
-  `collect_recipe_specs`, and `describe_set`.
+  `collect_recipe_specs`, `describe_set`, and `describe_set_brief`.
 - `backend/services/analyst_refs.py`: `canonicalize_filter`, `number_images`,
   `number_filter`, `peek_filter`, `resolve_image`, `resolve_filter`, `resolve_images`,
   `issued_image_numbers`, `number_of`, `describe_filter`, `describe_filter_for_db`,
@@ -85,6 +85,11 @@ Where numbers come from:
   via `number_filter`: extras (`{"image_set": id, "image_set_part": "extra"}`) and all
   members (`{"image_set": id}`), plus up to 5 sample groups via `number_images`
   ([tool-catalog.md](tool-catalog.md) § Near-duplicate search (`find_near_duplicates`)).
+- `make_set` (Decision 25 Step 8) returns a live filter via `number_filter` when a pure
+  `all_of` fits in one `FilterSpec`, or saves a fixed `ChatImageSet` (`kind="make_set"`)
+  holding structured `all_of_specs` / `any_of_specs` / `none_of_specs` plus ranking and
+  slicing options rendered by `image_set_service.describe_set`
+  ([tool-catalog.md](tool-catalog.md) § Combining filters and building sets (`make_set`)).
 - A look-for run's line in the context numbers both its yeses (`{"look_for_run": id}`) and
   its noes (`{"look_for_run": id, "look_for_answer": "no"}`) via `number_filter` in
   `analyst_context` ([look-for.md](look-for.md)), and `breakdown(by="look_for")` numbers
@@ -125,7 +130,13 @@ turns into a warning chip naming it as gone when its chat is deleted.
 chat's phrases when `identity` is off), while `describe_filter_for_db` renders full names
 for user chips and action cards. Example image numbers in a set's recipe are shown only
 when the reading chat owns that set (`chat_id`); another chat or the gallery chip says
-"like 1 example image" instead, decided per set for nested recipes.
+"like 1 example image" instead, decided per set for nested recipes. Nested `image_set`
+recipes stop expanding at `MAX_SET_DESCRIBE_DEPTH = 2` (falling back to
+`image_set_service.describe_set_brief`, `"a fixed set of N images"`), top-level
+descriptions cap at `MAX_FILTER_LABEL_CHARS = 500` characters, and both
+`describe_filter_for_privacy` (single preloaded name lookup + memoized recursion) and
+`attached_filter_categories` (shared `visited` set over `get_sets_recursive`) traverse
+repeated set DAGs in linear time rather than exponentially.
 
 ## For an action
 
@@ -180,6 +191,8 @@ numbers back. `backend/tests/test_analyst_memory_feedback.py` tests `refs_ceilin
 privacy-category enforcement (`_stored_refusal` and 256-combo matrix), recipe redaction,
 gone-set handling, and `search_visual` + `add_label` end to end; `backend/tests/test_near_duplicates.py`
 covers `find_near_duplicates` fixed sets (`extra` and all members), chaining drift, and
-transitive privacy; their Playwright journeys live in
+transitive privacy; `backend/tests/test_make_set.py` covers `make_set` live-filter vs.
+fixed-set refs, look-for `"not"` exclusions, ranking, per-group caps, and structured recipe
+descriptions; their Playwright journeys live in
 `frontend/e2e/chat-image-sets.spec.ts`. The e2e journey for basic refs is
 the second test in `frontend/e2e/chat-tools.spec.ts`.

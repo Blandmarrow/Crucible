@@ -251,6 +251,15 @@ _CAPTION_MATCH_WORDS = {
     "needs_check": "caption needs a check",
 }
 
+MAX_SET_DESCRIBE_DEPTH = 2
+MAX_FILTER_LABEL_CHARS = 500
+
+
+def _cap_filter_label(text: str) -> str:
+    if len(text) <= MAX_FILTER_LABEL_CHARS:
+        return text
+    return text[: MAX_FILTER_LABEL_CHARS - 1].rstrip() + "…"
+
 
 def _score_name(field: str | None) -> str:
     return (field or "aesthetic_score").removesuffix("_score").replace("_", " ")
@@ -308,6 +317,7 @@ def describe_filter(
     *,
     chat_id: str | None = None,
     _seen_sets: frozenset[str] = frozenset(),
+    _depth: int = 0,
     _redact_set_phrases: Callable[[object], bool] | None = None,
 ) -> str:
     """Crucible's own words for a filter, for the tool result and the chip: "captioned ·
@@ -486,22 +496,24 @@ def describe_filter(
             parts.insert(0, f"fixed set: {part_prefix}image set")
         else:
             set_row = image_sets.get(sid)
-            if sid in _seen_sets:
-                sub_fn = None
+            if sid in _seen_sets or _depth >= MAX_SET_DESCRIBE_DEPTH:
+                parts.insert(0, image_set_service.describe_set_brief(set_row, img_set_part))
             else:
                 next_seen = _seen_sets | {sid}
                 sub_fn = lambda s: describe_filter(  # noqa: E731
                     s, label_names, run_phrases, video_names, content_groups, image_sets,
                     chat_id=chat_id,
-                    _seen_sets=next_seen, _redact_set_phrases=_redact_set_phrases,
+                    _seen_sets=next_seen, _depth=_depth + 1,
+                    _redact_set_phrases=_redact_set_phrases,
                 )
-            redact = bool(_redact_set_phrases(set_row)) if (_redact_set_phrases and set_row is not None) else False
-            parts.insert(0, image_set_service.describe_set(
-                set_row, img_set_part, redact_phrases=redact, describe_subspec=sub_fn,
-                chat_id=chat_id,
-            ))
+                redact = bool(_redact_set_phrases(set_row)) if (_redact_set_phrases and set_row is not None) else False
+                parts.insert(0, image_set_service.describe_set(
+                    set_row, img_set_part, redact_phrases=redact, describe_subspec=sub_fn,
+                    chat_id=chat_id,
+                ))
     parts += [f"{k}: {v}" for k, v in sorted(rest.items())]
-    return " · ".join(parts) or "all images"
+    out = " · ".join(parts) or "all images"
+    return _cap_filter_label(out) if _depth == 0 else out
 
 
 async def _lookup_filter_names(
@@ -626,21 +638,29 @@ async def _run_belongs_to_chat(db: AsyncSession, chat_id: str, dataset_id: str, 
     return hit is not None
 
 
-async def describe_filter_for_privacy(
+async def _describe_filter_for_privacy_inner(
     db: AsyncSession,
     chat_id: str,
     dataset_id: str,
     spec: dict,
     privacy: dict[str, bool],
     *,
-    _seen_sets: frozenset[str] = frozenset(),
+    preloaded: tuple[dict[str, str], dict[str, str], dict[str, str], dict[str, tuple[int, str, str | None]], dict],
+    seen_sets: frozenset[str],
+    depth: int,
+    run_own_cache: dict[str, bool],
+    cg_cat_cache: dict[str, str | None],
+    memo: dict[tuple[str, int], str],
 ) -> str:
-    """Describe `spec` for earlier history turns, redacting any category currently OFF in
-    `privacy` so tightening privacy or switching to a billed provider never leaks
-    DB-resolved names or dataset text from an earlier attached filter."""
-    label_names, run_phrases, video_names, content_groups, image_sets = await _lookup_filter_names(
-        db, dataset_id, [spec]
-    )
+    spec_key = json.dumps(spec, sort_keys=True, separators=(",", ":"))
+    sid_for_memo = str(spec["image_set"]) if spec.get("image_set") else None
+    memo_key = (spec_key, depth)
+    if sid_for_memo not in seen_sets and memo_key in memo:
+        return memo[memo_key]
+
+    label_names, run_phrases, video_names, content_groups, image_sets = preloaded
+    local_run_phrases = run_phrases
+    local_content_groups = content_groups
     # Redact individual fields whose category is off before passing to describe_filter.
     safe_spec = dict(spec)
     set_desc: str | None = None
@@ -650,22 +670,32 @@ async def describe_filter_for_privacy(
         sid = str(safe_spec.pop("image_set"))
         part = safe_spec.pop("image_set_part", None)
         set_row = image_sets.get(sid)
-        redact_phrases = bool(set_row is not None and set_row.chat_id != chat_id and not privacy.get("identity"))
-        sub_rendered: dict[str, str] = {}
-        if set_row is not None and sid not in _seen_sets:
-            next_seen = _seen_sets | {sid}
-            for sub in image_set_service.collect_recipe_specs(set_row):
-                key = json.dumps(sub, sort_keys=True, separators=(",", ":"))
-                sub_rendered[key] = await describe_filter_for_privacy(
-                    db, chat_id, dataset_id, sub, privacy, _seen_sets=next_seen,
-                )
-        set_desc = image_set_service.describe_set(
-            set_row,
-            part,
-            redact_phrases=redact_phrases,
-            describe_subspec=lambda s: sub_rendered.get(json.dumps(s, sort_keys=True, separators=(",", ":")), ""),
-            chat_id=chat_id,
-        )
+        if sid in seen_sets or depth >= MAX_SET_DESCRIBE_DEPTH:
+            set_desc = image_set_service.describe_set_brief(set_row, part)
+        else:
+            redact_phrases = bool(set_row is not None and set_row.chat_id != chat_id and not privacy.get("identity"))
+            sub_rendered: dict[str, str] = {}
+            if set_row is not None:
+                next_seen = seen_sets | {sid}
+                for sub in image_set_service.collect_recipe_specs(set_row):
+                    key = json.dumps(sub, sort_keys=True, separators=(",", ":"))
+                    if key not in sub_rendered:
+                        sub_rendered[key] = await _describe_filter_for_privacy_inner(
+                            db, chat_id, dataset_id, sub, privacy,
+                            preloaded=preloaded,
+                            seen_sets=next_seen,
+                            depth=depth + 1,
+                            run_own_cache=run_own_cache,
+                            cg_cat_cache=cg_cat_cache,
+                            memo=memo,
+                        )
+            set_desc = image_set_service.describe_set(
+                set_row,
+                part,
+                redact_phrases=redact_phrases,
+                describe_subspec=lambda s: sub_rendered.get(json.dumps(s, sort_keys=True, separators=(",", ":")), ""),
+                chat_id=chat_id,
+            )
     search_redacted = False
     if safe_spec.get("search") is not None and not (privacy.get("file_names") and privacy.get("captions")):
         safe_spec.pop("search", None)
@@ -707,23 +737,30 @@ async def describe_filter_for_privacy(
             safe_spec.pop("license_filter", None)
     if safe_spec.get("look_for_run"):
         rid = str(safe_spec["look_for_run"])
-        if not privacy.get("identity") and not await _run_belongs_to_chat(db, chat_id, dataset_id, rid):
-            run_phrases = {}
+        if not privacy.get("identity"):
+            if rid not in run_own_cache:
+                run_own_cache[rid] = await _run_belongs_to_chat(db, chat_id, dataset_id, rid)
+            if not run_own_cache[rid]:
+                local_run_phrases = {}
     if safe_spec.get("content_group"):
         gid = str(safe_spec["content_group"])
-        info = content_groups.get(gid)
+        info = local_content_groups.get(gid)
         if info is not None:
             idx, kind, gname = info
             if kind == "custom" and not privacy.get("identity"):
-                content_groups = {gid: (idx, kind, None)}
+                local_content_groups = {gid: (idx, kind, None)}
             elif kind == "auto" and gname:
-                from backend.models.content_groups import ContentGroup
+                if gid not in cg_cat_cache:
+                    from backend.models.content_groups import ContentGroup
 
-                cat = await db.scalar(select(ContentGroup.category).where(ContentGroup.id == gid))
-                needed = "tags" if cat == "Tags" else "captions"
+                    cg_cat_cache[gid] = await db.scalar(select(ContentGroup.category).where(ContentGroup.id == gid))
+                needed = "tags" if cg_cat_cache[gid] == "Tags" else "captions"
                 if not privacy.get(needed):
-                    content_groups = {gid: (idx, kind, None)}
-    desc = describe_filter(safe_spec, label_names, run_phrases, video_names, content_groups)
+                    local_content_groups = {gid: (idx, kind, None)}
+    desc = describe_filter(
+        safe_spec, label_names, local_run_phrases, video_names, local_content_groups,
+        _depth=depth + 1,
+    )
     extra: list[str] = []
     if search_redacted:
         extra.append("matching a search query")
@@ -738,7 +775,36 @@ async def describe_filter_for_privacy(
     if desc != "all images":
         parts_out.append(desc)
     parts_out.extend(extra)
-    return " · ".join(parts_out) or "all images"
+    out = " · ".join(parts_out) or "all images"
+    if sid_for_memo not in seen_sets:
+        memo[memo_key] = out
+    return out
+
+
+async def describe_filter_for_privacy(
+    db: AsyncSession,
+    chat_id: str,
+    dataset_id: str,
+    spec: dict,
+    privacy: dict[str, bool],
+    *,
+    _seen_sets: frozenset[str] = frozenset(),
+    _depth: int = 0,
+) -> str:
+    """Describe `spec` for earlier history turns, redacting any category currently OFF in
+    `privacy` so tightening privacy or switching to a billed provider never leaks
+    DB-resolved names or dataset text from an earlier attached filter."""
+    preloaded = await _lookup_filter_names(db, dataset_id, [spec])
+    out = await _describe_filter_for_privacy_inner(
+        db, chat_id, dataset_id, spec, privacy,
+        preloaded=preloaded,
+        seen_sets=_seen_sets,
+        depth=_depth,
+        run_own_cache={},
+        cg_cat_cache={},
+        memo={},
+    )
+    return _cap_filter_label(out) if _depth == 0 else out
 
 
 async def attached_filter_categories(
@@ -748,27 +814,44 @@ async def attached_filter_categories(
     spec: dict,
     *,
     _seen_sets: frozenset[str] = frozenset(),
+    _visited: set[str] | None = None,
 ) -> set[str]:
     """Every privacy category whose data appears in an explicitly attached gallery filter
     (including `numbers` for the live match count). Used by `analyst_context` to compute
     `filter_privacy_warnings` and mark `ContextManifest` so history withholding tracks
     everything a pending filter sent."""
     cats: set[str] = {"numbers"}
+    visited = _visited if _visited is not None else set(_seen_sets)
     if spec.get("image_set"):
         from backend.services import image_set_service
 
         sid = str(spec["image_set"])
-        if sid not in _seen_sets:
-            set_row = await image_set_service.get_set(db, dataset_id, sid)
-            if set_row is not None:
+        if sid not in visited:
+            image_sets = await image_set_service.get_sets_recursive(db, dataset_id, [sid])
+            stack = [sid]
+            while stack:
+                cur = stack.pop()
+                if cur in visited:
+                    continue
+                visited.add(cur)
+                set_row = image_sets.get(cur)
+                if set_row is None:
+                    continue
                 cats.update(str(c) for c in (set_row.privacy_categories or []) if c)
                 if set_row.chat_id != chat_id:
                     cats.add("identity")
-                next_seen = _seen_sets | {sid}
                 for sub in image_set_service.collect_recipe_specs(set_row):
-                    cats |= await attached_filter_categories(
-                        db, chat_id, dataset_id, sub, _seen_sets=next_seen,
-                    )
+                    sub_sid = sub.get("image_set")
+                    if sub_sid and str(sub_sid) not in visited:
+                        stack.append(str(sub_sid))
+                    sub_without_set = {
+                        k: v for k, v in sub.items()
+                        if k not in ("image_set", "image_set_part")
+                    }
+                    if sub_without_set:
+                        cats |= await attached_filter_categories(
+                            db, chat_id, dataset_id, sub_without_set, _visited=visited,
+                        )
     if spec.get("search") is not None:
         cats.update(("file_names", "captions"))
     if spec.get("subfolder") is not None:

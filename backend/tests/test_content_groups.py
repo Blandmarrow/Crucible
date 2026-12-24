@@ -1422,7 +1422,12 @@ def test_independent_mode_overlap_invariance_stats_and_analyst(tmp_path):
                     .where(ContentGroupMember.group_id == by_name["A"]["id"])
                     .order_by(ContentGroupMember.rank)
                 )).all()
-            assert both_a_members == solo_members
+            assert [img_id for img_id, _ in both_a_members] == [img_id for img_id, _ in solo_members]
+            # 1-column GEMV (solo) vs 2-column GEMM (A+B) can differ by 1 float32 ULP, which
+            # flips a score sitting on a 5-decimal rounding midpoint (1.357015 -> .01 vs .02).
+            assert [cos for _, cos in both_a_members] == pytest.approx(
+                [cos for _, cos in solo_members], abs=1e-5,
+            )
 
             # Overlapping images land in BOTH A and B; orthogonal images land in Other / Unmatched.
             set_a, _, _ = await _filtered(env, ds, content_group=by_name["A"]["id"])

@@ -736,8 +736,16 @@ def test_only_shared_categories_reach_the_provider(fake_llm, tmp_path):
     run(scenario())
 
 
+def _waiting(provider_id: str) -> int:
+    """Waiters queued on the provider's limiter on this loop (mirrors `llm_limiter.in_use`)."""
+    current = llm_limiter._limits.get(provider_id)
+    if current is None or current[0] is not asyncio.get_running_loop():
+        return 0
+    return len(current[1].waiters)
+
+
 def test_a_chat_and_a_caption_job_share_the_providers_limit(fake_llm, tmp_path, monkeypatch):
-    monkeypatch.setattr(chat_runner, "IDLE_S", 1.0)
+    monkeypatch.setattr(chat_runner, "IDLE_S", 10.0)
 
     async def scenario():
         async with api_env(tmp_path) as env:
@@ -756,10 +764,11 @@ def test_a_chat_and_a_caption_job_share_the_providers_limit(fake_llm, tmp_path, 
                 "model": f"openai_compat:{prov['id']}:fake-vision", "overwrite": True,
             })
             assert r.status_code == 200, r.text
-            await asyncio.sleep(0.4)
+            await _until(lambda: _waiting(prov["id"]) == 1)
+            await asyncio.sleep(0.05)
             # The caption request waits for the slot: the fake has seen only the chat.
             assert len(fake_llm.requests) == 1
-            await run_.task
+            await chat_runner.cancel(run_.message_id)
             job = await wait_for_job(env, r.json()["job_id"])
             assert job["status"] == "completed", job
             assert len(fake_llm.requests) == 2
@@ -769,7 +778,7 @@ def test_a_chat_and_a_caption_job_share_the_providers_limit(fake_llm, tmp_path, 
 
 
 def test_a_caption_stop_drops_requests_still_waiting_for_a_slot(fake_llm, tmp_path, monkeypatch):
-    monkeypatch.setattr(chat_runner, "IDLE_S", 1.5)
+    monkeypatch.setattr(chat_runner, "IDLE_S", 10.0)
     monkeypatch.setattr(llm_limiter, "STOP_POLL_S", 0.05)
 
     async def scenario():
@@ -786,7 +795,7 @@ def test_a_caption_stop_drops_requests_still_waiting_for_a_slot(fake_llm, tmp_pa
                 "model": f"openai_compat:{prov['id']}:fake-vision", "overwrite": True,
             })
             job_id = r.json()["job_id"]
-            await asyncio.sleep(0.3)
+            await _until(lambda: _waiting(prov["id"]) >= 1)
             assert (await env.client.delete(f"{API}/jobs/{job_id}")).status_code == 204
             job = await wait_for_job(env, job_id)
             # Stopped while waiting: no caption request ever reached the server, and
@@ -794,7 +803,7 @@ def test_a_caption_stop_drops_requests_still_waiting_for_a_slot(fake_llm, tmp_pa
             assert job["status"] == "cancelled", job
             assert len(fake_llm.requests) == 1
             assert (job.get("result_data") or {}).get("failed_count", 0) == 0
-            await run_.task
+            await chat_runner.cancel(run_.message_id)
 
     run(scenario())
 
@@ -803,7 +812,7 @@ def test_a_caption_stop_with_every_request_waiting_still_ends_cancelled(fake_llm
     """One image, so its request has started and waits for the slot: nothing is left
     unstarted, `calls.stopped` stays False, and the job used to end `completed` with the
     image skipped and uncounted. An automated run then moved on to its next stage."""
-    monkeypatch.setattr(chat_runner, "IDLE_S", 1.5)
+    monkeypatch.setattr(chat_runner, "IDLE_S", 10.0)
     monkeypatch.setattr(llm_limiter, "STOP_POLL_S", 0.05)
 
     async def scenario():
@@ -819,13 +828,13 @@ def test_a_caption_stop_with_every_request_waiting_still_ends_cancelled(fake_llm
                 "model": f"openai_compat:{prov['id']}:fake-vision", "overwrite": True,
             })
             job_id = r.json()["job_id"]
-            await asyncio.sleep(0.3)
+            await _until(lambda: _waiting(prov["id"]) == 1)
             assert (await env.client.delete(f"{API}/jobs/{job_id}")).status_code == 204
             job = await wait_for_job(env, job_id)
             assert job["status"] == "cancelled", job
             assert len(fake_llm.requests) == 1
             async with env.Session() as db:
                 assert (await db.get(Image, img["id"])).caption_text in ("", None)
-            await run_.task
+            await chat_runner.cancel(run_.message_id)
 
     run(scenario())

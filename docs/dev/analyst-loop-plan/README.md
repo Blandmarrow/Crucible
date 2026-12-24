@@ -3,7 +3,7 @@
 **Status: transient.** Created on branch `feat/analyst-tool-limits-and-near-dupes` on
 2026-12-22 and re-ordered the same day under
 [decision 25](../decisions/25-analyst-tool-limits-and-near-duplicates.md)'s amendment. The
-rulings live there; this file holds the diagnosis and 18 build steps, each with what it
+rulings live there; this file holds the diagnosis and 19 build steps, each with what it
 needs, its safeguards and what counts as done. When the work is done, move its durable rationale into the `docs/dev/analyst/`
 topic files, `docs/dev/image-filters.md` and the user docs (`docs/analyst-chat.md`,
 `docs/llm-providers.md`), then delete this folder.
@@ -94,9 +94,10 @@ Eight random pairs per band, judged by eye: all 16 at 0.96 and above were near-d
 - **Fail closed.** A missing set, a stale number or an unknown key selects nothing or is
   refused with a reason. It never falls back to the whole dataset.
 - **No artificial low caps** on the loop limits: a minimum of 1 and a ceiling of 10,000.
-- **Hold the tool count down.** With every category on, the schemas are about 21,000
-  characters (roughly 5,300 tokens) on every request, and the filter schema (about 6,200) is
-  sent twice.
+- **Hold the tool count down.** With every category on, all 13 tool schemas come to
+  21,632 characters (roughly 5,400 tokens) on every request, with the filter schema (7,002
+  characters) sent once (on `count_images`, after Step 8 dropped `sample_captions`'s inline
+  `filter`).
 
 ## How to work through the steps
 
@@ -128,7 +129,8 @@ Eight random pairs per band, judged by eye: all 16 at 0.96 and above were near-d
 | 13 | Counts per group | M | 5 |
 | 14 | Ordered browsing | M | 5 |
 | 15 | Re-flag from stored scores | M | |
-| 16 | Threshold suggestions; close the plan | S | 3, 15 |
+| 15b | Faster custom content groups | M, GPU | |
+| 16 | Threshold suggestions; close the plan | S | 3, 15, 15b |
 
 Sizes are estimates: S under about 500 added lines, M up to about 1,200, L up to about 1,800.
 A step whose needs are met may be taken early; step 9 fits any gap.
@@ -542,7 +544,7 @@ near-dups at `>= 0.96` with `max_group = 6`, mixed and `max_group = 16–18` at 
 the throwaway `Anime-2000s` subfolder smoke check (`20` groups / `26` extras, `0` errors).
 Next is Step 8 (`make_set`).
 
-### [ ] Step 8 — `make_set`
+### [x] Step 8 — `make_set`
 
 1. **One flat tool:** `all_of`, `any_of` and `none_of` over filter numbers, with no nesting;
    then optionally `rank_by` (one to three scores, averaged by percentile) or `random`,
@@ -562,6 +564,9 @@ Next is Step 8 (`make_set`).
   value for `rank_by` are left out and counted.
 
 **Done when** `build-a-set` and `look-for-combine` pass, and no older conversation got worse.
+
+*Completed 2026-12-23* on `feat/analyst-step-8-make-set`: added
+`backend/services/make_set_service.py` (pure service with chunked DB reads, `(∩ all_of) ∩ (∪ any_of) \ (∪ none_of)` set algebra, order-independent look-for `"not"` safeguard keeping only opposite answers while counting unanswered/failed/out-of-run images across both direct look-for filters and nested `image_set` recipes via `get_sets_recursive` + `collect_recipe_specs`, 1–3 score midrank percentile averaging with raw-score then `rowid` tie-breaks, mixed `aesthetic_model` warning and missing-score counts, deterministic SHA-1 `random` shuffle, single-source `image_set`/`content_group` rank preservation across positive filters, nearest-integer half-up `take_percent` and `take` slicing, and `per` folder/video/label/content_group capping with overlapping-group deduplication and over-cap detection); upgraded `image_set_service.describe_set` (plus `describe_set_brief`) and `analyst_refs.py` (2-level nested set depth cap, 500-char label cap, DAG-safe privacy/category traversal); wired `make_set` into `analyst_tools.py` (with pure-`all_of` live-filter fast path guarding same-run `look_for_answer` conflicts and multi-source detection-`EXISTS` splits, always printing `order_note` on `take`/`take_percent`, `per` privacy gates and overlapping-group wording/notes, transitive `privacy_categories`, double-negated look-for `noes`-in-`none_of` note, 0-match `all_of` → `any_of` hint, and Step 5 `_merge_filters` `make_set` pointers); dropped `sample_captions`'s inline `filter` so `_FILTER_SCHEMA` is sent once (with migration hint in `_validation_message`, updating `bench_scaling.py` and `test_chat_tools.py`); updated `TOOLS_PROMPT`, `format_tool_digest`, `ToolCalls.tsx`, `fake_llm.py` (`[[fake:make-set]]`), `frontend/e2e/chat-image-sets.spec.ts`, `test_make_set.py` (including a 1,122-pair ID-set fast-path parity matrix), `test_analyst_tools.py` (256-combo matrix, 48 tool calls), and `test_router_import_guard.py`. Post-fix Step 8 trials matched or improved Existing 33 across all three models with `0/123` leaked replies: Qwen 4 35B-A3B Q8 **39/39** (`33/33` existing, `6/6` Step 1+5), Gemma 4 12B **37/39** (`32/33` existing [only `label-images`], `5/6` Step 1+5 including `build-a-set` and `look-for-combine`), and Gemini 2.5 Flash **32/39** full sweep (`30/33` existing, `2/6` Step 1+5, plus `look-for-combine` passing on transient retry for `33/39`; `build-a-set` hit the 4-round billed cap on retry after passing in 2 rounds pre-fix). Next is Step 9 ("Back to my filters").
 
 ### [ ] Step 9 — "Back to my filters"
 
@@ -663,6 +668,63 @@ set. Reuse `_apply_image_ordering` and `_ALLOWED_SORT_FIELDS`; only `video_order
 **Done when** changing the blur threshold marks Health's finding out of date, and one
 confirmed click corrects it.
 
+### [ ] Step 15b — Faster custom content groups
+
+Added on 2026-12-24 by the user's request, after custom groups felt slow on a dataset of
+10,000 images. Not analyst-only: the Gallery and Health dialogs, `search_visual`, look-for
+and `update_content_groups` share this code. Timed that day on a throwaway 10,000-image
+database (Windows, SSD, warm, synthetic vectors, real CLIP weights):
+
+- **CLIP is loaded and unloaded on every run that has phrases.** The load takes about 2.0 s
+  (5.9 s for the first in a process, imports included); encoding 40 phrases on a loaded
+  model takes 58 ms.
+- **Independent mode multiplies the rows.** It came after the 2026-12-20 performance pass,
+  so `bench_scaling.py` never timed it. The rest of a run, without CLIP, in ms:
+
+| Run, `balanced` | Member rows | Read | Maths | Write | Summary | Total |
+|---|---|---|---|---|---|---|
+| 20 groups, Linked | 10,000 | 62 | 33 | 66 | 84 | 259 |
+| 20 groups, Independent | 63,914 | 63 | 60 | 346 | 754 | 1,268 |
+| 100 groups, Independent | 303,603 | 61 | 593 | 1,668 | 3,563 | 6,096 |
+
+The Gallery asks for the same summary when it opens (`include_examples=false`): 0.7 s at 20
+Independent groups and 3.5 s at 100.
+
+1. **Measure first.** Give `bench_scaling.py` an Independent case and a real CLIP load, and
+   record before and after as an addendum to
+   `backend/scripts/scaling_bottlenecks_report.md`.
+2. **Remember encoded phrases** in `backend/ml/clip_text.py`, in memory and bounded, so a run
+   that changes only strictness, examples or which groups are on never loads CLIP.
+3. **Skip the random fill when CLIP is built** (`aesthetic_scorer.build_clip_vit_l14`).
+   open_clip fills the model with random numbers, then loads the real weights over them:
+   about 1.2 s of a 1.7 s build. Without the fill it took 0.5 s, and all 446 tensors and
+   every buffer were identical. Every feature that loads this model gains.
+4. **Count members in one pass** (`content_groups_service._grouping_stats`). Its two queries
+   look up `images` once per member row, twice over: 1,038 and 2,408 ms at 100 groups. Reading
+   the dataset's ids and vector flags once, then counting in Python, took 153 ms for both,
+   with the same counts. A materialized CTE took 126 ms for the first query alone.
+5. **Insert members with a driver-level `executemany`** (`_write_grouping`). Raw `sqlite3`
+   wrote the 100-group rows in 560 ms, so expect a little more through the session.
+
+**Safeguards**
+
+- **The groups must not change.** Members, scores, ranks and counts match the old code on the
+  same vectors, in Linked and Independent mode, and with images deleted, moved or cleared
+  since the grouping.
+- **Key the phrase cache by device.** GPU and CPU vectors (`clip_text_on_cpu`) may differ in
+  the last digits, and so may one phrase encoded in another batch (up to 1.8e-7, measured).
+- **Do not patch torch's random functions for the whole process.** The timing check did, but
+  other threads build models too. Find a way limited to this build, and fail loudly if a
+  weight was not loaded.
+- The delete, the insert and the commit stay one transaction, and CLIP still unloads after use
+  (batch G's ruling 18).
+
+**Measured and left alone:** at 10,000 images `find_near_duplicates` took 0.2 to 0.4 s, and
+`make_set` 0.2 s ranked by three scores.
+
+**Done when** the new benchmark cases show the gain at 10,000 images, a second run with the
+same phrases loads no model, and the before and after groupings are identical.
+
 ### [ ] Step 16 — Threshold suggestions, and closing the plan
 
 1. **The analyst may suggest a threshold** as a confirmed action, with the count it would
@@ -696,6 +758,10 @@ the same PR. `docs/dev/pending-splits.md` lists the files to split before adding
    **Answered (2026-12-23, Step 7):** Yes — read-only calibration on `Anime-2000s` (9,952
    frames across 33 videos, both within-video and across-videos) and `test2` (804 non-video
    images) confirmed `0.96` as the knee before mixed shots and chaining drift (`trial-runs.md`).
-3. Does `make_set` stay usable for a 12B model with `rank_by`, `take` and `per` on it?
-   (Step 8.)
+3. ~~Does `make_set` stay usable for a 12B model with `rank_by`, `take` and `per` on it?
+   (Step 8.)~~ **Answered (2026-12-23, Step 8):** Yes — Gemma 4 12B passed both
+   `build-a-set` (3 rounds: parallel `count_images` + `make_set` with `any_of`, `none_of`,
+   `rank_by`, `take=2`, `per="folder"`) and `look-for-combine` (2 rounds), scoring `37/39`
+   overall (`32/33` existing, `5/5` built Decision 25 conversations) with `0/41` leaked
+   replies.
 4. Final loop-limit defaults, and whether calls per round earns its setting. (Step 16.)

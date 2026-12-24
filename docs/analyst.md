@@ -94,7 +94,7 @@ You can also check smaller batches without opening the Captioning page:
 - **From the Gallery**: Select images and click **Check captions** on the selection bar. It reuses your last-picked model (click **Change** to switch) and skips current answers unless you check **Ask again**.
 - **From an image's detail page**: Click **Check this caption** (or **Check again**) beside the result. Save caption edits first, because the check reads the saved caption. If no model is configured yet, the button opens **Captioning** in **Check captions**.
 
-Once a dataset has been checked at least once, the analyst chat can also suggest checking new or edited captions (see [Suggested actions](analyst-suggestions.md#suggested-actions)).
+The analyst chat can also suggest checking captions on a filter, numbered images, or the whole dataset at any time; the Health finding for unchecked or changed captions appears once a dataset has been checked at least once (see [Suggested actions](analyst-suggestions.md#suggested-actions)).
 
 ## Dismissing a finding
 

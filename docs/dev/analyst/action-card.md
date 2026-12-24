@@ -9,7 +9,8 @@ card is [action-job.md](action-job.md). The family hub is [../analyst.md](../ana
 
 `ActionList` renders a reply's actions under its note proposals. A card's heading is
 `ActionOut.title`; only a **pending** card fetches the preview, which supplies the count as
-it is now, "Show images" (the finding's `filter_spec`, through ChatPage's
+it is now, "Show images" (the finding's or chat filter's `filter_spec`, narrowed by
+`preview_filter` where defined, through ChatPage's
 `FilteredImagesModal`), the checks, the choices and the refusals. Confirm stays off while
 there is a refusal or a choice with no value, and sends the preview's count as
 `expected_count` and its `detail`; a 409 refreshes the preview, so a changed count or check
@@ -92,6 +93,15 @@ through before (`action-example-gone`), bold after (`action-example-added`), fou
 trimming the common start and end (`splitChange`), with no diff library. Like the notes,
 any action's detail may carry them, so the card has no case per action
 ([caption-edits.md](caption-edits.md) § Counting and the card).
+
+**Multi-select and conditional choices** (Decision 25 Step 10): `ChoiceOut` supports
+`multiple: true` (rendered as a checkbox `<fieldset>`, `action-choice-<key>-<value>`,
+serialized as comma-separated canonical option values; `multiValues` checks `hasOwnProperty`
+so unchecking the last box keeps `""` instead of snapping back to `default`) and
+`when_key` / `when_value` (the choice is shown and required only while `when_key` includes
+`when_value`, used by `score`'s `aesthetic_model` when `checks` includes `aesthetic`). On
+non-finding `score` cards, `action-checks` reads the currently ticked checks dynamically so
+the live model-load and duplicate-rescan note tracks the checkboxes.
 
 **Two buttons where the card asks** (batch D3): for an action with `asks`, the card reads the
 plans for the value picked now (`snapshotPlans`). Two show "Snapshot, then upscale" and

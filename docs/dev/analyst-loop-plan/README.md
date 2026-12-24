@@ -600,7 +600,7 @@ subfolder repath/delete/cross-dataset-move bookkeeping; added Playwright E2E cov
 `docs/dev/gallery.md`, `docs/gallery.md`, and `docs/analyst.md`. Next is Step 10 (existing
 actions on any filter — split `docs/dev/analyst/action-kinds.md` first).
 
-### [ ] Step 10 — Existing actions on any filter
+### [x] Step 10 — Existing actions on any filter
 
 `score`, `move_to_rejects` and `check_captions` also take filters, images and sets. `score`
 lets the card choose the checks. First split `docs/dev/analyst/action-kinds.md`, since steps
@@ -614,6 +614,26 @@ lets the card choose the checks. First split `docs/dev/analyst/action-kinds.md`,
   analyst reason in `gate_reasons`, and test the export, the kept count and a move back out.
 
 **Done when** all three run from a `[[filter:N]]`, and their Health finding cards are unchanged.
+
+*Completed 2026-12-24* on `feat/analyst-step-10-scoped-actions`: executed the queued split of
+`docs/dev/analyst/action-kinds.md` → `docs/dev/analyst/action-image-jobs.md` (1,579w, 45%)
+leaving `action-kinds.md` at 2,062w (59%); extended `ChoiceOut` and `ActionChoice` with
+`multiple` (checkbox group serialized as comma-separated canonical values) and conditional
+`when_key`/`when_value`, updated `_check_choice` and `ActionList.tsx` (`multiValues` with
+`hasOwnProperty` empty-pick handling, `isChoiceActive`, live `action-checks`), fixed
+`_filtered` for `images:` scopes, generalized `_scope_note`, and added `Action.preview_filter`;
+extended `score` (`finding`, `filter`, `images`, `all`, with 6-check card picker
+`SCORE_CHECK_OPTIONS` starting unticked + missing-scores note and conditional `aesthetic_model`
+when `aesthetic` is ticked), `move_to_rejects` (`finding`, `filter`, `images`, deliberately no
+`all`, excluding existing `rejects/` images via `~under_rejects()`, writing privacy-safe
+`ANALYST_REJECT_REASON = "analyst_rejected"` in `gate_reasons`, narrowing preview
+`filter_spec` with `in_rejects: False`, and verified against export preview, kept count, move
+back out, and snapshot restore), and `check_captions` (`finding`, `filter`, `images`, `all`,
+working on unchecked datasets, narrowing via `caption_match_clause("needs_check")` with
+skipped-counts notes and `options_key` + `scope_key` guards); added
+`backend/tests/test_chat_scoped_actions.py`, `[[fake:filter-actions]]`, and
+`frontend/e2e/chat-scoped-actions.spec.ts` while leaving Health finding cards unchanged. Next
+is Step 11 (`move_to_folder`).
 
 ### [ ] Step 11 — `move_to_folder`
 

@@ -27,7 +27,7 @@ ML-based image upscaling via the `spandrel` library, which auto-detects architec
 **Router**: `backend/routers/upscaling.py`, prefix `/upscaling`. `POST /upscaling/run` resolves
 its scope and calls `backend/services/upscale_job.py::start_upscale_job`, which builds the
 `batch_upscale` row and its `EditSpec` and enqueues `run_image_edit_job`. The analyst's
-`upscale` action calls the same function (`docs/dev/analyst/action-kinds.md` § `upscale`),
+`upscale` action calls the same function (`docs/dev/analyst/action-image-jobs.md` § `upscale`),
 so the chat upscales by this route's own job; the function takes resolved ids, so an empty
 list is an empty job, never the whole dataset.
 

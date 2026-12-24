@@ -22,8 +22,9 @@ two label actions, `add_label` and `remove_label`, under decision 21's batch D a
 batch E1 a second quoted argument, the `all` scope and `replace_text`, the first caption
 edit, and E2 the trigger words and `merge_tags`; Decision 24 Stage 4 added
 `update_content_groups` with its own `crucible-content-groups` block
-([content-group-actions.md](content-group-actions.md)). What each action does is in [action-kinds.md](action-kinds.md), and the caption edits
-in [caption-edits.md](caption-edits.md); this file is the machinery they share.
+([content-group-actions.md](content-group-actions.md)). What each action does is in [action-kinds.md](action-kinds.md) (caption, check, and label
+actions), [action-image-jobs.md](action-image-jobs.md) (score, rejects, duplicate delete, and
+upscale), and [caption-edits.md](caption-edits.md) (caption edits); this file is the machinery they share.
 
 ## Where things live
 
@@ -61,9 +62,11 @@ action the parser does not know: one action and one finding id per line, at most
 score stale_scores
 ```
 
-**The model names an action and a finding, nothing else**: never a path, a filter or SQL. An
-action's scope is the finding's own `filter_spec` (the user's ruling 3). The parser is
-forgiving about form and strict about meaning, as the notes parser is:
+**The model names an action and a scope (a finding id, a numbered filter or image list from
+this chat, or `all`, plus quoted arguments where the action takes them) — never a path, a raw
+filter spec, or SQL.** For a finding scope, the action uses the finding's own `filter_spec`
+(the user's ruling 3). The parser is forgiving about form and strict about meaning, as the
+notes parser is:
 
 - **Forgiving**: case, a list marker, a colon after the action, and the finding written
   bare, as `finding:id`, or as `[[finding:id]]` (a model that has just cited findings
@@ -151,21 +154,26 @@ what this chat gave out ([refs.md](refs.md)).
   the chat, or no image left. A filter that matches nothing is out of date the same way
   an empty finding is.
 - **Pinned to exactly its images.** An action that takes more than a finding adds a
-  `scope_key` (`_ids_key` of its ids) to its `detail`, so confirm refuses a filter whose
-  images changed while its count stayed the same, and the job refuses one that changed
-  after confirm, as the file actions pin theirs.
+  `scope_key` (`_ids_key` of its ids) to its `detail` — for non-finding scopes, and for
+  finding scopes too unless `Action.pin_finding` is `False` (`score` and `check_captions`,
+  whose finding cards act on whatever matches when the job runs) — so confirm refuses a
+  filter whose images changed while its count stayed the same, and `_attempt` refuses one
+  that changed after confirm, as the file actions pin theirs.
 - **An action that takes only findings is unchanged**: its callables still get the
   `Finding` (`Action._x`), and its title is still `title(finding_id, n)`. One that takes
   more gets the `Scope`, and its title is `title(scope, n)`; `ActionOut.title` builds the
   scope from the row without resolving it.
-- **In D only the label actions and `upscale` take filter and image scopes** (ruling 2); the
-  five earlier actions stay on findings, since `move_to_rejects` and the duplicate delete
-  depend on their finding. The caption edits take `all` (batch E), and so do the label
-  actions since E3's trials, where a model asked to act on "every image" wrote `all` for
-  one. `look_for` takes a filter, images or `all`, and no finding (batch G's ruling 17).
-  `update_content_groups` uses its own `content_groups` scope (`scope_refs={"ops": [...]}`)
-  parsed from `crucible-content-groups` blocks
-  ([content-group-actions.md](content-group-actions.md)).
+- **Which actions take which scopes:** `score` and `check_captions` take their findings, a
+  filter or fixed image set, images, or `all` (Decision 25 Step 10); `move_to_rejects` takes
+  its flag findings, a filter/set, or images (deliberately not `all`), and `upscale` takes
+  `low_resolution`, a filter/set, or images; `delete_duplicate_copies` and
+  `caption_uncaptioned` stay finding-only. Label actions and caption edits take any finding,
+  a filter/set, images, or `all`. `look_for` takes a filter/set, images, or `all`, and no
+  finding (batch G's ruling 17). `update_content_groups` uses its own `content_groups` scope
+  (`scope_refs={"ops": [...]}`) parsed from `crucible-content-groups` blocks
+  ([content-group-actions.md](content-group-actions.md)). An action may set `preview_filter`
+  to narrow "Show images" on a filter/`all` card to its eligible subset (`in_rejects: False`
+  for `move_to_rejects`, `caption_match: "needs_check"` for `check_captions`).
 
 ## The registry
 
@@ -177,12 +185,16 @@ words for the prompt, its card title, and six functions: `scope_count` and `scop
 `look_for_service` → `chat_runner` import cycle), `choices`, `detail`, `refusals` and `execute`.
 **`execute` calls the service the UI's own route calls**, never a parallel path.
 
-- **`detail`** is pinned: confirm compares it with the one the card sent, and `execute`
-  works it out again on the scope the snapshot saw and fails with nothing done when it
-  differs (`_changed`). Its `notes` are sentences the card shows as they are, so the card
-  needs no case per action. A file action's `detail` also carries `ids_key`, a fingerprint
-  of exactly which images (`_ids_key`): counts can stay the same while the images change,
-  as when a re-score between confirm and the job makes Keep best keep another image.
+- **`detail`** is pinned: confirm compares it with the one the card sent; at job time,
+  `_attempt` verifies the image set through `scope_key` where pinned, and each action's
+  `execute` re-checks its own action-specific part (`score` re-computes `checks` on finding
+  scopes, `check_captions` compares `options_key`, `move_to_rejects` compares `folders` and
+  `ids_key`, `delete_duplicate_copies` compares its plan and `ids_key`) and fails with
+  nothing done when it differs (`_changed`). Its `notes` are sentences the card shows as they
+  are, so the card needs no case per action. A file action's `detail` also carries `ids_key`,
+  a fingerprint of exactly which images (`_ids_key`): counts can stay the same while the
+  images change, as when a re-score between confirm and the job makes Keep best keep another
+  image.
 - **`refusals`** are the action's own reasons it cannot run now, beside the shared ones.
   Preview lists them, and confirm answers the first as a 409 with the row left pending.
 - **`clean_arg`** accepts or drops a line's quoted argument at `store`, and an action
@@ -197,8 +209,9 @@ words for the prompt, its card title, and six functions: `scope_count` and `scop
   rollback, and `chat_action_changes`-backed Undo) live in
   [action-lifecycle.md](action-lifecycle.md) § Inline execution and Undo.
 
-Each action's own rules, `score`, `move_to_rejects`, `delete_duplicate_copies`,
-`caption_uncaptioned` and `check_captions`, are in [action-kinds.md](action-kinds.md).
+Each action's own rules live in [action-image-jobs.md](action-image-jobs.md) (`score`,
+`move_to_rejects`, `delete_duplicate_copies`, `upscale`) and
+[action-kinds.md](action-kinds.md) (`caption_uncaptioned`, `check_captions`, labels).
 
 ## Tests
 
@@ -215,6 +228,7 @@ numbers; the label actions offered only with Tags on. The label actions' own tes
 [action-kinds.md](action-kinds.md) § Tests.
 
 Preview, confirm, snapshot and lifecycle tests are in
-[action-lifecycle.md](action-lifecycle.md) § Tests, the tests for each action's own rules are
-in [action-kinds.md](action-kinds.md) § Tests, and dropped/adjusted action feedback is tested
+[action-lifecycle.md](action-lifecycle.md) § Tests, each action's own rules are tested in
+[action-kinds.md](action-kinds.md) § Tests and
+[action-image-jobs.md](action-image-jobs.md) § Tests, and dropped/adjusted action feedback is tested
 in `backend/tests/test_analyst_memory_feedback.py`.

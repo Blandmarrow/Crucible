@@ -219,7 +219,9 @@ function PendingBody({ preview: p, picked, onPick }: {
   picked: Record<string, string>;
   onPick: (key: string, value: string) => void;
 }) {
-  const checks = Array.isArray(p.detail.checks) ? (p.detail.checks as string[]) : [];
+  const fixedChecks = Array.isArray(p.detail.checks) ? (p.detail.checks as string[]) : [];
+  const checksChoice = p.choices.find((c) => c.key === "checks" && c.multiple);
+  const checks = fixedChecks.length > 0 ? fixedChecks : (checksChoice ? multiValues(checksChoice, picked) : []);
   // What the action does, in the server's words (where a reject goes, that files are
   // deleted, frames of one video): shown as they are, so the card needs no case per action.
   const notes = Array.isArray(p.detail.notes) ? (p.detail.notes as unknown[]).filter((n): n is string => typeof n === "string") : [];
@@ -228,7 +230,7 @@ function PendingBody({ preview: p, picked, onPick }: {
       <Thumbnails preview={p} />
       {checks.length > 0 && (
         <div style={{ color: "var(--fg-mute)" }} data-testid="action-checks">
-          Runs the {joinWords(checks)} check{checks.length === 1 ? "" : "s"}; each loads a model.
+          Runs the {joinWords(checks.map(checkWord))} check{checks.length === 1 ? "" : "s"}; each loads a model.
           {checks.includes("technical") && " A technical score also re-checks duplicates across the whole dataset."}
         </div>
       )}
@@ -237,6 +239,46 @@ function PendingBody({ preview: p, picked, onPick }: {
       ))}
       <Examples detail={p.detail} />
       {p.choices.map((c) => {
+        if (!isChoiceActive(c, p.choices, picked)) return null;
+        if (c.multiple) {
+          const selected = multiValues(c, picked);
+          const toggle = (optValue: string, checked: boolean) => {
+            const set = new Set(selected);
+            if (checked) set.add(optValue); else set.delete(optValue);
+            const ordered = c.options.map((o) => o.value).filter((v) => set.has(v));
+            onPick(c.key, ordered.join(","));
+          };
+          return (
+            <fieldset key={c.key} style={{ border: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: 4 }}>
+              <legend style={{ color: "var(--fg-mute)", padding: 0, marginBottom: 2 }}>{c.label}</legend>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: 4 }}>
+                {c.options.map((o) => {
+                  const isChecked = selected.includes(o.value);
+                  return (
+                    <label
+                      key={o.value}
+                      style={{ display: "flex", alignItems: "flex-start", gap: 6, cursor: "pointer", padding: "3px 6px", borderRadius: "var(--r-sm)", background: isChecked ? "var(--surface-2)" : "transparent" }}
+                    >
+                      <input
+                        type="checkbox"
+                        className="checkbox"
+                        checked={isChecked}
+                        data-testid={`action-choice-${c.key}-${o.value}`}
+                        onChange={(e) => toggle(o.value, e.target.checked)}
+                        style={{ marginTop: 2 }}
+                      />
+                      <span style={{ display: "flex", flexDirection: "column", gap: 1, minWidth: 0 }}>
+                        <span>{o.label}</span>
+                        {o.note && <span style={{ fontSize: 11, color: "var(--fg-mute)" }}>{o.note}</span>}
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+              {c.note && <span style={{ fontSize: 11.5, color: "var(--fg-mute)" }}>{c.note}</span>}
+            </fieldset>
+          );
+        }
         const value = choiceValue(c, picked);
         const option = c.options.find((o) => o.value === value);
         return (
@@ -679,24 +721,57 @@ function failedItems(job: { result_data?: Record<string, unknown> | null } | und
   return Number.isFinite(n) && n > 0 ? n : 0;
 }
 
-/** The value a choice has now: the user's pick if it is still offered, else the default. */
+/** The value a single-select choice has now: the user's pick if still offered, else default. */
 function choiceValue(c: ActionChoice, picked: Record<string, string>): string | null {
   const mine = picked[c.key];
   if (mine && c.options.some((o) => o.value === mine)) return mine;
   return c.default;
 }
 
+/** Selected values for a `multiple` choice, in option order. Preserves an explicit empty
+ *  pick (`""`) so unchecking the last box never snaps back to `default`. */
+function multiValues(c: ActionChoice, picked: Record<string, string>): string[] {
+  const raw = Object.prototype.hasOwnProperty.call(picked, c.key) ? picked[c.key] : (c.default ?? "");
+  const allowed = new Set(c.options.map((o) => o.value));
+  const chosen = new Set(raw.split(",").map((s) => s.trim()).filter((s) => allowed.has(s)));
+  return c.options.map((o) => o.value).filter((v) => chosen.has(v));
+}
+
+function isChoiceActive(c: ActionChoice, choices: ActionChoice[], picked: Record<string, string>): boolean {
+  if (!c.when_key || !c.when_value) return true;
+  const parent = choices.find((x) => x.key === c.when_key);
+  if (!parent) return false;
+  return parent.multiple
+    ? multiValues(parent, picked).includes(c.when_value)
+    : choiceValue(parent, picked) === c.when_value;
+}
+
 function choiceComplete(choices: ActionChoice[], picked: Record<string, string>): boolean {
-  return choices.every((c) => choiceValue(c, picked) !== null);
+  return choices.every((c) => {
+    if (!isChoiceActive(c, choices, picked)) return true;
+    return c.multiple ? multiValues(c, picked).length > 0 : choiceValue(c, picked) !== null;
+  });
 }
 
 function resolveChoice(choices: ActionChoice[], picked: Record<string, string>): Record<string, string> {
   const out: Record<string, string> = {};
   for (const c of choices) {
-    const v = choiceValue(c, picked);
-    if (v !== null) out[c.key] = v;
+    if (!isChoiceActive(c, choices, picked)) continue;
+    if (c.multiple) {
+      const vals = multiValues(c, picked);
+      if (vals.length > 0) out[c.key] = vals.join(",");
+    } else {
+      const v = choiceValue(c, picked);
+      if (v !== null) out[c.key] = v;
+    }
   }
   return out;
+}
+
+function checkWord(key: string): string {
+  if (key === "embeddings") return "CLIP embeddings";
+  if (key === "dino") return "DINOv2 embeddings";
+  return key;
 }
 
 /** An axios error's HTTP status, if it has one. */

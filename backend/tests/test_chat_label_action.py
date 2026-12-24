@@ -138,7 +138,7 @@ def test_only_numbers_this_chat_gave_out_are_kept(fake_llm, tmp_path):
                 f'add_label "Some" images:77,{nums["b.png"]}',      # the same card again
                 'add_label "none" images:77,78',                    # nothing resolves
                 f'score "x" filter:{f}',                            # score takes no name
-                f'score filter:{f}',                                # score takes no filter
+                f'delete_duplicate_copies filter:{f}',              # duplicates takes no filter
                 'remove_label "nobody" uncaptioned',                # no such label
             )
             got = [(a["action"], a["scope_kind"], a["arg"], a["scope_refs"], a["count_at_proposal"]) for a in actions]
@@ -172,7 +172,7 @@ def test_the_prompt_offers_numbered_scopes_only_with_tools():
     # the user to the gallery for one. Without tools nothing gives a number out.
     names = ["score", "upscale", "add_label", "remove_label"]
     without = analyst_actions.prompt_section(names, tools=False)
-    assert "filter:" not in without and "images:" not in without and "from this chat" not in without
+    assert "filter" not in without and "images:" not in without and "from this chat" not in without
     assert 'add_label "needs review" uncaptioned' in without
     assert "count_images" not in without
     # With tools: both scopes, the label hint, and the line against calling an action.

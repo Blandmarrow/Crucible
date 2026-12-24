@@ -5,8 +5,8 @@ confirm (its check order and refusals), inline execution and Undo, reject, and t
 setting (M12 phase 4 and follow-up batches D and E). Split from [actions.md](actions.md),
 which covers the `crucible-actions` block grammar, parser, scopes and registry contract; the
 `analyst_action` job and startup sweep are [action-job.md](action-job.md), the confirm card
-is [action-card.md](action-card.md), what each action does is
-[action-kinds.md](action-kinds.md), and the family hub is [../analyst.md](../analyst.md).
+is [action-card.md](action-card.md), what each action does is in
+[action-kinds.md](action-kinds.md) and [action-image-jobs.md](action-image-jobs.md), and the family hub is [../analyst.md](../analyst.md).
 
 ## Where things live
 
@@ -22,17 +22,21 @@ is [action-card.md](action-card.md), what each action does is
 
 ## Preview, confirm, reject and undo
 
-**Preview** answers what confirming would do now: the title, the count, the finding's
-`filter_spec` for "Show images", the choices, the detail, the versioning mode, whether a
-snapshot will be taken (`snapshot`), and the refusals. It changes nothing; a finding gone
-since reads `stale: true`.
+**Preview** answers what confirming would do now: the title, the count, the `filter_spec`
+for "Show images" (a finding's filter, or a chat filter / `all` scope narrowed by
+`Action.preview_filter` where defined), the choices, the detail, the versioning mode,
+whether a snapshot will be taken (`snapshot`), and the refusals. It changes nothing; a
+finding gone since reads `stale: true`.
 
 **Confirm** runs in this order. Every refusal leaves the row `pending`, except the
 two that make it `stale`:
 
 1. A finding gone since (fixed, dismissed, no longer computed) makes the row `stale`, 409.
-2. The choice: every key the card asked for, each value one the server offered, a missing
-   one filled from its default; anything else is a 422. That includes a choice that has
+2. The choice: every applicable key the card asked for, each value one the server offered, a
+   missing one filled from its default; anything else is a 422. A `multiple` choice takes
+   comma-separated values, requires at least one, and is stored in option order. A choice
+   with `when_key` and `when_value` is required only while its parent choice includes
+   `when_value`, and is dropped otherwise. That includes a choice that has
    gone since the card was shown (Keep best after the last scored group went). The status
    makes no difference to the card, which reloads its preview after any answer
    (`onSettled` in `ActionList.tsx`), so the M12 review's request for a 409 here was dropped.
@@ -72,7 +76,8 @@ an image scope, which "Show images" cannot open), `scope_words` for a filter or 
 ("filter 3"), and `undo`, whether the action has its own. `_sample_ids` reads the 12 with a
 `LIMIT` rather than the full id list, since every pending card previews again whenever any
 job ends; past the id cap the card still shows them. An action with its own `scope_ids`
-reads its own list.
+reads its own list, except on a finding scope whose `finding_sample_from_filter` is `True`
+(`move_to_rejects`, `check_captions`), which keeps the `LIMIT` query past the cap.
 
 ### Inline execution and Undo
 
@@ -153,4 +158,5 @@ none, and the sweep's for every kind of row; a chat deleted as a no-snapshot job
 running nothing; and a forced stop saying there is no snapshot.
 
 Parser, storage and scope tests are in [actions.md](actions.md) § Tests, and each action's
-own rules are in [action-kinds.md](action-kinds.md) § Tests.
+own rules are in [action-kinds.md](action-kinds.md) § Tests and
+[action-image-jobs.md](action-image-jobs.md) § Tests.

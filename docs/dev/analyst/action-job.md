@@ -88,12 +88,17 @@ changed yet.
 
 `_in_flight` is the guard: another `ChatAction` with the same `action` on the same scope
 (`Scope.same_as`: the same finding, filter number, image numbers or `all`, and the same
-quoted arguments) whose `analyst_action` job, or the job it handed on (`config["analyst_action_id"]`), is
+quoted arguments — plus the same chat via `ChatMessage.chat_id` for `filter` and `images`
+scopes, since filter and image numbers are per-chat) whose `analyst_action` job, or the job
+it handed on (`config["analyst_action_id"]`), is
 `pending` or `running` on the dataset. A retry of the handed-on job from the Logs page
 carries that id on (`job_retry._carried`), so it counts too. Only the two keys are read
 (`json_extract`), never the whole config: a score job's holds its image ids, and every
 pending card's preview asks each time a job ends. The same action on another scope (another
-finding, or another filter) runs other checks and is not held back. Confirm refuses with `IN_FLIGHT_MSG` before the recount, since
+finding, or another filter) is not held back even if its images overlap, while the same
+scope is held back regardless of which checks the user ticked.
+
+Confirm refuses with `IN_FLIGHT_MSG` before the recount, since
 the earlier job changes the count as it works and "the images changed" would send the user
 to confirm again into the same race. The queue runs in order on one worker, so the gap is
 real only until the first action's own job has run; the handed-on job is counted as well so

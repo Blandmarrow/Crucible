@@ -172,7 +172,7 @@ def test_the_prompt_offers_numbered_scopes_only_with_tools():
     # the user to the gallery for one. Without tools nothing gives a number out.
     names = ["score", "upscale", "add_label", "remove_label"]
     without = analyst_actions.prompt_section(names, tools=False)
-    assert "filter:" not in without and "images:" not in without and "from this chat" not in without
+    assert "filter" not in without and "images:" not in without and "from this chat" not in without
     assert 'add_label "needs review" uncaptioned' in without
     assert "count_images" not in without
     # With tools: both scopes, the label hint, and the line against calling an action.

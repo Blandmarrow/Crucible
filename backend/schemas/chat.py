@@ -198,7 +198,8 @@ class ActionPreviewOut(BaseModel):
     title: str
     # The scope as it is now, by the action's own count.
     count: int
-    # The images, for "Show images"; the finding's own filter.
+    # The images, for "Show images": the finding's own filter, or the chat's filter / `all`
+    # scope (narrowed by `Action.preview_filter` where defined); None for an image list.
     filter_spec: dict | None = None
     choices: list[ChoiceOut] = Field(default_factory=list)
     # Action-specific facts for the card, e.g. `{"checks": ["technical", "aesthetic"]}`.

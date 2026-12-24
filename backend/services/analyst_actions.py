@@ -252,6 +252,11 @@ class Action:
     # Optional builder for the preview's "Show images" filter spec (default: `_spec(s)`),
     # letting a scoped action narrow a filter link to the exact eligible subset.
     preview_filter: Callable[[Scope], dict] | None = None
+    # False: a finding card acts on what the finding matches when the job runs.
+    pin_finding: bool = True
+    # True: a finding scope's ids match `_filter_ids` directly, so `_sample_ids` can use
+    # the fast `LIMIT` query (including past `SELECT_ALL_ID_CAP`) despite a custom `scope_ids`.
+    finding_sample_from_filter: bool = False
 
     @property
     def scoped(self) -> bool:
@@ -278,7 +283,7 @@ class Action:
 
     async def detail_for(self, db: AsyncSession, dataset_id: str, s: Scope) -> dict:
         detail = await self.detail(db, dataset_id, self._x(s)) if self.detail else {}
-        if self.scoped:
+        if self.scoped and (self.pin_finding or s.kind != "finding"):
             # Exactly which images, as the file actions pin theirs: a filter's count can
             # stay the same while its images change, and the work must be on the images
             # the card showed.
@@ -583,9 +588,12 @@ async def _rejects_scope_data(db: AsyncSession, dataset_id: str, s: Scope) -> tu
         from backend.services.gate_flags import under_rejects
 
         eligible: set[str] = set()
+        # Look up by PK `Image.id IN (...)` alone: adding `dataset_id = ?` makes SQLite
+        # (without ANALYZE) walk the whole dataset per chunk instead of probing PKs.
+        # `raw_ids` already came from `_filter_ids` limited to `dataset_id`.
         for chunk in chunked(raw_ids, 900):
             eligible.update((await db.execute(
-                select(Image.id).where(Image.id.in_(chunk), Image.dataset_id == dataset_id, ~under_rejects())
+                select(Image.id).where(Image.id.in_(chunk), ~under_rejects())
             )).scalars().all())
         kept = [i for i in raw_ids if i in eligible]
         res = (kept, len(raw_ids) - len(kept))
@@ -611,10 +619,11 @@ def _rejects_preview_filter(s: Scope) -> dict:
 async def _rejects_folders(db: AsyncSession, dataset_id: str, ids: list[str]) -> dict[str, int]:
     """Where `ids` would be filed, with how many go to each."""
     out: dict[str, int] = {}
+    # PK-only lookup (`ids` are already limited to `dataset_id`); see `_rejects_scope_data`.
     for chunk in chunked(ids, 900):
         rows = (await db.execute(
             select(Image.subfolder, func.count(Image.id))
-            .where(Image.id.in_(chunk), Image.dataset_id == dataset_id)
+            .where(Image.id.in_(chunk))
             .group_by(Image.subfolder)
         )).all()
         for sub, n in rows:
@@ -655,18 +664,21 @@ async def _rejects_execute(
     from backend.services.dataset_service import refresh_stats
     from backend.services.image_move import move_to_subfolder
 
-    # Strip `scope_key` (added by `Action.detail_for` and already verified by `_attempt`)
-    # before comparing destination folders and `ids_key`.
-    expected = {k: v for k, v in confirmed.items() if k != "scope_key"}
-    if await _rejects_detail(db, dataset_id, s) != expected:
+    # Compare destination folders and `ids_key` only (ignoring `notes`, which carry label
+    # or filter descriptions, and `scope_key`, already verified by `_attempt`).
+    now = await _rejects_detail(db, dataset_id, s)
+    if any(now[k] != confirmed.get(k) for k in ("folders", "ids_key")):
         return _changed("moved")
     reason = health_service.FLAG_FINDING_KEYS[s.finding.id] if s.kind == "finding" else ANALYST_REJECT_REASON
     by_target: dict[str, list[str]] = {}
     for chunk in chunked(ids):
+        # PK-only lookup (filter `dataset_id` in Python) so SQLite never scans the dataset.
         images = (await db.execute(
-            select(Image).where(Image.id.in_(chunk), Image.dataset_id == dataset_id)
+            select(Image).where(Image.id.in_(chunk))
         )).scalars().all()
         for img in images:
+            if img.dataset_id != dataset_id:
+                continue
             flags = dict(img.quality_flags or {})
             reasons = [r for r in (flags.get("gate_reasons") or []) if r != reason] + [reason]
             # Copied and reassigned: an in-place edit of a loaded JSON value is not seen
@@ -1073,16 +1085,17 @@ async def _check_scope_data(db: AsyncSession, dataset_id: str, s: Scope) -> tupl
 
         eligible: set[str] = set()
         uncaptioned = 0
+        # PK-only lookups (`raw_ids` are already limited to `dataset_id`); see `_rejects_scope_data`.
         for chunk in chunked(raw_ids, 900):
             eligible.update((await db.execute(
                 select(Image.id).where(
-                    Image.id.in_(chunk), Image.dataset_id == dataset_id,
+                    Image.id.in_(chunk),
                     caption_match_clause("needs_check"),
                 )
             )).scalars().all())
             uncaptioned += int(await db.scalar(
                 select(func.count(Image.id)).where(
-                    Image.id.in_(chunk), Image.dataset_id == dataset_id, Image.caption_text == "",
+                    Image.id.in_(chunk), Image.caption_text == "",
                 )
             ) or 0)
         kept = [i for i in raw_ids if i in eligible]
@@ -1671,10 +1684,11 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
     Action(
         name="score",
         findings=frozenset({"unscored_aesthetic", "unscored_technical", "stale_scores"}),
-        prompt="measure scores on images (for a finding, the scores it lacks or stale scores; for a filter, "
-               "images, or all, the checks the user picks on the card)",
+        prompt="measure scores on images (for a finding, the scores it lacks or stale scores; otherwise, "
+               "the checks the user picks on the card)",
         title=_score_title,
         execute=_score_execute,
+        pin_finding=False,
         choices=_score_choices,
         detail=_score_detail,
         scopes=frozenset({"finding", "filter", "images", "all"}),
@@ -1692,6 +1706,7 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
         scope_ids=_rejects_ids,
         scopes=frozenset({"finding", "filter", "images"}),
         preview_filter=_rejects_preview_filter,
+        finding_sample_from_filter=True,
     ),
     Action(
         name="delete_duplicate_copies",
@@ -1723,6 +1738,7 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
                "with no verdict, or whose caption or pixels changed since; current verdicts are left alone",
         title=_check_title,
         execute=_check_execute,
+        pin_finding=False,
         choices=_check_choices,
         detail=_check_detail,
         refusals=_check_refusals,
@@ -1731,6 +1747,7 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
         scopes=frozenset({"finding", "filter", "images", "all"}),
         queues_job=True,
         preview_filter=_check_preview_filter,
+        finding_sample_from_filter=True,
     ),
     Action(
         name="upscale",
@@ -2456,11 +2473,15 @@ async def _in_flight(db: AsyncSession, dataset_id: str, a: ChatAction, *, handed
     if not others:
         return False
     # The same action on the same scope: compared here, since a scope's numbers are JSON.
+    # Filter and image numbers are per-chat, so another chat's filter:1 never blocks this one.
     mine = Scope.from_row(a)
     rows = (await db.execute(
-        select(ChatAction).where(ChatAction.id.in_(others), ChatAction.action == a.action)
-    )).scalars().all()
-    return any(mine.same_as(r) for r in rows)
+        select(ChatAction, ChatMessage.chat_id)
+        .join(ChatMessage, ChatMessage.id == ChatAction.message_id)
+        .where(ChatAction.id.in_(others), ChatAction.action == a.action)
+    )).all()
+    chat_id = await db.scalar(select(ChatMessage.chat_id).where(ChatMessage.id == a.message_id))
+    return any(mine.same_as(r) and (mine.kind not in ("filter", "images") or c == chat_id) for r, c in rows)
 
 
 async def preview(db: AsyncSession, chat: Chat, a: ChatAction) -> dict:
@@ -2473,13 +2494,14 @@ async def _sample_ids(db: AsyncSession, dataset_id: str, action: Action, s: Scop
     """A pending card's thumbnails, without the full id list a preview would otherwise
     read every time any job ends (up to the id cap, for 12 pictures): every image of an
     image scope (at most `MAX_SCOPE_IMAGES`), else the first `SAMPLE_IDS` of the filter,
-    shown even past the cap. An action with its own `scope_ids` (`upscale`, `remove_label`,
-    the caption edits) reads its own list."""
+    shown even past the cap. An action with its own `scope_ids` (`move_to_rejects`,
+    `check_captions`, `upscale`, `remove_label`, the caption edits) reads its own list,
+    except on a finding scope whose `finding_sample_from_filter` keeps the `LIMIT` query."""
     if n <= 0:
         return []
     if s.kind == "images":
         return await action.ids(db, dataset_id, s)
-    if action.scope_ids is None:
+    if action.scope_ids is None or (s.kind == "finding" and action.finding_sample_from_filter):
         from backend.services.image_filters import _ordered_ids_query
 
         q = _ordered_ids_query(_params(dataset_id, action._x(s))).limit(SAMPLE_IDS)

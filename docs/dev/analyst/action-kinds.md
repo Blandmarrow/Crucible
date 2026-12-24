@@ -81,9 +81,9 @@ its outcome, is [caption-check-job.md](caption-check-job.md) § The job. The
 non-finding scopes `_check_scope_data` narrows the scope through
 `caption_match_clause("needs_check")` (leaving out uncaptioned images and current verdicts,
 noting their counts on the card) and `_check_preview_filter` adds
-`caption_match: "needs_check"` to "Show images" when not already set. `_check_execute`
-compares `options_key` against `confirmed["options_key"]` while `_attempt` verifies
-`scope_key`.
+`caption_match: "needs_check"` to "Show images" when not already set. `_check_execute` compares `options_key` against `confirmed["options_key"]`, while `_attempt`
+verifies `scope_key` on non-finding scopes (`pin_finding=False`, so finding cards act on what
+matches when the job starts).
 
 - **The model is a choice from `caption_check.check_options`**, the panel's own list, cut to
   the models whose logprobs probe passed: one option per provider and model, its value

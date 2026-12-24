@@ -278,7 +278,7 @@ def test_confirm_takes_a_snapshot_then_queues_the_score_job(fake_llm, tmp_path, 
 
             p = await _preview(env, chat_id, technical["id"])
             assert (p["count"], p["refusals"], p["stale"], p["choices"]) == (1, [], False, [])
-            assert p["detail"]["checks"] == ["technical"] and isinstance(p["detail"]["scope_key"], str)
+            assert p["detail"] == {"checks": ["technical"]}
             assert p["title"] == "Score 1 image with no technical score"
             assert p["filter_spec"] == {"score_field": "blur_score", "score_is_null": True}
 
@@ -478,8 +478,7 @@ def test_the_checks_and_the_model_follow_the_finding(fake_llm, tmp_path, monkeyp
             assert stale["count_at_proposal"] == 3
 
             p = await _preview(env, chat_id, stale["id"])
-            assert p["detail"]["checks"] == ["technical", "aesthetic", "watermark"]
-            assert isinstance(p["detail"]["scope_key"], str)
+            assert p["detail"] == {"checks": ["technical", "aesthetic", "watermark"]}
             (choice,) = p["choices"]
             assert choice["default"] == "v2_5"
             assert choice["note"] == "Scored now with 2 v2_5, 1 laion."
@@ -511,7 +510,7 @@ def test_stale_images_with_no_scores_run_the_technical_check(fake_llm, tmp_path,
             r, events = await _send(env, chat_id, "Fix it")
             (stale,) = events[-1][1]["actions"]
             p = await _preview(env, chat_id, stale["id"])
-            assert p["detail"]["checks"] == ["technical"] and p["choices"] == []
+            assert p["detail"] == {"checks": ["technical"]} and p["choices"] == []
             r = await _confirm(env, chat_id, stale["id"], 1)
             await wait_for_job(env, r.json()["job_id"])
             body = calls[-1]["body"]
@@ -828,7 +827,7 @@ def test_checks_that_changed_since_the_card_are_not_run(fake_llm, tmp_path, monk
             fake_llm.replies.append(Reply(text="```crucible-actions\nscore stale_scores\n```"))
             _r, events = await _send(env, chat_id, "Fix it")
             (stale,) = events[-1][1]["actions"]
-            assert (await _preview(env, chat_id, stale["id"]))["detail"]["checks"] == ["technical"]
+            assert (await _preview(env, chat_id, stale["id"]))["detail"] == {"checks": ["technical"]}
             gate = await _hold_worker(env)
             r = await _confirm(env, chat_id, stale["id"], 1)
             # A watermark score arrives before the job's turn: the card never listed it.
@@ -856,7 +855,7 @@ def test_confirm_refuses_checks_that_changed_since_the_card(fake_llm, tmp_path, 
             _r, events = await _send(env, chat_id, "Fix it")
             (stale,) = events[-1][1]["actions"]
             shown = (await _preview(env, chat_id, stale["id"]))["detail"]
-            assert shown["checks"] == ["technical"]
+            assert shown == {"checks": ["technical"]}
             # An aesthetic score arrives after the card was shown; the count is unchanged,
             # so only the detail the card sends can catch it.
             await _set_scores(env, ds["id"], [{"aesthetic_score": 5.0, "aesthetic_model": "laion"}])
@@ -867,7 +866,7 @@ def test_confirm_refuses_checks_that_changed_since_the_card(fake_llm, tmp_path, 
             assert calls == []
             # With the card's new detail it runs.
             fresh = (await _preview(env, chat_id, stale["id"]))["detail"]
-            assert fresh["checks"] == ["technical", "aesthetic"]
+            assert fresh == {"checks": ["technical", "aesthetic"]}
             r = await env.client.post(f"{API}/chats/{chat_id}/actions/{stale['id']}/confirm",
                                       json={"expected_count": 1, "choice": {}, "detail": fresh})
             assert r.status_code == 200, r.text

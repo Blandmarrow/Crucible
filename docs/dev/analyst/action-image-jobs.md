@@ -42,18 +42,20 @@ nothing, and the action ends `stale`.
   scope already used, and the choice's `note` gives the split (the user's ruling 5). A marker
   no picker offers (`laion_gelu`) is shown in the split but never pre-selected. An unscored
   scope pre-selects nothing.
-- **Pinned scope and checks.** Confirm pins `detail` (including `scope_key` from
-  `Action.detail_for` for every scope) in the job's config, and `_attempt` refuses if the
-  scope's ids drifted before the job ran. On a finding scope, `execute` also re-computes
-  `_score_checks` on the snapshot's scope and fails with nothing scored if they differ from
-  `confirmed["checks"]`.
+- **Pinned scope and checks.** Confirm pins `detail` in the job's config: on non-finding
+  scopes (`pin_finding=False`), `Action.detail_for` adds `scope_key` and `_attempt` refuses
+  if the scope's ids drifted before the job ran; on a finding scope, `score` acts on whatever
+  matches when the job starts and `execute` re-computes `_score_checks` on the snapshot's
+  scope, failing with nothing scored if they differ from `confirmed["checks"]`, since each
+  check loads a model and the user agreed to a list.
 
 ## `move_to_rejects`
 
 It takes the six flag findings (`health_service.FLAG_FINDING_KEYS`), and since Decision 25
 Step 10 also a numbered filter or fixed image set (`filter:N`) or numbered images
 (`images:…`) — deliberately **not `all`**, so one bare keyword never rejects an entire
-dataset. Health flag findings carry `in_rejects: false` in their `filter_spec`, and for
+dataset. Health flag findings carry `in_rejects: false` in their `filter_spec`
+(`docs/dev/analyst/health.md`), and for
 non-finding scopes `_rejects_scope_data` excludes images already under `rejects/`
 (`~under_rejects()`) so nothing double-nests into `rejects/rejects/…`, notes how many were
 left out, and `_rejects_preview_filter` adds `in_rejects: False` to "Show images" when the
@@ -64,10 +66,12 @@ on a filter/image scope, so exports and kept counts leave it out and moving back
 `rejects/` clears both keys (`clear_gate_flags_outside_rejects`). Each image moves to
 `join_subfolder("rejects", its own folder)` (ruling 7). Every move is staged through
 `image_move.move_to_subfolder` with `commit=False` and `clear_gate_flags=False`, then one
-commit: all of them move or none. `refresh_stats` runs after. A subfolder is a database
+commit: all of them move or none. `refresh_stats` runs after, since the service leaves it to
+its caller. A subfolder is a database
 label, so no file moves and the action cannot end `partial`. `detail.folders` names where
-they go, with counts; `_rejects_execute` compares `folders` and `ids_key` (ignoring
-`scope_key`, which `_attempt` already verified).
+they go, with counts; `_rejects_execute` compares `folders` and `ids_key` only (ignoring
+`notes`, which hold label/filter descriptions, and `scope_key`, which `_attempt` already
+verified).
 
 ## `delete_duplicate_copies`
 
@@ -169,9 +173,12 @@ filter holding an image past the target leaving it out.
 `backend/tests/test_chat_scoped_actions.py` covers Decision 25 Step 10 (`score`,
 `move_to_rejects`, and `check_captions` on `filter`, fixed `image_set`, `images`, and `all`):
 `score`'s multi-select checks and conditional `aesthetic_model`, `_filtered` on `images:`,
-`scope_key` drift refusal, `move_to_rejects` refusing `all`, skipping existing `rejects/`,
-writing `gate_reasons=["analyst_rejected"]`, export and kept-count exclusions, clearing flags
-on move back out, snapshot restore, `check_captions` on unchecked datasets with `needs_check`
-narrowing and `_in_flight` isolation, `prompt_section`, and `_past_actions_section` privacy.
+`scope_key` drift refusal on `score` and `check_captions` filters, Health finding cards
+surviving late uploads/captions, `move_to_rejects` refusing `all`, skipping existing
+`rejects/`, writing `gate_reasons=["analyst_rejected"]`, export and kept-count exclusions,
+clearing flags on move back out, label-rename survival, snapshot restore, `check_captions` on
+unchecked datasets with `needs_check` narrowing and per-chat `_in_flight` isolation, SQLite PK
+lookup plans in batch helpers, finding thumbnails past `SELECT_ALL_ID_CAP`, `prompt_section`
+(including no-tools wording), and `_past_actions_section` privacy for `move_to_rejects`.
 The e2e journey `frontend/e2e/chat-scoped-actions.spec.ts` drives all three actions on a
 `[[filter:N]]` against `[[fake:filter-actions]]`.

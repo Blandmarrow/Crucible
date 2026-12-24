@@ -24,8 +24,8 @@ These are decision 21's amendments for the built phases 3 to 5 (the tool calls o
   - Rejected: `role=tool` rows; replaying earlier tool exchanges within the history
     budget, withheld per category.
 - **2026-12-05, with additions to 2026-12-06, by the user: phase 4's actions.** Built in
-  PRs #198 to #201 and 4e's wrap-up; the record is `docs/dev/analyst/actions.md` and
-  `action-kinds.md`. The numbers are the ones the code, tests and docs cite as "ruling N".
+  PRs #198 to #201 and 4e's wrap-up; the record is `docs/dev/analyst/actions.md`,
+  `action-kinds.md` and `action-image-jobs.md`. The numbers are the ones the code, tests and docs cite as "ruling N".
   The design they sit in, from the plan merged as PR #197, makes a proposal a fenced
   `crucible-actions` block, not a tool call: a block works for every model, where a tool
   works only for one that passed the probe, and a proposal is a final output the model

@@ -3,19 +3,24 @@ fixed image set, numbered image list, and `all` (where supported).
 
 Verifies:
 - `score` card multi-select `checks` and conditional `aesthetic_model`, `_filtered` on
-  `images:` scopes, `scope_key` pinning, and finding cards unchanged;
+  `images:` scopes, `scope_key` pinning, and finding cards surviving late uploads;
 - `move_to_rejects` excluding `all`, skipping already-in-`rejects/` images, setting
   `gate_reasons=["analyst_rejected"]`, export & kept-count exclusions, moving back out
-  clearing `gate_rejected`/`gate_reasons`, and snapshot restore;
+  clearing `gate_rejected`/`gate_reasons`, label-rename survival, and snapshot restore;
 - `check_captions` working on unchecked datasets, narrowing to `needs_check`, reporting
-  skipped counts, `options_key` & `scope_key` drift refusals, `_in_flight` per scope,
-  and snapshot restore;
-- `prompt_section` and `_past_actions_section` coverage for all three scoped actions.
+  skipped counts, `options_key` & filter `scope_key` drift refusals, `_in_flight` per
+  scope and per chat for filter/image scopes, finding cards surviving late captions, and
+  snapshot restore;
+- `prompt_section` (including no-tools wording), `_past_actions_section` privacy for
+  `move_to_rejects`, SQLite PK lookup plans in batch helpers, and thumbnails past the id cap.
 """
-from sqlalchemy import func, select
+import uuid
+
+import pytest
+from sqlalchemy import event, func, insert, select
 
 from backend.models import Image
-from backend.services import analyst_actions, analyst_refs, image_set_service
+from backend.services import analyst_actions, analyst_refs, image_filters, image_set_service
 from backend.services.analyst_actions import ANALYST_REJECT_REASON, prompt_section
 from backend.services.blueprint_service import NOT_KEPT_FLAGS
 from backend.services.image_scope import flag_exclusions
@@ -29,7 +34,7 @@ from backend.tests.test_chat_actions import (
     _record_score_jobs,
     _versioning,
 )
-from backend.tests.test_chat_check_action import MODEL, _check_jobs, _verdict
+from backend.tests.test_chat_check_action import LINE, MODEL, _check_jobs, _checked, _verdict
 from backend.tests.test_chat_file_actions import _images, _patch, _propose, _restore, _upload
 from backend.tests.test_chat_label_action import _filter_number, _numbers
 from backend.tests.test_chat_send import _setup
@@ -474,8 +479,190 @@ def test_prompt_section_advertises_step_10_scopes_respecting_tools():
 
     score_no_tools = next(l for l in without_tools.splitlines() if l.startswith("- score:"))
     rejects_no_tools = next(l for l in without_tools.splitlines() if l.startswith("- move_to_rejects:"))
-    assert "filter:3" not in score_no_tools and "all, for every image" in score_no_tools
-    assert "filter:3" not in rejects_no_tools and "all, for every image" not in rejects_no_tools
+    assert "filter" not in score_no_tools and "images," not in score_no_tools and "all, for every image" in score_no_tools
+    assert "filter" not in rejects_no_tools and "all, for every image" not in rejects_no_tools
+
+
+def test_check_captions_on_filter_refuses_scope_key_drift(fake_llm, tmp_path):
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds, prov, chat_id = await _setup(env)
+            await _versioning(env, "auto")
+            await _probe(env, prov["id"], {MODEL: (True, "off")})
+            await _upload(env, ds["id"], ["b.png", "c.png"])
+            await _patch(env, ds["id"], {
+                "b.png": {"caption_text": "cap b", "subfolder": "swap"},
+                "c.png": {"caption_text": "cap c", "subfolder": ""},
+            })
+            f_swap = await _filter_number(env, chat_id, {"subfolder": "swap"})
+            (a,) = await _propose(env, fake_llm, chat_id, f"check_captions filter:{f_swap}")
+            p = await _preview(env, chat_id, a["id"])
+            assert p["count"] == 1
+            before_jobs = len(await _check_jobs(env))
+            value = f"{prov['id']}:{MODEL}"
+            gate = await _hold_worker(env)
+            r = await _confirm(env, chat_id, a["id"], 1, {"model": value}, detail=p["detail"])
+            assert r.status_code == 200, r.text
+            # Swap which image matches the filter while the job waits: count stays 1, scope_key drifts.
+            await _patch(env, ds["id"], {"b.png": {"subfolder": ""}, "c.png": {"subfolder": "swap"}})
+            gate.set()
+            job = await wait_for_job(env, r.json()["job_id"])
+            assert job["status"] == "failed"
+            row = await _action(env, a["id"])
+            assert row.status == "failed" and "changed between confirming" in row.error
+            assert len(await _check_jobs(env)) == before_jobs
+
+    run(scenario())
+
+
+# --- Review regressions (finding cards, PK plans, chat-local in-flight, label rename, cap thumbnails) ---
+
+
+def test_check_captions_finding_survives_a_new_caption(fake_llm, tmp_path):
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds, _prov, chat = await _checked(env)
+            await _upload(env, ds["id"], ["c.png"])
+            (a,) = await _propose(env, fake_llm, chat, LINE)
+            p = await _preview(env, chat, a["id"])
+            gate = await _hold_worker(env)
+            r = await _confirm(env, chat, a["id"], p["count"], {}, detail=p["detail"])
+            assert r.status_code == 200, r.text
+            await _patch(env, ds["id"], {"c.png": {"caption_text": "just captioned"}})
+            gate.set()
+            await wait_for_job(env, r.json()["job_id"])
+            row = await _action(env, a["id"])
+            assert row.status == "done", row.error
+
+    run(scenario())
+
+
+def test_score_finding_survives_an_upload(fake_llm, tmp_path, monkeypatch):
+    _record_score_jobs(monkeypatch)
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds, _prov, chat = await _setup(env)
+            await _versioning(env, "auto")
+            (a,) = await _propose(env, fake_llm, chat, "score unscored_technical")
+            p = await _preview(env, chat, a["id"])
+            gate = await _hold_worker(env)
+            r = await _confirm(env, chat, a["id"], p["count"], {}, detail=p["detail"])
+            assert r.status_code == 200, r.text
+            await _upload(env, ds["id"], ["late.png"])
+            gate.set()
+            await wait_for_job(env, r.json()["job_id"])
+            row = await _action(env, a["id"])
+            assert row.status == "done", row.error
+
+    run(scenario())
+
+
+async def _bulk_images(env, ds_id: str, n: int) -> None:
+    async with env.Session() as db:
+        for s in range(0, n, 2000):
+            await db.execute(insert(Image), [dict(
+                id=str(uuid.uuid4()), dataset_id=ds_id, filename=f"f{i}.png", original_filename=f"f{i}.png",
+                file_path=f"/x/f{i}.png", width=1024, height=1024, format="PNG", file_size_bytes=1,
+                caption_text="a caption " * 20, subfolder="a",
+            ) for i in range(s, min(s + 2000, n))])
+        await db.commit()
+
+
+@pytest.mark.parametrize("helper", ["_check_scope_data", "_rejects_detail"])
+def test_batches_look_ids_up_by_primary_key(fake_llm, tmp_path, helper):
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds, _prov, chat = await _setup(env)
+            await _bulk_images(env, ds["id"], 4000)
+            seen: list[tuple] = []
+            async with env.Session() as db:
+                conn = await db.connection()
+
+                def _record(_c, _cur, statement, params, _ctx, _many):
+                    if "images.id IN" in statement:
+                        seen.append((statement, params))
+
+                event.listen(conn.sync_connection, "before_cursor_execute", _record)
+                await getattr(analyst_actions, helper)(
+                    db, ds["id"], analyst_actions.Scope("all", spec={}, chat_id=chat))
+                event.remove(conn.sync_connection, "before_cursor_execute", _record)
+                plans = set()
+                for statement, params in seen:
+                    rows = (await conn.exec_driver_sql("EXPLAIN QUERY PLAN " + statement, params)).all()
+                    plans.update(r[3] for r in rows if "images" in r[3])
+            assert not [p for p in plans if "dataset_id=?" in p], plans
+
+    run(scenario())
+
+
+def test_another_chats_filter_number_does_not_block(fake_llm, tmp_path, monkeypatch):
+    _record_score_jobs(monkeypatch)
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds, prov, c1 = await _setup(env)
+            await _versioning(env, "auto")
+            await _upload(env, ds["id"], ["x.png"], subfolder="one")
+            await _upload(env, ds["id"], ["y.png"], subfolder="two")
+            c2 = (await env.client.post(f"{API}/datasets/{ds['id']}/chats",
+                                        json={"provider_id": prov["id"], "model": ""})).json()["id"]
+            f1 = await _filter_number(env, c1, {"subfolder": "one"})
+            f2 = await _filter_number(env, c2, {"subfolder": "two"})
+            assert f1 == f2
+            (a1,) = await _propose(env, fake_llm, c1, f"score filter:{f1}")
+            (a2,) = await _propose(env, fake_llm, c2, f"score filter:{f2}")
+            p1 = await _preview(env, c1, a1["id"])
+            gate = await _hold_worker(env)
+            r = await _confirm(env, c1, a1["id"], 1, {"checks": "technical"}, detail=p1["detail"])
+            assert r.status_code == 200, r.text
+            refusals = (await _preview(env, c2, a2["id"]))["refusals"]
+            gate.set()
+            await wait_for_job(env, r.json()["job_id"])
+            assert refusals == []
+
+    run(scenario())
+
+
+def test_label_rename_does_not_fail_move_to_rejects(fake_llm, tmp_path):
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds, _prov, chat = await _setup(env)
+            await _versioning(env, "auto")
+            img = (await _images(env, ds["id"]))["a.png"]
+            label = (await env.client.post(f"{API}/labels/", json={"name": "bad"})).json()["id"]
+            r = await env.client.post(f"{API}/labels/assign", json={"image_ids": [img.id], "add": [label]})
+            assert r.status_code == 200, r.text
+            n = await _filter_number(env, chat, {"label_filter": f'["{label}"]'})
+            (a,) = await _propose(env, fake_llm, chat, f"move_to_rejects filter:{n}")
+            p = await _preview(env, chat, a["id"])
+            assert p["count"] == 1
+            gate = await _hold_worker(env)
+            r = await _confirm(env, chat, a["id"], 1, {}, detail=p["detail"])
+            assert r.status_code == 200, r.text
+            assert (await env.client.patch(f"{API}/labels/{label}", json={"name": "poor"})).status_code == 200
+            gate.set()
+            await wait_for_job(env, r.json()["job_id"])
+            row = await _action(env, a["id"])
+            assert row.status == "done", row.error
+
+    run(scenario())
+
+
+def test_finding_card_past_the_cap_keeps_its_thumbnails(fake_llm, tmp_path, monkeypatch):
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds, _prov, chat = await _setup(env)
+            await _versioning(env, "auto")
+            await _upload(env, ds["id"], ["b.png"])
+            await _patch(env, ds["id"], {n: {"quality_flags": {"is_blurry": True}} for n in ("a.png", "b.png")})
+            (a,) = await _propose(env, fake_llm, chat, "move_to_rejects blurry")
+            monkeypatch.setattr(image_filters, "SELECT_ALL_ID_CAP", 1)
+            p = await _preview(env, chat, a["id"])
+            assert p["count"] == 2 and p["refusals"]
+            assert len(p["sample_ids"]) == 2
+
+    run(scenario())
 
 
 def test_past_actions_section_reports_scoped_actions_with_file_names_privacy(fake_llm, tmp_path):

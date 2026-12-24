@@ -62,9 +62,11 @@ action the parser does not know: one action and one finding id per line, at most
 score stale_scores
 ```
 
-**The model names an action and a finding, nothing else**: never a path, a filter or SQL. An
-action's scope is the finding's own `filter_spec` (the user's ruling 3). The parser is
-forgiving about form and strict about meaning, as the notes parser is:
+**The model names an action and a scope (a finding id, a numbered filter or image list from
+this chat, or `all`, plus quoted arguments where the action takes them) — never a path, a raw
+filter spec, or SQL.** For a finding scope, the action uses the finding's own `filter_spec`
+(the user's ruling 3). The parser is forgiving about form and strict about meaning, as the
+notes parser is:
 
 - **Forgiving**: case, a list marker, a colon after the action, and the finding written
   bare, as `finding:id`, or as `[[finding:id]]` (a model that has just cited findings
@@ -152,9 +154,11 @@ what this chat gave out ([refs.md](refs.md)).
   the chat, or no image left. A filter that matches nothing is out of date the same way
   an empty finding is.
 - **Pinned to exactly its images.** An action that takes more than a finding adds a
-  `scope_key` (`_ids_key` of its ids) to its `detail`, so confirm refuses a filter whose
-  images changed while its count stayed the same, and the job refuses one that changed
-  after confirm, as the file actions pin theirs.
+  `scope_key` (`_ids_key` of its ids) to its `detail` — for non-finding scopes, and for
+  finding scopes too unless `Action.pin_finding` is `False` (`score` and `check_captions`,
+  whose finding cards act on whatever matches when the job runs) — so confirm refuses a
+  filter whose images changed while its count stayed the same, and `_attempt` refuses one
+  that changed after confirm, as the file actions pin theirs.
 - **An action that takes only findings is unchanged**: its callables still get the
   `Finding` (`Action._x`), and its title is still `title(finding_id, n)`. One that takes
   more gets the `Scope`, and its title is `title(scope, n)`; `ActionOut.title` builds the
@@ -181,12 +185,16 @@ words for the prompt, its card title, and six functions: `scope_count` and `scop
 `look_for_service` → `chat_runner` import cycle), `choices`, `detail`, `refusals` and `execute`.
 **`execute` calls the service the UI's own route calls**, never a parallel path.
 
-- **`detail`** is pinned: confirm compares it with the one the card sent, and `execute`
-  works it out again on the scope the snapshot saw and fails with nothing done when it
-  differs (`_changed`). Its `notes` are sentences the card shows as they are, so the card
-  needs no case per action. A file action's `detail` also carries `ids_key`, a fingerprint
-  of exactly which images (`_ids_key`): counts can stay the same while the images change,
-  as when a re-score between confirm and the job makes Keep best keep another image.
+- **`detail`** is pinned: confirm compares it with the one the card sent; at job time,
+  `_attempt` verifies the image set through `scope_key` where pinned, and each action's
+  `execute` re-checks its own action-specific part (`score` re-computes `checks` on finding
+  scopes, `check_captions` compares `options_key`, `move_to_rejects` compares `folders` and
+  `ids_key`, `delete_duplicate_copies` compares its plan and `ids_key`) and fails with
+  nothing done when it differs (`_changed`). Its `notes` are sentences the card shows as they
+  are, so the card needs no case per action. A file action's `detail` also carries `ids_key`,
+  a fingerprint of exactly which images (`_ids_key`): counts can stay the same while the
+  images change, as when a re-score between confirm and the job makes Keep best keep another
+  image.
 - **`refusals`** are the action's own reasons it cannot run now, beside the shared ones.
   Preview lists them, and confirm answers the first as a 409 with the row left pending.
 - **`clean_arg`** accepts or drops a line's quoted argument at `store`, and an action

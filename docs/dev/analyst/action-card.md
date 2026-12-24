@@ -9,7 +9,8 @@ card is [action-job.md](action-job.md). The family hub is [../analyst.md](../ana
 
 `ActionList` renders a reply's actions under its note proposals. A card's heading is
 `ActionOut.title`; only a **pending** card fetches the preview, which supplies the count as
-it is now, "Show images" (the finding's `filter_spec`, through ChatPage's
+it is now, "Show images" (the finding's or chat filter's `filter_spec`, narrowed by
+`preview_filter` where defined, through ChatPage's
 `FilteredImagesModal`), the checks, the choices and the refusals. Confirm stays off while
 there is a refusal or a choice with no value, and sends the preview's count as
 `expected_count` and its `detail`; a 409 refreshes the preview, so a changed count or check

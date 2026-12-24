@@ -52,7 +52,7 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
   `docs/dev/analyst/tools.md`, `tool-registry.md`, `tool-loop.md`; rulings: decision 21's
   amendment of 2026-11-19), in six PRs, #189 to #194, into `feat/analyst`, 2026-11-19.
 - [x] Phase 4: actions behind confirmation, each taking a snapshot first (record:
-  `docs/dev/analyst/actions.md` and `action-kinds.md`; rulings: decision 21's amendment of
+  `docs/dev/analyst/actions.md`, `action-kinds.md` and `action-image-jobs.md`; rulings: decision 21's amendment of
   2026-12-05), planned on 2026-12-05 in five PRs:
   - [x] 4a, the backend with the `score` action only (record: `docs/dev/analyst/actions.md`;
     rulings 4 and 5 on stale scores): PR #198 into `feat/analyst`, 2026-12-05.

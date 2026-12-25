@@ -55,11 +55,14 @@
   - **Using `search_visual` for near-duplicate discovery:** `search_visual` uses
     dataset-wide z-scores tuned for broad concepts (~15% match rate on homogeneous anime
     frames), not pairwise near-duplicate similarity.
-- **How it's verified:** Design and implementation stages are tracked in
-  [analyst-loop-plan/README.md](../analyst-loop-plan/README.md) on branch
-  `feat/analyst-tool-limits-and-near-dupes`; verification will cover backend pytest
-  (including the 256-combination privacy sentinel matrix), migration drift, frontend build
-  and Playwright E2E, and complex multi-step runs of `scripts/analyst_trials.py`.
+- **How it's verified:** All 19 steps (Steps 0–16, including 4b and 15b) have landed; the
+  step-by-step build and PR record is archived in
+  [roadmap-archive/decision-25-analyst-loop.md](../roadmap-archive/decision-25-analyst-loop.md)
+  (retiring the transient `analyst-loop-plan` folder). Ongoing subsystem details live in the
+  `docs/dev/analyst/` topic files, `docs/dev/image-filters.md`, and `docs/dev/quality/scoring.md`.
+  Verification covers backend pytest (including the 256-combination privacy sentinel matrix),
+  migration drift, frontend build, Playwright E2E, and multi-step runs of
+  `scripts/analyst_trials.py` (`docs/dev/analyst/trial-runs.md` and `trial-runs-2026-12.md`).
 - **Amendments:**
   - **2026-12-22 (approved by the user): wider scope, new order, and required safeguards.** A
     review of three real chats, the code and 16 complex requests found that this decision
@@ -118,3 +121,17 @@
     calls at most once when the wrap-up round wrote no answer text. Step 2's re-run of
     `--probe-wrapup` confirmed both local engines answer cleanly on call 1 with the notice inside
     the `tool` message.
+  - **2026-12-25 (approved by the user, Step 16): `set_threshold` action and final loop-limit
+    defaults.**
+    1. `set_threshold` in `crucible-actions` covers the five score-derived quality flag
+       thresholds in `reflag_service.FLAG_RULES` (`blur_threshold`, `noise_threshold`,
+       `uniformity_threshold`, `watermark_threshold`, `nsfw_threshold`), previewing the exact
+       before/after flag count via `preview_reflag(..., threshold_overrides=...)` and noting
+       that thresholds are shared by every dataset. Confirm updates `ThresholdSettings` inline
+       with one-click Undo (refusing if manually changed in Settings since) and offers a
+       **Re-flag this dataset…** button on the finished card opening Step 15's `ReflagModal`,
+       keeping image mutations and the user-toggleable snapshot option separate from Undo.
+    2. Final shipped loop-limit defaults stand at `12 / 10 / 16` (local) and `4 / 5 / 8`
+       (billed), backed by Steps 1–14 trials (local peaks: 10 rounds, 9 parallel calls/round,
+       14 images/reply; billed safeguard preserved). All six settings stay, including
+       `max_calls_per_round` (resolving Open Question 4).

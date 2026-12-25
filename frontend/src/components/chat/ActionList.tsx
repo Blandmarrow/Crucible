@@ -15,6 +15,7 @@ import type { FilterSpec } from "../../api/health";
 import { imagesApi } from "../../api/images";
 import { jobsApi } from "../../api/jobs";
 import { lookForApi, lookForKeys } from "../../api/lookFor";
+import type { ReflagCheckKey } from "../../api/quality";
 import { versioningApi } from "../../api/versioning";
 import { TERMINAL_JOB_STATUSES } from "../../constants/jobs";
 import {
@@ -36,14 +37,17 @@ const ENDED: Partial<Record<Action["status"], string>> = {
   undone: "Undone.",
 };
 
+const REFLAG_CHECK_KEYS = new Set<ReflagCheckKey>(["blur", "noise", "uniformity", "watermark", "nsfw"]);
+
 /** A reply's proposed actions, each a card that runs nothing until the user confirms,
  *  and says first whether it takes a snapshot. See docs/dev/analyst/action-card.md § The card. */
-export default function ActionList({ chatId, datasetId, actions, onShowImages, onEditContentGroups }: {
+export default function ActionList({ chatId, datasetId, actions, onShowImages, onEditContentGroups, onReflagCheck }: {
   chatId: string;
   datasetId: string;
   actions: Action[];
   onShowImages: (title: string, spec: FilterSpec) => void;
   onEditContentGroups?: () => void;
+  onReflagCheck?: (check: ReflagCheckKey) => void;
 }) {
   if (!actions.length) return null;
   return (
@@ -60,6 +64,7 @@ export default function ActionList({ chatId, datasetId, actions, onShowImages, o
             action={a}
             onShowImages={onShowImages}
             onEditContentGroups={onEditContentGroups}
+            onReflagCheck={onReflagCheck}
           />
         ))}
       </ul>
@@ -67,12 +72,13 @@ export default function ActionList({ chatId, datasetId, actions, onShowImages, o
   );
 }
 
-function ActionCard({ chatId, datasetId, action: a, onShowImages, onEditContentGroups }: {
+function ActionCard({ chatId, datasetId, action: a, onShowImages, onEditContentGroups, onReflagCheck }: {
   chatId: string;
   datasetId: string;
   action: Action;
   onShowImages: (title: string, spec: FilterSpec) => void;
   onEditContentGroups?: () => void;
+  onReflagCheck?: (check: ReflagCheckKey) => void;
 }) {
   const qc = useQueryClient();
   const pending = a.status === "pending";
@@ -111,6 +117,12 @@ function ActionCard({ chatId, datasetId, action: a, onShowImages, onEditContentG
       qc.invalidateQueries({ queryKey: ["images", datasetId] });
       invalidateContentGroupChatQueries(qc, { groupingChanged: true });
       return;
+    }
+    if (a.invalidates === "thresholds") {
+      qc.invalidateQueries({ queryKey: ["settings", "thresholds"] });
+      qc.invalidateQueries({ queryKey: ["dataset-health"] });
+      qc.invalidateQueries({ queryKey: ["chat-preview"] });
+      qc.invalidateQueries({ queryKey: ["quality", "reflag-preview"] });
     }
     void qc.invalidateQueries({ queryKey: ["chat-action-preview"] });
   };
@@ -211,9 +223,21 @@ function ActionCard({ chatId, datasetId, action: a, onShowImages, onEditContentG
             <button className="btn sm ghost" aria-describedby={titleId} disabled={busy} onClick={() => act.mutate("undo")}>Undo</button>
           </>
         )}
-        {/* A label, caption, or content-groups action takes no snapshot: its own Undo reverses what it did. */}
+        {/* A label, caption, subfolder, content-groups, or threshold action takes no snapshot: its own Undo reverses what it did. */}
         {a.undoable && (
           <button className="btn sm ghost" aria-describedby={titleId} disabled={busy} onClick={() => act.mutate("undo")}>Undo</button>
+        )}
+        {a.action === "set_threshold" && a.status === "done" && onReflagCheck
+          && typeof a.result?.check === "string" && REFLAG_CHECK_KEYS.has(a.result.check as ReflagCheckKey) && (
+          <button
+            className="btn sm ghost"
+            aria-describedby={titleId}
+            data-testid="action-reflag-threshold"
+            disabled={busy}
+            onClick={() => onReflagCheck(a.result!.check as ReflagCheckKey)}
+          >
+            Re-flag this dataset…
+          </button>
         )}
         {a.action === "update_content_groups" && onEditContentGroups
           && (a.status === "pending" || a.status === "done" || a.status === "partial" || a.status === "undone") && (

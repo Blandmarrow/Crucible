@@ -16,7 +16,7 @@ The box as it stood in the roadmap's M12 section when that was archived, word fo
   B → D → E and B → F → G; H last. They land on `feat/analyst` before the final PR, by the
   user's ruling of 2026-12-10: M12 is not merged until they are done.
   - [x] A, context sizing: history and tool results sized to the context window, a billed
-    cap in Settings → Analyst (record: `docs/dev/analyst/chat.md` § Sizing to the window;
+    cap in Settings → Analyst (record: `docs/dev/analyst/chat-history.md` § Sizing to the window;
     rulings in decision 21's batch A amendment): PR #229 into `feat/analyst`, 2026-12-10.
     The recall trial ran on 2026-12-11 on two local models and kept the ceiling at 96,000
     (record: `docs/dev/analyst/trials.md` § History recall).

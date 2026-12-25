@@ -50,7 +50,7 @@ export interface ContextManifest {
   history_withheld: number;
   total_chars: number;
   estimated_tokens: number;
-  /** What this send may carry, in characters (docs/dev/analyst/chat.md § Sizing to
+  /** What this send may carry, in characters (docs/dev/analyst/chat-history.md § Sizing to
    *  the window); null on a manifest stored before it was sized. */
   history_budget_chars?: number | null;
   tool_turn_chars?: number | null;
@@ -133,10 +133,11 @@ export interface Action {
   seq: number;
   action: string;
   /** What it acts on: a finding, a filter number or image numbers (batch D), every
-   *  image (`all`, batch E), or custom content groups (`content_groups`, Decision 24). */
-  scope_kind: "finding" | "filter" | "images" | "all" | "content_groups";
+   *  image (`all`, batch E), custom content groups (`content_groups`, Decision 24), or a
+   *  global quality flag threshold (`threshold`, Decision 25 Step 16). */
+  scope_kind: "finding" | "filter" | "images" | "all" | "content_groups" | "threshold";
   finding_id: string | null;
-  scope_refs: { filter?: number; images?: number[]; ops?: Record<string, unknown>[]; prompt?: string; style?: string } | null;
+  scope_refs: { filter?: number; images?: number[]; ops?: Record<string, unknown>[]; prompt?: string; style?: string; setting_key?: string; value?: number } | null;
   /** A label action's label name, a folder path (`""` for root), or a caption edit's text to find / tag to merge. */
   arg: string | null;
   /** A caption edit's replacement (`""` deletes), or the tag to keep (batch E). */
@@ -146,7 +147,7 @@ export interface Action {
   /** False for an action that changes no image (look_for, update_content_groups). */
   changes_images: boolean;
   /** What the card refreshes after an action with no job runs or is undone. */
-  invalidates: "labels" | "captions" | "subfolders" | "content_groups" | null;
+  invalidates: "labels" | "captions" | "subfolders" | "content_groups" | "thresholds" | null;
   /** The heading at the count the reply proposed; a pending card's preview has the
    *  count as it is now. */
   title: string;

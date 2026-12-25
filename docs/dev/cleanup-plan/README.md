@@ -162,8 +162,8 @@ These files carry port changes. M4 changes `GalleryPage` by 187 lines and `image
   with no state change.
 - **Stage 8: split `backend/routers/images.py` by section**, and move `_apply_bulk_filters` out. It
   has the most changes and fix commits of any file, and its sections are mostly independent.
-  The filter and ordering section moves earlier, as step 4b of
-  [analyst-loop-plan](../analyst-loop-plan/README.md).
+  The filter and ordering section moved earlier, as Step 4b of
+  [Decision 25](../roadmap-archive/decision-25-analyst-loop.md).
 
 ## Any time (both done 2026-11-08 on `chore/m8-any-time`)
 

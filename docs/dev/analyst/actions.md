@@ -85,6 +85,13 @@ notes parser is:
 - **`all`** (batch E, ruling 6), every image in the dataset, tried before the bare finding
   id so it never reads as one. It always resolves, to the empty filter, so it needs no
   tool: a model without tools can name it.
+- **`set_threshold <name> <number>`** (Decision 25 Step 16), parsed by its own linear-time
+  `_THRESHOLD_RE` inside `crucible-actions` for the five score-derived quality thresholds
+  (`blur_threshold`, `noise_threshold`, `uniformity_threshold`, `watermark_threshold`,
+  `nsfw_threshold`, accepting short names such as `blur` or `watermark`, colons/equals, and
+  optional quotes), storing `scope_kind="threshold"` with `scope_refs={"setting_key", "value"}`.
+  `duplicate_threshold` is dropped with a privacy-safe hint to change it in Settings and
+  re-run Technical scoring.
   Between two numbers the separator is a comma or a space and **never nothing**: with an
   optional separator, `\d{1,6}` twice in a row can split one run of digits every way, and
   101 numbers took minutes to refuse before the test caught it.
@@ -176,7 +183,9 @@ what this chat gave out ([refs.md](refs.md)).
   take any finding, a filter/set, images, or `all`. `look_for` takes a filter/set, images, or
   `all`, and no finding (batch G's ruling 17). `update_content_groups` uses its own
   `content_groups` scope (`scope_refs={"ops": [...]}`) parsed from `crucible-content-groups`
-  blocks ([content-group-actions.md](content-group-actions.md)). An action may set
+  blocks ([content-group-actions.md](content-group-actions.md)). `set_threshold` uses
+  `scope_kind="threshold"` (`scope_refs={"setting_key": …, "value": …}`, `needs={"numbers"}`,
+  offered even without tools; [action-kinds.md](action-kinds.md) § `set_threshold`). An action may set
   `preview_filter` to narrow "Show images" on a filter/`all` card to its eligible subset
   (`in_rejects: False` for `move_to_rejects`, `caption_match: "needs_check"` for
   `check_captions`).

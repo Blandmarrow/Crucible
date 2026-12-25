@@ -74,19 +74,26 @@ can undo this action from this card after it runs."). Once an undoable action is
 Confirm and Undo invalidate directly by `ActionOut.invalidates`: `"labels"` calls
 `invalidateLabelScope`, `"captions"` calls `invalidateCaptionScope`, `"subfolders"` calls
 `invalidateDatasetContentScope` plus `["image"]`, `["export-preview"]`, and
-`["chat-preview"]`, and `"content_groups"` invalidates `contentGroupKeys.summary(datasetId)`
+`["chat-preview"]`, `"thresholds"` invalidates `["settings", "thresholds"]`,
+`["dataset-health"]`, `["chat-preview"]`, `["quality", "reflag-preview"]`, and
+`["chat-action-preview"]`, and `"content_groups"` invalidates `contentGroupKeys.summary(datasetId)`
 (prefix-matching `customConfig` and `summaryLite`), `["images", datasetId]`, and calls
 `invalidateContentGroupChatQueries` with `groupingChanged: true` (invalidating
 `["chat-action-preview"]`, `["chat-preview"]`, and `["chat"]`).
 
-**Content-group cards and button wrap**: for `update_content_groups` (`pending`, `done`,
+**Content-group and threshold card follow-up buttons**: for `update_content_groups` (`pending`, `done`,
 `partial`, or `undone`), `ActionCard` renders **Edit groups…**
 (`data-testid="action-edit-content-groups"`), opening `ContentGroupsModal` on the Custom
-tab via `onEditContentGroups` from `ChatPage`. The card's footer button row sets
-`flexWrap: "wrap"` so **Reject**, **Edit groups…**, and **Confirm** stay inside narrow
-split panes. `frontend/e2e/chat-content-groups.spec.ts` drives `search_visual`, Confirm
+tab via `onEditContentGroups` from `ChatPage`. For a finished (`done`) `set_threshold` card,
+`ActionCard` renders **Re-flag this dataset…** (`data-testid="action-reflag-threshold"`),
+opening Step 15's `ReflagModal` pre-scoped to that check via `onReflagCheck` from `ChatPage`
+(`ReflagModal` also invalidates `["chat-preview"]` and `["chat-action-preview"]` on inline
+completion). The card's footer button row sets
+`flexWrap: "wrap"` so **Reject**, **Edit groups…**, **Re-flag this dataset…**, and **Confirm**
+stay inside narrow split panes. `frontend/e2e/chat-content-groups.spec.ts` drives `search_visual`, Confirm
 with stale-config refusal, Gallery filter sync, Undo, stale-Undo refusal, Save-only
-fallback, and the CPU CLIP text setting.
+fallback, and the CPU CLIP text setting; `frontend/e2e/chat-threshold-action.spec.ts` drives
+`[[fake:threshold-action]]` through preview, Confirm, **Re-flag this dataset…**, and Undo.
 
 **Examples** (batch E): a caption edit's `detail.examples`, up to three captions before and
 after, show under the notes (`action-examples`), each with the changed middle marked: struck

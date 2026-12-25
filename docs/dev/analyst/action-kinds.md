@@ -193,6 +193,35 @@ Its rules live with the run it starts: `docs/dev/analyst/look-for.md` § The cha
 Its block grammar, patch simulation, inline `committed_claim` execution, save-first
 `partial` outcome, and Undo live in [content-group-actions.md](content-group-actions.md).
 
+## `set_threshold`
+
+Decision 25 Step 16 (`backend/services/analyst_actions.py`, reusing
+`reflag_service.preview_reflag(..., threshold_overrides=...)`). Lets the analyst suggest a
+change to one of the five score-derived quality flag thresholds (`blur_threshold`,
+`noise_threshold`, `uniformity_threshold`, `watermark_threshold`, `nsfw_threshold`) inside
+`crucible-actions` (`set_threshold blur_threshold 150`, forgiving about short aliases,
+colons/equals, and quotes; `scope_kind="threshold"`, `needs={"numbers"}`, offered even
+without tools).
+
+- **Exact before/after preview and shared-threshold warning.** `_threshold_preview_data`
+  caches one pinned `preview_reflag` scan on `Scope.cache` for the request. `count` is
+  `after_outside_rejects` (matching Health's finding count); `n == 0` is valid (not stale)
+  and `SELECT_ALL_ID_CAP` does not apply. `detail.notes` always state that quality thresholds
+  are shared by every dataset in Crucible, show the live → proposed value and exact
+  before/after counts outside `rejects/` (noting rejects parity and `scores_stale` skips when
+  present), and clarify that existing flags stay unchanged until re-flagged or re-scored.
+  Proposing the live value produces a refusal leaving the card pending; `duplicate_threshold`
+  is dropped at parse time with a privacy-safe hint to change it in Settings and re-run
+  Technical scoring.
+- **Inline Confirm, one-click Undo, and `ReflagModal` follow-up.** Runs with `inline=True`,
+  `snapshot="never"`, `changes_images=False`, and `invalidates="thresholds"`. Confirm pins
+  `current_threshold` and counts in `detail` (409 on drift), updates `ThresholdSettings` row
+  1 (creating it from `DEFAULTS` if missing), and records one `ChatActionChange(kind="threshold")`
+  row without touching `Image.quality_flags`. `_threshold_undo` restores the prior value only
+  while the live setting still matches what Confirm wrote (409 if manually edited in Settings
+  since). Finished `done` cards also render **Re-flag this dataset…** opening Step 15's
+  `ReflagModal` pre-scoped to `[rule.check]`.
+
 ## `add_label` and `remove_label`
 
 Batch D2, under rulings 2 and 3 of 2026-12-10 and decision 21's batch D amendment. Both
@@ -281,3 +310,13 @@ a filter whose images changed while its count did not, refused; two confirms at 
 running once; an add that changed nothing undone in those words; and a refusal after the
 claim (the new label already made) leaving the card pending with nothing kept. The e2e journey `frontend/e2e/chat-label-action.spec.ts` confirms the card and
 undoes it.
+
+`backend/tests/test_chat_threshold_action.py` covers Decision 25 Step 16 (`set_threshold`):
+linear-time parsing (aliases, separators, quotes, dedup, `duplicate_threshold`/unknown/range
+drops, 40k-space hostility), `numbers`-only privacy gating and `_past_actions_section`,
+preview parity with `reflag_service.preview_reflag` (`rejects/`, `scores_stale=True`),
+zero-flagged (`n == 0`) confirms, already-at-value refusals, threshold/count drift and
+concurrent double-confirm 409s, inline execution with `versioning_mode="off"`, and Undo
+(including manual-Settings-edit 409 refusal). The e2e journey
+`frontend/e2e/chat-threshold-action.spec.ts` drives `[[fake:threshold-action]]` through
+preview, Confirm, **Re-flag this dataset…** (`ReflagModal`), and Undo.

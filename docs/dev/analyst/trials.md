@@ -148,7 +148,7 @@ is not usable as configured.
 ## History recall
 
 `--history-chars N` runs a different trial, for picking the default of
-`analyst_local_history_chars` ([chat.md](chat.md) § Sizing to the window): it sets that
+`analyst_local_history_chars` ([chat-history.md](chat-history.md) § Sizing to the window): it sets that
 setting to N on the trial's throwaway database (so N is bounded like the setting, 6,000 to
 4,000,000), seeds one chat with the same earlier
 turns whatever N is (`--seed-chars`, 86,000 characters by default), holding three random

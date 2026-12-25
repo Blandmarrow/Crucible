@@ -26,7 +26,7 @@ run as this file describes; the loop between them is [tool-loop.md](tool-loop.md
    gets a 409, never a second send whose rows collide on `seq`. A delete waits for it
    (§ Cancel, delete and shutdown).
 2. **Both rows before the call.** The window is detected first, as the preview detects it,
-   since it sizes the history and tool results ([chat.md](chat.md) § Sizing to the window).
+   since it sizes the history and tool results ([chat-history.md](chat-history.md) § Sizing to the window).
    The user's message is stored, and the chat gets its title from it if it had none. Then
    `build_context` runs with that window, and the assistant row is stored with
    `status="partial"`, the reply's `model`, its `context_manifest`, and the

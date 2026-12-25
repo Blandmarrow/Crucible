@@ -1,5 +1,5 @@
 """The history budget and tool caps sized to the model's context window (M12 follow-up
-batch A). See docs/dev/analyst/chat.md § Sizing to the window.
+batch A). See docs/dev/analyst/chat-history.md § Sizing to the window.
 """
 import math
 

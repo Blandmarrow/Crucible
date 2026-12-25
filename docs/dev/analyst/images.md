@@ -72,7 +72,7 @@ category says whether the user allows images; whether an image can go at all is 
 gate's question, so the box can be on while the line under it says why nothing would go.
 
 **History.** A reply whose manifest says it sent images is withheld once Images is off, by
-the rule that withholds a reply for any category ([chat.md](chat.md) § History). A reply
+the rule that withholds a reply for any category ([chat-history.md](chat-history.md) § History). A reply
 with no manifest counts as having seen every category but images, since no reply before
 batch F could see them. A reply's manifest records `images.sent` as true only when its send
 carried pixels (§ Attachments).

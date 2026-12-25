@@ -101,7 +101,7 @@ TOOL_ITEM_MAX_CHARS = CAPTION_MAX_CHARS
 # A reply's tool results in one turn: once they reach this, the model is told to answer.
 TOOL_TURN_MAX_CHARS = 24_000
 
-# Sizing to the window (follow-up batch A; docs/dev/analyst/chat.md § Sizing to the
+# Sizing to the window (follow-up batch A; docs/dev/analyst/chat-history.md § Sizing to the
 # window). The estimate is characters ÷ 4 and runs low on tag-style text, so only this
 # share of the window is planned for.
 USABLE_WINDOW_SHARE = 0.85
@@ -653,6 +653,8 @@ def _action_scope_text(a: ChatAction) -> str:
         return "all images"
     if kind == "content_groups":
         return "content groups"
+    if kind == "threshold":
+        return "all datasets"
     return kind
 
 
@@ -728,13 +730,19 @@ def _format_past_action(
             else:
                 arg_part = f' "{_clean(prompt_text, 80)}"'
                 exposed_model_text = True
+    elif a.action == "set_threshold" and a.arg and a.arg2 is not None:
+        # Allowlisted threshold setting name + numeric value only (safe under `numbers`).
+        arg_part = f" {a.arg}={a.arg2}"
 
     # Status + counts.
     status = a.status or "pending"
     detail_parts: list[str] = []
     if status == "pending":
-        unit = "change" if a.action == "update_content_groups" else "image"
-        detail_parts.append(f"pending ({_n_word(int(a.count_at_proposal or 0), unit)} at proposal)")
+        if a.action == "set_threshold":
+            detail_parts.append(f"pending ({_n_word(int(a.count_at_proposal or 0), 'image')} would be flagged at proposal)")
+        else:
+            unit = "change" if a.action == "update_content_groups" else "image"
+            detail_parts.append(f"pending ({_n_word(int(a.count_at_proposal or 0), unit)} at proposal)")
     elif status == "rejected":
         detail_parts.append("rejected by user")
     elif status == "running":
@@ -792,6 +800,11 @@ def _format_past_action(
             else:
                 mode_note = "regrouped" if r.get("did_regroup") else "saved"
                 detail_parts.append(f"{_n_word(int(a.count_at_proposal or 0), 'change')} ({mode_note})")
+        elif a.action == "set_threshold":
+            if r.get("before") is not None and r.get("after") is not None:
+                detail_parts.append(f"{_fmt(r['before'])} -> {_fmt(r['after'])}")
+            if status == "undone" and r.get("undo_restored_value") is not None:
+                detail_parts.append(f"restored to {_fmt(r['undo_restored_value'])}")
         elif a.action == "recaption":
             if r.get("rest_job_id") and r.get("rest_images") is not None:
                 detail_parts.append(

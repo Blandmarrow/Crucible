@@ -25,7 +25,11 @@ and the remaining read-only tools, [tool-registry.md](tool-registry.md) for `Con
 ## Combining filters and building sets (`make_set`)
 
 Added in Decision 25 Step 8 (`backend/services/make_set_service.py`,
-`analyst_tools._make_set`): one flat tool over numbered `[[filter:N]]` refs with no nesting:
+`analyst_tools._make_set`): one flat tool over numbered `[[filter:N]]` refs with no nesting.
+Two design principles govern all three set tools: **Crucible does the set work** (the model
+names filters and rules rather than copying long lists of image numbers), and **a live filter
+is returned wherever one can say it, a fixed set only where none can** (so a filter stays
+editable in the gallery and tracks later changes):
 
 - **Set algebra and live-filter fast path:** accepts `all_of` (AND), `any_of` (OR), and
   `none_of` (NOT), up to 20 filter numbers each, evaluated as
@@ -118,7 +122,10 @@ or `content_groupings`.
 Added under [decision 25](../decisions/25-analyst-tool-limits-and-near-duplicates.md)
 Step 7: a read-only, pure-NumPy CPU tool over stored CLIP image vectors
 (`backend/services/near_duplicate_service.py`) that never writes `quality_flags` and works
-on torch-free installs.
+on torch-free installs. Why CLIP across the whole video rather than neighbours or pHash
+alone: on 9,154 real frames already scanned by the 8-bit pHash check, CLIP ≥ 0.96 found
+507 pairs across 369 groups (451 extras), of which only 171 had pHash distance ≤ 14 and
+104 were more than 5 frames apart.
 
 - **Arguments (`FindNearDuplicatesArgs`, `allow_inf_nan=False`):** optional `filter_number`
   (`[[filter:N]]` checked by `_load_stored_filter`), `similarity_min` (`0.50`–`1.0`,

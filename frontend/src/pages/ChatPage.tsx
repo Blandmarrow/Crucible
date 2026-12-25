@@ -10,11 +10,13 @@ import { ASK_FOR_NOTES, chatKey, chatPreviewKey, chatsApi, chatsKey, type Chat, 
 import { APP_NOTES_KEY, datasetNotesKey, notesApi } from "../api/notes";
 import { filterSpecParams, type FilterSpec } from "../api/health";
 import { providersApi, type ProviderOut } from "../api/providers";
+import type { ReflagCheckKey } from "../api/quality";
 import { apiErrorDetail } from "../utils/apiError";
 import { forgetStream, resumeReply, sendMessage, stopReply, unforgetStream, useChatStore } from "../store/chatStore";
 import ConfirmDialog from "../components/common/ConfirmDialog";
 import FilteredImagesModal from "../components/common/FilteredImagesModal";
 import ContentGroupsModal from "../components/content/ContentGroupsModal";
+import ReflagModal from "../components/health/ReflagModal";
 import ModelPicker from "../components/providers/ModelPicker";
 import Composer from "../components/chat/Composer";
 import { imagesReasonWords } from "../components/chat/imagesReason";
@@ -168,6 +170,7 @@ function ChatView({ chat, datasetId, providers, onDeleted }: {
   const [showContext, setShowContext] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [showContentGroups, setShowContentGroups] = useState(false);
+  const [reflagCheck, setReflagCheck] = useState<ReflagCheckKey | null>(null);
   // A finding's images, or an action card's scope as it is now.
   const [showing, setShowing] = useState<{ title: string; filter_spec: FilterSpec | null } | null>(null);
 
@@ -327,6 +330,7 @@ function ChatView({ chat, datasetId, providers, onDeleted }: {
         onShowFinding={setShowing}
         onShowImages={(title, filter_spec) => setShowing({ title, filter_spec })}
         onEditContentGroups={() => setShowContentGroups(true)}
+        onReflagCheck={(check) => setReflagCheck(check)}
         onOpenGallery={openInGallery}
         onFix={openFix}
       />
@@ -401,6 +405,13 @@ function ChatView({ chat, datasetId, providers, onDeleted }: {
           datasetId={datasetId}
           initialMode="custom"
           onClose={() => setShowContentGroups(false)}
+        />
+      )}
+      {reflagCheck && (
+        <ReflagModal
+          datasetId={datasetId}
+          checks={[reflagCheck]}
+          onClose={() => setReflagCheck(null)}
         />
       )}
     </>

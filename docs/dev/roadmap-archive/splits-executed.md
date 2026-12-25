@@ -13,6 +13,15 @@ Splits executed before 2026-11-14 are in
 
 ## December 2026
 
+One analyst doc split ran on 2026-12-25 on `feat/analyst-step-16-thresholds-and-closeout`
+ahead of Decision 25 Step 16.
+`docs/dev/analyst/chat.md` (3,681 words) → `docs/dev/analyst/chat-history.md` (1,579
+words, 45%, moving `§ History`, `§ Sizing to the window`, and the history/sizing/memory
+entries from `§ Tests`), leaving `chat.md` at 2,274 words (65%): the recorded seam
+held cleanly, registered in `docs/dev/analyst.md`, with inbound `§` pointers updated across
+all Watch-for files plus `frontend/src/components/settings/AnalystPanel.tsx` and
+`frontend/e2e/chat-history-size.spec.ts` (which Watch-for had not listed).
+
 One analyst doc split ran on 2026-12-25 on `feat/analyst-step-15b-faster-content-groups`
 during Step 15b review fixes.
 `docs/dev/analyst/content-groups.md` (3,546 words) → `docs/dev/analyst/content-groups-ui.md`
@@ -26,17 +35,17 @@ with inbound pointers updated across `docs/dev/analyst.md`, `docs/dev/analyst/co
 `backend/routers/content_groups.py` (which Watch-for had not listed).
 
 One analyst doc split ran on 2026-12-24 on `feat/analyst-step-14-ordered-browsing` ahead of
-Step 14 of [analyst-loop-plan/README.md](../analyst-loop-plan/README.md).
+Step 14 of [Decision 25](decision-25-analyst-loop.md).
 `docs/dev/analyst/trial-runs.md` (3,945 words) → `docs/dev/analyst/trial-runs-2026-12.md`
 (2,578 words, 74% — frozen historical pre-Step-5 record for 2026-12-20 through Steps 2–4),
 leaving `trial-runs.md` at 1,654 words (47%, including Step 14's `ordered-browse` run): the
 recorded chronological seam held as written, registered in `docs/dev/analyst.md`, with
 inbound pointers updated across `analyst.md`, `tool-loop.md`, `trials.md`,
-`trial-results.md`, `trial-runs-m12.md`, `docs/dev/analyst-loop-plan/README.md`, `roadmap.md`, and
+`trial-results.md`, `trial-runs-m12.md`, the then-active Decision 25 plan, `roadmap.md`, and
 `backend/services/tool_leak_guard.py` (which Watch-for had not listed).
 
 Two analyst doc splits ran on 2026-12-24 on `feat/analyst-step-13-counts-per-group` ahead of
-Step 13 of [analyst-loop-plan/README.md](../analyst-loop-plan/README.md).
+Step 13 of [Decision 25](decision-25-analyst-loop.md).
 `docs/dev/analyst/tool-catalog.md` (3,623 words) → `docs/dev/analyst/tool-sets.md` (1,519
 words, 43%), leaving `tool-catalog.md` at 2,211 words (63%): the recorded seam held as
 written — moving `§ Combining filters and building sets (make_set)`, `§ Visual search
@@ -52,7 +61,7 @@ rows in `README.md` and `docs/features.md`, and repointing `#tools` anchors acro
 `docs/llm-providers.md`, and `docs/dev/analyst.md`.
 
 One analyst doc split ran on 2026-12-24 on `feat/analyst-step-10-scoped-actions` ahead of
-Step 10 of [analyst-loop-plan/README.md](../analyst-loop-plan/README.md).
+Step 10 of [Decision 25](decision-25-analyst-loop.md).
 `docs/dev/analyst/action-kinds.md` (3,509 words) → `docs/dev/analyst/action-image-jobs.md`
 (1,579 words, 45%), leaving `action-kinds.md` at 2,062 words (59%): the recorded seam held
 as written — moving `§ score`, `§ move_to_rejects`, `§ delete_duplicate_copies`, `§ upscale`,
@@ -61,7 +70,7 @@ repointed across `analyst.md`, `actions.md`, `action-lifecycle.md`,
 `image-processing-models.md`, `m12-dataset-analyst-followups.md`, and the two test docstrings.
 
 Three analyst doc splits ran on 2026-12-22 on `docs/analyst-step-0-splits` as Step 0 of
-[analyst-loop-plan/README.md](../analyst-loop-plan/README.md), ahead of Steps 1–4 appending
+[Decision 25](decision-25-analyst-loop.md), ahead of Steps 1–4 appending
 to all three.
 `docs/dev/analyst/sending.md` (3,711 words) → `docs/dev/analyst/context-window.md` (974
 words, 28%) and `docs/dev/analyst/budgets.md` (952 words, 27%), leaving `sending.md` at

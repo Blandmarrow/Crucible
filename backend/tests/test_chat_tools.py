@@ -1106,3 +1106,187 @@ def test_viewing_up_to_eight_images_keeps_full_tool_text_budget(fake_llm, tmp_pa
             assert len(c1["result_text"]) > 2_500 and len(c2["result_text"]) > 2_500
 
     run(scenario())
+
+
+def test_measured_image_tokens_size_context_and_view_images(fake_llm, tmp_path):
+    """Per-model `image_tokens` measured in Check vision drives `build_context`,
+    `images_fitting_window`, and `effective_tool_turn_chars`: efficient models (~300 tok/img)
+    fit more images and keep more history, while heavy 2048 px models (~2,100 tok/img) cap
+    earlier to avoid overflowing the context window."""
+    # Direct unit checks on per-model `image_tokens` and upward-only `prompt_tokens`.
+    assert chat_runner.images_fitting_window(10_000, 20_000, 1_000, 16, image_tokens=300) == 8  # 2500 // 300
+    assert chat_runner.images_fitting_window(10_000, 20_000, 1_000, 16, image_tokens=2_100) == 1  # 2500 // 2100
+    # Higher real `prompt_tokens` tightens both `images_fitting_window` and `effective_tool_turn_chars`.
+    assert chat_runner.images_fitting_window(10_000, 20_000, 1_000, 8, prompt_tokens=6_500) == 1  # 8500 - 7500 = 1000
+    assert chat_runner._effective_prompt_tokens(20_000, last_actual_in=6_500, last_prompt_chars=20_000) == 6_500
+    assert chat_runner._effective_prompt_tokens(20_000, last_actual_in=1_000, last_prompt_chars=20_000) == 5_000
+    s = analyst_context.Sizing(
+        history_chars=40_000, tool_turn_chars=73_218, tool_result_chars=18_304,
+        source="window", max_calls_per_round=10, max_images_per_reply=16,
+    )
+    # Even at viewed <= 8, a higher real `prompt_tokens` trims remaining tool text when window is tight.
+    assert chat_runner.effective_tool_turn_chars(
+        10_000, 20_000, 1_000, s, 500, viewed=4, prompt_tokens=7_000,
+    ) == 500 + (8_500 - 7_000 - 1_000) * 4
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            # Efficient vision model: 300 tokens/image at 1024 px.
+            fake_llm.image_tokens = 300
+            ds, prov, chat_id = await _setup_vision_many(env, count=10, max_tokens=256)
+            img_id = (await env.client.get(f"{API}/images/", params={"dataset_id": ds["id"]})).json()[0]["id"]
+            plain = (await env.client.post(
+                f"{API}/chats/{chat_id}/preview-context", json={"draft": "Look"},
+            )).json()
+            attached = (await env.client.post(
+                f"{API}/chats/{chat_id}/preview-context", json={"draft": "Look", "image_ids": [img_id]},
+            )).json()
+            # Attached image adds ~300 tokens (plus short "Attached: [[image:1]]..." line), far below 1,000.
+            delta = attached["manifest"]["estimated_tokens"] - plain["manifest"]["estimated_tokens"]
+            assert 300 <= delta < 400
+
+            # Pick a tight window leaving ~2,100 usable tokens beyond prompt + max_tokens:
+            # at 300 tok/img that fits 6–7 images (vs 2 at the old flat 1,000).
+            prompt_tokens = plain["manifest"]["estimated_tokens"]
+            target_usable = prompt_tokens + 256 + 2_100
+            tight_window = int(target_usable / analyst_context.USABLE_WINDOW_SHARE) + 1
+            assert (await env.client.patch(
+                f"{API}/providers/{prov['id']}", json={"context_tokens": tight_window},
+            )).status_code == 200
+            fake_llm.replies.extend([_call("view_images", '{"limit": 8}'), Reply(text="Saw them.")])
+            _r, events = await _send(env, chat_id, "Look")
+            c0 = events[-1][1]["tool_calls"][0]
+            assert c0["status"] == "ok" and 5 <= len(c0["images"] or []) <= 7
+
+            # Heavy 2048 px model: 2,100 tokens/image -> same ~2,100 room fits at most 1 image.
+            assert (await env.client.patch(
+                f"{API}/providers/{prov['id']}", json={"max_image_px": 2048},
+            )).status_code == 200
+            fake_llm.image_tokens = 2_100
+            r_probe = await env.client.post(f"{API}/providers/{prov['id']}/probe-vision", json={})
+            assert r_probe.status_code == 200 and r_probe.json()["image_tokens"] == 2_100
+            chat_id2 = (await env.client.post(
+                f"{API}/datasets/{ds['id']}/chats", json={"provider_id": prov["id"]},
+            )).json()["id"]
+            assert (await env.client.patch(
+                f"{API}/chats/{chat_id2}", json={"privacy": {**SHARE_ALL, "images": True}},
+            )).status_code == 200
+            plain2 = (await env.client.post(
+                f"{API}/chats/{chat_id2}/preview-context", json={"draft": "Look"},
+            )).json()
+            target_usable2 = plain2["manifest"]["estimated_tokens"] + 256 + 2_500
+            tight_window2 = int(target_usable2 / analyst_context.USABLE_WINDOW_SHARE) + 1
+            assert (await env.client.patch(
+                f"{API}/providers/{prov['id']}", json={"context_tokens": tight_window2},
+            )).status_code == 200
+            fake_llm.replies.extend([_call("view_images", '{"limit": 8}'), Reply(text="Saw one.")])
+            _r2, events2 = await _send(env, chat_id2, "Look")
+            c0_heavy = events2[-1][1]["tool_calls"][0]
+            assert c0_heavy["status"] == "ok" and len(c0_heavy["images"] or []) == 1
+
+    run(scenario())
+
+
+def test_round2_real_tokens_in_safety_net(fake_llm, tmp_path):
+    """When the server reports a real `tokens_in` higher than our character estimate on a
+    completed tool round, subsequent `images_fitting_window` and billed `_budget_stop`
+    checks tighten immediately using that real baseline."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            _ds, prov, chat_id = await _setup_vision_many(env, count=10, max_tokens=256)
+            preview = (await env.client.post(
+                f"{API}/chats/{chat_id}/preview-context", json={"draft": "Check window"},
+            )).json()
+            prompt_tokens = preview["manifest"]["estimated_tokens"]
+            # Room for 5 images at 1,000 tok/img based on estimate alone...
+            target_usable = prompt_tokens + 256 + 5_300
+            window = int(target_usable / analyst_context.USABLE_WINDOW_SHARE) + 1
+            assert (await env.client.patch(
+                f"{API}/providers/{prov['id']}", json={"context_tokens": window},
+            )).status_code == 200
+
+            # ...but Round 0 reports real `prompt_tokens` 3,000 tokens HIGHER than estimated,
+            # leaving room for only ~2 images instead of 5.
+            fake_llm.replies.extend([
+                Reply(
+                    text="", finish_reason="tool_calls",
+                    tool_calls=[ToolCall("view_images", '{"limit": 6}')],
+                    prompt_tokens=prompt_tokens + 3_000,
+                ),
+                Reply(text="Done."),
+            ])
+            _r, events = await _send(env, chat_id, "Check window")
+            c0 = events[-1][1]["tool_calls"][0]
+            assert c0["status"] == "ok" and len(c0["images"] or []) == 2
+            assert "fit in the model's context window" in c0["result_text"]
+
+            # Upward-only guarantee inside `_execute`: when the server reports a *lower*
+            # `prompt_tokens` than our estimate, `images_fitting_window` does not inflate.
+            chat_id_lo = (await env.client.post(
+                f"{API}/datasets/{_ds['id']}/chats", json={"provider_id": prov["id"]},
+            )).json()["id"]
+            assert (await env.client.patch(
+                f"{API}/chats/{chat_id_lo}", json={"privacy": {**SHARE_ALL, "images": True}},
+            )).status_code == 200
+            fake_llm.replies.extend([
+                Reply(
+                    text="", finish_reason="tool_calls",
+                    tool_calls=[ToolCall("view_images", '{"limit": 8}')],
+                    prompt_tokens=100,
+                ),
+                Reply(text="Done low."),
+            ])
+            _r_lo, events_lo = await _send(env, chat_id_lo, "Check window")
+            c0_lo = events_lo[-1][1]["tool_calls"][0]
+            assert c0_lo["status"] == "ok" and len(c0_lo["images"] or []) == 5
+
+            # Live `effective_tool_turn_chars` tightening on Round 1 overshoot even with viewed == 0:
+            # Round 0 reports real `prompt_tokens` leaving only ~550 tokens (~2,200 chars) in the
+            # window, so `sample_captions` on Round 0 is trimmed below its normal cap.
+            chat_id_txt = (await env.client.post(
+                f"{API}/datasets/{_ds['id']}/chats", json={"provider_id": prov["id"]},
+            )).json()["id"]
+            assert (await env.client.patch(
+                f"{API}/chats/{chat_id_txt}", json={"privacy": {**SHARE_ALL, "images": True}},
+            )).status_code == 200
+            fake_llm.replies.extend([
+                Reply(
+                    text="", finish_reason="tool_calls",
+                    tool_calls=[ToolCall("sample_captions", '{"limit": 10}')],
+                    prompt_tokens=prompt_tokens + 4_750,
+                ),
+                Reply(text="Trimmed text."),
+            ])
+            _r_txt, events_txt = await _send(env, chat_id_txt, "Read captions")
+            c0_txt = events_txt[-1][1]["tool_calls"][0]
+            assert c0_txt["status"] == "ok" and len(c0_txt["result_text"]) < 2_600
+
+            # Billed provider: a high real `prompt_tokens` on Round 0 trips `_budget_stop`
+            # before Round 1 even when the character estimate alone would have passed.
+            assert (await env.client.patch(
+                f"{API}/providers/{prov['id']}", json={"billed": True, "send_images": True},
+            )).status_code == 200
+            # Re-probe tools after switching `billed` (which clears probes).
+            assert (await env.client.post(f"{API}/providers/{prov['id']}/probe-tools", json={})).json()["ok"]
+            chat_id2 = (await env.client.post(
+                f"{API}/datasets/{_ds['id']}/chats", json={"provider_id": prov["id"]},
+            )).json()["id"]
+            assert (await env.client.patch(
+                f"{API}/settings/thresholds",
+                json={"analyst_chat_budget_tokens": 50_000, "analyst_daily_budget_tokens": 50_000},
+            )).status_code == 200
+            # Round 0 reports 30,000 real prompt tokens (leaving 20,000 in chat budget), so
+            # Round 1 (estimated at >= 30,000 + 256 > 20,000 remaining) must stop on budget.
+            fake_llm.replies.extend([
+                Reply(
+                    text="", finish_reason="tool_calls",
+                    tool_calls=[ToolCall("count_images", "{}")],
+                    prompt_tokens=30_000,
+                ),
+                Reply(text="Should not run."),
+            ])
+            _r2, events2 = await _send(env, chat_id2, "Count them")
+            final2 = events2[-1][1]
+            assert final2["error_kind"] == "budget"
+
+    run(scenario())

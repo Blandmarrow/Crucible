@@ -54,8 +54,12 @@ export interface ToolProbe {
 
 export type LogprobsProbe = ToolProbe & { thinking: "off" | "on" | null };
 
-/** Whether a model could name the colour and shape of a drawn image it was shown. */
-export type VisionProbe = ToolProbe;
+/** Whether a model could name the colour and shape of a drawn image it was shown, plus
+ *  the input tokens per image measured at the provider's `max_image_px` when reported. */
+export type VisionProbe = ToolProbe & {
+  image_tokens?: number | null;
+  max_image_px?: number | null;
+};
 
 export interface ProviderCreate {
   name: string;

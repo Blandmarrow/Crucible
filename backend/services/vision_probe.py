@@ -1,12 +1,15 @@
 """The analyst's vision check (M12 follow-up batch F1): does this model, on this server,
 see images?
 
-One call: Crucible draws a small image of one shape in one colour, picked at random from
-three of each, and asks the model to name both. Nine combinations, so a model that cannot
-see passes by guessing one time in nine; a logprobs pass does not count, since a model
-that cannot see can still answer "yes". The verdict is stored per model in
-`openai_providers.vision_probe`, and `analyst_images.image_gate` reads it as one of the
-gates an image must pass (decision 21's batch F amendment, ruling 2).
+One call: Crucible draws a square image at the provider's `max_image_px` (clamped to
+128..4096 px) showing one shape in one colour, picked at random from three of each, and
+asks the model to name both. Nine combinations, so a model that cannot see passes by
+guessing one time in nine; a logprobs pass does not count, since a model that cannot see
+can still answer "yes". On a pass with server-reported `tokens_in`, the check also
+measures and stores per-model `image_tokens` alongside `max_image_px` inside
+`openai_providers.vision_probe[model]`. `analyst_images.image_gate` reads the verdict as
+one of the gates an image must pass (decision 21's batch F amendment, ruling 2), and
+`analyst_images.image_tokens_for` reads the measured token count.
 
 **The chat's own request shape.** The call goes through `probe_round.round_trip`, the
 streamed path the chat uses, with one user turn whose content is the image part, then the
@@ -44,7 +47,7 @@ from backend.ml import yes_no_logprobs
 from backend.ml.chat_stream import ChatStreamError
 from backend.models import OpenAIProvider
 from backend.schemas.openai_provider import VisionProbeOut, provider_is_billed, provider_sends_images
-from backend.services import chat_runner, yes_no_call
+from backend.services import analyst_images, chat_runner
 from backend.services.probe_round import ProbeInconclusive, round_trip
 from backend.services.threshold_service import get_thresholds
 
@@ -66,10 +69,10 @@ SHAPE_WORDS: dict[str, frozenset[str]] = {
     "square": frozenset({"square", "squares", "rectangle", "rectangular"}),
     "triangle": frozenset({"triangle", "triangles", "triangular"}),
 }
-# The shape fills this box in a 256x256 white image; the fake LLM's classifier reads the
-# same box (backend/tests/fake_llm.py).
+# Default drawing size (for callers that omit `size`). The shape fills the middle half
+# (`size // 4` margin on each side); the fake LLM's classifier reads the same proportional
+# box (`backend/tests/fake_llm.py`).
 SIZE = 256
-BOX = (64, 64, 192, 192)
 ANSWER_SHOWN = 60
 # The most the whole check may take. A module constant so a test can shorten it.
 PROBE_TOTAL_S = 300.0
@@ -77,18 +80,24 @@ PROBE_TOTAL_S = 300.0
 _probing: set[tuple[str, str]] = set()
 
 
-def draw_probe_image(colour: str, shape: str) -> str:
+def _probe_size(max_image_px: int | None) -> int:
+    return analyst_images.probe_image_px(max_image_px)
+
+
+def draw_probe_image(colour: str, shape: str, size: int = SIZE) -> str:
     """The probe image as a JPEG data URL, built in memory (no asset in the repo)."""
     from PIL import Image, ImageDraw
 
-    img = Image.new("RGB", (SIZE, SIZE), "white")
+    img = Image.new("RGB", (size, size), "white")
     draw = ImageDraw.Draw(img)
     fill = COLOURS[colour]
-    x0, y0, x1, y1 = BOX
+    margin = size // 4
+    box = (margin, margin, size - margin, size - margin)
+    x0, y0, x1, y1 = box
     if shape == "circle":
-        draw.ellipse(BOX, fill=fill)
+        draw.ellipse(box, fill=fill)
     elif shape == "square":
-        draw.rectangle(BOX, fill=fill)
+        draw.rectangle(box, fill=fill)
     else:  # a triangle, point up
         draw.polygon([((x0 + x1) // 2, y0), (x1, y1), (x0, y1)], fill=fill)
     buf = io.BytesIO()
@@ -117,14 +126,17 @@ def _pick() -> tuple[str, str]:
     return secrets.choice(list(COLOURS)), secrets.choice(list(SHAPE_WORDS))
 
 
-async def _verdict(cfg, model: str) -> tuple[bool, str]:
-    """The one call; (ok, detail) for a verdict, or `ProbeInconclusive`."""
+async def _verdict(cfg, model: str) -> tuple[bool, str, int | None, int | None]:
+    """The one call; `(ok, detail, image_tokens, max_image_px)` for a verdict, or
+    `ProbeInconclusive`."""
     colour, shape = _pick()
+    drawn_px = _probe_size(cfg.max_image_px)
+    url = await asyncio.get_running_loop().run_in_executor(None, draw_probe_image, colour, shape, drawn_px)
     try:
-        text, result = await round_trip(cfg, model, messages(draw_probe_image(colour, shape)), label="Vision check")
+        text, result = await round_trip(cfg, model, messages(url), label="Vision check")
     except ChatStreamError as exc:
         if exc.kind == "rejected":
-            return False, "The server refused a request with an image: " + chat_runner.scrub(str(exc), cfg.api_key)
+            return False, "The server refused a request with an image: " + chat_runner.scrub(str(exc), cfg.api_key), None, None
         raise ProbeInconclusive(f"The call failed ({exc.kind}): {chat_runner.scrub(str(exc), cfg.api_key)}") from exc
     # A server may write a reasoning model's thinking into the reply ("red... not a square,
     # a circle"): only the answer after it is read, or a model that sees would name two
@@ -136,11 +148,23 @@ async def _verdict(cfg, model: str) -> tuple[bool, str]:
             "The reply was cut off by the provider's Max tokens before it answered. "
             "Raise Max tokens and check again.")
     if not answer:
-        return False, f"The model gave no answer for a {colour} {shape}."
+        return False, f"The model gave no answer for a {colour} {shape}.", None, None
     if read_answer(answer, colour, shape):
-        return True, f"Passed: the model named the {colour} {shape}."
+        measured: int | None = None
+        if result.tokens_in is not None:
+            candidate = result.tokens_in - chat_runner.estimate_tokens(len(PROBE_PROMPT))
+            if analyst_images.MIN_MEASURED_IMAGE_TOKENS <= candidate <= analyst_images.MAX_MEASURED_IMAGE_TOKENS:
+                measured = candidate
+        if measured is not None:
+            return (
+                True,
+                f"Passed: the model named the {colour} {shape} (~{measured:,} tokens/image at {drawn_px:,} px).",
+                measured,
+                drawn_px,
+            )
+        return True, f"Passed: the model named the {colour} {shape}.", None, None
     shown = answer if len(answer) <= ANSWER_SHOWN else answer[:ANSWER_SHOWN].rstrip() + "…"
-    return False, f'The model answered "{shown}" for a {colour} {shape}.'
+    return False, f'The model answered "{shown}" for a {colour} {shape}.', None, None
 
 
 async def probe(db: AsyncSession, provider_id: str, model: str | None) -> VisionProbeOut:
@@ -157,7 +181,7 @@ async def probe(db: AsyncSession, provider_id: str, model: str | None) -> Vision
     if not sends_images:
         raise HTTPException(status_code=409, detail=(
             "This provider is not set to receive images. Turn on Send images for it first."))
-    cfg = chat_runner.provider_snapshot(row)
+    cfg = chat_runner.provider_snapshot(row, model)
     key = (row.id, model)
     if key in _probing:
         raise HTTPException(status_code=409, detail="A check of this model is already running.")
@@ -166,7 +190,7 @@ async def probe(db: AsyncSession, provider_id: str, model: str | None) -> Vision
     try:
         if cfg.billed:
             # One call: the image, the question and a full-length reply.
-            estimate = yes_no_call.IMAGE_TOKENS + chat_runner.estimate_tokens(len(PROBE_PROMPT)) + cfg.max_tokens
+            estimate = cfg.image_tokens + chat_runner.estimate_tokens(len(PROBE_PROMPT)) + cfg.max_tokens
             settings = await get_thresholds(db)
             used = await chat_runner.billed_used(db)
             if used + estimate > settings.analyst_daily_budget_tokens:
@@ -177,7 +201,7 @@ async def probe(db: AsyncSession, provider_id: str, model: str | None) -> Vision
         # End the read transaction: the call can take minutes.
         await db.commit()
         try:
-            ok, detail = await asyncio.wait_for(_verdict(cfg, model), PROBE_TOTAL_S)
+            ok, detail, image_tokens, measured_px = await asyncio.wait_for(_verdict(cfg, model), PROBE_TOTAL_S)
         except asyncio.TimeoutError:
             raise ProbeInconclusive(
                 f"The model took longer than {PROBE_TOTAL_S:g} s. Check again when the server is less busy."
@@ -188,7 +212,14 @@ async def probe(db: AsyncSession, provider_id: str, model: str | None) -> Vision
     finally:
         _probing.discard(key)
 
-    entry = {"ok": ok, "checked_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "detail": detail}
+    entry: dict = {
+        "ok": ok,
+        "checked_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "detail": detail,
+    }
+    if image_tokens is not None and measured_px is not None:
+        entry["image_tokens"] = image_tokens
+        entry["max_image_px"] = measured_px
     logger.info("Vision check: provider %s, model %s: %s", cfg.id, model, "passed" if ok else "failed")
     row = await db.get(OpenAIProvider, provider_id, populate_existing=True)
     # Store only against the server that was checked: an edit to the address, to whether

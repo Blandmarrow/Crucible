@@ -1,4 +1,4 @@
-/** Dropping gallery cards onto the analyst chat (M12 batch F4, docs/dev/analyst/images.md
+/** Dropping gallery cards onto the analyst chat (M12 batch F4, docs/dev/analyst/images-chat.md
  *  § Attachments). The gallery's drag is dnd-kit inside `GalleryPage`, and a chat pane is
  *  another pane's tree, so it cannot be a droppable. Instead every chat pane marks its root
  *  with `data-chat-drop` (its dataset) and `data-chat-pane` (its pane), and the gallery

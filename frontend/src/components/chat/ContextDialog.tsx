@@ -4,6 +4,7 @@ import { imagesApi } from "../../api/images";
 import { imagesReasonWords } from "./imagesReason";
 import ToolCheck from "../providers/ToolCheck";
 import VisionCheck from "../providers/VisionCheck";
+import { isVisionResolutionStale } from "../providers/probeVerdicts";
 import type { ProviderOut } from "../../api/providers";
 import {
   PRIVACY_CATEGORIES,
@@ -192,9 +193,13 @@ export default function ContextDialog({ chat, preview, loading, busy, provider, 
         </div>
       )}
 
-      {preview && provider && model && (preview.images.reason === "unchecked" || preview.images.reason === "failed") && (
+      {preview && provider && model && (
+        preview.images.reason === "unchecked"
+        || preview.images.reason === "failed"
+        || (preview.images.sendable && isVisionResolutionStale(provider.vision_probe?.[model], provider.max_image_px))
+      ) && (
         <div style={{ margin: "0 0 10px" }}>
-          <VisionCheck providerId={provider.id} model={model} verdict={provider.vision_probe?.[model]} />
+          <VisionCheck providerId={provider.id} model={model} verdict={provider.vision_probe?.[model]} maxImagePx={provider.max_image_px} />
         </div>
       )}
 

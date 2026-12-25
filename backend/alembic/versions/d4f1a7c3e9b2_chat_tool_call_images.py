@@ -6,7 +6,7 @@
   amendment, ruling 4).
 
 Read by the chat page, which shows them as thumbnails in the call's details
-(docs/dev/analyst/images.md § view_images). A plain ADD COLUMN.
+(docs/dev/analyst/images-chat.md § view_images). A plain ADD COLUMN.
 
 Revision ID: d4f1a7c3e9b2
 Revises: c2e8a4f6d1b3

@@ -60,7 +60,7 @@ shows (batch F3). The filter decides it like the others, below.
 - **An `ImageItem` passes only while Images is on and `images_ok`** (every image gate open
   at the send), and is otherwise withheld and counted as an image. The ones that pass come
   back in `ToolRender.images`, never in the text; a text item may not carry Images. The
-  loop turns them into pixels ([images.md](images.md) § view_images).
+  loop turns them into pixels ([images-chat.md](images-chat.md) § view_images).
 
 `ToolRender.categories` lists the categories the text carries. The loop (3d) merges them
 into the reply's manifest, so the history rule withholds a reply that quoted a tool's

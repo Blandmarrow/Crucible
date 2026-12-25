@@ -98,12 +98,12 @@ def _vision_dict(row: object) -> dict:
     return stored if isinstance(stored, dict) else {}
 
 
-def vision_entries(row: object) -> dict[str, "ToolProbeEntry"]:
+def vision_entries(row: object) -> dict[str, "VisionProbeEntry"]:
     """The stored vision verdicts that validate; a malformed one is skipped."""
     out = {}
     for model, entry in _vision_dict(row).items():
         try:
-            out[model] = ToolProbeEntry.model_validate(entry)
+            out[model] = VisionProbeEntry.model_validate(entry)
         except Exception:  # noqa: BLE001 — skip what does not validate
             continue
     return out
@@ -125,6 +125,21 @@ class ToolProbeEntry(BaseModel):
     ok: bool
     checked_at: str
     detail: str
+
+
+class VisionProbeEntry(ToolProbeEntry):
+    # Measured input tokens per image at `max_image_px` during Check vision;
+    # None when the probe failed, the server omitted usage, or an older stored
+    # entry predates measurement.
+    image_tokens: int | None = None
+    max_image_px: int | None = None
+
+    @field_validator("image_tokens", "max_image_px", mode="before")
+    @classmethod
+    def _strict_optional_int(cls, v):
+        if isinstance(v, bool) or not isinstance(v, int):
+            return None
+        return v
 
 
 class LogprobsProbeEntry(ToolProbeEntry):
@@ -171,7 +186,7 @@ class LogprobsProbeOut(LogprobsProbeEntry):
     model: str
 
 
-class VisionProbeOut(ToolProbeEntry):
+class VisionProbeOut(VisionProbeEntry):
     model: str
 
 
@@ -290,7 +305,7 @@ class OpenAIProviderOut(BaseModel):
     # The logprobs probe's verdict per model; see OpenAIProvider.logprobs_probe.
     logprobs_probe: dict[str, LogprobsProbeEntry] = Field(default_factory=dict)
     # The vision check's verdict per model; see OpenAIProvider.vision_probe.
-    vision_probe: dict[str, ToolProbeEntry] = Field(default_factory=dict)
+    vision_probe: dict[str, VisionProbeEntry] = Field(default_factory=dict)
     # The typed context size; None = detect it (GET /providers/{id}/context-window).
     context_tokens: int | None = None
     created_at: UtcDatetime

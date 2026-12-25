@@ -2106,24 +2106,26 @@ async def build_context(
         lines[mid] = f"{lines[mid]}\n{fline}" if mid in lines else fline
     if draft_filter_line:
         draft_line = f"{draft_line}\n{draft_filter_line}" if draft_line else draft_filter_line
+    from backend.services.analyst_images import VIEW_RESERVE_MAX_IMAGES, image_tokens_for
+
+    per_image_tokens = image_tokens_for(provider, model)
+    per_image_chars = per_image_tokens * CHARS_PER_TOKEN
     if provider is None:
         sizing = default_sizing(**loop_limits)
         step_basis = sizing.history_chars
     else:
-        from backend.services.analyst_images import IMAGE_CHARS, VIEW_RESERVE_MAX_IMAGES
-
         # Room for the images `view_images` may add during the reply, which stay for its
         # later rounds (the F3 review): history and tool text are sized around them, capped
         # at `VIEW_RESERVE_MAX_IMAGES` (8) up front so high user limits never starve history
         # (Decision 25 Step 4; runtime `images_fitting_window` caps further images per round).
         viewable = min(max_images, VIEW_RESERVE_MAX_IMAGES) if can_view else 0
-        steady = len(system) + (len(json.dumps(tools)) if tools else 0) + viewable * IMAGE_CHARS
+        steady = len(system) + (len(json.dumps(tools)) if tools else 0) + viewable * per_image_chars
         sized = dict(
             max_tokens=provider.max_tokens, tools_offered=bool(tools), billed=billed,
             billed_cap=thresholds.analyst_billed_history_chars, local_cap=thresholds.analyst_local_history_chars,
             **loop_limits,
         )
-        sizing = size_budgets(window, fixed_chars=steady + len(pixels) * IMAGE_CHARS, **sized)
+        sizing = size_budgets(window, fixed_chars=steady + len(pixels) * per_image_chars, **sized)
         # The history's step is sized without this send's attached images. They take room
         # from a window-sized budget on the one send that carries them, and a step that
         # shrank with it would move every block on that send and back on the next, with
@@ -2180,9 +2182,8 @@ async def build_context(
         if cat in categories:
             categories[cat].sent = True
     # The tool schemas travel with every request that offers them, so they count. An
-    # image counts as `IMAGE_TOKENS`, not as characters.
+    # image counts as `per_image_tokens` (measured during Check vision, else fallback).
     total_chars = sum(len(m.text()) for m in messages) + (len(json.dumps(tools)) if tools else 0)
-    from backend.services.analyst_images import IMAGE_TOKENS
     manifest = ContextManifest(
         categories=categories,
         privacy_source=source,
@@ -2191,7 +2192,7 @@ async def build_context(
         history_withheld=withheld,
         history_categories=sorted(carried),
         total_chars=total_chars,
-        estimated_tokens=math.ceil(total_chars / CHARS_PER_TOKEN) + len(pixels) * IMAGE_TOKENS,
+        estimated_tokens=math.ceil(total_chars / CHARS_PER_TOKEN) + len(pixels) * per_image_tokens,
         history_budget_chars=sizing.history_chars,
         tool_turn_chars=sizing.tool_turn_chars if tools else None,
         tool_result_chars=sizing.tool_result_chars if tools else None,

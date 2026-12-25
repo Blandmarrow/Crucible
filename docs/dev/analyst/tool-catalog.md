@@ -133,7 +133,7 @@ in [content-groups.md](content-groups.md), and confirmed custom content-group ed
   (`max_images_per_reply`, or what the window holds) it shows only the page's first images
   so a follow-up call can still request the next page; `limit` may be up to the reply's
   `max_images_per_reply` (default 4 when omitted). The rest is in
-  [images.md](images.md) § view_images.
+  [images-chat.md](images-chat.md) § view_images.
 - **`count_images` is how a reply links to a set of images — and narrows an existing
   `[[filter:N]]` (Decision 25 Step 5).** It accepts `filter`, optional `filter_number`, or
   both (`_merge_filters`): `_load_stored_filter` runs `_stored_refusal` and then checks

@@ -13,6 +13,21 @@ Splits executed before 2026-11-14 are in
 
 ## December 2026
 
+One analyst doc split ran on 2026-12-26 on `feat/measure-image-tokens` ahead of adding
+per-model `image_tokens` measurement in Check vision.
+`docs/dev/analyst/images.md` (3,536 words) → `docs/dev/analyst/images-chat.md` (2,202
+words, 63%, moving `§ Attachments`, `§ view_images`, and their matching live-check and test
+paragraphs, plus the new per-model token budgeting and Round 2+ safety-net notes), leaving
+`images.md` at 1,764 words (50%, including Check vision's `max_image_px` drawing and
+`image_tokens_for` notes): the recorded seam held cleanly, registered in `docs/dev/analyst.md`,
+with inbound `§` pointers updated across `analyst.md`, `chat.md`, `chat-ui.md`,
+`context-window.md`, `refs.md`, `tool-catalog.md`, `tool-loop.md`, `tool-registry.md`,
+`docs/dev/frontend/core.md`, `docs/dev/gallery/drag-drop.md`, `docs/dev/pending-splits.md`,
+`backend/models/chat.py`, `backend/alembic/versions/c2e8a4f6d1b3_chat_message_attachments.py`,
+`backend/alembic/versions/d4f1a7c3e9b2_chat_tool_call_images.py`, and
+`frontend/src/components/chat/chatDrop.ts` (note: `trials.md` cited only `§ The vision check`,
+which stayed in `images.md`).
+
 One analyst doc split ran on 2026-12-25 on `feat/analyst-step-16-thresholds-and-closeout`
 ahead of Decision 25 Step 16.
 `docs/dev/analyst/chat.md` (3,681 words) → `docs/dev/analyst/chat-history.md` (1,579

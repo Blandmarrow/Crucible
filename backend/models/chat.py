@@ -99,7 +99,7 @@ class ChatMessage(Base):
     related_findings: Mapped[list | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     # On a user row: the chat's numbers (`chat_refs`) for the images attached to it, in the
     # order attached (batch F2). Numbers, not ids, and no foreign key, so a restored image
-    # keeps its number. See docs/dev/analyst/images.md § Attachments.
+    # keeps its number. See docs/dev/analyst/images-chat.md § Attachments.
     attachments: Mapped[list | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     # On a user row: the chat's filter number (`chat_refs`, kind="filter") for a gallery
     # filter attached to the message. Number, not spec, so `chat_refs` resolves it once.

@@ -1322,7 +1322,7 @@ export default function SettingsPage() {
                   )}
                   {p.sends_images && p.default_model && (
                     <div style={{ marginTop: 6 }} data-testid={`provider-vision-${p.id}`}>
-                      <VisionCheck providerId={p.id} model={p.default_model} verdict={p.vision_probe?.[p.default_model]} />
+                      <VisionCheck providerId={p.id} model={p.default_model} verdict={p.vision_probe?.[p.default_model]} maxImagePx={p.max_image_px} />
                     </div>
                   )}
                   {p.sends_images && (

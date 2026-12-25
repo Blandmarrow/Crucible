@@ -26,11 +26,12 @@ ALL = [(c, s) for c in vision_probe.COLOURS for s in vision_probe.SHAPE_WORDS]
 # --- The drawing and the read -----------------------------------------------------------
 
 
+@pytest.mark.parametrize("size", (128, 256, 512, 1024, 2048))
 @pytest.mark.parametrize("colour,shape", ALL)
-def test_the_fake_sees_what_was_drawn(colour, shape):
-    """The fake LLM's pixel reader agrees with the drawing for all nine, so e2e sees a
-    real pass."""
-    content = vision_probe.messages(vision_probe.draw_probe_image(colour, shape))[0]["content"]
+def test_the_fake_sees_what_was_drawn(colour, shape, size):
+    """The fake LLM's pixel reader agrees with the drawing for all nine shapes across
+    provider resolutions, so e2e and unit tests see a real pass at any `max_image_px`."""
+    content = vision_probe.messages(vision_probe.draw_probe_image(colour, shape, size=size))[0]["content"]
     assert _vision_answer(content).text.lower() == f"{colour} {shape}"
 
 
@@ -39,6 +40,9 @@ def test_the_drawing_is_a_small_jpeg():
     assert url.startswith("data:image/jpeg;base64,")
     with Image.open(io.BytesIO(base64.b64decode(url.split(",", 1)[1]))) as img:
         assert img.size == (256, 256) and img.format == "JPEG"
+    big = vision_probe.draw_probe_image("blue", "circle", size=1024)
+    with Image.open(io.BytesIO(base64.b64decode(big.split(",", 1)[1]))) as img:
+        assert img.size == (1024, 1024) and img.format == "JPEG"
 
 
 @pytest.mark.parametrize("answer,ok", [
@@ -312,5 +316,122 @@ def test_malformed_stored_verdicts_are_skipped(fake_llm, tmp_path):
                 assert r.status_code == 200
                 assert set(r.json()[0]["vision_probe"]) <= {"fake-chat"}
                 assert set(vision_entries(await _row(env, p["id"]))) <= {"fake-chat"}
+
+    run(scenario())
+
+
+def _sent_image_size(req: dict) -> tuple[int, int]:
+    url = req["messages"][0]["content"][0]["image_url"]["url"]
+    with Image.open(io.BytesIO(base64.b64decode(url.split(",", 1)[1]))) as img:
+        return img.size
+
+
+def test_probe_draws_at_max_image_px_and_measures_tokens(fake_llm, tmp_path, monkeypatch):
+    from backend.services import analyst_images
+
+    monkeypatch.setattr(vision_probe, "_pick", lambda: ("red", "square"))
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            # 1. Default 1024 px with server reporting 296 image tokens.
+            fake_llm.image_tokens = 296
+            p = await _provider(env)
+            r = await _probe(env, p["id"])
+            assert r.status_code == 200, r.text
+            out = r.json()
+            assert out["ok"] is True
+            assert out["image_tokens"] == 296 and out["max_image_px"] == 1024
+            assert "(~296 tokens/image at 1,024 px)." in out["detail"]
+            assert _sent_image_size(fake_llm.requests[-1]["json"]) == (1024, 1024)
+            row = await _row(env, p["id"])
+            assert analyst_images.image_tokens_for(row, "fake-chat") == 296
+
+            # 2. Raising max_image_px keeps the vision pass (`ok=True`), but invalidates the
+            #    stored token count until re-checked (falling back to scaled 2,000 at 2048 px).
+            patch = await env.client.patch(f"{API}/providers/{p['id']}", json={"max_image_px": 2048})
+            assert patch.status_code == 200, patch.text
+            assert patch.json()["vision_probe"]["fake-chat"]["ok"] is True
+            row2 = await _row(env, p["id"])
+            assert analyst_images.image_tokens_for(row2, "fake-chat") == 2000
+
+            # Re-probing at 2048 px draws a 2048x2048 shape and stores the new measurement.
+            fake_llm.image_tokens = 2124
+            r2 = await _probe(env, p["id"])
+            assert r2.status_code == 200, r2.text
+            out2 = r2.json()
+            assert out2["image_tokens"] == 2124 and out2["max_image_px"] == 2048
+            assert "(~2,124 tokens/image at 2,048 px)." in out2["detail"]
+            assert _sent_image_size(fake_llm.requests[-1]["json"]) == (2048, 2048)
+            assert analyst_images.image_tokens_for(await _row(env, p["id"]), "fake-chat") == 2124
+
+            # 3. Uncapped huge max_image_px is clamped to MAX_PROBE_IMAGE_PX (4096) for both
+            #    drawing and `image_tokens_for` lookup so the measurement stays usable.
+            assert (await env.client.patch(f"{API}/providers/{p['id']}", json={"max_image_px": 99999})).status_code == 200
+            r3 = await _probe(env, p["id"])
+            assert r3.status_code == 200, r3.text
+            assert _sent_image_size(fake_llm.requests[-1]["json"]) == (4096, 4096)
+            assert r3.json()["max_image_px"] == 4096
+            assert analyst_images.image_tokens_for(await _row(env, p["id"]), "fake-chat") == 2124
+
+            # 4. Out-of-bounds server prompt_tokens (> MAX_MEASURED_IMAGE_TOKENS) is ignored.
+            assert (await env.client.patch(f"{API}/providers/{p['id']}", json={"max_image_px": 1024})).status_code == 200
+            fake_llm.replies.append(Reply(text="Red square", prompt_tokens=100_000))
+            r_huge = await _probe(env, p["id"])
+            assert r_huge.status_code == 200 and r_huge.json()["ok"] is True
+            assert r_huge.json()["image_tokens"] is None and r_huge.json()["max_image_px"] is None
+
+            # 5. Malformed bool/non-int measurement fields in stored JSON coerce to None
+            #    instead of becoming `1` or dropping a valid `ok: True` verdict.
+            async with env.Session() as db:
+                row_bad = await db.get(OpenAIProvider, p["id"])
+                row_bad.vision_probe = {
+                    "fake-chat": {
+                        "ok": True, "checked_at": "x", "detail": "y",
+                        "image_tokens": True, "max_image_px": "bad",
+                    }
+                }
+                await db.commit()
+            listed_bad = (await env.client.get(f"{API}/providers/")).json()[0]["vision_probe"]["fake-chat"]
+            assert listed_bad["ok"] is True
+            assert listed_bad["image_tokens"] is None and listed_bad["max_image_px"] is None
+
+            # 6. When usage is omitted, probe_round does not count base64 bytes as prompt tokens
+            #    and vision_probe leaves image_tokens as None.
+            fake_llm.replies.append(Reply(text="Red square", usage=False))
+            r4 = await _probe(env, p["id"])
+            assert r4.status_code == 200, r4.text
+            assert r4.json()["image_tokens"] is None and r4.json()["max_image_px"] is None
+            last_usage = (await _usage(env))[-1]
+            assert last_usage.estimated is True
+            assert 1000 <= last_usage.tokens_in < 1500
+
+    run(scenario())
+
+
+def test_probe_with_inflight_max_image_px_change(fake_llm, tmp_path, monkeypatch):
+    """If `max_image_px` is edited while Check vision is in flight, the probe still stores
+    its pass and the resolution it actually drew, while `image_tokens_for` falls back to
+    the provider's newer `max_image_px` until re-checked."""
+    from backend.services import analyst_images
+
+    monkeypatch.setattr(vision_probe, "_pick", lambda: ("red", "square"))
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            fake_llm.image_tokens = 310
+            p = await _provider(env)
+            fake_llm.replies.append(Reply(text="Red square", chunk_size=2, chunk_delay=0.05))
+            # Start probe at 1024 px, then edit max_image_px to 2048 px while it streams.
+            probe_task = asyncio.create_task(_probe(env, p["id"]))
+            await asyncio.sleep(0.05)
+            patch_r = await env.client.patch(f"{API}/providers/{p['id']}", json={"max_image_px": 2048})
+            assert patch_r.status_code == 200, patch_r.text
+            res = await probe_task
+            assert res.status_code == 200, res.text
+            row = await _row(env, p["id"])
+            assert row.max_image_px == 2048
+            assert row.vision_probe["fake-chat"]["ok"] is True
+            assert row.vision_probe["fake-chat"]["max_image_px"] == 1024
+            assert analyst_images.image_tokens_for(row, "fake-chat") == 2000
 
     run(scenario())

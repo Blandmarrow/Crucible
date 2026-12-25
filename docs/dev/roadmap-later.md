@@ -127,21 +127,3 @@ GUI launcher (`Crucible.bat` → `scripts/launcher.ps1`, `scripts/build_portable
   Crucible has broader adoption) or a **Docker** image for Linux/macOS and studio setups.
   If a standalone `.exe` is ever desired, free signing options to look at are SignPath.io
   (for qualifying open-source projects) or a free Microsoft Store MSIX package.
-
-## Measure image tokens inside Check vision
-
-Follow-up from the 2026-12-25 five-model image token measurement
-(`docs/dev/analyst/trial-runs.md` § Real image token counts), approved for the next
-session. Instead of relying on a single flat `IMAGE_TOKENS = 1,000` (which over-reserves
-~3.3×–3.8× on Qwen 4 on Strata and Gemma 4 12B, and under-reserves ~2.1× on Qwen 3.8 27B
-at `max_image_px = 2048` on llama.cpp), draw Check vision's shape (`vision_probe.py`) at
-the provider's `max_image_px × max_image_px` (still one request, zero extra clicks) and
-store the measured `image_tokens` and `max_image_px` inside the existing
-`openai_providers.vision_probe[model]` JSON entry (no DB migration). Update
-`fake_llm.py`'s shape reader to scale its sample box proportionally to image size, ignore a
-stored `image_tokens` when `provider.max_image_px` no longer matches (falling back to
-`1,000` or upward-scaled above `1024`), and use the resolved per-model estimate in
-`analyst_context.build_context`, `chat_runner.images_fitting_window`, and
-`chat_runner.effective_tool_turn_chars`. Optionally use the server's real `tokens_in` from
-Round 1 as the baseline for Round 2+ in `chat_runner.py` as a runtime safety net. Keep
-`yes_no_call.IMAGE_TOKENS = 1,000` unchanged (caption check and look-for cap at `768` px).

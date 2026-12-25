@@ -32,24 +32,20 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-25, M5 cleanup & ESLint upgrade on `chore/m5-cleanup-and-lint-deps`)
+## Next session (updated 2026-12-26, per-model image token measurement on `feat/measure-image-tokens`)
 
-1. **Per-model `image_tokens` measurement in Check vision** (follow-up from the 2026-12-25
-   five-model measurement in `docs/dev/analyst/trial-runs.md`): draw Check vision's shape at
-   the provider's `max_image_px`, store measured `image_tokens` + `max_image_px` in
-   `openai_providers.vision_probe[model]` (no migration), and use it in `build_context` /
-   `images_fitting_window` / `effective_tool_turn_chars` (with runtime `tokens_in` fallback
-   in `chat_runner.py` for Round 2+). Details: [roadmap-later.md](roadmap-later.md#measure-image-tokens-inside-check-vision).
-2. **M7's Stage 3 is open in Now**: dense features for prompt-free subject masks
+1. **M7's Stage 3 is open in Now**: dense features for prompt-free subject masks
    (untested, no design; starts with the user).
-3. **Next release notes reminder**: include Step 5's change that gallery `search` now also
+2. **Next release notes reminder**: include Step 5's change that gallery `search` now also
    matches `Image.filename` (renamed images and extracted video frames), so "select all"
-   after a search can include more images than before; and note that installs jumping from
+   after a search can include more images than before; note that installs jumping from
    before `v1.2.2` must update to `v1.3`–`v1.7` first (the one-time browser-storage import
-   was retired in M5 cleanup).
-4. **Split `docs/dev/gallery/drag-drop.md` or `docs/dev/analyst/images.md` first** when next
-   appending to either (`pending-splits.md`).
-5. **Gemma 4 31B has no result** in batch F's trials: retry at a 32k context only with the
+   was retired in M5 cleanup); and note that **Check vision** now measures per-model image
+   tokens at the provider's `max_image_px`.
+3. **Split `docs/dev/gallery/drag-drop.md` first** when next appending to it
+   (`pending-splits.md`; `docs/dev/analyst/images.md` was split into `images-chat.md` on
+   2026-12-26).
+4. **Gemma 4 31B has no result** in batch F's trials: retry at a 32k context only with the
    GPU free and the user's go, timing one request first. (The advisory `backend-tests-windows`
    run 50006541531 from #271 also remains to check if not already reviewed.)
 
@@ -176,8 +172,7 @@ Each line links the record that holds the full text.
   ([throughput-plan/README.md § T6](throughput-plan/README.md#t6--fetch-model-weights-off-the-gpu-thread-parked)),
   and the plan's untimed
   [open questions](throughput-plan/README.md#open-questions-for-later).
-- Queued doc seams live in [pending-splits.md](pending-splits.md) (`drag-drop.md`,
-  `images.md`).
+- Queued doc seams live in [pending-splits.md](pending-splits.md) (`drag-drop.md`).
 - `model_manager._load_aesthetic_sync`'s first-run check looks for CLIP in
   `openai/clip-vit-large-patch14`, but open_clip loads it from
   `timm/vit_large_patch14_clip_224.openai`. Only the "Downloading…" progress message is
@@ -206,9 +201,6 @@ Each line links the record that holds the full text.
 - Additional low-friction install channels (Pinokio script, Stability Matrix, Docker);
   Windows portable `.zip` and WPF GUI launcher built in Step 4b
   ([details](roadmap-later.md#low-friction-install-pinokio-script-and-additional-channels)).
-- Measure per-model `image_tokens` automatically inside Check vision (and use real
-  `tokens_in` on Round 2+), following the 2026-12-25 five-model image token measurement
-  ([details](roadmap-later.md#measure-image-tokens-inside-check-vision)).
 
 ## Landed
 
@@ -292,3 +284,12 @@ Each line links the record that holds the full text.
   filtered `breakdown` counts per group, ordered browsing (`list_images` + `video_order`),
   re-flagging from stored scores (`reflag_service.py` + `ReflagModal`), and faster custom
   content groups. Record: [roadmap-archive/decision-25-analyst-loop.md](roadmap-archive/decision-25-analyst-loop.md).
+- **Per-model `image_tokens` measurement in Check vision** (2026-12-26,
+  `feat/measure-image-tokens`): Check vision draws at `provider.max_image_px` (clamped at
+  4096 px) and stores measured `image_tokens` + `max_image_px` inside
+  `openai_providers.vision_probe[model]` (no migration), resolved by
+  `analyst_images.image_tokens_for` for `build_context`, `_request_chars`,
+  `images_fitting_window`, and `effective_tool_turn_chars`, with an upward-only Round 2+
+  real `tokens_in` safety net in `chat_runner.py` and a stale-resolution re-measure note in
+  Settings (`VisionCheck.tsx`). Topic files: `docs/dev/analyst/images.md` and
+  `docs/dev/analyst/images-chat.md` (split from `images.md`).

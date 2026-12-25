@@ -25,6 +25,7 @@ and `render_tool_result`, CLAUDE.md's invariant. See docs/dev/analyst/images.md.
 import asyncio
 import json
 import logging
+import math
 from typing import Literal
 
 from fastapi import HTTPException
@@ -42,13 +43,66 @@ logger = logging.getLogger(__name__)
 
 ImageGateReason = Literal["no_provider", "privacy", "send_images", "unchecked", "failed"]
 
-# What one image counts for in the context meter and a billed budget's pre-check; the
-# server's own usage still decides the budget (ruling 12). The caption check's figure,
-# `yes_no_call.IMAGE_TOKENS`, kept equal by a test: importing it here would close an
+# Default per-image token count when no matching Check vision measurement is stored,
+# and the resolution up to which it stays flat. The caption check's figure,
+# `yes_no_call.IMAGE_TOKENS`, is kept equal by a test: importing it here would close an
 # import cycle through chat_runner, which imports this module.
 IMAGE_TOKENS = 1000
 # How an image counts in a character estimate (`CHARS_PER_TOKEN` is 4).
 IMAGE_CHARS = IMAGE_TOKENS * 4
+DEFAULT_IMAGE_PX = 1024
+# Sanity bounds for Check vision's measured `image_tokens`: values below the floor
+# indicate a server that omitted image tokens from `usage.prompt_tokens`; values above
+# the ceiling guard against corrupted usage reports.
+MIN_MEASURED_IMAGE_TOKENS = 32
+MAX_MEASURED_IMAGE_TOKENS = 65_536
+MIN_PROBE_IMAGE_PX = 128
+MAX_PROBE_IMAGE_PX = 4096
+# Cap on linear upward fallback scaling above `DEFAULT_IMAGE_PX` so an uncapped
+# "don't downscale" `max_image_px` setting never starves chat history.
+MAX_FALLBACK_IMAGE_TOKENS = 4_000
+
+
+def probe_image_px(max_image_px: int | None) -> int:
+    """Square side length Check vision draws and compares against: matches
+    `max_image_px` clamped to `[MIN_PROBE_IMAGE_PX, MAX_PROBE_IMAGE_PX]` (128..4096) so
+    an uncapped setting neither OOMs Pillow nor leaves a stored measurement unusable."""
+    px = int(max_image_px or 0) or DEFAULT_IMAGE_PX
+    return min(max(px, MIN_PROBE_IMAGE_PX), MAX_PROBE_IMAGE_PX)
+
+
+def fallback_image_tokens(max_image_px: int | None) -> int:
+    """Default per-image token estimate when no matching measurement is stored: flat
+    `IMAGE_TOKENS` up to `DEFAULT_IMAGE_PX` (1024), scaled linearly upward above it up to
+    `MAX_FALLBACK_IMAGE_TOKENS` (4,000)."""
+    px = int(max_image_px or 0)
+    if px <= DEFAULT_IMAGE_PX:
+        return IMAGE_TOKENS
+    return min(math.ceil(IMAGE_TOKENS * px / DEFAULT_IMAGE_PX), MAX_FALLBACK_IMAGE_TOKENS)
+
+
+def image_tokens_for(provider, model: str | None) -> int:
+    """Resolved per-image token estimate for `model` on `provider`: the measured value
+    stored by Check vision when `probe_image_px(max_image_px)` still matches, else
+    `fallback_image_tokens`."""
+    if provider is None:
+        return IMAGE_TOKENS
+    px = int(getattr(provider, "max_image_px", None) or DEFAULT_IMAGE_PX)
+    expected_probe_px = probe_image_px(px)
+    if model:
+        stored = getattr(provider, "vision_probe", None)
+        entry = stored.get(model) if isinstance(stored, dict) else None
+        if isinstance(entry, dict) and entry.get("ok") is True:
+            measured = entry.get("image_tokens")
+            entry_px = entry.get("max_image_px")
+            if (
+                isinstance(measured, int) and not isinstance(measured, bool)
+                and isinstance(entry_px, int) and not isinstance(entry_px, bool)
+                and entry_px == expected_probe_px
+                and MIN_MEASURED_IMAGE_TOKENS <= measured <= MAX_MEASURED_IMAGE_TOKENS
+            ):
+                return measured
+    return fallback_image_tokens(px)
 
 # `view_images` defaults (batch F3, Decision 25 Step 4): `VIEW_PER_CALL` is the default
 # sample page size when a call omits `limit`, `VIEW_PER_REPLY` is the billed per-reply
@@ -162,17 +216,18 @@ async def materialize(db: AsyncSession, messages: list[dict], provider) -> tuple
     return messages, unread
 
 
-def request_chars(messages: list[dict]) -> int:
+def request_chars(messages: list[dict], *, image_tokens: int = IMAGE_TOKENS) -> int:
     """A request's size in characters for a token estimate, counting each image as
-    `IMAGE_CHARS` rather than its base64, which would read as tens of thousands of
-    tokens."""
+    `image_tokens * 4` chars rather than its base64, which would read as tens of
+    thousands of tokens."""
+    image_chars = max(1, int(image_tokens)) * 4
     total = 0
     for m in messages:
         content = m.get("content")
         if isinstance(content, list):
             images = sum(1 for p in content if p.get("type") in ("image_url", "image"))
             rest = [p for p in content if p.get("type") not in ("image_url", "image")]
-            total += len(json.dumps({**m, "content": rest}, ensure_ascii=False)) + images * IMAGE_CHARS
+            total += len(json.dumps({**m, "content": rest}, ensure_ascii=False)) + images * image_chars
         else:
             total += len(json.dumps(m, ensure_ascii=False))
     return total

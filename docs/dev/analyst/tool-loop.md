@@ -56,7 +56,7 @@ the model is a **round**:
    its calls, through `ToolCallOut.as_message_call`, so a Gemini thought signature goes
    back) and one `tool` message per call. When a call showed images (`view_images`), one
    user message with their pixels follows the `tool` messages: many servers take only text
-   in a tool message ([images.md](images.md) § view_images). It stays for the turn's later
+   in a tool message ([images-chat.md](images-chat.md) § view_images). It stays for the turn's later
    rounds.
 4. **Any other ending ends the turn** (but for the one refusal on the wrap-up round, below), and the last call's usage and the reply are stored
    by `_finish`, as in phase 2. The message's tokens are the sum of every round. The
@@ -88,17 +88,18 @@ A model that asks for tools again — or emits only leaked tags — and writes n
 
 In one round, calls past `sizing.max_calls_per_round` are answered with an error saying they
 did not run, never dropped, since a request must answer every call it carries; `result_cap`
-shares remaining turn characters across `min(calls, sizing.max_calls_per_round)`. Once a
-reply has viewed more than `VIEW_RESERVE_MAX_IMAGES` (8) images on a known context window,
-those extra images were not reserved up front by `build_context` and share the window with
-remaining tool text, so `effective_tool_turn_chars` lowers the turn's text cap to what
-`USABLE_WINDOW_SHARE` (85%) still leaves (reserving at most
+shares remaining turn characters across `min(calls, sizing.max_calls_per_round)`. Once a reply has viewed more than `VIEW_RESERVE_MAX_IMAGES` (8) images on a known context
+window — or whenever a completed round's real server `tokens_in` exceeded our character
+estimate (`_effective_prompt_tokens`, an upward-only safety net that also feeds
+`images_fitting_window` and `_budget_stop` after the first round / Round 2+) — `effective_tool_turn_chars` lowers
+the turn's text cap to what `USABLE_WINDOW_SHARE` (85%) still leaves (reserving at most
 `IMAGE_WINDOW_OUTPUT_RESERVE_MAX`, 4,000 tokens, of `max_tokens`); replies viewing 8 or fewer
-images keep `Sizing.tool_turn_chars` unchanged. Inside `_run_tools`, each call updates both
-the effective turn cap and `images_fitting_window` against the prompt grown by earlier calls
-in the same round (including images just materialized), and stops running further calls once
-less than `TOOL_RESULT_MIN_CHARS` remains, so mixed `view_images` and text calls in one round
-cannot bypass either check (`ToolCtx.images_window_capped` tells `view_images` to explain the
+images with no upward override keep `Sizing.tool_turn_chars` unchanged. Inside `_run_tools`,
+each call updates both the effective turn cap and `images_fitting_window` (using
+`cfg.image_tokens`) against the prompt grown by earlier calls in the same round (including
+images just materialized), and stops running further calls once less than
+`TOOL_RESULT_MIN_CHARS` remains, so mixed `view_images` and text calls in one round cannot
+bypass either check (`ToolCtx.images_window_capped` tells `view_images` to explain the
 context-window cap honestly rather than blaming `max_images_per_reply`). A round cut off at
 Max tokens (`finish_reason: "length"`) ends the turn even with calls in it: their arguments
 may be cut too.

@@ -43,8 +43,7 @@ class ComfyPlan(Base):
         JSON, nullable=False, default=list, server_default="[]"
     )
     # The "Generate prompts" form (schemas/app_data.ComfyGenSettings). NULL means never
-    # saved, which the browser import relies on; none_as_null keeps None from being
-    # stored as JSON `null`.
+    # saved; none_as_null keeps None from being stored as JSON `null`.
     gen_settings: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)

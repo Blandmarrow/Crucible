@@ -40,6 +40,7 @@ Detail, hazards and what to leave alone:
 - [x] Any time: fix the coverage config, and correct CLAUDE.md § Data flow. Merged 2026-11-08
   as PR #120: `.coveragerc` sets `concurrency = greenlet,thread`, which lifts
   `images.py` from 55% to 89%.
-- [ ] Remove the `minimatch` override in `frontend/package.json` (PR #111, for
+- [x] Remove the `minimatch` override in `frontend/package.json` (PR #111, for
   GHSA-g3hv-75wg-m249) once `eslint` and `typescript-eslint` depend on `minimatch ^11`
-  themselves. Waits on upstream; check with `npm view eslint dependencies.minimatch`.
+  themselves. Done 2026-12-25: upgraded `eslint` to `^10.17.0` and `typescript-eslint` to
+  `^8.77.0` and dropped `"overrides"`.

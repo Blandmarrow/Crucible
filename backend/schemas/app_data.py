@@ -62,14 +62,3 @@ class ComfyGenSettings(BaseModel):
     batch_size: int = Field(default=5, ge=1, le=10)
     temperature: float = Field(default=0.9, ge=0.0, le=2.0)
     target_count: int = Field(default=20, ge=1, le=200)
-
-
-class LegacyImportRequest(BaseModel):
-    """What one browser still holds in its own storage. A section left out is not
-    touched. Entries are typed `Any` on purpose: each is validated on its own, so one
-    bad entry is reported rather than rejecting the whole body with a 422."""
-
-    presets: list[Any] | None = None
-    categories: list[Any] | None = None
-    captioning_workflow: Any = None
-    comfy_gen_settings: dict[str, Any] | None = None

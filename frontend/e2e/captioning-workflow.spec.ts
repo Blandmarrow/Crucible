@@ -7,7 +7,6 @@ import { createDatasetViaApi, resetCaptioningWorkflowViaApi, uploadViaApi } from
 // browser context, so every test starts from and leaves behind "never saved".
 
 const PROMPT_FIELD = 'Leave blank to use the style preset prompt…'
-const LEGACY_KEY = 'captioning-workflow-config'
 
 const savedWorkflow = async (request: APIRequestContext) =>
   (await (await request.get('/api/v1/app-data/captioning-workflow')).json()).value
@@ -60,7 +59,7 @@ test.describe('the remembered captioning setup', () => {
     await page.goto('/settings')
     await page.waitForTimeout(PERSIST_DEBOUNCE_MS)
 
-    // NULL is what lets Settings' caption defaults apply, and a real copy still arrive.
+    // NULL is what lets Settings' caption defaults apply.
     expect(await savedWorkflow(request)).toBeNull()
   })
 
@@ -151,26 +150,6 @@ test.describe('the remembered captioning setup', () => {
     expect((await savedWorkflow(request)).customPrompt).toBe('typed before splitting')
   })
 
-  test('copies differing only in a pipeline step show that step', async ({ page, request }) => {
-    const datasetId = await captioningDataset(request, 'wf-conflict-step')
-    const step = (customPrompt: string) => ({
-      id: 's', model: 'florence2_large', style: 'detailed', customPrompt, wd14Threshold: 0.35, providerModelInput: '',
-      delimiterMode: 'overwrite', delimiterParts: [',', ' '], usePreviousCaption: false, stripRefusals: true,
-      stripThinking: false, stripUnderscores: false, stripHedges: false, dedupeTags: false, targetWidth: null, targetHeight: null,
-    })
-    await request.put('/api/v1/app-data/captioning-workflow', { data: { value: { additionalSteps: [step('in the app')] } } })
-    await seedStorage(page, LEGACY_KEY, JSON.stringify({ additionalSteps: [step('in this browser')] }))
-
-    await page.goto(`/datasets/${datasetId}/captioning`)
-    const dialog = page.getByRole('dialog', { name: 'Different saved copies' })
-    await expect(dialog.getByText(/prompt: in the app/)).toBeVisible()
-    await expect(dialog.getByText(/prompt: in this browser/)).toBeVisible()
-
-    await dialog.getByRole('button', { name: "Keep the app's copy" }).click()
-    await expect(dialog).toHaveCount(0)
-    expect((await savedWorkflow(request)).additionalSteps[0].customPrompt).toBe('in the app')
-  })
-
   test('Reset in Settings clears the saved setup', async ({ page, request }) => {
     await request.put('/api/v1/app-data/captioning-workflow', { data: { value: { customPrompt: 'old prompt' } } })
     await page.goto('/settings')
@@ -179,46 +158,16 @@ test.describe('the remembered captioning setup', () => {
     await expect.poll(() => savedWorkflow(request)).toBeNull()
   })
 
-  test('an old setup held by this browser arrives on the server', async ({ page, browser, request }) => {
-    const datasetId = await captioningDataset(request, 'wf-legacy')
-    await seedStorage(page, LEGACY_KEY, JSON.stringify({ customPrompt: 'from the old browser', additionalSteps: [] }))
+  test('a list that fails to load does not read as having no presets', async ({ page, request }) => {
+    const datasetId = await captioningDataset(request, 'wf-presets-fail')
 
+    // The SPA's 200 HTML, as a server older than the frontend answers. It must not crash
+    // or show "No presets saved yet." (docs/dev/app-stored-data.md).
+    await page.route('**/api/v1/app-data/presets', (route) =>
+      route.fulfill({ status: 200, contentType: 'text/html', body: '<!doctype html>' }))
     await page.goto(`/datasets/${datasetId}/captioning`)
-    await expect(page.getByPlaceholder(PROMPT_FIELD)).toHaveValue('from the old browser')
 
-    const context = await browser.newContext()
-    const other = await context.newPage()
-    await other.goto(`/datasets/${datasetId}/captioning`)
-    await expect(other.getByPlaceholder(PROMPT_FIELD)).toHaveValue('from the old browser')
-    await context.close()
-  })
-
-  test('an untouched default copy is not uploaded', async ({ page, request }) => {
-    const datasetId = await captioningDataset(request, 'wf-default')
-    await seedStorage(page, LEGACY_KEY, JSON.stringify({ style: 'detailed', customPrompt: '' }))
-
-    await page.goto(`/datasets/${datasetId}/captioning`)
-    await expect(page.getByPlaceholder(PROMPT_FIELD)).toBeVisible()
-    expect(await savedWorkflow(request)).toBeNull()
-  })
-
-  test('a differing copy asks, and choosing it updates a page already open', async ({ page, request }) => {
-    const datasetId = await captioningDataset(request, 'wf-conflict')
-    await request.put('/api/v1/app-data/captioning-workflow', { data: { value: { customPrompt: 'already in the app' } } })
-    await seedStorage(page, LEGACY_KEY, JSON.stringify({ customPrompt: 'held by this browser', additionalSteps: [] }))
-
-    await page.goto(`/datasets/${datasetId}/captioning`)
-    const dialog = page.getByRole('dialog', { name: 'Different saved copies' })
-    await expect(dialog.getByText('Prompt: already in the app')).toBeVisible()
-    await expect(dialog.getByText('Prompt: held by this browser')).toBeVisible()
-    await expect(page.getByPlaceholder(PROMPT_FIELD)).toHaveValue('already in the app')
-
-    await dialog.getByRole('button', { name: "Use this browser's copy" }).click()
-    await expect(dialog).toHaveCount(0)
-    await expect(page.getByPlaceholder(PROMPT_FIELD)).toHaveValue('held by this browser')
-    expect((await savedWorkflow(request)).customPrompt).toBe('held by this browser')
-
-    await page.waitForTimeout(PERSIST_DEBOUNCE_MS * 3)
-    expect((await savedWorkflow(request)).customPrompt).toBe('held by this browser')
+    await expect(page.getByText("Couldn't load presets.")).toBeVisible({ timeout: 15_000 })
+    await expect(page.getByText('No presets saved yet.')).toHaveCount(0)
   })
 })

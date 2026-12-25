@@ -55,38 +55,6 @@ test.describe('empty categories', () => {
     await expect(page.getByTitle('Rename category')).toHaveCount(0)
   })
 
-  test('those held by two browsers are merged, and a removed one stays removed', async ({ page, browser, request }) => {
-    await createDatasetViaApi(request, `e2e-cat-legacy-${Date.now()}`)
-    const KEY = 'crucible-declared-categories'
-    await page.addInitScript(([k, v]) => localStorage.setItem(k, v), [KEY, JSON.stringify(['shared', 'first only'])])
-    await page.goto('/datasets')
-    await expect.poll(() => declared(request)).toEqual(['first only', 'shared'])
-
-    const context = await browser.newContext()
-    const second = await context.newPage()
-    await second.addInitScript(([k, v]) => localStorage.setItem(k, v), [KEY, JSON.stringify(['shared', 'second only'])])
-    await second.goto('/datasets')
-    await expect.poll(() => declared(request)).toEqual(['first only', 'second only', 'shared'])
-    await context.close()
-
-    // The marker stops a re-import, so reloading can't bring this back.
-    await request.delete('/api/v1/app-data/categories', { params: { name: 'first only' } })
-    await page.reload()
-    await expect(page.getByText('shared').first()).toBeVisible()
-    expect(await declared(request)).toEqual(['second only', 'shared'])
-  })
-
-  test('an empty list held by a browser uploads nothing', async ({ page, request }) => {
-    const importRequests: string[] = []
-    page.on('request', (r) => { if (r.url().includes('/legacy-import')) importRequests.push(r.url()) })
-    await page.addInitScript(([k, v]) => localStorage.setItem(k, v), ['crucible-declared-categories', '[]'])
-    await page.goto('/datasets')
-    // The marker is written only once the import has run, so this can't check too early.
-    await expect.poll(() => page.evaluate(() => localStorage.getItem('crucible-legacy-import-v1'))).toContain('categories')
-    expect(importRequests).toEqual([])
-    expect(await declared(request)).toEqual([])
-  })
-
   test('a failed load says so rather than looking like none', async ({ page, request }) => {
     await createDatasetViaApi(request, `e2e-cat-fail-${Date.now()}`)
     await page.route('**/api/v1/app-data/categories', (route) =>

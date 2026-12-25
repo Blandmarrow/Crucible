@@ -32,16 +32,21 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-25, Decision 25 Step 16 complete on `feat/analyst-step-16-thresholds-and-closeout`)
+## Next session (updated 2026-12-25, M5 cleanup & ESLint upgrade on `chore/m5-cleanup-and-lint-deps`)
 
-1. **M7's Stage 3 is open in Now**: dense features for prompt-free subject masks
+1. **Per-model `image_tokens` measurement in Check vision** (follow-up from the 2026-12-25
+   five-model measurement in `docs/dev/analyst/trial-runs.md`): draw Check vision's shape at
+   the provider's `max_image_px`, store measured `image_tokens` + `max_image_px` in
+   `openai_providers.vision_probe[model]` (no migration), and use it in `build_context` /
+   `images_fitting_window` / `effective_tool_turn_chars` (with runtime `tokens_in` fallback
+   in `chat_runner.py` for Round 2+). Details: [roadmap-later.md](roadmap-later.md#measure-image-tokens-inside-check-vision).
+2. **M7's Stage 3 is open in Now**: dense features for prompt-free subject masks
    (untested, no design; starts with the user).
-2. **Next release notes reminder**: include Step 5's change that gallery `search` now also
+3. **Next release notes reminder**: include Step 5's change that gallery `search` now also
    matches `Image.filename` (renamed images and extracted video frames), so "select all"
-   after a search can include more images than before.
-3. **Unblocked housekeeping in Waiting**: M5 cleanup (delete legacy browser-storage import
-   code and [server-state-plan/](server-state-plan/README.md)) and upgrading `eslint` /
-   `typescript-eslint` to remove the `minimatch` override in `frontend/package.json`.
+   after a search can include more images than before; and note that installs jumping from
+   before `v1.2.2` must update to `v1.3`–`v1.7` first (the one-time browser-storage import
+   was retired in M5 cleanup).
 4. **Split `docs/dev/gallery/drag-drop.md` or `docs/dev/analyst/images.md` first** when next
    appending to either (`pending-splits.md`).
 5. **Gemma 4 31B has no result** in batch F's trials: retry at a 32k context only with the
@@ -141,15 +146,6 @@ M8's open items, each needing M4's rewrite of the files it touches. Detail:
 - [ ] Stage 7: `StatsPage` into files.
 - [ ] Stage 8: split `images.py` by section.
 
-### M5 cleanup
-
-- [ ] One release after PR #101: delete the legacy keys, the import code and the plan
-  folder, [server-state-plan/](server-state-plan/README.md). Waits on a release so browsers
-  have copied their data over. **Unblocked**: #101 shipped in `Version-1.2.2`, and
-  `Version-1.3.0` followed. Its release notes say "update to 1.3 or later first"
-  ([decision 19](decisions/19-release-versioning.md)). Record:
-  [roadmap-archive/m5-app-stored-prompts.md](roadmap-archive/m5-app-stored-prompts.md).
-
 ### M11's last box
 
 Waits on the issue's reporter. M11 itself is archived:
@@ -159,15 +155,6 @@ Waits on the issue's reporter. M11 itself is archived:
   thumbnail size setting (today `thumbnail_size = 256` in `backend/config.py`, set only by
   environment variable) plus the existing Rebuild thumbnails job. Full resolution in the
   gallery as an opt-in at most; thumbnails stay on, since other views depend on them.
-
-### Upstream
-
-- [ ] Remove the `minimatch` override in `frontend/package.json` (PR #111, for
-  GHSA-g3hv-75wg-m249) once `eslint` and `typescript-eslint` depend on `minimatch ^11`
-  themselves. Check with `npm view eslint dependencies.minimatch`. **Unblocked** (checked
-  2026-12-05): their latest releases ask for `^11.0.5` and `^11.0.1`, but the installed
-  `eslint` 10.7.0 and `typescript-eslint` 8.64.0 still ask for `^10`, so upgrade both
-  first. PR #195 raised the override to `^11.0.10` for GHSA-cf2h-pxjq-68xw meanwhile.
 
 ## Later
 
@@ -219,9 +206,9 @@ Each line links the record that holds the full text.
 - Additional low-friction install channels (Pinokio script, Stability Matrix, Docker);
   Windows portable `.zip` and WPF GUI launcher built in Step 4b
   ([details](roadmap-later.md#low-friction-install-pinokio-script-and-additional-channels)).
-- Measure real prompt token counts when viewing images across our trial models
-  (`IMAGE_TOKENS = 1,000` is currently a fixed estimate), raised by the user on 2026-12-23
-  ([details](roadmap-later.md#measure-real-image-token-counts-across-the-trial-models)).
+- Measure per-model `image_tokens` automatically inside Check vision (and use real
+  `tokens_in` on Round 2+), following the 2026-12-25 five-model image token measurement
+  ([details](roadmap-later.md#measure-image-tokens-inside-check-vision)).
 
 ## Landed
 
@@ -229,6 +216,7 @@ Each line links the record that holds the full text.
   archived in [roadmap-archive/landed-2026-10-to-12.md](roadmap-archive/landed-2026-10-to-12.md)
   (records: [M1](roadmap-archive/m1-drift-check-upgrade.md),
   [M2](roadmap-archive/m2-claude-md.md), [M3](roadmap-archive/m3-split-queue.md),
+  [M5](roadmap-archive/m5-app-stored-prompts.md),
   [M6](roadmap-archive/m6-comfy-automation.md),
   [M12](roadmap-archive/m12-dataset-analyst.md),
   [M12 follow-ups](roadmap-archive/m12-dataset-analyst-followups.md); handoffs

@@ -124,3 +124,35 @@ Both models naturally adopted `list_images` and `view_images` with `sort_by="vid
 and listed all five `clip_seq.mp4` frames in exact chronological order with every colour
 named accurately — cutting Qwen 4 from 10 rounds (five `get_image` lookups in Step 4) down
 to 2 rounds, and fixing Gemini 2.5 Flash's earlier alphabetical-order failure.
+
+## Real image token counts (`scripts/measure_image_tokens.py`, 2026-12-25)
+
+Measured real `prompt_tokens` (`tokens_in`) deltas against `IMAGE_TOKENS = 1,000`
+(`backend/services/analyst_images.py`, matching `yes_no_call.IMAGE_TOKENS`) using
+Crucible's exact `encode_data_url` + `stream_chat` pipeline with synthetic patterned RGB
+images and `[[image:N]]` text labels (~5 tokens per label; 5.4 at 16 due to two-digit
+numbers). Cells show **pixels-only** (`total` including `[[image:N]]` in parentheses):
+
+| Model & engine | 256×256 | 512×512 | 1024×1024 | 1024×576 (16:9) | 682×1024 (2:3) | 2048×2048 | 1024×1024 ×4 / ×8 / ×16 (total/img) |
+|---|---:|---:|---:|---:|---:|---:|---|
+| Gemini 2.5 Flash (Hosted) | 1,089 (1,094) | 1,089 (1,094) | **1,089** (1,094) | 1,100 (1,105) | 1,107 (1,112) | 1,089 (1,094) | 1,094 / 1,094 / 1,094 |
+| Qwen 3.8 27B dense (llama.cpp 2.89 CUDA12) | 67 (72) | 259 (264) | **1,027** (1,032) | 579 (584) | 675 (680) | **2,119** (2,124) | 1,031 / 1,031 / 1,032 |
+| Qwen 3.8 Flash (Strata 0.1.73, 64k) | 66 (71) | 258 (263) | **1,026** (1,031) | 578 (583) | 674 (679) | 1,026 (1,031) | 1,031 / 1,031 / 1,031 |
+| Qwen 4 35B-A3B Q8 (Strata 0.1.76, 32k) | 66 (71) | 258 (263) | **291** (296) | 278 (283) | 296 (301) | 291 (296) | 296 / 296 / 296 |
+| Gemma 4 12B QAT (llama.cpp 2.89 CUDA12) | 85 (89) | 125 (129) | **260** (264) | 256 (260) | 264 (268) | 260 (264) | 263 / 263 / 264 |
+
+Findings:
+- **Strictly linear across batch size:** per-image tokens stayed flat from 1 to 4, 8, and
+  16 images on every model, with zero batch overhead beyond the ~5-token `[[image:N]]`
+  label.
+- **At default `max_image_px = 1024`, `IMAGE_TOKENS = 1,000` is a close fit:** within
+  +3%–11% of the heaviest models (Qwen 3.8 27B/Flash at ~1,031–1,032 on 1:1 and 583–680
+  on 16:9/2:3; Gemini 2.5 Flash at ~1,094–1,112 flat across all sizes), and ~3.3×–3.8×
+  conservative on Qwen 4 (Strata, capped at ~291 pixel tokens) and Gemma 4 12B (capped at
+  ~260 pixel tokens).
+- **One under-estimate case at `max_image_px = 2048`:** Qwen 3.8 27B on llama.cpp / LM
+  Studio scales by pixel area (`~1 token / 32×32 px`) up to **2,119 pixel tokens**
+  (`2,124` total — **212%** of `1,000`) at 2048×2048, whereas Strata capped Qwen 3.8 Flash
+  at 1,026 and Qwen 4 at 291, and Gemini/Gemma stayed flat. Raising a llama.cpp provider's
+  `max_image_px` to `2048` on a 32k context can therefore send ~2× more image tokens than
+  `IMAGE_TOKENS = 1,000` reserves.

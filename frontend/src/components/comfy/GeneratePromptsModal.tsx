@@ -15,7 +15,6 @@ import JobProgressBar from "../common/JobProgressBar";
 import ModalShell from "../common/ModalShell";
 import ServerStateGate from "../common/ServerStateGate";
 import { loadPersisted, savePersisted } from "../../utils/persistentState";
-import { runLegacyImport } from "../../utils/legacyImport";
 import { serverWritesSettled, writeToServer } from "../../utils/serverWriter";
 import { apiErrorDetail } from "../../utils/apiError";
 
@@ -57,7 +56,6 @@ export default function GeneratePromptsModal(props: Props) {
     <ServerStateGate
       queryKey={["comfy", "gen-settings", planId]}
       load={async () => {
-        await runLegacyImport();
         await serverWritesSettled(genSettingsPath(planId));
         return comfyApi.getGenSettings(planId);
       }}

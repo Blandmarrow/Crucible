@@ -45,7 +45,6 @@ import { CAPTIONING_WORKFLOW_DEFAULTS, type CaptioningWorkflow, type Scope, type
 import ServerStateGate from "../components/common/ServerStateGate";
 import PageGuide from "../components/common/PageGuide";
 import { CAPTIONING_WORKFLOW_PATH, appDataApi } from "../api/appData";
-import { runLegacyImport } from "../utils/legacyImport";
 import { serverWritesSettled, writeToServer } from "../utils/serverWriter";
 
 interface CaptioningFilters {
@@ -89,7 +88,6 @@ export default function CaptioningPage() {
     <ServerStateGate
       queryKey={["app-data", "captioning-workflow"]}
       load={async () => {
-        await runLegacyImport();
         await serverWritesSettled(CAPTIONING_WORKFLOW_PATH);
         return appDataApi.getCaptioningWorkflow();
       }}

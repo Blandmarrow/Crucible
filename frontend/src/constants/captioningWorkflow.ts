@@ -1,7 +1,7 @@
 import type { DelimiterMode } from "../api/captioning";
 
-// Apart from CaptioningPage, a lazily loaded chunk, because the one-time browser import
-// in the main bundle compares against these defaults.
+// Shared by CaptioningPage, RunCaptionFields, and runForms so the lazily loaded page
+// chunk does not need to be pulled into other bundles just for these defaults and types.
 
 export type Scope = "uncaptioned" | "selected" | "all";
 

@@ -10,7 +10,7 @@ CLIP groups images by many visual traits at once: subject, framing, color, and s
 
 ## Before you start
 
-Every image you want grouped needs a stored CLIP embedding from **Score images → Style embeddings · CLIP** (runs on your GPU). Images without an embedding are skipped and counted. If you run a local LLM or ComfyUI on the same GPU, enable **CLIP text queries on CPU** in Settings → [Analyst](llm-providers.md#analyst) (`0 VRAM, ~3–4 GB RAM peak while running, ~1.5–2 GB kept in process afterwards`) so custom-group phrase encoding never contends for VRAM.
+Every image you want grouped needs a stored CLIP embedding from **Score images → Style embeddings · CLIP** (runs on your GPU). Images without an embedding are skipped and counted. If you run a local LLM or ComfyUI on the same GPU, enable **CLIP text queries on CPU** in Settings → [Analyst](llm-providers.md#analyst) (`0 VRAM, ~0.6 GB extra RAM peak while running, ~0.2 GB kept afterwards on open_clip 3+`; `~3–4 GB peak / ~1.5–2 GB kept` on `open_clip 2.x`) so custom-group phrase encoding never contends for VRAM.
 
 - **Auto mode** requires at least **30** images with CLIP embeddings.
 - **Custom mode** works with **1 or more** images that have CLIP embeddings.

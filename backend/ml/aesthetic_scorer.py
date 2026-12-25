@@ -46,7 +46,7 @@ def download_weights(dest: Path) -> None:
 
 
 class _SuppressNoWeightsFilter(logging.Filter):
-    """Suppress open_clip's expected 'No pretrained weights loaded' warning only on this
+    """Suppress open_clip's expected uninitialized-weights warning only on this
     thread while instantiating the meta skeleton right before loading the real checkpoint."""
 
     def __init__(self, thread_id: int) -> None:
@@ -56,7 +56,10 @@ class _SuppressNoWeightsFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
         return not (
             record.thread == self._tid
-            and "No pretrained weights loaded" in record.getMessage()
+            and any(
+                m in record.getMessage()
+                for m in ("No pretrained weights loaded", "initialized partially")
+            )
         )
 
 
@@ -123,9 +126,11 @@ def build_clip_vit_l14(*, quick_gelu: bool = True):
         if pretrained_cfg is None:
             raise RuntimeError("open_clip has no pretrained config for ViT-L-14/openai")
         checkpoint_path = _resolve_clip_vit_l14_checkpoint(open_clip, pretrained_cfg)
-        root_logger = logging.getLogger()
+        # open_clip 3.x logs through the root logger, 4.x through its own.
+        loggers = (logging.getLogger(), logging.getLogger("open_clip.factory"))
         warn_filter = _SuppressNoWeightsFilter(threading.get_ident())
-        root_logger.addFilter(warn_filter)
+        for lg in loggers:
+            lg.addFilter(warn_filter)
         try:
             with torch.device("meta"):
                 model, _, preprocess = open_clip.create_model_and_transforms(
@@ -140,7 +145,8 @@ def build_clip_vit_l14(*, quick_gelu: bool = True):
                     image_resize_mode=pretrained_cfg.get("resize_mode"),
                 )
         finally:
-            root_logger.removeFilter(warn_filter)
+            for lg in loggers:
+                lg.removeFilter(warn_filter)
 
         state_dict = open_clip.factory.load_state_dict(
             checkpoint_path, device="cpu", weights_only=True,
@@ -148,8 +154,9 @@ def build_clip_vit_l14(*, quick_gelu: bool = True):
         state_dict = open_clip.factory.convert_state_dict(model, state_dict)
         if "logit_scale" in state_dict and model.logit_scale.ndim != state_dict["logit_scale"].ndim:
             state_dict["logit_scale"] = state_dict["logit_scale"].reshape(model.logit_scale.shape)
-        # OpenAI's checkpoint stores fp16 weights; cast to fp32 to match open_clip's
-        # default precision='fp32' build bit-for-bit.
+        # Safeguard: all 446 tensors in the loaded ViT-L-14/openai checkpoint are already
+        # fp32, but cast any non-fp32 floating tensor so another checkpoint or version still
+        # matches open_clip's default precision='fp32' build bit-for-bit.
         state_dict = {
             k: (v.float() if v.is_floating_point() and v.dtype != torch.float32 else v)
             for k, v in state_dict.items()

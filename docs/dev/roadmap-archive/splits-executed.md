@@ -13,6 +13,18 @@ Splits executed before 2026-11-14 are in
 
 ## December 2026
 
+One analyst doc split ran on 2026-12-25 on `feat/analyst-step-15b-faster-content-groups`
+during Step 15b review fixes.
+`docs/dev/analyst/content-groups.md` (3,546 words) → `docs/dev/analyst/content-groups-ui.md`
+(1,908 words, 55%, including the new Step 15b tests in § Tests), leaving `content-groups.md`
+at 1,846 words (53%): the recorded seam held as written — moving `§ The routes`,
+`§ The gallery filter`, `§ The shared modal, Health overview and Gallery filter`, `§ Tests`,
+and `§ The live check (H2c)` into `content-groups-ui.md` registered in `docs/dev/analyst.md`,
+with inbound pointers updated across `docs/dev/analyst.md`, `docs/dev/analyst/content-groups.md`,
+`docs/dev/gallery.md`, `docs/dev/gallery/filters.md`, plus `docs/dev/analyst/ui.md`,
+`docs/dev/image-filters.md`, `docs/dev/gallery/state.md`, and
+`backend/routers/content_groups.py` (which Watch-for had not listed).
+
 One analyst doc split ran on 2026-12-24 on `feat/analyst-step-14-ordered-browsing` ahead of
 Step 14 of [analyst-loop-plan/README.md](../analyst-loop-plan/README.md).
 `docs/dev/analyst/trial-runs.md` (3,945 words) → `docs/dev/analyst/trial-runs-2026-12.md`

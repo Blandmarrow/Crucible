@@ -556,13 +556,16 @@ function ClipTextOnCpu() {
     <section>
       <h3 style={{ fontSize: 13, fontWeight: 600, margin: "0 0 4px" }}>CLIP text queries on CPU</h3>
       <p style={{ fontSize: 12, color: "var(--fg-mute)", margin: "0 0 10px" }}>
-        Run CLIP text encoding on CPU (0 VRAM, ~3–4 GB RAM peak while running, ~1.5–2 GB RAM kept
-        in process afterwards). Applies to analyst visual search, custom content groups, and Look For.
+        Run CLIP text encoding on CPU (0 VRAM, ~0.6 GB extra RAM peak while running, ~0.2 GB kept
+        afterwards on open_clip 3+; ~3–4 GB peak / ~1.5–2 GB kept on open_clip 2.x). Applies to
+        analyst visual search, custom content groups, and Look For.
         <HelpTip label="About CPU CLIP text queries" title="CLIP text queries on CPU">
           Turn this on if you run a local LLM or ComfyUI on the same GPU and want CLIP text
-          queries to never use VRAM or trigger model swaps. Text encoding takes a few seconds on
-          CPU, peaks around 3–4 GB of extra RAM while running, and leaves ~1.5–2 GB resident in
-          the server process afterwards (it does not keep growing on later queries).
+          queries to never use VRAM or trigger model swaps. Text encoding takes about a second on
+          CPU (repeated phrases are cached in memory), peaks around 0.6 GB of extra resident RAM
+          while running, and leaves ~0.2 GB resident in the server process afterwards on open_clip 3+
+          (~3–4 GB peak and ~1.5–2 GB kept on older open_clip 2.x installs; it does not keep
+          growing on later queries).
         </HelpTip>
       </p>
       <label htmlFor={`${uid}-clip-cpu`} style={{ display: "flex", gap: 6, alignItems: "center", fontSize: 12.5 }}>

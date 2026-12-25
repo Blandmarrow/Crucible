@@ -42,12 +42,12 @@ def clear_phrase_cache() -> None:
         _phrase_cache.clear()
 
 
-def _cache_device_key(on_cpu: bool) -> str:
+async def _cache_device_key(on_cpu: bool) -> str:
     """Namespace cached vectors by execution device without touching CUDA when `on_cpu=True`."""
     if on_cpu:
         return "cpu"
     try:
-        return _device.get_device()
+        return await _device.get_device_off_loop()
     except ImportError:
         # Torch-free CI tests mock `run_on_gpu` without installing torch.
         return "default"
@@ -218,7 +218,7 @@ async def encode_text(phrase: str, *, on_cpu: bool = False) -> np.ndarray:
     that was already resident stays, as its loader left it. When `on_cpu=True`, runs
     purely on CPU (zero VRAM). Results are cached in memory by `(device, phrase)` so
     repeated phrases skip loading CLIP."""
-    dev_key = _cache_device_key(on_cpu)
+    dev_key = await _cache_device_key(on_cpu)
     cached = _cache_get(dev_key, phrase)
     if cached is not None:
         return cached.copy()
@@ -236,7 +236,7 @@ async def encode_texts(phrases: list[str], *, on_cpu: bool = False) -> np.ndarra
     `on_cpu=True`), and an empty list returns `(0, 768)` without loading any model."""
     if not phrases:
         return np.empty((0, 768), dtype=np.float32)
-    dev_key = _cache_device_key(on_cpu)
+    dev_key = await _cache_device_key(on_cpu)
     unique = list(dict.fromkeys(phrases))
     hits: dict[str, np.ndarray] = {}
     missing: list[str] = []

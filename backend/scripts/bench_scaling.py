@@ -3,8 +3,8 @@
 Builds a scratch SQLite database with a real install's schema, seeds it in a realistic
 shape, and times the **app's own endpoints** against it, with a per-statement breakdown
 and each statement's query plan. No server is started, no port is bound, no ML model is
-loaded, and the real ``dataset_manager.db`` is never opened: the scratch path is checked
-against it before anything is written.
+loaded (except with ``--only clip_text``), and the real ``dataset_manager.db`` is never
+opened: the scratch path is checked against it before anything is written.
 
 Run from the repo root with the venv active:
 
@@ -52,7 +52,8 @@ records the machine it ran on.
 
 The legacy benches stay available through ``--only``: ``dedup`` (``find_duplicates_sync``),
 ``similarity`` (load every DINO blob, then score) and ``thumb`` (a flat folder glob against a
-sharded one).
+sharded one). ``--only clip_text`` (opt-in, requires torch and ``open_clip``, optionally with
+``--clip-gpu``) loads real CLIP ViT-L/14 to time model build and batched phrase encoding.
 """
 
 from __future__ import annotations

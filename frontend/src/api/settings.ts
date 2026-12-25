@@ -39,7 +39,7 @@ export interface Thresholds {
   /** Whether an analyst action takes a snapshot before it runs. Deleting duplicates
    *  always takes one. */
   analyst_snapshot_before_action: boolean;
-  /** Opt-in CPU CLIP text encoding (0 VRAM, ~3–4 GB peak RAM while running, ~1.5–2 GB kept). */
+  /** Opt-in CPU CLIP text encoding (0 VRAM, ~0.6 GB extra RAM peak / ~0.2 GB kept on open_clip 3+; ~3–4 GB / ~1.5–2 GB on 2.x). */
   clip_text_on_cpu: boolean;
 }
 

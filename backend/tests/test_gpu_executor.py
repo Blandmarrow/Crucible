@@ -75,3 +75,39 @@ def test_concurrent_callers_queue_on_the_one_thread():
         return await asyncio.gather(*(_device.run_on_gpu(_whoami) for _ in range(8)))
 
     assert len(set(asyncio.run(go()))) == 1
+
+
+def test_get_device_off_loop_runs_on_gpu_thread_and_uses_cache(monkeypatch):
+    """First `get_device_off_loop()` dispatches `get_device` onto the GPU thread so
+    importing torch never blocks the event loop; once cached (and unpatched), it returns
+    directly without queueing on the executor."""
+    seen: list[tuple[int, str]] = []
+    loop_tid: int | None = None
+
+    def fake_get_device() -> str:
+        seen.append(_whoami())
+        return "cuda"
+
+    monkeypatch.setattr(_device, "_DEVICE", None)
+    monkeypatch.setattr(_device, "get_device", fake_get_device)
+
+    async def call_uncached():
+        nonlocal loop_tid
+        loop_tid = threading.get_ident()
+        return await _device.get_device_off_loop()
+
+    assert asyncio.run(call_uncached()) == "cuda"
+    assert len(seen) == 1
+    ident, name = seen[0]
+    assert ident != loop_tid
+    assert name.startswith("crucible-gpu")
+
+    # Once cached and unpatched, return immediately without touching the executor.
+    monkeypatch.undo()
+    monkeypatch.setattr(_device, "_DEVICE", "mps")
+    monkeypatch.setattr(
+        _device,
+        "gpu_executor",
+        lambda: (_ for _ in ()).throw(AssertionError("executor should not run on cache hit")),
+    )
+    assert asyncio.run(_device.get_device_off_loop()) == "mps"

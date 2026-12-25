@@ -1,6 +1,6 @@
 """Content groups (M12 batch H, Decision 22): automatic and user-chosen custom groups,
 serving both the Gallery filter and Health overview. The work lives in
-services/content_groups_service.py; docs/dev/analyst/content-groups.md is the record."""
+services/content_groups_service.py; docs/dev/analyst/content-groups-ui.md is the record."""
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 

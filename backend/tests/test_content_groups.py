@@ -1842,14 +1842,104 @@ def test_assert_no_meta_tensors_fails_loudly():
         _assert_no_meta_tensors(bad_buf)
 
 
+def test_clip_text_resolves_device_off_event_loop(monkeypatch):
+    """`encode_text`/`encode_texts` resolve `_device.get_device` off the event loop (on the
+    GPU thread) so a cold `import torch` never freezes HTTP requests or SSE streams, keep the
+    torch-free `ImportError` fallback, and skip device lookup when `on_cpu=True`."""
+    import contextlib
+    import threading
+
+    from backend.ml import clip_text
+    from backend.ml import device as _device
+    from backend.ml.model_manager import ModelEntry, model_manager
+
+    seen_threads: list[tuple[int, str]] = []
+    loop_tid: int | None = None
+
+    def fake_get_device() -> str:
+        t = threading.current_thread()
+        seen_threads.append((t.ident, t.name))
+        return "cuda"
+
+    entry = ModelEntry(model={"clip": object()}, processor=None, vram_mb=1)
+
+    async def load_aesthetic():
+        return entry
+
+    async def unload(_mid):
+        pass
+
+    async def run_on_gpu(fn, *a, **kw):
+        if fn.func is clip_text._encode_batch_sync:
+            return np.stack([_axis_vec(i) for i in range(len(fn.args[0]))])
+        return _axis_vec(0)
+
+    monkeypatch.setattr(_device, "_DEVICE", None)
+    monkeypatch.setattr(_device, "get_device", fake_get_device)
+    monkeypatch.setattr(model_manager, "is_loaded", lambda _m: False)
+    monkeypatch.setattr(model_manager, "load_aesthetic", load_aesthetic)
+    monkeypatch.setattr(model_manager, "unload", unload)
+    monkeypatch.setattr(model_manager, "lease", lambda e: contextlib.nullcontext(e))
+    monkeypatch.setattr(_device, "run_on_gpu", run_on_gpu)
+
+    async def scenario():
+        nonlocal loop_tid
+        loop_tid = threading.get_ident()
+        await clip_text.encode_texts(["alpha"], on_cpu=False)
+        await clip_text.encode_text("beta", on_cpu=False)
+
+    run(scenario())
+    assert len(seen_threads) == 2
+    for tid, name in seen_threads:
+        assert tid != loop_tid
+        assert name.startswith("crucible-gpu")
+
+    # Torch-free CI fallback: ImportError from get_device maps to "default".
+    def raise_import_error() -> str:
+        raise ImportError("no torch")
+
+    monkeypatch.setattr(_device, "get_device", raise_import_error)
+    assert run(clip_text._cache_device_key(False)) == "default"
+    # CPU path never calls get_device.
+    assert run(clip_text._cache_device_key(True)) == "cpu"
+
+
+@needs_torch
+def test_suppress_no_weights_filter_handles_both_wordings_and_thread_isolation():
+    """`_SuppressNoWeightsFilter` suppresses both open_clip 3.0.0 ('initialized partially')
+    and 3.x/4.x ('No pretrained weights loaded') warnings on its own thread only."""
+    import logging
+
+    from backend.ml.aesthetic_scorer import _SuppressNoWeightsFilter
+
+    filt = _SuppressNoWeightsFilter(thread_id=101)
+
+    def _rec(msg: str, tid: int) -> logging.LogRecord:
+        r = logging.LogRecord("open_clip.factory", logging.WARNING, __file__, 1, msg, (), None)
+        r.thread = tid
+        return r
+
+    assert not filt.filter(_rec("No pretrained weights loaded for model 'ViT-L-14'.", 101))
+    assert not filt.filter(_rec("Model 'ViT-L-14' initialized partially.", 101))
+    assert filt.filter(_rec("Some unrelated warning", 101))
+    assert filt.filter(_rec("No pretrained weights loaded for model 'ViT-L-14'.", 202))
+    assert filt.filter(_rec("Model 'ViT-L-14' initialized partially.", 202))
+
+
 @needs_torch
 def test_build_clip_vit_l14_meta_build_matches_standard_open_clip_bit_for_bit():
     """Fast meta-device `build_clip_vit_l14()` matches open_clip's standard build across
     every parameter, buffer, preprocess config, and encoded text vector."""
     import open_clip
     import torch
+    from huggingface_hub import try_to_load_from_cache
 
     from backend.ml.aesthetic_scorer import build_clip_vit_l14
+
+    repo = "timm/vit_large_patch14_clip_224.openai"
+    names = ("open_clip_model.safetensors", "open_clip_pytorch_model.bin")
+    if not any(isinstance(try_to_load_from_cache(repo, n), str) for n in names):
+        pytest.skip("the CLIP ViT-L/14 checkpoint is not cached; never download it in a test")
 
     fast_model, fast_pp = build_clip_vit_l14(quick_gelu=True)
     ref_model, _, ref_pp = open_clip.create_model_and_transforms(

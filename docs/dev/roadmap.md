@@ -46,7 +46,7 @@ restates its stages.
    suggestions as a confirmed action, setting final loop-limit defaults from the trials,
    and closing out the plan folder.
 2. **Split `docs/dev/gallery/drag-drop.md`, `docs/dev/analyst/chat.md`,
-   `docs/dev/analyst/images.md`, or `docs/dev/analyst/content-groups.md` first** when next
+   or `docs/dev/analyst/images.md` first** when next
    appending to any of them (`pending-splits.md`).
 3. **M7's Stage 3 stays open in Now**: dense features for prompt-free subject masks
    (untested, no design; starts with the user).

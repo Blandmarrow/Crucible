@@ -127,21 +127,3 @@ deletes its entry below and adds a paragraph to the top of that record.
   `§` pointer.
 
 
-## docs/dev/analyst/content-groups.md
-
-- **Moves:** § The routes, § The gallery filter, § The shared modal, Health overview and
-  Gallery filter, § Tests, and § The live check (H2c) — about 1,720 words
-- **New file:** docs/dev/analyst/content-groups-ui.md, with a row in `docs/dev/analyst.md`'s
-  routing table (the analyst family is hubbed, so no CLAUDE.md row)
-- **Why here:** 3,546 words on 2026-12-25 after adding Step 15b's phrase LRU cache, one-pass
-  covering-index `_grouping_stats`, and driver-level `executemany` notes. What stays is the
-  grouping engine, custom scoring math, storage schema, and request lifecycle (~1,780 words,
-  51%). What moves is the HTTP routes, gallery filter, Health/Gallery modal surfaces, tests,
-  and live check (~1,720 words, 49%) — putting both halves near 50% of budget.
-- **Watch for:** `docs/dev/analyst.md`, `docs/dev/analyst/content-group-actions.md`,
-  `docs/dev/analyst/tool-sets.md`, `docs/dev/gallery.md`, `docs/dev/gallery/filters.md`, and
-  `backend/services/content_groups_service.py` reference `content-groups.md`; grep for
-  `content-groups.md` and `§` pointers before splitting and repoint any cross-file section
-  references.
-
-

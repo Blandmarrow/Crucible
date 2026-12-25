@@ -1,5 +1,7 @@
 import functools
+import inspect
 import logging
+import threading
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
@@ -43,6 +45,54 @@ def download_weights(dest: Path) -> None:
     logger.info("Aesthetic predictor weights saved to %s", dest)
 
 
+class _SuppressNoWeightsFilter(logging.Filter):
+    """Suppress open_clip's expected uninitialized-weights warning only on this
+    thread while instantiating the meta skeleton right before loading the real checkpoint."""
+
+    def __init__(self, thread_id: int) -> None:
+        super().__init__()
+        self._tid = thread_id
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return not (
+            record.thread == self._tid
+            and any(
+                m in record.getMessage()
+                for m in ("No pretrained weights loaded", "initialized partially")
+            )
+        )
+
+
+def _assert_no_meta_tensors(model) -> None:
+    """Fail loudly if any parameter or buffer was left on the `meta` device after loading."""
+    unloaded = [
+        name
+        for name, tensor in (*model.named_parameters(), *model.named_buffers())
+        if getattr(getattr(tensor, "device", None), "type", None) == "meta"
+    ]
+    if unloaded:
+        raise RuntimeError(
+            "CLIP ViT-L/14 build left unloaded meta tensors "
+            f"({len(unloaded)}, e.g. {unloaded[:5]})"
+        )
+
+
+_CLIP_VIT_L14_CKPT: str | None = None
+
+
+def _resolve_clip_vit_l14_checkpoint(open_clip, pretrained_cfg: dict) -> str:
+    """Resolve and verify the immutable OpenAI ViT-L/14 checkpoint path once per process
+    so repeated CLIP loads avoid redundant Hugging Face Hub HTTP checks."""
+    global _CLIP_VIT_L14_CKPT
+    cached = _CLIP_VIT_L14_CKPT
+    if cached and Path(cached).is_file():
+        return cached
+    path = open_clip.download_pretrained(pretrained_cfg)
+    if path and Path(path).is_file():
+        _CLIP_VIT_L14_CKPT = path
+    return path
+
+
 def build_clip_vit_l14(*, quick_gelu: bool = True):
     """Build OpenAI's CLIP ViT-L/14 the way its weights were trained: the one place
     the app (and every script that must match its stored vectors) builds it.
@@ -52,6 +102,12 @@ def build_clip_vit_l14(*, quick_gelu: bool = True):
     pretrained="openai")` silently runs the wrong activation in every layer of
     both towers. `force_quick_gelu=True` fixes that on every open_clip version
     `requirements.txt` allows, and loads the same checkpoint file.
+
+    To avoid spending ~1.2 s filling 446 weight tensors with throwaway random numbers
+    (and allocating a duplicate ~1.7 GB CPU copy) only to overwrite every tensor from
+    the checkpoint, the skeleton is built on PyTorch's thread-local `meta` device and
+    populated via `load_state_dict(..., strict=True, assign=True)`. Every parameter and
+    buffer is then checked to ensure nothing remained on `meta`.
 
     The build is then checked, not trusted: a future open_clip that ignored the
     flag would otherwise reintroduce the mismatch with nothing to show for it.
@@ -64,9 +120,66 @@ def build_clip_vit_l14(*, quick_gelu: bool = True):
     """
     import open_clip
 
-    model, _, preprocess = open_clip.create_model_and_transforms(
-        "ViT-L-14", pretrained="openai", force_quick_gelu=quick_gelu,
-    )
+    params = inspect.signature(open_clip.create_model_and_transforms).parameters
+    if "load_weights" in params and "device" in params:
+        pretrained_cfg = open_clip.get_pretrained_cfg("ViT-L-14", "openai")
+        if pretrained_cfg is None:
+            raise RuntimeError("open_clip has no pretrained config for ViT-L-14/openai")
+        checkpoint_path = _resolve_clip_vit_l14_checkpoint(open_clip, pretrained_cfg)
+        # open_clip 3.x logs through the root logger, 4.x through its own.
+        loggers = (logging.getLogger(), logging.getLogger("open_clip.factory"))
+        warn_filter = _SuppressNoWeightsFilter(threading.get_ident())
+        for lg in loggers:
+            lg.addFilter(warn_filter)
+        try:
+            with torch.device("meta"):
+                model, _, preprocess = open_clip.create_model_and_transforms(
+                    "ViT-L-14",
+                    pretrained=checkpoint_path,
+                    load_weights=False,
+                    device="meta",
+                    force_quick_gelu=quick_gelu,
+                    image_mean=pretrained_cfg.get("mean"),
+                    image_std=pretrained_cfg.get("std"),
+                    image_interpolation=pretrained_cfg.get("interpolation"),
+                    image_resize_mode=pretrained_cfg.get("resize_mode"),
+                )
+        finally:
+            for lg in loggers:
+                lg.removeFilter(warn_filter)
+
+        state_dict = open_clip.factory.load_state_dict(
+            checkpoint_path, device="cpu", weights_only=True,
+        )
+        state_dict = open_clip.factory.convert_state_dict(model, state_dict)
+        if "logit_scale" in state_dict and model.logit_scale.ndim != state_dict["logit_scale"].ndim:
+            state_dict["logit_scale"] = state_dict["logit_scale"].reshape(model.logit_scale.shape)
+        # Safeguard: all 446 tensors in the loaded ViT-L-14/openai checkpoint are already
+        # fp32, but cast any non-fp32 floating tensor so another checkpoint or version still
+        # matches open_clip's default precision='fp32' build bit-for-bit.
+        state_dict = {
+            k: (v.float() if v.is_floating_point() and v.dtype != torch.float32 else v)
+            for k, v in state_dict.items()
+        }
+        model.load_state_dict(state_dict, strict=True, assign=True)
+        # Materialize the one non-persistent buffer (`attn_mask`, causal upper-triangular
+        # -inf mask) that is not stored in the checkpoint.
+        if (
+            "attn_mask" in model._buffers
+            and model._buffers["attn_mask"] is not None
+            and model._buffers["attn_mask"].device.type == "meta"
+        ):
+            ctx = model.context_length
+            mask = torch.empty(ctx, ctx, dtype=torch.float32, device="cpu")
+            mask.fill_(float("-inf"))
+            mask.triu_(1)
+            model.register_buffer("attn_mask", mask, persistent=False)
+        _assert_no_meta_tensors(model)
+    else:
+        model, _, preprocess = open_clip.create_model_and_transforms(
+            "ViT-L-14", pretrained="openai", force_quick_gelu=quick_gelu,
+        )
+
     kinds = {type(m).__name__ for m in model.modules()}
     if quick_gelu and ("QuickGELU" not in kinds or "GELU" in kinds):
         raise RuntimeError(

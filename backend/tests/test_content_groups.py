@@ -16,7 +16,7 @@ from sqlalchemy.exc import IntegrityError
 from backend.models import ContentCustomConfig, ContentGroup, ContentGroupMember, ContentGrouping, Image
 from backend.services import content_grouping
 from backend.services.analyst_tools import ToolFilter
-from backend.tests.conftest import API, api_env, run
+from backend.tests.conftest import API, api_env, needs_torch, run
 
 SIZES = (81, 59, 41)
 CAPTIONS = (
@@ -1594,3 +1594,379 @@ def test_group_custom_external_example_vecs_and_regroup_cpu_setting(tmp_path, mo
             assert seen_on_cpu == [True]
 
     run(scenario())
+
+
+# --- Step 15b: phrase cache, meta-device CLIP build, one-pass stats, bulk write ----------
+
+
+def test_clip_text_phrase_cache_hits_partial_device_separation_and_lru(monkeypatch):
+    """Cached phrases skip model load, partial misses encode only missing phrases, GPU and
+    CPU caches stay separate, LRU evicts past `PHRASE_CACHE_MAX`, and returned vectors are
+    writable copies that cannot mutate cached entries."""
+    import contextlib
+
+    from backend.ml import clip_text
+    from backend.ml import device as _device
+    from backend.ml.model_manager import ModelEntry, model_manager
+
+    monkeypatch.setattr(clip_text, "PHRASE_CACHE_MAX", 3)
+    gpu_loads = 0
+    gpu_unloads = 0
+    gpu_batches: list[list[str]] = []
+    cpu_loads = 0
+    cpu_unloads = 0
+    cpu_batches: list[list[str]] = []
+    entry = ModelEntry(model={"clip": object()}, processor=None, vram_mb=1)
+
+    async def load_aesthetic():
+        nonlocal gpu_loads
+        gpu_loads += 1
+        return entry
+
+    async def unload(_mid):
+        nonlocal gpu_unloads
+        gpu_unloads += 1
+
+    async def run_on_gpu(fn, *a, **kw):
+        # fn is functools.partial(_encode_batch_sync, missing, model) or _encode_sync
+        if fn.func is clip_text._encode_batch_sync:
+            missing = list(fn.args[0])
+            gpu_batches.append(missing)
+            return np.stack([_axis_vec(hash(("gpu", p)) % 100) for p in missing])
+        p = fn.args[0]
+        gpu_batches.append([p])
+        return _axis_vec(hash(("gpu", p)) % 100)
+
+    def load_cpu():
+        nonlocal cpu_loads
+        cpu_loads += 1
+        return {"clip": object()}
+
+    def unload_cpu(_entry):
+        nonlocal cpu_unloads
+        cpu_unloads += 1
+
+    def encode_batch_cpu(phrases, _model_entry, *, device=None):
+        assert device == "cpu"
+        cpu_batches.append(list(phrases))
+        # Deliberately distinct axis from GPU so cross-contamination fails loudly.
+        return np.stack([_axis_vec(200 + (hash(("cpu", p)) % 100)) for p in phrases])
+
+    monkeypatch.setattr(_device, "get_device", lambda: "cuda")
+    monkeypatch.setattr(model_manager, "is_loaded", lambda _m: False)
+    monkeypatch.setattr(model_manager, "load_aesthetic", load_aesthetic)
+    monkeypatch.setattr(model_manager, "unload", unload)
+    monkeypatch.setattr(model_manager, "lease", lambda e: contextlib.nullcontext(e))
+    monkeypatch.setattr(_device, "run_on_gpu", run_on_gpu)
+    monkeypatch.setattr(clip_text, "_load_clip_cpu_sync", load_cpu)
+    monkeypatch.setattr(clip_text, "_unload_clip_cpu_sync", unload_cpu)
+    monkeypatch.setattr(clip_text, "_encode_batch_sync", encode_batch_cpu)
+
+    # 1. Cold GPU batch encodes both phrases and unloads CLIP.
+    v1 = run(clip_text.encode_texts(["a", "b"], on_cpu=False))
+    assert gpu_loads == 1 and gpu_unloads == 1
+    assert gpu_batches == [["a", "b"]]
+
+    # 2. Full hit loads no model and returns identical values; mutating output never mutates cache.
+    v1_copy = v1.copy()
+    v1[:] = 999.0
+    v2 = run(clip_text.encode_texts(["b", "a", "b"], on_cpu=False))
+    assert gpu_loads == 1 and gpu_unloads == 1
+    assert np.array_equal(v2[0], v1_copy[1])
+    assert np.array_equal(v2[1], v1_copy[0])
+    assert np.array_equal(v2[2], v1_copy[1])
+
+    # 3. Partial hit encodes only the new phrase ("c"), keeping CLIP unloaded afterward.
+    v3 = run(clip_text.encode_texts(["a", "c"], on_cpu=False))
+    assert gpu_loads == 2 and gpu_unloads == 2
+    assert gpu_batches == [["a", "b"], ["c"]]
+    assert np.array_equal(v3[0], v1_copy[0])
+
+    # 4. Device separation: same phrase "a" on CPU misses the GPU entry and returns CPU's vector.
+    # Cache max is 3: inserting ("cpu", "a") evicts oldest ("cuda", "b") since "a" was just touched.
+    v_cpu = run(clip_text.encode_text("a", on_cpu=True))
+    assert cpu_loads == 1 and cpu_unloads == 1
+    assert cpu_batches == [["a"]]
+    assert not np.array_equal(v_cpu, v1_copy[0])
+
+    # 5. Second CPU hit for "a" loads nothing; ("cuda", "b") was evicted by LRU so it re-encodes.
+    v_cpu2 = run(clip_text.encode_texts(["a"], on_cpu=True))[0]
+    assert cpu_loads == 1 and np.array_equal(v_cpu2, v_cpu)
+    run(clip_text.encode_text("b", on_cpu=False))
+    assert gpu_loads == 3 and gpu_batches[-1] == ["b"]
+
+
+def test_grouping_stats_matches_sql_truth_across_mutations(tmp_path, monkeypatch):
+    """One-pass `_grouping_stats` matches direct SQL counts in both Linked and Independent
+    modes with simultaneous added (with/without vector), deleted, moved, cleared, and
+    wrong-length vector mutations, including 0-match groups."""
+    from backend.ml import clip_text
+    from backend.services import content_groups_service, look_for_service
+
+    # Force small chunk size so multi-chunk covering-index reads are exercised too.
+    monkeypatch.setattr(content_groups_service, "_STATS_GROUP_CHUNK", 2)
+    monkeypatch.setattr(look_for_service, "clip_available", lambda: True)
+
+    async def fake_encode(phrases: list[str], *, on_cpu: bool = False) -> np.ndarray:
+        mapping = {"alpha": _axis_vec(0), "beta": _axis_vec(1), "ghost": _axis_vec(50)}
+        return np.stack([mapping[p] for p in phrases])
+
+    monkeypatch.setattr(clip_text, "encode_texts", fake_encode)
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            for independent in (False, True):
+                other_ds = (await env.create_dataset(f"other-{independent}"))["id"]
+                ds = (await env.create_dataset(f"parity-{independent}"))["id"]
+                clusters = await _seed(env, ds, (6, 6, 4))
+                specs = [
+                    {"name": "Alpha", "phrases": ["alpha"], "example_image_ids": []},
+                    {"name": "Beta", "phrases": ["beta"], "example_image_ids": []},
+                    {"name": "Ghost", "phrases": ["ghost"], "example_image_ids": []},  # 0 matches
+                ]
+                r = await env.client.post(f"{API}/content-groups/custom", json={
+                    "dataset_id": ds,
+                    "independent": independent,
+                    "strictness": "loose",
+                    "groups": specs,
+                })
+                assert r.status_code == 200, r.text
+
+                # Apply every mutation class at once:
+                # - 1 added with valid vector
+                # - 1 added without vector
+                # - 1 deleted from cluster 0
+                # - 1 moved to another dataset from cluster 1
+                # - 1 vector cleared to NULL in cluster 0
+                # - 1 vector corrupted (wrong byte length) in cluster 1
+                await _seed(env, ds, (1,), start=900)
+                async with env.Session() as db:
+                    db.add(Image(dataset_id=ds, filename="novec.png", file_path="/nowhere/novec.png"))
+                    await db.delete(await db.get(Image, clusters[0][0]))
+                    (await db.get(Image, clusters[1][0])).dataset_id = other_ds
+                    (await db.get(Image, clusters[0][1])).clip_embedding = None
+                    (await db.get(Image, clusters[1][1])).clip_embedding = b"short"
+                    await db.commit()
+
+                body = await _summary(env, ds)
+                assert body["image_total"] == 16  # 16 - 2 + 2
+                assert body["with_vector"] == 13  # 16 - 2 - 2 + 1
+                assert body["changed"] == {"added": 1, "removed": 2, "cleared": 2}
+                assert body["live_grouped"] == 14
+
+                # Verify each group's live_size against direct SQL truth.
+                async with env.Session() as db:
+                    for g in body["groups"]:
+                        truth = (await db.execute(
+                            select(func.count(ContentGroupMember.image_id))
+                            .join(Image, Image.id == ContentGroupMember.image_id)
+                            .where(ContentGroupMember.group_id == g["id"], Image.dataset_id == ds)
+                        )).scalar_one()
+                        assert g["live_size"] == truth, (independent, g["name"])
+
+    run(scenario())
+
+
+def test_independent_regroup_failure_mid_insert_rolls_back_atomically(tmp_path, monkeypatch):
+    """Driver-level `executemany` in `_write_grouping` stays inside the session's single
+    transaction: a duplicate-key failure midway rolls back the delete and preserves the
+    previous Independent grouping."""
+    from backend.services import content_groups_service
+
+    monkeypatch.setattr(content_groups_service, "_INSERT_ROWS", 3)
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            ds = (await env.create_dataset("atomic-ind"))["id"]
+            clusters = await _seed(env, ds, (5, 5))
+            specs = [
+                {"name": "A", "phrases": [], "example_image_ids": clusters[0][:1]},
+                {"name": "B", "phrases": [], "example_image_ids": clusters[1][:1]},
+            ]
+            r0 = await env.client.post(f"{API}/content-groups/custom", json={
+                "dataset_id": ds, "independent": True, "strictness": "balanced", "groups": specs,
+            })
+            assert r0.status_code == 200, r0.text
+            before = r0.json()
+
+            real = content_groups_service._compute_custom
+
+            def broken(*args, **kwargs):
+                out = real(*args, **kwargs)
+                # Duplicate an existing member inside group 1 so chunked executemany hits PK error.
+                out["groups"][1]["members"].append(out["groups"][1]["members"][0])
+                return out
+
+            monkeypatch.setattr(content_groups_service, "_compute_custom", broken)
+            try:
+                r1 = await env.client.post(f"{API}/content-groups/custom", json={
+                    "dataset_id": ds, "independent": True, "strictness": "balanced", "groups": specs,
+                })
+                assert r1.status_code == 500
+            except IntegrityError:
+                pass
+            after = await _summary(env, ds)
+            assert after["grouping"]["id"] == before["grouping"]["id"]
+            assert [g["live_size"] for g in after["groups"]] == [g["live_size"] for g in before["groups"]]
+
+    run(scenario())
+
+
+@needs_torch
+def test_assert_no_meta_tensors_fails_loudly():
+    """The meta-device CLIP build guard raises loudly if any parameter or buffer was not loaded."""
+    from types import SimpleNamespace
+
+    from backend.ml.aesthetic_scorer import _assert_no_meta_tensors
+
+    cpu_t = SimpleNamespace(device=SimpleNamespace(type="cpu"))
+    meta_t = SimpleNamespace(device=SimpleNamespace(type="meta"))
+
+    ok_model = SimpleNamespace(
+        named_parameters=lambda: [("w", cpu_t)],
+        named_buffers=lambda: [("attn_mask", cpu_t)],
+    )
+    _assert_no_meta_tensors(ok_model)
+
+    bad_param = SimpleNamespace(
+        named_parameters=lambda: [("w", cpu_t), ("unloaded_w", meta_t)],
+        named_buffers=lambda: [("attn_mask", cpu_t)],
+    )
+    with pytest.raises(RuntimeError, match="unloaded_w"):
+        _assert_no_meta_tensors(bad_param)
+
+    bad_buf = SimpleNamespace(
+        named_parameters=lambda: [("w", cpu_t)],
+        named_buffers=lambda: [("extra_buf", meta_t)],
+    )
+    with pytest.raises(RuntimeError, match="extra_buf"):
+        _assert_no_meta_tensors(bad_buf)
+
+
+def test_clip_text_resolves_device_off_event_loop(monkeypatch):
+    """`encode_text`/`encode_texts` resolve `_device.get_device` off the event loop (on the
+    GPU thread) so a cold `import torch` never freezes HTTP requests or SSE streams, keep the
+    torch-free `ImportError` fallback, and skip device lookup when `on_cpu=True`."""
+    import contextlib
+    import threading
+
+    from backend.ml import clip_text
+    from backend.ml import device as _device
+    from backend.ml.model_manager import ModelEntry, model_manager
+
+    seen_threads: list[tuple[int, str]] = []
+    loop_tid: int | None = None
+
+    def fake_get_device() -> str:
+        t = threading.current_thread()
+        seen_threads.append((t.ident, t.name))
+        return "cuda"
+
+    entry = ModelEntry(model={"clip": object()}, processor=None, vram_mb=1)
+
+    async def load_aesthetic():
+        return entry
+
+    async def unload(_mid):
+        pass
+
+    async def run_on_gpu(fn, *a, **kw):
+        if fn.func is clip_text._encode_batch_sync:
+            return np.stack([_axis_vec(i) for i in range(len(fn.args[0]))])
+        return _axis_vec(0)
+
+    monkeypatch.setattr(_device, "_DEVICE", None)
+    monkeypatch.setattr(_device, "get_device", fake_get_device)
+    monkeypatch.setattr(model_manager, "is_loaded", lambda _m: False)
+    monkeypatch.setattr(model_manager, "load_aesthetic", load_aesthetic)
+    monkeypatch.setattr(model_manager, "unload", unload)
+    monkeypatch.setattr(model_manager, "lease", lambda e: contextlib.nullcontext(e))
+    monkeypatch.setattr(_device, "run_on_gpu", run_on_gpu)
+
+    async def scenario():
+        nonlocal loop_tid
+        loop_tid = threading.get_ident()
+        await clip_text.encode_texts(["alpha"], on_cpu=False)
+        await clip_text.encode_text("beta", on_cpu=False)
+
+    run(scenario())
+    assert len(seen_threads) == 2
+    for tid, name in seen_threads:
+        assert tid != loop_tid
+        assert name.startswith("crucible-gpu")
+
+    # Torch-free CI fallback: ImportError from get_device maps to "default".
+    def raise_import_error() -> str:
+        raise ImportError("no torch")
+
+    monkeypatch.setattr(_device, "get_device", raise_import_error)
+    assert run(clip_text._cache_device_key(False)) == "default"
+    # CPU path never calls get_device.
+    assert run(clip_text._cache_device_key(True)) == "cpu"
+
+
+@needs_torch
+def test_suppress_no_weights_filter_handles_both_wordings_and_thread_isolation():
+    """`_SuppressNoWeightsFilter` suppresses both open_clip 3.0.0 ('initialized partially')
+    and 3.x/4.x ('No pretrained weights loaded') warnings on its own thread only."""
+    import logging
+
+    from backend.ml.aesthetic_scorer import _SuppressNoWeightsFilter
+
+    filt = _SuppressNoWeightsFilter(thread_id=101)
+
+    def _rec(msg: str, tid: int) -> logging.LogRecord:
+        r = logging.LogRecord("open_clip.factory", logging.WARNING, __file__, 1, msg, (), None)
+        r.thread = tid
+        return r
+
+    assert not filt.filter(_rec("No pretrained weights loaded for model 'ViT-L-14'.", 101))
+    assert not filt.filter(_rec("Model 'ViT-L-14' initialized partially.", 101))
+    assert filt.filter(_rec("Some unrelated warning", 101))
+    assert filt.filter(_rec("No pretrained weights loaded for model 'ViT-L-14'.", 202))
+    assert filt.filter(_rec("Model 'ViT-L-14' initialized partially.", 202))
+
+
+@needs_torch
+def test_build_clip_vit_l14_meta_build_matches_standard_open_clip_bit_for_bit():
+    """Fast meta-device `build_clip_vit_l14()` matches open_clip's standard build across
+    every parameter, buffer, preprocess config, and encoded text vector."""
+    import open_clip
+    import torch
+    from huggingface_hub import try_to_load_from_cache
+
+    from backend.ml.aesthetic_scorer import build_clip_vit_l14
+
+    repo = "timm/vit_large_patch14_clip_224.openai"
+    names = ("open_clip_model.safetensors", "open_clip_pytorch_model.bin")
+    if not any(isinstance(try_to_load_from_cache(repo, n), str) for n in names):
+        pytest.skip("the CLIP ViT-L/14 checkpoint is not cached; never download it in a test")
+
+    fast_model, fast_pp = build_clip_vit_l14(quick_gelu=True)
+    ref_model, _, ref_pp = open_clip.create_model_and_transforms(
+        "ViT-L-14", pretrained="openai", force_quick_gelu=True,
+    )
+    ref_model = ref_model.eval()
+
+    fast_params = list(fast_model.named_parameters())
+    ref_params = list(ref_model.named_parameters())
+    assert len(fast_params) == len(ref_params)
+    for (n1, t1), (n2, t2) in zip(fast_params, ref_params):
+        assert n1 == n2 and t1.dtype == t2.dtype and t1.device == t2.device
+        assert torch.equal(t1, t2), f"parameter mismatch: {n1}"
+
+    fast_bufs = list(fast_model.named_buffers())
+    ref_bufs = list(ref_model.named_buffers())
+    assert len(fast_bufs) == len(ref_bufs)
+    for (n1, b1), (n2, b2) in zip(fast_bufs, ref_bufs):
+        assert n1 == n2 and b1.dtype == b2.dtype and b1.device == b2.device
+        assert torch.equal(b1, b2), f"buffer mismatch: {n1}"
+
+    assert repr(fast_pp) == repr(ref_pp)
+
+    tokenizer = open_clip.get_tokenizer("ViT-L-14")
+    tokens = tokenizer(["a red fox in snow", "an anime portrait"])
+    with torch.no_grad():
+        f1 = fast_model.encode_text(tokens)
+        f2 = ref_model.encode_text(tokens)
+    assert torch.equal(f1, f2)

@@ -60,7 +60,7 @@ would override the control silently.
 `content_typical` are in `CONTROL_KEYS`, so `?filter=` links from Health's **Show in gallery**
 populate `contentGroupId`/`contentTypical` and default `contentSort` (`"least"` when
 `content_typical === "least"`, otherwise `"most"`) rather than leaving a separate
-`linkFilter` chip (`docs/dev/analyst/content-groups.md`). When `content` is unpinned and
+`linkFilter` chip (`docs/dev/analyst/content-groups-ui.md`). When `content` is unpinned and
 active, the filter row renders its `FilterChip` alongside an inline **Typical** select
 (while group-rank sorting stays in the main **Sort** dropdown); when a regroup elsewhere replaces the stored group id, the render-phase bounds check
 against `contentGroupsApi.summary` clears it and shows a toast.

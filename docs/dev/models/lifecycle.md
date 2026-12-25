@@ -28,7 +28,7 @@ Two inference-adjacent sites deliberately stay outside `open_rgb`: `ml/lut_proce
 
 ### ML device abstraction
 
-`backend/ml/device.py` centralises all device-detection and device-aware utilities. Every module under `backend/ml/` that touches the GPU imports from here — twelve of them, plus `routers/captioning.py`, `detection.py`, `images.py`, `inpaint.py` and `quality.py`, and `services/image_edit_job.py` and `tag_consolidation_service.py`, the last five for `run_on_gpu`. Five direct `torch.cuda.*` calls survive on purpose and are the exceptions to look for: `torch.cuda.OutOfMemoryError` in an `except` clause in `florence_captioner.py` (twice), `paligemma_captioner.py` and `joycaption_captioner.py`, and `torch.cuda.is_available()` behind sam3's pin-memory probe. Routing those through `is_oom_error()` / a device-level availability check is the tidy-up; until then, "nothing else calls `torch.cuda.*`" is an aspiration rather than a fact. Detection priority: `cuda` (NVIDIA or ROCm, identical API) → `mps` (Apple Silicon) → `cpu`. Key helpers: `get_device()`, `empty_cache()`, `memory_allocated_bytes()`, `memory_reserved_mb()`, `autocast_ctx()`, `safe_dtype_for_device()`, `is_oom_error()`. **`torch` is imported inside each function, never at module scope** — this is the one module the router import chain reaches (`routers/captioning.py` → `model_manager.py` → here), so a module-level import makes `from backend.main import app` require torch, which took down collection of the entire backend suite in CI. Don't "tidy" the per-function imports back to the top; the docstring explains it.
+`backend/ml/device.py` centralises all device-detection and device-aware utilities. Every module under `backend/ml/` that touches the GPU imports from here — twelve of them, plus `routers/captioning.py`, `detection.py`, `images.py`, `inpaint.py` and `quality.py`, and `services/image_edit_job.py` and `tag_consolidation_service.py`, the last five for `run_on_gpu`. Five direct `torch.cuda.*` calls survive on purpose and are the exceptions to look for: `torch.cuda.OutOfMemoryError` in an `except` clause in `florence_captioner.py` (twice), `paligemma_captioner.py` and `joycaption_captioner.py`, and `torch.cuda.is_available()` behind sam3's pin-memory probe. Routing those through `is_oom_error()` / a device-level availability check is the tidy-up; until then, "nothing else calls `torch.cuda.*`" is an aspiration rather than a fact. Detection priority: `cuda` (NVIDIA or ROCm, identical API) → `mps` (Apple Silicon) → `cpu`. Key helpers: `get_device()`, `get_device_off_loop()` (coroutine-safe wrapper that runs the first `import torch` on `gpu_executor()` so a cold server never freezes the event loop, then returns the cached device), `empty_cache()`, `memory_allocated_bytes()`, `memory_reserved_mb()`, `autocast_ctx()`, `safe_dtype_for_device()`, `is_oom_error()`. **`torch` is imported inside each function, never at module scope** — this is the one module the router import chain reaches (`routers/captioning.py` → `model_manager.py` → here), so a module-level import makes `from backend.main import app` require torch, which took down collection of the entire backend suite in CI. Don't "tidy" the per-function imports back to the top; the docstring explains it.
 
 ### One GPU thread
 
@@ -52,10 +52,19 @@ aesthetic score, the watermark check, `clip_embedding` and `POST /quality/embed-
 The weights were trained with QuickGELU, but open_clip's plain `"ViT-L-14"` config uses
 `nn.GELU`, and the app ran that way until 2026-11-13. The builder passes
 `force_quick_gelu=True`, which loads the same checkpoint file on every open_clip version
-`requirements.txt` allows. It then walks the model's modules and raises unless it finds
-QuickGELU and no GELU, so a future open_clip that ignored the flag fails at load rather than
-quietly writing wrong vectors. Its `quick_gelu=False` switch rebuilds the old model for
-`scripts/clip_build_delta.py` alone.
+`requirements.txt` allows. On `open_clip_torch >= 3.0.0` (where `load_weights` first
+appears; 2.30–2.32 lack it and take the standard fallback), it instantiates the skeleton
+inside PyTorch's thread-local `with torch.device("meta"):` (avoiding ~1.2 s of throwaway
+random weight fills and a duplicate ~1.7 GB CPU copy while leaving other threads untouched),
+resolves the immutable checkpoint path once per process (`_resolve_clip_vit_l14_checkpoint`),
+loads the checkpoint via `load_state_dict(..., strict=True, assign=True)` (casting any
+non-fp32 floating tensors to fp32 as a safeguard; all 446 tensors in the loaded checkpoint
+are already fp32), materializes the non-persistent causal `attn_mask` buffer, and verifies
+via `_assert_no_meta_tensors` that zero parameters or buffers remain on `meta`. It then walks
+the model's modules and raises
+unless it finds QuickGELU and no GELU, so a future open_clip that ignored the flag fails
+at load rather than quietly writing wrong vectors. Its `quick_gelu=False` switch rebuilds
+the old model for `scripts/clip_build_delta.py` alone.
 
 `backend/tests/test_clip_build_guard.py` enforces this with an AST walk: no open_clip model
 is built outside the builder, the builder passes `force_quick_gelu`, and no other caller asks

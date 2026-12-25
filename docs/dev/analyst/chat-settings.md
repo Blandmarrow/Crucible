@@ -66,7 +66,7 @@ all six fields on **Save loop limits**, and invalidates `["chat-preview"]`. **Sn
 (`ActionSnapshots`) saves `analyst_snapshot_before_action` as the box is ticked
 ([action-lifecycle.md](action-lifecycle.md) § The snapshot setting). **CLIP text queries on CPU**
 (`ClipTextOnCpu`) saves `clip_text_on_cpu` using `ProviderRow`'s optimistic
-`pending`-checkbox pattern (`0 VRAM, ~3–4 GB RAM peak while running, ~1.5–2 GB kept in process afterwards`), applying
+`pending`-checkbox pattern (`0 VRAM, ~0.6 GB extra RAM peak while running, ~0.2 GB kept afterwards on open_clip 3+; ~3–4 GB peak / ~1.5–2 GB kept on open_clip 2.x`), applying
 to analyst visual search, custom content groups, and Look For
 ([decision 24](../decisions/24-analyst-custom-content-groups.md)).
 

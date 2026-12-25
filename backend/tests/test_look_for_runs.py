@@ -509,6 +509,8 @@ def test_two_overlapping_encodes_unload_once_after_the_last(monkeypatch):
     entry = ModelEntry(model={"clip": object()}, processor=None, vram_mb=1)
     state = {"loaded": False}
     unloaded = []
+    entered = 0
+    both_entered = asyncio.Event()
     gate = asyncio.Event()
 
     async def load_aesthetic():
@@ -520,6 +522,10 @@ def test_two_overlapping_encodes_unload_once_after_the_last(monkeypatch):
         state["loaded"] = False
 
     async def run_on_gpu(fn, *a, **kw):
+        nonlocal entered
+        entered += 1
+        if entered == 2:
+            both_entered.set()
         await gate.wait()
         return np.ones(768, dtype=np.float32)
 
@@ -531,9 +537,8 @@ def test_two_overlapping_encodes_unload_once_after_the_last(monkeypatch):
 
     async def both():
         a = asyncio.create_task(clip_text.encode_text("a"))
-        await asyncio.sleep(0)
         b = asyncio.create_task(clip_text.encode_text("b"))
-        await asyncio.sleep(0)
+        await asyncio.wait_for(both_entered.wait(), timeout=5)
         assert unloaded == []
         gate.set()
         await asyncio.gather(a, b)

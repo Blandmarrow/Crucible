@@ -29,10 +29,11 @@ import logging
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from uuid import uuid4
 
 import numpy as np
 from fastapi import HTTPException
-from sqlalchemy import and_, case, delete, func, insert, literal_column, or_, select
+from sqlalchemy import and_, case, delete, func, literal_column, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.database import indexed_by
@@ -68,13 +69,31 @@ logger = logging.getLogger(__name__)
 from backend.utils import sql_subtree
 
 PAGE_SIZE = 2000
-_INSERT_ROWS = 2000
+_INSERT_ROWS = 50_000
+_STATS_GROUP_CHUNK = 10
+_INSERT_MEMBER_SQL = (
+    "INSERT INTO content_group_members (group_id, image_id, cosine, rank) VALUES (?, ?, ?, ?)"
+)
 # How many thumbnails the open row shows from each end of a group.
 SHOWN = 12
 TYPICAL = ("most", "least")
 
 _HAS_VECTOR = and_(Image.clip_embedding.is_not(None),
                    func.length(Image.clip_embedding) == content_grouping.VECTOR_BYTES)
+_DATASET_VECTOR_FLAGS_SQL = (
+    "SELECT id, CASE WHEN clip_embedding IS NOT NULL AND length(clip_embedding) = ? "
+    f"THEN 1 ELSE 0 END FROM images INDEXED BY {STATS_SCAN_INDEX} WHERE dataset_id = ?"
+)
+
+
+def _grouping_members_sql(group_count: int) -> str:
+    """Covering-index scan of `(group_id, image_id)` over `content_group_members` with no
+    join to `images`."""
+    placeholders = ",".join("?" for _ in range(group_count))
+    return (
+        "SELECT group_id, image_id FROM content_group_members "
+        f"WHERE group_id IN ({placeholders})"
+    )
 
 # One regroup per dataset at a time in this process; the unique index on
 # `content_groupings.dataset_id` is the backstop.
@@ -228,8 +247,13 @@ async def _write_grouping(
     )
     db.add(grouping)
     await db.flush()
+
+    group_pairs: list[tuple[str, list]] = []
+    group_objs: list[ContentGroup] = []
     for g in grouped["groups"]:
-        group = ContentGroup(
+        gid = str(uuid4())
+        group_objs.append(ContentGroup(
+            id=gid,
             grouping_id=grouping.id,
             index=g["index"],
             kind=g.get("kind", "auto"),
@@ -240,15 +264,25 @@ async def _write_grouping(
             phrases=list(g.get("phrases") or []),
             exclude_phrases=list(g.get("exclude_phrases") or []),
             example_image_ids=list(g.get("example_image_ids") or []),
-        )
-        db.add(group)
+        ))
+        group_pairs.append((gid, g["members"]))
+
+    if group_objs:
+        db.add_all(group_objs)
         await db.flush()
-        members = g["members"]
-        for start in range(0, len(members), _INSERT_ROWS):
-            await db.execute(insert(ContentGroupMember), [
-                {"group_id": group.id, "image_id": image_id, "cosine": cos, "rank": start + n}
-                for n, (image_id, cos) in enumerate(members[start:start + _INSERT_ROWS])
-            ])
+
+    # Driver-level executemany inside the session's active transaction: skips Core dict
+    # compilation for 300k+ independent-mode rows while keeping delete + insert atomic.
+    conn = await db.connection()
+    batch: list[tuple[str, str, float, int]] = []
+    for gid, members in group_pairs:
+        for rank, (image_id, cos) in enumerate(members):
+            batch.append((gid, image_id, cos, rank))
+            if len(batch) >= _INSERT_ROWS:
+                await conn.exec_driver_sql(_INSERT_MEMBER_SQL, batch)
+                batch.clear()
+    if batch:
+        await conn.exec_driver_sql(_INSERT_MEMBER_SQL, batch)
 
 
 async def regroup(db: AsyncSession, dataset_id: str, *, _locked: bool = False) -> ContentSummaryOut:
@@ -660,88 +694,82 @@ async def _ends(db: AsyncSession, group_id: str, dataset_id: str, farthest: bool
     )).scalars().all())
 
 
-def _independent_unique_stats_stmt(dataset_id: str, group_ids):
-    """Single member-driven `GROUP BY image_id` pass for independent-mode unique counts,
-    avoiding three separate `COUNT(DISTINCT ...)` temp B-trees."""
-    per_image = (
-        select(
-            ContentGroupMember.image_id.label("image_id"),
-            func.max(case((Image.id.is_not(None), 1), else_=0)).label("is_live"),
-            func.max(case((and_(Image.id.is_not(None), _HAS_VECTOR), 1), else_=0)).label("is_live_vec"),
-        )
-        .select_from(ContentGroupMember)
-        .outerjoin(Image, and_(Image.id == ContentGroupMember.image_id, Image.dataset_id == dataset_id))
-        .where(ContentGroupMember.group_id.in_(group_ids))
-        .group_by(ContentGroupMember.image_id)
-        .subquery()
-    )
-    return select(
-        func.count().label("stored_u"),
-        func.coalesce(func.sum(per_image.c.is_live), 0).label("live_u"),
-        func.coalesce(func.sum(per_image.c.is_live_vec), 0).label("live_vec_u"),
-    )
-
-
 async def _grouping_stats(
     db: AsyncSession, dataset_id: str,
 ) -> tuple[int, int, ContentGrouping | None, list[ContentGroup], dict[str, int], dict[str, int] | None, int]:
     """Shared lightweight core for `summary` and `summary_for_analyst`:
     returns `(image_total, with_vector, grouping, groups, live_sizes, changed, live_total)`.
     Never runs `_ends()` thumbnail queries or `ContentCustomConfig` / example lookups."""
-    total, with_vector = (await db.execute(indexed_by(
-        select(func.count(Image.id), func.coalesce(func.sum(case((_HAS_VECTOR, 1), else_=0)), 0))
-        .where(Image.dataset_id == dataset_id),
-        Image, STATS_SCAN_INDEX,
-    ))).one()
     grouping = (await db.execute(
         select(ContentGrouping).where(ContentGrouping.dataset_id == dataset_id)
     )).scalar_one_or_none()
     if grouping is None:
+        total, with_vector = (await db.execute(indexed_by(
+            select(func.count(Image.id), func.coalesce(func.sum(case((_HAS_VECTOR, 1), else_=0)), 0))
+            .where(Image.dataset_id == dataset_id),
+            Image, STATS_SCAN_INDEX,
+        ))).one()
         return int(total), int(with_vector), None, [], {}, None, 0
 
     groups = list((await db.execute(
         select(ContentGroup).where(ContentGroup.grouping_id == grouping.id).order_by(ContentGroup.index)
     )).scalars().all())
-    group_ids = select(ContentGroup.id).where(ContentGroup.grouping_id == grouping.id)
-    # LEFT JOIN enforces member-driven order in SQLite: walks `content_group_members` via
-    # `(group_id, image_id)` and probes `images` PK ONCE per member instead of two
-    # correlated EXISTS subqueries. Because every image in a grouping belongs to at most
-    # one group (disjoint partition), `added = with_vector - live_with_vector` without a
-    # separate `NOT EXISTS` dataset scan against `content_group_members` (which has no
-    # standalone `image_id` index).
-    counted = (await db.execute(
-        select(
-            ContentGroupMember.group_id,
-            func.count(Image.id),
-            func.coalesce(func.sum(case((and_(Image.id.is_not(None), _HAS_VECTOR), 1), else_=0)), 0),
-        )
-        .select_from(ContentGroupMember)
-        .outerjoin(Image, and_(Image.id == ContentGroupMember.image_id, Image.dataset_id == dataset_id))
-        .where(ContentGroupMember.group_id.in_(group_ids))
-        .group_by(ContentGroupMember.group_id)
-    )).all()
-    live_sizes = {gid: int(live or 0) for gid, live, _ in counted}
+
+    # One pinned pass over live images (`id -> 1 if has valid vector else 0`), then one
+    # covering-index scan of `(group_id, image_id)` with zero joins to `images`. At 100
+    # independent groups (300k+ member rows over 10k images), this avoids 600k+ PK probes
+    # into `images` (which carries large overflow blobs) and any `TEMP B-TREE` grouping.
+    conn = await db.connection()
+    img_res = await conn.exec_driver_sql(
+        _DATASET_VECTOR_FLAGS_SQL, (content_grouping.VECTOR_BYTES, dataset_id),
+    )
+    live_vec: dict[str, int] = dict(img_res.fetchall())
+    total = len(live_vec)
+    with_vector = sum(live_vec.values())
+
+    group_ids = [g.id for g in groups]
+    live_sizes: dict[str, int] = {gid: 0 for gid in group_ids}
     if grouping.independent:
-        # Independent groups overlap, so unique counts come from one member-driven
-        # GROUP BY image_id pass rather than summing per-group totals.
-        stored_u, live_u, live_vec_u = (await db.execute(
-            _independent_unique_stats_stmt(dataset_id, group_ids)
-        )).one()
-        live_total = int(live_u or 0)
-        live_with_vector = int(live_vec_u or 0)
-        stored_unique = int(stored_u or 0)
+        seen_unique: set[str] = set()
+        for start in range(0, len(group_ids), _STATS_GROUP_CHUNK):
+            chunk = group_ids[start:start + _STATS_GROUP_CHUNK]
+            mem_res = await conn.exec_driver_sql(
+                _grouping_members_sql(len(chunk)), tuple(chunk),
+            )
+            for gid, img_id in mem_res.fetchall():
+                seen_unique.add(img_id)
+                if img_id in live_vec:
+                    live_sizes[gid] += 1
+        stored_unique = len(seen_unique)
+        live_total = 0
+        live_with_vector = 0
+        for img_id in seen_unique:
+            has_vec = live_vec.get(img_id)
+            if has_vec is not None:
+                live_total += 1
+                live_with_vector += has_vec
         cleared = live_total - live_with_vector
-        added = max(0, int(with_vector) - live_with_vector)
+        added = max(0, with_vector - live_with_vector)
         removed = max(0, stored_unique - live_total)
         changed = {"added": added, "removed": removed, "cleared": cleared}
     else:
-        live_with_vector = sum(int(vec or 0) for _, _, vec in counted)
-        cleared = sum(int(live or 0) - int(vec or 0) for _, live, vec in counted)
-        added = max(0, int(with_vector) - live_with_vector)
-        stored = sum(g.size for g in groups)
+        live_with_vector = 0
+        for start in range(0, len(group_ids), _STATS_GROUP_CHUNK):
+            chunk = group_ids[start:start + _STATS_GROUP_CHUNK]
+            mem_res = await conn.exec_driver_sql(
+                _grouping_members_sql(len(chunk)), tuple(chunk),
+            )
+            for gid, img_id in mem_res.fetchall():
+                has_vec = live_vec.get(img_id)
+                if has_vec is not None:
+                    live_sizes[gid] += 1
+                    live_with_vector += has_vec
         live_total = sum(live_sizes.values())
+        cleared = live_total - live_with_vector
+        added = max(0, with_vector - live_with_vector)
+        stored = sum(g.size for g in groups)
         changed = {"added": added, "removed": stored - live_total, "cleared": cleared}
-    return int(total), int(with_vector), grouping, groups, live_sizes, changed, live_total
+    return total, with_vector, grouping, groups, live_sizes, changed, live_total
 
 
 async def _saved_config_has_unapplied_edits(

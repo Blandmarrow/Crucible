@@ -52,8 +52,9 @@ capture a mean 67% of the matches in the top 20%).
   at once share one load, and the last encode out unloads it. When
   `ThresholdSettings.clip_text_on_cpu` is enabled, `encode_text(..., on_cpu=True)` runs
   QuickGELU CLIP ViT-L/14 on CPU instead (0 VRAM, never touching CUDA or `model_manager`).
-- The encode runs in the start request, before the run exists, so a first start waits for
-  CLIP to load.
+- The encode runs in the start request, before the run exists, so an uncached phrase waits
+  for CLIP to load. `clip_text` caches encoded phrases in memory (`PHRASE_CACHE_MAX = 2048`,
+  keyed by `(device, phrase)`), so a phrase already in the cache loads nothing.
 
 ## The job
 

@@ -19,7 +19,7 @@ dataset dialogs and the card badge. The report and the routes they call are
 | `frontend/src/components/datasets/GoalFields.tsx`, `goalDraft.ts` | The goal and target resolution fields in `NewDatasetDialog` and `EditDatasetDialog`, and the draft's parsing |
 | `frontend/src/components/datasets/HealthBadge.tsx` | The card and compact-row badge |
 | `frontend/src/api/health.ts`, `frontend/src/api/notes.ts` | The clients, `FilterSpec` and `filterSpecParams`, and the notes query keys |
-| `frontend/src/components/health/ContentSection.tsx`, `frontend/src/api/contentGroups.ts` | The Content section below the findings, with its own query, and the shared Auto/Custom modal it opens: `docs/dev/analyst/content-groups.md` § The shared modal, Health overview and Gallery filter |
+| `frontend/src/components/health/ContentSection.tsx`, `frontend/src/api/contentGroups.ts` | The Content section below the findings, with its own query, and the shared Auto/Custom modal it opens: `docs/dev/analyst/content-groups-ui.md` § The shared modal, Health overview and Gallery filter |
 
 Query keys:
 
@@ -85,7 +85,7 @@ basis beside the findings and fills the row when a narrow pane wraps it below th
   user left it out (2026-12-09); the chat has no way to start with a message filled in.
 - **The Content section** sits last in the findings column, outside the report's loading
   and error branches, since it has its own query and no finding comes of it
-  (`docs/dev/analyst/content-groups.md` § The shared modal, Health overview and Gallery filter).
+  (`docs/dev/analyst/content-groups-ui.md` § The shared modal, Health overview and Gallery filter).
 
 ## The finding row
 

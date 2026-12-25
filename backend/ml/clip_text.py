@@ -15,8 +15,10 @@ touching CUDA or `model_manager`) and frees it once overlapping encodes finish.
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict
 import functools
 import gc
+import threading
 
 import numpy as np
 
@@ -24,6 +26,56 @@ from backend.ml import device as _device
 
 
 _BATCH_SIZE = 128
+
+# Bounded in-memory LRU cache of encoded CLIP text phrases, keyed by `(device_key, phrase)`
+# so GPU and CPU vectors (`clip_text_on_cpu`) stay separate and reruns that change only
+# strictness, example images, or enabled groups skip loading CLIP altogether.
+# 2,048 * 768 * 4 bytes ~= 6 MB peak RAM.
+PHRASE_CACHE_MAX = 2048
+_phrase_cache: OrderedDict[tuple[str, str], np.ndarray] = OrderedDict()
+_cache_lock = threading.Lock()
+
+
+def clear_phrase_cache() -> None:
+    """Drop all cached CLIP phrase vectors (used by tests and benchmarks)."""
+    with _cache_lock:
+        _phrase_cache.clear()
+
+
+async def _cache_device_key(on_cpu: bool) -> str:
+    """Namespace cached vectors by execution device without touching CUDA when `on_cpu=True`."""
+    if on_cpu:
+        return "cpu"
+    try:
+        return await _device.get_device_off_loop()
+    except ImportError:
+        # Torch-free CI tests mock `run_on_gpu` without installing torch.
+        return "default"
+
+
+def _freeze_vec(vec: np.ndarray) -> np.ndarray:
+    arr = np.array(vec, dtype=np.float32, copy=True)
+    arr.flags.writeable = False
+    return arr
+
+
+def _cache_get(device_key: str, phrase: str) -> np.ndarray | None:
+    key = (device_key, phrase)
+    with _cache_lock:
+        vec = _phrase_cache.get(key)
+        if vec is not None:
+            _phrase_cache.move_to_end(key)
+        return vec
+
+
+def _cache_put_many(device_key: str, items: list[tuple[str, np.ndarray]]) -> None:
+    with _cache_lock:
+        for phrase, vec in items:
+            key = (device_key, phrase)
+            _phrase_cache[key] = _freeze_vec(vec)
+            _phrase_cache.move_to_end(key)
+        while len(_phrase_cache) > PHRASE_CACHE_MAX:
+            _phrase_cache.popitem(last=False)
 
 
 def _encode_batch_sync(
@@ -164,23 +216,44 @@ async def encode_text(phrase: str, *, on_cpu: bool = False) -> np.ndarray:
     unless something else holds it by then: the run that follows sends its images to a
     vision model, often on the same GPU, and ruling 18 keeps CLIP out of its way. A model
     that was already resident stays, as its loader left it. When `on_cpu=True`, runs
-    purely on CPU (zero VRAM)."""
+    purely on CPU (zero VRAM). Results are cached in memory by `(device, phrase)` so
+    repeated phrases skip loading CLIP."""
+    dev_key = await _cache_device_key(on_cpu)
+    cached = _cache_get(dev_key, phrase)
+    if cached is not None:
+        return cached.copy()
     runner = _run_with_clip_cpu if on_cpu else _run_with_clip
-    return await runner(functools.partial(_encode_sync, phrase))
+    vec = await runner(functools.partial(_encode_sync, phrase))
+    _cache_put_many(dev_key, [(phrase, vec)])
+    return np.array(vec, dtype=np.float32, copy=True)
 
 
 async def encode_texts(phrases: list[str], *, on_cpu: bool = False) -> np.ndarray:
     """Batched L2-normalised CLIP text vectors, float32, shape (len(phrases), 768).
 
-    Deduplicates repeated phrases before running on the GPU thread (or CPU executor when
-    `on_cpu=True`), and returns an empty (0, 768) array without loading any model when
-    `phrases` is empty (so example-only custom content groups need no CLIP at all)."""
+    Deduplicates repeated phrases and serves cached `(device, phrase)` hits without
+    loading CLIP. Only uncached phrases run on the GPU thread (or CPU executor when
+    `on_cpu=True`), and an empty list returns `(0, 768)` without loading any model."""
     if not phrases:
         return np.empty((0, 768), dtype=np.float32)
+    dev_key = await _cache_device_key(on_cpu)
     unique = list(dict.fromkeys(phrases))
-    runner = _run_with_clip_cpu if on_cpu else _run_with_clip
-    vecs = await runner(functools.partial(_encode_batch_sync, unique))
-    if len(unique) == len(phrases):
-        return vecs
-    idx_map = {p: i for i, p in enumerate(unique)}
-    return np.stack([vecs[idx_map[p]] for p in phrases])
+    hits: dict[str, np.ndarray] = {}
+    missing: list[str] = []
+    with _cache_lock:
+        for p in unique:
+            key = (dev_key, p)
+            cached = _phrase_cache.get(key)
+            if cached is not None:
+                _phrase_cache.move_to_end(key)
+                hits[p] = cached
+            else:
+                missing.append(p)
+    if missing:
+        runner = _run_with_clip_cpu if on_cpu else _run_with_clip
+        encoded = await runner(functools.partial(_encode_batch_sync, missing))
+        new_items = [(p, encoded[i]) for i, p in enumerate(missing)]
+        _cache_put_many(dev_key, new_items)
+        for p, v in new_items:
+            hits[p] = v
+    return np.stack([hits[p] for p in phrases]).astype(np.float32, copy=False)

@@ -123,6 +123,17 @@ def get_device() -> str:
     return _DEVICE
 
 
+_GET_DEVICE_ORIG = get_device
+
+
+async def get_device_off_loop() -> str:
+    """`get_device()` for a coroutine: the first call imports torch, which would freeze the
+    event loop for seconds, so it runs on the GPU thread. Cached afterwards."""
+    if _DEVICE is not None and get_device is _GET_DEVICE_ORIG:
+        return _DEVICE
+    return await asyncio.get_running_loop().run_in_executor(gpu_executor(), get_device)
+
+
 def is_gpu_available() -> bool:
     """True when get_device() returns 'cuda' or 'mps'."""
     return get_device() in ("cuda", "mps")

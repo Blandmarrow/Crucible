@@ -1812,6 +1812,7 @@ def test_independent_regroup_failure_mid_insert_rolls_back_atomically(tmp_path, 
     run(scenario())
 
 
+@needs_torch
 def test_assert_no_meta_tensors_fails_loudly():
     """The meta-device CLIP build guard raises loudly if any parameter or buffer was not loaded."""
     from types import SimpleNamespace

@@ -54,7 +54,7 @@ quarter it warns. An unknown or unloaded window, or no default model, says so in
 Five more sections save thresholds fields. **History for local providers** and
 **History for billed providers** are one component, `HistoryLimit`, rendered for
 `analyst_local_history_chars` and `analyst_billed_history_chars`, each on its own **Save**
-([chat.md](chat.md) § Sizing to the window). Its field is in tokens: it shows the column ÷ 4,
+([chat-history.md](chat-history.md) § Sizing to the window). Its field is in tokens: it shows the column ÷ 4,
 clamps to the schema's bounds ÷ 4, and saves tokens × 4. Each section is a region named by
 its heading, since the two share the field's label and the button's name. **Tool loop limits**
 (`ToolLoopLimits`, Decision 25 Step 4) renders two `role="group"` rows (**Local providers**

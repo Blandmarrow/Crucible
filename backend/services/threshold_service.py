@@ -1,6 +1,24 @@
+from decimal import Decimal
+import math
+
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.models.threshold_settings import ThresholdSettings
+
+
+def format_threshold_value(val: float) -> str:
+    """Format a finite numeric threshold keeping every significant digit and never
+    using scientific notation (e.g. 1234.567 -> '1234.567', 150.0 -> '150',
+    1000000.0 -> '1000000', 0.00001 -> '0.00001', 100.0 -> '100')."""
+    v = float(val)
+    if not math.isfinite(v):
+        return str(v)
+    if v == 0.0:
+        return "0"
+    text = format(Decimal(repr(v)), "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return "0" if text in ("", "-0") else text
 
 
 DEFAULTS = dict(

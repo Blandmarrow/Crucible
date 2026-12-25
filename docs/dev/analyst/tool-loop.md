@@ -72,7 +72,7 @@ unchanged at `4` / `5` / `8`), resolved once per send into `Sizing`
 
 After `sizing.max_tool_rounds` rounds, or once the turn's tool results leave less than `TOOL_RESULT_MIN_CHARS` inside
 `Sizing.tool_turn_chars` (24,000 with the window unknown, otherwise sized to it,
-[chat.md](chat.md) § Sizing to the window), `_execute` appends a wrap-up notice naming which
+[chat-history.md](chat-history.md) § Sizing to the window), `_execute` appends a wrap-up notice naming which
 limit was reached to the trailing `tool` message — keeping strict `assistant → tool → assistant`
 role order for servers such as Mistral — or merges it into `view_images`'s trailing `user`
 message when the last round sent pictures (so strict templates never see consecutive `user`
@@ -122,6 +122,11 @@ privacy categories it carried, its length, and the numbers of the images whose p
 (`images`, batch F3). The rows cascade with their reply, and a
 listener that joins mid-reply gets the calls so far in its `start` event.
 
+**Why history carries a digest.** Before Step 3, history sent reply text alone with no
+record of earlier lookups: across three real chats on ~10,000 video frames, 24 of 126 tool
+calls exactly repeated an earlier call in the same chat, and one chat ended with the model
+withdrawing true findings because it saw no results behind them.
+
 **Later turns carry a one-line digest, not full results (Decision 25 Step 3).** Amending
 decision 21's prose-only history ruling, `analyst_context._history` prepends a pure one-line
 `[Tools used: ...]` summary (`format_tool_digest`, capped at 600 chars) to the top of the
@@ -141,7 +146,7 @@ so a later reply can still cite `[[image:12]]` ([refs.md](refs.md)).
 categories into the reply's `context_manifest` (`sent`, `chars`, `items`, and the
 `tool_calls` count) in the same commit as the rows, copying the dict first. Images count
 by the image, with no characters. The history
-rule ([chat.md](chat.md) § History) reads that manifest, so a reply that quoted captions a
+rule ([chat-history.md](chat-history.md) § History) reads that manifest, so a reply that quoted captions a
 tool fetched is withheld once captions are turned off, even when its context sent none.
 A reply that failed is skipped by history anyway.
 

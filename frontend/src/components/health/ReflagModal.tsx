@@ -65,6 +65,8 @@ export default function ReflagModal({
       invalidateDatasetContentScope(qc, datasetId);
       qc.invalidateQueries({ queryKey: ["dataset-health", datasetId] });
       qc.invalidateQueries({ queryKey: ["export-preview"] });
+      qc.invalidateQueries({ queryKey: ["chat-preview"] });
+      qc.invalidateQueries({ queryKey: ["chat-action-preview"] });
       if (res.snapshot_taken) {
         qc.invalidateQueries({ queryKey: ["versions", datasetId] });
         qc.invalidateQueries({ queryKey: ["branches", datasetId] });

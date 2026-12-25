@@ -226,7 +226,7 @@ const MIN_HISTORY_TOKENS = 6_000 / CHARS_PER_TOKEN;
 const MAX_HISTORY_TOKENS = 4_000_000 / CHARS_PER_TOKEN;
 const clampHistory = (n: number) => Math.min(MAX_HISTORY_TOKENS, Math.max(MIN_HISTORY_TOKENS, Math.round(n)));
 
-/** The most history a local or a billed provider is sent (docs/dev/analyst/chat.md
+/** The most history a local or a billed provider is sent (docs/dev/analyst/chat-history.md
  *  § Sizing to the window). The field is in tokens, the column in characters. */
 function HistoryLimit({ field, fallback, title, text }: {
   field: "analyst_local_history_chars" | "analyst_billed_history_chars";

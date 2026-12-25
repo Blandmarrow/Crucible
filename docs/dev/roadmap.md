@@ -32,25 +32,19 @@ restates its stages.
    [roadmap-later.md](roadmap-later.md).
 5. **Landed**: one line per finished milestone or handoff record.
 
-## Next session (updated 2026-12-25, Step 15b on `feat/analyst-step-15b-faster-content-groups`)
+## Next session (updated 2026-12-25, Decision 25 Step 16 complete on `feat/analyst-step-16-thresholds-and-closeout`)
 
-1. **Build decision 25's analyst loop and image-sets plan** ([decision 25](decisions/25-analyst-tool-limits-and-near-duplicates.md);
-   plan: [analyst-loop-plan/README.md](analyst-loop-plan/README.md)), 19 steps, about one
-   session and one PR each. Steps 0–15b are done (Step 15 merged in PR #306; Step 15b on
-   `feat/analyst-step-15b-faster-content-groups` added Independent/CLIP scaling benchmarks,
-   thread-local `meta`-device CLIP loading in `build_clip_vit_l14`, device-keyed bounded
-   LRU phrase caching in `clip_text.py`, one-pass covering-index `_grouping_stats`, and
-   driver-level `executemany` member inserts in `_write_grouping`; remember the Step 5
-   gallery `search` filename note in the next release notes).
-   **Next is step 16** (branching from `main` once Step 15b merges): analyst threshold
-   suggestions as a confirmed action, setting final loop-limit defaults from the trials,
-   and closing out the plan folder.
-2. **Split `docs/dev/gallery/drag-drop.md`, `docs/dev/analyst/chat.md`,
-   or `docs/dev/analyst/images.md` first** when next
-   appending to any of them (`pending-splits.md`).
-3. **M7's Stage 3 stays open in Now**: dense features for prompt-free subject masks
+1. **M7's Stage 3 is open in Now**: dense features for prompt-free subject masks
    (untested, no design; starts with the user).
-4. **Gemma 4 31B has no result** in batch F's trials: retry at a 32k context only with the
+2. **Next release notes reminder**: include Step 5's change that gallery `search` now also
+   matches `Image.filename` (renamed images and extracted video frames), so "select all"
+   after a search can include more images than before.
+3. **Unblocked housekeeping in Waiting**: M5 cleanup (delete legacy browser-storage import
+   code and [server-state-plan/](server-state-plan/README.md)) and upgrading `eslint` /
+   `typescript-eslint` to remove the `minimatch` override in `frontend/package.json`.
+4. **Split `docs/dev/gallery/drag-drop.md` or `docs/dev/analyst/images.md` first** when next
+   appending to either (`pending-splits.md`).
+5. **Gemma 4 31B has no result** in batch F's trials: retry at a 32k context only with the
    GPU free and the user's go, timing one request first. (The advisory `backend-tests-windows`
    run 50006541531 from #271 also remains to check if not already reviewed.)
 
@@ -196,7 +190,7 @@ Each line links the record that holds the full text.
   and the plan's untimed
   [open questions](throughput-plan/README.md#open-questions-for-later).
 - Queued doc seams live in [pending-splits.md](pending-splits.md) (`drag-drop.md`,
-  `chat.md`, `images.md`).
+  `images.md`).
 - `model_manager._load_aesthetic_sync`'s first-run check looks for CLIP in
   `openai/clip-vit-large-patch14`, but open_clip loads it from
   `timm/vit_large_patch14_clip_224.openai`. Only the "Downloading…" progress message is
@@ -298,3 +292,15 @@ Each line links the record that holds the full text.
   confirmed custom content-group patch actions with Undo, and opt-in CPU CLIP text queries
   (PR #290); plus Windows **Crucible Launcher** upstream commit detection on Git installs
   (`8042c6d0`).
+- **Decision 25 — Analyst reliable replies, image sets, and wider actions** (2026-12-22 to
+  2026-12-25, 19 steps, PRs #291–#307 + Step 16 on `feat/analyst-step-16-thresholds-and-closeout`,
+  [decision 25](decisions/25-analyst-tool-limits-and-near-duplicates.md)): wrap-up
+  reliability and stream leak guard, tool-call digest and dropped-action/invalid-ref
+  feedback, configurable local (`12 / 10 / 16`) vs. billed (`4 / 5 / 8`) loop limits,
+  `image_filters.py` service extraction and import guard, multi-score/filename/narrowing
+  filters, fixed `ChatImageSet` storage and Gallery chip, CPU CLIP `find_near_duplicates`,
+  `make_set`, Gallery **Back to my filters**, wider scoped actions (`score`,
+  `move_to_rejects`, `check_captions`, `move_to_folder`, `recaption`, `set_threshold`),
+  filtered `breakdown` counts per group, ordered browsing (`list_images` + `video_order`),
+  re-flagging from stored scores (`reflag_service.py` + `ReflagModal`), and faster custom
+  content groups. Record: [roadmap-archive/decision-25-analyst-loop.md](roadmap-archive/decision-25-analyst-loop.md).

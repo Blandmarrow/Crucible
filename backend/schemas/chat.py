@@ -153,7 +153,7 @@ class ActionOut(BaseModel):
     @property
     def invalidates(self) -> str | None:
         """What the card refreshes after an action with no job runs or is undone:
-        "labels", "captions", "subfolders", or "content_groups", else None (a job's end refreshes the rest)."""
+        "labels", "captions", "subfolders", "content_groups", or "thresholds", else None (a job's end refreshes the rest)."""
         from backend.services.analyst_actions import ACTIONS
 
         action = ACTIONS.get(self.action)

@@ -53,7 +53,9 @@ two that make it `stale`:
    still in flight (`IN_FLIGHT_MSG`, [action-job.md](action-job.md) § Two actions on one finding). The preview lists all
    three.
 4. The recount: none left makes the row `stale` (except `content_groups`, where a zero
-   count returns 409 and leaves the card `pending` so the refreshed preview explains why);
+   count returns 409 and leaves the card `pending` so the refreshed preview explains why, and
+   `threshold`, where flagging `0` images is a valid threshold change and `SELECT_ALL_ID_CAP`
+   does not apply);
    over `SELECT_ALL_ID_CAP` is refused, never
    cut short; **a count other than `expected_count` is a 409** naming both, so the user never
    confirms a number that is no longer true. Then the action's own `refusals`. **So is a `detail` other than the one the card
@@ -97,7 +99,7 @@ reads its own list, except on a finding scope whose `finding_sample_from_filter`
   `_after_inline` refreshes the stats of an action whose **`invalidates`** is "captions" or
   "subfolders", outside the transaction, since `refresh_stats` commits on its own. A failure
   after the write puts the files back (`_put_back`, from `Outcome.sidecars_before`).
-  `invalidates` ("labels", "captions", "subfolders", or "content_groups", on `ActionOut`) is
+  `invalidates` ("labels", "captions", "subfolders", "content_groups", or "thresholds", on `ActionOut`) is
   also what the card refreshes. A resolved `Scope` carries `cache`, so work one request
   repeats (the count, the detail, the ids) is done once.
 - **`undo`** reverses exactly what the action recorded in `chat_action_changes` (ruling 4):

@@ -34,7 +34,7 @@ from backend.models import BackgroundJob, Dataset, Image
 from backend.services.dataset_busy import busy, ensure_not_busy
 from backend.services.dataset_service import _stats_scan
 from backend.services.gate_flags import under_rejects
-from backend.services.threshold_service import get_thresholds
+from backend.services.threshold_service import format_threshold_value, get_thresholds
 from backend.services import version_service
 from backend.utils import chunked
 from backend.workers.job_queue import job_queue
@@ -302,7 +302,7 @@ def _reflag_preview_stmt(
 
 
 def _format_threshold(v: float) -> str:
-    return f"{v:g}"
+    return format_threshold_value(v)
 
 
 def format_recorded_threshold(

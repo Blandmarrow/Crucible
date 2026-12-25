@@ -3,7 +3,7 @@
 How many tokens one request may hold: server detection, the typed size, and the two
 overflow endings (`context` and `context_full`). The chat uses it for the composer's meter
 ([chat-stream.md](chat-stream.md) § The context meter), for the wording of a reply that
-outgrew it, and to size the history and tool results ([chat.md](chat.md) § Sizing to the
+outgrew it, and to size the history and tool results ([chat-history.md](chat-history.md) § Sizing to the
 window). Nothing refuses a send because of it: the estimate is characters ÷ 4, and a
 typed size can be stale (the user's ruling of 2026-12-08). The send path that uses it is
 [sending.md](sending.md), the provider column and routes are

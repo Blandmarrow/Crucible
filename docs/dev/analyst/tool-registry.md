@@ -53,7 +53,7 @@ shows (batch F3). The filter decides it like the others, below.
   its category, or a label it shows, is one of `DATA_CATEGORIES`. Identity and notes are
   the user's own words: cleaned, but outside the block, as in the context.
 - **A result stops at the send's `Sizing.tool_result_chars`** (`TOOL_RESULT_MAX_CHARS`,
-  6,000, with the window unknown; [chat.md](chat.md) § Sizing to the window), each item at
+  6,000, with the window unknown; [chat-history.md](chat-history.md) § Sizing to the window), each item at
   `TOOL_ITEM_MAX_CHARS` (300), and says how many items were cut and at what cap.
 - **An error is rendered too**, cleaned, since it may quote an argument the model sent;
   it carries no category.
@@ -64,9 +64,16 @@ shows (batch F3). The filter decides it like the others, below.
 
 `ToolRender.categories` lists the categories the text carries. The loop (3d) merges them
 into the reply's manifest, so the history rule withholds a reply that quoted a tool's
-captions once captions are turned off ([chat.md](chat.md) § History).
+captions once captions are turned off ([chat-history.md](chat-history.md) § History).
 
 ## The registry
+
+Tool schemas travel with every request that offers tools, so holding the tool count down
+matters: with every category on, all 14 tool schemas come to 24,131 characters as compact
+JSON (25,272 with default spacing; ~6,000 tokens) when the model has vision, or 13 tools
+and 22,022 characters (23,062 with default spacing) without vision, with the nested
+`ToolFilter` schema (~7,000 characters) sent once (on `count_images`, after Decision 25
+Step 8 dropped `sample_captions`'s inline `filter`).
 
 Each `Tool` in `TOOLS` has:
 

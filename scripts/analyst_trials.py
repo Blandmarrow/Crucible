@@ -1004,13 +1004,21 @@ def check_ordered_browse(
 
 def action_line(a: dict) -> str:
     """A stored action as the block would write it: the finding alone keeps the old form."""
+    refs = a.get("scope_refs") or {}
+    kind = a.get("scope_kind") or "finding"
+    if kind == "threshold":
+        from backend.services.threshold_service import format_threshold_value
+
+        key = a.get("arg") or refs.get("setting_key") or ""
+        val = a.get("arg2")
+        if val is None and refs.get("value") is not None:
+            val = format_threshold_value(float(refs["value"]))
+        return f"{a['action']} {key} {val}".strip()
     parts = [a["action"]]
     if a.get("arg"):
         parts.append(f'"{a["arg"]}"')
     if a.get("arg2") is not None:
         parts.append(f'"{a["arg2"]}"')
-    refs = a.get("scope_refs") or {}
-    kind = a.get("scope_kind") or "finding"
     if kind == "filter":
         parts.append(f"filter:{refs.get('filter')}")
     elif kind == "images":

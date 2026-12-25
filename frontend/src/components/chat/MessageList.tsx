@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { stripBlocks, type ChatMessage, type DroppedAction } from "../../api/chats";
 import type { NoteItem } from "../../api/notes";
 import type { Finding, FilterSpec } from "../../api/health";
+import type { ReflagCheckKey } from "../../api/quality";
 import type { AttachedFilter, ChatStream } from "../../store/chatStore";
 import FindingCard from "../health/FindingCard";
 import { imagesApi } from "../../api/images";
@@ -61,7 +62,7 @@ function mergeRows(messages: ChatMessage[], stream: ChatStream | undefined): Row
   return rows;
 }
 
-export default function MessageList({ chatId, datasetId, messages, stream, findings, liveNotes, onAskForNotes, onShowFinding, onShowImages, onEditContentGroups, onOpenGallery, onFix }: {
+export default function MessageList({ chatId, datasetId, messages, stream, findings, liveNotes, onAskForNotes, onShowFinding, onShowImages, onEditContentGroups, onReflagCheck, onOpenGallery, onFix }: {
   chatId: string;
   datasetId: string;
   messages: ChatMessage[];
@@ -75,6 +76,8 @@ export default function MessageList({ chatId, datasetId, messages, stream, findi
   onShowImages: (title: string, spec: FilterSpec) => void;
   /** Open ContentGroupsModal from a custom content-groups action card. */
   onEditContentGroups?: () => void;
+  /** Open ReflagModal from a finished threshold action card. */
+  onReflagCheck?: (check: ReflagCheckKey) => void;
   onOpenGallery: (f: Finding) => void;
   onFix: (f: Finding) => void;
 }) {
@@ -127,6 +130,7 @@ export default function MessageList({ chatId, datasetId, messages, stream, findi
             onShowFinding={onShowFinding}
             onShowImages={onShowImages}
             onEditContentGroups={onEditContentGroups}
+            onReflagCheck={onReflagCheck}
             onOpenGallery={onOpenGallery}
             onFix={onFix}
           />
@@ -187,7 +191,7 @@ function UserFilter({ filterNumber, pending, datasetId }: {
   return null;
 }
 
-function Reply({ chatId, datasetId, liveNotes, onAskForNotes, row, stream, findings, stripOpen, onShowFinding, onShowImages, onEditContentGroups, onOpenGallery, onFix }: {
+function Reply({ chatId, datasetId, liveNotes, onAskForNotes, row, stream, findings, stripOpen, onShowFinding, onShowImages, onEditContentGroups, onReflagCheck, onOpenGallery, onFix }: {
   chatId: string;
   datasetId: string;
   liveNotes: Map<string, NoteItem> | null;
@@ -199,6 +203,7 @@ function Reply({ chatId, datasetId, liveNotes, onAskForNotes, row, stream, findi
   onShowFinding: (f: Finding) => void;
   onShowImages: (title: string, spec: FilterSpec) => void;
   onEditContentGroups?: () => void;
+  onReflagCheck?: (check: ReflagCheckKey) => void;
   onOpenGallery: (f: Finding) => void;
   onFix: (f: Finding) => void;
 }) {
@@ -238,7 +243,7 @@ function Reply({ chatId, datasetId, liveNotes, onAskForNotes, row, stream, findi
       {!writing && <InvalidRefsNotice invalidRefs={invalidRefs} />}
 
       {!writing && <ProposalList chatId={chatId} datasetId={datasetId} proposals={proposals} liveNotes={liveNotes} findings={findings} />}
-      {!writing && <ActionList chatId={chatId} datasetId={datasetId} actions={actions} onShowImages={onShowImages} onEditContentGroups={onEditContentGroups} />}
+      {!writing && <ActionList chatId={chatId} datasetId={datasetId} actions={actions} onShowImages={onShowImages} onEditContentGroups={onEditContentGroups} onReflagCheck={onReflagCheck} />}
       {!writing && <DroppedActionsNotice dropped={droppedActions} />}
       {!writing && onAskForNotes && m?.status === "complete" && proposals.length === 0 && (
         <button className="btn sm ghost" style={{ marginTop: 8 }} onClick={onAskForNotes} title="Ask the analyst to write what you agreed as suggested notes">

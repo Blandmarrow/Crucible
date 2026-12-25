@@ -17,7 +17,7 @@ import {
 } from "../../api/chats";
 
 /** What sized the history, after its message count: the model's window, a cap, or the
- *  fixed size when the window is unknown (docs/dev/analyst/chat.md § Sizing to the window).
+ *  fixed size when the window is unknown (docs/dev/analyst/chat-history.md § Sizing to the window).
  *  In tokens, as Settings → Analyst shows the caps: the budget's characters ÷ 4. A
  *  window-sized history says it is what the window leaves, and, with tools offered, half
  *  of it: a figure far below the Settings limit otherwise reads as a cap of its own. */

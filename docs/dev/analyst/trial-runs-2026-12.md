@@ -88,7 +88,7 @@ Notes from the run:
 ## Decision 25 "before" baseline and Steps 2–4 (2026-12-22 to 2026-12-23)
 
 Step 1 baseline ahead of any code changes in
-[analyst-loop-plan/README.md](../analyst-loop-plan/README.md) (branch
+[decision-25-analyst-loop.md](../roadmap-archive/decision-25-analyst-loop.md) (branch
 `feat/analyst-step-1-trials`, Max tokens 16,000, every tool-call probe and vision check
 passed, zero invented references across all three runs).
 

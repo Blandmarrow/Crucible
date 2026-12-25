@@ -168,7 +168,7 @@ Plan: a transient folder, retired in 5b-5; its rulings are decision 21's amendme
     action job that ran a card nobody confirmed
     (`docs/dev/postmortems/PM-039-a-reused-rowid-named-another-chats-action.md`), the
     history rule following a quote through a later reply, the budget hold, and five smaller
-    ones (record: `docs/dev/analyst/action-job.md` § The job, `chat.md` § History,
+    ones (record: `docs/dev/analyst/action-job.md` § The job, `chat-history.md` § History,
     `sending.md` § Budgets; the user's three calls of 2026-12-16 on findings 5, 7 and 8 are
     in the PR): PR #270 into `feat/analyst`, 2026-12-16.
 - [x] The final PR from `feat/analyst` to `main`, with the user docs complete, after the

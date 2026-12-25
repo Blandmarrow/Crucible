@@ -4,7 +4,7 @@ import { createDatasetViaApi, uploadViaApi } from './helpers'
 // The history size (M12 follow-up batch A): Settings → Analyst sets the most history a
 // local and a billed provider are sent, shown in tokens and stored in characters (× 4),
 // and "What gets sent" says what sized it. A provider with a large typed context is held
-// by its setting. See docs/dev/analyst/chat.md § Sizing to the window.
+// by its setting. See docs/dev/analyst/chat-history.md § Sizing to the window.
 
 const LLM = `http://127.0.0.1:${process.env.E2E_LLM_PORT ?? '8197'}`
 

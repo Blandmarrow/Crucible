@@ -161,6 +161,12 @@ ACTIONS_TEXT = (
     "- Score: [[finding:unscored_aesthetic]]\n"
     "```\n"
 )
+THRESHOLD_ACTION_TEXT = (
+    "Lowering the blur threshold to 150 will keep only genuinely soft images flagged across all datasets.\n\n"
+    "```crucible-actions\n"
+    "set_threshold blur_threshold 150\n"
+    "```\n"
+)
 CAPTION_ACTION_TEXT = (
     "Some images have no caption yet.\n\n"
     "```crucible-actions\n"
@@ -479,6 +485,7 @@ PRESETS: dict[str, Callable[[dict], Reply]] = {
     "settings": lambda _b: Reply(text=SETTINGS_TEXT),
     "settings-malformed": lambda _b: Reply(text=SETTINGS_MALFORMED_TEXT),
     "actions": lambda _b: Reply(text=ACTIONS_TEXT),
+    "threshold-action": lambda _b: Reply(text=THRESHOLD_ACTION_TEXT),
     "actions-malformed": lambda _b: Reply(text=ACTIONS_MALFORMED_TEXT),
     "invented-ref": lambda _b: Reply(text=INVENTED_REF_TEXT),
     "caption-action": lambda _b: Reply(text=CAPTION_ACTION_TEXT),

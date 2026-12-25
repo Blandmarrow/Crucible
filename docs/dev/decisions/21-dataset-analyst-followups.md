@@ -85,7 +85,7 @@ These are decision 21's amendments for the follow-up batches of M12: the review 
      reply was stored, as an action counts its images.
 - **2026-12-10, by the user: batch A, the history sized to the context window.** The
   design the user approved, built in follow-up batch A (record:
-  `docs/dev/analyst/chat.md` § Sizing to the window):
+  `docs/dev/analyst/chat-history.md` § Sizing to the window):
   1. **Plan for 85% of the window**, since the estimate is characters ÷ 4 and runs low
      on tag-style text.
   2. **History and the tool turn split the room evenly** once the system prompt, context

@@ -72,10 +72,13 @@ examples a group):
   (zero CLIP text encoding unless `exclude_phrases` are set); with neither it falls back to
   `[name]`.
 - **Batched text encoding (`backend/ml/clip_text.py::encode_texts`)**: deduplicates unique
-  positive and exclude phrases and encodes them in one call (chunks of 128). By default it
-  runs on the GPU thread under one `aesthetic` model lease, unloading afterward if loaded
-  here; when `ThresholdSettings.clip_text_on_cpu` is enabled (`on_cpu=True`), it runs
-  QuickGELU CLIP ViT-L/14 on CPU (`0 VRAM`, freed when done) without touching CUDA or
+  positive and exclude phrases, serves hits from a bounded in-memory LRU cache
+  (`PHRASE_CACHE_MAX = 2048`, ~6 MB max, keyed by `(device_key, phrase)` so GPU and CPU
+  vectors stay separate), and encodes only uncached phrases in one call (chunks of 128).
+  A rerun changing only strictness, examples, or enabled groups loads no model at all;
+  partial misses still run on the GPU thread under one `aesthetic` model lease (unloading
+  afterward if loaded here), or on CPU (`0 VRAM`, freed when done) when
+  `ThresholdSettings.clip_text_on_cpu` is enabled (`on_cpu=True`) without touching CUDA or
   `model_manager`. Empty phrase lists never load CLIP.
 - **Optional exclude phrases (`EXCLUDE_WEIGHT = 0.25`)**: when a text-bearing group has
   `exclude_phrases`, its unit text prototype shifts gently away from the mean negative
@@ -141,8 +144,12 @@ worker would hold it behind a caption job (ruling 5):
   in the H2a review at 0.76 s and 123 MB above the input for 20,000 synthetic vectors, and
   2.4 s and 615 MB for 100,000. Memory grows with the vectors, about twice their float32
   size; the fit itself is capped at a seeded sample of 20,000 (`FIT_CAP`).
-- The old grouping is deleted (FK cascade) and the new one inserted, members in chunks of
-  2,000, in one commit. A per-dataset `asyncio.Lock` (`dataset_lock(dataset_id)`) serialises
+- The old grouping is deleted (FK cascade) and the new one inserted in one atomic
+  transaction: all `ContentGroup` rows flush together, and `ContentGroupMember` 4-tuples
+  are written via driver-level `exec_driver_sql` (`executemany`) in 50,000-row batches
+  (`_INSERT_ROWS`) on the session's active connection, avoiding per-row Core dict
+  compilation on 300k+ Independent-mode rows while keeping delete + insert atomic. A
+  per-dataset `asyncio.Lock` (`dataset_lock(dataset_id)`) serialises
   concurrent modal writes, regroups, and confirmed chat actions in this process (mutators
   accept `_locked=True` when the caller already holds `dataset_lock`, as
   `analyst_content_groups` does to keep its fingerprint check and mutation atomic); the
@@ -187,10 +194,16 @@ on every in-place pixel edit. Once the Quality page scores the edited image agai
 is back and `cleared` forgets it, though it keeps the rank its old pixels earned: a known
 gap, closed by a Regroup.
 
-**The counts are driven from the members**, each probing `images` by its key, and the two
-dataset-wide counts read through the Stats scans' pinned index: unpinned, all four planned
-as a walk over `ix_images_dataset_updated_at` (decision 15's slow read). The H2a review
-measured the whole `summary` at about 0.2 s of SQL on 20,000 images, warm.
+**`_grouping_stats` counts members in one pass with zero joins to `images`**: when a
+grouping exists, it reads every live image's `(id, has_vector)` once via the Stats scans'
+pinned index (`STATS_SCAN_INDEX`), then scans `(group_id, image_id)` in 10-group chunks
+(`_STATS_GROUP_CHUNK`) off `content_group_members`'s primary key as a `COVERING INDEX`
+(`_grouping_members_sql`, guarded in `backend/tests/test_scale_pass2_plans.py`), computing
+per-group live sizes and unique `added`/`removed`/`cleared` counts in Python for both
+Linked and Independent modes. This avoids 600k+ PK probes into `images`'s overflow-bearing
+rows at 100 Independent groups (measured at 274 ms and 12.2 MB peak vs 4,059 ms previously
+on 15k images / 10.5k vectors; `backend/scripts/scaling_bottlenecks_report.md` § Addendum
+2026-12-25). When no grouping exists, it falls back to a single pinned `COUNT`/`SUM` query.
 
 ## The gallery filter
 

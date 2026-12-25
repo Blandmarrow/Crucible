@@ -809,7 +809,7 @@ Verified with `pytest backend/tests/ -q` (`3,573` passed, `17` skipped), `check_
 `check_docs.py`, `ruff`, `npm run build`, `npm run typecheck:e2e`, and Playwright E2E (`e2e/health.spec.ts` `9` passed). Next is Step 15b (faster custom content groups) or Step 16 (threshold suggestions and
 closing the plan).
 
-### [ ] Step 15b — Faster custom content groups
+### [x] Step 15b — Faster custom content groups
 
 Added on 2026-12-24 by the user's request, after custom groups felt slow on a dataset of
 10,000 images. Not analyst-only: the Gallery and Health dialogs, `search_visual`, look-for
@@ -865,6 +865,26 @@ Independent groups and 3.5 s at 100.
 
 **Done when** the new benchmark cases show the gain at 10,000 images, a second run with the
 same phrases loads no model, and the before and after groupings are identical.
+
+*Completed 2026-12-25* on `feat/analyst-step-15b-faster-content-groups`: added Independent-mode
+20-group and 100-group custom-grouping + summary cases and an opt-in real-CLIP `clip_text`
+group (`--clip-gpu`) to `backend/scripts/bench_scaling.py` and recorded before/after results
+in `backend/scripts/scaling_bottlenecks_report.md` § Addendum 2026-12-25; implemented
+thread-local `torch.device("meta")` + `load_state_dict(..., strict=True, assign=True)` with
+`_assert_no_meta_tensors` and per-process checkpoint path resolution in
+`aesthetic_scorer.build_clip_vit_l14` (`2,384 ms -> 516 ms`, `x0.22`, bit-for-bit identical
+across all 446 params, `attn_mask`, preprocess, and `encode_text`); added a bounded
+device-keyed in-memory LRU cache (`PHRASE_CACHE_MAX = 2048`) to `backend/ml/clip_text.py`
+(`encode_texts(40)` second call `2.1-2.7 s -> 0.0 ms`, zero model load, partial misses
+encoding only missing phrases and still unloading CLIP); rewrote
+`content_groups_service._grouping_stats` to read live `(id, has_vector)` once via
+`STATS_SCAN_INDEX` and scan `(group_id, image_id)` in 10-group chunks off the covering PK
+index with zero joins to `images` (`GET /content-groups/?include_examples=false` at 100
+Independent groups / 10.5k vectors `4,059 ms -> 274 ms`, `x0.07`, 12.2 MB peak); and
+switched `_write_grouping` to batched `ContentGroup` flush + driver-level `exec_driver_sql`
+`executemany` in 50,000-row tuple chunks inside the same atomic transaction (`regroup_custom`
+100 Independent groups `6,669 ms -> 2,159 ms`, `x0.32`). Next is Step 16 (threshold
+suggestions and closing the plan).
 
 ### [ ] Step 16 — Threshold suggestions, and closing the plan
 

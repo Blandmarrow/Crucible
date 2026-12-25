@@ -52,10 +52,17 @@ aesthetic score, the watermark check, `clip_embedding` and `POST /quality/embed-
 The weights were trained with QuickGELU, but open_clip's plain `"ViT-L-14"` config uses
 `nn.GELU`, and the app ran that way until 2026-11-13. The builder passes
 `force_quick_gelu=True`, which loads the same checkpoint file on every open_clip version
-`requirements.txt` allows. It then walks the model's modules and raises unless it finds
-QuickGELU and no GELU, so a future open_clip that ignored the flag fails at load rather than
-quietly writing wrong vectors. Its `quick_gelu=False` switch rebuilds the old model for
-`scripts/clip_build_delta.py` alone.
+`requirements.txt` allows. On `open_clip_torch >= 2.30` (where `load_weights` and `device`
+are accepted), it instantiates the skeleton inside PyTorch's thread-local
+`with torch.device("meta"):` (avoiding ~1.2 s of throwaway random weight fills and a
+duplicate ~1.7 GB CPU copy while leaving other threads untouched), resolves the immutable
+checkpoint path once per process (`_resolve_clip_vit_l14_checkpoint`), loads and casts the
+checkpoint to fp32 via `load_state_dict(..., strict=True, assign=True)`, materializes the
+non-persistent causal `attn_mask` buffer, and verifies via `_assert_no_meta_tensors` that
+zero parameters or buffers remain on `meta`. It then walks the model's modules and raises
+unless it finds QuickGELU and no GELU, so a future open_clip that ignored the flag fails
+at load rather than quietly writing wrong vectors. Its `quick_gelu=False` switch rebuilds
+the old model for `scripts/clip_build_delta.py` alone.
 
 `backend/tests/test_clip_build_guard.py` enforces this with an AST walk: no open_clip model
 is built outside the builder, the builder passes `force_quick_gelu`, and no other caller asks

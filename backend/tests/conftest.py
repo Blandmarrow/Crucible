@@ -97,6 +97,16 @@ def _no_real_download(monkeypatch):
     monkeypatch.setattr(downloads, "_open", _refuse)
 
 
+@pytest.fixture(autouse=True)
+def _clear_clip_text_cache():
+    """Keep `clip_text`'s in-memory phrase LRU cache isolated between tests."""
+    from backend.ml import clip_text
+
+    clip_text.clear_phrase_cache()
+    yield
+    clip_text.clear_phrase_cache()
+
+
 class RefusingOpenAIClient:
     """An `AsyncOpenAI` stand-in whose every chat request fails as a refused
     connection would. See `_no_real_llm_server`."""

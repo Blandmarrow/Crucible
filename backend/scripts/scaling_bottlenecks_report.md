@@ -962,3 +962,56 @@ enabled.
   `GET /content-groups/candidates` (31–52 ms at 100k) and `health warm` (7.4 ms at 100k)
   were already fast; `health cold` (3.2 s at 100k) remains dominated by `_aggregate_dataset_stats`
   (M9 Stage 4's parked full design).
+
+## Addendum 2026-12-25 — Custom content groups at scale (Step 15b)
+
+Measures Independent custom content groups and real CLIP ViT-L/14 text encoding
+(`bench_scaling.py --profile photo --sweep 10000,15000 --only content_groups,clip_text --clip-gpu --reuse-db --reps 2 --compare`),
+on Windows (Python 3.12, SQLite 3.49.1, SSD, warm cache, `--schema alembic` `e1a9c5b3d7f2`).
+At `N=15,000` (70% scored), the dataset carries **10,500 CLIP vectors** — matching the 10k-vector
+workload measured on 2026-12-24 (~315k member rows at 100 Independent groups).
+
+### Before → After highlights, ms (and Python peak MB where changed)
+
+| Case | Photo 10k (7k vecs) | Photo 15k (10.5k vecs) |
+|---|---|---|
+| `GET /content-groups/?include_examples=false` (100 groups, independent) | 2,388.5 → **176.4** (`x0.07`, 8.3 MB) | 4,059.4 → **274.2** (`x0.07`, 12.2 MB) |
+| `GET /content-groups/` (100 groups, independent) | 2,558.8 → **296.2** (`x0.12`, 8.3 MB) | 4,204.7 → **406.2** (`x0.10`, 12.2 MB) |
+| `service: content_groups regroup_custom` (100 groups, independent) | 4,466.9 → **1,425.7** (`x0.32`, 47.6 MB) | 6,668.6 → **2,158.9** (`x0.32`, 70.7 MB) |
+| `GET /content-groups/?include_examples=false` (20 groups, independent) | 417.8 → **50.2** (`x0.12`, 7.0 MB) | 613.9 → **76.2** (`x0.12`, 10.3 MB) |
+| `service: content_groups regroup_custom` (20 groups, independent) | 738.8 → **294.1** (`x0.40`) | 1,163.3 → **522.2** (`x0.45`) |
+| `GET /content-groups/` (auto, 12 groups) | 58.4 → **43.9** (`x0.75`) | 78.3 → **59.2** (`x0.76`) |
+
+### Real CLIP ViT-L/14 load & 40-phrase encode (`--only clip_text --clip-gpu`), ms
+
+| Metric | Before | After | Change |
+|---|---:|---:|---:|
+| `build_clip_vit_l14()` (CPU, real checkpoint) | 2,383.8 | **516.2** | `x0.22` |
+| `encode_texts(40, on_cpu=True)` 1st call (miss, load + encode + unload) | 3,008.5 | **876.1** | `x0.29` |
+| `encode_texts(40, on_cpu=True)` 2nd call (hit, zero model load) | 2,693.7 | **0.0** | `x0.00` |
+| `encode_texts(40, on_cpu=False)` 1st call (GPU miss, load + encode + unload) | 3,068.0 | **1,093.4** | `x0.36` |
+| `encode_texts(40, on_cpu=False)` 2nd call (GPU hit, zero model load) | 2,126.9 | **0.0** | `x0.00` |
+
+### What changed
+
+- **Fast thread-local CLIP build (`backend/ml/aesthetic_scorer.py::build_clip_vit_l14`):**
+  Constructs the ViT-L/14 skeleton inside `with torch.device("meta"):` with
+  `load_weights=False, device="meta"`, caches the verified local checkpoint path once per
+  process (avoiding redundant Hugging Face Hub checks), loads and casts weights to fp32 via
+  `load_state_dict(..., strict=True, assign=True)`, materializes `attn_mask`, and asserts zero
+  tensors remain on `meta`. Cuts build time from **2.38 s → 0.52 s** and halves peak build RAM
+  with bit-for-bit identical parameters, buffers, and `encode_text` outputs.
+- **Bounded device-keyed phrase LRU cache (`backend/ml/clip_text.py`):** Caches encoded phrase
+  vectors in memory (`PHRASE_CACHE_MAX = 2048`, ~6 MB cap) keyed by `(device_key, phrase)` so
+  GPU and CPU vectors stay separate and reruns that change strictness, examples, or enabled
+  groups load no model (**2.1–2.7 s → <0.1 ms**). Partial hits encode only missing phrases and
+  still unload CLIP afterward.
+- **One-pass member stats (`backend/services/content_groups_service.py::_grouping_stats`):**
+  Reads live `(id, has_vector)` once via `STATS_SCAN_INDEX` (`ix_images_dataset_id`) and reads
+  `(group_id, image_id)` in 10-group chunks from `content_group_members`'s primary key as a
+  `COVERING INDEX` with zero joins to `images`, eliminating 600k+ PK probes and the
+  `GROUP BY image_id` temp B-tree (**4.06 s → 0.27 s** at 100 Independent groups, 12.2 MB peak).
+- **Driver-level bulk member inserts (`_write_grouping`):** Flushes all `ContentGroup` rows
+  together and inserts `ContentGroupMember` 4-tuples via `conn.exec_driver_sql` in 50,000-row
+  chunks inside the same atomic transaction (**6.67 s → 2.16 s** end-to-end at 100 Independent
+  groups).

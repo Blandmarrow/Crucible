@@ -148,6 +148,9 @@ def test_pass2_groups_run_and_capture_plans(tmp_path):
 
     groups_seen = {c["group"] for c in cases.values()}
     assert groups_seen == {"filters", "content_groups", "analyst"}
+    assert "service: content_groups regroup_custom (20 groups, independent)" in cases
+    assert "service: content_groups regroup_custom (100 groups, independent)" in cases
+    assert "GET /content-groups/?include_examples=false (100 groups, independent)" in cases
     for name, case in cases.items():
         assert case["status"] == 200, name
         assert case["py_peak_mb"] is not None, name

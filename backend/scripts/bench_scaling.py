@@ -143,6 +143,7 @@ INDEXED_SORTS = frozenset({
 ENDPOINT_GROUPS = ("gallery", "counts", "stats", "lookups")
 PASS2_GROUPS = ("filters", "content_groups", "analyst")
 LEGACY_GROUPS = ("dedup", "similarity", "thumb")
+ML_GROUPS = ("clip_text",)
 DEFAULT_ONLY = ",".join(ENDPOINT_GROUPS)
 
 WORDS = (
@@ -1215,46 +1216,83 @@ def build_pass2_cases(groups: set[str], n: int, sim_image_id: str | None, exampl
                 out = await content_groups_service.regroup(db, DATASET_ID)
                 return len(out.model_dump_json())
 
-        async def _svc_regroup_custom(Session) -> int:
-            from backend.ml import clip_text
-            from backend.schemas.content_groups import ContentCustomRunRequest, CustomGroupSpec
-            from backend.services import content_groups_service, look_for_service
+        def _make_regroup_custom(
+            n_groups: int,
+            *,
+            strictness: str,
+            independent: bool = False,
+            with_examples: bool = True,
+        ):
+            async def _svc_regroup_custom(Session) -> int:
+                from backend.ml import clip_text
+                from backend.schemas.content_groups import ContentCustomRunRequest, CustomGroupSpec
+                from backend.services import content_groups_service, look_for_service
 
-            n_groups = 20
-            per_ex = max(1, min(5, len(example_ids) // n_groups)) if example_ids else 0
-            specs = [
-                CustomGroupSpec(
-                    name=f"Custom {i + 1}",
-                    phrases=[f"subject concept {i + 1}", f"scene style {i + 1}"],
-                    exclude_phrases=[f"avoid motif {i + 1}"] if i % 4 == 0 else [],
-                    example_image_ids=example_ids[i * per_ex:(i + 1) * per_ex] if per_ex else [],
+                per_ex = (
+                    max(1, min(5, len(example_ids) // n_groups))
+                    if (with_examples and example_ids)
+                    else 0
                 )
-                for i in range(n_groups)
-            ]
-            body = ContentCustomRunRequest(dataset_id=DATASET_ID, groups=specs, strictness="loose")
+                specs = [
+                    CustomGroupSpec(
+                        name=f"Custom {i + 1}",
+                        phrases=[f"subject concept {i + 1}", f"scene style {i + 1}"],
+                        exclude_phrases=[f"avoid motif {i + 1}"] if i % 4 == 0 else [],
+                        example_image_ids=example_ids[i * per_ex:(i + 1) * per_ex] if per_ex else [],
+                    )
+                    for i in range(n_groups)
+                ]
+                body = ContentCustomRunRequest(
+                    dataset_id=DATASET_ID,
+                    groups=specs,
+                    strictness=strictness,
+                    independent=independent,
+                )
 
-            async def _fake_encode(phrases: list[str], *, on_cpu: bool = False) -> np.ndarray:
-                rng_np = np.random.default_rng(42)
-                m = rng_np.standard_normal((len(phrases), EMBED_DIM)).astype(np.float32)
-                m /= np.linalg.norm(m, axis=1, keepdims=True)
-                return m
+                async def _fake_encode(phrases: list[str], *, on_cpu: bool = False) -> np.ndarray:
+                    rng_np = np.random.default_rng(42)
+                    m = rng_np.standard_normal((len(phrases), EMBED_DIM)).astype(np.float32)
+                    m /= np.linalg.norm(m, axis=1, keepdims=True)
+                    return m
 
-            orig_avail = look_for_service.clip_available
-            orig_encode = clip_text.encode_texts
-            look_for_service.clip_available = lambda: True
-            clip_text.encode_texts = _fake_encode
-            try:
-                async with Session() as db:
-                    out = await content_groups_service.regroup_custom(db, body)
-                    return len(out.model_dump_json())
-            finally:
-                look_for_service.clip_available = orig_avail
-                clip_text.encode_texts = orig_encode
+                orig_avail = look_for_service.clip_available
+                orig_encode = clip_text.encode_texts
+                look_for_service.clip_available = lambda: True
+                clip_text.encode_texts = _fake_encode
+                try:
+                    async with Session() as db:
+                        out = await content_groups_service.regroup_custom(db, body)
+                        return len(out.model_dump_json())
+                finally:
+                    look_for_service.clip_available = orig_avail
+                    clip_text.encode_texts = orig_encode
+
+            return _svc_regroup_custom
 
         cases.append({"name": "service: content_groups regroup (auto)", "group": "content_groups",
                       "fn": _svc_regroup_auto, "reps_override": 1})
         cases.append({"name": "service: content_groups regroup_custom (20 groups)", "group": "content_groups",
-                      "fn": _svc_regroup_custom, "reps_override": 1})
+                      "fn": _make_regroup_custom(20, strictness="loose", independent=False),
+                      "reps_override": 1})
+        cases.append({"name": "service: content_groups regroup_custom (20 groups, independent)",
+                      "group": "content_groups",
+                      "fn": _make_regroup_custom(20, strictness="balanced", independent=True),
+                      "reps_override": 1})
+        cases.append({"name": "GET /content-groups/?include_examples=false (20 groups, independent)",
+                      "group": "content_groups",
+                      "reqs": [("/api/v1/content-groups/", {**base, "include_examples": "false"})]})
+        cases.append({"name": "service: content_groups regroup_custom (100 groups, independent)",
+                      "group": "content_groups",
+                      "fn": _make_regroup_custom(
+                          100, strictness="balanced", independent=True, with_examples=False,
+                      ),
+                      "reps_override": 1})
+        cases.append({"name": "GET /content-groups/?include_examples=false (100 groups, independent)",
+                      "group": "content_groups",
+                      "reqs": [("/api/v1/content-groups/", {**base, "include_examples": "false"})]})
+        cases.append({"name": "GET /content-groups/ (100 groups, independent)",
+                      "group": "content_groups",
+                      "reqs": [("/api/v1/content-groups/", base)]})
 
     return cases
 
@@ -1485,6 +1523,58 @@ def bench_thumb_glob(tmp_root: Path, count: int) -> dict:
             "thumb_shard_ms": round(shard_dt * 1000, 1)}
 
 
+async def bench_clip_text(use_gpu: bool = False) -> dict:
+    """Real CLIP ViT-L/14 build + batched phrase encode benchmark (Step 15b).
+    Opt-in via `--only clip_text`; requires torch + open_clip (never run in CI)."""
+    import gc
+
+    from backend.ml import clip_text
+    from backend.ml.aesthetic_scorer import build_clip_vit_l14
+    from backend.ml.model_manager import model_manager
+
+    clear_cache = getattr(clip_text, "clear_phrase_cache", None)
+    if clear_cache is not None:
+        clear_cache()
+
+    phrases = [f"visual concept number {i}" for i in range(40)]
+    out: dict = {"phrases": len(phrases)}
+
+    # Warm the torch/open_clip import cost first so build_clip_vit_l14 times the build itself.
+    import open_clip  # noqa: F401
+    import torch  # noqa: F401
+
+    t0 = time.perf_counter()
+    model, _ = build_clip_vit_l14()
+    out["build_clip_ms"] = round((time.perf_counter() - t0) * 1000, 1)
+    del model
+    gc.collect()
+
+    t0 = time.perf_counter()
+    v1 = await clip_text.encode_texts(phrases, on_cpu=True)
+    out["cpu_encode_40_first_ms"] = round((time.perf_counter() - t0) * 1000, 1)
+
+    t0 = time.perf_counter()
+    v2 = await clip_text.encode_texts(phrases, on_cpu=True)
+    out["cpu_encode_40_second_ms"] = round((time.perf_counter() - t0) * 1000, 1)
+    out["cpu_exact_match"] = bool(np.array_equal(v1, v2))
+
+    if use_gpu:
+        if clear_cache is not None:
+            clear_cache()
+        t0 = time.perf_counter()
+        g1 = await clip_text.encode_texts(phrases, on_cpu=False)
+        out["gpu_encode_40_first_ms"] = round((time.perf_counter() - t0) * 1000, 1)
+
+        t0 = time.perf_counter()
+        g2 = await clip_text.encode_texts(phrases, on_cpu=False)
+        out["gpu_encode_40_second_ms"] = round((time.perf_counter() - t0) * 1000, 1)
+        out["gpu_exact_match"] = bool(np.array_equal(g1, g2))
+        out["aesthetic_still_loaded"] = bool(model_manager.is_loaded("aesthetic"))
+
+    print(f"    clip_text: {out}", flush=True)
+    return out
+
+
 # --------------------------------------------------------------------------- driver
 def machine_info() -> dict:
     info = {"platform": platform.platform(), "python": platform.python_version(),
@@ -1566,7 +1656,7 @@ async def run_size(args, n: int, work_dir: Path, groups: set[str]) -> dict:
 
 async def run(args) -> dict:
     groups = {g.strip() for g in args.only.split(",") if g.strip()}
-    unknown = groups - set(ENDPOINT_GROUPS) - set(PASS2_GROUPS) - set(LEGACY_GROUPS)
+    unknown = groups - set(ENDPOINT_GROUPS) - set(PASS2_GROUPS) - set(LEGACY_GROUPS) - set(ML_GROUPS)
     if unknown:
         raise SystemExit(f"--only: unknown group(s) {sorted(unknown)}")
     work_dir = Path(args.work_dir).resolve()
@@ -1582,8 +1672,13 @@ async def run(args) -> dict:
               "runs": []}
     print(f"# Scaling benchmark: profile={args.profile}, schema={args.schema}, "
           f"SQLite {sqlite3.sqlite_version}, work dir {work_dir}\n", flush=True)
-    for n in sizes:
-        report["runs"].append(await run_size(args, n, work_dir, groups))
+    db_groups = groups - set(ML_GROUPS)
+    if db_groups:
+        for n in sizes:
+            report["runs"].append(await run_size(args, n, work_dir, db_groups))
+    if "clip_text" in groups:
+        print("--- clip_text (real CLIP ViT-L/14) ---", flush=True)
+        report["clip_text"] = await bench_clip_text(use_gpu=bool(getattr(args, "clip_gpu", False)))
     return report
 
 
@@ -1685,6 +1780,15 @@ def print_markdown(report: dict) -> None:
                 print(f"- {k}: {v}")
             print()
 
+    if report.get("clip_text"):
+        print("\n## CLIP text load & encode (`clip_text`)\n")
+        print("| Metric | Value |")
+        print("|---|---|")
+        for k, v in report["clip_text"].items():
+            val = _f(v) if isinstance(v, float) else str(v)
+            print(f"| {k} | {val} |")
+        print()
+
 
 def print_compare(before: dict, after: dict) -> None:
     print("\n## Compared with the earlier run\n")
@@ -1715,6 +1819,20 @@ def print_compare(before: dict, after: dict) -> None:
                 print(f"| {label} | {name} | {_f(o['best_ms'])} | {_f(c['best_ms'])} | x{ratio:.2f} |")
         print()
 
+    old_ct = before.get("clip_text")
+    new_ct = after.get("clip_text")
+    if old_ct and new_ct:
+        print("### CLIP text load & encode (`clip_text`)\n")
+        print("| Metric | Before ms | After ms | Change |")
+        print("|---|---|---|---|")
+        for k, v in new_ct.items():
+            if not k.endswith("_ms") or k not in old_ct:
+                continue
+            ov = old_ct[k]
+            ratio = v / ov if ov else float("nan")
+            print(f"| {k} | {_f(ov)} | {_f(v)} | x{ratio:.2f} |")
+        print()
+
 
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="Scaling benchmark harness (M9 stage 6)")
@@ -1731,8 +1849,10 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--reuse-db", action="store_true",
                     help="reuse a matching seeded database (upgraded to head first); implies --keep-db")
     ap.add_argument("--only", default=DEFAULT_ONLY,
-                    help=f"comma-separated groups: {', '.join(ENDPOINT_GROUPS + PASS2_GROUPS + LEGACY_GROUPS)} "
+                    help=f"comma-separated groups: {', '.join(ENDPOINT_GROUPS + PASS2_GROUPS + LEGACY_GROUPS + ML_GROUPS)} "
                          f"(default {DEFAULT_ONLY})")
+    ap.add_argument("--clip-gpu", action="store_true",
+                    help="with --only clip_text, also time GPU encode_texts (loads CLIP briefly into VRAM)")
     ap.add_argument("--reps", type=int, default=3, help="timed repeats after the first call; best is reported")
     ap.add_argument("--lookups", type=int, default=2000, help="ids for the GET /images/{id} case")
     ap.add_argument("--thumbs", type=int, default=500, help="ids for the thumbnail case")

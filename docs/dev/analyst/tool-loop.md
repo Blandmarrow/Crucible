@@ -122,6 +122,11 @@ privacy categories it carried, its length, and the numbers of the images whose p
 (`images`, batch F3). The rows cascade with their reply, and a
 listener that joins mid-reply gets the calls so far in its `start` event.
 
+**Why history carries a digest.** Before Step 3, history sent reply text alone with no
+record of earlier lookups: across three real chats on ~10,000 video frames, 24 of 126 tool
+calls exactly repeated an earlier call in the same chat, and one chat ended with the model
+withdrawing true findings because it saw no results behind them.
+
 **Later turns carry a one-line digest, not full results (Decision 25 Step 3).** Amending
 decision 21's prose-only history ruling, `analyst_context._history` prepends a pure one-line
 `[Tools used: ...]` summary (`format_tool_digest`, capped at 600 chars) to the top of the

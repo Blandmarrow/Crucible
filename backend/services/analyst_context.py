@@ -73,7 +73,7 @@ from backend.schemas.health import Finding, HealthReport
 from backend.schemas.openai_provider import default_privacy, provider_is_billed, provider_privacy
 from backend.services import health_service, notes_service
 from backend.services.tool_leak_guard import strip_leaked_tool_calls
-from backend.services.threshold_service import get_thresholds
+from backend.services.threshold_service import format_threshold_value, get_thresholds
 from backend.services.dataset_service import (
     _image_validator,
     _stats_cache_get,
@@ -802,9 +802,11 @@ def _format_past_action(
                 detail_parts.append(f"{_n_word(int(a.count_at_proposal or 0), 'change')} ({mode_note})")
         elif a.action == "set_threshold":
             if r.get("before") is not None and r.get("after") is not None:
-                detail_parts.append(f"{_fmt(r['before'])} -> {_fmt(r['after'])}")
+                detail_parts.append(
+                    f"{format_threshold_value(r['before'])} -> {format_threshold_value(r['after'])}"
+                )
             if status == "undone" and r.get("undo_restored_value") is not None:
-                detail_parts.append(f"restored to {_fmt(r['undo_restored_value'])}")
+                detail_parts.append(f"restored to {format_threshold_value(r['undo_restored_value'])}")
         elif a.action == "recaption":
             if r.get("rest_job_id") and r.get("rest_images") is not None:
                 detail_parts.append(
@@ -998,12 +1000,12 @@ async def _other_look_for_count(db: AsyncSession, chat: Chat) -> int:
 def _thresholds_line(thresholds) -> str:
     """Active quality flag thresholds, rendered as one compact `numbers` line."""
     return (
-        f"Quality thresholds: blur < {_fmt(thresholds.blur_threshold)}, "
-        f"noise > {_fmt(thresholds.noise_threshold)}, "
-        f"uniformity < {_fmt(thresholds.uniformity_threshold)}, "
-        f"duplicate < {_fmt(thresholds.duplicate_threshold)} bits, "
-        f"watermark >= {_fmt(thresholds.watermark_threshold)}, "
-        f"nsfw >= {_fmt(thresholds.nsfw_threshold)}."
+        f"Quality thresholds: blur < {format_threshold_value(thresholds.blur_threshold)}, "
+        f"noise > {format_threshold_value(thresholds.noise_threshold)}, "
+        f"uniformity < {format_threshold_value(thresholds.uniformity_threshold)}, "
+        f"duplicate < {format_threshold_value(thresholds.duplicate_threshold)} bits, "
+        f"watermark >= {format_threshold_value(thresholds.watermark_threshold)}, "
+        f"nsfw >= {format_threshold_value(thresholds.nsfw_threshold)}."
     )
 
 

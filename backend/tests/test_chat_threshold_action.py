@@ -16,6 +16,7 @@ from sqlalchemy import delete, select
 from backend.models import ChatActionChange, Image
 from backend.models.threshold_settings import ThresholdSettings
 from backend.services import analyst_actions, reflag_service
+from backend.services.threshold_service import format_threshold_value
 from backend.tests.conftest import API, api_env, run
 from backend.tests.fake_llm import Reply
 from backend.tests.test_chat_file_actions import _images, _upload
@@ -382,11 +383,12 @@ def test_set_threshold_zero_flagged_already_set_drift_and_manual_undo_guard(fake
             assert done0["status"] == "done"
             assert (await _get_thresholds(env))["blur_threshold"] == 50.0
 
-            # 2. Manual edit in Settings blocks Undo with 409 and leaves action `done`.
+            # 2. Any later change blocks Undo with 409 and leaves action `done`.
             await env.client.patch(f"{API}/settings/thresholds", json={"blur_threshold": 75.0})
             r_undo_conflict = await env.client.post(f"{API}/chats/{chat_id}/actions/{a0['id']}/undo")
             assert r_undo_conflict.status_code == 409
-            assert "changed in Settings" in r_undo_conflict.json()["detail"]
+            assert "changed since this action ran" in r_undo_conflict.json()["detail"]
+            assert "Settings" not in r_undo_conflict.json()["detail"]
             assert (await _get_action(env, chat_id, a0["id"]))["status"] == "done"
             assert (await _get_thresholds(env))["blur_threshold"] == 75.0
 
@@ -420,5 +422,145 @@ def test_set_threshold_zero_flagged_already_set_drift_and_manual_undo_guard(fake
             )
             assert sorted([r1.status_code, r2.status_code]) == [200, 409]
             assert (await _get_thresholds(env))["watermark_threshold"] == 0.75
+
+    run(go())
+
+
+def test_format_threshold_value_preserves_precision_without_scientific_notation():
+    assert format_threshold_value(0.0) == "0"
+    assert format_threshold_value(-0.0) == "0"
+    assert format_threshold_value(100) == "100"
+    assert format_threshold_value(100.0) == "100"
+    assert format_threshold_value(150) == "150"
+    assert format_threshold_value(150.0) == "150"
+    assert format_threshold_value(1234.567) == "1234.567"
+    assert format_threshold_value(12345.0) == "12345"
+    assert format_threshold_value(1_000_000.0) == "1000000"
+    assert format_threshold_value(0.00001) == "0.00001"
+    assert format_threshold_value(0.6) == "0.6"
+    assert format_threshold_value(0.750) == "0.75"
+
+
+def test_set_threshold_precision_context_and_two_card_undo(fake_llm, tmp_path):
+    async def go():
+        async with api_env(tmp_path) as env:
+            ds, _prov, chat_id = await _setup(env, billed=False)
+            await _upload(env, ds["id"], ["a.png"])
+
+            # High-precision value (7 digits) is not rounded to 6 digits during parse or refusal.
+            await env.client.patch(f"{API}/settings/thresholds", json={"blur_threshold": 1234.567})
+            msg_same = await _send_reply(
+                env, fake_llm, chat_id,
+                "Keep.\n\n```crucible-actions\nset_threshold blur 1234.567\n```",
+            )
+            a_same = msg_same["actions"][0]
+            prev_same = await _get_preview(env, chat_id, a_same["id"])
+            assert prev_same["title"] == "Set blur threshold to 1234.567"
+            assert prev_same["refusals"] == ["Blur threshold is already 1234.567."]
+            assert "from 1234.567 to 1234.567" in prev_same["detail"]["notes"][1]
+
+            # Confirm 1234.567 -> 12345 and verify exact numbers in context and past actions.
+            msg_up = await _send_reply(
+                env, fake_llm, chat_id,
+                "Raise.\n\n```crucible-actions\nset_threshold blur 12345\n```",
+            )
+            a_up = msg_up["actions"][0]
+            prev_up = await _get_preview(env, chat_id, a_up["id"])
+            await _do_confirm(env, chat_id, a_up["id"], prev_up)
+            assert (await _get_thresholds(env))["blur_threshold"] == 12345.0
+
+            ctx1 = (await env.client.post(f"{API}/chats/{chat_id}/preview-context", json={"draft": "next"})).json()
+            sys1 = ctx1["messages"][0]["content"]
+            assert "Quality thresholds: blur < 12345," in sys1
+            assert "set_threshold blur_threshold=12345 (all datasets): done; 1234.567 -> 12345." in sys1
+
+            # Undo restores 1234.567 and records exact restored value in context.
+            r_undo = await env.client.post(f"{API}/chats/{chat_id}/actions/{a_up['id']}/undo")
+            assert r_undo.status_code == 200, r_undo.text
+            assert (await _get_thresholds(env))["blur_threshold"] == 1234.567
+            ctx2 = (await env.client.post(f"{API}/chats/{chat_id}/preview-context", json={"draft": "next"})).json()
+            assert "restored to 1234.567." in ctx2["messages"][0]["content"]
+
+            # Two confirmed cards on the same threshold: undoing the first gives a neutral 409.
+            m1 = await _send_reply(env, fake_llm, chat_id, "A.\n\n```crucible-actions\nset_threshold blur 200\n```")
+            c1 = m1["actions"][0]
+            await _do_confirm(env, chat_id, c1["id"], await _get_preview(env, chat_id, c1["id"]))
+            m2 = await _send_reply(env, fake_llm, chat_id, "B.\n\n```crucible-actions\nset_threshold blur 300\n```")
+            c2 = m2["actions"][0]
+            await _do_confirm(env, chat_id, c2["id"], await _get_preview(env, chat_id, c2["id"]))
+
+            r_first = await env.client.post(f"{API}/chats/{chat_id}/actions/{c1['id']}/undo")
+            assert r_first.status_code == 409
+            assert "Blur threshold was changed since this action ran (now 300, expected 200)" in r_first.json()["detail"]
+            assert "Settings" not in r_first.json()["detail"]
+
+    run(go())
+
+
+def test_set_threshold_zero_eligible_notes_for_unscored_stale_and_legacy_watermark(fake_llm, tmp_path):
+    async def go():
+        async with api_env(tmp_path) as env:
+            ds, _prov, chat_id = await _setup(env, billed=False)
+            ds_id = ds["id"]
+            await _upload(env, ds_id, ["a.png", "b.png"])
+            imgs = await _images(env, ds_id)
+
+            # 1. Truly unscored dataset keeps the "No eligible scored images in this dataset yet" note.
+            m0 = await _send_reply(env, fake_llm, chat_id, "Blur.\n\n```crucible-actions\nset_threshold blur 150\n```")
+            p0 = await _get_preview(env, chat_id, m0["actions"][0]["id"])
+            assert p0["detail"]["eligible_count"] == 0
+            notes0 = "\n".join(p0["detail"]["notes"])
+            assert "No eligible scored images in this dataset yet; the new threshold will apply on the next scoring run." in notes0
+            assert "Existing flags stay as they are until you re-score." in notes0
+
+            # 2. All scored images have scores_stale=True (eligible == 0, stale == 2, none flagged).
+            await _set_image_fields(
+                env, imgs["a.png"].id,
+                blur_score=80.0, quality_flags={"is_blurry": False},
+                flag_thresholds={"blur_threshold": 100.0}, scores_stale=True,
+            )
+            await _set_image_fields(
+                env, imgs["b.png"].id,
+                blur_score=90.0, quality_flags={"is_blurry": False},
+                flag_thresholds={"blur_threshold": 100.0}, scores_stale=True,
+            )
+            m1 = await _send_reply(env, fake_llm, chat_id, "Blur.\n\n```crucible-actions\nset_threshold blur 160\n```")
+            a1 = m1["actions"][0]
+            p1 = await _get_preview(env, chat_id, a1["id"])
+            assert p1["detail"]["eligible_count"] == 0
+            assert p1["detail"]["skipped_stale_count"] == 2
+            notes1 = "\n".join(p1["detail"]["notes"])
+            assert "No eligible scored images in this dataset yet" not in notes1
+            assert "No stored scores in this dataset can be re-flagged right now" in notes1
+            assert "2 images with stale scores would be skipped until re-scored." in notes1
+            done1 = await _do_confirm(env, chat_id, a1["id"], p1)
+            assert done1["result"]["eligible_count"] == 0
+
+            # 3. Watermark with one pre-Step-15 flagged image (no flag_thresholds) and one stale flagged image.
+            await _set_image_fields(
+                env, imgs["a.png"].id,
+                watermark_score=0.7, quality_flags={"has_watermark": True},
+                flag_thresholds=None, scores_stale=False,
+            )
+            await _set_image_fields(
+                env, imgs["b.png"].id,
+                watermark_score=0.65, quality_flags={"has_watermark": True},
+                flag_thresholds={"watermark_threshold": 0.6}, scores_stale=True,
+            )
+            m2 = await _send_reply(
+                env, fake_llm, chat_id,
+                "Watermark.\n\n```crucible-actions\nset_threshold watermark 0.9\n```",
+            )
+            a2 = m2["actions"][0]
+            p2 = await _get_preview(env, chat_id, a2["id"])
+            assert p2["detail"]["eligible_count"] == 0
+            assert p2["detail"]["before_outside_rejects"] == 2
+            assert p2["detail"]["skipped_stale_count"] == 1
+            notes2 = "\n".join(p2["detail"]["notes"])
+            assert "No eligible scored images in this dataset yet" not in notes2
+            assert "2 images outside rejects/ are currently flagged, but no stored scores can be re-flagged here" in notes2
+            assert "1 image with stale scores would be skipped until re-scored." in notes2
+            done2 = await _do_confirm(env, chat_id, a2["id"], p2)
+            assert done2["result"]["eligible_count"] == 0
 
     run(go())

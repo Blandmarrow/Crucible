@@ -84,7 +84,7 @@ Confirm and Undo invalidate directly by `ActionOut.invalidates`: `"labels"` call
 **Content-group and threshold card follow-up buttons**: for `update_content_groups` (`pending`, `done`,
 `partial`, or `undone`), `ActionCard` renders **Edit groups…**
 (`data-testid="action-edit-content-groups"`), opening `ContentGroupsModal` on the Custom
-tab via `onEditContentGroups` from `ChatPage`. For a finished (`done`) `set_threshold` card,
+tab via `onEditContentGroups` from `ChatPage`. For a finished (`done`) `set_threshold` card with `eligible_count > 0`,
 `ActionCard` renders **Re-flag this dataset…** (`data-testid="action-reflag-threshold"`),
 opening Step 15's `ReflagModal` pre-scoped to that check via `onReflagCheck` from `ChatPage`
 (`ReflagModal` also invalidates `["chat-preview"]` and `["chat-action-preview"]` on inline

@@ -71,7 +71,10 @@ editable in the gallery and tracks later changes):
   deduplicate keeping each image's best overall rank—reporting `"top N from each …"` and
   emitting an explicit note whenever overlapping memberships put any group over the slice
   cap. Images without a video, label, or active content group are left out and counted
-  (top-level `""` is its own folder).
+  (top-level `""` is its own folder). There is deliberately no `"per shot"` cap: on the
+  measured 9,154-frame video dataset, every extracted frame was the only one from its shot,
+  so a per-shot limit did nothing; capping works per near-duplicate group, folder, or video
+  instead.
 - **Privacy and persistence:** every input filter passes `_load_stored_filter`;
   `per="folder"`/`"video"` require `file_names`, `per="label"` requires `tags`, and
   `per="content_group"` requires only `numbers` (no group names emitted). Non-empty results
@@ -125,7 +128,9 @@ Step 7: a read-only, pure-NumPy CPU tool over stored CLIP image vectors
 on torch-free installs. Why CLIP across the whole video rather than neighbours or pHash
 alone: on 9,154 real frames already scanned by the 8-bit pHash check, CLIP ≥ 0.96 found
 507 pairs across 369 groups (451 extras), of which only 171 had pHash distance ≤ 14 and
-104 were more than 5 frames apart.
+104 were more than 5 frames apart. DINO vectors were deferred until measured rather than
+rejected ([decision 25](../decisions/25-analyst-tool-limits-and-near-duplicates.md) item 4
+still mentions DINO, while the shipped tool compares CLIP vectors).
 
 - **Arguments (`FindNearDuplicatesArgs`, `allow_inf_nan=False`):** optional `filter_number`
   (`[[filter:N]]` checked by `_load_stored_filter`), `similarity_min` (`0.50`–`1.0`,

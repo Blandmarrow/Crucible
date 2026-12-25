@@ -271,16 +271,18 @@ class ChatAction(Base):
     # Order within the reply's block.
     seq: Mapped[int] = mapped_column(Integer, nullable=False)
     action: Mapped[str] = mapped_column(String(32), nullable=False)
-    # What the action acts on (follow-up batch D): a finding (`finding_id`), a filter the
-    # chat numbered (`scope_refs={"filter": n}`) or images it numbered
-    # (`scope_refs={"images": [n, ...]}`), named by numbers so the model still writes no
-    # path or id. `finding_id` is NULL for the other two.
+    # What the action acts on: a finding (`finding_id`), a filter the chat numbered
+    # (`scope_refs={"filter": n}`), images it numbered (`scope_refs={"images": [n, ...]}`),
+    # every image (`all`), custom content groups (`content_groups`, `scope_refs={"ops": [...]}`),
+    # or a global quality flag threshold (`threshold`, `scope_refs={"setting_key", "value"}`).
+    # `finding_id` is NULL for every non-finding scope.
     scope_kind: Mapped[str] = mapped_column(String(16), nullable=False, default="finding", server_default="finding")
     finding_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     scope_refs: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
-    # The action's quoted arguments from the reply, cleaned: a label action's label name
-    # in `arg`; a caption edit's text to find and its replacement (`""` deletes), or the
-    # tag to merge and the tag to keep, in `arg` and `arg2` (batch E).
+    # The action's arguments from the reply, cleaned: a label action's label name, a folder
+    # path, or `set_threshold`'s setting key in `arg`; a caption edit's text to find and
+    # replacement (`""` deletes), the tag to merge and tag to keep, or `set_threshold`'s
+    # formatted value in `arg2`.
     arg: Mapped[str | None] = mapped_column(String(64), nullable=True)
     arg2: Mapped[str | None] = mapped_column(String(64), nullable=True)
     count_at_proposal: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
@@ -354,8 +356,10 @@ class ChatActionChange(Base):
     # caption text, `after_hash` the `caption_hash` of the text written),
     # `content_groups` (`before` is JSON of the prior custom config and grouping state,
     # `after_hash` the saved `config_fingerprint`), `subfolder` (`before` is the old
-    # subfolder, `after_hash` the target subfolder path — not a hash), or `gate_flags`
-    # (`before` is JSON of the cleared `gate_rejected` and `gate_reasons` flags).
+    # subfolder, `after_hash` the target subfolder path — not a hash), `gate_flags`
+    # (`before` is JSON of the cleared `gate_rejected` and `gate_reasons` flags), or
+    # `threshold` (`before` is JSON `{"setting_key", "value"}` of the prior threshold,
+    # `after_hash` the formatted new value — not a hash).
     kind: Mapped[str] = mapped_column(String(16), nullable=False)
     image_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     label_id: Mapped[str | None] = mapped_column(String(36), nullable=True)

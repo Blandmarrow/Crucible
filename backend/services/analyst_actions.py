@@ -145,7 +145,7 @@ class Scope:
 
     Built from a row without resolving (`from_row`) it names itself for a title; only a
     resolved one carries the finding, the spec or the image ids."""
-    kind: str  # finding | filter | images | all | content_groups
+    kind: str  # finding | filter | images | all | content_groups | threshold
     finding_id: str | None = None
     refs: dict | None = None
     arg: str | None = None
@@ -237,7 +237,7 @@ class Action:
       an example scope; `fold_args`: whether two lines whose arguments differ only in
       case are one card (label names match whatever their case; caption text does not).
     - `invalidates`: what the card refreshes after Confirm and Undo with no job
-      ("labels", "captions", "subfolders", or "content_groups"); "captions" and
+      ("labels", "captions", "subfolders", "content_groups", or "thresholds"); "captions" and
       "subfolders" also refresh the dataset's stats (`refresh_stats`) after the commit.
     """
     name: str
@@ -2097,10 +2097,9 @@ _THRESHOLD_HEAD_RE = re.compile(r"^set[ _-]+threshold\b", re.IGNORECASE | re.ASC
 
 
 def _format_threshold_val(val: float) -> str:
-    v = float(val)
-    if v == 0.0:
-        return "0"
-    return f"{v:g}"
+    from backend.services.threshold_service import format_threshold_value
+
+    return format_threshold_value(val)
 
 
 def _parse_threshold_spec(raw_key: str, raw_val: str) -> tuple[str | None, float | None, str]:
@@ -2247,19 +2246,44 @@ async def _threshold_detail(db: AsyncSession, dataset_id: str, s: Scope) -> dict
                 f"Counts match Health (excluding {REJECTS_FOLDER}/); flagged images inside "
                 f"{REJECTS_FOLDER}/ are updated too if you re-flag."
             )
-        if stale > 0:
+    elif stale > 0 or before_all > 0:
+        if before_all > 0:
+            if before_out == before_all:
+                flagged_part = f"{before_out:,} {'image' if before_out == 1 else 'images'} outside {REJECTS_FOLDER}/"
+                verb = "is" if before_out == 1 else "are"
+            else:
+                flagged_part = (
+                    f"{before_all:,} {'image' if before_all == 1 else 'images'} "
+                    f"({before_out:,} outside {REJECTS_FOLDER}/)"
+                )
+                verb = "is" if before_all == 1 else "are"
             notes.append(
-                f"{stale:,} {'image' if stale == 1 else 'images'} with stale scores would be "
-                "skipped until re-scored."
+                f"In this dataset: {flagged_part} {verb} currently flagged, but no stored scores can be "
+                "re-flagged here — re-score this dataset to apply the new threshold."
+            )
+        else:
+            notes.append(
+                "No stored scores in this dataset can be re-flagged right now — re-score this dataset "
+                "to apply the new threshold."
             )
     else:
         notes.append(
             "No eligible scored images in this dataset yet; the new threshold will apply on the next scoring run."
         )
-    notes.append(
-        "Saving updates the threshold only. Existing flags stay as they are until you re-flag "
-        "this dataset (from this card or Health) or re-score."
-    )
+    if stale > 0:
+        notes.append(
+            f"{stale:,} {'image' if stale == 1 else 'images'} with stale scores would be "
+            "skipped until re-scored."
+        )
+    if eligible > 0:
+        notes.append(
+            "Saving updates the threshold only. Existing flags stay as they are until you re-flag "
+            "this dataset (from this card or Health) or re-score."
+        )
+    else:
+        notes.append(
+            "Saving updates the threshold only. Existing flags stay as they are until you re-score."
+        )
     return {
         "setting_key": rule.setting_key,
         "check": rule.check,
@@ -2337,7 +2361,7 @@ async def _threshold_execute(
 
 async def _threshold_undo(db: AsyncSession, chat: Chat, a: ChatAction) -> dict:
     """Restore the previous threshold value recorded in `chat_action_changes`, refusing
-    with 409 if the user manually edited that threshold in Settings since Confirm."""
+    with 409 if that threshold has changed since Confirm."""
     from backend.models.threshold_settings import ThresholdSettings
     from backend.services.reflag_service import RULE_BY_SETTING, THRESHOLD_EPS
     from backend.services.threshold_service import DEFAULTS
@@ -2364,7 +2388,7 @@ async def _threshold_undo(db: AsyncSession, chat: Chat, a: ChatAction) -> dict:
     if abs(live - after_val) > THRESHOLD_EPS:
         raise HTTPException(
             409,
-            f"{rule.label} threshold was changed in Settings since this action ran "
+            f"{rule.label} threshold was changed since this action ran "
             f"(now {_format_threshold_val(live)}, expected {_format_threshold_val(after_val)}); "
             "Undo will not overwrite it.",
         )

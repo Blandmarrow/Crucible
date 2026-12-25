@@ -138,13 +138,13 @@ export interface Action {
   scope_kind: "finding" | "filter" | "images" | "all" | "content_groups" | "threshold";
   finding_id: string | null;
   scope_refs: { filter?: number; images?: number[]; ops?: Record<string, unknown>[]; prompt?: string; style?: string; setting_key?: string; value?: number } | null;
-  /** A label action's label name, a folder path (`""` for root), or a caption edit's text to find / tag to merge. */
+  /** A label action's label name, a folder path (`""` for root), `set_threshold`'s setting key, or a caption edit's text to find / tag to merge. */
   arg: string | null;
-  /** A caption edit's replacement (`""` deletes), or the tag to keep (batch E). */
+  /** A caption edit's replacement (`""` deletes), the tag to keep (batch E), or `set_threshold`'s formatted value. */
   arg2: string | null;
   /** Done (or partial with saved changes), by an action with its own Undo. */
   undoable: boolean;
-  /** False for an action that changes no image (look_for, update_content_groups). */
+  /** False for an action that changes no image (look_for, update_content_groups, set_threshold). */
   changes_images: boolean;
   /** What the card refreshes after an action with no job runs or is undone. */
   invalidates: "labels" | "captions" | "subfolders" | "content_groups" | "thresholds" | null;
@@ -201,7 +201,7 @@ export interface ActionPreview {
   scope_words: string | null;
   /** The action has its own Undo on the card, and takes no snapshot. */
   undo: boolean;
-  /** False for an action that changes no image (look_for, update_content_groups), and so takes no snapshot. */
+  /** False for an action that changes no image (look_for, update_content_groups, set_threshold), and so takes no snapshot. */
   changes_images: boolean;
   /** An action that asks about the snapshot (an in-place upscale with the setting off):
    *  the choice it depends on, and per value the plans Confirm may send; two means both

@@ -69,9 +69,11 @@ captions once captions are turned off ([chat-history.md](chat-history.md) § His
 ## The registry
 
 Tool schemas travel with every request that offers tools, so holding the tool count down
-matters: with every category on, all 13 tool schemas come to ~21.6k characters (~5,400
-tokens), with the nested `ToolFilter` schema (~7,000 characters) sent once (on
-`count_images`, after Decision 25 Step 8 dropped `sample_captions`'s inline `filter`).
+matters: with every category on, all 14 tool schemas come to 24,131 characters as compact
+JSON (25,272 with default spacing; ~6,000 tokens) when the model has vision, or 13 tools
+and 22,022 characters (23,062 with default spacing) without vision, with the nested
+`ToolFilter` schema (~7,000 characters) sent once (on `count_images`, after Decision 25
+Step 8 dropped `sample_captions`'s inline `filter`).
 
 Each `Tool` in `TOOLS` has:
 

@@ -228,7 +228,8 @@ function ActionCard({ chatId, datasetId, action: a, onShowImages, onEditContentG
           <button className="btn sm ghost" aria-describedby={titleId} disabled={busy} onClick={() => act.mutate("undo")}>Undo</button>
         )}
         {a.action === "set_threshold" && a.status === "done" && onReflagCheck
-          && typeof a.result?.check === "string" && REFLAG_CHECK_KEYS.has(a.result.check as ReflagCheckKey) && (
+          && typeof a.result?.check === "string" && REFLAG_CHECK_KEYS.has(a.result.check as ReflagCheckKey)
+          && (typeof a.result?.eligible_count !== "number" || a.result.eligible_count > 0) && (
           <button
             className="btn sm ghost"
             aria-describedby={titleId}

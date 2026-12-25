@@ -82,6 +82,9 @@ notes parser is:
   quotes, up to 64 characters with no quote inside: `add_label "needs review" filter:3`.
   A second may follow it (batch E), and may be empty: `replace_text "cat" "" all`. It
   starts with a quote, so it never puts a second run of spaces beside the first's.
+  Between two numbers the separator is a comma or a space and **never nothing**: with an
+  optional separator, `\d{1,6}` twice in a row can split one run of digits every way, and
+  101 numbers took minutes to refuse before the test caught it.
 - **`all`** (batch E, ruling 6), every image in the dataset, tried before the bare finding
   id so it never reads as one. It always resolves, to the empty filter, so it needs no
   tool: a model without tools can name it.
@@ -92,9 +95,6 @@ notes parser is:
   optional quotes), storing `scope_kind="threshold"` with `scope_refs={"setting_key", "value"}`.
   `duplicate_threshold` is dropped with a privacy-safe hint to change it in Settings and
   re-run Technical scoring.
-  Between two numbers the separator is a comma or a space and **never nothing**: with an
-  optional separator, `\d{1,6}` twice in a row can split one run of digits every way, and
-  101 numbers took minutes to refuse before the test caught it.
 - **Linear in the line's length.** The reply is a model's text, so it is not trusted, and
   stdlib `re` holds the GIL. `_line_re` and `_bare_re` never put two patterns that both
   match spaces side by side: `\s*(?::\s*|\s+)` tried a run of spaces at every split, and

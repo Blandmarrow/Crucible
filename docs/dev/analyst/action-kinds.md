@@ -1,7 +1,8 @@
 # Action kinds
 
 **Status: living.** What the LLM-provider caption/check actions (`caption_uncaptioned`,
-`recaption`, `check_captions`) and label actions (`add_label`, `remove_label`) do, plus pointers to
+`recaption`, `check_captions`), the global threshold action (`set_threshold`), and label
+actions (`add_label`, `remove_label`) do, plus pointers to
 `look_for` ([look-for.md](look-for.md)) and `update_content_groups`
 ([content-group-actions.md](content-group-actions.md)): the scopes and findings each takes,
 its choices, its refusals and warnings, what `execute` calls, and how its status follows the
@@ -206,10 +207,14 @@ without tools).
 - **Exact before/after preview and shared-threshold warning.** `_threshold_preview_data`
   caches one pinned `preview_reflag` scan on `Scope.cache` for the request. `count` is
   `after_outside_rejects` (matching Health's finding count); `n == 0` is valid (not stale)
-  and `SELECT_ALL_ID_CAP` does not apply. `detail.notes` always state that quality thresholds
-  are shared by every dataset in Crucible, show the live → proposed value and exact
-  before/after counts outside `rejects/` (noting rejects parity and `scores_stale` skips when
-  present), and clarify that existing flags stay unchanged until re-flagged or re-scored.
+  and `SELECT_ALL_ID_CAP` does not apply. Threshold numbers format through
+  `threshold_service.format_threshold_value` (exact decimal digits, no scientific notation).
+  `detail.notes` always state that quality thresholds are shared by every dataset in
+  Crucible, show the live → proposed value and exact before/after counts outside `rejects/`
+  (noting rejects parity and `scores_stale` skips whether or not any image is eligible),
+  explain when `eligible == 0` but stale or flagged images exist (such as pre-Step-15 or
+  detection-sourced watermarks) that stored scores cannot be re-flagged and need re-scoring,
+  and clarify that existing flags stay unchanged until re-flagged or re-scored.
   Proposing the live value produces a refusal leaving the card pending; `duplicate_threshold`
   is dropped at parse time with a privacy-safe hint to change it in Settings and re-run
   Technical scoring.
@@ -218,9 +223,9 @@ without tools).
   `current_threshold` and counts in `detail` (409 on drift), updates `ThresholdSettings` row
   1 (creating it from `DEFAULTS` if missing), and records one `ChatActionChange(kind="threshold")`
   row without touching `Image.quality_flags`. `_threshold_undo` restores the prior value only
-  while the live setting still matches what Confirm wrote (409 if manually edited in Settings
-  since). Finished `done` cards also render **Re-flag this dataset…** opening Step 15's
-  `ReflagModal` pre-scoped to `[rule.check]`.
+  while the live setting still matches what Confirm wrote (409 if changed since, whether via
+  Settings or another card). Finished `done` cards also render **Re-flag this dataset…**
+  when `eligible_count > 0`, opening Step 15's `ReflagModal` pre-scoped to `[rule.check]`.
 
 ## `add_label` and `remove_label`
 
@@ -313,10 +318,12 @@ undoes it.
 
 `backend/tests/test_chat_threshold_action.py` covers Decision 25 Step 16 (`set_threshold`):
 linear-time parsing (aliases, separators, quotes, dedup, `duplicate_threshold`/unknown/range
-drops, 40k-space hostility), `numbers`-only privacy gating and `_past_actions_section`,
-preview parity with `reflag_service.preview_reflag` (`rejects/`, `scores_stale=True`),
+drops, 40k-space hostility), exact non-scientific threshold formatting (`format_threshold_value`,
+preview refusals, and context/past-actions lines), `numbers`-only privacy gating and
+`_past_actions_section`, preview parity with `reflag_service.preview_reflag` (`rejects/`,
+`scores_stale=True`, plus zero-eligible stale/pre-Step-15-watermark/unscored notes),
 zero-flagged (`n == 0`) confirms, already-at-value refusals, threshold/count drift and
 concurrent double-confirm 409s, inline execution with `versioning_mode="off"`, and Undo
-(including manual-Settings-edit 409 refusal). The e2e journey
+(including changed-since 409 refusals from Settings or a second card). The e2e journey
 `frontend/e2e/chat-threshold-action.spec.ts` drives `[[fake:threshold-action]]` through
 preview, Confirm, **Re-flag this dataset…** (`ReflagModal`), and Undo.

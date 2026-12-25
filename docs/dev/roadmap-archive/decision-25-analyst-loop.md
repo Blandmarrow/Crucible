@@ -12,7 +12,7 @@ scores, faster custom content groups, and confirmed threshold suggestions. The t
 ## Build record (Steps 0–16)
 
 - **Step 0 — Plan merged & doc splits** (2026-12-22, `3cb24e7a` & `docs/analyst-step-0-splits`):
-  merged the 19-step plan and split `sending.md`, `trial-runs.md`, and `actions.md`.
+  merged the 17-step plan (Steps 4b and 15b were added later) and split `sending.md`, `trial-runs.md`, and `actions.md`.
 - **Step 1 — Trial conversations & "before" baseline** (2026-12-22, PR #291): added 5
   lazily seeded multi-step conversations (`go-on`, `near-dupes-video`, `build-a-set`,
   `look-for-combine`, `ordered-browse`), `ReplyMetrics`, and `--probe-wrapup`; proved
@@ -73,7 +73,7 @@ scores, faster custom content groups, and confirmed threshold suggestions. The t
 - **Step 14 — Ordered browsing** (2026-12-24, PR #305): `video_order` in
   `_apply_image_ordering`, `sort_by`/`sort_order` on `view_images`, cap-aware `list_images`,
   and 2/2 pass on `ordered-browse` (`docs/dev/analyst/tool-catalog.md`, `trial-runs.md`).
-- **Step 15 — Re-flag from stored scores** (2026-12-24, PR #306): migration `e1a9c5b3d7f2`
+- **Step 15 — Re-flag from stored scores** (2026-12-25, PR #306): migration `e1a9c5b3d7f2`
   (`Image.flag_thresholds`, mirrored on `VersionImageState`), `reflag_service.py`, Health
   out-of-date banner and `ReflagModal` with user-toggleable snapshots (`docs/dev/quality/scoring.md`).
 - **Step 15b — Faster custom content groups** (2026-12-25, PR #307): `meta`-device CLIP

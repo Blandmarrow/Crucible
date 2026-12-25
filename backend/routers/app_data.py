@@ -1,30 +1,24 @@
 """User-written data shared by every browser that opens this install: caption prompt
-presets, prompt-generation presets, declared empty categories and the captioning workflow, plus the one-time
-import of what each browser held before this data moved here.
+presets, prompt-generation presets, declared empty categories, the captioning workflow,
+the Runs page form and the gallery selection bar.
 
 See docs/dev/app-stored-data.md.
 """
-import asyncio
 import json
-from typing import Any
 
 import sqlalchemy as sa
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import ValidationError
 from sqlalchemy import select, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.database import get_db
 from backend.models.app_data import CaptionPromptPreset, DeclaredCategory, PromptGenPreset
-from backend.models.comfy import ComfyPlan
 from backend.models.threshold_settings import ThresholdSettings
 from backend.schemas.app_data import (
     CaptioningWorkflowPut,
     CategoryCreate,
     CategoryRename,
-    ComfyGenSettings,
-    LegacyImportRequest,
     PresetCreate,
     PromptGenPresetCreate,
     SelectionBarPut,
@@ -34,8 +28,6 @@ from backend.services.threshold_service import DEFAULTS
 router = APIRouter(prefix="/app-data", tags=["app-data"])
 
 MAX_WORKFLOW_BYTES = 1_000_000
-
-_import_lock = asyncio.Lock()
 
 
 def _preset_out(preset: CaptionPromptPreset) -> dict:
@@ -260,116 +252,3 @@ async def delete_selection_bar(db: AsyncSession = Depends(get_db)):
     await db.execute(update(ThresholdSettings).where(ThresholdSettings.id == 1).values(selection_bar=sa.null()))
     await db.commit()
     return {"value": None}
-
-
-# ── One-time import from browser storage ──────────────────────────────────────
-# Re-running an import changes nothing, which is what makes a crash before the browser
-# records its marker safe.
-
-async def _import_presets(db: AsyncSession, entries: list[Any]) -> dict:
-    rows = await db.execute(
-        select(
-            CaptionPromptPreset.name,
-            CaptionPromptPreset.model,
-            CaptionPromptPreset.style,
-            CaptionPromptPreset.prompt,
-        )
-    )
-    seen = {tuple(row) for row in rows.all()}
-    created = skipped = 0
-    rejected: list[int] = []
-    for index, entry in enumerate(entries):
-        try:
-            preset = PresetCreate.model_validate(entry)
-        except ValidationError:
-            rejected.append(index)
-            continue
-        key = (preset.name, preset.model, preset.style, preset.prompt)
-        if key in seen:
-            skipped += 1
-            continue
-        seen.add(key)
-        db.add(CaptionPromptPreset(**preset.model_dump()))
-        created += 1
-    return {"created": created, "skipped": skipped, "rejected": rejected}
-
-
-async def _import_categories(db: AsyncSession, entries: list[Any]) -> dict:
-    created = 0
-    rejected: list[int] = []
-    for index, entry in enumerate(entries):
-        try:
-            category = CategoryCreate(name=entry)
-        except ValidationError:
-            rejected.append(index)
-            continue
-        created += await _insert_category(db, category.name)
-    return {"created": created, "rejected": rejected}
-
-
-async def _import_workflow(db: AsyncSession, value: Any) -> str:
-    if not isinstance(value, dict) or not _workflow_fits(value):
-        return "rejected"
-    await _ensure_settings_row(db)
-    result = await db.execute(
-        update(ThresholdSettings)
-        .where(ThresholdSettings.id == 1, ThresholdSettings.captioning_workflow.is_(sa.null()))
-        .values(captioning_workflow=value)
-    )
-    if result.rowcount:
-        return "stored"
-    current = (
-        await db.execute(select(ThresholdSettings.captioning_workflow).where(ThresholdSettings.id == 1))
-    ).scalar_one()
-    return "same" if current == value else "conflict"
-
-
-async def _import_comfy_settings(db: AsyncSession, entries: dict[str, Any]) -> dict[str, str]:
-    known = set(
-        (await db.execute(select(ComfyPlan.id).where(ComfyPlan.id.in_(entries)))).scalars().all()
-    )
-    report: dict[str, str] = {}
-    for plan_id, entry in entries.items():
-        if plan_id not in known:
-            report[plan_id] = "discarded"
-            continue
-        try:
-            value = ComfyGenSettings.model_validate(entry).model_dump()
-        except ValidationError:
-            report[plan_id] = "rejected"
-            continue
-        result = await db.execute(
-            update(ComfyPlan)
-            .where(ComfyPlan.id == plan_id, ComfyPlan.gen_settings.is_(sa.null()))
-            # Pinned to itself to suppress `onupdate`: see put_gen_settings in routers/comfy.py.
-            .values(gen_settings=value, updated_at=ComfyPlan.updated_at)
-        )
-        if result.rowcount:
-            report[plan_id] = "stored"
-            continue
-        current = (
-            await db.execute(select(ComfyPlan.gen_settings).where(ComfyPlan.id == plan_id))
-        ).scalar_one()
-        report[plan_id] = "same" if current == value else "conflict"
-    return report
-
-
-@router.post("/legacy-import")
-async def legacy_import(body: LegacyImportRequest, db: AsyncSession = Depends(get_db)):
-    """One transaction: the browser records a section as done only after this commits,
-    so a section is either fully here or retried on its next load.
-
-    Serialized because presets have no unique constraint to fall back on: two tabs
-    loading together would each read "no match" and insert the same preset."""
-    report: dict[str, Any] = {}
-    async with _import_lock:
-        if body.presets is not None:
-            report["presets"] = await _import_presets(db, body.presets)
-        if body.categories is not None:
-            report["categories"] = await _import_categories(db, body.categories)
-        if body.captioning_workflow is not None:
-            report["captioning_workflow"] = await _import_workflow(db, body.captioning_workflow)
-        if body.comfy_gen_settings is not None:
-            report["comfy_gen_settings"] = await _import_comfy_settings(db, body.comfy_gen_settings)
-        await db.commit()
-    return report

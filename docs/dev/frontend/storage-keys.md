@@ -1,10 +1,10 @@
 # Frontend storage keys
 
-This file is the registry of every statically named `localStorage`/`sessionStorage` key the frontend uses, declared in `frontend/src/constants/storage.ts`: one table row per key (its storage, value shape, owner and why it is browser-side), the six documented component-local exceptions, `getGalleryPageSize()` and the rule for adding a key. The `loadPersisted`/`useDebouncedPersist` helpers, the three persistence shapes and the workflow/filters page-state pattern are in `docs/dev/persistence.md`. The other shared `constants/` modules are in `docs/dev/frontend/constants.md`, the stores that read these keys are in `docs/dev/frontend/core.md`, and user-written data that follows the install rather than the browser is in `docs/dev/app-stored-data.md`.
+This file is the registry of every statically named `localStorage`/`sessionStorage` key the frontend uses, declared in `frontend/src/constants/storage.ts`: one table row per key (its storage, value shape, owner and why it is browser-side), the five documented component-local exceptions, `getGalleryPageSize()` and the rule for adding a key. The `loadPersisted`/`useDebouncedPersist` helpers, the three persistence shapes and the workflow/filters page-state pattern are in `docs/dev/persistence.md`. The other shared `constants/` modules are in `docs/dev/frontend/constants.md`, the stores that read these keys are in `docs/dev/frontend/core.md`, and user-written data that follows the install rather than the browser is in `docs/dev/app-stored-data.md`.
 
 ## `constants/storage.ts` — the key registry
 
-Every *statically named* storage key is declared here rather than inline in a component. One row per key; the six documented exceptions are listed below the table.
+Every *statically named* storage key is declared here rather than inline in a component. One row per key; the five documented exceptions are listed below the table.
 
 | Key | Storage & value | Read / written by | Notes |
 |---|---|---|---|
@@ -27,7 +27,6 @@ Every *statically named* storage key is declared here rather than inline in a co
 | `GALLERY_STYLE_METER_KEY` | `localStorage`, `"true" \| "false"`, **on** by default | Also owned by `uiPrefsStore` (`getGalleryStyleMeter()`), never read directly by a component | Per-card style-match percentile meter. On by default, so the getter reads `!== "false"` and not `=== "true"` — the absent key must mean on, the `CAPTION_DEFAULT_STRIP_REFS_KEY` precedent. It also gates `useStyleDistribution`'s `enabled`, so switching it off stops the request, not just the render |
 | `LABEL_HOTKEYS_KEY` | `localStorage`, `"true" \| "false"`, **on** by default | Also owned by `uiPrefsStore` (`getLabelHotkeysEnabled()`), never read directly by a component | Whether single-key label hotkeys are live in the image detail view. On by default, so the getter reads `!== "false"` — the `GALLERY_STYLE_METER_KEY` precedent. In the store rather than read at render time so toggling it in Settings reaches an already-mounted detail pane in split view. See `docs/dev/labels/ui.md` § Hotkeys |
 | `SYNONYMS_ENABLED_KEY` | `localStorage`, `"true" \| "false"`, **off** by default | Also owned by `uiPrefsStore` (`getSynonymsEnabled()`), never read directly by a component | Whether selecting a word in the caption editor opens the synonym card (#52). Off by default because turning it on downloads the dictionary. In the store so a detail pane already open in split view follows Settings. The dictionary itself is server-wide; see `docs/dev/captioning/dictionary.md` |
-| `DECLARED_CATEGORIES_KEY` | `localStorage`, `string[]` | `utils/legacyImport.ts`, once | Where empty category names lived before they moved to the server (`docs/dev/app-stored-data.md`). This build never writes it |
 | `GALLERY_DEFAULT_SORT_KEY` | `localStorage`, sort index | Read at `GalleryPage` init time via `getGalleryDefaultSort()` | Gallery default |
 | `GALLERY_DEFAULT_CAPTION_KEY` | `localStorage`, `"all" \| "captioned" \| "uncaptioned"` | Read at `GalleryPage` init time via `getGalleryDefaultCaptionFilter()` | Gallery default |
 | `GALLERY_DEFAULT_QUALITY_KEY` | `localStorage`, flag key or `""` | Read at `GalleryPage` init time via `getGalleryDefaultQualityFilter()` | Gallery default |
@@ -38,22 +37,18 @@ Every *statically named* storage key is declared here rather than inline in a co
 | `CAPTIONING_SECTIONS_KEY` | `localStorage` key (`"captioning-sections"`), global. JSON `{[section]: boolean}`; a section it does not name takes `FOLD_DEFAULTS` in `CaptioningPage.tsx` | `hooks/useFoldState.ts` (read at init, written on each toggle, synchronous) | Which of the Captioning page's fold sections are open, both modes in one blob |
 | `PANE_LAYOUT_KEY` | `localStorage` (`"pane-layout"`), JSON `{v, enabled, layout, activePaneId}` | `paneStore`, read when the store is created and written 250 ms after each change | Split view and its panes, restored on reload. One-shot deep-link fields are left out and a tree that fails its check is dropped (`docs/dev/panes-routing.md` § The layout survives a reload) |
 | `EXPORT_WORKFLOW_KEY`, `QUALITY_WORKFLOW_KEY`, `BULK_EDIT_WORKFLOW_KEY`, `TAG_CONSOLIDATE_WORKFLOW_KEY`, `DATASETS_UI_KEY` | `localStorage`, JSON blob | Their owning page | Global "workflow" blobs — one value shared across all datasets. `DATASETS_UI_KEY` holds DatasetsPage collapse / density / rail selection (see `docs/dev/datasets-page.md`) |
-| `CAPTIONING_WORKFLOW_KEY` | `localStorage`, JSON blob | `utils/legacyImport.ts`, once | Where the Captioning page's workflow lived before it moved to the server. This build never writes it |
-| `LEGACY_IMPORT_MARKER_KEY` | `localStorage`, JSON `{done, rejected, conflicts}` | `utils/legacyImport.ts` | Which sections this browser has copied to the server, and what's still undecided. See `docs/dev/app-stored-data.md` |
 | `CAPTIONING_FILTERS_PREFIX`, `EXPORT_FILTERS_PREFIX`, `QUALITY_FILTERS_PREFIX`, `BULK_EDIT_FILTERS_PREFIX`, `STATS_FILTERS_PREFIX` | `localStorage` prefix, JSON blob; append `-${datasetId}` via `datasetScopedKey()` | Their owning page | Per-dataset "filters" blobs |
 | `COMFY_PAGE_STATE_PREFIX` | `localStorage` prefix (`"comfy-page"`); append `-${datasetId}` via `datasetScopedKey()`. JSON `{planId, section, libOpen, libTab}` | `ComfyPage` (loaded at init and on a pane's dataset switch; saved whenever the shown plan, the tab or the library panel changes) | The ComfyUI page's last plan and tab, and whether the library panel is open on which tab (M6 §8c), per dataset. The plan id is checked against the plan list before use, so a deleted plan falls back to the first (see `docs/dev/comfyui/page.md` § Frontend) |
 
-**Component-local keys — the six sanctioned exceptions.** The first four are storage owned
+**Component-local keys — the five sanctioned exceptions.** The first four are storage owned
 end-to-end by one component and read nowhere else, so a registry row would buy nothing; three
 of those have a key computed per entity, which is why it cannot be a static constant, while
 `STATS_VIS_KEY` is exempt for the other reason — its key *is* static, and single-owner locality
-is what earns it the exemption. The last two are exceptions to the single-owner rule itself,
+is what earns it the exemption. The last is an exception to the single-owner rule itself,
 because a hand-off needs two ends:
 
 - `` `comfy-genprompts-job-${planId}` `` (`components/comfy/GeneratePromptsModal.tsx`) — the
-  re-attachable job id, keyed by plan. See `docs/dev/comfyui/prompts.md`. The sibling
-  `` `comfy-genprompts-${planId}` `` is where that form's settings lived before they moved to the
-  server; `utils/legacyImport.ts` reads it once, and its pattern must keep excluding `job-`.
+  re-attachable job id, keyed by plan. See `docs/dev/comfyui/prompts.md`.
 - `` `video-extract-job-${videoId}` `` (`hooks/useVideoExtractJobs.ts`, via the exported
   `videoExtractJobKey`) — the re-attachable `video_extract` job id, keyed by video because a
   batch runs one job per video. It is what lets `VideoDetailPage` show a live bar for its own
@@ -84,9 +79,6 @@ because a hand-off needs two ends:
   page-private; `gallery-nav-*` no longer is — its shape, its read/write pair and the
   `injectNavId`/`removeNavId` mutators live in `frontend/src/utils/galleryNav.ts`, because
   three independent inline casts of it let the writer drop filters the reader needed.
-- `"caption-prompt-presets"` (`utils/legacyImport.ts`) — where presets lived before they moved
-  to the server. This build never writes it, though a tab left open on the previous build can.
-  It's read once, by the import, and declared there because it goes away with that module.
 
 Anything else belongs in `storage.ts` with a row above.
 

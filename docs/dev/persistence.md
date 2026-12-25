@@ -4,7 +4,7 @@ This file covers everything the frontend stores in `localStorage`/`sessionStorag
 
 ### Key registry
 
-Every statically named storage key, its row, the six component-local exceptions and the rule for adding a key are in `docs/dev/frontend/storage-keys.md`.
+Every statically named storage key, its row, the five component-local exceptions and the rule for adding a key are in `docs/dev/frontend/storage-keys.md`.
 
 ### Persistence helpers
 

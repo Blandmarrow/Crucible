@@ -8,8 +8,8 @@
   the database: caption prompt presets, ComfyUI "Generate prompts" settings, the captioning
   workflow blob and declared categories. Existing browser data is copied over by a one-time
   import that keeps the old keys for one release. Per-browser preferences and short-lived
-  state stay in the browser. The design is in
-  [server-state-plan/README.md](../server-state-plan/README.md).
+  state stay in the browser. The design lived in `docs/dev/server-state-plan/` (a transient
+  folder, retired after M5's cleanup landed).
 - **Rationale:** a user reported the data being tied to one browser, where clearing browser
   data loses it and `localhost` and a LAN IP hold separate copies. Only the workflow blob
   needs a synchronous read at page start, so a loading gate on the two pages that read such a

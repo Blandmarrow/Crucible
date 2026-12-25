@@ -1,5 +1,4 @@
 import client from "./client";
-import type { ComfyGenSettings } from "./comfy";
 import type { CaptioningWorkflow } from "../constants/captioningWorkflow";
 
 export interface PromptPreset {
@@ -22,22 +21,6 @@ export interface PromptGenPreset {
 
 export type PromptGenPresetCreate = Omit<PromptGenPreset, "id">;
 
-export interface LegacyImportBody {
-  presets?: unknown[];
-  comfy_gen_settings?: Record<string, ComfyGenSettings>;
-  captioning_workflow?: Partial<CaptioningWorkflow>;
-  categories?: unknown[];
-}
-
-export type LegacyImportStatus = "stored" | "same" | "conflict" | "rejected" | "discarded";
-
-export interface LegacyImportReport {
-  presets?: { created: number; skipped: number; rejected: number[] };
-  comfy_gen_settings?: Record<string, LegacyImportStatus>;
-  captioning_workflow?: LegacyImportStatus;
-  categories?: { created: number; rejected: number[] };
-}
-
 /** Under `/api/v1`, for `writeToServer`: this page saves as the user types. */
 export const CAPTIONING_WORKFLOW_PATH = "/app-data/captioning-workflow";
 
@@ -46,10 +29,6 @@ export const RUN_FORM_PATH = "/app-data/run-form";
 
 /** Under `/api/v1`, for `writeToServer`: the gallery selection bar's chosen actions. */
 export const SELECTION_BAR_PATH = "/app-data/selection-bar";
-
-/** The one-time carry-over waits at most this long. The shared axios client sets no
- *  timeout, and every query for this data waits on the import. */
-const LEGACY_IMPORT_TIMEOUT_MS = 15_000;
 
 export const appDataApi = {
   listPresets: () =>
@@ -115,8 +94,4 @@ export const appDataApi = {
       }
       return r.data.value;
     }),
-  legacyImport: (body: LegacyImportBody) =>
-    client
-      .post<LegacyImportReport>("/app-data/legacy-import", body, { timeout: LEGACY_IMPORT_TIMEOUT_MS })
-      .then((r) => r.data),
 };

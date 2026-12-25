@@ -10,8 +10,6 @@ export const COMFY_BLUEPRINT_SECTIONS_KEY = "comfy-blueprint-sections"; // prefi
 export const COMFY_ROWS_VIEW_KEY = "comfy-rows-view"; // prefix; append `-${planId}`. JSON {closedFolders, closedGroups}: the folder tree's and the grouped Rows table's collapsed folders
 export const COMPARE_PREFS_KEY = "compare-prefs"; // JSON {mode, abHow, matchPixels, pixelated, gridColumns, sheet}: the Compare page's mode, view toggles and export options (global, not per dataset)
 export const COMFY_LIBRARY_VIEW_KEY = "comfy-library-view"; // JSON {closed}: the prompt library panel's collapsed category paths (global, not per dataset)
-export const DECLARED_CATEGORIES_KEY = "crucible-declared-categories"; // string[]. Moved to the server; only the one-time browser import reads this
-export const LEGACY_IMPORT_MARKER_KEY = "crucible-legacy-import-v1"; // JSON: what this browser has copied to the server
 // "dark" | "light" | "system" (absent = dark). The inline script in index.html
 // reads this same literal before first paint, so a rename must change both.
 export const THEME_KEY = "crucible-theme";
@@ -61,8 +59,6 @@ export const CAPTIONING_SECTIONS_KEY         = "captioning-sections";
 
 // Remembered per-page "workflow" config — global blobs shared across all datasets.
 // Loaded/saved via loadPersisted/savePersisted/clearPersisted in utils/persistentState.ts
-// The Captioning page's moved to the server; only the one-time browser import reads this.
-export const CAPTIONING_WORKFLOW_KEY = "captioning-workflow-config";
 export const EXPORT_WORKFLOW_KEY     = "export-workflow-config";
 export const QUALITY_WORKFLOW_KEY    = "quality-workflow-config";
 export const BULK_EDIT_WORKFLOW_KEY  = "bulk-edit-workflow-config";

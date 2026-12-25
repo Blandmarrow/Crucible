@@ -8,7 +8,8 @@
 
 Saved prompts moved from the browser to the database, merged on 2026-10-30 as PR #101. Neither
 this nor M4 depends on the other. Gate: the cleanup below done, once browsers have had a release
-to copy their data over. Design: [server-state-plan/README.md](../server-state-plan/README.md). Ruling:
+to copy their data over. Design: `docs/dev/server-state-plan/` (a transient folder, retired
+when the cleanup landed on 2026-12-25). Ruling:
 [decision 3](../decisions/03-app-stored-prompts.md).
 
 - [x] Stage 1: backend models, migration, routes and the import endpoint.
@@ -16,5 +17,5 @@ to copy their data over. Design: [server-state-plan/README.md](../server-state-p
 - [x] Stage 3: ComfyUI "Generate prompts" settings, and the conflict dialog. Needs stage 2.
 - [x] Stage 4: the captioning workflow blob. Needs stage 3, for the writer and the loading gate.
 - [x] Stage 5: declared categories. Needs stage 2.
-- [ ] Cleanup, one release after PR #101: delete the legacy keys, the import code and the plan
-  folder, then archive this milestone.
+- [x] Cleanup, one release after PR #101 (2026-12-25): deleted the legacy keys, the import
+  code and the transient plan folder (`docs/dev/server-state-plan/`).

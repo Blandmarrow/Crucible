@@ -31,7 +31,6 @@ import {
 import PaneContainer from "./components/pane/PaneContainer";
 import ErrorBoundary from "./components/common/ErrorBoundary";
 import ErrorConsole from "./components/common/ErrorConsole";
-import LegacyConflictsDialog from "./components/common/LegacyConflictsDialog";
 import KeyboardShortcutsModal from "./components/common/KeyboardShortcutsModal";
 import FileDropGuard from "./components/common/FileDropGuard";
 import { useGlobalShortcuts } from "./hooks/useGlobalShortcuts";
@@ -170,7 +169,6 @@ function AppShell() {
       </div>
       {shortcutsOpen && <KeyboardShortcutsModal onClose={() => setShortcutsOpen(false)} />}
       <ErrorConsole />
-      <LegacyConflictsDialog />
       <Toaster
         position="bottom-right"
         toastOptions={{

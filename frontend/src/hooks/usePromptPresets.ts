@@ -8,7 +8,6 @@ import {
   type PromptPreset,
   type PromptPresetCreate,
 } from "../api/appData";
-import { runLegacyImport } from "../utils/legacyImport";
 
 const PRESETS_QUERY_KEY = ["app-data", "presets"];
 const PROMPT_GEN_PRESETS_QUERY_KEY = ["app-data", "prompt-gen-presets"];
@@ -68,18 +67,13 @@ function useServerPresets<T, C>({ queryKey, list, create, remove }: ServerPreset
 export function usePromptPresets() {
   return useServerPresets<PromptPreset, PromptPresetCreate>({
     queryKey: PRESETS_QUERY_KEY,
-    list: async () => {
-      // Caption presets once lived in browser storage; carry them over first.
-      await runLegacyImport();
-      return appDataApi.listPresets();
-    },
+    list: appDataApi.listPresets,
     create: appDataApi.createPreset,
     remove: appDataApi.deletePreset,
   });
 }
 
-/** Saved "Instructions" texts for the ComfyUI Generate prompts window. Never stored in
- *  the browser, so there is no legacy import to wait on. */
+/** Saved "Instructions" texts for the ComfyUI Generate prompts window. */
 export function usePromptGenPresets() {
   return useServerPresets<PromptGenPreset, PromptGenPresetCreate>({
     queryKey: PROMPT_GEN_PRESETS_QUERY_KEY,

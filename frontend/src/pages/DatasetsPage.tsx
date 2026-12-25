@@ -2,7 +2,6 @@ import { useState, useMemo, useEffect, useCallback, useRef } from "react";
 import type { HTMLAttributes, DragEvent as ReactDragEvent } from "react";
 import { DATASETS_UI_KEY } from "../constants/storage";
 import { appDataApi } from "../api/appData";
-import { runLegacyImport } from "../utils/legacyImport";
 import { loadPersisted } from "../utils/persistentState";
 import { useDebouncedPersist } from "../hooks/useDebouncedPersist";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -160,10 +159,7 @@ export default function DatasetsPage() {
   // ── Empty categories (a category with no datasets has no other record) ──
   const { data: emptyCategories = [], isError: categoriesFailed } = useQuery({
     queryKey: DECLARED_CATEGORIES_QUERY_KEY,
-    queryFn: async () => {
-      await runLegacyImport();
-      return appDataApi.listCategories();
-    },
+    queryFn: appDataApi.listCategories,
   });
   // Said out loud, or the page would look like they had been deleted.
   useEffect(() => {

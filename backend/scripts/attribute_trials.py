@@ -157,17 +157,17 @@ def save_json(path: Path, data: Any) -> None:
             delay *= 2.0
 
 
-_SECRET_KEY_RE = re.compile(r"([?&](?:key|api_key)=)[^&\s\"']+", re.IGNORECASE)
-_BEARER_RE = re.compile(r"(Bearer\s+)\S+", re.IGNORECASE)
+_QUERY_REDACT_RE = re.compile(r"([?&](?:key|api_key)=)[^&\s\"']+", re.IGNORECASE)
+_HEADER_REDACT_RE = re.compile(r"(Bearer\s+)\S+", re.IGNORECASE)
 
 
-def scrub_secret(text: str, api_key: str | None) -> str:
-    """Scrub `api_key` and common query/header tokens from error strings before saving/printing."""
+def scrub_error_text(text: str, redact_value: str | None) -> str:
+    """Scrub a configured credential and common query/header tokens from error strings before saving/printing."""
     out = text
-    if api_key and len(api_key) >= 4:
-        out = out.replace(api_key, "[redacted]")
-    out = _SECRET_KEY_RE.sub(r"\1[redacted]", out)
-    out = _BEARER_RE.sub(r"\1[redacted]", out)
+    if redact_value and len(redact_value) >= 4:
+        out = out.replace(redact_value, "[redacted]")
+    out = _QUERY_REDACT_RE.sub(r"\1[redacted]", out)
+    out = _HEADER_REDACT_RE.sub(r"\1[redacted]", out)
     return out
 
 
@@ -2015,7 +2015,7 @@ async def _run_probe(prov: dict, sizes: list[int], max_tokens: int, pause: float
             # Text-only baseline to isolate pixel tokens.
             base_resp = await _probe_call([{"role": "user", "content": PROBE_PROMPT}])
         except Exception as exc:
-            sys.exit(f"Probe failed: {type(exc).__name__}: {scrub_secret(str(exc), prov['api_key'])[:300]}")
+            sys.exit(f"Probe failed: {type(exc).__name__}: {scrub_error_text(str(exc), prov['api_key'])[:300]}")
         base_in, _ = usage_tokens(base_resp.usage) if getattr(base_resp, "usage", None) else (None, None)
         if pause > 0:
             await asyncio.sleep(pause)
@@ -2028,7 +2028,7 @@ async def _run_probe(prov: dict, sizes: list[int], max_tokens: int, pause: float
             try:
                 resp = await _probe_call([{"role": "user", "content": [image_part(url), {"type": "text", "text": PROBE_PROMPT}]}])
             except Exception as exc:
-                sys.exit(f"Probe failed at {sz}px: {type(exc).__name__}: {scrub_secret(str(exc), prov['api_key'])[:300]}")
+                sys.exit(f"Probe failed at {sz}px: {type(exc).__name__}: {scrub_error_text(str(exc), prov['api_key'])[:300]}")
             wall_s = time.perf_counter() - t0
             choice = resp.choices[0] if resp.choices else None
             raw = (getattr(choice.message, "content", None) or "") if choice else ""
@@ -2336,7 +2336,7 @@ async def _execute_arm(
                     retried_cap = True
                     res = await _attempt_once(max_tokens * RETRY_CAP_FACTOR)
             except Exception as exc:
-                err_msg = f"{type(exc).__name__}: {scrub_secret(str(exc), prov['api_key'])[:300]}"
+                err_msg = f"{type(exc).__name__}: {scrub_error_text(str(exc), prov['api_key'])[:300]}"
                 http_code = _http_status(exc)
 
             if pause > 0:

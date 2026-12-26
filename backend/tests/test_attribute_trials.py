@@ -387,9 +387,9 @@ def test_resume_refuses_mismatched_fingerprint(tmp_path: Path):
 # ── Regression tests from Phase 1 code review ──────────────────────────────────
 
 
-def test_scrub_secret_redacts_key_query_and_bearer():
+def test_scrub_error_text_redacts_key_query_and_bearer():
     msg = "401 for https://api.example/v1?key=AIzaSecret12345 with Authorization: Bearer sk-live-9999 and my-secret-token"
-    cleaned = at.scrub_secret(msg, "my-secret-token")
+    cleaned = at.scrub_error_text(msg, "my-secret-token")
     assert "AIzaSecret12345" not in cleaned
     assert "sk-live-9999" not in cleaned
     assert "my-secret-token" not in cleaned

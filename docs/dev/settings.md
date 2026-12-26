@@ -99,6 +99,8 @@ Manage OpenAI-compatible provider configurations (see `docs/dev/llm-providers.md
 
 Below the providers, an **Ollama** panel holds `ollama_max_concurrent` (1–16, default 1), a `ThresholdSettings` column because Ollama has no provider row: how many caption requests a job keeps in flight to Ollama (M10 T2, `docs/dev/captioning/jobs.md` § Requests in flight). It has its own Save button, like the ComfyUI fields, and is not part of the page-level Save.
 
+Below Ollama, a **Local GPU Handoff** panel holds `llm_gpu_handoff` (default off, immediate save; moved from Settings → ComfyUI in M13 Phase 2, with a pointer button left on the ComfyUI tab). Turning it on also defaults `clip_text_on_cpu` to on in the same `PATCH /thresholds` call (both remain independent); turning it off calls `llm_server.restore_and_clear_server_states()` so any shrunk Strata server receives `reserve_mib: null` before cached states are cleared (`docs/dev/comfyui/gpu-handoff.md`).
+
 ## API Keys tab
 
 Three secrets — `hf_token`, `gelbooru_api_key`, `gelbooru_user_id` — that were previously readable only from `.env`/OS env, resolved once at import into the `backend.config.settings` singleton. They are now `String(500)` columns on the same `ThresholdSettings` row (migration `a2f4c6e8b0d1`, whose docstring records the three decisions below in full), editable from the page with no restart.

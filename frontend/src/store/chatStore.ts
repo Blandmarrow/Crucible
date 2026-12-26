@@ -157,7 +157,7 @@ function onEvent(qc: QueryClient, chatId: string, e: ReplyEvent) {
         phase: "streaming",
         toolCalls: e.data.tool_calls ?? [],
         running: [],
-        waitingReason: null,
+        waitingReason: e.data.waiting_reason || null,
       });
       break;
     case "waiting_for_slot":

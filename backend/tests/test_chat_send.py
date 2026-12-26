@@ -919,3 +919,96 @@ def test_chat_refuses_with_409_when_local_strata_is_unloaded_for_exclusive_gpu_j
             assert llm_server.active_exclusive_gpu_reason(local_prov["base_url"]) is None
 
     run(scenario())
+
+
+def test_running_tool_reply_stops_without_sending_when_exclusive_job_unloads_strata(fake_llm, tmp_path, monkeypatch):
+    """Finding 2: if an exclusive GPU job starts between tool rounds and unloads Strata,
+    the running reply ends cleanly without sending another request to Strata."""
+    from backend.services import llm_server
+    from backend.tests.test_chat_tools import SHARE_ALL, _call, _chat_requests, _setup as _setup_tools
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            _ds, prov, chat_id = await _setup_tools(env, privacy=SHARE_ALL)
+            assert (await env.client.patch(
+                f"{API}/settings/thresholds", json={"llm_gpu_handoff": True},
+            )).status_code == 200
+            fake_llm.replies.append(_call("list_snapshots"))
+            real_run_tools = chat_runner._run_tools
+            hold_token: list[int] = []
+
+            async def _tools_with_exclusive_job(*args, **kwargs):
+                hold_token.append(llm_server.acquire_exclusive_hold("JoyCaption Beta One"))
+                llm_server._set_server_state(prov["base_url"], "unloaded", label="Strata")
+                return await real_run_tools(*args, **kwargs)
+
+            monkeypatch.setattr(chat_runner, "_run_tools", _tools_with_exclusive_job)
+            try:
+                r, events = await _send(env, chat_id, "Snapshots?")
+                assert r.status_code == 200
+                assert len(_chat_requests(fake_llm)) == 1
+                final_ev, final_data = events[-1]
+                assert final_ev == "error"
+                assert final_data["error_kind"] == "gpu_busy"
+                assert "JoyCaption Beta One" in (final_data["error_detail"] or "")
+            finally:
+                for tok in hold_token:
+                    llm_server.release_exclusive_hold(tok)
+
+    run(scenario())
+
+
+def test_reconnect_mid_wait_replays_waiting_reason_in_start_event(fake_llm, tmp_path, monkeypatch):
+    """Small Issue 2: reconnecting via listen() while queued replays waiting_reason."""
+    from backend.models import Chat
+
+    monkeypatch.setattr(llm_limiter, "DEFAULT_WAIT_NOTIFY_S", 0.03)
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            _ds, prov, chat_id = await _setup(env, max_concurrent=1)
+            async with llm_limiter.slot(prov["id"], 1, base_url=prov["base_url"]):
+                async with env.Session() as db:
+                    reply = await chat_runner.start(db, await db.get(Chat, chat_id), "Hello")
+                for _ in range(100):
+                    if reply.waiting_reason:
+                        break
+                    await asyncio.sleep(0.01)
+                q = chat_runner.listen(reply)
+                ev_name, ev_data = q.get_nowait()
+                chat_runner.stop_listening(reply, q)
+                assert ev_name == "start"
+                assert "Waiting for another LLM request" in ev_data.get("waiting_reason", "")
+            await chat_runner.cancel(reply.message_id)
+
+    run(scenario())
+
+
+def test_probes_call_prepare_gpu_for_local_llm(fake_llm, tmp_path, monkeypatch):
+    """Small Issue 3: tool, vision, and logprobs probes call prepare_gpu_for_local_llm."""
+    from backend.services import llm_server
+
+    prepared: list[str] = []
+
+    async def _track_prepare(base_url: str) -> None:
+        prepared.append(base_url)
+
+    monkeypatch.setattr(llm_server, "prepare_gpu_for_local_llm", _track_prepare)
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            r = await env.client.post(f"{API}/providers/", json={
+                "name": "Local",
+                "base_url": "http://localhost:9/v1",
+                "default_model": "fake-vision",
+                "sends_images": True,
+            })
+            assert r.status_code == 201, r.text
+            pid = r.json()["id"]
+
+            assert (await env.client.post(f"{API}/providers/{pid}/probe-tools", json={})).status_code == 200
+            assert (await env.client.post(f"{API}/providers/{pid}/probe-vision", json={})).status_code == 200
+            assert (await env.client.post(f"{API}/providers/{pid}/probe-logprobs", json={})).status_code == 200
+            assert prepared == ["http://localhost:9/v1"] * 3
+
+    run(scenario())

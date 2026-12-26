@@ -138,6 +138,7 @@ class _Provider:
     # Resolved per-image input token budget for this provider/model (measured in Check vision
     # when `max_image_px` matches, else fallback).
     image_tokens: int = analyst_images.IMAGE_TOKENS
+    name: str = ""
 
 
 def provider_snapshot(provider: OpenAIProvider, model: str | None = None) -> _Provider:
@@ -150,6 +151,7 @@ def provider_snapshot(provider: OpenAIProvider, model: str | None = None) -> _Pr
         max_concurrent=int(provider.max_concurrent), billed=provider_is_billed(provider),
         max_image_px=int(provider.max_image_px or 0),
         image_tokens=analyst_images.image_tokens_for(provider, resolved_model),
+        name=getattr(provider, "name", "") or "",
     )
 
 
@@ -175,6 +177,8 @@ class _Run:
     # Input tokens read from the server's prompt cache, summed over the turn's recorded
     # calls that said (`chat_stream.cached_tokens`); None while none has.
     tokens_cached: int | None = None
+    # Active queue-wait notice (`waiting_for_slot`), replayed in `start` on page reload.
+    waiting_reason: str = ""
 
     def add_cached(self, cached: int | None) -> None:
         if cached is not None:
@@ -191,6 +195,7 @@ class _Run:
             "user_message_id": self.user_message_id,
             "content": self.text,
             "tool_calls": list(self.tool_calls),
+            "waiting_reason": self.waiting_reason,
         }
 
     def emit(self, event: str, data: dict) -> None:
@@ -408,10 +413,6 @@ async def start(
     model = chat.model or provider.default_model
     if not model:
         raise HTTPException(422, "Choose a model for this chat, or set the provider's default model.")
-    if chat.id in _deleting_chats or chat.dataset_id in _deleting_datasets:
-        raise HTTPException(409, DELETING_MSG)
-    if chat.id in _starting or active_for_chat(chat.id) is not None:
-        raise HTTPException(409, "A reply is still being written in this chat. Wait for it or stop it first.")
     gpu_busy = await llm_server.active_exclusive_gpu_reason_if_enabled(provider.base_url, db)
     if gpu_busy is not None:
         raise HTTPException(
@@ -419,6 +420,10 @@ async def start(
             f"{provider.name} is temporarily unloaded while {gpu_busy} is using the GPU. "
             "Wait for it to finish, or switch this chat to another provider.",
         )
+    if chat.id in _deleting_chats or chat.dataset_id in _deleting_datasets:
+        raise HTTPException(409, DELETING_MSG)
+    if chat.id in _starting or active_for_chat(chat.id) is not None:
+        raise HTTPException(409, "A reply is still being written in this chat. Wait for it or stop it first.")
     # No await between the checks above and this line, so two sends cannot both pass
     # them, and a delete that begins after it finds this send in `_starting`.
     marker = _starting[chat.id] = _Starting(chat.dataset_id)
@@ -981,34 +986,52 @@ async def _execute(
                 def _on_wait() -> None:
                     nonlocal waited
                     waited = True
+                    run.waiting_reason = "Waiting for another LLM request to finish…"
                     run.emit(
                         "waiting_for_slot",
-                        {"reason": "Waiting for another LLM request to finish…"},
+                        {"reason": run.waiting_reason},
                     )
 
-                async with llm_limiter.slot(
-                    cfg.id,
-                    cfg.max_concurrent,
-                    base_url=cfg.base_url,
-                    priority=llm_limiter.INTERACTIVE,
-                    on_wait=_on_wait,
-                ):
-                    if waited:
-                        run.emit("waiting_for_slot", {"reason": ""})
-                    client = openai_compat_captioner.make_client(cfg.base_url, cfg.api_key, wait_s)
-                    if client is None:
-                        raise ChatStreamError("fatal", "The openai package is not installed on this server.", opened=False)
-                    try:
-                        # Keep `tool_choice="auto"` on the wrap-up round too: local servers
-                        # (Strata/Qwen, LM Studio/Gemma) disable tool-call parsing under "none"
-                        # and leak raw tags instead (Decision 25 Step 1 `--probe-wrapup`).
-                        result = await stream_chat(
-                            client, model=model, messages=messages, max_tokens=cfg.max_tokens,
-                            first_token_s=wait_s, idle_s=IDLE_S, on_text=leak_guard.feed, on_open=on_open,
-                            on_send=on_send, tools=tools or None, tool_choice="auto",
-                        )
-                    finally:
-                        await client.close()
+                try:
+                    async with llm_limiter.slot(
+                        cfg.id,
+                        cfg.max_concurrent,
+                        base_url=cfg.base_url,
+                        priority=llm_limiter.INTERACTIVE,
+                        on_wait=_on_wait,
+                    ):
+                        if waited:
+                            run.waiting_reason = ""
+                            run.emit("waiting_for_slot", {"reason": ""})
+                        # Re-check after acquiring the slot: an exclusive GPU job (ComfyUI,
+                        # JoyCaption, SAM 3) may have started and unloaded Strata between
+                        # tool rounds. Fail fast rather than triggering Strata `auto_load`.
+                        gpu_busy = await llm_server.active_exclusive_gpu_reason_if_enabled(cfg.base_url)
+                        if gpu_busy is not None:
+                            provider_label = cfg.name or "The local LLM server"
+                            raise ChatStreamError(
+                                "gpu_busy",
+                                f"{provider_label} was unloaded while {gpu_busy} is using the GPU. "
+                                "Wait for it to finish and try again.",
+                                opened=False,
+                                refused=True,
+                            )
+                        client = openai_compat_captioner.make_client(cfg.base_url, cfg.api_key, wait_s)
+                        if client is None:
+                            raise ChatStreamError("fatal", "The openai package is not installed on this server.", opened=False)
+                        try:
+                            # Keep `tool_choice="auto"` on the wrap-up round too: local servers
+                            # (Strata/Qwen, LM Studio/Gemma) disable tool-call parsing under "none"
+                            # and leak raw tags instead (Decision 25 Step 1 `--probe-wrapup`).
+                            result = await stream_chat(
+                                client, model=model, messages=messages, max_tokens=cfg.max_tokens,
+                                first_token_s=wait_s, idle_s=IDLE_S, on_text=leak_guard.feed, on_open=on_open,
+                                on_send=on_send, tools=tools or None, tool_choice="auto",
+                            )
+                        finally:
+                            await client.close()
+                finally:
+                    run.waiting_reason = ""
                 leak_guard.flush()
                 round_leaked = leak_guard.stripped > 0
                 if round_leaked:

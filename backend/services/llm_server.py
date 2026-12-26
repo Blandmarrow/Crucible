@@ -35,6 +35,7 @@ test fixture covers this module too.
 """
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import itertools
 import logging
@@ -58,6 +59,9 @@ logger = logging.getLogger(__name__)
 _UNLOAD_TIMEOUT_S = 60.0
 _VRAM_TIMEOUT_S = 30.0
 _HEALTH_TIMEOUT_S = 3.0
+# Fast TCP connect timeout for local probes so stopped loopback servers (which incur
+# ~2 s SYN retries per address family on Windows) fail quickly without stalling loads.
+_CONNECT_TIMEOUT_S = 1.5
 _LMSTUDIO_TIMEOUT_S = 10.0
 _OLLAMA_TIMEOUT_S = 10.0
 
@@ -70,11 +74,12 @@ _SHRINK_VERIFY_MARGIN_MB = 512
 
 @dataclass
 class _ServerState:
-    mode: str = "full"  # "full" | "shrunk" | "unloaded"
+    mode: str = "full"  # "full" | "shrunk" | "unloading" | "unloaded"
     reserve_mib: int | None = None
     base_url: str = ""
     api_key: str = ""
     label: str = "Strata"
+    unloading_reason: str = ""
 
 
 # Guarded by `_state_lock` so sync lease acquire/release on ModelManager and async
@@ -82,20 +87,48 @@ class _ServerState:
 _state_lock = threading.Lock()
 _server_states: dict[str, _ServerState] = {}
 _exclusive_holds: dict[int, str] = {}
+# General GPU-in-use claims (held during PyTorch model loads and across upscale jobs,
+# even when Strata only shrank): prevent `prepare_gpu_for_local_llm` and
+# `restore_strata_vram_if_idle` from restoring Strata or evicting models mid-work.
+_gpu_claims: dict[int, str] = {}
 _hold_tokens = itertools.count(1)
 
 
 def reset_state_for_tests() -> None:
-    """Clear in-memory server states and exclusive holds between tests."""
+    """Clear in-memory server states, GPU claims, and exclusive holds between tests."""
     with _state_lock:
         _server_states.clear()
         _exclusive_holds.clear()
+        _gpu_claims.clear()
 
 
 def clear_server_states() -> None:
-    """Forget cached local server states (e.g. when `llm_gpu_handoff` is turned off)."""
+    """Forget cached local server states (sync helper; prefer `restore_and_clear_server_states`)."""
     with _state_lock:
         _server_states.clear()
+
+
+async def restore_and_clear_server_states() -> None:
+    """Reset `reserve_mib: null` on every tracked shrunk Strata server, then clear states.
+
+    Called when `llm_gpu_handoff` is turned off so a shrunk server never stays capped after
+    Crucible stops managing it (even while a PyTorch model is still resident).
+    """
+    with _state_lock:
+        shrunk = [
+            _ServerState(
+                mode=st.mode, reserve_mib=st.reserve_mib,
+                base_url=st.base_url, api_key=st.api_key, label=st.label,
+            )
+            for st in _server_states.values()
+            if st.mode == "shrunk" and st.base_url
+        ]
+    if shrunk:
+        await asyncio.gather(
+            *(set_strata_vram(st.base_url, st.api_key, reserve_mib=None) for st in shrunk),
+            return_exceptions=True,
+        )
+    clear_server_states()
 
 
 def _transport() -> httpx.AsyncBaseTransport | None:
@@ -135,7 +168,32 @@ def _headers(api_key: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {api_key}"} if api_key else {}
 
 
-# ── Exclusive GPU holds & 409 chat guard ───────────────────────────────────────
+# ── GPU-in-use claims, exclusive GPU holds & 409 chat guard ───────────────────
+
+
+def acquire_gpu_claim(reason: str) -> int:
+    """Register active PyTorch GPU work (loading or running a job); returns a token.
+
+    While any GPU claim is held, `restore_strata_vram_if_idle` and
+    `prepare_gpu_for_local_llm` will not expand a shrunk Strata or evict PyTorch models.
+    """
+    with _state_lock:
+        token = next(_hold_tokens)
+        _gpu_claims[token] = reason
+        return token
+
+
+def release_gpu_claim(token: int | None) -> None:
+    """Release a previously acquired GPU-in-use claim token."""
+    if token is None:
+        return
+    with _state_lock:
+        _gpu_claims.pop(token, None)
+
+
+def has_gpu_claim() -> bool:
+    with _state_lock:
+        return bool(_gpu_claims)
 
 
 def acquire_exclusive_hold(reason: str) -> int:
@@ -170,8 +228,9 @@ async def exclusive_gpu_hold(reason: str) -> AsyncIterator[None]:
 
 
 def active_exclusive_gpu_reason(base_url: str) -> str | None:
-    """If `base_url` names a local Strata server currently `UNLOADED` for an active
-    exclusive GPU job/model, return that job/model's human-readable reason; else None.
+    """If `base_url` names a local Strata server currently `UNLOADING` or `UNLOADED`
+    for an active exclusive GPU job/model, return that job/model's human-readable reason;
+    else None.
 
     Remote providers and servers that were not unloaded are never blocked.
     """
@@ -183,10 +242,14 @@ def active_exclusive_gpu_reason(base_url: str) -> str | None:
         return None
     key = _root_key(base_url)
     with _state_lock:
-        if not _exclusive_holds:
-            return None
         state = _server_states.get(key)
-        if state is None or state.mode != "unloaded":
+        if state is None:
+            return None
+        if state.mode == "unloading":
+            if _exclusive_holds:
+                return next(iter(_exclusive_holds.values()))
+            return state.unloading_reason or "another GPU job"
+        if state.mode != "unloaded" or not _exclusive_holds:
             return None
         # Return the first active exclusive hold label.
         return next(iter(_exclusive_holds.values()))
@@ -201,7 +264,7 @@ async def active_exclusive_gpu_reason_if_enabled(
     if reason is None:
         return None
     if not await handoff_enabled(db):
-        clear_server_states()
+        await restore_and_clear_server_states()
         return None
     return reason
 
@@ -216,7 +279,13 @@ def server_was_unloaded(base_url: str | None = None) -> bool:
 
 
 def _set_server_state(
-    base_url: str, mode: str, *, reserve_mib: int | None = None, api_key: str = "", label: str = "Strata"
+    base_url: str,
+    mode: str,
+    *,
+    reserve_mib: int | None = None,
+    api_key: str = "",
+    label: str = "Strata",
+    unloading_reason: str = "",
 ) -> None:
     key = _root_key(base_url)
     with _state_lock:
@@ -227,6 +296,7 @@ def _set_server_state(
             base_url=base_url or (prev.base_url if prev else ""),
             api_key=api_key or (prev.api_key if prev else ""),
             label=label or (prev.label if prev else "Strata"),
+            unloading_reason=unloading_reason if mode == "unloading" else "",
         )
 
 
@@ -238,16 +308,56 @@ def _get_server_state(base_url: str) -> _ServerState | None:
         return _ServerState(
             mode=st.mode, reserve_mib=st.reserve_mib,
             base_url=st.base_url, api_key=st.api_key, label=st.label,
+            unloading_reason=st.unloading_reason,
         )
 
 
 # ── Strata probes & control ────────────────────────────────────────────────────
 
 
+def _probe_timeout() -> httpx.Timeout:
+    return httpx.Timeout(_HEALTH_TIMEOUT_S, connect=_CONNECT_TIMEOUT_S)
+
+
+async def _probe_strata(base_url: str, api_key: str = "") -> tuple[dict | None, bool]:
+    """Probe a local server for Strata's `/v1/status` (falling back to `/health`).
+
+    Returns `(body_or_None, reachable)`:
+    - `(dict, True)`: reachable Strata server.
+    - `(None, True)`: reachable non-Strata HTTP server (e.g. LM Studio or llama.cpp).
+    - `(None, False)`: unreachable (connection refused / connect timeout), so callers
+      must skip follow-up probes against the same dead port.
+    """
+    root = server_root(base_url)
+    hdrs = _headers(api_key)
+    async with httpx.AsyncClient(timeout=_probe_timeout(), transport=_transport()) as client:
+        try:
+            resp = await client.get(f"{root}/v1/status", headers=hdrs)
+            if resp.status_code == 200:
+                body = resp.json()
+                if isinstance(body, dict) and body.get("service") == "strata":
+                    return body, True
+        except (httpx.ConnectError, httpx.TimeoutException):
+            return None, False
+        except Exception:
+            pass
+        try:
+            resp = await client.get(f"{root}/health", headers=hdrs)
+            if resp.status_code == 200:
+                body = resp.json()
+                if isinstance(body, dict) and body.get("service") == "strata":
+                    return body, True
+            return None, True
+        except (httpx.ConnectError, httpx.TimeoutException):
+            return None, False
+        except Exception:
+            return None, True
+
+
 async def strata_health(base_url: str, api_key: str = "") -> dict | None:
     """The server's `/health` body if it is Strata, else None (including unreachable)."""
     try:
-        async with httpx.AsyncClient(timeout=_HEALTH_TIMEOUT_S, transport=_transport()) as client:
+        async with httpx.AsyncClient(timeout=_probe_timeout(), transport=_transport()) as client:
             resp = await client.get(f"{server_root(base_url)}/health", headers=_headers(api_key))
         if resp.status_code != 200:
             return None
@@ -261,23 +371,19 @@ async def strata_status(base_url: str, api_key: str = "") -> dict | None:
     """Strata's `/v1/status` (includes `vram.elastic` and `auto_load`), falling back to
     `/health` for older Strata servers or test fakes that only serve `/health`.
     Returns None if the server is not Strata or unreachable."""
-    root = server_root(base_url)
-    hdrs = _headers(api_key)
-    try:
-        async with httpx.AsyncClient(timeout=_HEALTH_TIMEOUT_S, transport=_transport()) as client:
-            resp = await client.get(f"{root}/v1/status", headers=hdrs)
-        if resp.status_code == 200:
-            body = resp.json()
-            if isinstance(body, dict) and body.get("service") == "strata":
-                return body
-    except Exception:
-        pass
-    return await strata_health(base_url, api_key)
+    body, _reachable = await _probe_strata(base_url, api_key)
+    return body
 
 
 def _strata_is_elastic(status_body: dict) -> bool:
     vram = status_body.get("vram")
     return isinstance(vram, dict) and bool(vram.get("elastic"))
+
+
+def _strata_can_auto_load(status_body: dict) -> bool:
+    """True unless Strata explicitly reports `auto_load: False` (older servers / `/health`
+    responses omit the field and are treated as auto-load capable)."""
+    return bool(status_body.get("auto_load", True))
 
 
 async def set_strata_vram(
@@ -289,7 +395,10 @@ async def set_strata_vram(
     Best effort: returns `(ok, body_or_None)` and never raises.
     """
     try:
-        async with httpx.AsyncClient(timeout=_VRAM_TIMEOUT_S, transport=_transport()) as client:
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(_VRAM_TIMEOUT_S, connect=_CONNECT_TIMEOUT_S),
+            transport=_transport(),
+        ) as client:
             resp = await client.post(
                 f"{server_root(base_url)}/v1/vram",
                 json={"reserve_mib": reserve_mib},
@@ -303,15 +412,31 @@ async def set_strata_vram(
         return False, None
 
 
-async def unload_strata(base_url: str, api_key: str = "", label: str = "Strata") -> str:
+async def unload_strata(
+    base_url: str, api_key: str = "", label: str = "Strata", *, reason: str = ""
+) -> str:
     """Drop Strata's model from the GPU; the server keeps running. Returns a note."""
     prev = _get_server_state(base_url)
+    reset_ok = False
     # If we previously shrank this server, reset its persisted reserve to startup default
     # (`null`) before unloading so the next auto_load does not inherit the temporary cap.
     if prev is not None and prev.mode == "shrunk":
-        await set_strata_vram(base_url, api_key, reserve_mib=None)
+        reset_ok, _ = await set_strata_vram(base_url, api_key, reserve_mib=None)
+    # Mark `"unloading"` before awaiting `/v1/unload?wait=1` so concurrent chat requests
+    # are blocked with 409 instead of racing the unload and immediately re-triggering auto_load.
+    _set_server_state(
+        base_url,
+        "unloading",
+        reserve_mib=None if (prev is None or prev.mode != "shrunk" or reset_ok) else prev.reserve_mib,
+        api_key=api_key,
+        label=label,
+        unloading_reason=reason or "another GPU job",
+    )
     try:
-        async with httpx.AsyncClient(timeout=_UNLOAD_TIMEOUT_S, transport=_transport()) as client:
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(_UNLOAD_TIMEOUT_S, connect=_CONNECT_TIMEOUT_S),
+            transport=_transport(),
+        ) as client:
             # JSON body required: Strata answers 415 to a bodiless POST.
             resp = await client.post(
                 f"{server_root(base_url)}/v1/unload",
@@ -323,6 +448,14 @@ async def unload_strata(base_url: str, api_key: str = "", label: str = "Strata")
         _set_server_state(base_url, "unloaded", reserve_mib=None, api_key=api_key, label=label)
         return f"Unloaded {label}'s model from the GPU"
     except Exception as e:
+        if prev is not None and prev.mode == "shrunk" and not reset_ok:
+            _set_server_state(
+                base_url, "shrunk", reserve_mib=prev.reserve_mib, api_key=api_key, label=label,
+            )
+        elif prev is not None and prev.mode == "unloaded":
+            _set_server_state(base_url, "unloaded", reserve_mib=None, api_key=api_key, label=label)
+        else:
+            _set_server_state(base_url, "full", reserve_mib=None, api_key=api_key, label=label)
         logger.warning("Strata unload at %s failed: %s", base_url, e)
         return f"{label} did not unload its model ({type(e).__name__}); continuing"
 
@@ -372,16 +505,19 @@ async def unload_lmstudio(base_url: str, api_key: str, name: str | None = None) 
 
 
 async def unload_ollama(name: str | None = None, base_url: str | None = None) -> str:
-    """Unload model(s) from a local Ollama server via `keep_alive: 0`.
+    """Unload model(s) from Ollama via `keep_alive: 0`.
 
-    When `name` is given, unloads that model. When `name` is None, queries `GET /api/ps`
-    and unloads every currently resident model (returns `""` if none loaded or unreachable).
+    When `name` is given (an explicit ComfyUI run stage freeing the `ollama:` model it
+    just ran), unloads that model regardless of host address (e.g. `host.docker.internal`).
+    When `name` is None (general GPU handoff), only touches a local Ollama server, queries
+    `GET /api/ps`, and unloads every currently resident model (returns `""` if none loaded
+    or unreachable).
     """
     from backend.config import settings
     from backend.schemas.openai_provider import _is_remote
 
     root = (base_url or settings.ollama_base_url).rstrip("/")
-    if not root or _is_remote(root):
+    if not root:
         return ""
     if name is not None:
         try:
@@ -393,8 +529,10 @@ async def unload_ollama(name: str | None = None, base_url: str | None = None) ->
             logger.warning("Ollama unload during a run failed: %s", e)
             return f"Ollama did not unload {name} ({type(e).__name__}); continuing"
 
+    if _is_remote(root):
+        return ""
     try:
-        async with httpx.AsyncClient(timeout=_HEALTH_TIMEOUT_S, transport=_transport()) as client:
+        async with httpx.AsyncClient(timeout=_probe_timeout(), transport=_transport()) as client:
             resp = await client.get(f"{root}/api/ps")
             if resp.status_code != 200:
                 return ""
@@ -402,7 +540,10 @@ async def unload_ollama(name: str | None = None, base_url: str | None = None) ->
         if not models:
             return ""
         unloaded = []
-        async with httpx.AsyncClient(timeout=_OLLAMA_TIMEOUT_S, transport=_transport()) as client:
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(_OLLAMA_TIMEOUT_S, connect=_CONNECT_TIMEOUT_S),
+            transport=_transport(),
+        ) as client:
             for model_name in models:
                 r = await client.post(f"{root}/api/generate", json={"model": model_name, "keep_alive": 0})
                 if r.status_code < 400:
@@ -502,36 +643,58 @@ async def _local_provider_servers() -> tuple[bool, dict[str, tuple[str, str, str
 # ── Coordinated handoff entry points ──────────────────────────────────────────
 
 
+def _probe_pytorch_vram() -> tuple[str | None, int | None]:
+    """Run on the GPU thread: return `(device_name_or_None, free_vram_mb_or_None)`."""
+    free_mb = _device.mem_free_mb()
+    try:
+        dev = _device.get_device()
+    except Exception:
+        dev = None
+    return dev, free_mb
+
+
+async def _reset_shrunk_if_self_unloaded(base_url: str, api_key: str) -> None:
+    """If Strata unloaded itself while Crucible had shrunk it, send `reserve_mib: null`
+    so the persisted reserve does not cap the next auto_load."""
+    prev = _get_server_state(base_url)
+    if prev is not None and prev.mode == "shrunk":
+        await set_strata_vram(base_url, api_key, reserve_mib=None)
+
+
 async def free_local_llm_servers() -> list[str]:
     """Before ComfyUI generates: unload every loaded local LLM server (Strata, LM Studio,
     Ollama).
 
     No-op (empty list) while `llm_gpu_handoff` is off. Providers are deduplicated by
-    canonical local server root (`localhost` == `127.0.0.1`). If a local Strata server is
-    already unloaded, its state is still recorded as `"unloaded"` so the exclusive-GPU 409
-    guard protects the ComfyUI run against `auto_load`.
+    canonical local server root (`localhost` == `127.0.0.1`) and probed concurrently.
+    If a local Strata server is already unloaded, any prior shrunk reserve is cleared and
+    its state is recorded as `"unloaded"` so the exclusive-GPU 409 guard protects ComfyUI
+    against `auto_load`.
     """
     enabled, servers = await _local_provider_servers()
     if not enabled:
         return []
 
-    notes: list[str] = []
-    for name, base_url, api_key in servers.values():
-        health = await strata_health(base_url, api_key)
-        if health is not None:
-            if not health.get("loaded"):
+    async def _free_one(name: str, base_url: str, api_key: str) -> str | None:
+        status, reachable = await _probe_strata(base_url, api_key)
+        if not reachable:
+            return None
+        if status is not None:
+            if not status.get("loaded"):
+                await _reset_shrunk_if_self_unloaded(base_url, api_key)
                 _set_server_state(base_url, "unloaded", reserve_mib=None, api_key=api_key, label=name)
-                continue
-            notes.append(await unload_strata(base_url, api_key, label=name))
-        else:
-            note = await unload_lmstudio(base_url, api_key, name=None)
-            if note and "no unload API" not in note and "Could not unload" not in note:
-                notes.append(note)
+                return None
+            if not _strata_can_auto_load(status):
+                return f"Left {name} loaded (auto_load is disabled)"
+            return await unload_strata(base_url, api_key, label=name, reason="ComfyUI")
+        note = await unload_lmstudio(base_url, api_key, name=None)
+        if note and "no unload API" not in note and "Could not unload" not in note:
+            return note
+        return None
 
-    ollama_note = await unload_ollama(name=None)
-    if ollama_note:
-        notes.append(ollama_note)
-    return notes
+    server_tasks = [_free_one(name, base_url, api_key) for name, base_url, api_key in servers.values()]
+    results = await asyncio.gather(*server_tasks, unload_ollama(name=None))
+    return [note for note in results if note]
 
 
 async def prepare_gpu_for_pytorch(
@@ -544,33 +707,35 @@ async def prepare_gpu_for_pytorch(
     """Free enough VRAM from local LLM servers before loading a PyTorch model.
 
     Runs on the event loop *after* HF weight downloads and *before* GPU allocation.
-    Queries `device.mem_free_mb` via `device.run_on_gpu` so cold `import torch` / CUDA
-    calls never run on the event loop (PM-035). Returns `(notes, forced_unload)`:
-    `forced_unload` is True when any local Strata server is `UNLOADED` for this load
-    (including one already unloaded when `exclusive=True`).
+    Queries `device.get_device` + `device.mem_free_mb` via `device.run_on_gpu` so cold
+    `import torch` / CUDA calls never run on the event loop (PM-035). Returns early on
+    CPU-only PyTorch (leaving local LLMs untouched); proceeds on Apple Silicon (`mps`)
+    because unified memory is shared. Returns `(notes, forced_unload)`: `forced_unload`
+    is True when any local Strata server is `UNLOADED` for this load (including one
+    already unloaded when `exclusive=True`).
     """
     enabled, servers = await _local_provider_servers()
     if not enabled:
         return [], False
 
-    if not exclusive:
-        free_mb = await _device.run_on_gpu(_device.mem_free_mb)
-        if free_mb is not None and free_mb > needed_mb + _VRAM_HEADROOM_MB:
-            return [], False
+    dev, free_mb = await _device.run_on_gpu(_probe_pytorch_vram)
+    if dev == "cpu" and free_mb is None:
+        return [], False
+    if not exclusive and free_mb is not None and free_mb > needed_mb + _VRAM_HEADROOM_MB:
+        return [], False
 
-    notes: list[str] = []
-    forced_unload = False
     target_reserve = max(0, int(used_pytorch_mb) + int(needed_mb) + _VRAM_HEADROOM_MB)
 
-    for name, base_url, api_key in servers.values():
-        status = await strata_status(base_url, api_key)
+    async def _prepare_one(name: str, base_url: str, api_key: str) -> tuple[str | None, bool]:
+        status, reachable = await _probe_strata(base_url, api_key)
+        if not reachable:
+            return None, False
         if status is not None:
             if not status.get("loaded"):
+                await _reset_shrunk_if_self_unloaded(base_url, api_key)
                 # Still record as unloaded so an exclusive job's 409 guard blocks auto_load.
                 _set_server_state(base_url, "unloaded", reserve_mib=None, api_key=api_key, label=name)
-                if exclusive:
-                    forced_unload = True
-                continue
+                return None, exclusive
             if not exclusive and _strata_is_elastic(status):
                 ok, _body = await set_strata_vram(base_url, api_key, reserve_mib=target_reserve)
                 if ok:
@@ -580,25 +745,35 @@ async def prepare_gpu_for_pytorch(
                             base_url, "shrunk", reserve_mib=target_reserve,
                             api_key=api_key, label=name,
                         )
-                        notes.append(f"Shrank {name}'s VRAM cache (reserve {target_reserve} MiB)")
-                        continue
+                        return f"Shrank {name}'s VRAM cache (reserve {target_reserve} MiB)", False
                     logger.info(
                         "Strata shrink at %s left only %d MiB free (needed %d + %d); falling back to unload",
                         base_url, free_after, needed_mb, _SHRINK_VERIFY_MARGIN_MB,
                     )
                     # Clear the reserve we just set before unloading so next auto_load is clean.
                     await set_strata_vram(base_url, api_key, reserve_mib=None)
-            notes.append(await unload_strata(base_url, api_key, label=name))
-            if server_was_unloaded(base_url):
-                forced_unload = True
-        else:
-            # Non-Strata local server: try LM Studio's native unload API (404 on llama.cpp etc. is ignored).
-            note = await unload_lmstudio(base_url, api_key, name=None)
-            if note and "no unload API" not in note and "Could not unload" not in note:
-                notes.append(note)
+            if not _strata_can_auto_load(status):
+                return f"Left {name} loaded (auto_load is disabled)", False
+            note = await unload_strata(base_url, api_key, label=name, reason=reason)
+            return note, server_was_unloaded(base_url)
+        # Non-Strata local server: try LM Studio's native unload API (404 on llama.cpp etc. is ignored).
+        note = await unload_lmstudio(base_url, api_key, name=None)
+        if note and "no unload API" not in note and "Could not unload" not in note:
+            return note, False
+        return None, False
 
-    # Best-effort Ollama unload if local Ollama has models resident.
-    ollama_note = await unload_ollama(name=None)
+    server_tasks = [_prepare_one(name, base_url, api_key) for name, base_url, api_key in servers.values()]
+    gathered = await asyncio.gather(*server_tasks, unload_ollama(name=None))
+    server_results = gathered[:-1]
+    ollama_note = gathered[-1]
+
+    notes: list[str] = []
+    forced_unload = False
+    for note, unloaded in server_results:
+        if note:
+            notes.append(note)
+        if unloaded:
+            forced_unload = True
     if ollama_note:
         notes.append(ollama_note)
 
@@ -608,11 +783,12 @@ async def prepare_gpu_for_pytorch(
 async def restore_strata_vram_if_idle(*, force_probe: bool = False) -> None:
     """Restore `reserve_mib: null` on any shrunk Strata server once PyTorch holds nothing.
 
-    No-op while any PyTorch model is still resident/leased or an exclusive hold is active.
-    When `force_probe=True` (startup), only acts if `llm_gpu_handoff` is enabled and
-    probes local Strata servers to clear any stranded reserve from a prior crash.
+    No-op while any PyTorch model is still resident/leased, a GPU claim is active, or an
+    exclusive hold is active. When `force_probe=True` (startup), only acts if
+    `llm_gpu_handoff` is enabled and probes local Strata servers concurrently (including
+    unloaded ones) to clear any stranded reserve from a prior crash.
     """
-    if has_exclusive_hold():
+    if has_exclusive_hold() or has_gpu_claim():
         return
     from backend.ml.model_manager import model_manager
 
@@ -629,23 +805,36 @@ async def restore_strata_vram_if_idle(*, force_probe: bool = False) -> None:
             if st.mode == "shrunk" and st.base_url
         ]
 
-    for st in shrunk:
+    async def _restore_tracked(st: _ServerState) -> None:
         ok, _body = await set_strata_vram(st.base_url, st.api_key, reserve_mib=None)
         if ok:
             _set_server_state(st.base_url, "full", reserve_mib=None, api_key=st.api_key, label=st.label)
+
+    if shrunk:
+        await asyncio.gather(*(_restore_tracked(st) for st in shrunk), return_exceptions=True)
 
     if force_probe:
         enabled, servers = await _local_provider_servers()
         if not enabled:
             return
         seen = {_root_key(st.base_url) for st in shrunk}
-        for key, (name, base_url, api_key) in servers.items():
-            if key in seen:
-                continue
-            status = await strata_status(base_url, api_key)
-            if status is not None and status.get("loaded") and _strata_is_elastic(status):
-                await set_strata_vram(base_url, api_key, reserve_mib=None)
-                _set_server_state(base_url, "full", reserve_mib=None, api_key=api_key, label=name)
+
+        async def _probe_and_reset(name: str, base_url: str, api_key: str) -> None:
+            status, reachable = await _probe_strata(base_url, api_key)
+            if not reachable or status is None or not _strata_is_elastic(status):
+                return
+            ok, _body = await set_strata_vram(base_url, api_key, reserve_mib=None)
+            if ok:
+                mode = "full" if status.get("loaded") else "unloaded"
+                _set_server_state(base_url, mode, reserve_mib=None, api_key=api_key, label=name)
+
+        probe_tasks = [
+            _probe_and_reset(name, base_url, api_key)
+            for key, (name, base_url, api_key) in servers.items()
+            if key not in seen
+        ]
+        if probe_tasks:
+            await asyncio.gather(*probe_tasks, return_exceptions=True)
 
 
 async def prepare_gpu_for_local_llm(base_url: str) -> None:
@@ -653,7 +842,7 @@ async def prepare_gpu_for_local_llm(base_url: str) -> None:
     Strata's startup reserve so the LLM does not reload onto a crowded card.
 
     No-op when `llm_gpu_handoff` is off, when `base_url` is remote, or when an exclusive
-    GPU job is active (caller's 409 guard handles that separately).
+    GPU job or active PyTorch GPU claim is running.
     """
     if not base_url:
         return
@@ -663,7 +852,7 @@ async def prepare_gpu_for_local_llm(base_url: str) -> None:
         return
     if not await handoff_enabled():
         return
-    if has_exclusive_hold():
+    if has_exclusive_hold() or has_gpu_claim():
         return
 
     from backend.ml.model_manager import model_manager
@@ -674,10 +863,10 @@ async def prepare_gpu_for_local_llm(base_url: str) -> None:
         except Exception:
             logger.info("prepare_gpu_for_local_llm: evict_all failed", exc_info=True)
     await restore_strata_vram_if_idle()
-    # If this server was previously unloaded and no exclusive hold remains, mark it full
+    # If this server was previously unloaded and no GPU hold/claim remains, mark it full
     # again as the upcoming request will auto-load it.
     st = _get_server_state(base_url)
-    if st is not None and st.mode == "unloaded" and not has_exclusive_hold():
+    if st is not None and st.mode == "unloaded" and not has_exclusive_hold() and not has_gpu_claim():
         _set_server_state(base_url, "full", reserve_mib=None, api_key=st.api_key, label=st.label)
 
 
@@ -698,8 +887,15 @@ async def on_shutdown() -> None:
                 for st in _server_states.values()
                 if st.mode == "shrunk" and st.base_url
             ]
-        for base_url, api_key, label in shrunk:
+
+        async def _reset_one(base_url: str, api_key: str, label: str) -> None:
             await set_strata_vram(base_url, api_key, reserve_mib=None)
             _set_server_state(base_url, "full", reserve_mib=None, api_key=api_key, label=label)
+
+        if shrunk:
+            await asyncio.gather(
+                *(_reset_one(base_url, api_key, label) for base_url, api_key, label in shrunk),
+                return_exceptions=True,
+            )
     except Exception:
         logger.debug("Shutdown Strata VRAM reset skipped", exc_info=True)

@@ -20,12 +20,14 @@ run as this file describes; the loop between them is [tool-loop.md](tool-loop.md
 `chat_runner.start`, then `_execute` in a task:
 
 1. **Refusals first, storing nothing.** No provider (422), no model on the chat or as the
-   provider's default (422), a reply already being written in this chat (409), a local
-   Strata server unloaded for an active exclusive GPU job (`llm_server.active_exclusive_gpu_reason`,
-   409 naming the job), or a budget the send could pass ([budgets.md](budgets.md) § Budgets, 409). The chat goes into `_starting` straight after its
-   check, with no await between, and leaves it once its run is registered. A double-click
-   gets a 409, never a second send whose rows collide on `seq`. A delete waits for it
-   (§ Cancel, delete and shutdown).
+   provider's default (422), a local Strata server `unloading` or `unloaded` for an active
+   exclusive GPU job (`llm_server.active_exclusive_gpu_reason_if_enabled`, 409 naming the
+   job — checked *before* the sync `_deleting`/`_starting` checks so no `await` sits
+   between those checks and `_starting[chat.id]`), a reply already being written in this
+   chat (409), or a budget the send could pass ([budgets.md](budgets.md) § Budgets, 409).
+   The chat goes into `_starting` straight after its sync checks, with no await between,
+   and leaves it once its run is registered. A double-click gets a 409, never a second
+   send whose rows collide on `seq`. A delete waits for it (§ Cancel, delete and shutdown).
 2. **Both rows before the call.** The window is detected first, as the preview detects it,
    since it sizes the history and tool results ([chat-history.md](chat-history.md) § Sizing to the window).
    The user's message is stored, and the chat gets its title from it if it had none. Then
@@ -106,6 +108,7 @@ How a reply ends:
 | The server refused a request too big for its context | `error` | `context` ([context-window.md](context-window.md)) |
 | A later tool round (after the first) whose next call could pass a budget is not started | `complete`, or `error` with no text yet | `budget`, with the stop message as the detail |
 | The answer is empty and the model still asked for tool calls after the limit, or wrote only leaked raw tool-call tags | `error` | `tools` ("The model kept asking for tools after its limit and wrote no answer." / "The model wrote only a raw tool call and no answer.") |
+| A local Strata server was unloaded by an exclusive GPU job between tool rounds | `error` | `gpu_busy`; earlier rounds' text and tool calls are kept |
 | A failure | `error` | `prompt_generator._classify`'s `transient`, `rejected` or `fatal` |
 | A time limit | `error` | `timeout`; the text so far is kept |
 | The user's Stop | `cancelled` | none; the text so far is kept |
@@ -127,10 +130,12 @@ provider snapshot `_Provider` keeps the key out of its `repr`.
 stream uses). The browser reads them with `fetch` and a stream reader, since `EventSource`
 cannot send a body:
 
-- `start`: `chat_id`, `message_id`, `user_message_id`, `content`, the text so far, and
-  `tool_calls`, the stored tool calls so far.
+- `start`: `chat_id`, `message_id`, `user_message_id`, `content`, the text so far,
+  `tool_calls`, the stored tool calls so far, and `waiting_reason`, the active queue-wait
+  message (if currently queued behind another request on reload).
 - `waiting_for_slot`: `reason`, emitted after 500 ms if the reply is queued behind another
-  request on the same provider/server.
+  request on the same provider/server, and emitted again with `reason: ""` as soon as the
+  slot is acquired to clear the notice.
 - `delta`: `text`, one piece.
 - `tool_call` and `tool_result`: a reply that uses tools ([tool-loop.md](tool-loop.md)
   § Events).

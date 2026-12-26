@@ -186,3 +186,77 @@ test('settings → analyst: budgets and a provider\'s privacy', async ({ page, r
     await request.delete(`/api/v1/providers/${providerId}`)
   }
 })
+
+// M13 Phase 2: when a reply queues behind another in-flight request on the same
+// single-slot provider, the UI displays the waiting_for_slot banner and preserves it
+// across a page reload (replayed in the `start` event's `waiting_reason`).
+test('analyst chat shows waiting_for_slot notice and preserves it across reload', async ({ page, request }) => {
+  const name = `e2e-chat-wait-${Date.now()}`
+  const rProv = await request.post('/api/v1/providers/', {
+    data: { name, base_url: `${LLM}/v1`, default_model: 'fake-chat', max_concurrent: 1 },
+  })
+  expect(rProv.status(), await rProv.text()).toBeLessThan(300)
+  const providerId: string = (await rProv.json()).id
+  let holderChatId: string | null = null
+  let holderMsgId: number | null = null
+
+  try {
+    const ds = await createDatasetViaApi(request, name)
+    await uploadViaApi(request, ds.id, 'w1.png')
+
+    // Start a stalled reply in chat A to occupy the provider's single slot.
+    const rChatA = await request.post(`/api/v1/datasets/${ds.id}/chats`, {
+      data: { provider_id: providerId },
+    })
+    expect(rChatA.status(), await rChatA.text()).toBeLessThan(300)
+    holderChatId = (await rChatA.json()).id
+
+    // Open chat A in a background fetch without awaiting completion; wait until its
+    // assistant message appears as partial (holding the provider slot).
+    const holdPromise = request.post(`/api/v1/chats/${holderChatId}/messages`, {
+      data: { content: '[[fake:stall]] hold slot' },
+    }).catch(() => null)
+
+    await expect.poll(async () => {
+      const detail = await (await request.get(`/api/v1/chats/${holderChatId}`)).json()
+      const partial = (detail.messages ?? []).find((m: { role: string; status: string; id: number }) =>
+        m.role === 'assistant' && m.status === 'partial',
+      )
+      if (partial) holderMsgId = partial.id
+      return Boolean(partial)
+    }, { timeout: 10_000 }).toBe(true)
+
+    // Create chat B in the UI (chat A already exists, so the sidebar shows "New chat")
+    // and send a message while chat A holds the slot.
+    await page.goto(`/datasets/${ds.id}/chat`)
+    await page.getByRole('button', { name: 'New chat' }).click()
+    await expect(page.getByText('0 messages')).toBeVisible()
+    await page.getByLabel('Provider').selectOption({ label: name })
+    await expect(page.getByLabel('Provider')).toHaveValue(providerId)
+    const box = page.getByLabel('Message')
+    await box.fill('Queued message')
+    await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeEnabled()
+    await box.press('Enter')
+
+    await expect(page.getByText('Waiting for another LLM request to finish…')).toBeVisible({ timeout: 10_000 })
+
+    // Reloading the page mid-wait still shows the waiting notice.
+    await page.reload()
+    await expect(page.getByText('Waiting for another LLM request to finish…')).toBeVisible({ timeout: 10_000 })
+
+    // Release chat A's slot: chat B should acquire it and finish cleanly.
+    expect(holderMsgId).not.toBeNull()
+    await request.post(`/api/v1/chats/${holderChatId}/messages/${holderMsgId}/cancel`)
+    await holdPromise
+
+    const reply = page.getByTestId('chat-reply').last()
+    await expect(reply).toHaveAttribute('data-status', 'complete', { timeout: 15_000 })
+    await expect(reply).toContainText(FAKE_REPLY)
+    await expect(page.getByText('Waiting for another LLM request to finish…')).toBeHidden()
+  } finally {
+    if (holderChatId && holderMsgId) {
+      await request.post(`/api/v1/chats/${holderChatId}/messages/${holderMsgId}/cancel`).catch(() => {})
+    }
+    await request.delete(`/api/v1/providers/${providerId}`)
+  }
+})

@@ -1,6 +1,6 @@
 # Model residency
 
-This file covers what keeps a loaded model resident and how its weights leave: the explicit `unload`/`evict_all` methods and the scoped unload endpoints, the inert VRAM budget setting `_evict_lru` ignores, the counted leases that stop a running job's model being released under it (`ModelInUseError`), and `_release_to_cpu`, which frees a dict-shaped entry tenant by tenant. Read it before touching a consumer's hold on a model or any unload path.
+This file covers what keeps a loaded model resident and how its weights leave: the explicit `unload`/`evict_all` methods and the scoped unload endpoints, the `settings.max_vram_mb` budget wired into `_evict_lru`/`_evict_lru_async`, the counted leases and job-level pins that stop a running job's model being released under it (`ModelInUseError`), and `_release_to_cpu`, which frees a dict-shaped entry tenant by tenant. Read it before touching a consumer's hold on a model or any unload path.
 
 Loading, `HF_TOKEN` and the device module are `docs/dev/models/lifecycle.md`; what each model ID's entry holds is `docs/dev/models/registry.md`; the app-level handler that maps `ModelInUseError` to 409 is `docs/dev/http-edge.md`.
 
@@ -11,7 +11,7 @@ Loading, `HF_TOKEN` and the device module are `docs/dev/models/lifecycle.md`; wh
 | Method | Effect |
 |---|---|
 | `await model_manager.unload(model_id)` | Acquires per-model lock, moves weights to CPU, deletes model + processor objects, removes entry, calls `torch.cuda.empty_cache()`. A no-op for an id that is not resident. **Raises `ModelInUseError` while the entry is leased** — `main.py` maps it to 409. |
-| `await model_manager.evict_all()` | Calls `unload()` for every registered model + final `cuda.empty_cache()`, **skipping** a leased one rather than failing. Returns only the IDs it actually unloaded; `leased_ids()` names what stayed. Used by `POST /api/v1/models/unload-all` and the caption pipeline between steps. |
+| `await model_manager.evict_all()` | Calls `unload()` for every registered model (each `unload()` flushes `empty_cache()` on the GPU thread; no trailing `empty_cache()` is submitted when nothing was unloaded), **skipping** any leased or pinned model rather than failing. Returns only the IDs it actually unloaded; `leased_ids()` names what stayed. Used by `POST /api/v1/models/unload-all`, `prepare_gpu_for_local_llm`, and the caption pipeline between steps. |
 
 **`POST /api/v1/models/unload-all`** (router: `backend/routers/models.py`, prefix `/models`) — evicts every *idle* ML model from VRAM without restarting. Returns `{ "status": "ok", "unloaded": [model_id, ...], "in_use": [model_id, ...] }` — `in_use` being the leased models it left resident. Its docstring says to call it after quality scoring; **nothing does**, frontend or backend, and that is deliberate rather than an omission. Scoring frees its own models now, and it must free *only* its own — see below.
 
@@ -38,7 +38,7 @@ A model a job is using must not be released under it: `unload` runs `del entry.m
 | Caption pipeline | Per step, closed **before** the step's `evict_all`, which would otherwise skip the model it is there to free. |
 | `quality_score` | Per stage (each `score_*`/`extract_*` call). A whole-job lease would stop LRU freeing `aesthetic` while `dino` loads and raise peak VRAM. All released before the job's `finally` auto-unload. |
 | Manual box, mask refine, `embed-references`, tag consolidation | Around the inference call only. |
-| Upscaler | Per image, taken inside the `_sync_lock` block that looks up or inserts the entry — `lease` takes that lock itself and a `threading.Lock` is not reentrant, so this one site uses the two private halves `_acquire_locked`/`_release_lease`. It reloads on a miss, so a per-image lease is enough. |
+| Upscaler | Per-image lease inside `_sync_lock` (`_acquire_locked`/`_release_lease`), wrapped in a job-long `upscaler_gpu_scope(model_path)` that pins `upscale:{path}` in `_pinned_models`, holds a `llm_server` GPU claim (and exclusive hold if Strata unloaded), stamps `entry.exclusive_reason`, and restores Strata on exit if no models remain resident. |
 
 Internal callers never see the refusal as a failure: `evict_all`, the scoring job's `finally` and `POST /quality/models/unload` all catch `ModelInUseError` per id, skip that id and report it as `in_use`.
 

@@ -86,14 +86,19 @@ async def lifespan(app: FastAPI):
     # A dictionary install the last process did not finish left a .part or .tmp
     # behind; neither is ever trusted, so they just go (docs/dev/captioning/dictionary.md).
     dictionary_service.sweep_leftovers()
-    await _reset_strata_vram_on_startup()
     await job_queue.start()
-    # Integrity check + rotating backup: seconds of disk I/O on a large database, and
-    # nothing requested by the user waits on it. Fire and forget, after the app is
-    # already serving. The reference keeps the task from being garbage-collected
-    # mid-run (asyncio only holds a weak one).
-    _background_tasks.add(asyncio.create_task(_startup_db_maintenance()))
-    _background_tasks.add(asyncio.create_task(_startup_comfy_metadata_sweep()))
+    # Integrity check + rotating backup, ComfyUI metadata sweep, and Strata VRAM reset:
+    # I/O or local-server probes that nothing requested by the user needs to block startup on.
+    # Fire and forget, after the app is already serving. Strong references keep tasks from
+    # being garbage-collected mid-run (asyncio only holds a weak one).
+    for coro in (
+        _startup_db_maintenance(),
+        _startup_comfy_metadata_sweep(),
+        _reset_strata_vram_on_startup(),
+    ):
+        task = asyncio.create_task(coro)
+        _background_tasks.add(task)
+        task.add_done_callback(_background_tasks.discard)
     yield
     # Replies still streaming end as `error: interrupted`, with their usage recorded.
     await _stop_chats()

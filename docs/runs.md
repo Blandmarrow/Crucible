@@ -15,8 +15,8 @@ Stages always execute in the order below. A new form starts with **Fill the blue
 | **Snapshot the dataset** | Off by default. Saves a dataset snapshot before changing anything so you can restore it from the Versions page. Runs once before the first pass; skipped (and noted) if versioning is off in Settings. |
 | **Fill the blueprint** | Same as **Top up** on the Blueprint tab: adds rows for every short folder and resets failed rows to pending. Skipped if the plan has no blueprint (the run generates pending rows instead). |
 | **Rewrite prompts** | Off by default; requires **Fill the blueprint**. Uses an LLM to rewrite new template prompts into prose before generating for the scenarios you check (see below). |
-| **Unload the rewrite model** | Frees GPU memory held by the rewrite model before ComfyUI runs. Runs only with **Rewrite prompts**. A local **Strata** server (a local LLM server) is unloaded only when **Settings → ComfyUI → Unload local Strata server before ComfyUI generates** is on ([details](comfyui.md#setup)); Strata reloads its model automatically on the next pass. |
-| **Free VRAM for ComfyUI** | Unloads Crucible's own models (captioners and scorers) so ComfyUI has the GPU. Also unloads a local Strata server if **Unload local Strata server before ComfyUI generates** is enabled. |
+| **Unload the rewrite model** | Frees GPU memory held by the rewrite model before ComfyUI runs. Runs only with **Rewrite prompts**. A local **Strata** server (a local LLM server) is unloaded only when **Settings → LLM Providers → Share GPU between local LLMs, ComfyUI, and local ML models** is on ([details](llm-providers.md#local-gpu-handoff)); Strata reloads its model automatically on the next pass. |
+| **Free VRAM for ComfyUI** | Unloads Crucible's own models (captioners and scorers) so ComfyUI has the GPU. Also unloads loaded local Strata, LM Studio, and Ollama models if **Share GPU between local LLMs, ComfyUI, and local ML models** is enabled. |
 | **Generate** | Runs the queued rows through ComfyUI, filing each image in its row's folder under the optional base folder. |
 | **Free ComfyUI's VRAM** | Asks ComfyUI to unload its models so Crucible's scorers and captioners have the GPU. If your ComfyUI server cannot unload, the run notes it and continues. |
 | **Score** | Scores only the new images from this run. Technical scoring always runs to detect duplicates; aesthetic scoring is optional. |
@@ -27,7 +27,7 @@ Stages always execute in the order below. A new form starts with **Fill the blue
 
 A stage with nothing to do is **skipped** rather than run on the whole dataset. If a run produces no new images, scoring and captioning are skipped and existing images remain untouched.
 
-External LLMs are unloaded only after **Rewrite prompts** and after **Caption**. If a model is already loaded in LM Studio when a run starts, it stays loaded through generating and scoring unless **Rewrite prompts** is enabled.
+With **Share GPU between local LLMs, ComfyUI, and local ML models** off (the default), external LLMs are unloaded only after **Rewrite prompts** and after **Caption**—so a model already loaded in LM Studio when a run starts stays loaded through generating and scoring unless **Rewrite prompts** is enabled. With that setting on, **Free VRAM for ComfyUI** unloads loaded local Strata, LM Studio, and Ollama models before generating.
 
 ## The gate
 

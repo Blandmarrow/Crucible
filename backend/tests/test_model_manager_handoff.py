@@ -233,7 +233,7 @@ def test_upscaler_gpu_scope_and_sam2_gdino_hold_exclusive_claim_and_restore_on_f
         with mm.lease(sam2_entry):
             assert llm_server.active_exclusive_gpu_reason("http://127.0.0.1:8080/v1") is None
             await mm.prepare_sam2_gdino(sam2_entry)
-            assert llm_server.active_exclusive_gpu_reason("http://127.0.0.1:8080/v1") == "sam2:gdino"
+            assert llm_server.active_exclusive_gpu_reason("http://127.0.0.1:8080/v1") == "Grounding DINO (SAM2)"
         assert llm_server.active_exclusive_gpu_reason("http://127.0.0.1:8080/v1") is None
 
     run(scenario())
@@ -260,5 +260,248 @@ def test_sam2_uses_pt_sentinel_for_hf_cache_warm(monkeypatch):
         mm = ModelManager(max_vram_mb=20000)
         await mm.load_sam2(job_id="j1")
         assert seen == [("facebook/sam2.1-hiera-large", "sam2.1_hiera_large.pt")]
+
+    run(scenario())
+
+
+def test_chat_during_model_load_keeps_strata_shrunk(tmp_path, monkeypatch):
+    """Finding 1a: an integrated load with real prepare_gpu_for_pytorch and
+    prepare_gpu_for_local_llm must keep Strata shrunk while sync_fn runs."""
+    import asyncio
+
+    from backend.services import run_service
+    from backend.tests.conftest import api_env
+    from backend.tests.test_llm_gpu_handoff import ElasticFakeStrata, _handoff, _provider
+
+    class _W:
+        def cpu(self):
+            return self
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            await _handoff(env, True)
+            url = "http://127.0.0.1:8080/v1"
+            await _provider(env, "Strata", url)
+            strata = ElasticFakeStrata(elastic=True)
+            monkeypatch.setattr(run_service, "_LLM_TRANSPORT", strata.transport())
+            free_calls = iter([1000, 7000])
+            monkeypatch.setattr(_device, "mem_free_mb", lambda: next(free_calls, 7000))
+            monkeypatch.setattr(_device, "empty_cache", lambda: None)
+
+            started, finish = threading.Event(), threading.Event()
+            seen: list[int | None] = []
+
+            def _load():
+                seen.append(strata.reserve_mib)
+                started.set()
+                finish.wait(5)
+                seen.append(strata.reserve_mib)
+                return ModelEntry(_W(), None, 5500)
+
+            try:
+                task = asyncio.create_task(model_manager._run_loader("florence2_large", 5500, _load))
+                while not started.is_set():
+                    await asyncio.sleep(0.01)
+                await llm_server.prepare_gpu_for_local_llm(url)
+                finish.set()
+                await task
+                assert seen[0] is not None and seen[1] == seen[0], seen
+            finally:
+                model_manager._registry.clear()
+                model_manager._locks.clear()
+
+    run(scenario())
+
+
+def test_chat_between_upscaled_images_keeps_upscaler_and_second_run_holds_claim(tmp_path, monkeypatch):
+    """Findings 1b, 5, and Small Issue 1: upscaler_gpu_scope protects between images,
+    carries exclusive claim into a second run, and restores Strata if zero models loaded."""
+    from backend.services import run_service
+    from backend.tests.conftest import api_env
+    from backend.tests.test_llm_gpu_handoff import ElasticFakeStrata, _handoff, _provider
+
+    class _W:
+        def cpu(self):
+            return self
+
+    def _upscale_one(strata_obj, loads):
+        mid = "upscale:/m/4x.pth"
+        with model_manager._sync_lock:
+            e = model_manager._registry.get(mid)
+            if e is None:
+                loads.append(strata_obj.reserve_mib)
+                e = model_manager._registry[mid] = ModelEntry(_W(), 4, 3000)
+            model_manager._acquire_locked(e)
+        model_manager._release_lease(e)
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            await _handoff(env, True)
+            url = "http://127.0.0.1:8080/v1"
+            await _provider(env, "Strata", url)
+            monkeypatch.setattr(_device, "empty_cache", lambda: None)
+
+            # Finding 1b: elastic Strata stays shrunk and upscaler stays resident between images.
+            strata = ElasticFakeStrata(elastic=True)
+            monkeypatch.setattr(run_service, "_LLM_TRANSPORT", strata.transport())
+            free_calls = iter([1000, 7000])
+            monkeypatch.setattr(_device, "mem_free_mb", lambda: next(free_calls, 7000))
+            loads: list[int | None] = []
+            try:
+                async with model_manager.upscaler_gpu_scope("/m/4x.pth"):
+                    await _device.run_on_gpu(_upscale_one, strata, loads)
+                    await llm_server.prepare_gpu_for_local_llm(url)
+                    await _device.run_on_gpu(_upscale_one, strata, loads)
+                assert len(loads) == 1 and strata.reserve_mib is not None
+
+                # Small Issue 1: upscale job where every image failed (no model loaded) restores Strata.
+                model_manager._registry.clear()
+                strata.reserve_mib = None
+                free_calls2 = iter([1000, 7000])
+                monkeypatch.setattr(_device, "mem_free_mb", lambda: next(free_calls2, 7000))
+                async with model_manager.upscaler_gpu_scope("/m/bad.pth"):
+                    pass
+                assert not model_manager.has_resident_models()
+                assert strata.reserve_mib is None
+
+                # Finding 5: non-elastic Strata — both run 1 and run 2 hold the exclusive claim.
+                llm_server.reset_state_for_tests()
+                strata_ne = ElasticFakeStrata(elastic=False)
+                monkeypatch.setattr(run_service, "_LLM_TRANSPORT", strata_ne.transport())
+                monkeypatch.setattr(_device, "mem_free_mb", lambda: 500)
+                for n in (1, 2):
+                    async with model_manager.upscaler_gpu_scope("/m/4x.pth"):
+                        await _device.run_on_gpu(_upscale_one, strata_ne, [])
+                        assert llm_server.active_exclusive_gpu_reason(url) == "Upscaler", f"run {n}"
+            finally:
+                model_manager._registry.clear()
+                model_manager._locks.clear()
+
+    run(scenario())
+
+
+def test_cancel_during_gpu_load_releases_hold_after_gpu_thread_finishes_and_discards_weights(monkeypatch):
+    """Finding 3 (torch-free CI test): cancelling _run_loader mid-load keeps the hold active
+    while the GPU thread finishes, discards weights on CPU, releases holds, and restores Strata."""
+    import asyncio
+
+    started, finish = threading.Event(), threading.Event()
+    moved_to_cpu: list[bool] = []
+    flushed: list[bool] = []
+    restored: list[bool] = []
+
+    class _W:
+        def cpu(self):
+            moved_to_cpu.append(True)
+            return self
+
+    monkeypatch.setattr(_device, "empty_cache", lambda: flushed.append(True))
+
+    async def fake_prepare(needed_mb, **kwargs):
+        llm_server._set_server_state("http://127.0.0.1:8080/v1", "unloaded", label="Strata")
+        return ["Unloaded Strata"], True
+
+    async def fake_restore():
+        restored.append(True)
+
+    monkeypatch.setattr(llm_server, "prepare_gpu_for_pytorch", fake_prepare)
+    monkeypatch.setattr(llm_server, "restore_strata_vram_if_idle", fake_restore)
+
+    def _slow_load():
+        started.set()
+        finish.wait(5)
+        return ModelEntry({"clip": _W()}, None, 3500)
+
+    async def scenario():
+        mm = ModelManager(max_vram_mb=20000)
+        task = asyncio.create_task(mm._run_loader("aesthetic", 3500, _slow_load))
+        while not started.is_set():
+            await asyncio.sleep(0.01)
+
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        # While the GPU thread is still running, the hold stays active so chat cannot collide.
+        assert llm_server.active_exclusive_gpu_reason("http://127.0.0.1:8080/v1") == "LAION Aesthetic Predictor"
+        assert llm_server.has_gpu_claim()
+
+        finish.set()
+        for _ in range(200):
+            if not llm_server.has_gpu_claim() and restored:
+                break
+            await asyncio.sleep(0.01)
+
+        assert llm_server.active_exclusive_gpu_reason("http://127.0.0.1:8080/v1") is None
+        assert not llm_server.has_gpu_claim()
+        assert not mm.has_resident_models()
+        assert moved_to_cpu == [True]
+        assert flushed == [True]
+        assert restored == [True]
+
+    run(scenario())
+
+
+def test_sam2_predownload_uses_allow_patterns_and_warm_cache_checks_weights(tmp_path, monkeypatch):
+    """Finding 6 & Small Issue 4 (torch-free / huggingface_hub-free):
+    - SAM2 cache warming passes allow_patterns=['sam2.1_hiera_large.pt'] so model.safetensors is skipped.
+    - warm_hf_cache does not skip when only config.json is cached; skips when weights/shards exist."""
+    import json
+    import sys
+    import types
+
+    import backend.ml.download_progress as dp
+    import backend.ml.sam2_predictor as sp
+
+    # 1. SAM2 allow_patterns
+    dl_calls: list[dict] = []
+    fake_hub = types.ModuleType("huggingface_hub")
+    fake_hub.snapshot_download = lambda repo, **kw: dl_calls.append({"repo": repo, **kw})  # type: ignore[attr-defined]
+    fake_hub.try_to_load_from_cache = lambda repo, fn: None  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "huggingface_hub", fake_hub)
+    monkeypatch.setattr(_device, "empty_cache", lambda: None)
+    monkeypatch.setattr(sp, "_load_sam2_sync", lambda *a, **k: ModelEntry({"predictor": object()}, None, 1800))
+
+    async def no_handoff(*a, **k):
+        return [], False
+
+    monkeypatch.setattr(llm_server, "prepare_gpu_for_pytorch", no_handoff)
+
+    async def scenario():
+        mm = ModelManager(max_vram_mb=20000)
+        await mm.load_sam2(job_id="j1")
+        assert len(dl_calls) == 1
+        assert dl_calls[0]["repo"] == "facebook/sam2.1-hiera-large"
+        assert dl_calls[0]["allow_patterns"] == ["sam2.1_hiera_large.pt"]
+        assert "ignore_patterns" not in dl_calls[0]
+
+        # 2. Small Issue 4: config.json alone must NOT count as cached.
+        dl_calls.clear()
+        cached_files: dict[str, str] = {"config.json": str(tmp_path / "config.json")}
+        fake_hub.try_to_load_from_cache = lambda repo, fn: cached_files.get(fn)  # type: ignore[attr-defined]
+        await dp.warm_hf_cache("org/model", job_id="j2")
+        assert len(dl_calls) == 1
+
+        # Single-file safetensors counts as cached.
+        dl_calls.clear()
+        cached_files["model.safetensors"] = str(tmp_path / "model.safetensors")
+        await dp.warm_hf_cache("org/model", job_id="j2")
+        assert dl_calls == []
+
+        # Sharded safetensors: missing shard 2 must NOT count as cached; both shards DO.
+        dl_calls.clear()
+        idx_file = tmp_path / "model.safetensors.index.json"
+        idx_file.write_text(json.dumps({"weight_map": {"a": "shard-1.safetensors", "b": "shard-2.safetensors"}}))
+        cached_files.clear()
+        cached_files["config.json"] = str(tmp_path / "config.json")
+        cached_files["model.safetensors.index.json"] = str(idx_file)
+        cached_files["shard-1.safetensors"] = str(tmp_path / "shard-1.safetensors")
+        await dp.warm_hf_cache("org/sharded", job_id="j3")
+        assert len(dl_calls) == 1
+
+        dl_calls.clear()
+        cached_files["shard-2.safetensors"] = str(tmp_path / "shard-2.safetensors")
+        await dp.warm_hf_cache("org/sharded", job_id="j3")
+        assert dl_calls == []
 
     run(scenario())

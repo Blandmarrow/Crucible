@@ -289,3 +289,15 @@ Billed two-row layout and starting defaults (local 12 / 10 / 16, billed 4 / 5 / 
 actions can use, near-duplicates returned as sets, wider actions, a digest of past tool calls
 in history, confirmed re-flagging, a new build order and required safeguards. Full record:
 [decisions/25-analyst-tool-limits-and-near-duplicates.md](decisions/25-analyst-tool-limits-and-near-duplicates.md).
+
+## 26. Provider-aware GPU handoff and two-tier chat priority
+
+**Leaning** (2026-12-26): expand [decision 10](#10-unload-a-local-strata-server-while-comfyui-generates)'s
+opt-in local GPU handoff (`llm_gpu_handoff`, moved to Settings → LLM Providers and defaulting
+`clip_text_on_cpu` on) into one service (`backend/services/llm_server.py`) covering Strata
+(elastic `/v1/vram` shrink with `reserve_mib: null` reset for PyTorch loads, `/v1/unload?wait=1`
+for ComfyUI and exclusive/insufficient loads, respecting `auto_load`), LM Studio, and Ollama,
+guarded by GPU claims and exclusive-GPU `409`/`gpu_busy` chat blocks; and upgrade
+`backend/services/llm_limiter.py` to two-tier priority (`INTERACTIVE` ahead of `BACKGROUND`),
+local `server_root` keying, and a 2 s KV-cache grace window between tool rounds. Full record:
+[decisions/26-provider-aware-gpu-handoff-and-chat-priority.md](decisions/26-provider-aware-gpu-handoff-and-chat-priority.md).

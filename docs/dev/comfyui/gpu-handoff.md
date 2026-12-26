@@ -22,11 +22,21 @@ On a card with room for both, unloading only costs a reload, so the behaviour st
   cache so at least `reserve_mib` MiB stays free, or restores its startup reserve when
   `reserve_mib` is `null` (**never `0`**, which asks for 0 MiB headroom). Requires
   `--vram-elastic` (else HTTP 400). Calling `/v1/vram` while `loaded` is False persists the
-  reserve for the next load, so Crucible only shrinks while `loaded` is True and always
-  resets to `null` before/after unloads, when PyTorch becomes idle, and on startup/shutdown.
+  reserve for the next load, so Crucible only shrinks while `loaded` is True and resets to
+  `null` before unloads, if Strata self-unloaded while shrunk, when PyTorch becomes idle
+  with no GPU claims active, when `llm_gpu_handoff` is disabled, and on startup/shutdown
+  (including unloaded elastic servers on startup).
 - `POST /v1/unload?wait=1` with a JSON body (`{}`; bodiless POST is 415) drops the model
-  in ~2 s; the next request reloads it automatically (`auto_load`). Crucible uses a 60 s
-  client timeout (`_UNLOAD_TIMEOUT_S`).
+  in ~2 s; the next request reloads it automatically when `auto_load` is True. If
+  `/v1/status` explicitly reports `auto_load: False`, Crucible skips unloading and leaves
+  Strata loaded with a note. Crucible uses a 60 s client timeout (`_UNLOAD_TIMEOUT_S`) —
+  shorter than Strata's 300 s wait — because this runs on the single job worker and any
+  in-flight request during handoff is from another install sharing the server; timing out
+  records a note and lets generation proceed.
+
+**Manual captioning and ComfyUI.** Nothing frees ComfyUI's models for a caption job
+started by hand outside an automated run; only an automated run's `handoff_to_local` stage
+calls `ComfyClient.free()`.
 
 ## The unified service (`backend/services/llm_server.py`)
 
@@ -38,20 +48,31 @@ and Ollama `keep_alive: 0` moved out of `run_service.py` in M13 Phase 2). Remote
 |---|---|
 | `strata_health` / `strata_status` / `set_strata_vram` / `unload_strata` | Probe Strata, shrink/restore elastic VRAM (`reserve_mib: null` on restore), or unload |
 | `unload_lmstudio` / `unload_ollama` / `free_llm_model` | Shared LM Studio & Ollama unload (called by ComfyUI `free_rewrite_model` / `free_caption_model` / `_release_gpu` via `run_service._free_llm`, and by general handoff) |
-| `free_local_llm_servers()` | Before ComfyUI generates (`run_service._handoff("to_comfy")`, `comfy_generate`'s `_run`): unloads every loaded local Strata server (deduplicated by `server_root`) |
-| `prepare_gpu_for_pytorch(needed_mb, ...)` | Async pre-load hook called by `ModelManager._prepare_for_load`: no-op if handoff is off or `device.mem_free_mb() > needed_mb + 1024`; shrinks elastic Strata (`used + needed + 1024`), verifies `device.mem_free_mb()`, and falls back to `{"reserve_mib": null}` + `/v1/unload?wait=1` if non-elastic, exclusive, or insufficient; also best-effort unloads local LM Studio / Ollama |
-| `prepare_gpu_for_local_llm(base_url)` | Before local LLM chat, captioning, caption check, Look For, or prompt generation starts: when handoff is on and no exclusive GPU hold is active, evicts idle PyTorch models via `model_manager.evict_all()` and restores Strata's startup reserve |
-| `restore_strata_vram_if_idle()` + `on_startup()` / `on_shutdown()` | Restores `{"reserve_mib": null}` once `model_manager` holds zero models and on app startup/shutdown (only when `llm_gpu_handoff` is on) |
+| `free_local_llm_servers()` | Before ComfyUI generates (`run_service._handoff("to_comfy")`, `comfy_generate`'s `_run`): concurrently probes and unloads every loaded local Strata (unless `auto_load: False`), LM Studio, and Ollama server (deduplicated by canonical local root; unreachable ports short-circuit after one failed connect) |
+| `prepare_gpu_for_pytorch(needed_mb, ...)` | Async pre-load hook called by `ModelManager._prepare_for_load`: no-op if handoff is off, if PyTorch runs on `cpu` (MPS proceeds because Apple Silicon unified memory is shared), or if non-exclusive and `device.mem_free_mb() > needed_mb + 1024`; exclusive loads skip the free-memory check and always unload; non-exclusive loads shrink elastic Strata (`used + needed + 1024`), verify `device.mem_free_mb()`, and fall back to `{"reserve_mib": null}` + `/v1/unload?wait=1` if non-elastic or insufficient (skipping unload when `auto_load: False`); also concurrently unloads local LM Studio / Ollama |
+| `prepare_gpu_for_local_llm(base_url)` | Before local LLM chat, provider probes (`tool_probe`, `vision_probe`, `logprobs_probe`), captioning, caption check, Look For, or prompt generation starts: when handoff is on and no exclusive GPU hold or active GPU claim is running, evicts idle PyTorch models via `model_manager.evict_all()` and restores Strata's startup reserve |
+| `restore_strata_vram_if_idle()` + `restore_and_clear_server_states()` + `on_startup()` / `on_shutdown()` | Restores `{"reserve_mib": null}` once `model_manager` holds zero models and no GPU claims/holds remain, unconditionally when `llm_gpu_handoff` is turned off, in a background task at app startup (including unloaded elastic servers), and on graceful shutdown |
 
-## Exclusive GPU holds & `409` chat guard
+## GPU claims, exclusive holds & `409` guard
 
-`exclusive_gpu_hold(reason)` (for `comfy_generate` jobs) and `acquire_exclusive_hold` /
-`release_exclusive_hold` (for `ModelManager.lease` on `EXCLUSIVE_MODEL_IDS` —
-`joycaption_alpha`, `joycaption_beta`, `sam3` — or any load that forced Strata `UNLOADED`)
-record active exclusive GPU claims. While a local Strata server is `UNLOADED` under an
-active hold, `active_exclusive_gpu_reason(base_url)` returns the active job/model name,
-and `chat_runner.start()` fails fast with HTTP `409` naming it (storing nothing). Remote
-providers are never blocked.
+Two layers track active GPU occupancy under `_state_lock`:
+
+- **General GPU claims (`acquire_gpu_claim` / `release_gpu_claim`):** held across
+  `ModelManager._run_loader` (from before `_prepare_for_load` until registration, or until
+  the GPU thread finishes on cancellation) and across `ModelManager.upscaler_gpu_scope`
+  (alongside a per-model pin). While any claim is active, `prepare_gpu_for_local_llm` and
+  `restore_strata_vram_if_idle` neither evict active work nor expand a shrunk Strata.
+- **Exclusive holds (`exclusive_gpu_hold`, `acquire_exclusive_hold`) & `"unloading"` mode:**
+  held for `comfy_generate` jobs, `ModelManager.lease` on `EXCLUSIVE_MODEL_IDS`
+  (`joycaption_alpha`, `joycaption_beta`, `sam3`) or any load that forced Strata
+  `UNLOADED`, and `upscaler_gpu_scope` when Strata is unloaded. `unload_strata` sets
+  `mode="unloading"` before awaiting `/v1/unload?wait=1` (reverting on failure). While a
+  local Strata server is `unloading`, or `unloaded` under an active hold,
+  `active_exclusive_gpu_reason_if_enabled(base_url)` returns the active job/model label:
+  `chat_runner.start()`, the three provider probes, and one-shot `POST /comfy/generate-prompts`
+  fail fast with HTTP `409` (storing nothing), and `chat_runner._drive()` re-checks after
+  acquiring each round's slot and ends the reply with `error_kind="gpu_busy"` if Strata
+  unloaded between tool rounds. Remote providers are never blocked.
 
 ## The setting
 

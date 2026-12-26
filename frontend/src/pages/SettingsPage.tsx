@@ -1597,9 +1597,10 @@ export default function SettingsPage() {
                 </label>
                 <HelpTip label="About Local GPU Handoff" title="Local GPU Handoff">
                   Applies only to local LLM servers (Strata, LM Studio, Ollama) on the same GPU as
-                  Crucible and ComfyUI. Remote APIs are never touched. Before ComfyUI or a local ML
-                  model (scoring, captioning, detection, upscaling) allocates VRAM, Crucible asks
-                  elastic Strata to shrink its cache or unloads local LLM models, and frees idle ML
+                  Crucible and ComfyUI. Remote APIs are never touched. Before ComfyUI generates,
+                  Crucible unloads loaded local LLM models. Before a local ML model (scoring,
+                  captioning, detection, upscaling) allocates VRAM, Crucible asks elastic Strata to
+                  shrink its cache first and unloads local LLM models when needed, and frees idle ML
                   models before local LLM jobs start. Leave off if your GPU fits everything at once.
                 </HelpTip>
               </div>

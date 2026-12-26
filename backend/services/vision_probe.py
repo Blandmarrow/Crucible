@@ -240,6 +240,7 @@ async def probe(db: AsyncSession, provider_id: str, model: str | None) -> Vision
                     "Settings → Analyst, or check tomorrow."))
         # End the read transaction: the call can take minutes.
         await db.commit()
+        await llm_server.prepare_gpu_for_local_llm(cfg.base_url)
         try:
             ok, detail, image_tokens, measured_px = await asyncio.wait_for(_verdict(cfg, model), PROBE_TOTAL_S)
         except asyncio.TimeoutError:

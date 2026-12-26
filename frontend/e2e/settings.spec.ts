@@ -115,3 +115,44 @@ test('an API key saves and clears', async ({ page }) => {
   await row.getByRole('button', { name: 'Clear' }).click()
   await expect(row.getByText(/Saved here/)).toBeHidden()
 })
+
+// Settings → LLM Providers → Local GPU Handoff checkbox (M13 Phase 2): toggling on also
+// defaults "CLIP text queries on CPU" to on, and both persist across reload.
+test('Local GPU Handoff toggle on LLM Providers persists and defaults CLIP on CPU on', async ({ page, request }) => {
+  const before = await (await request.get('/api/v1/settings/thresholds')).json()
+  try {
+    await request.patch('/api/v1/settings/thresholds', {
+      data: { llm_gpu_handoff: false, clip_text_on_cpu: false },
+    })
+
+    await page.goto('/settings')
+    await page.getByRole('button', { name: 'LLM Providers', exact: true }).click()
+    const toggle = page.getByTestId('llm-gpu-handoff-toggle')
+    await expect(toggle).not.toBeChecked()
+
+    await toggle.click()
+    await expect(toggle).toBeChecked()
+    await expect.poll(async () => {
+      const t = await (await request.get('/api/v1/settings/thresholds')).json()
+      return { handoff: t.llm_gpu_handoff, clipCpu: t.clip_text_on_cpu }
+    }).toEqual({ handoff: true, clipCpu: true })
+
+    await page.reload()
+    await page.getByRole('button', { name: 'LLM Providers', exact: true }).click()
+    await expect(page.getByTestId('llm-gpu-handoff-toggle')).toBeChecked()
+
+    await page.getByTestId('llm-gpu-handoff-toggle').click()
+    await expect(page.getByTestId('llm-gpu-handoff-toggle')).not.toBeChecked()
+    await expect.poll(async () => {
+      const t = await (await request.get('/api/v1/settings/thresholds')).json()
+      return t.llm_gpu_handoff
+    }).toBe(false)
+  } finally {
+    await request.patch('/api/v1/settings/thresholds', {
+      data: {
+        llm_gpu_handoff: before.llm_gpu_handoff,
+        clip_text_on_cpu: before.clip_text_on_cpu,
+      },
+    })
+  }
+})

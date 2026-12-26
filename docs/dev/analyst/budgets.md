@@ -68,7 +68,10 @@ caption check, Look For, and ComfyUI prompt generation (`prompt_generator`: one-
   contend on that server at once, the effective cap is `min(max_concurrent)` across
   currently active/waiting rows; when only one row is active, it runs at its own configured
   bound. Remote APIs remain keyed by `provider_id`. `routers/providers.py` calls
-  `sync_provider` on create/update (handling URL changes) and `forget_provider` on delete.
+  `sync_provider` on create/update (handling URL changes) and `forget_provider` on delete;
+  a caller's stale `size` (e.g., an already-started job carrying the pre-edit
+  `max_concurrent`) never overwrites a resized limit in place — only `resize` /
+  `sync_provider` updates a known provider's cap.
 - **KV-cache grace window (`interactive_turn`, `grace_s = 2.0`).** `chat_runner._execute`
   wraps its tool loop in `llm_limiter.interactive_turn(...)`. Releasing an `INTERACTIVE`
   slot opens a 2 s grace window that holds `BACKGROUND` waiters back while local tool calls
@@ -82,6 +85,10 @@ caption check, Look For, and ComfyUI prompt generation (`prompt_generator`: one-
   flag as `stop`. A request still queued when Stop comes raises `SlotSkipped` and is never
   sent, and captioning / caption check / Look For / prompt generation / blueprint rewrite
   loops all treat it as a clean cancellation (`stop_skipped` / `stop_reason = "cancelled"`).
+  Each caption loop records `stop_skipped` because when *every* remaining request was
+  already queued behind a chat and dropped by Stop, `InOrderCalls.stopped` is never set
+  (the window had already submitted them); checking `stop_skipped` ensures the job still
+  ends `cancelled` rather than `completed`.
 - **Not covered:** Ollama, which has no provider row and keeps its own per-job bound.
 - **Paid-call counting.** A caption request waiting for a slot has already been started as
   far as `InOrderCalls` is concerned. If the job then ends early, `_record_calls_started`

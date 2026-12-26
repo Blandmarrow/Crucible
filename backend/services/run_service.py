@@ -965,8 +965,8 @@ async def _handoff(direction: str, comfy_url: str | None) -> str:
         note = f"Unloaded {len(freed)} local model{'s' if len(freed) != 1 else ''}"
         if leased:
             note += f"; still in use: {', '.join(leased)}"
-        # A local Strata server holds the whole card; with Settings' GPU handoff on it
-        # drops its model here, and the next LLM request loads it again by itself.
+        # With Settings' Local GPU Handoff on, local LLM servers (Strata, LM Studio,
+        # Ollama) drop their models here so ComfyUI has the card.
         from backend.services.llm_server import free_local_llm_servers
 
         for extra in await free_local_llm_servers():

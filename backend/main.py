@@ -86,6 +86,7 @@ async def lifespan(app: FastAPI):
     # A dictionary install the last process did not finish left a .part or .tmp
     # behind; neither is ever trusted, so they just go (docs/dev/captioning/dictionary.md).
     dictionary_service.sweep_leftovers()
+    await _reset_strata_vram_on_startup()
     await job_queue.start()
     # Integrity check + rotating backup: seconds of disk I/O on a large database, and
     # nothing requested by the user waits on it. Fire and forget, after the app is
@@ -98,6 +99,7 @@ async def lifespan(app: FastAPI):
     await _stop_chats()
     await dictionary_service.shutdown()
     await job_queue.stop()
+    await _reset_strata_vram_on_shutdown()
 
 
 async def _settle_root_spelling() -> None:
@@ -209,6 +211,26 @@ async def _stop_chats() -> None:
         await chat_runner.stop_all()
     except Exception:
         logging.getLogger(__name__).exception("Stopping analyst replies failed")
+
+
+async def _reset_strata_vram_on_startup() -> None:
+    """Reset any stranded Strata VRAM reserve left by an earlier crash. Never fatal."""
+    from backend.services import llm_server
+
+    try:
+        await llm_server.on_startup()
+    except Exception:
+        logging.getLogger(__name__).exception("Startup Strata VRAM reset failed")
+
+
+async def _reset_strata_vram_on_shutdown() -> None:
+    """Restore Strata's startup VRAM reserve on graceful shutdown. Never fatal."""
+    from backend.services import llm_server
+
+    try:
+        await llm_server.on_shutdown()
+    except Exception:
+        logging.getLogger(__name__).exception("Shutdown Strata VRAM reset failed")
 
 
 async def _sweep_old_jobs() -> None:

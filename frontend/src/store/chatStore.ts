@@ -42,6 +42,8 @@ export interface ChatStream {
   toolCalls: ToolCall[];
   /** Calls the model made whose results have not arrived: the tools running now. */
   running: { call_id: string; name: string; arguments: string }[];
+  /** Shown when the reply is queued behind another LLM request on the same provider/server. */
+  waitingReason: string | null;
 }
 
 /** Images one message may carry (the server refuses more). */
@@ -155,13 +157,20 @@ function onEvent(qc: QueryClient, chatId: string, e: ReplyEvent) {
         phase: "streaming",
         toolCalls: e.data.tool_calls ?? [],
         running: [],
+        waitingReason: null,
       });
       break;
+    case "waiting_for_slot":
+      patch(chatId, { waitingReason: e.data.reason || null });
+      break;
     case "delta":
-      patch(chatId, { text: cur.text + e.data.text });
+      patch(chatId, { text: cur.text + e.data.text, waitingReason: null });
       break;
     case "tool_call":
-      patch(chatId, { running: [...cur.running, { call_id: e.data.call_id, name: e.data.name, arguments: e.data.arguments }] });
+      patch(chatId, {
+        running: [...cur.running, { call_id: e.data.call_id, name: e.data.name, arguments: e.data.arguments }],
+        waitingReason: null,
+      });
       break;
     case "tool_result": {
       // The first running call with this id: ids can repeat across rounds, not within one.
@@ -180,7 +189,7 @@ function onEvent(qc: QueryClient, chatId: string, e: ReplyEvent) {
       break;
     case "done":
     case "error":
-      patch(chatId, { text: e.data.content, phase: "ended", toolCalls: e.data.tool_calls ?? cur.toolCalls, running: [] });
+      patch(chatId, { text: e.data.content, phase: "ended", toolCalls: e.data.tool_calls ?? cur.toolCalls, running: [], waitingReason: null });
       break;
   }
 }
@@ -258,7 +267,7 @@ export function sendMessage(
   if (useChatStore.getState().streams[chatId]) return Promise.resolve(false);
   return run(qc, {
     chatId, datasetId, userText: content, userImages: imageIds, userFilter: filter, userMessageId: null, messageId: null,
-    text: "", phase: "connecting", stopping: false, usage: null, toolCalls: [], running: [],
+    text: "", phase: "connecting", stopping: false, usage: null, toolCalls: [], running: [], waitingReason: null,
   }, `/chats/${chatId}/messages`, "POST", {
     content, image_ids: imageIds, ...(filter ? { filter_spec: filter.spec } : {}),
   });
@@ -274,7 +283,7 @@ export function resumeReply(qc: QueryClient, datasetId: string, chatId: string, 
   resumed.add(messageId);
   void run(qc, {
     chatId, datasetId, userText: null, userImages: [], userFilter: null, userMessageId: null, messageId,
-    text: "", phase: "connecting", stopping: false, usage: null, toolCalls: [], running: [],
+    text: "", phase: "connecting", stopping: false, usage: null, toolCalls: [], running: [], waitingReason: null,
   }, `/chats/${chatId}/messages/${messageId}/stream`, "GET");
 }
 

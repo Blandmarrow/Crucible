@@ -185,17 +185,34 @@ def memory_reserved_mb() -> int:
     return 0
 
 
+def mem_free_mb() -> int | None:
+    """
+    Free VRAM on the active CUDA device in MiB, or None when unavailable.
+      cuda → torch.cuda.mem_get_info()[0] // 1024 // 1024
+      mps / cpu / torch-free → None
+    """
+    try:
+        import torch
+
+        if get_device() == "cuda":
+            free_bytes, _total_bytes = torch.cuda.mem_get_info()
+            return int(free_bytes) // (1024 * 1024)
+    except Exception:
+        pass
+    return None
+
+
 def empty_cache() -> None:
     """
     Release cached allocations on the active accelerator.
       cuda → torch.cuda.empty_cache()
       mps  → torch.mps.empty_cache()
-      cpu  → no-op
+      cpu / torch-free → no-op
     """
-    import torch
-
-    dev = get_device()
     try:
+        import torch
+
+        dev = get_device()
         if dev == "cuda":
             torch.cuda.empty_cache()
         elif dev == "mps" and hasattr(torch.mps, "empty_cache"):

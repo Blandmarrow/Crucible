@@ -20,8 +20,9 @@ run as this file describes; the loop between them is [tool-loop.md](tool-loop.md
 `chat_runner.start`, then `_execute` in a task:
 
 1. **Refusals first, storing nothing.** No provider (422), no model on the chat or as the
-   provider's default (422), a reply already being written in this chat (409), or a budget
-   the send could pass ([budgets.md](budgets.md) § Budgets, 409). The chat goes into `_starting` straight after its
+   provider's default (422), a reply already being written in this chat (409), a local
+   Strata server unloaded for an active exclusive GPU job (`llm_server.active_exclusive_gpu_reason`,
+   409 naming the job), or a budget the send could pass ([budgets.md](budgets.md) § Budgets, 409). The chat goes into `_starting` straight after its
    check, with no await between, and leaves it once its run is registered. A double-click
    gets a 409, never a second send whose rows collide on `seq`. A delete waits for it
    (§ Cancel, delete and shutdown).
@@ -35,7 +36,9 @@ run as this file describes; the loop between them is [tool-loop.md](tool-loop.md
    the draft instead.
 3. **A background task owns the call**, kept in `_runs` by message id. The request
    handler only listens, so closing the tab or dropping the connection leaves the reply to
-   finish. The task holds a provider slot ([budgets.md](budgets.md) § One limit per provider, shared with captioning) and builds its client with `make_client`
+   finish. The task evicts idle PyTorch models for local servers when GPU handoff is on
+   (`llm_server.prepare_gpu_for_local_llm`), wraps its rounds in
+   `llm_limiter.interactive_turn`, holds an `INTERACTIVE` provider slot ([budgets.md](budgets.md) § One limit per provider/server, 2-tier priority and KV-cache grace) and builds its client with `make_client`
    (`max_retries=0`, PM-023). A flush loop writes the text so far to the row every
    `FLUSH_EVERY_S` (1 s), so a reload mid-reply shows it.
 4. **Usage before the reply.** When the call ends, however it ends, the `llm_usage` row is
@@ -126,6 +129,8 @@ cannot send a body:
 
 - `start`: `chat_id`, `message_id`, `user_message_id`, `content`, the text so far, and
   `tool_calls`, the stored tool calls so far.
+- `waiting_for_slot`: `reason`, emitted after 500 ms if the reply is queued behind another
+  request on the same provider/server.
 - `delta`: `text`, one piece.
 - `tool_call` and `tool_result`: a reply that uses tools ([tool-loop.md](tool-loop.md)
   § Events).

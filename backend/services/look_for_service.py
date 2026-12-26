@@ -46,7 +46,7 @@ from backend.schemas.look_for import (
     LookForRunOut,
     LookForScope,
 )
-from backend.services import caption_check, chat_runner, llm_limiter, yes_no_call, yes_no_image
+from backend.services import caption_check, chat_runner, llm_limiter, llm_server, yes_no_call, yes_no_image
 from backend.utils import OUT_OF_TREE_SEND_MSG, InOrderCalls, chunked, contained_path
 from backend.workers.job_queue import job_queue
 
@@ -290,6 +290,7 @@ async def _run_job(job_id: str, run_id: str, items: list[tuple[str, str]]) -> No
         thinking = caption_check.needs_thinking(row, model)
         side = caption_check.image_side(row)
 
+    await llm_server.prepare_gpu_for_local_llm(cfg.base_url)
     client = openai_compat_captioner.make_client(cfg.base_url, cfg.api_key, cfg.timeout_s)
     if client is None:
         raise RuntimeError("The openai package is not installed on this server.")

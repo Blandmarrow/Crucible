@@ -1089,100 +1089,14 @@ _LLM_TRANSPORT: httpx.AsyncBaseTransport | None = None
 
 
 async def _free_llm(model: str) -> str:
-    """After the caption or rewrite stage: unload the model it used. Best effort — any
-    failure is a note, never a failed run.
+    """After the caption or rewrite stage: unload the model it used.
 
-    - An OpenAI-compatible provider on this machine: LM Studio's native API (0.4 and
-      later), `GET /api/v1/models` for the loaded instances, then
-      `POST /api/v1/models/unload` with each one's `instance_id`. A provider without
-      that API answers 404, and the note says so. A remote provider is left alone:
-      its models are not on this GPU.
-    - Ollama: a request with `keep_alive: 0`, its own way to unload now.
-    - A local captioner (Florence-2, JoyCaption, PaliGemma, WD14): `evict_all`.
-    - A local Strata server (its `/health` says so), only while Settings' GPU handoff is
-      on: `POST /v1/unload`, checked before LM Studio's API, which Strata lacks
-      (`backend/services/llm_server.py`). Off, it is asked nothing new, and LM Studio's
-      404 note says it stays loaded.
+    Consolidated in `backend/services/llm_server.py::free_llm_model` so ComfyUI runs
+    and PyTorch ML handoffs share one Strata / LM Studio / Ollama unload implementation.
     """
-    if model.startswith("openai_compat:"):
-        parts = model.split(":", 2)
-        provider_id = parts[1] if len(parts) > 1 else ""
-        name = parts[2] if len(parts) > 2 else ""
-        from backend.database import AsyncSessionLocal
-        from backend.models.openai_provider import OpenAIProvider
-        from backend.schemas.openai_provider import _is_remote
+    from backend.services.llm_server import free_llm_model
 
-        async with AsyncSessionLocal() as db:
-            provider = await db.get(OpenAIProvider, provider_id)
-        if provider is None:
-            return "The provider was deleted; nothing to unload"
-        if _is_remote(provider.base_url):
-            return f"{provider.name} is a remote provider; its models are not on this GPU"
-        from backend.services import llm_server
-
-        # The setting first: off, this stage sends exactly what it did before §9.
-        if (
-            await llm_server.handoff_enabled()
-            and await llm_server.strata_health(provider.base_url, provider.api_key) is not None
-        ):
-            return await llm_server.unload_strata(provider.base_url, provider.api_key, label=provider.name)
-        return await _unload_lmstudio(provider.base_url, provider.api_key, name or provider.default_model)
-    if model.startswith("ollama:"):
-        from backend.config import settings
-
-        name = model.removeprefix("ollama:")
-        try:
-            async with httpx.AsyncClient(timeout=10.0, transport=_LLM_TRANSPORT) as client:
-                resp = await client.post(
-                    f"{settings.ollama_base_url}/api/generate", json={"model": name, "keep_alive": 0}
-                )
-                resp.raise_for_status()
-            return f"Unloaded {name} from Ollama"
-        except Exception as e:
-            logger.warning("Ollama unload during a run failed: %s", e)
-            return f"Ollama did not unload {name} ({type(e).__name__}); continuing"
-    from backend.ml.model_manager import model_manager
-
-    resident = [m["id"] for m in model_manager.list_models() if m.get("loaded")]
-    try:
-        await model_manager.evict_all()
-    except Exception as e:
-        logger.info("evict_all after a run's LLM stage: %s", e)
-    freed = [m for m in resident if m not in model_manager.leased_ids()]
-    return f"Unloaded {len(freed)} local model{'s' if len(freed) != 1 else ''}"
-
-
-async def _unload_lmstudio(base_url: str, api_key: str, name: str) -> str:
-    """Unload every loaded instance of `name` through LM Studio's native REST API."""
-    root = base_url.rstrip("/")
-    if root.endswith("/v1"):
-        root = root[: -len("/v1")]
-    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
-    try:
-        async with httpx.AsyncClient(timeout=10.0, transport=_LLM_TRANSPORT) as client:
-            resp = await client.get(f"{root}/api/v1/models", headers=headers)
-            if resp.status_code == 404:
-                return "This provider has no unload API (LM Studio 0.4 or later has one); the model stays loaded"
-            resp.raise_for_status()
-            # An instance's id is the model's key, or the key plus ":N" for a second copy.
-            ids = [
-                inst["id"]
-                for m in resp.json().get("models", [])
-                for inst in (m.get("loaded_instances") or [])
-                if inst.get("id") and (
-                    m.get("key") == name or inst["id"] == name or inst["id"].startswith(f"{name}:")
-                )
-            ]
-            if not ids:
-                return f"{name} was not loaded in LM Studio"
-            for instance_id in ids:
-                (await client.post(
-                    f"{root}/api/v1/models/unload", json={"instance_id": instance_id}, headers=headers
-                )).raise_for_status()
-        return f"Unloaded {name} from LM Studio"
-    except Exception as e:
-        logger.warning("LM Studio unload during a run failed: %s", e)
-        return f"Could not unload {name} ({type(e).__name__}); continuing"
+    return await free_llm_model(model)
 
 
 # The name §4 shipped; the tests and any caller from then keep working.

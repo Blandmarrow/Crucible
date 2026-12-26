@@ -20,6 +20,54 @@ def is_hf_cached(repo_id: str, filename: str) -> bool:
         return False
 
 
+# Exclude legacy/duplicate weight formats during cache-warming downloads so repos that
+# ship both .safetensors and pytorch_model.bin (e.g. Florence-2, DINOv2, MiniLM) do not
+# download ~2x the weight bytes on first run.
+_WARM_IGNORE_PATTERNS = ["*.bin", "*.msgpack", "*.h5", "*.ot", "*.tflite", "*.onnx", "flax_model*", "tf_model*"]
+
+
+def _warm_hf_cache_sync(
+    repo_id: str,
+    job_id: str | None = None,
+    loop: asyncio.AbstractEventLoop | None = None,
+    dataset_id: str | None = None,
+) -> None:
+    try:
+        from huggingface_hub import snapshot_download
+    except Exception:
+        return
+    if job_id and loop:
+        emit_sync(
+            job_id, loop,
+            f"Downloading {repo_id} (first run, may take several minutes)...",
+            -1.0, dataset_id,
+        )
+    try:
+        with progress_tqdm_patch(job_id, loop, f"Downloading {repo_id}...", dataset_id):
+            snapshot_download(repo_id, ignore_patterns=_WARM_IGNORE_PATTERNS)
+    except Exception as e:
+        # Best effort: the loader's own from_pretrained still runs and surfaces real
+        # errors (gated auth, network failure) with its normal message.
+        logger.debug("HF cache warm for %s skipped: %s", repo_id, e)
+
+
+async def warm_hf_cache(
+    repo_id: str,
+    *,
+    sentinel: str = "config.json",
+    job_id: str | None = None,
+    loop: asyncio.AbstractEventLoop | None = None,
+    dataset_id: str | None = None,
+) -> None:
+    """Download a HuggingFace repo to local cache on a CPU thread *before* GPU handoff,
+    so a multi-minute first-run download does not prematurely evict PyTorch models or a
+    local LLM server. No-op when already cached or when huggingface_hub is unavailable."""
+    if is_hf_cached(repo_id, sentinel):
+        return
+    _loop = loop or asyncio.get_running_loop()
+    await _loop.run_in_executor(None, _warm_hf_cache_sync, repo_id, job_id, _loop, dataset_id)
+
+
 def emit_sync(
     job_id: str,
     loop: asyncio.AbstractEventLoop,

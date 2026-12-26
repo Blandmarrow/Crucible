@@ -28,6 +28,10 @@ Add, edit, or delete OpenAI-compatible API providers used for Captioning, Analys
   - To test non-default models, run **Check logprobs** in **Captioning → Check captions** and **Check vision** in chat's **What gets sent**; results appear here under **Other models checked**. Checks count toward the daily budget on billed providers, and changing the Base URL or billing checkbox clears stored results.
 - **Ollama panel**: Below the provider list, Ollama has its own **Max concurrent requests** setting (1–16, default 1) with a separate **Save** button. Raise it only if Ollama runs with `OLLAMA_NUM_PARALLEL` above 1.
 
+### Local GPU handoff
+
+- **Share GPU between local LLMs, ComfyUI, and local ML models** (off by default, saves immediately): Enable this when a local LLM server (Strata, LM Studio, or Ollama on `localhost` / `127.0.0.1`) shares one GPU with ComfyUI or Crucible's local ML models (scoring, captioning, detection, upscaling). Remote APIs are never touched. Before ComfyUI or a local ML model allocates VRAM, Crucible asks an elastic Strata server to shrink its cache (or unloads local LLM models when needed), and frees idle ML models before local LLM jobs start. While ComfyUI, JoyCaption, or SAM 3 holds the GPU exclusively with local Strata unloaded, Analyst Chat on that Strata provider fails fast with a clear notice naming the active job instead of triggering an out-of-memory reload. Turning this on also defaults **CLIP text queries on CPU** to on so quick CLIP searches do not bump your local LLM (you can uncheck it anytime on the **Analyst** tab). Set your local Strata provider's timeout to at least `600` s to cover automatic reloads. Leave off if your GPU fits everything at once.
+
 ## Analyst
 
 Configure budgets, privacy defaults, snapshots, and tool checks for [Analyst Chat](analyst-chat.md) ([context and budget details](analyst-context.md)).

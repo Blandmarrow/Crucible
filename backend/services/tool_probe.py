@@ -176,6 +176,14 @@ async def probe(db: AsyncSession, provider_id: str, model: str | None) -> ToolPr
     model = (model or row.default_model or "").strip()
     if not model:
         raise HTTPException(status_code=422, detail="Choose a model to check: this provider has no default model.")
+    from backend.services import llm_server
+
+    gpu_busy = await llm_server.active_exclusive_gpu_reason_if_enabled(row.base_url, db)
+    if gpu_busy is not None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"{row.name} is temporarily unloaded while {gpu_busy} is using the GPU. Try again when it finishes.",
+        )
     cfg = chat_runner.provider_snapshot(row)
     key = (row.id, model)
     if key in _probing:

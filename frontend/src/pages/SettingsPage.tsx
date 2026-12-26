@@ -239,14 +239,28 @@ export default function SettingsPage() {
     onSuccess: (saved, sent) => {
       // What was sent shows as the server stored it (a trimmed URL), not as typed.
       setForm((form) => ({ ...form, ...Object.fromEntries(Object.keys(sent).map((k) => [k, saved[k as keyof Thresholds]])) }));
+      qc.setQueryData(["settings", "thresholds"], saved);
       qc.invalidateQueries({ queryKey: ["settings", "thresholds"] });
       qc.invalidateQueries({ queryKey: ["dataset-health"] });
       qc.invalidateQueries({ queryKey: ["chat-action-preview"] });
       qc.invalidateQueries({ queryKey: ["chat-preview"] });
       qc.invalidateQueries({ queryKey: ["quality", "reflag-preview"] });
-      toast.success("Thresholds saved");
+      if (sent.llm_gpu_handoff === true && sent.clip_text_on_cpu === true) {
+        toast.success("Local GPU Handoff saved (CPU CLIP text queries also enabled; editable in Settings → Analyst).");
+      } else {
+        toast.success("Thresholds saved");
+      }
     },
-    onError: () => toast.error("Failed to save thresholds"),
+    onError: () => {
+      if (thresholds) {
+        setForm((prev) => ({
+          ...prev,
+          llm_gpu_handoff: thresholds.llm_gpu_handoff,
+          clip_text_on_cpu: thresholds.clip_text_on_cpu,
+        }));
+      }
+      toast.error("Failed to save thresholds");
+    },
   });
 
   function handleSave() {
@@ -653,30 +667,13 @@ export default function SettingsPage() {
               </div>
             </div>
             <div>
-              <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
-                <label style={{ display: "flex", gap: 8, alignItems: "center", fontWeight: 500, fontSize: 13 }}>
-                  <input
-                    type="checkbox"
-                    checked={form.llm_gpu_handoff}
-                    disabled={!thresholds || mutation.isPending}
-                    onChange={(e) => {
-                      const next = e.target.checked;
-                      setForm((prev) => ({ ...prev, llm_gpu_handoff: next }));
-                      mutation.mutate({ llm_gpu_handoff: next });
-                    }}
-                  />
-                  Unload local Strata server before ComfyUI generates
-                </label>
-                <HelpTip label="About Strata GPU handoff" title="Strata GPU handoff">
-                  Applies only if you run a local Strata LLM server on the same GPU as ComfyUI.
-                  Before each generation, Crucible asks Strata to free its VRAM; the next caption or
-                  prompt request reloads the model automatically (about a minute). Leave off if your
-                  GPU has room for both.
-                </HelpTip>
-              </div>
-              <p style={{ fontSize: 12, color: "var(--fg-mute)", margin: "6px 0 0 24px" }}>
-                Frees GPU memory from a local Strata LLM server before ComfyUI runs. Leave off if your GPU fits both.
+              <div style={{ fontWeight: 500, fontSize: 13, marginBottom: 4 }}>Local LLM GPU handoff</div>
+              <p style={{ fontSize: 12, color: "var(--fg-mute)", margin: "0 0 8px" }}>
+                GPU handoff for local LLM servers (Strata, LM Studio, Ollama) now covers both ComfyUI and local ML models, and lives on the LLM Providers tab.
               </p>
+              <button className="btn ghost sm" onClick={() => setActiveTab("providers")}>
+                Open LLM Providers
+              </button>
             </div>
           </div>
         </div>
@@ -1566,6 +1563,59 @@ export default function SettingsPage() {
               >
                 Save
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {activeTab === "providers" && (
+        <div className="panel" style={{ marginTop: 16 }}>
+          <div className="panel-h">
+            <h3>Local GPU Handoff</h3>
+          </div>
+          <div className="panel-b" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+            <div>
+              <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                <label style={{ display: "flex", gap: 8, alignItems: "center", fontWeight: 500, fontSize: 13 }}>
+                  <input
+                    type="checkbox"
+                    data-testid="llm-gpu-handoff-toggle"
+                    checked={form.llm_gpu_handoff}
+                    disabled={!thresholds || mutation.isPending}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      const autoEnableClipCpu = next && !form.clip_text_on_cpu;
+                      const patch: Partial<Thresholds> = {
+                        llm_gpu_handoff: next,
+                        ...(autoEnableClipCpu ? { clip_text_on_cpu: true } : {}),
+                      };
+                      setForm((prev) => ({ ...prev, ...patch }));
+                      mutation.mutate(patch);
+                    }}
+                  />
+                  Share GPU between local LLMs, ComfyUI, and local ML models
+                </label>
+                <HelpTip label="About Local GPU Handoff" title="Local GPU Handoff">
+                  Applies only to local LLM servers (Strata, LM Studio, Ollama) on the same GPU as
+                  Crucible and ComfyUI. Remote APIs are never touched. Before ComfyUI or a local ML
+                  model (scoring, captioning, detection, upscaling) allocates VRAM, Crucible asks
+                  elastic Strata to shrink its cache or unloads local LLM models, and frees idle ML
+                  models before local LLM jobs start. Leave off if your GPU fits everything at once.
+                </HelpTip>
+              </div>
+              <p style={{ fontSize: 12, color: "var(--fg-mute)", margin: "6px 0 0 24px" }}>
+                Coordinates VRAM for local Strata, LM Studio, and Ollama servers when ComfyUI or local ML models run.
+                Leave off if your GPU has room for both. Turning this on also defaults{" "}
+                <button
+                  type="button"
+                  className="btn ghost sm"
+                  style={{ padding: "0 4px", height: "auto", fontSize: 12, textDecoration: "underline" }}
+                  onClick={() => setActiveTab("analyst")}
+                >
+                  CLIP text queries on CPU
+                </button>{" "}
+                to on (you can change it back anytime).
+              </p>
             </div>
           </div>
         </div>

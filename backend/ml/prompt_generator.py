@@ -8,10 +8,14 @@ Diversity strategy: callers generate in small batches and pass everything
 already generated/queued as `existing` — the LLM is explicitly instructed to
 diverge from it. One big single-call list collapses into near-duplicates.
 """
+import contextlib
 import json
 import logging
 import re
+from collections.abc import Callable
 from typing import NamedTuple
+
+from backend.services import llm_limiter
 
 logger = logging.getLogger(__name__)
 
@@ -146,6 +150,20 @@ def parse_prompts(raw: str) -> ParsedPrompts:
     return _split_lines(text)
 
 
+def _slot_ctx(
+    provider_id: str | None,
+    base_url: str,
+    max_concurrent: int,
+    priority: int,
+    stop: Callable[[], bool] | None,
+):
+    if not provider_id:
+        return contextlib.nullcontext()
+    return llm_limiter.slot(
+        provider_id, max_concurrent, base_url=base_url, priority=priority, stop=stop,
+    )
+
+
 async def generate_prompts(
     base_url: str,
     api_key: str,
@@ -157,6 +175,11 @@ async def generate_prompts(
     temperature: float = 0.9,
     max_tokens: int = 2048,
     timeout_s: float = 300.0,
+    *,
+    provider_id: str | None = None,
+    max_concurrent: int = 1,
+    priority: int = llm_limiter.BACKGROUND,
+    stop: Callable[[], bool] | None = None,
 ) -> ParsedPrompts:
     """One chat-completion call → one batch of prompts. Raises on provider errors.
 
@@ -222,14 +245,18 @@ async def generate_prompts(
     parsed = ParsedPrompts([], 0)
     finish_reason: str | None = None
     try:
-        resp = await client.chat.completions.create(
-            **kwargs, response_format={"type": "json_schema", "json_schema": schema}
-        )
+        async with _slot_ctx(provider_id, base_url, max_concurrent, priority, stop):
+            resp = await client.chat.completions.create(
+                **kwargs, response_format={"type": "json_schema", "json_schema": schema}
+            )
         parsed, finish_reason = _extract(resp)
+    except llm_limiter.SlotSkipped:
+        raise
     except Exception as e:
         logger.info("prompt_generator: json_schema attempt failed (%s) — falling back to plain", e)
     if not parsed.prompts:
-        resp = await client.chat.completions.create(**kwargs)
+        async with _slot_ctx(provider_id, base_url, max_concurrent, priority, stop):
+            resp = await client.chat.completions.create(**kwargs)
         parsed, finish_reason = _extract(resp)
 
     if not parsed.prompts and finish_reason == "length":
@@ -404,6 +431,11 @@ async def generate_outline(
     temperature: float = 0.7,
     max_tokens: int = 2048,
     timeout_s: float = 300.0,
+    *,
+    provider_id: str | None = None,
+    max_concurrent: int = 1,
+    priority: int = llm_limiter.BACKGROUND,
+    stop: Callable[[], bool] | None = None,
 ) -> dict:
     """One outline call: a brief → a draft blueprint dict. Raises when none comes back.
 
@@ -436,14 +468,18 @@ async def generate_outline(
     outline: dict | None = None
     finish_reason: str | None = None
     try:
-        resp = await client.chat.completions.create(
-            **kwargs, response_format={"type": "json_schema", "json_schema": _OUTLINE_SCHEMA}
-        )
+        async with _slot_ctx(provider_id, base_url, max_concurrent, priority, stop):
+            resp = await client.chat.completions.create(
+                **kwargs, response_format={"type": "json_schema", "json_schema": _OUTLINE_SCHEMA}
+            )
         outline, finish_reason = _extract(resp)
+    except llm_limiter.SlotSkipped:
+        raise
     except Exception as e:
         logger.info("prompt_generator: outline json_schema attempt failed (%s) — falling back to plain", e)
     if outline is None:
-        resp = await client.chat.completions.create(**kwargs)
+        async with _slot_ctx(provider_id, base_url, max_concurrent, priority, stop):
+            resp = await client.chat.completions.create(**kwargs)
         outline, finish_reason = _extract(resp)
 
     if outline is None:
@@ -580,6 +616,8 @@ class RewriteSession:
         self, *, base_url: str, api_key: str, model_name: str, system_instructions: str = "",
         temperature: float = 0.7, max_tokens: int = 2048, timeout_s: float = 300.0,
         max_requests: int | None = None, client=None,
+        provider_id: str | None = None, max_concurrent: int = 1,
+        priority: int = llm_limiter.BACKGROUND, stop: Callable[[], bool] | None = None,
     ):
         if client is None:
             from openai import AsyncOpenAI
@@ -588,6 +626,11 @@ class RewriteSession:
             # provider's timeout stays the real ceiling of one request.
             client = AsyncOpenAI(base_url=base_url, api_key=api_key or "none", timeout=timeout_s, max_retries=0)
         self._client = client
+        self._base_url = base_url
+        self._provider_id = provider_id
+        self._max_concurrent = max_concurrent
+        self._priority = priority
+        self._stop = stop
         self._model = model_name
         self._instructions = system_instructions
         self._temperature = temperature
@@ -612,14 +655,17 @@ class RewriteSession:
     async def _send(self, messages: list[dict], schema: bool) -> tuple[list[str] | None, str | None]:
         if self.max_requests is not None and self.requests >= self.max_requests:
             raise BudgetExhausted()
-        self.requests += 1
         kwargs = dict(
             model=self._model, max_tokens=self._max_tokens, temperature=self._temperature,
             messages=messages,
         )
         if schema:
             kwargs["response_format"] = {"type": "json_schema", "json_schema": _REWRITE_SCHEMA}
-        resp = await self._client.chat.completions.create(**kwargs)
+        async with _slot_ctx(
+            self._provider_id, self._base_url, self._max_concurrent, self._priority, self._stop,
+        ):
+            self.requests += 1
+            resp = await self._client.chat.completions.create(**kwargs)
         choice = resp.choices[0] if resp.choices else None
         raw = (choice.message.content or "") if choice else ""
         return parse_rewrite(raw), (choice.finish_reason if choice else None)
@@ -638,7 +684,7 @@ class RewriteSession:
             if self.mode in (None, "schema"):
                 try:
                     prompts, finish = await self._send(messages, schema=True)
-                except BudgetExhausted:
+                except (BudgetExhausted, llm_limiter.SlotSkipped):
                     raise
                 except Exception as e:
                     # Probing, a refusal (a 400/422, or any error a provider without
@@ -655,7 +701,7 @@ class RewriteSession:
                 prompts, finish = await self._send(messages, schema=False)
                 if prompts is not None and self.mode is None:
                     self.mode = "plain"
-        except (BudgetExhausted, RewriteError):
+        except (BudgetExhausted, RewriteError, llm_limiter.SlotSkipped):
             raise
         except Exception as e:
             raise RewriteError(str(e) or type(e).__name__, _classify(e)) from e

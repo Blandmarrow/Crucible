@@ -37,7 +37,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.ml import yes_no_logprobs
 from backend.models import OpenAIProvider
 from backend.schemas.openai_provider import LogprobsProbeOut, provider_is_billed, provider_sends_images
-from backend.services import chat_runner, yes_no_call
+from backend.services import chat_runner, llm_limiter, yes_no_call
 from backend.services.threshold_service import get_thresholds
 
 logger = logging.getLogger(__name__)
@@ -73,7 +73,10 @@ async def _ask(cfg, model: str, url: str, extra: dict | None, cap: int):
     """One call through `yes_no_call.ask`, usage recorded however it ends. A 400/422 raises
     `yes_no_call.Rejected`; any other failure raises `ProbeInconclusive`."""
     try:
-        return await yes_no_call.ask(cfg, model, url, PROBE_CAPTION, extra, cap, record_usage=True)
+        return await yes_no_call.ask(
+            cfg, model, url, PROBE_CAPTION, extra, cap,
+            record_usage=True, priority=llm_limiter.INTERACTIVE,
+        )
     except yes_no_call.CallFailed as exc:
         if exc.status is not None:
             raise ProbeInconclusive(f"The call failed (HTTP {exc.status}): {exc}") from exc
@@ -132,6 +135,14 @@ async def probe(db: AsyncSession, provider_id: str, model: str | None) -> Logpro
     if not sends_images:
         raise HTTPException(status_code=409, detail=(
             "This provider is not set to receive images. Turn on Send images for it first."))
+    from backend.services import llm_server
+
+    gpu_busy = await llm_server.active_exclusive_gpu_reason_if_enabled(row.base_url, db)
+    if gpu_busy is not None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"{row.name} is temporarily unloaded while {gpu_busy} is using the GPU. Try again when it finishes.",
+        )
     cfg = chat_runner.provider_snapshot(row)
     key = (row.id, model)
     if key in _probing:

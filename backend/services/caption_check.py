@@ -61,7 +61,7 @@ from backend.schemas.openai_provider import (
     provider_is_billed,
     provider_sends_images,
 )
-from backend.services import chat_runner, llm_limiter, yes_no_call, yes_no_image
+from backend.services import chat_runner, llm_limiter, llm_server, yes_no_call, yes_no_image
 from backend.services.yes_no_image import RETRY_CAP_FACTOR
 from backend.services.image_scope import flag_exclusions
 from backend.utils import (
@@ -352,6 +352,7 @@ async def _run_check(job_id: str, dataset_id: str, provider_id: str, model: str,
         probe_thinking = needs_thinking(row, model)
         side = image_side(row)
 
+    await llm_server.prepare_gpu_for_local_llm(cfg.base_url)
     client = openai_compat_captioner.make_client(cfg.base_url, cfg.api_key, cfg.timeout_s)
     if client is None:
         raise RuntimeError("The openai package is not installed on this server.")

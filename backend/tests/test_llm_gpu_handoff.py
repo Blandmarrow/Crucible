@@ -190,3 +190,358 @@ def test_a_generation_started_by_hand_unloads_strata_first(tmp_path, monkeypatch
 
 def _summary(done: dict, key: str) -> str:
     return next(s["summary"] for s in done["stages"] if s["key"] == key) or ""
+
+
+# ── M13 Phase 2: /v1/vram elastic shrink, fallback, unified LM Studio/Ollama, 409 guard ──
+
+
+class ElasticFakeStrata(FakeStrata):
+    """Strata 0.2.28 with `/v1/status`, `/v1/vram` (`reserve_mib: int | null`), and `/v1/unload`."""
+
+    def __init__(self, host: str = "127.0.0.1:8080", *, loaded: bool = True, elastic: bool = True):
+        super().__init__(host=host, loaded=loaded)
+        self.elastic = elastic
+        self.vram_requests: list[dict] = []
+        self.reserve_mib: int | None = None
+
+    def transport(self) -> httpx.MockTransport:
+        base_handler = super().transport().handler
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            netloc = request.url.netloc.decode()
+            if netloc == self.host and request.url.path == "/v1/status":
+                self.calls.append((request.method, netloc, request.url.path))
+                return httpx.Response(200, json={
+                    "service": "strata",
+                    "loaded": self.loaded,
+                    "auto_load": True,
+                    "vram": {"elastic": self.elastic},
+                })
+            if netloc == self.host and request.url.path == "/v1/vram" and request.method == "POST":
+                import json as _json
+
+                self.calls.append((request.method, netloc, request.url.path))
+                body = _json.loads(request.content.decode())
+                self.vram_requests.append(body)
+                if not self.elastic:
+                    return httpx.Response(400, json={"error": {"message": "this engine cannot resize its VRAM use"}})
+                self.reserve_mib = body.get("reserve_mib")
+                if not self.loaded:
+                    return httpx.Response(200, json={"status": "not loaded", "reserve_mib": self.reserve_mib})
+                return httpx.Response(200, json={"status": "ok", "vram_free_mib": self.reserve_mib or 1536})
+            return base_handler(request)
+
+        return httpx.MockTransport(handler)
+
+
+def test_elastic_strata_shrinks_and_restores_with_null_never_zero(tmp_path, monkeypatch):
+    from backend.ml import device as _device
+
+    llm_server.reset_state_for_tests()
+
+    async def go():
+        async with api_env(tmp_path) as env:
+            await _handoff(env, True)
+            strata = ElasticFakeStrata(elastic=True)
+            monkeypatch.setattr(run_service, "_LLM_TRANSPORT", strata.transport())
+            # Before shrink: 1000 MiB free; after shrink: 6000 MiB free.
+            free_seq = iter([1000, 6000])
+            monkeypatch.setattr(_device, "mem_free_mb", lambda: next(free_seq, 6000))
+            await _provider(env, "Strata", "http://127.0.0.1:8080/v1")
+
+            notes, forced = await llm_server.prepare_gpu_for_pytorch(3500, used_pytorch_mb=500)
+            assert forced is False
+            assert any("Shrank Strata" in n for n in notes)
+            assert strata.unloads() == 0
+            # reserve_mib = used (500) + needed (3500) + headroom (1024) = 5024
+            assert strata.vram_requests == [{"reserve_mib": 5024}]
+
+            # When PyTorch is idle, restore sends null (startup reserve), never 0.
+            await llm_server.restore_strata_vram_if_idle()
+            assert strata.vram_requests[-1] == {"reserve_mib": None}
+            assert strata.vram_requests[-1]["reserve_mib"] is None
+    try:
+        run(go())
+    finally:
+        llm_server.reset_state_for_tests()
+
+
+def test_insufficient_free_vram_after_shrink_resets_null_and_falls_back_to_unload(tmp_path, monkeypatch):
+    from backend.ml import device as _device
+
+    llm_server.reset_state_for_tests()
+
+    async def go():
+        async with api_env(tmp_path) as env:
+            await _handoff(env, True)
+            strata = ElasticFakeStrata(elastic=True)
+            monkeypatch.setattr(run_service, "_LLM_TRANSPORT", strata.transport())
+            # Shrink reports 200, but actual CUDA free VRAM stays too low (1200 < 3500 + 512).
+            monkeypatch.setattr(_device, "mem_free_mb", lambda: 1200)
+            await _provider(env, "Strata", "http://127.0.0.1:8080/v1")
+
+            notes, forced = await llm_server.prepare_gpu_for_pytorch(3500, used_pytorch_mb=0)
+            assert forced is True
+            assert strata.unloads() == 1
+            assert strata.loaded is False
+            assert strata.vram_requests == [{"reserve_mib": 4524}, {"reserve_mib": None}]
+            assert any("Unloaded Strata" in n for n in notes)
+    try:
+        run(go())
+    finally:
+        llm_server.reset_state_for_tests()
+
+
+def test_non_elastic_strata_falls_back_to_unload(tmp_path, monkeypatch):
+    from backend.ml import device as _device
+
+    llm_server.reset_state_for_tests()
+
+    async def go():
+        async with api_env(tmp_path) as env:
+            await _handoff(env, True)
+            strata = ElasticFakeStrata(elastic=False)
+            monkeypatch.setattr(run_service, "_LLM_TRANSPORT", strata.transport())
+            monkeypatch.setattr(_device, "mem_free_mb", lambda: 500)
+            await _provider(env, "Strata", "http://127.0.0.1:8080/v1")
+
+            notes, forced = await llm_server.prepare_gpu_for_pytorch(3500)
+            assert forced is True
+            assert strata.vram_requests == []  # /v1/status reported elastic=False
+            assert strata.unloads() == 1
+            assert any("Unloaded Strata" in n for n in notes)
+    try:
+        run(go())
+    finally:
+        llm_server.reset_state_for_tests()
+
+
+def test_sufficient_free_vram_skips_handoff_for_non_exclusive_load(tmp_path, monkeypatch):
+    from backend.ml import device as _device
+
+    llm_server.reset_state_for_tests()
+
+    async def go():
+        async with api_env(tmp_path) as env:
+            await _handoff(env, True)
+            strata = ElasticFakeStrata(elastic=True)
+            monkeypatch.setattr(run_service, "_LLM_TRANSPORT", strata.transport())
+            # 10,000 MiB already free > 3,500 + 1,024 headroom -> no-op.
+            monkeypatch.setattr(_device, "mem_free_mb", lambda: 10_000)
+            await _provider(env, "Strata", "http://127.0.0.1:8080/v1")
+
+            notes, forced = await llm_server.prepare_gpu_for_pytorch(3500)
+            assert notes == [] and forced is False
+            assert strata.calls == []
+    try:
+        run(go())
+    finally:
+        llm_server.reset_state_for_tests()
+
+
+def test_exclusive_pytorch_load_unloads_even_elastic_strata(tmp_path, monkeypatch):
+    from backend.ml import device as _device
+
+    llm_server.reset_state_for_tests()
+
+    async def go():
+        async with api_env(tmp_path) as env:
+            await _handoff(env, True)
+            strata = ElasticFakeStrata(elastic=True)
+            monkeypatch.setattr(run_service, "_LLM_TRANSPORT", strata.transport())
+            monkeypatch.setattr(_device, "mem_free_mb", lambda: 20_000)
+            await _provider(env, "Strata", "http://127.0.0.1:8080/v1")
+
+            notes, forced = await llm_server.prepare_gpu_for_pytorch(17000, exclusive=True, reason="JoyCaption")
+            assert forced is True
+            assert strata.vram_requests == []
+            assert strata.unloads() == 1
+    try:
+        run(go())
+    finally:
+        llm_server.reset_state_for_tests()
+
+
+def test_startup_and_shutdown_reset_strata_reserve_only_when_enabled(tmp_path, monkeypatch):
+    llm_server.reset_state_for_tests()
+
+    async def go():
+        async with api_env(tmp_path) as env:
+            strata = ElasticFakeStrata(elastic=True)
+            monkeypatch.setattr(run_service, "_LLM_TRANSPORT", strata.transport())
+            await _provider(env, "Strata", "http://127.0.0.1:8080/v1")
+
+            # Setting OFF: startup sends zero requests (Decision 10).
+            await llm_server.on_startup()
+            assert strata.calls == []
+
+            # Setting ON: startup probes elastic Strata and resets reserve_mib to null.
+            await _handoff(env, True)
+            await llm_server.on_startup()
+            assert strata.vram_requests == [{"reserve_mib": None}]
+
+            # Shutdown resets any tracked shrunk server to null.
+            llm_server._set_server_state("http://127.0.0.1:8080/v1", "shrunk", reserve_mib=4000)
+            await llm_server.on_shutdown()
+            assert strata.vram_requests == [{"reserve_mib": None}, {"reserve_mib": None}]
+    try:
+        run(go())
+    finally:
+        llm_server.reset_state_for_tests()
+
+
+def test_unified_lmstudio_and_ollama_unload_during_pytorch_handoff(tmp_path, monkeypatch):
+    from backend.ml import device as _device
+
+    llm_server.reset_state_for_tests()
+    calls: list[tuple[str, str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        netloc = request.url.netloc.decode()
+        calls.append((request.method, netloc, request.url.path))
+        if netloc == "localhost:1234":
+            if request.url.path == "/api/v1/models":
+                return httpx.Response(200, json={
+                    "models": [{"key": "qwen", "loaded_instances": [{"id": "qwen"}]}],
+                })
+            if request.url.path == "/api/v1/models/unload":
+                return httpx.Response(200, json={"ok": True})
+            return httpx.Response(404)
+        if netloc == "localhost:11434":
+            if request.url.path == "/api/ps":
+                return httpx.Response(200, json={"models": [{"name": "llava:latest"}]})
+            if request.url.path == "/api/generate":
+                return httpx.Response(200, json={"done": True})
+        return httpx.Response(404)
+
+    async def go():
+        async with api_env(tmp_path) as env:
+            await _handoff(env, True)
+            monkeypatch.setattr(run_service, "_LLM_TRANSPORT", httpx.MockTransport(handler))
+            monkeypatch.setattr(_device, "mem_free_mb", lambda: 500)
+            await _provider(env, "LM Studio", "http://localhost:1234/v1")
+            await _provider(env, "Remote", "https://api.example.com/v1")
+
+            notes, forced = await llm_server.prepare_gpu_for_pytorch(3500)
+            assert forced is False
+            assert any("LM Studio" in n for n in notes)
+            assert any("Ollama" in n for n in notes)
+            assert not any(h == "api.example.com" for _, h, _ in calls)
+            assert ("POST", "localhost:1234", "/api/v1/models/unload") in calls
+            assert ("POST", "localhost:11434", "/api/generate") in calls
+    try:
+        run(go())
+    finally:
+        llm_server.reset_state_for_tests()
+
+
+def test_prepare_gpu_for_local_llm_evicts_idle_pytorch_models(tmp_path, monkeypatch):
+    from backend.ml import device as _device
+    from backend.ml.model_manager import ModelEntry, model_manager
+
+    llm_server.reset_state_for_tests()
+
+    class _FakeModel:
+        def __init__(self):
+            self.moved = False
+
+        def cpu(self):
+            self.moved = True
+            return self
+
+    fake_model = _FakeModel()
+    model_manager._registry["nsfw"] = ModelEntry(fake_model, None, vram_mb=1000)
+
+    async def go():
+        async with api_env(tmp_path) as env:
+            monkeypatch.setattr(_device, "empty_cache", lambda: None)
+            # Off: leaves idle PyTorch model alone.
+            await llm_server.prepare_gpu_for_local_llm("http://127.0.0.1:8080/v1")
+            assert "nsfw" in model_manager._registry
+
+            # On, remote URL: still leaves idle PyTorch model alone.
+            await _handoff(env, True)
+            await llm_server.prepare_gpu_for_local_llm("https://api.example.com/v1")
+            assert "nsfw" in model_manager._registry
+
+            # On, local URL: evicts idle PyTorch model on GPU thread.
+            await llm_server.prepare_gpu_for_local_llm("http://127.0.0.1:8080/v1")
+            assert "nsfw" not in model_manager._registry
+            assert fake_model.moved is True
+    try:
+        run(go())
+    finally:
+        model_manager._registry.pop("nsfw", None)
+        llm_server.reset_state_for_tests()
+
+
+def test_already_unloaded_strata_still_records_unloaded_state_and_normalizes_localhost(tmp_path, monkeypatch):
+    from backend.ml import device as _device
+
+    async def go():
+        async with api_env(tmp_path) as env:
+            await _handoff(env, True)
+            strata = ElasticFakeStrata(host="127.0.0.1:8080", loaded=False, elastic=True)
+            monkeypatch.setattr(run_service, "_LLM_TRANSPORT", strata.transport())
+            threads: list[str] = []
+
+            def _tracked_free():
+                import threading
+
+                threads.append(threading.current_thread().name)
+                return 500
+
+            monkeypatch.setattr(_device, "mem_free_mb", _tracked_free)
+            await _provider(env, "Strata", "http://127.0.0.1:8080/v1")
+
+            # ComfyUI pre-generation handoff sees loaded=False and still records "unloaded".
+            assert await llm_server.free_local_llm_servers() == []
+            async with llm_server.exclusive_gpu_hold("ComfyUI generation (Plan)"):
+                # Both 127.0.0.1 and localhost resolve to the same canonical local key!
+                assert llm_server.active_exclusive_gpu_reason("http://127.0.0.1:8080/v1") == "ComfyUI generation (Plan)"
+                assert llm_server.active_exclusive_gpu_reason("http://localhost:8080/v1") == "ComfyUI generation (Plan)"
+
+            # Non-exclusive prepare runs mem_free_mb on the crucible-gpu thread (never event loop).
+            llm_server.reset_state_for_tests()
+            _notes, forced = await llm_server.prepare_gpu_for_pytorch(3500, exclusive=False)
+            assert forced is False
+            assert threads and all(t.startswith("crucible-gpu") for t in threads), threads
+
+            # Exclusive prepare with already-unloaded Strata marks forced_unload=True.
+            _notes, forced = await llm_server.prepare_gpu_for_pytorch(17000, exclusive=True)
+            assert forced is True
+            assert llm_server.server_was_unloaded("http://localhost:8080/v1")
+
+    run(go())
+
+
+def test_free_local_llm_servers_also_unloads_lmstudio_and_ollama_for_comfyui(tmp_path, monkeypatch):
+    calls: list[tuple[str, str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        netloc = request.url.netloc.decode()
+        calls.append((request.method, netloc, request.url.path))
+        if netloc == "localhost:1234":
+            if request.url.path == "/api/v1/models":
+                return httpx.Response(200, json={
+                    "models": [{"key": "qwen", "loaded_instances": [{"id": "qwen"}]}],
+                })
+            if request.url.path == "/api/v1/models/unload":
+                return httpx.Response(200, json={"ok": True})
+        if netloc == "localhost:11434":
+            if request.url.path == "/api/ps":
+                return httpx.Response(200, json={"models": [{"name": "llava:latest"}]})
+            if request.url.path == "/api/generate":
+                return httpx.Response(200, json={"done": True})
+        return httpx.Response(404)
+
+    async def go():
+        async with api_env(tmp_path) as env:
+            await _handoff(env, True)
+            monkeypatch.setattr(run_service, "_LLM_TRANSPORT", httpx.MockTransport(handler))
+            await _provider(env, "LM Studio", "http://localhost:1234/v1")
+            notes = await llm_server.free_local_llm_servers()
+            assert any("LM Studio" in n for n in notes)
+            assert any("Ollama" in n for n in notes)
+
+    run(go())

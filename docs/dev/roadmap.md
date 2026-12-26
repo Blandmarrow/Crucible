@@ -16,12 +16,13 @@ rationale in [decisions.md](decisions.md).
 
 Fixed sections, in order: **Next session**, **Now**, **Waiting**, **Later**, **Landed**.
 
-## Next session (updated 2026-12-26, roadmap reset & Analyst Next direction)
+## Next session (updated 2026-12-26, Analyst Next design pass)
 
-1. **Kick off M13 Phase 1 (measurement trials):** design and run the 200–300 image offline
-   sweep comparing single images vs. `2×2` / `3×3` contact sheets and single-pass
-   multi-axis JSON tagging across Strata, llama.cpp/LM Studio, and remote providers
-   ([analyst-next-plan/README.md](analyst-next-plan/README.md)).
+1. **Kick off M13 Phase 1 (measurement trials):** run the 30-image smoke gate + 250–300
+   image offline 4-arm sweep (`1×1`, `N×1` multi-image parts, `2×2`/`3×3` sheets +
+   `visual_audit` arm) across Strata, llama.cpp/LM Studio, and remote providers
+   ([analyst-next-plan/README.md](analyst-next-plan/README.md),
+   [design-review-2026-12-26.md](analyst-next-plan/design-review-2026-12-26.md)).
 2. **Release notes reminder (next cut):** include `feat/measure-image-tokens` (**Check
    vision** measuring per-model `image_tokens` at `max_image_px` — users with already-checked
    models should run **Check vision** again to measure), Step 5's `search`
@@ -46,27 +47,34 @@ Earlier handoffs: [roadmap-archive/handoff-2026-12-26.md](roadmap-archive/handof
 
 ### M13 — Autonomous Analyst & Dataset Attributes
 
-Direction agreed on 2026-12-26 (details not final; open questions live in
+Direction agreed on 2026-12-26 and refined by
+[design-review-2026-12-26.md](analyst-next-plan/design-review-2026-12-26.md) (details in
 [analyst-next-plan/README.md](analyst-next-plan/README.md)). Works across all Crucible
 LLM providers (Strata, LM Studio, llama.cpp, Ollama, and billed remote APIs).
 
-- [ ] **Phase 1 — Measurement & harness trials:** offline 200–300 image trials testing
-  single images vs. `2×2` / `3×3` contact sheets and multi-axis JSON tagging across local
-  and remote providers.
-- [ ] **Phase 2 — Provider-aware GPU handoff & chat priority:** integrate Strata
-  `/v1/vram` + `/v1/unload` (best-effort for other local servers; skipped for remote APIs)
-  with `backend/ml/model_manager.py`, plus interactive-chat priority in
-  `backend/services/llm_limiter.py`.
+- [ ] **Phase 1 — Measurement & harness trials:** 30-image smoke gate + 250–300 image
+  4-arm offline sweep (`1×1`, `N×1` multi-image parts, `2×2`/`3×3` sheets + `visual_audit`
+  arm) and two-point `vision_probe` defaults across local and remote providers.
+- [ ] **Phase 2 — Provider-aware GPU handoff & chat priority:** unify local unload/VRAM
+  control in `backend/services/llm_server.py` (verify Strata `/v1/vram` contract first;
+  `409` chat guard during exclusive GPU jobs; Decision 10 opt-in default), wire async
+  pre-load hook + `device.run_on_gpu` eviction in `backend/ml/model_manager.py`, fix
+  `device.empty_cache()` / dead `max_vram_mb` / loader bypasses, and add 2-tier priority +
+  KV-cache grace + `server_root` keying in `backend/services/llm_limiter.py`.
 - [ ] **Phase 3 — First-class Attributes, Batch Tagger & Multi-Axis Quota Solver:**
-  structured per-image attributes (usable by both user and Analyst), resumable multi-axis
-  vision tagger with calibration sample, and deterministic Python multi-axis quota solver
-  with runner-up backfill pool.
-- [ ] **Phase 4 — Plan-and-Run Auto Mode:** scope-first Plan Card in chat, approve-once
-  step chaining until goal is met, Stop/budget guardrails, configurable approval
-  preferences, and contact-sheet visual audit.
-- [ ] **UI placement pass (deferred):** decide whether Attributes, saved analysis data,
-  and Training Runs live on a reworked Health page or in a new sidebar menu once data
-  shapes settle.
+  `single`/`multi` dataset attributes (`Image.pixel_tag` staleness, nullable snapshot
+  mirror + Pass 3b reconcile), resumable multi-axis tagger with stratified calibration and
+  unified `LlmUsage` billing, and pure-NumPy MRV quota solver with immutable child-set
+  backfill.
+- [ ] **Phase 3b — Durable export provenance (ahead of M14):** `dataset_exports` table +
+  `.crucible-export.json` sidecar in `backend/services/export_service.py` so M13 exports
+  survive 30-day job pruning and auto-link when M14 ships.
+- [ ] **Phase 4 — Plan-and-Run Auto Mode:** `propose_plan` tool + Plan Card, dedicated
+  `analyst_plans` tables (covered by `dataset_busy`), Tier 0 auto-run default + opt-in
+  Tier 1 reversible edits (with Undo/snapshot + formal Decision), unified `LlmUsage` caps,
+  and resumable `visual_audit` + backfill.
+- [ ] **UI placement pass (deferred):** confirm the proposed +1-sidebar-item layout
+  (Gallery + Health tab + Runs tab + `Training` item) once data shapes settle.
 
 ### M14 — LoRA Training Iteration Loop
 

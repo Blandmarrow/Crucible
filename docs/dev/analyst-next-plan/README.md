@@ -1,6 +1,7 @@
 # Analyst Next Plan — Autonomous Curation, Dataset Attributes & LoRA Iteration
 
-**Status: transient (Exploring — direction agreed 2026-12-26; details not final).**
+**Status: transient (Exploring — direction agreed 2026-12-26; refined by
+[design-review-2026-12-26.md](design-review-2026-12-26.md)).**
 Its place in the active order is **M13** and **M14** in [roadmap.md](../roadmap.md#now).
 When a phase lands, move its durable design into the relevant topic files under
 `docs/dev/analyst/` (and `docs/dev/models/` or new subsystem docs as needed) and record
@@ -56,80 +57,99 @@ against the resulting checkpoint samples and help build `v2`.
 
 ### Phase 1 — Measurement & harness trials (M13)
 
-Before writing app code, run offline trials on a 200–300 image subset across local and
-remote providers to measure real accuracy and throughput cliffs:
+Before writing app code, run offline trials on a 250–300 image stratified subset (after a
+fast 30-image smoke gate) across local and remote providers to measure real accuracy and
+throughput cliffs (full protocol in
+[design-review-2026-12-26.md](design-review-2026-12-26.md#phase-1--measurement--harness-trials)):
 
-- Compare single small images (`384–512 px`) vs. `2×2` and `3×3` contact sheets,
-  accounting for Strata's `2048×2048` / `4096`-token vision support alongside providers
-  with lower per-image token ceilings.
-- Test single-pass structured JSON multi-axis classification (e.g., `category`,
-  `camera_angle`, `shot_distance` together) vs. binary questions, including thinking
-  models and providers without logprobs/`logit_bias`.
-- Measure cell-indexing error rates on contact sheets, reasoning-effort tradeoffs, and
-  per-provider defaults.
+- Test a **4-arm layout matrix**: `1×1` (`384–512 px`) vs. **`N×1` multi-image single-call
+  batches** (4 separate image parts) vs. aspect-matched `2×2` and `3×3` contact sheets
+  (keyed `A1..C3` header strips, never positional arrays), driven by the three vision-encoder
+  regimes already measured in [trial-runs.md](../analyst/trial-runs.md) (flat-cost vs.
+  low-ceiling-capped vs. area-scaled).
+- Test single-pass structured JSON multi-axis classification across `thinking` (`off` /
+  `low` / `on`) and `response_format` (`prompt-only JSON` vs. `json_object` vs.
+  `json_schema`), watching for silent thinking suppression on HTTP 200.
+- Include permutation consistency, majority-contagion sheets, a small Phase 4
+  `visual_audit` (`keep | drop`) outlier arm, and a two-point `vision_probe` (`512 px` +
+  `max_image_px`) design to auto-select `1x1` / `multi_part` / `contact_sheet`.
 
 ### Phase 2 — Provider-aware GPU handoff & chat priority (M13)
 
-- Wire provider-aware GPU handoff into Crucible's PyTorch model loader
-  (`backend/ml/model_manager.py`) alongside `backend/services/llm_server.py`:
-  - **Local Strata:** try elastic VRAM shrink (`POST /v1/vram {"reserve_mib": N}`) for
-    lighter PyTorch models (CLIP, scorers) and fall back to `/v1/unload` for heavy ones
-    (SAM3, ComfyUI), resetting `/v1/vram` back to `0` after reload.
-  - **Other local servers:** best-effort handoff where supported; never block or fail a
-    job if a server has no unload API.
-  - **Remote / billed providers:** skip GPU handoff completely.
-- Evict idle Crucible PyTorch models before starting a local LLM sweep.
-- Add interactive-chat priority to `backend/services/llm_limiter.py` so live chat turns
-  do not queue behind long background scans.
+- Consolidate local server unload/VRAM control into `backend/services/llm_server.py`
+  (Strata `/v1/vram` + `/v1/unload`, plus LM Studio and Ollama logic moved from
+  `run_service.py`; skip remote APIs). Verify Strata's `/v1/vram` contract first and treat
+  shrink defensively with `torch.cuda.mem_get_info()` fallback to `/v1/unload?wait=1` and
+  startup/shutdown `reserve_mib: 0` reset.
+- Wire an async pre-load hook into `backend/ml/model_manager.py` (never inside sync
+  `_evict_lru` on the GPU thread, and always after HF weight downloads), keep
+  `llm_gpu_handoff` opt-in by default (Decision 10), offload `.cpu()` / `empty_cache()`
+  strictly via `device.run_on_gpu` (PM-035), and fix existing `device.empty_cache()`
+  (`import torch` inside `try`), dead `settings.max_vram_mb`, and `upscaler` / `sam2` GDINO
+  loader bypasses.
+- Fail fast with HTTP `409` naming the active job if local Strata is `UNLOADED` for an
+  exclusive GPU job (ComfyUI, `JoyCaption`, `SAM3`).
+- Upgrade `backend/services/llm_limiter.py` to 2-tier priority (`INTERACTIVE` over
+  `BACKGROUND`), local `server_root` keying, `interactive_turn(grace_s=2.0)` KV-cache
+  protection between tool rounds, and `prompt_generator.py` coverage.
 
 ### Phase 3 — First-class Dataset Attributes, Batch Multi-Axis Tagger & Quota Solver (M13)
 
-- **First-class Dataset Attributes:** structured per-image attributes (for example
-  `subject: ["character", "prop"]`, `camera_angle: "low"`, `shot_distance: "close_up"`)
-  kept separate from flat manual Labels so messy scans do not clutter manual tags.
-  - Usable by **both the user and the Analyst** (persisted across chats, filterable,
-    inspectable, and manually editable).
-  - Track provenance (manual vs. model/rubric) and staleness when pixels change so manual
-    edits are preserved and later chats can reuse already-tagged attributes in seconds.
-- **Batch multi-axis vision tagger:** a resumable background job (single job backed by a
-  per-image results table, like `look_for_service.py`) that classifies all requested axes
-  in one structured pass, with no logprobs/`logit_bias` dependency, adaptive grid/image
-  sizing from measured `image_tokens`, and an optional 20–40 image calibration trial.
-- **Deterministic multi-axis quota solver:** pure-Python solver (sibling to
-  `make_set_service.py`) that selects balanced sets across 2D/3D attribute matrices,
-  handles multi-label overlap, maximizes diversity, outputs exact bucket shortfalls, and
-  retains a runner-up pool for instant backfill after visual audit.
+- **First-class Dataset Attributes:** dataset-scoped typed axes (`single` and `multi` enums
+  in v1; defer `number`/freeform text) backed by normalized `image_attributes` rows (no ORM
+  relationship on `Image`, no `dataset_id`), `Image.pixel_tag` rotated inside
+  `record_in_place` for zero-SQL staleness, nullable `VersionImageState.attributes` mirror
+  with Pass 3b reconcile (PM-032), and PM-029 multi-source axis merging on cross-dataset
+  moves/copies.
+- **Batch multi-axis vision tagger:** resumable job keyed by `(tag_run_id, image_id)`
+  (config key `tag_run_id`, never `run_id`), gated on `provider_sends_images` +
+  `vision_verdict` (no logprobs), with incremental per-axis tagging (`axes_needed`),
+  stratified CLIP/video calibration sampling + click-to-correct disagreement matrix,
+  unified `LlmUsage` billing (`source="batch_job"`), and per-cell `1×1` fallback on partial
+  sheet failures.
+- **Deterministic multi-axis quota solver:** pure-Python + NumPy MRV solver (zero `scipy` so
+  CI tests run 100%) enforcing ≤1 pick per `near_duplicate` group jointly with deficits +
+  vectorized incremental FPS diversity, extending `ChatImageSet` with `kind="quota_set"`
+  and `part="runner_up"` (emitting immutable child sets on backfill).
+- **Phase 3b — Durable export provenance (ahead of M14):** lightweight `dataset_exports`
+  table + `.crucible-export.json` sidecar written by `export_service.py` so M13 exports
+  survive 30-day job pruning and auto-link when M14 lands.
 
 ### Phase 4 — Plan-and-Run Auto Mode (M13)
 
-- **Plan-first approval:** the Analyst inspects the dataset with read-only tools and posts
-  a structured **Plan Card** in the chat (what it found, ordered steps, scope, what will
-  and will not be modified, estimated image/token cost for billed APIs, and an optional
-  calibration pause).
-- **Approve once, run freely:** once approved, Crucible chains background jobs and wakes
-  the Analyst with compact step manifests until the goal is met — with a single **Stop**
-  button, hard step/budget caps, and user preferences for what can auto-run (e.g.,
-  analysis/reversible actions vs. destructive actions always requiring confirmation).
-- **Chat-first UI:** live step progress and final result links start inside the Chat pane,
-  backed by a dedicated DB table so a standalone Tasks/Runs view can be added later
-  without changing the backend.
-- **Visual audit & backfill:** after the quota solver builds a draft set, the Analyst
-  inspects contact sheets, drops mismatches, and backfills from the runner-up pool.
+- **Plan-first approval (`propose_plan` tool):** the Analyst validates a closed-enum plan
+  via a read-only `propose_plan` tool (checking VRAM phase order, `clip_embedding` coverage,
+  and unified `LlmUsage` token estimates) and posts a structured **Plan Card** in chat.
+- **Approve once, run freely (tiered safety):** dedicated `analyst_plans` +
+  `analyst_plan_steps` tables (separate from ComfyUI `runs`, covered by `dataset_busy`),
+  chaining deterministic steps in Python and waking the Analyst asynchronously only at
+  decision boundaries (including post-calibration shortfall extrapolation). Auto-run Tier 0
+  (read-only / derived artifacts) by default; make Tier 1 reversible edits opt-in (**OFF by
+  default**, keeping `ChatAction` Undo + pre-plan snapshot, recorded as a formal Decision);
+  always confirm Tier 2 destructive ops.
+- **Unified billing & resumable visual audit:** separate `LlmUsage.source`
+  (`chat` | `plan_job` | `batch_job`) so batch jobs never lock out chat, with
+  `paused_budget` / `paused_error` + **Extend / Resume**. Run `visual_audit` as a resumable
+  background step using the shared Phase 1 batching contract and immutable child-set
+  backfill.
 
 ### Phase 5 — LoRA Training Run Tracking & Dataset Iteration Loop (M14)
 
-- Store external LoRA training run records from **AI-Toolkit** and other trainers:
-  training config/hyperparameters, linked Crucible Snapshot or Export, checkpoint sample
-  images (e.g., step 500, 1000, 1500…), optional loss/run notes, and user ratings.
-- Expose training runs, linked dataset distributions (Attributes + captions), and sample
-  images to the Analyst so it can diagnose `v1` weaknesses (overfitting, missing angles,
-  weak concepts) and help curate `v2`.
+- Store external LoRA training run records (`training_runs`, `training_checkpoints`,
+  `training_samples`) via a `TrainerImporter` protocol starting with `AIToolkitImporter`
+  and `GenericFolderImporter` (auto-linking via `.crucible-export.json`, copying selected
+  samples to `{dataset}/.training_runs/{run_id}/samples/` using relative paths +
+  `contained_path` + `unlink_retrying`).
+- Expose `list_training_runs`, `compare_training_runs` (per-field `ContextItem` privacy
+  categories), `view_training_samples` (shared Phase 1 batching contract), and a **CLIP
+  nearest-neighbor memorization check** against the linked training set's embeddings.
 
-### UI placement pass (deferred)
+### UI placement pass (deferred, baseline proposed)
 
-Decide later whether Attributes, saved analysis data, and LoRA Training Runs belong on a
-reworked Health page or in a new dedicated sidebar menu once the concrete data shapes
-settle.
+Baseline from [design-review-2026-12-26.md](design-review-2026-12-26.md#phase-5-m14--lora-training-iteration-loop--ui-placement)
+(+1 sidebar item total): Attributes in **Gallery** / `ImageDetailPage` + a second tab on
+**Health**; Plan-and-Run in **Analyst** (future list as a second tab on **Runs**); one new
+sidebar item **Training** below **Export**. Reconfirm once concrete data shapes settle.
 
 ## Explicitly parked (out of scope for now)
 
@@ -140,13 +160,15 @@ settle.
   privacy inheritance, budget splitting, rubric drift). Revisit only if Plan-and-Run +
   structured map-reduce leaves clear gaps.
 
-## Open questions (deferred until work begins)
+## Open questions (remaining before coding)
 
-1. Exact contact-sheet grid sizes (`1×1` vs `2×2` vs `3×3`) per provider/model (Phase 1
-   measurement).
-2. Attribute schema details: typed axes vs. freeform key-values, snapshot mirroring rules,
-   and gallery filter ergonomics (Phase 3).
-3. Plan Card step grammar, failure/retry behavior mid-plan, and per-provider billed cost
-   caps (Phase 4).
-4. Exact AI-Toolkit / trainer import format (YAML/JSON configs, sample folder layout,
-   checkpoint grouping) (Phase 5).
+Initial recommendations for the original four questions live in
+[design-review-2026-12-26.md](design-review-2026-12-26.md). Remaining items to confirm
+when each phase starts:
+
+1. Exact measured accuracy/throughput thresholds for `1×1` vs. `N×1` vs. `2×2`/`3×3` and
+   `response_format` modes on thinking models (Phase 1 measurement).
+2. Strata `/v1/vram` exact contract across `/v1/unload` + `auto_load`, failure status codes,
+   and in-flight wait behavior (verify against local Strata before Phase 2).
+3. Formal Decision record for optional Tier 1 auto-execution in Plan-and-Run (Phase 4).
+4. Final AI-Toolkit sample filename variants and optional CSV loss schema (Phase 5).

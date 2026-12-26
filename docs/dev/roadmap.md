@@ -16,7 +16,7 @@ rationale in [decisions.md](decisions.md).
 
 Fixed sections, in order: **Next session**, **Now**, **Waiting**, **Later**, **Landed**.
 
-## Next session (updated 2026-12-26, M13 Phase 2 done)
+## Next session (updated 2026-12-27, M13 Phase 2 live checks done)
 
 1. **Kick off M13 Phase 3 (First-class Attributes, Batch Tagger & Multi-Axis Quota Solver):**
    add `attribute_axes` / `image_attributes` + `Image.pixel_tag` staleness + nullable
@@ -27,12 +27,6 @@ Fixed sections, in order: **Next session**, **Now**, **Waiting**, **Later**, **L
    and fix the `analyst_guides.py` non-action seam before adding `get_guide("attributes")`
    ([analyst-next-plan/README.md](analyst-next-plan/README.md),
    [design-review-2026-12-26.md](analyst-next-plan/design-review-2026-12-26.md)).
-2. **Optional live GPU check for M13 Phase 2:** once you are ready to occupy the GPU with
-   Strata, check the real-server edge cases (`docs/dev/comfyui/gpu-handoff.md`): Strata
-   `/v1/vram` `reserve_mib` accounting (whether `reserve_mib` already measures free VRAM),
-   whether LM Studio's `/api/v1/models/unload` cuts off an in-flight reply during general
-   handoff, ComfyUI runs with handoff on/off, the `409` guard during ComfyUI, and chat
-   jumping ahead of a caption job.
 
 Earlier handoffs: [roadmap-archive/handoff-2026-12-26.md](roadmap-archive/handoff-2026-12-26.md).
 

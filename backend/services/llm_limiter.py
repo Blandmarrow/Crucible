@@ -79,6 +79,9 @@ class _Limit:
         self.size = size
         self.shared_local = shared_local
         self.held = 0
+        self._draining = 0
+        self._idle_event = asyncio.Event()
+        self._idle_event.set()
         self.interactive_waiters: collections.deque[asyncio.Future] = collections.deque()
         self.background_waiters: collections.deque[asyncio.Future] = collections.deque()
         # Active `interactive_turn` scopes on this limit: {turn_id: grace_s}.
@@ -90,6 +93,16 @@ class _Limit:
         # provider_id -> count of currently active holders + queued waiters.
         self.provider_sizes: dict[str, int] = {}
         self._active_counts: dict[str, int] = {}
+
+    def _inc_held(self) -> None:
+        self.held += 1
+        self._idle_event.clear()
+
+    def _dec_held(self) -> None:
+        self.held -= 1
+        if self.held <= 0:
+            self.held = 0
+            self._idle_event.set()
 
     @property
     def waiters(self) -> list[asyncio.Future]:
@@ -157,19 +170,21 @@ class _Limit:
         return cap
 
     def _wake(self) -> None:
+        if self._draining > 0:
+            return
         cap = self._effective_size()
         # Drain INTERACTIVE waiters first; never blocked by grace.
         while self.interactive_waiters and self.held < cap:
             fut = self.interactive_waiters.popleft()
             if not fut.done():
-                self.held += 1
+                self._inc_held()
                 self._clear_grace()
                 fut.set_result(None)
         bg_cap = self._background_cap(cap)
         while self.background_waiters and self.held < bg_cap:
             fut = self.background_waiters.popleft()
             if not fut.done():
-                self.held += 1
+                self._inc_held()
                 fut.set_result(None)
 
     def release(
@@ -179,7 +194,7 @@ class _Limit:
         provider_id: str | None = None,
         turn_id: int | None = None,
     ) -> None:
-        self.held -= 1
+        self._dec_held()
         if provider_id is not None:
             self._leave_participant(provider_id)
         # Only open a KV-cache grace window on local servers (or explicit local-free unit
@@ -198,6 +213,8 @@ class _Limit:
         self._wake()
 
     def _can_acquire_immediately(self, priority: int) -> bool:
+        if self._draining > 0:
+            return False
         cap = self._effective_size()
         if priority <= INTERACTIVE:
             return self.held < cap and not self.interactive_waiters
@@ -217,7 +234,7 @@ class _Limit:
             raise SlotSkipped
         self._enter_participant(provider_id)
         if self._can_acquire_immediately(priority):
-            self.held += 1
+            self._inc_held()
             if priority <= INTERACTIVE:
                 self._clear_grace()
             return
@@ -381,6 +398,44 @@ async def interactive_turn(
         if limit._grace_owner == turn_id or not limit._active_turns:
             limit._clear_grace()
             limit._wake()
+
+
+@contextlib.asynccontextmanager
+async def drain(base_url: str, *, timeout_s: float = 60.0) -> AsyncIterator[bool]:
+    """Pause new acquisitions on a local server root and wait for in-flight Crucible
+    requests to finish before unloading (e.g. LM Studio, whose `/api/v1/models/unload`
+    cuts off active streams immediately).
+
+    Yields `True` once `held == 0` while keeping new acquisitions paused until context
+    exit so no request races into the unload POST, or `False` if `timeout_s` expires
+    first. Remote URLs are a no-op yielding `True`.
+    """
+    if not base_url or _is_remote(base_url):
+        yield True
+        return
+    loop = asyncio.get_running_loop()
+    key = limit_key("", base_url)
+    current = _limits.get(key)
+    if current is None or current[0] is not loop:
+        lim = _Limit(1, shared_local=True)
+        _limits[key] = (loop, lim)
+    else:
+        lim = current[1]
+
+    lim._draining += 1
+    try:
+        if lim.held == 0:
+            yield True
+            return
+        try:
+            await asyncio.wait_for(lim._idle_event.wait(), timeout=timeout_s)
+            drained = lim.held == 0
+        except TimeoutError:
+            drained = False
+        yield drained
+    finally:
+        lim._draining = max(0, lim._draining - 1)
+        lim._wake()
 
 
 def resize(provider_id: str, size: object, *, base_url: str | None = None) -> None:

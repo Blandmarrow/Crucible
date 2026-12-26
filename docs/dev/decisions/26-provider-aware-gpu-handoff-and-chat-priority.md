@@ -3,8 +3,8 @@
 *Index: [decisions.md](../decisions.md).*
 
 - **Date:** 2026-12-26.
-- **Status:** **Leaning** (M13 Phase 2; awaits user confirmation to move to **Decided**).
-  Extends [decision 10](10-unload-strata-while-comfyui-generates.md).
+- **Status:** **Decided** (2026-12-27, by the user; M13 Phase 2 shipped in PR #313 and
+  verified live on RTX 5090). Extends [decision 10](10-unload-strata-while-comfyui-generates.md).
 - **Decision:**
   1. **Unified opt-in GPU handoff (`backend/services/llm_server.py`, `ThresholdSettings.llm_gpu_handoff` off by default):**
      move the toggle to **Settings → LLM Providers** (defaulting `clip_text_on_cpu` on when
@@ -53,4 +53,5 @@
 - **How it's verified:** `backend/tests/test_llm_gpu_handoff.py`,
   `backend/tests/test_model_manager_handoff.py`, `backend/tests/test_llm_limiter.py`,
   `backend/tests/test_chat_send.py`, `frontend/e2e/settings.spec.ts`, and
-  `frontend/e2e/chat.spec.ts`.
+  `frontend/e2e/chat.spec.ts`, plus live RTX 5090 checks against Strata 0.2.28, ComfyUI
+  0.41.0, and LM Studio (2026-12-26–27; documented in `docs/dev/comfyui/gpu-handoff.md`).

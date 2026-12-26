@@ -55,6 +55,8 @@ and Ollama `keep_alive: 0` moved out of `run_service.py` in M13 Phase 2). Remote
 
 **Windows WDDM free-VRAM reporting:** `device.mem_free_mb()` takes `min(torch.cuda.mem_get_info(), nvidia-smi memory.free)` on NVIDIA CUDA (matched by GPU UUID) rather than trusting `torch.cuda.mem_get_info()` alone, because Windows WDDM includes evictable shared budget and can report ~27 GiB free while Strata holds ~30 GiB of dedicated VRAM. Because Strata's own CUDA free-VRAM counter can also read ~700 MiB above `nvidia-smi` dedicated free memory on Windows, `prepare_gpu_for_pytorch` performs one adaptive `/v1/vram` retry (`target_reserve + shortfall`) when the first shrink made progress or Strata still holds shrinkable expert cache before falling back to `{"reserve_mib": null}` + `/v1/unload?wait=1`.
 
+**LM Studio in-flight unload drain (verified live 2026-12-27):** unlike Strata's `/v1/unload?wait=1`, LM Studio's `POST /api/v1/models/unload` does **not** wait for an active completion — calling it mid-stream unloads immediately (~0.5 s) and truncates the active SSE stream with no `[DONE]` and `finish_reason=None`. To protect Crucible's own replies, `unload_lmstudio` checks `GET /api/v1/models` first and, when models are loaded, wraps its unload POST in `llm_limiter.drain(base_url, timeout_s=60.0)` — pausing new Crucible acquisitions and waiting for in-flight Crucible requests on that local server to finish (skipping the unload with a note if still busy after 60 s). Requests from *external* apps outside Crucible remain invisible to `llm_limiter` and can still be cut off by LM Studio.
+
 ## GPU claims, exclusive holds & `409` guard
 
 Two layers track active GPU occupancy under `_state_lock`:
@@ -93,3 +95,11 @@ including on startup), dedupe by `server_root`, elastic `/v1/vram` shrink + `nul
 non-elastic and insufficient-free-VRAM fallback to `/v1/unload?wait=1`, unified LM Studio
 and Ollama unloads, idle PyTorch eviction before local LLM work, ComfyUI runs, and the
 `409` exclusive-GPU chat guard (`test_chat_send.py`, `test_model_manager_handoff.py`).
+
+Live RTX 5090 verification (2026-12-26–27) also confirmed: Windows WDDM `nvidia-smi`
+cross-check and adaptive `/v1/vram` shrink retry against Strata 0.2.28, real ComfyUI
+0.41.0 runs with handoff off (Strata untouched) and on (Strata unloaded, canonical
+`127.0.0.1`/`localhost` `409` chat and tool-probe refusal, `ComfyClient.free()` reclaiming
+~9.3 GB, and clean Strata `auto_load` recovery), Analyst chat jumping ahead of a live
+10-image caption job with `waiting_for_slot` SSE and clean `SlotSkipped` cancel, and the
+LM Studio immediate in-flight unload behaviour noted above.

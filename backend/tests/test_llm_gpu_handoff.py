@@ -816,3 +816,94 @@ def test_strata_with_auto_load_false_is_left_loaded(tmp_path, monkeypatch):
             assert strata.unloads() == 0 and strata.loaded is True
 
     run(go())
+
+
+def test_unload_lmstudio_waits_for_in_flight_crucible_request_before_unloading(monkeypatch):
+    from backend.services import llm_limiter
+
+    unloaded_at: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v1/models":
+            return httpx.Response(200, json={
+                "models": [{"key": "gemma-4-e4b", "loaded_instances": [{"id": "gemma-4-e4b"}]}],
+            })
+        if request.url.path == "/api/v1/models/unload":
+            unloaded_at.append("unload")
+            return httpx.Response(200, json={"status": "unloaded"})
+        return httpx.Response(404)
+
+    monkeypatch.setattr(run_service, "_LLM_TRANSPORT", httpx.MockTransport(handler))
+
+    async def go():
+        llm_limiter.reset_for_tests()
+        entered = asyncio.Event()
+        finish_stream = asyncio.Event()
+
+        async def active_chat():
+            async with llm_limiter.slot(
+                "lms-prov", 1, base_url="http://localhost:1234/v1", priority=llm_limiter.INTERACTIVE,
+            ):
+                entered.set()
+                await finish_stream.wait()
+                unloaded_at.append("stream_done")
+
+        chat_task = asyncio.create_task(active_chat())
+        await entered.wait()
+
+        unload_task = asyncio.create_task(
+            llm_server.unload_lmstudio("http://127.0.0.1:1234/v1", "", name=None)
+        )
+        await asyncio.sleep(0.03)
+        # Unload must not fire while the Crucible chat holds the local LM Studio slot.
+        assert unloaded_at == []
+
+        finish_stream.set()
+        note = await unload_task
+        await chat_task
+        assert note == "Unloaded 1 model from LM Studio"
+        assert unloaded_at == ["stream_done", "unload"]
+
+    run(go())
+
+
+def test_unload_lmstudio_skips_unload_on_drain_timeout(monkeypatch):
+    from backend.services import llm_limiter
+
+    unload_calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal unload_calls
+        if request.url.path == "/api/v1/models":
+            return httpx.Response(200, json={
+                "models": [{"key": "gemma-4-e4b", "loaded_instances": [{"id": "gemma-4-e4b"}]}],
+            })
+        if request.url.path == "/api/v1/models/unload":
+            unload_calls += 1
+            return httpx.Response(200, json={"status": "unloaded"})
+        return httpx.Response(404)
+
+    monkeypatch.setattr(run_service, "_LLM_TRANSPORT", httpx.MockTransport(handler))
+    monkeypatch.setattr(llm_server, "_LMSTUDIO_DRAIN_TIMEOUT_S", 0.04)
+
+    async def go():
+        llm_limiter.reset_for_tests()
+        entered = asyncio.Event()
+        release = asyncio.Event()
+
+        async def stuck_chat():
+            async with llm_limiter.slot("lms-prov", 1, base_url="http://127.0.0.1:1234/v1"):
+                entered.set()
+                await release.wait()
+
+        chat_task = asyncio.create_task(stuck_chat())
+        await entered.wait()
+
+        note = await llm_server.unload_lmstudio("http://127.0.0.1:1234/v1", "", name=None)
+        assert note == "Left LM Studio loaded (a request is still in flight); continuing"
+        assert unload_calls == 0
+
+        release.set()
+        await chat_task
+
+    run(go())

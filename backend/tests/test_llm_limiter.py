@@ -402,3 +402,138 @@ def test_interactive_turn_does_not_block_remote_or_extra_slots_and_handles_overl
         assert bg_overlap_ran.is_set()
 
     _run(scenario())
+
+
+def test_drain_waits_for_in_flight_slot_and_holds_new_waiters_until_exit():
+    async def scenario():
+        events: list[str] = []
+        holder_entered = asyncio.Event()
+        release_holder = asyncio.Event()
+        drain_entered = asyncio.Event()
+        release_drain = asyncio.Event()
+
+        async def holder():
+            async with slot("lms1", 1, base_url="http://localhost:1234/v1", priority=llm_limiter.INTERACTIVE):
+                events.append("holder_start")
+                holder_entered.set()
+                await release_holder.wait()
+                events.append("holder_end")
+
+        async def drainer():
+            await holder_entered.wait()
+            # Different hostname spelling (127.0.0.1 vs localhost) shares the same local root.
+            async with llm_limiter.drain("http://127.0.0.1:1234/v1", timeout_s=2.0) as drained:
+                assert drained is True
+                events.append("drain_ready")
+                drain_entered.set()
+                await release_drain.wait()
+                events.append("drain_exit")
+
+        async def queued_interactive():
+            await holder_entered.wait()
+            await asyncio.sleep(0.01)
+            async with slot("lms2", 1, base_url="http://127.0.0.1:1234/v1", priority=llm_limiter.INTERACTIVE):
+                events.append("queued_interactive")
+
+        async def queued_bg():
+            await holder_entered.wait()
+            await asyncio.sleep(0.01)
+            async with slot("lms1", 1, base_url="http://localhost:1234/v1", priority=llm_limiter.BACKGROUND):
+                events.append("queued_bg")
+
+        t_h = asyncio.create_task(holder())
+        t_d = asyncio.create_task(drainer())
+        await asyncio.sleep(0.01)
+        t_qi = asyncio.create_task(queued_interactive())
+        t_qb = asyncio.create_task(queued_bg())
+        await asyncio.sleep(0.02)
+        assert not drain_entered.is_set()
+
+        release_holder.set()
+        await asyncio.wait_for(drain_entered.wait(), timeout=1.0)
+        # Neither queued waiter may sneak in while drain() holds the gate.
+        await asyncio.sleep(0.02)
+        assert events == ["holder_start", "holder_end", "drain_ready"]
+
+        release_drain.set()
+        await asyncio.gather(t_h, t_d, t_qi, t_qb)
+        assert events == [
+            "holder_start", "holder_end", "drain_ready", "drain_exit",
+            "queued_interactive", "queued_bg",
+        ]
+
+    _run(scenario())
+
+
+def test_drain_timeout_and_cancel_release_gate_cleanly():
+    async def scenario():
+        holder_entered = asyncio.Event()
+        release_holder = asyncio.Event()
+
+        async def holder():
+            async with slot("lms_to", 1, base_url="http://127.0.0.1:1235/v1"):
+                holder_entered.set()
+                await release_holder.wait()
+
+        h = asyncio.create_task(holder())
+        await holder_entered.wait()
+
+        # 1. Timeout yields False and clears _draining on exit.
+        async with llm_limiter.drain("http://127.0.0.1:1235/v1", timeout_s=0.03) as drained:
+            assert drained is False
+
+        # 2. Cancelling a waiting drainer releases _draining so queued waiters proceed.
+        async def cancelled_drainer():
+            async with llm_limiter.drain("http://127.0.0.1:1235/v1", timeout_s=5.0):
+                pass
+
+        d = asyncio.create_task(cancelled_drainer())
+        await asyncio.sleep(0.01)
+        d.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await d
+
+        waiter_ran = asyncio.Event()
+
+        async def waiter():
+            async with slot("lms_to", 1, base_url="http://127.0.0.1:1235/v1"):
+                waiter_ran.set()
+
+        w = asyncio.create_task(waiter())
+        release_holder.set()
+        await asyncio.wait_for(w, timeout=1.0)
+        await h
+        assert waiter_ran.is_set()
+
+    _run(scenario())
+
+
+def test_drain_before_provider_never_clamps_higher_max_concurrent():
+    async def scenario():
+        # Drain an untouched local root first, then run a provider with max_concurrent=4.
+        async with llm_limiter.drain("http://127.0.0.1:1236/v1", timeout_s=1.0) as drained:
+            assert drained is True
+
+        gate = asyncio.Event()
+        peak = 0
+        running = 0
+
+        async def worker():
+            nonlocal peak, running
+            async with slot("lms4", 4, base_url="http://127.0.0.1:1236/v1"):
+                running += 1
+                peak = max(peak, running)
+                await gate.wait()
+                running -= 1
+
+        tasks = [asyncio.create_task(worker()) for _ in range(4)]
+        await asyncio.sleep(0.02)
+        assert peak == 4
+        gate.set()
+        await asyncio.gather(*tasks)
+
+        # Remote URLs are a no-op.
+        async with llm_limiter.drain("https://api.example.com/v1", timeout_s=0.01) as drained:
+            assert drained is True
+
+    _run(scenario())

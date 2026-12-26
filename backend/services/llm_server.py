@@ -63,6 +63,7 @@ _HEALTH_TIMEOUT_S = 3.0
 # ~2 s SYN retries per address family on Windows) fail quickly without stalling loads.
 _CONNECT_TIMEOUT_S = 1.5
 _LMSTUDIO_TIMEOUT_S = 10.0
+_LMSTUDIO_DRAIN_TIMEOUT_S = _UNLOAD_TIMEOUT_S
 _OLLAMA_TIMEOUT_S = 10.0
 
 # Reserve headroom on top of PyTorch's resident + needed VRAM to cover CUDA context
@@ -491,10 +492,23 @@ async def unload_lmstudio(base_url: str, api_key: str, name: str | None = None) 
                         ids.append(inst_id)
             if not ids:
                 return f"{name} was not loaded in LM Studio" if name else ""
-            for instance_id in ids:
-                (await client.post(
-                    f"{root}/api/v1/models/unload", json={"instance_id": instance_id}, headers=hdrs
-                )).raise_for_status()
+            # LM Studio's /api/v1/models/unload cuts off active streams immediately (unlike
+            # Strata's /v1/unload?wait=1). Drain Crucible's own in-flight slots on this
+            # local server first and hold new acquisitions across the unload POST.
+            from backend.services import llm_limiter
+
+            async with llm_limiter.drain(base_url, timeout_s=_LMSTUDIO_DRAIN_TIMEOUT_S) as drained:
+                if not drained:
+                    label = name or "LM Studio"
+                    logger.info(
+                        "Skipping %s unload at %s: a Crucible request is still in flight after %.0fs",
+                        label, base_url, _LMSTUDIO_DRAIN_TIMEOUT_S,
+                    )
+                    return f"Left {label} loaded (a request is still in flight); continuing"
+                for instance_id in ids:
+                    (await client.post(
+                        f"{root}/api/v1/models/unload", json={"instance_id": instance_id}, headers=hdrs
+                    )).raise_for_status()
         if name:
             return f"Unloaded {name} from LM Studio"
         return f"Unloaded {len(ids)} model{'s' if len(ids) != 1 else ''} from LM Studio"

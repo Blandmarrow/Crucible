@@ -292,7 +292,7 @@ in history, confirmed re-flagging, a new build order and required safeguards. Fu
 
 ## 26. Provider-aware GPU handoff and two-tier chat priority
 
-**Leaning** (2026-12-26): expand [decision 10](#10-unload-a-local-strata-server-while-comfyui-generates)'s
+**Decided** (2026-12-27, by the user): expand [decision 10](#10-unload-a-local-strata-server-while-comfyui-generates)'s
 opt-in local GPU handoff (`llm_gpu_handoff`, moved to Settings → LLM Providers and defaulting
 `clip_text_on_cpu` on) into one service (`backend/services/llm_server.py`) covering Strata
 (elastic `/v1/vram` shrink with `reserve_mib: null` reset for PyTorch loads, `/v1/unload?wait=1`

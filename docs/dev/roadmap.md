@@ -16,18 +16,13 @@ rationale in [decisions.md](decisions.md).
 
 Fixed sections, in order: **Next session**, **Now**, **Waiting**, **Later**, **Landed**.
 
-## Next session (updated 2026-12-26, housekeeping cleared)
+## Next session (updated 2026-12-26, v1.8.0 cut)
 
 1. **Kick off M13 Phase 1 (measurement trials):** run the 30-image smoke gate + 250–300
    image offline 4-arm sweep (`1×1`, `N×1` multi-image parts, `2×2`/`3×3` sheets +
    `visual_audit` arm) across Strata, llama.cpp/LM Studio, and remote providers
    ([analyst-next-plan/README.md](analyst-next-plan/README.md),
    [design-review-2026-12-26.md](analyst-next-plan/design-review-2026-12-26.md)).
-2. **Release notes reminder (next cut):** include `feat/measure-image-tokens` (**Check
-   vision** measuring per-model `image_tokens` at `max_image_px` — users with already-checked
-   models should run **Check vision** again to measure), Step 5's `search`
-   matching `Image.filename`, and the pre-`v1.2.2` upgrade note (update to `v1.3`–`v1.7`
-   first; browser-storage import was retired in M5 cleanup).
 
 Earlier handoffs: [roadmap-archive/handoff-2026-12-26.md](roadmap-archive/handoff-2026-12-26.md).
 
@@ -144,6 +139,7 @@ items here are unlikely to be built soon and may be cut. Long entries live in
 
 | Date | Shipped | Key links |
 |---|---|---|
+| 2026-12-26 | **v1.8.0** (PRs #291–#310): Decision 25 Analyst loop, image sets, near-duplicates, `make_set`, recaption, move-to-folder, ordered browsing, filtered breakdowns, tool-loop limits, re-flagging from stored scores, threshold suggestions; Gallery **Back to my filters** & current-filename search; faster custom content groups; per-model `image_tokens` measurement; M5 legacy import retirement | [decision 25](decisions/25-analyst-tool-limits-and-near-duplicates.md), [decision-25-analyst-loop.md](roadmap-archive/decision-25-analyst-loop.md) |
 | 2026-12-26 | **Per-model `image_tokens` measurement** (`feat/measure-image-tokens`): Check vision measures tokens at `max_image_px` (up to 4096 px) with Round 2+ real `tokens_in` safety net | `docs/dev/analyst/images.md`, `docs/dev/analyst/images-chat.md` |
 | 2026-12-22–25 | **Decision 25 — Analyst loop, image sets & wider actions** (19 steps, PRs #291–#307): reliable wrap-up, configurable limits, `ChatImageSet`, CPU CLIP `find_near_duplicates`, `make_set`, ordered browsing, `reflag_service.py` | [decision 25](decisions/25-analyst-tool-limits-and-near-duplicates.md), [decision-25-analyst-loop.md](roadmap-archive/decision-25-analyst-loop.md) |
 | 2026-12-22 | **v1.7.2** (PRs #289–#290): master-detail Custom content groups editor + Independent mode; Analyst `search_visual`, content-group patch actions with Undo, CPU CLIP text queries; Launcher update check | [decision 22](decisions/22-user-chosen-content-groups.md), [decision 24](decisions/24-analyst-custom-content-groups.md) |

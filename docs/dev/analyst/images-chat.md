@@ -13,7 +13,7 @@ the tool loop lives in [tool-loop.md](tool-loop.md); the family hub is
 - Attachments: `ChatMessage.attachments` (migration `c2e8a4f6d1b3`), `image_ids` on
   `SendRequest` and `PreviewRequest`, `TextPart`/`ImagePart` in `backend/schemas/chat.py`,
   `analyst_context._attachments`, `analyst_images.check_attachable`, `materialize`,
-  `image_tokens_for`, and `request_chars`, `analyst_refs.peek_numbers`; on the page,
+  `image_tokens_for`, `image_tokens_for_size`, and `request_chars`, `analyst_refs.peek_numbers`; on the page,
   `chatStore.attached`, the composer's chips, `MessageList`'s thumbnails and the
   **Ask the analyst** entry points.
 - `view_images` (F3): `analyst_tools._view_images` and `_sample_page`, `ImageItem` and
@@ -60,13 +60,16 @@ of the chat's dataset to a message; the model sees their pixels with that messag
   becomes "(image N could not be read)", and the turn goes on; nothing but a cancellation
   leaves `materialize`.
 - **Counting.** The manifest records `images_sent` and `categories["images"]` (items, no
-  chars). `estimated_tokens` and `size_budgets` count each image at
-  `analyst_images.image_tokens_for(provider, model)` (the tokens measured during Check
-  vision when `max_image_px` still matches, else the fallback in
-  [images.md](images.md) § The payload). Every request-size estimate goes through
+  chars). `estimated_tokens` and `size_budgets` count each attached image via
+  `analyst_images.image_tokens_for_size(provider, model, width, height)` (using the Check
+  vision measurement when `max_image_px` still matches — scaled down by sent pixel area
+  with a `1,000`-token floor when measured above `1,000` — or `fallback_image_tokens` at
+  the sent long side when unmeasured; see [images.md](images.md) § The payload). Every
+  request-size estimate goes through
   `chat_runner._request_chars(..., image_tokens=cfg.image_tokens)`, which delegates to
-  `analyst_images.request_chars`: its base64 would read as tens of thousands of tokens to
-  the budget check between rounds.
+  `analyst_images.request_chars` and counts each image as `image_tokens * 4` characters,
+  never its base64, which would read as tens of thousands of tokens to the budget check
+  between rounds.
 - **The preview.** `PreviewRequest.image_ids` shows a draft's images before the send, under
   the numbers a send would give (`peek_numbers`, which writes nothing), even before any
   text is typed. "What gets sent" draws an image part as its thumbnail. An attached id no
@@ -131,12 +134,12 @@ are in [tool-catalog.md](tool-catalog.md).
   rounds (the user's choice: the model keeps sight of them while it works), and
   `_request_chars` counts each at `cfg.image_tokens * 4`, so the budget check between rounds
   sees them. **Room is kept for them**: with the tool offered, sizing reserves
-  `min(max_images_per_reply, VIEW_RESERVE_MAX_IMAGES)` (at most 8) images' worth (at
-  `image_tokens_for(provider, model)` each) before it sizes history and tool text, so a
-  small window does not overflow right after the model looks (the F3 review), efficient
-  vision models (~260–300 tokens/image) keep full history room, and high user-configured
-  image limits never starve chat history (Decision 25 Step 4). History never carries tool
-  results, so they leave with the reply (ruling 10).
+  `min(max_images_per_reply, VIEW_RESERVE_MAX_IMAGES)` (at most 8) images' worth at
+  `min(per_image_chars, IMAGE_CHARS)` (`<= 1,000` tokens each) before it sizes history and
+  tool text, so a small window does not overflow right after the model looks (the F3
+  review), efficient vision models (~260–300 tokens/image) keep more history room, and high
+  `max_image_px` or user-configured image limits never starve chat history (Decision 25
+  Step 4). History never carries tool results, so they leave with the reply (ruling 10).
 - **The caps.** One call may ask for up to `max_images_per_reply` (sized per send in
   `analyst_tools.tool_specs(..., max_images=...)` without mutating `TOOLS`, and validated by
   `ViewImagesArgs` via Pydantic validation context; omitting `limit` defaults to
@@ -146,16 +149,22 @@ are in [tool-catalog.md](tool-catalog.md).
   earlier calls in the same round (`ToolCtx.images_left`, [tool-loop.md](tool-loop.md)
   § One turn, several calls). That check reserves `min(max_tokens, 4_000)`
   (`IMAGE_WINDOW_OUTPUT_RESERVE_MAX`) inside 85% of the window, so a high Max tokens set for
-  reasoning models does not starve image room on 32k contexts. Once a reply has viewed more
-  than the 8 upfront-reserved images on a known window — or whenever the server's real
-  `tokens_in` from an earlier round exceeded our character estimate
-  (`_effective_prompt_tokens`, upward-only safety net) — `effective_tool_turn_chars` also
-  holds remaining tool-result text to what the window leaves (updating after each call in a
-  round alongside image room) so extra images and text lookups share the remaining window
-  cleanly. A sample page larger than what is left shows its first images and says so; a call
-  with none left is an error asking the model to answer from what it saw (and naming context
-  size, Max tokens, or starting a new chat when the window capped it). Both name the window
-  instead when that is what lowered the number (`ToolCtx.images_window_capped`).
+  reasoning models does not starve image room on 32k contexts. A sample page larger than
+  what is left shows its first images and says so; a call with none left is an error asking
+  the model to answer from what it saw (and naming context size, Max tokens, or starting a
+  new chat when the window capped it). Both name the window instead when that is what
+  lowered the number (`ToolCtx.images_window_capped`).
+- **Tool-text trimming and real `tokens_in` safety net.** On a **known** context window,
+  once viewed images pass the upfront image reserve (`viewed * image_tokens >
+  VIEW_RESERVE_MAX_IMAGES * min(image_tokens, IMAGE_TOKENS)` — identical to `viewed > 8`
+  for models at `<= 1,000` tokens/image) — or whenever a completed round's real server
+  `tokens_in` exceeded our character estimate (`_effective_prompt_tokens`, upward-only) —
+  `effective_tool_turn_chars` also holds remaining tool-result text to what 85% of the
+  window leaves (updating after each call in a round alongside image room), while keeping
+  the `TOOL_TURN_MIN_CHARS` (`6,000`) floor when only the server's count triggered the cut
+  and the prompt, remaining floor, and output reserve still fit the whole window. When the
+  window is unknown, `effective_tool_turn_chars` leaves `sizing.tool_turn_chars` unchanged,
+  while billed `_budget_stop` still uses `_effective_prompt_tokens` either way.
 - **The page** shows the images as thumbnail chips in the call's details
   ([chat-ui.md](chat-ui.md) § Tool calls), from `ToolCallOut.images`.
 
@@ -196,7 +205,9 @@ paging, the allowance, the filter's handling of `ImageItem`, and the sentinel te
 every toggle with Images on), `backend/tests/test_chat_view_images.py` (the user message
 after the results, the stored numbers and manifest, per-reply caps and images kept for later
 rounds, a file that cannot be read, each shut gate, the history rule, the "look again"
-line, ordered browsing), and `backend/tests/test_chat_tools.py` (window fitting with
-per-model measured `image_tokens`, >8-image tool-text trimming, and Round 2+ upward-only
-real `tokens_in` safety net). The e2e journeys are `frontend/e2e/chat-attach.spec.ts` and
+line, ordered browsing), and `backend/tests/test_chat_tools.py` (window fitting with per-model measured
+`image_tokens` including non-default chat models, capped upfront `view_images` reserve,
+size-adjusted small attached images, >8-image / heavy-image tool-text trimming, small-window
+`TOOL_TURN_MIN_CHARS` floor on modest overshoot, and Round 2+ upward-only real `tokens_in`
+safety net). The e2e journeys are `frontend/e2e/chat-attach.spec.ts` and
 `frontend/e2e/chat-view-images.spec.ts`.

@@ -81,6 +81,28 @@ def fallback_image_tokens(max_image_px: int | None) -> int:
     return min(math.ceil(IMAGE_TOKENS * px / DEFAULT_IMAGE_PX), MAX_FALLBACK_IMAGE_TOKENS)
 
 
+def _measured_image_tokens(provider, model: str | None, max_image_px: int) -> int | None:
+    """Stored Check vision `image_tokens` for `model` on `provider` when its recorded
+    `max_image_px` still matches `probe_image_px(max_image_px)` and falls inside sanity
+    bounds, else None."""
+    if not model:
+        return None
+    expected_probe_px = probe_image_px(max_image_px)
+    stored = getattr(provider, "vision_probe", None)
+    entry = stored.get(model) if isinstance(stored, dict) else None
+    if isinstance(entry, dict) and entry.get("ok") is True:
+        measured = entry.get("image_tokens")
+        entry_px = entry.get("max_image_px")
+        if (
+            isinstance(measured, int) and not isinstance(measured, bool)
+            and isinstance(entry_px, int) and not isinstance(entry_px, bool)
+            and entry_px == expected_probe_px
+            and MIN_MEASURED_IMAGE_TOKENS <= measured <= MAX_MEASURED_IMAGE_TOKENS
+        ):
+            return measured
+    return None
+
+
 def image_tokens_for(provider, model: str | None) -> int:
     """Resolved per-image token estimate for `model` on `provider`: the measured value
     stored by Check vision when `probe_image_px(max_image_px)` still matches, else
@@ -88,21 +110,52 @@ def image_tokens_for(provider, model: str | None) -> int:
     if provider is None:
         return IMAGE_TOKENS
     px = int(getattr(provider, "max_image_px", None) or DEFAULT_IMAGE_PX)
-    expected_probe_px = probe_image_px(px)
-    if model:
-        stored = getattr(provider, "vision_probe", None)
-        entry = stored.get(model) if isinstance(stored, dict) else None
-        if isinstance(entry, dict) and entry.get("ok") is True:
-            measured = entry.get("image_tokens")
-            entry_px = entry.get("max_image_px")
-            if (
-                isinstance(measured, int) and not isinstance(measured, bool)
-                and isinstance(entry_px, int) and not isinstance(entry_px, bool)
-                and entry_px == expected_probe_px
-                and MIN_MEASURED_IMAGE_TOKENS <= measured <= MAX_MEASURED_IMAGE_TOKENS
-            ):
-                return measured
+    measured = _measured_image_tokens(provider, model, px)
+    if measured is not None:
+        return measured
     return fallback_image_tokens(px)
+
+
+def _sent_size(width: int | None, height: int | None, max_image_px: int) -> tuple[int, int] | None:
+    """`(w, h)` actually sent by `encode_data_url` (downscaled so long edge <=
+    `max_image_px`, never upscaled), or None when dimensions are missing or non-positive."""
+    if not width or not height or width <= 0 or height <= 0:
+        return None
+    long_side = max(width, height)
+    if long_side <= max_image_px:
+        return int(width), int(height)
+    scale = max_image_px / long_side
+    return max(1, round(width * scale)), max(1, round(height * scale))
+
+
+def image_tokens_for_size(
+    provider, model: str | None, width: int | None, height: int | None,
+) -> int:
+    """Per-image token estimate for one image with stored `(width, height)`.
+
+    Crucible never upscales smaller images, so pricing a 512 px image at a 2048 px or
+    4096 px measurement/fallback would over-charge it:
+    - When a matching measurement `measured` exists: compact models (`<= IMAGE_TOKENS`)
+      keep `measured`; heavier models (`> IMAGE_TOKENS`) scale down by sent pixel area
+      relative to `probe_image_px(max_image_px)^2`, floored at `IMAGE_TOKENS` (1,000) so
+      flat-cost models like Gemini (~1,089 tokens at any size) are never under-counted.
+    - When unmeasured: `fallback_image_tokens` is evaluated at the sent long side.
+    - When dimensions are missing or non-positive: falls back to `image_tokens_for`."""
+    if provider is None:
+        return IMAGE_TOKENS
+    px = int(getattr(provider, "max_image_px", None) or DEFAULT_IMAGE_PX)
+    sent = _sent_size(width, height, px)
+    if sent is None:
+        return image_tokens_for(provider, model)
+    sent_w, sent_h = sent
+    measured = _measured_image_tokens(provider, model, px)
+    if measured is not None:
+        if measured <= IMAGE_TOKENS:
+            return measured
+        ref_px = probe_image_px(px)
+        area_ratio = min(1.0, (sent_w * sent_h) / (ref_px * ref_px))
+        return max(IMAGE_TOKENS, math.ceil(measured * area_ratio))
+    return fallback_image_tokens(max(sent_w, sent_h))
 
 # `view_images` defaults (batch F3, Decision 25 Step 4): `VIEW_PER_CALL` is the default
 # sample page size when a call omits `limit`, `VIEW_PER_REPLY` is the billed per-reply

@@ -174,6 +174,10 @@ def test_each_way_of_failing_is_stored(fake_llm, tmp_path, monkeypatch):
             p = await _provider(env)
             for reply, words in cases:
                 fake_llm.replies.append(reply)
+                # A 4xx rejection on a >256 px probe triggers one 256 px retry, which a
+                # genuinely text-only server rejects too.
+                if reply.status == 400:
+                    fake_llm.replies.append(reply)
                 r = await _probe(env, p["id"])
                 assert r.status_code == 200, (words, r.text)
                 assert r.json()["ok"] is False and words in r.json()["detail"], (words, r.json())
@@ -433,5 +437,83 @@ def test_probe_with_inflight_max_image_px_change(fake_llm, tmp_path, monkeypatch
             assert row.vision_probe["fake-chat"]["ok"] is True
             assert row.vision_probe["fake-chat"]["max_image_px"] == 1024
             assert analyst_images.image_tokens_for(row, "fake-chat") == 2000
+
+    run(scenario())
+
+
+def test_probe_falls_back_to_256px_when_large_image_rejected_or_overflows(fake_llm, tmp_path, monkeypatch):
+    """Finding 2: when a high `max_image_px` probe image is rejected (e.g. unrecognized
+    overflow wording) or overflows context, Check vision retries once at 256 px and stores
+    a pass without a measurement instead of failing a model that sees smaller images fine,
+    and never overwrites an earlier pass when the retry is also inconclusive."""
+    monkeypatch.setattr(vision_probe, "_pick", lambda: ("green", "square"))
+
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            p = await _provider(env)
+            # First establish an earlier pass at 1024 px with a measurement.
+            fake_llm.image_tokens = 320
+            r0 = await _probe(env, p["id"])
+            assert r0.status_code == 200 and r0.json()["ok"] is True and r0.json()["image_tokens"] == 320
+
+            # Raise max_image_px to uncapped (draws 4096 px).
+            assert (await env.client.patch(f"{API}/providers/{p['id']}", json={"max_image_px": 99999})).status_code == 200
+
+            # 1. Server refuses images > 2000 px with an unrecognized 400 (`rejected`), e.g. vLLM wording.
+            #    Retry at 256 px succeeds -> stores ok=True with no measurement, never overwrites with False.
+            vllm_400 = Reply(status=400, error={"error": {
+                "message": "The decoder prompt (length 16421) is longer than the maximum model length of 8192.",
+                "type": "BadRequestError", "param": None, "code": None,
+            }})
+            fake_llm.replies.append(vllm_400)
+            r1 = await _probe(env, p["id"])
+            assert r1.status_code == 200, r1.text
+            out1 = r1.json()
+            assert out1["ok"] is True and out1["image_tokens"] is None and out1["max_image_px"] is None
+            assert "at 256 px" in out1["detail"] and "4,096 px" in out1["detail"]
+            assert _sent_image_size(fake_llm.requests[-2]["json"]) == (4096, 4096)
+            assert _sent_image_size(fake_llm.requests[-1]["json"]) == (256, 256)
+            assert vision_verdict(await _row(env, p["id"]), "fake-chat") is True
+
+            # 2. Server refuses 4096 px with llama.cpp context overflow (`context`) on a never-checked model.
+            #    Retry at 256 px succeeds -> returns 200 and stores ok=True with no measurement.
+            llama_400 = Reply(status=400, error={"error": {
+                "message": "request (16421 tokens) exceeds the available context size (8192 tokens)",
+                "type": "exceed_context_size_error", "param": None, "code": None,
+            }})
+            fake_llm.replies.append(llama_400)
+            r2 = await _probe(env, p["id"], model="fresh-model")
+            assert r2.status_code == 200, r2.text
+            out2 = r2.json()
+            assert out2["ok"] is True and out2["image_tokens"] is None and out2["max_image_px"] is None
+            assert vision_verdict(await _row(env, p["id"]), "fresh-model") is True
+
+            # 3. When BOTH 4096 px and the 256 px retry overflow (`context`), returns 502 and
+            #    leaves the earlier pass untouched.
+            fake_llm.replies.extend([llama_400, llama_400])
+            r3 = await _probe(env, p["id"])
+            assert r3.status_code == 502, r3.text
+            assert vision_verdict(await _row(env, p["id"]), "fake-chat") is True
+
+    run(scenario())
+
+
+def test_billed_probe_budget_accounts_for_256px_fallback(fake_llm, tmp_path):
+    """For a billed provider with `max_image_px > 256`, the pre-call daily budget check
+    covers both the primary call and a potential 256 px retry; at `<= 256` px it checks one."""
+    async def scenario():
+        async with api_env(tmp_path) as env:
+            # At 1024 px with max_tokens=1024: one call is ~2,049 tokens, two calls ~4,098.
+            p = await _provider(env, billed=True, send_images=True, max_tokens=1024)
+            await env.client.patch(f"{API}/settings/thresholds", json={"analyst_daily_budget_tokens": 3_000})
+            sent = len(fake_llm.requests)
+            r = await _probe(env, p["id"])
+            assert r.status_code == 409 and "daily budget" in r.json()["detail"]
+            assert len(fake_llm.requests) == sent
+
+            # At 256 px, no retry is possible, so a 3,000-token daily budget covers the one call.
+            assert (await env.client.patch(f"{API}/providers/{p['id']}", json={"max_image_px": 256})).status_code == 200
+            r_small = await _probe(env, p["id"])
+            assert r_small.status_code == 200 and r_small.json()["ok"] is True
 
     run(scenario())

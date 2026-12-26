@@ -15,11 +15,11 @@ Splits executed before 2026-11-14 are in
 
 One analyst doc split ran on 2026-12-26 on `feat/measure-image-tokens` ahead of adding
 per-model `image_tokens` measurement in Check vision.
-`docs/dev/analyst/images.md` (3,536 words) → `docs/dev/analyst/images-chat.md` (2,202
-words, 63%, moving `§ Attachments`, `§ view_images`, and their matching live-check and test
+`docs/dev/analyst/images.md` (3,536 words) → `docs/dev/analyst/images-chat.md` (2,320
+words, 66%, moving `§ Attachments`, `§ view_images`, and their matching live-check and test
 paragraphs, plus the new per-model token budgeting and Round 2+ safety-net notes), leaving
-`images.md` at 1,764 words (50%, including Check vision's `max_image_px` drawing and
-`image_tokens_for` notes): the recorded seam held cleanly, registered in `docs/dev/analyst.md`,
+`images.md` at 2,038 words (58%, including Check vision's `max_image_px` drawing, 256 px
+retry, and `image_tokens_for`/`image_tokens_for_size` notes): the recorded seam held cleanly, registered in `docs/dev/analyst.md`,
 with inbound `§` pointers updated across `analyst.md`, `chat.md`, `chat-ui.md`,
 `context-window.md`, `refs.md`, `tool-catalog.md`, `tool-loop.md`, `tool-registry.md`,
 `docs/dev/frontend/core.md`, `docs/dev/gallery/drag-drop.md`, `docs/dev/pending-splits.md`,

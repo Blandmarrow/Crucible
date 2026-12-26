@@ -23,7 +23,8 @@ Fixed sections, in order: **Next session**, **Now**, **Waiting**, **Later**, **L
    multi-axis JSON tagging across Strata, llama.cpp/LM Studio, and remote providers
    ([analyst-next-plan/README.md](analyst-next-plan/README.md)).
 2. **Release notes reminder (next cut):** include `feat/measure-image-tokens` (**Check
-   vision** measuring per-model `image_tokens` at `max_image_px`), Step 5's `search`
+   vision** measuring per-model `image_tokens` at `max_image_px` — users with already-checked
+   models should run **Check vision** again to measure), Step 5's `search`
    matching `Image.filename`, and the pre-`v1.2.2` upgrade note (update to `v1.3`–`v1.7`
    first; browser-storage import was retired in M5 cleanup).
 3. **Doc split queue:** split `docs/dev/gallery/drag-drop.md` first when next appending to
@@ -32,7 +33,7 @@ Fixed sections, in order: **Next session**, **Now**, **Waiting**, **Later**, **L
    free and user go-ahead), and advisory `backend-tests-windows` run `50006541531` from
    PR #271 if not yet reviewed.
 
-Earlier handoffs: [roadmap-archive/handoff-2026-12-22.md](roadmap-archive/handoff-2026-12-22.md).
+Earlier handoffs: [roadmap-archive/handoff-2026-12-26.md](roadmap-archive/handoff-2026-12-26.md).
 
 ## Now
 
@@ -184,4 +185,5 @@ items here are unlikely to be built soon and may be cut. Long entries live in
   [handoff-2026-12-17.md](roadmap-archive/handoff-2026-12-17.md),
   [handoff-2026-12-19.md](roadmap-archive/handoff-2026-12-19.md),
   [handoff-2026-12-20.md](roadmap-archive/handoff-2026-12-20.md),
-  [handoff-2026-12-22.md](roadmap-archive/handoff-2026-12-22.md).
+  [handoff-2026-12-22.md](roadmap-archive/handoff-2026-12-22.md),
+  [handoff-2026-12-26.md](roadmap-archive/handoff-2026-12-26.md).

@@ -2106,26 +2106,47 @@ async def build_context(
         lines[mid] = f"{lines[mid]}\n{fline}" if mid in lines else fline
     if draft_filter_line:
         draft_line = f"{draft_line}\n{draft_filter_line}" if draft_line else draft_filter_line
-    from backend.services.analyst_images import VIEW_RESERVE_MAX_IMAGES, image_tokens_for
+    from backend.services.analyst_images import (
+        IMAGE_CHARS,
+        VIEW_RESERVE_MAX_IMAGES,
+        image_tokens_for,
+        image_tokens_for_size,
+    )
 
     per_image_tokens = image_tokens_for(provider, model)
     per_image_chars = per_image_tokens * CHARS_PER_TOKEN
+    attached_image_tokens = 0
+    if pixels:
+        dim_rows = (await db.execute(
+            select(Image.id, Image.width, Image.height).where(Image.id.in_([iid for _, iid in pixels]))
+        )).all()
+        dims = {iid: (w, h) for iid, w, h in dim_rows}
+        attached_image_tokens = sum(
+            image_tokens_for_size(provider, model, *dims.get(iid, (None, None)))
+            for _, iid in pixels
+        )
     if provider is None:
         sizing = default_sizing(**loop_limits)
         step_basis = sizing.history_chars
     else:
         # Room for the images `view_images` may add during the reply, which stay for its
         # later rounds (the F3 review): history and tool text are sized around them, capped
-        # at `VIEW_RESERVE_MAX_IMAGES` (8) up front so high user limits never starve history
-        # (Decision 25 Step 4; runtime `images_fitting_window` caps further images per round).
+        # at `VIEW_RESERVE_MAX_IMAGES` (8) images and at `IMAGE_CHARS` (1,000 tokens) per
+        # image up front so efficient models gain history room while large `max_image_px`
+        # settings never starve chat history (Decision 25 Step 4; runtime
+        # `images_fitting_window` caps further images per round at full `per_image_tokens`).
         viewable = min(max_images, VIEW_RESERVE_MAX_IMAGES) if can_view else 0
-        steady = len(system) + (len(json.dumps(tools)) if tools else 0) + viewable * per_image_chars
+        steady = (
+            len(system)
+            + (len(json.dumps(tools)) if tools else 0)
+            + viewable * min(per_image_chars, IMAGE_CHARS)
+        )
         sized = dict(
             max_tokens=provider.max_tokens, tools_offered=bool(tools), billed=billed,
             billed_cap=thresholds.analyst_billed_history_chars, local_cap=thresholds.analyst_local_history_chars,
             **loop_limits,
         )
-        sizing = size_budgets(window, fixed_chars=steady + len(pixels) * per_image_chars, **sized)
+        sizing = size_budgets(window, fixed_chars=steady + attached_image_tokens * CHARS_PER_TOKEN, **sized)
         # The history's step is sized without this send's attached images. They take room
         # from a window-sized budget on the one send that carries them, and a step that
         # shrank with it would move every block on that send and back on the next, with
@@ -2181,8 +2202,8 @@ async def build_context(
     for cat in filter_cats | action_cats:
         if cat in categories:
             categories[cat].sent = True
-    # The tool schemas travel with every request that offers them, so they count. An
-    # image counts as `per_image_tokens` (measured during Check vision, else fallback).
+    # The tool schemas travel with every request that offers them, so they count. Attached
+    # images count at their size-adjusted per-image tokens (`image_tokens_for_size`).
     total_chars = sum(len(m.text()) for m in messages) + (len(json.dumps(tools)) if tools else 0)
     manifest = ContextManifest(
         categories=categories,
@@ -2192,7 +2213,7 @@ async def build_context(
         history_withheld=withheld,
         history_categories=sorted(carried),
         total_chars=total_chars,
-        estimated_tokens=math.ceil(total_chars / CHARS_PER_TOKEN) + len(pixels) * per_image_tokens,
+        estimated_tokens=math.ceil(total_chars / CHARS_PER_TOKEN) + (attached_image_tokens if pixels else 0),
         history_budget_chars=sizing.history_chars,
         tool_turn_chars=sizing.tool_turn_chars if tools else None,
         tool_result_chars=sizing.tool_result_chars if tools else None,

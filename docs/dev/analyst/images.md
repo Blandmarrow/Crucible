@@ -13,7 +13,7 @@ gates an image must pass, the per-model vision check (which also measures per-mo
 
 - `backend/services/analyst_images.py`: `image_gate`, `encode_for_chat`, `image_part`,
   `IMAGE_TOKENS`, `probe_image_px`, `fallback_image_tokens`, `image_tokens_for`,
-  `request_chars`.
+  `image_tokens_for_size`, `request_chars`.
 - `backend/services/vision_probe.py`, `POST /providers/{id}/probe-vision`,
   `openai_providers.vision_probe` (migration `b7d3f9a1c5e8`), and
   `schemas.openai_provider.VisionProbeEntry`, `vision_verdict`, and `vision_entries`.
@@ -95,9 +95,19 @@ model it was meant to fail sees colours fine wherever an image has contrast
   values coerce to `None`), and `detail` includes
   `(~N tokens/image at M px)`. Editing `max_image_px` keeps the vision pass (`ok: true`) so
   the user is not blocked from sending images; `image_tokens_for` ignores the stale count
-  until re-checked, and `VisionCheck.tsx` (in both Settings and `ContextDialog.tsx` when
-  stale for a chat's non-default model) displays a small re-measure hint when
-  `verdict.max_image_px !== clampProbePx(provider.max_image_px)`.
+  until re-checked, and `VisionCheck.tsx` (in both Settings and `ContextDialog.tsx` for the
+  chat's own model, default or not, while images are sendable) displays a small re-measure
+  hint when `verdict.max_image_px !== clampProbePx(provider.max_image_px)`.
+- **256 px retry when a large probe image fails.** Because Crucible never upscales smaller
+  dataset images, a high `max_image_px` (up to `4096` px) with small images is a supported
+  setup. If a check drawn larger than `SIZE` (`256` px) fails with `rejected` or `context`,
+  `_verdict` retries once at `256` px. If that retry passes, Check vision stores `ok: true`
+  with no `image_tokens`/`max_image_px` measurement (falling back to
+  `fallback_image_tokens` without leaving a stale-resolution nag), so a server that cannot
+  fit a `4096` px probe neither blocks a never-checked model nor overwrites an earlier pass.
+  Only if the `256` px retry is also `rejected` (or answers wrong/empty) does Check vision
+  store `ok: false`; any other retry failure (including `context`) raises `502` and leaves
+  any earlier pass untouched.
 - **Thinking written inline is cut first** (`yes_no_logprobs.answer_after_thinking`, the
   caption check's cut): only the text past the last `</think>` or channel marker is read,
   and a reply still thinking when Max tokens ran out is the 502 case, not a wrong answer.
@@ -110,8 +120,9 @@ model it was meant to fail sees colours fine wherever an image has contrast
   Max tokens before it answered, or `PROBE_TOTAL_S` (300 s).
 - **Refused (409)** when Send images is off, while a check of the same model runs (the
   `_probing` guard, taken before the first await), and for a billed provider when today's
-  budget could not cover one call: `cfg.image_tokens` (`image_tokens_for`), the prompt and
-  a full reply.
+  budget could not cover the check: the primary call (`cfg.image_tokens`, the prompt, and a
+  full reply) plus a potential `256` px retry (`IMAGE_TOKENS`, the prompt, and a full
+  reply) whenever `probe_image_px(max_image_px) > SIZE`.
 - **Stored only against the server checked**: the base URL, whether it bills and the
   switch are compared before the write, and PATCH clears `vision_probe` with the other
   verdicts on a new address or a change in billing.
@@ -146,17 +157,23 @@ not carry the Images category.
 A file that cannot be read raises as `open_rgb` does; a caller sending several images
 catches it per image, so one bad file does not fail the turn.
 
-**Per-model token resolution (`image_tokens_for`).** `IMAGE_TOKENS` (`1,000`, equal to
-`yes_no_call.IMAGE_TOKENS`, which stays unchanged because caption check and look-for cap at
-`768` px) is the flat fallback up to `DEFAULT_IMAGE_PX` (`1024`). `image_tokens_for(provider,
-model)` returns the passing vision check's measured `image_tokens` when `entry.max_image_px
-== probe_image_px(provider.max_image_px)` (clamped to `128..4096` so uncapped values stay
-usable), and otherwise falls back to `fallback_image_tokens(max_image_px)`:
-`1,000` at `<= 1024` px and linear upward scaling `min(ceil(1000 * px / 1024), 4000)` above
-`1024` px (matching Qwen 3.8 27B's ~2,119 tokens at `2048` px while capping uncapped
-settings). `build_context`, `chat_runner.provider_snapshot`, `_request_chars`, `_run_tools`,
-and `images_fitting_window` read this resolved value (and `effective_tool_turn_chars` sees
-it through `_request_chars` / `_effective_prompt_tokens`); the server's own usage still
+**Per-model token resolution (`image_tokens_for` and `image_tokens_for_size`).**
+`IMAGE_TOKENS` (`1,000`, equal to `yes_no_call.IMAGE_TOKENS`, which stays unchanged because
+caption check and look-for cap at `768` px) is the flat fallback up to `DEFAULT_IMAGE_PX`
+(`1024`). `image_tokens_for(provider, model)` returns the passing vision check's measured
+`image_tokens` when `entry.max_image_px == probe_image_px(provider.max_image_px)` (clamped
+to `128..4096` so uncapped values stay usable), and otherwise falls back to
+`fallback_image_tokens(max_image_px)`: `1,000` at `<= 1024` px and linear upward scaling
+`min(ceil(1000 * px / 1024), 4000)` above `1024` px (close to Qwen 3.8 27B's ~2,119 tokens
+at `2048` px while capping uncapped settings). For attached images with known `(width,
+height)`, `image_tokens_for_size` avoids charging small images at a large `max_image_px`
+price (since Crucible never upscales): compact measured models (`<= 1,000`) keep their
+measured count; heavier measured models (`> 1,000`) scale down by sent pixel area relative
+to `probe_image_px(max_image_px)^2`, floored at `IMAGE_TOKENS` (`1,000`) so flat-cost
+models like Gemini (`~1,089` tokens at any size) are never under-counted; and unmeasured
+models evaluate `fallback_image_tokens` at the actual sent long side. `build_context`,
+`chat_runner.provider_snapshot`, `_request_chars`, `_run_tools`, `images_fitting_window`,
+and `effective_tool_turn_chars` read these resolved values; the server's own usage still
 decides the budget.
 
 ## The live check (2026-12-12)
@@ -172,11 +189,13 @@ switch off, and `unchecked` for another model on the same provider.
 `backend/tests/test_vision_probe.py` (the fake's reader against all nine drawings across
 sizes `128..2048`, the read, drawing at `max_image_px` with `4096` clamp, measuring and
 storing `image_tokens`/`max_image_px`, stale `max_image_px` fallback without clearing the
-pass, `probe_round.request_chars` ignoring base64 when usage is omitted, each stored
-failure, no verdict, the deadline, the switch, a double-click, the budget, model choice,
-the clear on a server change, malformed entries), `test_analyst_images.py` (each gate and
-their order; `image_tokens_for`, `fallback_image_tokens`, and custom-token `request_chars`;
-the payload's size, orientation, stripped metadata and refusal outside the tree),
+pass, `256` px retry when a large probe is rejected or overflows context, two-call billed
+budget check when `max_image_px > 256`, `probe_round.request_chars` ignoring base64 when
+usage is omitted, each stored failure, no verdict, the deadline, the switch, a double-click,
+the budget, model choice, the clear on a server change, malformed entries),
+`test_analyst_images.py` (each gate and their order; `image_tokens_for`,
+`image_tokens_for_size`, `fallback_image_tokens`, and custom-token `request_chars`; the
+payload's size, orientation, stripped metadata and refusal outside the tree),
 `test_analyst_context.py` (Images changes no context text in F1, follows Captions in an
 older set, and withholds only a reply that saw images) and `test_chats_http.py` (the
 defaults, the 422 lifted, the preview's gate). The e2e journey is

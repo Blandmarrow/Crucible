@@ -72,6 +72,7 @@ from backend.services import (
 from backend.services.analyst_context import (
     CHARS_PER_TOKEN,
     TOOL_RESULT_MIN_CHARS,
+    TOOL_TURN_MIN_CHARS,
     USABLE_WINDOW_SHARE,
     Sizing,
     build_context,
@@ -650,25 +651,42 @@ def effective_tool_turn_chars(
     window: int | None, prompt_chars: int, max_tokens: int,
     sizing: Sizing, tool_chars: int, viewed: int, *,
     prompt_tokens: int | None = None,
+    image_tokens: int = analyst_images.IMAGE_TOKENS,
 ) -> int:
     """Effective turn cap on tool-result characters for the upcoming round or call.
 
-    Once a reply has viewed more than `VIEW_RESERVE_MAX_IMAGES` (8) images on a known
-    context window — or when real server `tokens_in` (`prompt_tokens`) exceeded our
-    character estimate — hold remaining tool text to what `USABLE_WINDOW_SHARE` leaves
-    (reserving at most `IMAGE_WINDOW_OUTPUT_RESERVE_MAX` of `max_tokens`, matching
-    `images_fitting_window`). For 8 or fewer images with no upward override, or when
-    `window` is unknown, returns `sizing.tool_turn_chars` unchanged."""
+    Once viewed images exceed the upfront `view_images` reserve on a known context window
+    (`VIEW_RESERVE_MAX_IMAGES * min(image_tokens, IMAGE_TOKENS)` — identical to `viewed > 8`
+    for models at `<= 1,000` tokens/image) — or when real server `tokens_in` (`prompt_tokens`)
+    exceeded our character estimate — hold remaining tool text to what `USABLE_WINDOW_SHARE`
+    leaves (reserving at most `IMAGE_WINDOW_OUTPUT_RESERVE_MAX` of `max_tokens`, matching
+    `images_fitting_window`). When only the server's count triggered the cut (viewed images
+    still inside the upfront reserve), keep the `TOOL_TURN_MIN_CHARS` (6,000) floor as long
+    as the prompt, the remaining floor, and the output reserve fit the whole window. When
+    neither condition fired, or `window` is unknown, returns `sizing.tool_turn_chars`."""
     if not window or window <= 0:
         return sizing.tool_turn_chars
     est_tokens = estimate_tokens(prompt_chars)
     used_tokens = est_tokens if prompt_tokens is None else prompt_tokens
-    if viewed <= analyst_images.VIEW_RESERVE_MAX_IMAGES and used_tokens <= est_tokens:
+    per_img = max(1, int(image_tokens))
+    reserved_img_tokens = (
+        analyst_images.VIEW_RESERVE_MAX_IMAGES
+        * min(per_img, analyst_images.IMAGE_TOKENS)
+    )
+    over_image_reserve = viewed * per_img > reserved_img_tokens
+    server_overshoot = used_tokens > est_tokens
+    if not over_image_reserve and not server_overshoot:
         return sizing.tool_turn_chars
     usable_tokens = int(window * USABLE_WINDOW_SHARE)
     output_reserve = min(int(max_tokens), IMAGE_WINDOW_OUTPUT_RESERVE_MAX)
     room_tokens = usable_tokens - used_tokens - output_reserve
-    return min(sizing.tool_turn_chars, tool_chars + max(0, room_tokens) * CHARS_PER_TOKEN)
+    cap = min(sizing.tool_turn_chars, tool_chars + max(0, room_tokens) * CHARS_PER_TOKEN)
+    if not over_image_reserve:
+        floor = min(sizing.tool_turn_chars, TOOL_TURN_MIN_CHARS)
+        floor_rem_tokens = estimate_tokens(max(0, floor - tool_chars))
+        if used_tokens + floor_rem_tokens + output_reserve <= window:
+            cap = max(cap, floor)
+    return cap
 
 
 def _wrapup_notice(hit_rounds: bool, max_rounds: int) -> str:
@@ -772,7 +790,7 @@ async def _run_tools(run: _Run, rnd: int, calls: list, privacy: dict[str, bool],
                     turn_cap = (
                         effective_tool_turn_chars(
                             window, cur_prompt_chars, cfg.max_tokens, sizing, used, viewed + round_viewed,
-                            prompt_tokens=cur_prompt_tokens,
+                            prompt_tokens=cur_prompt_tokens, image_tokens=per_image_tokens,
                         )
                         if cur_prompt_chars is not None and cfg is not None
                         else sizing.tool_turn_chars
@@ -925,7 +943,7 @@ async def _execute(
             prompt_tokens = _effective_prompt_tokens(prompt_chars, last_actual_in, last_prompt_chars)
             turn_cap = effective_tool_turn_chars(
                 window, prompt_chars, cfg.max_tokens, sizing, tool_chars, viewed,
-                prompt_tokens=prompt_tokens,
+                prompt_tokens=prompt_tokens, image_tokens=cfg.image_tokens,
             )
             has_result_room = (rnd == 0) or (turn_cap - tool_chars >= TOOL_RESULT_MIN_CHARS)
             offer = bool(tools) and rnd < max_rounds and tool_chars < turn_cap and has_result_room

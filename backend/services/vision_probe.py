@@ -127,17 +127,37 @@ def _pick() -> tuple[str, str]:
 
 
 async def _verdict(cfg, model: str) -> tuple[bool, str, int | None, int | None]:
-    """The one call; `(ok, detail, image_tokens, max_image_px)` for a verdict, or
-    `ProbeInconclusive`."""
+    """One call at `max_image_px` (clamped 128..4096), retrying once at `SIZE` (256 px)
+    when a larger image is rejected or overflows context; `(ok, detail, image_tokens,
+    max_image_px)` for a verdict, or `ProbeInconclusive`."""
     colour, shape = _pick()
     drawn_px = _probe_size(cfg.max_image_px)
+    fallback_from_px: int | None = None
     url = await asyncio.get_running_loop().run_in_executor(None, draw_probe_image, colour, shape, drawn_px)
     try:
         text, result = await round_trip(cfg, model, messages(url), label="Vision check")
     except ChatStreamError as exc:
-        if exc.kind == "rejected":
+        if drawn_px > SIZE and exc.kind in ("rejected", "context"):
+            fallback_from_px = drawn_px
+            drawn_px = SIZE
+            url = await asyncio.get_running_loop().run_in_executor(None, draw_probe_image, colour, shape, SIZE)
+            try:
+                text, result = await round_trip(cfg, model, messages(url), label="Vision check")
+            except ChatStreamError as exc2:
+                if exc2.kind == "rejected":
+                    return (
+                        False,
+                        "The server refused a request with an image: " + chat_runner.scrub(str(exc2), cfg.api_key),
+                        None,
+                        None,
+                    )
+                raise ProbeInconclusive(
+                    f"The call failed ({exc2.kind}): {chat_runner.scrub(str(exc2), cfg.api_key)}"
+                ) from exc2
+        elif exc.kind == "rejected":
             return False, "The server refused a request with an image: " + chat_runner.scrub(str(exc), cfg.api_key), None, None
-        raise ProbeInconclusive(f"The call failed ({exc.kind}): {chat_runner.scrub(str(exc), cfg.api_key)}") from exc
+        else:
+            raise ProbeInconclusive(f"The call failed ({exc.kind}): {chat_runner.scrub(str(exc), cfg.api_key)}") from exc
     # A server may write a reasoning model's thinking into the reply ("red... not a square,
     # a circle"): only the answer after it is read, or a model that sees would name two
     # shapes and fail.
@@ -150,6 +170,14 @@ async def _verdict(cfg, model: str) -> tuple[bool, str, int | None, int | None]:
     if not answer:
         return False, f"The model gave no answer for a {colour} {shape}.", None, None
     if read_answer(answer, colour, shape):
+        if fallback_from_px is not None:
+            return (
+                True,
+                f"Passed: the model named the {colour} {shape} (at {SIZE} px; "
+                f"{fallback_from_px:,} px failed, so tokens/image was not measured).",
+                None,
+                None,
+            )
         measured: int | None = None
         if result.tokens_in is not None:
             candidate = result.tokens_in - chat_runner.estimate_tokens(len(PROBE_PROMPT))
@@ -189,8 +217,12 @@ async def probe(db: AsyncSession, provider_id: str, model: str | None) -> Vision
     _probing.add(key)
     try:
         if cfg.billed:
-            # One call: the image, the question and a full-length reply.
-            estimate = cfg.image_tokens + chat_runner.estimate_tokens(len(PROBE_PROMPT)) + cfg.max_tokens
+            prompt_tokens = chat_runner.estimate_tokens(len(PROBE_PROMPT))
+            # First call at `max_image_px` (clamped), plus a possible `SIZE` (256 px) retry
+            # when drawn larger than `SIZE` and the server refuses or overflows the image.
+            estimate = cfg.image_tokens + prompt_tokens + cfg.max_tokens
+            if _probe_size(cfg.max_image_px) > SIZE:
+                estimate += analyst_images.IMAGE_TOKENS + prompt_tokens + cfg.max_tokens
             settings = await get_thresholds(db)
             used = await chat_runner.billed_used(db)
             if used + estimate > settings.analyst_daily_budget_tokens:

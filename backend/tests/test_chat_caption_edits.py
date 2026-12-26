@@ -157,7 +157,7 @@ def test_the_caption_edits_need_captions(fake_llm, tmp_path):
 def test_the_prompt_offers_all_and_the_arguments():
     for tools in (False, True):
         text = analyst_actions.prompt_section(["score", "replace_text"], tools=tools)
-        assert "all, for every image in the dataset" in text
+        assert "`all` (every image)" in text
         assert 'replace_text "old words" "new words"' in text and '""' in text
         # The label hint is the label actions' only.
         assert "count_images with a labels filter" not in text

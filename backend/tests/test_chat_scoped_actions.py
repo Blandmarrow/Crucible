@@ -469,18 +469,21 @@ def test_prompt_section_advertises_step_10_scopes_respecting_tools():
     with_tools = prompt_section(tools=True)
     without_tools = prompt_section(tools=False)
 
+    assert "filter:3" in with_tools and "images:4,7,12" in with_tools and "`all` (every image)" in with_tools
+    assert "filter:3" not in without_tools and "images:4,7,12" not in without_tools and "`all` (every image)" in without_tools
+
     score_line = next(l for l in with_tools.splitlines() if l.startswith("- score:"))
     rejects_line = next(l for l in with_tools.splitlines() if l.startswith("- move_to_rejects:"))
     check_line = next(l for l in with_tools.splitlines() if l.startswith("- check_captions:"))
 
-    assert "filter:3" in score_line and "images:4,7,12" in score_line and "all, for every image" in score_line
-    assert "filter:3" in rejects_line and "images:4,7,12" in rejects_line and "all, for every image" not in rejects_line
-    assert "filter:3" in check_line and "images:4,7,12" in check_line and "all, for every image" in check_line
+    assert "filter:N" in score_line and "images:N,M" in score_line and "| all." in score_line
+    assert "filter:N" in rejects_line and "images:N,M" in rejects_line and "| all." not in rejects_line
+    assert "filter:N" in check_line and "images:N,M" in check_line and "| all." in check_line
 
     score_no_tools = next(l for l in without_tools.splitlines() if l.startswith("- score:"))
     rejects_no_tools = next(l for l in without_tools.splitlines() if l.startswith("- move_to_rejects:"))
-    assert "filter" not in score_no_tools and "images," not in score_no_tools and "all, for every image" in score_no_tools
-    assert "filter" not in rejects_no_tools and "all, for every image" not in rejects_no_tools
+    assert "filter" not in score_no_tools and "images:" not in score_no_tools and "| all." in score_no_tools
+    assert "filter" not in rejects_no_tools and "| all." not in rejects_no_tools
 
 
 def test_check_captions_on_filter_refuses_scope_key_drift(fake_llm, tmp_path):

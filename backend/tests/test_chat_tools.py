@@ -85,7 +85,8 @@ def test_a_tool_round_trip(fake_llm, tmp_path):
             first, second = _chat_requests(fake_llm)
             assert _offered(first) == ["list_snapshots", "get_finding", "sample_captions", "count_images",
                                        "get_image", "list_images", "tag_stats", "compare_snapshot", "breakdown",
-                                       "source_stats", "search_visual", "find_near_duplicates", "make_set"]
+                                       "source_stats", "search_visual", "find_near_duplicates", "make_set",
+                                       "get_guide"]
             assert first["tool_choice"] == "auto" and TOOLS_PROMPT[:40] in first["messages"][0]["content"]
             assistant, tool = second["messages"][-2:]
             assert assistant["tool_calls"][0]["function"]["name"] == "list_snapshots"
@@ -190,7 +191,7 @@ def test_privacy_decides_which_tools_are_offered(fake_llm, tmp_path):
             await _send(env, chat_id, "Hi")
             assert _offered(_chat_requests(fake_llm)[-1]) == ["list_snapshots", "get_finding", "count_images", "get_image",
                                                                 "list_images", "compare_snapshot", "breakdown", "source_stats",
-                                                                "search_visual", "find_near_duplicates", "make_set"]
+                                                                "search_visual", "find_near_duplicates", "make_set", "get_guide"]
             captions_only = {c: c == "captions" for c in SHARE_ALL}
             await env.client.patch(f"{API}/chats/{chat_id}", json={"privacy": captions_only})
             await _send(env, chat_id, "Again")

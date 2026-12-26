@@ -57,7 +57,14 @@ action the parser does not know: one action and one finding id per line, at most
   filter numbers a label's images, which `breakdown` by label does not.
 - **A finding the user names is written as its id**, with tools and an action that takes
   more than findings: after batch E added four lines naming `filter:3`, Qwen 4 counted a
-  finding's images and acted on the filter instead.
+  finding's images and acted on the filter instead. Shared scope notation is declared once
+  at the top of `prompt_section`, and non-finding actions (`look_for`) use `filter:N` /
+  `all` in their syntax examples rather than finding placeholders.
+- **On-demand guides for separate fenced-block DSLs (`tools=True`):** when tools are
+  offered, `prompt_section` replaces the full `crucible-recaption` and
+  `crucible-content-groups` blocks with a compact topic index pointing to
+  `get_guide(topic)` (`backend/services/analyst_guides.py`); when `tools=False`, the full
+  inline blocks remain so unprobed models still have exact syntax.
 
 ```text
 score stale_scores

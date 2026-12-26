@@ -19,6 +19,8 @@ offers the tools and calls them is [tool-loop.md](tool-loop.md).
   `run_tool`. Per-tool handlers, `ToolFilter`, and `backend/services/analyst_breakdown.py`
   are documented in [tool-catalog.md](tool-catalog.md); `search_visual`,
   `find_near_duplicates`, and `make_set` are documented in [tool-sets.md](tool-sets.md).
+- `backend/services/analyst_guides.py`: closed `GUIDES` registry, `offered_guides`,
+  `guide_index_prompt`, and `action_to_guide_topic` powering `get_guide`.
 
 ## A tool returns items, never text
 
@@ -69,11 +71,11 @@ captions once captions are turned off ([chat-history.md](chat-history.md) § His
 ## The registry
 
 Tool schemas travel with every request that offers tools, so holding the tool count down
-matters: with every category on, all 14 tool schemas come to 24,131 characters as compact
-JSON (25,272 with default spacing; ~6,000 tokens) when the model has vision, or 13 tools
-and 22,022 characters (23,062 with default spacing) without vision, with the nested
-`ToolFilter` schema (~7,000 characters) sent once (on `count_images`, after Decision 25
-Step 8 dropped `sample_captions`'s inline `filter`).
+matters: with every category on, all 15 tool schemas come to 17,698 characters as compact
+JSON (18,856 with default spacing; ~4,700 tokens) when the model has vision, or 14 tools
+and 16,166 characters (17,223 with default spacing) without vision, with the nested
+`ToolFilter` schema sent once (on `count_images`, after Decision 25 Step 8 dropped
+`sample_captions`'s inline `filter` and the 2026-12-26 prompt diet tightened descriptions).
 
 Each `Tool` in `TOOLS` has:
 
@@ -106,7 +108,8 @@ validation, and a handler that raises all become a short error the model can act
 raise is also logged. **An offered action called as a tool** gets its own error explaining
 that it is an action and naming its fenced block (`crucible-content-groups` for
 `update_content_groups`, `crucible-recaption` for `recaption`, and `crucible-actions` for
-every other action), not "There is no tool
+every other action) — and for guide-backed actions (`recaption`, `update_content_groups`),
+pointing the model at `get_guide(topic=...)` when that guide is offered under `privacy` — not "There is no tool
 called…", which Gemma 4 12B read as "it cannot be done" (G2d's trials,
 [trial-runs-m12.md](trial-runs-m12.md) § Batch G, look for). **The one thing a tool writes is the
 chat's numbering** (`analyst_refs`), flushed by the tool and committed by the loop with the
@@ -128,6 +131,7 @@ call's row ([refs.md](refs.md) § Written by tools, committed by the loop).
 | `search_visual` | `phrases`, `exclude_phrases`, `example_images`, `strictness`, `filter_number`, `limit` ≤ 30 | numbers | `content_groups_service.search_visual` over stored CLIP vectors (`independent=True`, read-only; honors `clip_text_on_cpu`); saves the full match as a fixed `ChatImageSet` numbered as `[[filter:N]]` | vector coverage, match count, fixed set `[[filter:N]]`, CLIP-estimated caveat, skipped examples, top and up to 4 borderline `[[image:N]]` scores (numbers); base file names (file_names labels) |
 | `find_near_duplicates` | `filter_number`, `similarity_min` (`0.50`–`1.0`, default `0.96`), `include_flagged`, `across_videos`, `keep_by` (`blur_score` / `aesthetic_score` / `resolution` / `earliest`) | numbers | `near_duplicate_service.find_near_duplicates` (CPU-only, pure NumPy over stored CLIP vectors, within each video by default or across all candidates); saves all grouped members in one fixed `ChatImageSet` (`part="keep"|"extra"`) numbered as two `[[filter:N]]` sets (extras and all members) | vector coverage, missing-vector and skipped-flagged counts, group/extra counts, fixed-set `[[filter:N]]` links, largest group size and chaining-drift note, `duplicate_threshold` note, sample groups with CLIP cosine and advisory pHash distances (numbers); base file names (file_names labels) |
 | `make_set` | `all_of`, `any_of`, `none_of` (up to 20 filter numbers each), `rank_by` (1–3 `{field, direction}` score columns) or `random`, `take` or `take_percent`, `per` (`folder` / `video` / `label` / `content_group`) | numbers (`per` adds `file_names` for `folder`/`video`, `tags` for `label`) | `make_set_service.build_make_set`: combines numbered filters (inverting look-for runs in `none_of` to opposite answer while excluding/counting unanswered images), averages midrank score percentiles or shuffles deterministically, slices overall or per group; returns a live filter on pure compatible `all_of`, else saves a fixed `ChatImageSet` (`kind="make_set"`) | match count, `[[filter:N]]`, `describe_filter_for_model` recipe, live-vs-fixed note, unanswered look-for count, missing-score and ungrouped counts, mixed `aesthetic_model` warning (numbers) |
+| `get_guide` | `topic` (dynamic enum of currently offered topics from `analyst_guides.GUIDES`, e.g. `recaption`, `content_groups`) | numbers (plus per-guide `needs`, e.g. `identity` for `content_groups`; omitted when no guide is offered) | `analyst_guides.GUIDES`: Crucible's own static syntax/rules for specialized confirmation blocks (kept last in `TOOLS` so `list_snapshots` stays tool #0 for e2e `[[fake:tool]]`); every guide fits inside `TOOL_RESULT_MIN_CHARS` (1,500) with zero truncation | `- Guide: <topic>` header (read by `format_tool_digest`, never raw arguments) plus Crucible's own block syntax and rules (`numbers`, `own=True`) |
 
 Per-tool notes, filter rules, and breakdown view details are in
 [tool-catalog.md](tool-catalog.md); the three fixed-set tools (`make_set`,
@@ -153,7 +157,7 @@ Per-tool notes, filter rules, and breakdown view details are in
   (snapshot name and description, branch name, active and paused custom content-group names
   and phrases/excludes, gallery look-for phrase/exclude, dismissal reason, captions, tags,
   file names, subfolder, source names and custom license, label, detection class, and
-  generation prompts), and 58 tool calls (including `scores`, `content_group` filters,
+  generation prompts), and 60 tool calls (including `get_guide` for both topics, `scores`, `content_group` filters,
   `breakdown(by="content")`, `breakdown(by="look_for")` with yes/no answers, filtered
   `breakdown` calls with `filter_number`, example-only
   `search_visual`, `find_near_duplicates` both within-video and `across_videos=True`,

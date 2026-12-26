@@ -45,6 +45,12 @@ const BREAKDOWN_WORDS: Record<string, string> = {
   duplicates: "duplicate group",
 };
 
+/** `get_guide` topics in words (`backend/services/analyst_guides.py::GUIDES`). */
+const GUIDE_WORDS: Record<string, string> = {
+  recaption: "recaptioning",
+  content_groups: "custom content groups",
+};
+
 /** A call in words: what the analyst looked up. An unknown tool shows its name. */
 function describeCall(name: string, raw: string): string {
   const a = parseArgs(raw);
@@ -155,6 +161,13 @@ function describeCall(name: string, raw: string): string {
         if (fields.length) bits.push(`by ${fields.join(" & ")}`);
       }
       return bits.length ? `Built an image set (${bits.join(" ")})` : "Combined filters into an image set";
+    }
+    case "get_guide": {
+      const rawTopic = typeof a.topic === "string" ? a.topic.trim().toLowerCase() : "";
+      const topic = rawTopic && Object.hasOwn(GUIDE_WORDS, rawTopic)
+        ? GUIDE_WORDS[rawTopic]
+        : quoted(a.topic);
+      return topic ? `Read the ${topic} guide` : "Read a guide";
     }
     default:
       return `Called ${quoted(name) ?? "a tool"}`;

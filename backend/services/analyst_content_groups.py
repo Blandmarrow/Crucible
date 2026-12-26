@@ -373,51 +373,41 @@ def parse_content_groups(text: str) -> list[dict]:
 
 
 def prompt_section(*, tools: bool = True) -> str:
-    """System-prompt instructions for the `crucible-content-groups` block.
+    """System-prompt / `get_guide("content_groups")` instructions for `crucible-content-groups`.
 
-    Appended by `analyst_actions.prompt_section` only when `update_content_groups` is
-    offered (`numbers` and `identity` both on).
+    Kept compact so it fits whole inside `TOOL_RESULT_MIN_CHARS` (1,500 chars) when served
+    through `get_guide`, and used inline by `analyst_actions.prompt_section` when tools are off.
     """
     ex_part = " | examples: images:1,4" if tools else ""
     ex_rule = (
-        "- Optional `examples:` uses chat image numbers from this chat (such as `images:1,4`), "
-        "never file names or IDs; in `edit`, `examples:` **adds** to the group's existing "
-        "examples, and `examples: none` clears them.\n"
+        "- `examples:` uses chat image numbers (`images:1,4`, never names/IDs); `edit` **adds** (`examples: none` clears).\n"
         if tools else ""
     )
+    intro = (
+        "End your reply with one `crucible-content-groups` patch block (untouched groups stay as is):\n\n"
+        if tools
+        else "For custom CLIP content groups, end your reply with one `crucible-content-groups` patch block "
+             "(untouched groups stay as is):\n\n"
+    )
     return (
-        "You can also propose creating, editing, pausing, enabling, removing, or regrouping "
-        "custom CLIP content groups by ending your reply with one `crucible-content-groups` "
-        "block. Write only the lines you want to add or change (a patch) — untouched saved "
-        "groups stay as they are:\n\n"
-        "```crucible-content-groups\n"
+        intro
+        + "```crucible-content-groups\n"
         "mode: independent\n"
         "strictness: balanced\n"
         f'add "Night city" | phrases: night cityscape; neon street | exclude: daytime{ex_part}\n'
         'edit "Indoor portraits" | phrases: indoor portrait; studio lighting | exclude: none\n'
         'pause "Draft idea"\n'
         "```\n\n"
-        "Supported lines in `crucible-content-groups`:\n"
-        '- `add "Name" | phrases: p1; p2 | exclude: e1; e2'
-        + (" | examples: images:1,4" if tools else "")
-        + " | paused` (all pipe fields are optional)\n"
-        '- `edit "Name" | rename: "New name" | phrases: p1; p2 | exclude: e1; e2'
-        + (" | examples: images:1,4" if tools else "")
-        + "` (unspecified fields stay untouched; `phrases:` and `exclude:` replace the group's "
-        "full list, so repeat any existing phrases you want to keep; "
-        + ("`examples:` adds to existing examples; " if tools else "")
-        + "use `phrases: none`, `exclude: none`"
-        + (", or `examples: none`" if tools else "")
-        + " to clear a field)\n"
-        '- `pause "Name"`, `enable "Name"`, `remove "Name"`\n'
-        "- `mode: linked` (each image joins at most one group) or `mode: independent` (each group matches on its own; images can be in multiple groups)\n"
-        "- `strictness: off | loose | balanced | strict` (`off` is only valid in `linked` mode with 2+ enabled groups)\n"
-        "- `regroup` (re-run grouping using the saved custom groups)\n"
+        "Lines:\n"
+        f'- `add "Name" | phrases: p1; p2 | exclude: e1; e2{ex_part} | paused` (fields optional)\n'
+        f'- `edit "Name" | rename: "New" | phrases: p1; p2 | exclude: e1; e2{ex_part}` '
+        "(omitted fields stay untouched; `phrases:`/`exclude:` replace the full list, so repeat "
+        "existing ones to keep; `none` clears)\n"
+        '- `pause "Name"`, `enable "Name"`, `remove "Name"`, `regroup`\n'
+        "- `mode: linked` (<=1 group/image) | `independent` (multi-group); "
+        "`strictness: off | loose | balanced | strict` (`off` needs `linked` + 2+ enabled)\n"
         f"{ex_rule}"
-        "- `update_content_groups` is an action, not a tool: never call it as a tool. All lines "
-        "in the block become one confirmation card with Save & Regroup / Save only and Undo. "
-        "Custom content groups are CLIP-estimated and approximate, not ground truth. Propose "
-        "changes only when the user wants them."
+        "- Action, not a tool (Save & Regroup / Save only, Undo). CLIP-estimated/approximate; propose only when asked."
     )
 
 

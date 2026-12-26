@@ -20,6 +20,7 @@ The analyst can look up:
 - Counts by source and license (including the dataset default for images without their own license, and images in `rejects/`).
 - Dataset branches and snapshots, plus what changed between a snapshot and the live dataset (or between any two snapshots).
 - Compact, ordered image listings (`list_images`) over a filter, image set, finding, or the whole dataset—sorted by chronological video frame order (`video_order`), any score, size, width or height, date, or file name (when **File names** is on), with automatic offset paging sized to fit each tool result without skipping images.
+- Built-in action guides (`get_guide`) for specialized confirmation blocks such as custom recaptioning and custom CLIP content groups, loaded on demand so everyday turns carry less fixed prompt overhead (returns Crucible's own static instructions only, never dataset text).
 - Dataset images themselves (default up to 16 per reply on local providers and 8 on billed providers, adjustable in Settings → [Analyst](llm-providers.md#analyst), fewer when the context is nearly full; a single lookup can request up to the reply's remaining allowance)—by image number, or sampled/ordered from a finding, a filter, or the whole dataset (including chronological `video_order` or any gallery sort). Requires **Numbers**, **Images**, the provider's **Allow sending images in Analyst chat and Caption check**, **Check vision**, and **Check tool support**. If vision has not been checked yet, a **Check vision** button appears under the **Images** box.
 
 ## How tool lookups behave

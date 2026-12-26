@@ -307,3 +307,35 @@ def test_trial_smoke_new_five_against_fake_llm(fake_llm):
         assert "control: tool_choice=none" in wtext and "variant B (call 1)" in wtext
 
     asyncio.run(_run())
+
+
+def test_summarize_guides_and_new_conversations_smoke(fake_llm):
+    r_expected = trials.Result(
+        name="content-groups-create",
+        reply_metrics=[trials.ReplyMetrics(rounds=1, guide_topics=["content_groups"])],
+    )
+    r_unprompted = trials.Result(
+        name="rank",
+        reply_metrics=[trials.ReplyMetrics(rounds=1, guide_topics=["recaption"])],
+    )
+    r_clean = trials.Result(name="filter-link", reply_metrics=[trials.ReplyMetrics(rounds=1)])
+    gagg = trials.summarize_guides([r_expected, r_unprompted, r_clean])
+    assert gagg == {
+        "expected_guide_used": 1,
+        "expected_guide_total": 1,
+        "unprompted_guide_calls": 1,
+        "unprompted_guide_names": ["rank(recaption)"],
+    }
+
+    async def _run():
+        only = {"recaption-rewrite", "set-threshold"}
+        probe, results = await trials.trial(
+            {"base_url": "http://fake.local/v1", "api_key": "", "model": "fake-model", "max_tokens": 1024},
+            pause=0.0,
+            only=only,
+            no_tools=True,
+        )
+        assert probe["ok"] is None and "--no-tools" in probe["detail"]
+        assert [r.name for r in results] == ["recaption-rewrite", "set-threshold"]
+
+    asyncio.run(_run())

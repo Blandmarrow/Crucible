@@ -60,24 +60,31 @@ against the resulting checkpoint samples and help build `v2`.
 
 ## Phased direction (not final)
 
-### Phase 1 — Measurement & harness trials (M13)
+### Phase 1 — Measurement & harness trials (M13 — DONE 2026-12-26)
 
-Before writing app code, run offline trials on a 250–300 image stratified subset (after a
-fast 30-image smoke gate) across local and remote providers to measure real accuracy and
-throughput cliffs (full protocol in
-[design-review-2026-12-26.md](design-review-2026-12-26.md#phase-1--measurement--harness-trials)):
+Completed offline across 5 models and 3 engines (`Gemini 2.5 Flash`, Strata `Qwen 4 35B-A3B Q8`,
+Strata `Qwen 3.8 Flash`, `llama-server 2.89` `Gemma 4 12B QAT`, `llama-server 2.89`
+`Qwen 3.8 27B`) using `backend/scripts/attribute_trials.py` (30 human-labeled smoke images + 250
+full images + stress & `visual_audit` arms; full tables in
+`backend/scripts/attribute_trials_report.md`):
 
-- Test a **4-arm layout matrix**: `1×1` (`384–512 px`) vs. **`N×1` multi-image single-call
-  batches** (4 separate image parts) vs. aspect-matched `2×2` and `3×3` contact sheets
-  (keyed `A1..C3` header strips, never positional arrays), driven by the three vision-encoder
-  regimes already measured in [trial-runs.md](../analyst/trial-runs.md) (flat-cost vs.
-  low-ceiling-capped vs. area-scaled).
-- Test single-pass structured JSON multi-axis classification across `thinking` (`off` /
-  `low` / `on`) and `response_format` (`prompt-only JSON` vs. `json_object` vs.
-  `json_schema`), watching for silent thinking suppression on HTTP 200.
-- Include permutation consistency, majority-contagion sheets, a small Phase 4
-  `visual_audit` (`keep | drop`) outlier arm, and a two-point `vision_probe` (`512 px` +
-  `max_image_px`) design to auto-select `1x1` / `multi_part` / `contact_sheet`.
+- **Two-point `vision_probe` (`512 px` + `max_image_px`) hit 5/5 regimes:** `tok_hi <= 450` →
+  `low_ceiling` (`1x1`), `tok_hi / tok_512 <= 1.20` → `flat_cost` (`sheet_2x2`), else
+  `area_scaled` (`multi_part` `4×1` @ `512 px`). Caught Strata `0.2.28`'s GPU vision shift
+  (`Qwen 4 Q8` moved from the old `291`-tok cap to pure `area_scaled` `258 → 4,098`).
+- **Layout winners:** `sheet_2x2` matched `1×1` on Gemini (`86.7%` `subject_type`, `-72%` input
+  tokens, `2.7×–3.6×` speed); `multi_part` (`4×1`) beat `sheet_2x2` by `+6.1` to `+13.4` pts on
+  all 3 area-scaled models at equal/fewer tokens and `1.6×–2.0×` speed on Strata; `1×1` at `c=2` won on
+  `Gemma 4 12B` (`144 imgs/min`, faster than every batched arm); `sheet_3x3` degraded on local
+  models (`49%–51%` multi-tag perm) and is never an auto-default.
+- **Format & thinking defaults:** `thinking=off` + `prompt`-only keyed JSON beat `json_schema` on
+  4/4 local models at `100%` valid `sheet_2x2` JSON and `5×–10×` speed, with zero silent thinking
+  suppression on Strata `0.2.28` or `llama.cpp 2.89.0`; keep `json_schema` as retry-on-parse-error
+  and per-cell `1×1` fallback for missing/OOV cells.
+- **Rubric & `visual_audit` takeaways:** require an `unclear`/`other` fallback on every `single`
+  axis, keep 30-image calibration before bulk tagging, run `visual_audit` as `1×1` or
+  `multi_part` (never low-res contact sheets), forbid unrequested NSFW drops, and show 1-line
+  reasons per flagged image.
 
 ### Phase 2 — Provider-aware GPU handoff & chat priority (M13)
 
@@ -184,8 +191,9 @@ Initial recommendations for the original four questions live in
 [design-review-2026-12-26.md](design-review-2026-12-26.md). Remaining items to confirm
 when each phase starts:
 
-1. Exact measured accuracy/throughput thresholds for `1×1` vs. `N×1` vs. `2×2`/`3×3` and
-   `response_format` modes on thinking models (Phase 1 measurement).
+1. ~~Exact measured accuracy/throughput thresholds for `1×1` vs. `N×1` vs. `2×2`/`3×3` and
+   `response_format` modes on thinking models~~ — **settled by Phase 1**
+   (`backend/scripts/attribute_trials_report.md` § 5).
 2. Strata `/v1/vram` exact contract across `/v1/unload` + `auto_load`, failure status codes,
    and in-flight wait behavior (verify against local Strata before Phase 2).
 3. Formal Decision record for optional Tier 1 auto-execution in Plan-and-Run (Phase 4).

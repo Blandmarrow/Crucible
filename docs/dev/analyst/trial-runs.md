@@ -156,3 +156,50 @@ Findings:
   at 1,026 and Qwen 4 at 291, and Gemini/Gemma stayed flat. Raising a llama.cpp provider's
   `max_image_px` to `2048` on a 32k context can therefore send ~2× more image tokens than
   `IMAGE_TOKENS = 1,000` reserves.
+
+## Prompt diet and on-demand `get_guide` sweep (2026-12-26)
+
+Full 41-conversation sweep (`39` existing plus lazily appended `recaption-rewrite` and
+`set-threshold`) after Phase A (deduplicated `actions.prompt_section`, trimmed
+`TOOLS_PROMPT`, tightened `_FILTER_SCHEMA` and tool descriptions) and Phase B
+(`backend/services/analyst_guides.py` + `get_guide(topic)` tool moving `recaption` and
+`content_groups` block syntax out of the always-sent system prompt when tools are on).
+Fixed overhead (static system prompt + all tool schemas with vision) dropped from **40,807
+chars (~10,201 tokens)** to **29,222 chars (~7,305 tokens)** (-28.4%, ~2,900 tokens saved
+on every turn), Max tokens 16,000:
+
+| Model | Engine & context | Passed (all 41) | Existing 39 | New 2 (`recaption`, `threshold`) | Expected `get_guide` | Unprompted `get_guide` | Round-1 `rank` `tokens_in` | Leaked replies | Wall time |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Qwen 4 35B-A3B Q8 (`qwen4-35b-a3b-ud-q8_k_xl`) | Strata, 32k (`-Comfy yes`) | 37 / 41 | 35 / 39 | 2 / 2 | 3 / 3 | 1 (`actions-caption`) | 8,579 | 0 / 43 | 4m 33s |
+| Gemma 4 12B (`google/gemma-4-12b-qat`, Q4_0) | llama.cpp 2.89 CUDA12, 64k (`--parallel 1`) | 37 / 41 | 35 / 39 | 2 / 2 | 3 / 3 | 0 | 7,590 | 0 / 43 | 3m 19s |
+| Gemini 2.5 Flash (`models/gemini-2.5-flash`) | Hosted (`--pause 8`) | 36 / 41 | 34 / 39 (+2 vs Step 8) | 2 / 2 | 3 / 3 | 0 | 8,320 | 0 / 43 | 8m 56s |
+
+Additional check — **`--no-tools` inline fallback** (`rank`, `actions-caption`,
+`content-groups-create`, `recaption-rewrite`) on Qwen 4 35B-A3B Q8: **4 / 4 passed**
+(`0 / 4` leaked), confirming unprobed models still receive full inline `crucible-recaption`
+and `crucible-content-groups` syntax.
+
+Notes from the 2026-12-26 sweep:
+- **Zero `get_guide` failures across all three models:** every model called `get_guide` on
+  all 3 expected conversations (`content-groups-create`, `content-groups-edit`,
+  `recaption-rewrite`), with 0 unprompted calls on Gemma 4 12B and Gemini 2.5 Flash (and 1
+  harmless call on `actions-caption` for Qwen 4, which still passed).
+- **Zero leaked-tag replies across all 129 replies (`0 / 43` per model).**
+- **Two-checkpoint catch during Phase A:** the Phase A trial on Qwen 4 caught two prompt
+  wording issues before Phase B — `set_threshold` needed an explicit `(no scope — applies
+  globally)` note (otherwise Qwen 4 appended `all`), and opening `TOOLS_PROMPT` with
+  `count_images` without carving out existing findings pulled `actions-check` and
+  `label-finding` toward `filter:1`. Fixing both restored `set-threshold` (3/3 models) and
+  `label-finding` (3/3 models).
+- **Qwen 4 misses (4 of 41) were variance, not guide failures:** `content-groups-edit`
+  called `get_guide` + `breakdown` in parallel in 1 round and wrote the exact
+  `update_content_groups` patch, failing only for adding an unsolicited `score` action;
+  `ordered-browse` got all 5 frames/colours in exact order in 2 rounds but cited
+  `[[finding:uniform]]` in a disclaimer; `build-a-set` built the exact 4-image `[[filter:5]]`
+  in 2 rounds and omitted the final label block; `actions-check` used `filter:1` instead of
+  `captions_unchecked`.
+- **Gemma 4 12B passed 6 / 6 Decision 25 multi-step cases** (including `ordered-browse`),
+  plus 2 / 2 new cases, with 0 unprompted guide calls.
+- **Gemini 2.5 Flash rose to 34 / 39 on the existing 39** (up from 32 / 39 [33 / 39 with
+  transient retries] in Step 8) and 36 / 41 overall, passing `content-groups-edit` cleanly
+  within its 4-round billed cap.

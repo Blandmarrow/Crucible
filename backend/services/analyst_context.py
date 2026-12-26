@@ -186,29 +186,14 @@ the tools used and any filter numbers or counts they returned appears at the top
 next user message. Numbers from earlier turns still mean the same image or filter: use \
 them, or call a tool again only if you need data you do not already have.
 
-For building multi-step subsets, first get [[filter:N]] numbers with count_images, \
-breakdown, search_visual, or find_near_duplicates, then call make_set with all_of (AND), \
-any_of (OR), and none_of (NOT) — plus optional rank_by (1-3 score columns, averaged by \
-percentile) or random=true, and take or take_percent overall or per folder, video, label, \
-or content_group. To exclude a flag or condition (such as watermarked images), count it \
-first with count_images (e.g. quality_flag="has_watermark") and pass that filter number in \
-none_of. For look-for runs, put 'noes' filters in all_of to keep 'no' answers, OR put \
-'yeses' filters in none_of (which keeps only 'no' answers and leaves unanswered images out; \
-do not put 'noes' filters in none_of). To read captions for a custom filter, call \
-count_images or make_set first and pass its filter_number to sample_captions. \
-To browse images in a chosen order (such as chronological video frames with \
-sort_by="video_order", or by score, size, or filename), use list_images (with offset paging) \
-or pass sort_by and sort_order to view_images.
-
-For finding visual subsets, use search_visual for a fast, approximate CLIP search over \
-stored vectors (optionally narrowed with filter_number); it numbers the full match as a \
-fixed set [[filter:N]] that you can link in your reply, narrow with count_images, inspect \
-with view_images, or pass to actions such as add_label. Use find_near_duplicates to find \
-unflagged near-duplicates over stored CLIP vectors (optionally narrowed with filter_number, \
-with adjustable similarity_min, include_flagged, across_videos, and keep_by); it numbers \
-both the extra copies and all group members as fixed sets [[filter:N]] that you can \
-inspect, link, or act on. Use the look_for action when you \
-need a slower, per-image vision-LLM yes/no check, ideally as a second stage on a narrowed filter.\
+For custom subsets not already covered by a finding, get [[filter:N]] numbers via \
+count_images, breakdown, search_visual, or find_near_duplicates, then combine, exclude, \
+rank, or cap them with make_set, or pass filter_number to sample_captions, list_images, \
+or view_images (use sort_by="video_order" for chronological video frames). Use \
+search_visual for fast approximate CLIP search, find_near_duplicates for unflagged CLIP \
+near-duplicates, and the look_for action (written in a crucible-actions block, never \
+called as a tool) when you need a slower per-image vision-LLM yes/no check (ideally on \
+a narrowed filter).\
 """
 
 # Added to `TOOLS_PROMPT` only when `view_images` is offered (batch F3).
@@ -1383,6 +1368,7 @@ _DIGEST_SNAPS_RE = re.compile(r"(\d+)\s+snapshots?\s+in\s+all")
 _DIGEST_DIFF_RE = re.compile(r"(\d+)\s+images?\s+added,\s*(\d+)\s+removed,\s*(\d+)\s+changed")
 _DIGEST_FINDING_RE = re.compile(r"\[\[finding:([a-z0-9_]+)\]\][^:\n]*:\s*(\d+)\s+of\s+(\d+)")
 _DIGEST_FINDING_ID_RE = re.compile(r"\[\[finding:([a-z0-9_]+)\]\]")
+_DIGEST_GUIDE_RE = re.compile(r"^- Guide: ([a-z0-9_]+)\b", re.MULTILINE)
 _DIGEST_TAGS_RE = re.compile(r"(\d+)\s+distinct\s+tags?")
 _DIGEST_SOURCES_RE = re.compile(r"(\d+)\s+distinct\s+sources?,\s*(\d+)\s+distinct\s+licenses?")
 _DIGEST_VISUAL_RE = re.compile(
@@ -1515,6 +1501,10 @@ def _digest_one_call(c: ChatToolCall) -> str:
             return f"get_finding ([[finding:{m.group(1)}]]: {m.group(2)}/{m.group(3)})"
         if m := _DIGEST_FINDING_ID_RE.search(facts):
             return f"get_finding ([[finding:{m.group(1)}]])"
+        return name
+    if name == "get_guide":
+        if m := _DIGEST_GUIDE_RE.search(facts):
+            return f"get_guide ({m.group(1)})"
         return name
     if name == "tag_stats":
         if m := _DIGEST_TAGS_RE.search(facts):

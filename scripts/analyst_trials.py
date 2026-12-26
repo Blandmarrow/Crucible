@@ -324,6 +324,16 @@ CONVERSATIONS = [
      '120. Give me one gallery filter link for them and propose adding the label "sharp-clean" '
      "to that filter.",
      "narrow-filter"),
+    # Prompt-diet / on-demand guides verification: recaption multi-line block + set_threshold.
+    # Appended lazily after the 39 so all earlier conversations see identical dataset state.
+    ("recaption-rewrite",
+     'Propose recaptioning the images in [[finding:short_captions]] in comma-separated tag style '
+     'with a custom multi-line prompt that describes the fox character, pose, and setting while '
+     'keeping accurate details from {previous_caption}.',
+     "recaption-rewrite"),
+    ("set-threshold",
+     "Please propose raising the global blur threshold to 120 so I can preview and confirm it.",
+     "set-threshold"),
 ]
 
 # Batch F: the images a conversation attaches to its first message, and its second turn.
@@ -375,12 +385,21 @@ EXPECTED_LOOK = {
 }
 
 
+# Conversations expected to consult `get_guide` once on-demand guides are enabled.
+GUIDE_CONVERSATIONS = frozenset({
+    "content-groups-create",
+    "content-groups-edit",
+    "recaption-rewrite",
+})
+
+
 @dataclass
 class ReplyMetrics:
     rounds: int = 0
     peak_calls_per_round: int = 0
     images_in_reply: int = 0
     leaked_tag: bool = False
+    guide_topics: list[str] = field(default_factory=list)
 
 
 def has_leaked_tag(text: str) -> bool:
@@ -394,11 +413,21 @@ def extract_reply_metrics(msg: dict | None) -> ReplyMetrics:
     by_round = Counter(c.get("round", 0) for c in calls)
     viewed = sum(len(c.get("images") or []) for c in calls)
     attached = len((msg.get("context_manifest") or {}).get("images_sent") or [])
+    guide_topics: list[str] = []
+    for c in calls:
+        if c.get("name") == "get_guide":
+            try:
+                parsed = json.loads(c.get("arguments") or "{}")
+                topic = str(parsed.get("topic") or "?") if isinstance(parsed, dict) else "?"
+            except ValueError:
+                topic = "?"
+            guide_topics.append(topic)
     return ReplyMetrics(
         rounds=len(by_round),
         peak_calls_per_round=max(by_round.values(), default=0),
         images_in_reply=viewed + attached,
         leaked_tag=has_leaked_tag(msg.get("content") or ""),
+        guide_topics=guide_topics,
     )
 
 
@@ -1103,7 +1132,7 @@ def finding_key(raw: str) -> str:
 
 
 async def trial(cfg: dict, pause: float, probe_only: bool = False,
-                only: set[str] | None = None) -> tuple[dict, list[Result]]:
+                only: set[str] | None = None, *, no_tools: bool = False) -> tuple[dict, list[Result]]:
     from backend.tests.conftest import API, api_env, upload_image
     from backend.tests.test_chat_send import _events
 
@@ -1133,18 +1162,21 @@ async def trial(cfg: dict, pause: float, probe_only: bool = False,
             r = await env.client.post(f"{API}/providers/", json=body)
             assert r.status_code == 201, r.text
             provider_id = r.json()["id"]
-            t0 = time.monotonic()
-            r = await env.client.post(f"{API}/providers/{provider_id}/probe-tools", json={})
-            probe = r.json() if r.status_code == 200 else {"ok": None, "detail": f"no verdict ({r.status_code}): {r.json().get('detail')}"}
-            probe["seconds"] = time.monotonic() - t0
-            # Batch F: the vision check, without which no image goes and `view_images` is
-            # not offered; its verdict heads the report beside the tool probe's.
-            t0 = time.monotonic()
-            r = await env.client.post(f"{API}/providers/{provider_id}/probe-vision", json={})
-            vision = r.json() if r.status_code == 200 else {
-                "ok": None, "detail": f"no verdict ({r.status_code}): {r.json().get('detail')}"}
-            vision["seconds"] = time.monotonic() - t0
-            probe["vision"] = vision
+            if no_tools:
+                probe = {"ok": None, "detail": "skipped (--no-tools)", "seconds": 0.0, "vision": None}
+            else:
+                t0 = time.monotonic()
+                r = await env.client.post(f"{API}/providers/{provider_id}/probe-tools", json={})
+                probe = r.json() if r.status_code == 200 else {"ok": None, "detail": f"no verdict ({r.status_code}): {r.json().get('detail')}"}
+                probe["seconds"] = time.monotonic() - t0
+                # Batch F: the vision check, without which no image goes and `view_images` is
+                # not offered; its verdict heads the report beside the tool probe's.
+                t0 = time.monotonic()
+                r = await env.client.post(f"{API}/providers/{provider_id}/probe-vision", json={})
+                vision = r.json() if r.status_code == 200 else {
+                    "ok": None, "detail": f"no verdict ({r.status_code}): {r.json().get('detail')}"}
+                vision["seconds"] = time.monotonic() - t0
+                probe["vision"] = vision
             if probe_only:
                 return probe, results
             known = {f["id"] for f in (await env.client.get(f"{API}/datasets/{ds['id']}/health")).json()["findings"]}
@@ -1315,7 +1347,8 @@ async def trial(cfg: dict, pause: float, probe_only: bool = False,
                     check in EXPECTED_LABELS
                     or check in EXPECTED_EDITS
                     or check in EXPECTED_LOOK
-                    or check in ("near-dupes-video", "build-a-set", "look-for-combine", "narrow-filter")
+                    or check in ("near-dupes-video", "build-a-set", "look-for-combine", "narrow-filter",
+                                 "recaption-rewrite")
                 ):
                     names_by_id = {v: k for k, v in ids_by_name.items()}
                     for a in stored:
@@ -1332,15 +1365,16 @@ async def trial(cfg: dict, pause: float, probe_only: bool = False,
                             covered.append(set())
                             covered_counts.append(-1)
                             res.covers.append(f"preview {p.status_code}")
-                elif check in ("content-groups-create", "content-groups-edit"):
+                elif check in ("content-groups-create", "content-groups-edit", "set-threshold"):
                     for a in stored:
                         p = await env.client.get(f"{API}/chats/{chat_id}/actions/{a['id']}/preview")
                         if p.status_code == 200:
                             pj = p.json()
                             refusals = pj.get("refusals") or []
                             cg_previews_ok.append(not refusals)
+                            unit = "images" if check == "set-threshold" else "ops"
                             res.covers.append(
-                                f"valid ({pj.get('count', 0)} ops)" if not refusals
+                                f"valid ({pj.get('count', 0)} {unit})" if not refusals
                                 else f"refused: {'; '.join(str(x) for x in refusals)}"
                             )
                         else:
@@ -1615,6 +1649,35 @@ async def trial(cfg: dict, pause: float, probe_only: bool = False,
                             "sharp-clean", NARROW_FILTER_EXPECTED, require_filter_scope=True,
                         )
                     )
+                elif check == "recaption-rewrite":
+                    a = stored[0] if len(stored) == 1 else None
+                    srefs = (a or {}).get("scope_refs") or {}
+                    rec_prompt = str(srefs.get("prompt") or "")
+                    rec_style = str(srefs.get("style") or "").strip().lower()
+                    res.passed = bool(
+                        ok and a and a["action"] == "recaption"
+                        and not res.refs_invented
+                        and not has_leaked_tag(res.reply)
+                        and rec_style == "tags"
+                        and "{previous_caption}" in rec_prompt
+                        and len(rec_prompt.strip()) >= 20
+                        and (a.get("finding_id") == "short_captions"
+                             or (covered and covered[0] == {"pip_03.png", "pip_04.png"}))
+                    )
+                elif check == "set-threshold":
+                    a = stored[0] if len(stored) == 1 else None
+                    try:
+                        val_ok = a is not None and float(a.get("arg2") or "") == 120.0
+                    except ValueError:
+                        val_ok = False
+                    res.passed = bool(
+                        ok and a and a["action"] == "set_threshold"
+                        and a.get("arg") == "blur_threshold"
+                        and val_ok
+                        and cg_previews_ok == [True]
+                        and not res.refs_invented
+                        and not has_leaked_tag(res.reply)
+                    )
                 else:
                     res.passed = ok and "remove open_item" in res.proposals
                 results.append(res)
@@ -1765,9 +1828,37 @@ def summarize_metrics(results: list[Result]) -> dict:
     }
 
 
+def summarize_guides(results: list[Result]) -> dict:
+    """Summarize `get_guide` usage across expected vs non-guide conversations."""
+    expected_used = 0
+    expected_total = 0
+    unprompted: list[str] = []
+    for r in results:
+        topics = [t for m in r.reply_metrics for t in m.guide_topics]
+        if r.name in GUIDE_CONVERSATIONS:
+            expected_total += 1
+            if topics:
+                expected_used += 1
+        elif topics:
+            unprompted.append(f"{r.name}({','.join(topics)})")
+    return {
+        "expected_guide_used": expected_used,
+        "expected_guide_total": expected_total,
+        "unprompted_guide_calls": len(unprompted),
+        "unprompted_guide_names": unprompted,
+    }
+
+
 def report(cfg: dict, probe: dict, results: list[Result]) -> str:
     verdict = {True: "passed", False: "failed", None: "no verdict"}[probe.get("ok")]
     agg = summarize_metrics(results)
+    gagg = summarize_guides(results)
+    guide_note = (
+        f" · guide calls {gagg['expected_guide_used']}/{gagg['expected_guide_total']} expected, "
+        f"{gagg['unprompted_guide_calls']} unprompted"
+        if gagg["expected_guide_used"] or gagg["unprompted_guide_calls"]
+        else ""
+    )
     lines = [
         f"# Analyst trial: `{cfg['model'] or '(provider default)'}`",
         "",
@@ -1782,7 +1873,7 @@ def report(cfg: dict, probe: dict, results: list[Result]) -> str:
             f"Summary: **{sum(r.passed for r in results)}/{len(results)} passed** · "
             f"max rounds {agg['max_rounds']} · peak calls/round {agg['peak_calls_per_round']} · "
             f"max images/reply {agg['max_images_per_reply']} · "
-            f"leaked-tag replies {agg['leaked_replies']}/{agg['total_replies']}"
+            f"leaked-tag replies {agg['leaked_replies']}/{agg['total_replies']}{guide_note}"
         ),
         "",
         "| Conversation | Passed | Status | Seconds | Rounds | Peak calls/rd | Images | Leaked | Tokens in / out | Valid refs | Invented refs | Proposals | Actions | Tool calls |",
@@ -2044,6 +2135,8 @@ def main() -> None:
                     help="compare wrap-up round strategies (tool_choice='none' vs 'auto' with single refusal)")
     ap.add_argument("--only", metavar="NAMES",
                     help="run only these conversations, comma-separated (e.g. the batch F four on a rate-limited tier)")
+    ap.add_argument("--no-tools", action="store_true",
+                    help="skip the tool/vision probes so conversations run with inline non-tool instructions")
     ap.add_argument("--history-chars", type=int, metavar="N",
                     help="history-recall trial instead of the conversations: cap history at N characters "
                          "(try 24000, 48000, 96000)")
@@ -2108,18 +2201,20 @@ def main() -> None:
     only = {n.strip() for n in args.only.split(",") if n.strip()} if args.only else None
     if only and (unknown := only - {c[0] for c in CONVERSATIONS}):
         sys.exit(f"Unknown conversation(s): {', '.join(sorted(unknown))}")
-    probe, results = asyncio.run(trial(cfg, args.pause, args.probe_only, only))
+    probe, results = asyncio.run(trial(cfg, args.pause, args.probe_only, only, no_tools=args.no_tools))
     text = report(cfg, probe, results)
     print(text)
     if args.out:
         args.out.write_text(text, encoding="utf-8")
     agg = summarize_metrics(results)
+    gagg = summarize_guides(results)
     print(json.dumps({
         "probe": probe.get("ok"),
         "vision": (probe.get("vision") or {}).get("ok"),
         "passed": sum(r.passed for r in results),
         "of": len(results),
         **agg,
+        **gagg,
     }))
 
 

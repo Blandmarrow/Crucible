@@ -284,6 +284,9 @@ def _calls(
         ("view_images", {"limit": 2, "page": 2}),
         ("view_images", {"sort_by": "filename"}),
         ("view_images", {"sort_by": "video_order"}),
+        # On-demand guides (Crucible's own static text; content_groups also needs identity).
+        ("get_guide", {"topic": "recaption"}),
+        ("get_guide", {"topic": "content_groups"}),
     ]
 
 
@@ -373,7 +376,7 @@ def test_each_schema_names_its_models_fields():
 def test_a_tool_is_offered_only_with_its_categories():
     assert [t.name for t in offered(_privacy({"numbers"}))] == [
         "list_snapshots", "get_finding", "count_images", "get_image", "list_images", "compare_snapshot",
-        "breakdown", "source_stats", "search_visual", "find_near_duplicates", "make_set"]
+        "breakdown", "source_stats", "search_visual", "find_near_duplicates", "make_set", "get_guide"]
     assert [t.name for t in offered(_privacy({"captions"}))] == ["sample_captions"]
     assert [t.name for t in offered(_privacy({"tags"}))] == ["tag_stats"]
     assert offered(_privacy(set())) == []
@@ -480,6 +483,8 @@ def test_no_tool_sends_a_disabled_category(tmp_path):
                         assert out.error and "file names" in text, (name, args, sorted(on))
                     elif per == "label" and "tags" not in on:
                         assert out.error and "tags" in text, (name, args, sorted(on))
+                    elif name == "get_guide" and args.get("topic") == "content_groups" and "identity" not in on:
+                        assert out.error and "not available" in text, (name, args, sorted(on))
                     else:
                         assert not out.error, (name, args, on, text)
                     assert set(out.categories) <= on | ({"images"} if vision else set()), (name, on, out.categories)

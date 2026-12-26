@@ -730,8 +730,7 @@ async def _rejects_execute(
 # the route's own `normalize_subfolder` guard, and refuses `rejects` destinations so
 # unflagged images are never filed under `rejects/` (use `move_to_rejects` for those).
 
-_FOLDER_HINT = ('Write the folder path in quotes before what it acts on, as '
-                'move_to_folder "curated/best" {scope} (use "/" for the top level).')
+_FOLDER_HINT = 'Syntax: move_to_folder "curated/best" {scope} ("/" = top level).'
 
 
 def _normalize_folder_raw(raw: str) -> str | None:
@@ -1641,7 +1640,7 @@ async def _check_execute(
 # from `chat_action_changes`. Through `label_service`, the code `POST /labels/assign` runs.
 
 
-_LABEL_HINT = 'Write the label name in quotes before what it acts on, as add_label "needs review" {scope}.'
+_LABEL_HINT = 'Syntax: {action} "needs review" {scope}.'
 
 
 def _add_label_title(s: Scope, n: int) -> str:
@@ -1945,8 +1944,8 @@ async def _upscale_execute(db: AsyncSession, dataset_id: str, s: Scope, ids: lis
 # The second argument names a look-alike to leave out: Qwen 4 wrote "no watermark" there
 # after an example ("red flags") that read as anything negative (G2d's trials, 2026-12-15).
 _LOOK_FOR_HINT = ('Write what to look for in quotes, a short phrase of a few words, and, when the user names '
-                  'something that looks alike but should not count, that in quotes after it, before what it '
-                  'acts on, as look_for "a red cape" "a red scarf" {scope}.')
+                  'something that looks alike but should not count, that in quotes after it, before the scope, '
+                  'as look_for "a red cape" "a red scarf" {scope}.')
 
 
 async def _clean_look_for(db: AsyncSession, phrase: str, exclude: str | None) -> tuple[str, str | None] | None:
@@ -2605,8 +2604,7 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
         inline=True,
         snapshot="never",
         undo=caption_edits.caption_undo,
-        arg_hint='Write the text to find and then its replacement, each in quotes, before what it acts on, '
-                 'as replace_text "old words" "new words" {scope}; "" as the replacement deletes the text.',
+        arg_hint='Syntax: replace_text "old words" "new words" {scope} ("" deletes).',
         fold_args=False,
         invalidates="captions",
     ),
@@ -2626,7 +2624,7 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
         inline=True,
         snapshot="never",
         undo=caption_edits.caption_undo,
-        arg_hint='Write the word in quotes before what it acts on, as add_trigger_word "zxc" all.',
+        arg_hint='Syntax: add_trigger_word "zxc" all.',
         fold_args=False,
         invalidates="captions",
     ),
@@ -2645,7 +2643,7 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
         inline=True,
         snapshot="never",
         undo=caption_edits.caption_undo,
-        arg_hint='Write the word in quotes before what it acts on, as remove_trigger_word "zxc" all.',
+        arg_hint='Syntax: remove_trigger_word "zxc" all.',
         fold_args=False,
         invalidates="captions",
     ),
@@ -2668,8 +2666,7 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
         inline=True,
         snapshot="never",
         undo=caption_edits.caption_undo,
-        arg_hint='Write the tag to merge and then the tag to keep, each in quotes, before what it acts on, '
-                 'as merge_tags "blond hair" "blonde hair" {scope}.',
+        arg_hint='Syntax: merge_tags "blond hair" "blonde hair" {scope} (old tag first, kept tag second).',
         fold_args=False,
         invalidates="captions",
     ),
@@ -2744,10 +2741,15 @@ def prompt_section(names: list[str] | None = None, tools: bool = True) -> str:
     or image number, so the section offers findings alone: Qwen 4, told of numbers it had
     no way to get, sent the user to the gallery for one (D4's live check, 2026-12-11)."""
     all_actions = [ACTIONS[n] for n in (names if names is not None else list(ACTIONS)) if n in ACTIONS]
+    all_names = [a.name for a in all_actions]
     has_content_groups = any(a.name == "update_content_groups" for a in all_actions)
     has_recaption = any(a.name == "recaption" for a in all_actions)
     actions = [a for a in all_actions if "content_groups" not in a.scopes and a.name != "recaption"]
     if not actions:
+        if tools:
+            from backend.services import analyst_guides
+
+            return analyst_guides.guide_index_prompt(action_names=all_names)
         extra = []
         if has_recaption:
             extra.append(recaption_actions.prompt_section(tools=tools))
@@ -2764,23 +2766,33 @@ def prompt_section(names: list[str] | None = None, tools: bool = True) -> str:
         # its quoted name, and a scope the prompt offers.
         name = ' "needs review"' if first.clean_arg is not None else ""
         example = f"{first.name}{name} {'filter:1' if tools else 'uncaptioned'}"
+    scope_doc = (
+        "Scopes: a finding id (prefer the finding id whenever the user asks about a finding — write it even "
+        "when an action takes only one, and even if a tool gave a filter number), "
+        "a filter number from this chat (`filter:3`), "
+        f"image numbers from this chat (`images:4,7,12`, max {MAX_SCOPE_IMAGES}), "
+        "or `all` (every image) where listed."
+        if tools
+        else "Scopes: a finding id (write it even when an action takes only one), or `all` (every image) where listed."
+    )
     lines = [
         "You can also suggest an action that Crucible runs on a finding's images"
         + (", or on a numbered filter or images from this chat" if tools else "")
-        + ". End your reply with one block like this, one action and what it acts on per "
-        "line, a finding id written even when the action takes only one finding:",
+        + ". End your reply with one block like this, one action per line:",
         "",
         "```crucible-actions",
         example,
         "```",
         "",
-        "The actions, and what each one takes:",
+        scope_doc,
+        "",
+        "Actions:",
     ]
     for a in actions:
         if a.name == "set_threshold":
             lines.append(
-                f"- {a.name}: {a.prompt}. Write set_threshold <name> <number>, as "
-                "set_threshold blur_threshold 150 (names: blur_threshold, noise_threshold, "
+                f"- {a.name}: {a.prompt}. Syntax: set_threshold <name> <number> (no scope — applies globally), "
+                "e.g. set_threshold blur_threshold 150 (names: blur_threshold, noise_threshold, "
                 "uniformity_threshold, watermark_threshold, nsfw_threshold)."
             )
             continue
@@ -2790,21 +2802,24 @@ def prompt_section(names: list[str] | None = None, tools: bool = True) -> str:
         elif "finding" in a.scopes:
             takes.append("any finding id")
         if tools and "filter" in a.scopes:
-            takes.append("a filter number from this chat, as filter:3")
+            takes.append("filter:N")
         if tools and "images" in a.scopes:
-            takes.append(f"image numbers from this chat, as images:4,7,12 (at most {MAX_SCOPE_IMAGES})")
+            takes.append("images:N,M")
         if "all" in a.scopes:
-            takes.append("all, for every image in the dataset")
-        scope = "filter:3" if tools else "uncaptioned"
-        arg = " " + a.arg_hint.format(scope=scope) if a.arg_hint else ""
-        lines.append(f"- {a.name}: {a.prompt}. Takes {'; or '.join(takes)}.{arg}")
+            takes.append("all")
+        if "finding" in a.scopes:
+            scope = "<finding_id or filter:N>" if tools else "uncaptioned"
+        else:
+            scope = "filter:N" if tools else "all"
+        arg = " " + a.arg_hint.format(scope=scope, action=a.name) if a.arg_hint else ""
+        lines.append(f"- {a.name}: {a.prompt}. Scopes: {' | '.join(takes)}.{arg}")
     lines += [""]
     if tools and any("finding" in a.scopes and a.scoped for a in actions):
         # Qwen 4 Q8, after batch E added four more actions whose hints name `filter:3`,
         # counted a finding's images with a tool and acted on the filter instead, in all
         # four `label-finding` runs (E3's trials, 2026-12-12); in D4's it named the finding.
-        lines.append("When the user names a finding, write its id as what the action acts on, even when a "
-                     "tool gave a number for the same images.")
+        lines.append("When the user names or asks about a finding, write its finding id directly as the "
+                     "action's scope — do not substitute filter:N even if a tool numbered the same images.")
     if tools and any(a.invalidates == "labels" for a in actions):
         # `breakdown` by label counts a label's images but numbers no filter, and Qwen 4
         # stopped there in half its `label-remove` trials (D4, 2026-12-11).
@@ -2818,10 +2833,16 @@ def prompt_section(names: list[str] | None = None, tools: bool = True) -> str:
         "action only when the user wants that done.",
     ]
     out = "\n".join(lines)
-    if has_recaption:
-        out += "\n\n" + recaption_actions.prompt_section(tools=tools)
-    if has_content_groups:
-        out += "\n\n" + content_group_actions.prompt_section(tools=tools)
+    if tools:
+        from backend.services import analyst_guides
+
+        if guide_idx := analyst_guides.guide_index_prompt(action_names=all_names):
+            out += "\n\n" + guide_idx
+    else:
+        if has_recaption:
+            out += "\n\n" + recaption_actions.prompt_section(tools=tools)
+        if has_content_groups:
+            out += "\n\n" + content_group_actions.prompt_section(tools=tools)
     return out
 
 

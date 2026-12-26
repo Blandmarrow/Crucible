@@ -40,7 +40,10 @@ against the resulting checkpoint samples and help build `v2`.
    resident for visual tagging and synthesis.
 4. **Artifacts over prose.** Background steps write durable records (Attributes, Image
    Sets, structured JSON manifests) and hand back compact summaries rather than dumping
-   long transcripts into the main chat.
+   long transcripts into the main chat. Similarly, register new M13/M14 multi-step
+   workflows and specialized block grammars as on-demand guides in
+   `backend/services/analyst_guides.py` (`get_guide(topic)`) rather than growing
+   `SYSTEM_PROMPT`.
 5. **Reuse shipped primitives.** Build on what Crucible already has instead of duplicating
    it:
    - CPU near-duplicate grouping (`backend/services/near_duplicate_service.py`),

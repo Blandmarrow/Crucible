@@ -3000,135 +3000,131 @@ async def _make_set(db: AsyncSession, ds: Dataset, args: MakeSetArgs, ctx: ToolC
     return Outcome(items)
 
 
+# --- get_guide ---------------------------------------------------------------------
+
+
+class GetGuideArgs(_Args):
+    topic: str = Field(min_length=1, max_length=64)
+
+    @model_validator(mode="after")
+    def _normalize_topic(self) -> "GetGuideArgs":
+        self.topic = self.topic.strip().lower()
+        if not self.topic:
+            raise ValueError("Topic must not be blank.")
+        return self
+
+
+async def _get_guide(db: AsyncSession, ds: Dataset, args: GetGuideArgs, ctx: ToolCtx) -> Outcome:
+    from backend.services import analyst_guides
+
+    available = {g.topic: g for g in analyst_guides.offered_guides(ctx.privacy)}
+    guide = available.get(args.topic)
+    if guide is None:
+        if args.topic in analyst_guides.GUIDES:
+            return _fail(
+                f"The {args.topic!r} guide is not available under this chat's privacy settings."
+            )
+        opts = ", ".join(available)
+        return _fail(
+            f"Unknown guide topic. Available topics: {opts}." if opts
+            else "No guides are available under this chat's privacy settings."
+        )
+    return Outcome([ContextItem("numbers", sec, own=True) for sec in guide.render(True)])
+
+
+def _get_guide_parameters(topics: list[str] | None = None) -> dict:
+    from backend.services import analyst_guides
+
+    enum = topics if topics is not None else list(analyst_guides.GUIDES)
+    return _object(
+        {"topic": {"type": "string", "enum": enum, "description": "Guide topic to load."}},
+        ("topic",),
+    )
+
+
 # --- The registry ------------------------------------------------------------------
 
 _LIMIT = {"type": "integer", "minimum": 1}
 _FILTER_SCHEMA = _object({
-    "captioned": {"type": "boolean", "description": "true: captioned images only; false: uncaptioned only."},
+    "captioned": {"type": "boolean", "description": "true = captioned only; false = uncaptioned."},
     "search": {"type": "string", "maxLength": 200,
-               "description": "Text the caption or file name contains, ignoring case; % and _ match any text."},
-    "caption_tokens_min": {"type": "integer", "minimum": 0, "maximum": _BIG,
-                           "description": "Captions at least this many tokens long."},
-    "caption_tokens_max": {"type": "integer", "minimum": 1, "maximum": _BIG,
-                           "description": "Captions fewer than this many tokens long."},
-    "caption_words_min": {"type": "integer", "minimum": 0, "maximum": _BIG,
-                          "description": "Captions with at least this many words."},
-    "caption_words_max": {"type": "integer", "minimum": 1, "maximum": _BIG,
-                          "description": "Captions with fewer than this many words."},
-    "short_side_max": {"type": "integer", "minimum": 1, "maximum": _BIG,
-                       "description": "Images whose short side is below this many pixels."},
-    "file_size_min": {"type": "integer", "minimum": 0, "maximum": _MAX_FILE_BYTES,
-                      "description": "Minimum file size in bytes (inclusive)."},
-    "file_size_max": {"type": "integer", "minimum": 0, "maximum": _MAX_FILE_BYTES,
-                      "description": "Maximum file size in bytes (inclusive)."},
-    "mp_min": {"type": "number", "minimum": 0, "maximum": 10_000,
-               "description": "Minimum megapixels (inclusive)."},
-    "mp_max": {"type": "number", "minimum": 0, "maximum": 10_000,
-               "description": "Maximum megapixels (exclusive)."},
-    "ar_min": {"type": "number", "exclusiveMinimum": 0, "maximum": 1_000,
-               "description": "Minimum width/height aspect ratio (inclusive)."},
-    "ar_max": {"type": "number", "exclusiveMinimum": 0, "maximum": 1_000,
-               "description": "Maximum width/height aspect ratio (exclusive)."},
-    "format_filter": {"type": "string", "maxLength": 16,
-                      "description": "Image format, e.g. PNG, JPEG, WEBP."},
-    "quality_flag": {"type": "string", "enum": sorted(ALLOWED_FLAG_KEYS),
-                     "description": "Images with this quality flag set."},
+               "description": "Case-insensitive text in caption or filename (% and _ wildcards)."},
+    "caption_tokens_min": {"type": "integer", "minimum": 0, "maximum": _BIG, "description": "Min caption tokens (>=)."},
+    "caption_tokens_max": {"type": "integer", "minimum": 1, "maximum": _BIG, "description": "Max caption tokens (<)."},
+    "caption_words_min": {"type": "integer", "minimum": 0, "maximum": _BIG, "description": "Min caption words (>=)."},
+    "caption_words_max": {"type": "integer", "minimum": 1, "maximum": _BIG, "description": "Max caption words (<)."},
+    "short_side_max": {"type": "integer", "minimum": 1, "maximum": _BIG, "description": "Short side below px (<)."},
+    "file_size_min": {"type": "integer", "minimum": 0, "maximum": _MAX_FILE_BYTES, "description": "Min bytes (>=)."},
+    "file_size_max": {"type": "integer", "minimum": 0, "maximum": _MAX_FILE_BYTES, "description": "Max bytes (<=)."},
+    "mp_min": {"type": "number", "minimum": 0, "maximum": 10_000, "description": "Min megapixels (>=)."},
+    "mp_max": {"type": "number", "minimum": 0, "maximum": 10_000, "description": "Max megapixels (<)."},
+    "ar_min": {"type": "number", "exclusiveMinimum": 0, "maximum": 1_000, "description": "Min aspect ratio w/h (>=)."},
+    "ar_max": {"type": "number", "exclusiveMinimum": 0, "maximum": 1_000, "description": "Max aspect ratio w/h (<)."},
+    "format_filter": {"type": "string", "maxLength": 16, "description": "Format, e.g. PNG, JPEG, WEBP."},
+    "quality_flag": {"type": "string", "enum": sorted(ALLOWED_FLAG_KEYS), "description": "Quality flag set."},
     "score_field": {"type": "string", "enum": list(SCORE_FIELDS),
-                    "description": "Score column for min_score, max_score, max_score_lt or score_is_null (default aesthetic_score)."},
-    "score_is_null": {"type": "boolean", "description": "true: images not yet scored on score_field."},
-    "min_score": {"type": "number", "minimum": -_BIG, "maximum": _BIG,
-                  "description": "Images whose score_field is at least this (inclusive)."},
-    "max_score": {"type": "number", "minimum": -_BIG, "maximum": _BIG,
-                  "description": "Images whose score_field is at most this (inclusive)."},
-    "max_score_lt": {"type": "number", "minimum": -_BIG, "maximum": _BIG,
-                     "description": "Images whose score_field is below this (exclusive)."},
+                    "description": "Column for min_score/max_score/max_score_lt/score_is_null (default aesthetic_score)."},
+    "score_is_null": {"type": "boolean", "description": "true = unscored on score_field."},
+    "min_score": {"type": "number", "minimum": -_BIG, "maximum": _BIG, "description": "score_field >= value."},
+    "max_score": {"type": "number", "minimum": -_BIG, "maximum": _BIG, "description": "score_field <= value."},
+    "max_score_lt": {"type": "number", "minimum": -_BIG, "maximum": _BIG, "description": "score_field < value."},
     "scores": {
         "type": "array",
         "minItems": 1,
         "maxItems": MAX_SCORE_FILTERS,
         "items": _object({
-            "field": {"type": "string", "enum": list(SCORE_FIELDS), "description": "Score column."},
-            "min": {"type": "number", "minimum": -_BIG, "maximum": _BIG,
-                    "description": "Minimum score (inclusive)."},
-            "max": {"type": "number", "minimum": -_BIG, "maximum": _BIG,
-                    "description": "Maximum score (inclusive)."},
+            "field": {"type": "string", "enum": list(SCORE_FIELDS)},
+            "min": {"type": "number", "minimum": -_BIG, "maximum": _BIG},
+            "max": {"type": "number", "minimum": -_BIG, "maximum": _BIG},
         }, ("field",)),
-        "description": "One or more score bounds that must all hold (both min and max inclusive). "
-                       "Use this whenever filtering on more than one score column.",
+        "description": "Multiple inclusive score bounds (all must hold). Use for 2+ score columns.",
     },
-    "scores_stale": {"type": "boolean", "description": "true: images whose scores predate an edit."},
+    "scores_stale": {"type": "boolean", "description": "true = scores predate an edit."},
     "licenses": {"type": "array", "items": {"type": "string", "maxLength": 120}, "minItems": 1,
-                 "maxItems": LABELS_MAX,
-                 "description": "Effective license ids (e.g. CC-BY-4.0, owned, synthetic, or other:...)."},
-    "license_missing": {"type": "boolean", "description": "true: images with no licence; false: has one."},
-    "in_rejects": {"type": "boolean",
-                   "description": "true: only images filed under rejects/; false: leave them out."},
+                 "maxItems": LABELS_MAX, "description": "Effective license ids (e.g. CC-BY-4.0, owned, other:...)."},
+    "license_missing": {"type": "boolean", "description": "true = no license; false = has one."},
+    "in_rejects": {"type": "boolean", "description": "true = only rejects/; false = exclude rejects/."},
     "subfolder": {"type": "string", "maxLength": 500,
-                  "description": "Images in this subfolder and every folder below it, exact case; \"\" is the "
-                                 "top-level folder only."},
+                  "description": "Subfolder and descendants, exact case (\"\" = top level only)."},
     "labels": {"type": "array", "items": {"type": "string", "maxLength": 64}, "minItems": 1,
-               "maxItems": LABELS_MAX, "description": "Images carrying these labels, by name."},
-    "label_match": {"type": "string", "enum": ["any", "all"],
-                    "description": "With labels: match any (default) or all of them."},
-    "label_missing": {"type": "boolean",
-                      "description": "true: unlabeled images; false: images with at least one label."},
-    "detection_class": {"type": "string", "maxLength": 256,
-                        "description": "Images with a detection of exactly this class."},
-    "detection_label": {"type": "string", "maxLength": 256,
-                        "description": "Images with a detection class containing this text (case-insensitive)."},
-    "detection_score_min": {"type": "number", "minimum": 0, "maximum": 1,
-                            "description": "Minimum detection confidence score (0-1, inclusive)."},
-    "detection_score_max": {"type": "number", "minimum": 0, "maximum": 1,
-                            "description": "Maximum detection confidence score (0-1, exclusive)."},
-    "detection_score_null": {"type": "boolean",
-                             "description": "true: detections with no confidence score."},
-    "detection_count_min": {"type": "integer", "minimum": 0, "maximum": 10_000,
-                            "description": "Minimum number of detections on the image (inclusive)."},
-    "detection_count_max": {"type": "integer", "minimum": 0, "maximum": 10_000,
-                            "description": "Maximum number of detections on the image (inclusive)."},
-    "mask_coverage_min": {"type": "number", "minimum": 0, "maximum": 1,
-                          "description": "Minimum total mask area coverage (0-1, inclusive)."},
-    "mask_coverage_max": {"type": "number", "minimum": 0, "maximum": 1,
-                          "description": "Maximum total mask area coverage (0-1, exclusive)."},
+               "maxItems": LABELS_MAX, "description": "Label names."},
+    "label_match": {"type": "string", "enum": ["any", "all"], "description": "Match any (default) or all labels."},
+    "label_missing": {"type": "boolean", "description": "true = unlabeled; false = has any label."},
+    "detection_class": {"type": "string", "maxLength": 256, "description": "Exact detected class."},
+    "detection_label": {"type": "string", "maxLength": 256, "description": "Case-insensitive substring in class."},
+    "detection_score_min": {"type": "number", "minimum": 0, "maximum": 1, "description": "Min detection score (0-1, >=)."},
+    "detection_score_max": {"type": "number", "minimum": 0, "maximum": 1, "description": "Max detection score (0-1, <)."},
+    "detection_score_null": {"type": "boolean", "description": "true = detection has no score."},
+    "detection_count_min": {"type": "integer", "minimum": 0, "maximum": 10_000, "description": "Min detections (>=)."},
+    "detection_count_max": {"type": "integer", "minimum": 0, "maximum": 10_000, "description": "Max detections (<=)."},
+    "mask_coverage_min": {"type": "number", "minimum": 0, "maximum": 1, "description": "Min mask coverage (0-1, >=)."},
+    "mask_coverage_max": {"type": "number", "minimum": 0, "maximum": 1, "description": "Max mask coverage (0-1, <)."},
     "caption_match": {"type": "string", "enum": list(CAPTION_MATCH_VALUES),
-                      "description": "The caption check: no = a vision model said the caption does "
-                                     "not match the image; unchecked = never checked; stale = the "
-                                     "caption or image changed since its check; needs_check = "
-                                     "unchecked or stale. Captioned images only."},
+                      "description": "Caption check (captioned only): no, unchecked, stale, or needs_check."},
     "content_group": {"type": "string", "minLength": 1, "maxLength": 120,
-                      "description": "Active content group by name (case-insensitive), 'Other / Unmatched', "
-                                     "or 'Group N' (never a raw group ID)."},
+                      "description": "Active content group name (case-insensitive), 'Other / Unmatched', or 'Group N' (never raw ID)."},
     "content_group_filter": {"type": "integer", "minimum": 1, "maximum": IMAGE_NUMBER_MAX,
-                             "description": "A [[filter:N]] number from breakdown(by='content') to combine "
-                                            "that content group with other filters (works even when Identity is off)."},
+                             "description": "[[filter:N]] from breakdown(by='content') to combine with other filters."},
     "content_typical": {"type": "string", "enum": ["most", "least"],
-                        "description": "With content_group or content_group_filter: restrict to the most or "
-                                       "least typical 25% of that group."},
+                        "description": "Restrict content_group(_filter) to most or least typical 25%."},
 })
 
 _SORT_BY_SCHEMA = {
     "type": "string",
     "enum": list(ANALYST_SORT_FIELDS),
-    "description": "Optional sort field (e.g. video_order for chronological video frames, blur_score, "
-                   "aesthetic_score, filename, created_at). Sorting by filename requires File names on.",
+    "description": "Sort field (e.g. video_order for chronological frames, blur_score, aesthetic_score, filename).",
 }
 _SORT_ORDER_SCHEMA = {
     "type": "string",
     "enum": ["asc", "desc"],
-    "description": "Sort direction (requires sort_by). Defaults to asc for video_order, filename, "
-                   "source_timestamp_ms, source_shot_index, and caption_match_logodds; "
-                   "desc for scores, dates, sizes, and counts. Custom order (sort_order) is always asc.",
+    "description": "Direction (requires sort_by; default asc for video_order/filename/timestamps, desc for scores/dates).",
 }
 
 
 def _view_images_description(max_images: int) -> str:
     return (
-        f"Look at images: up to {max_images} in one reply (one call may ask for up to {max_images}). "
-        "Name them by number (images), or give a filter's number (filter_number) or a finding's id "
-        "(finding_id) for images from that scope (with none, the whole dataset). Pass sort_by (and "
-        "optional sort_order) to view in sorted order — e.g. sort_by='video_order' for chronological "
-        "video frames; omit sort_by for a fixed sample (or rank order on content groups/sets). "
-        "The images follow the result in the next message."
+        f"Show up to {max_images} images (pixels follow in the next message). Pass images ([[image:N]]), "
+        "filter_number, finding_id, or none (whole dataset). Pass sort_by (e.g. video_order) to view in order."
     )
 
 
@@ -3136,16 +3132,13 @@ def _view_images_parameters(max_images: int) -> dict:
     default_limit = min(VIEW_PER_CALL, max_images)
     return _object({
         "images": {"type": "array", "items": {"type": "integer", "minimum": 1, "maximum": IMAGE_NUMBER_MAX},
-                   "minItems": 1, "maxItems": max_images,
-                   "description": "Image numbers, as in [[image:N]]."},
-        "filter_number": {"type": "integer", "minimum": 1, "maximum": IMAGE_NUMBER_MAX,
-                          "description": "A filter's number, as in [[filter:N]] from this chat."},
-        "finding_id": {"type": "string", "maxLength": 64, "description": "A finding's id, as in [[finding:id]]."},
+                   "minItems": 1, "maxItems": max_images, "description": "[[image:N]] numbers."},
+        "filter_number": {"type": "integer", "minimum": 1, "maximum": IMAGE_NUMBER_MAX, "description": "[[filter:N]] number."},
+        "finding_id": {"type": "string", "maxLength": 64, "description": "[[finding:id]]."},
         "sort_by": _SORT_BY_SCHEMA,
         "sort_order": _SORT_ORDER_SCHEMA,
-        "limit": {**_LIMIT, "maximum": max_images,
-                  "description": f"How many in a page (default {default_limit}, max {max_images})."},
-        "page": {**_LIMIT, "maximum": PAGES_MAX, "description": "Which page (default 1)."},
+        "limit": {**_LIMIT, "maximum": max_images, "description": f"Page size (default {default_limit}, max {max_images})."},
+        "page": {**_LIMIT, "maximum": PAGES_MAX, "description": "Page (default 1)."},
     })
 
 
@@ -3154,50 +3147,37 @@ TOOLS: dict[str, Tool] = {t.name: t for t in (
     # tool offered with `{}`) exercises a real tool.
     Tool(
         name="list_snapshots",
-        description="List this dataset's branches and snapshots, newest first: branches (which is active and each "
-                    "head), snapshot id, date, branch, image count, and whether its findings were recorded. "
-                    "Use an id with compare_snapshot.",
-        parameters=_object({"limit": {**_LIMIT, "maximum": SNAPSHOTS_MAX, "description": "How many (default 10)."}}),
+        description="List branches and snapshots (newest first) with ids, counts, and branch heads for compare_snapshot.",
+        parameters=_object({"limit": {**_LIMIT, "maximum": SNAPSHOTS_MAX, "description": "Max rows (default 10)."}}),
         args=ListSnapshotsArgs, needs=frozenset({"numbers"}), handler=_list_snapshots,
     ),
     Tool(
         name="get_finding",
-        description="One finding in detail, dismissed ones included: its numbers, its fix, whether and why it "
-                    "was dismissed, and the tags it is about.",
-        parameters=_object({"finding_id": {"type": "string", "description": "The id, as in [[finding:id]]."}},
+        description="Details for one finding (including dismissed): numbers, fix, dismissal reason, and tags.",
+        parameters=_object({"finding_id": {"type": "string", "description": "Finding id, as in [[finding:id]]."}},
                            ("finding_id",)),
         args=GetFindingArgs, needs=frozenset({"numbers"}), handler=_get_finding,
     ),
     Tool(
         name="sample_captions",
-        description="Read the captions of up to 20 images (spread across caption lengths, or ordered by "
-                    "typicality/rank for content groups or fixed sets): the images a finding is about "
-                    "(finding_id), a numbered filter or set from this chat (filter_number; call count_images "
-                    "or make_set first if you need to build one), or, with none, the whole dataset.",
+        description="Sample up to 20 captions for finding_id, filter_number (call count_images or make_set first), or whole dataset.",
         parameters=_object({
-            "finding_id": {"type": "string", "description": "A finding's id, as in [[finding:id]]."},
-            "filter_number": {"type": "integer", "minimum": 1, "maximum": IMAGE_NUMBER_MAX,
-                              "description": "A filter or set number from this chat, as in [[filter:N]]."},
-            "limit": {**_LIMIT, "maximum": SAMPLE_MAX, "description": "How many (default 20)."},
-            "page": {**_LIMIT, "maximum": PAGES_MAX,
-                     "description": "Which page (default 1). The same call always gives the same images; a "
-                                    "later page with the same limit gives others."},
+            "finding_id": {"type": "string", "description": "[[finding:id]]."},
+            "filter_number": {"type": "integer", "minimum": 1, "maximum": IMAGE_NUMBER_MAX, "description": "[[filter:N]] number."},
+            "limit": {**_LIMIT, "maximum": SAMPLE_MAX, "description": "Count (default 20)."},
+            "page": {**_LIMIT, "maximum": PAGES_MAX, "description": "Page (default 1)."},
         }),
         args=SampleCaptionsArgs, needs=frozenset({"captions"}), handler=_sample_captions,
     ),
     Tool(
         name="count_images",
-        description="Count the images a filter selects, or narrow an existing [[filter:N]] (filter_number) "
-                    "with additional conditions inside the filter object — e.g. "
-                    '{"filter_number": 2, "filter": {"subfolder": "...", "scores": [...]}} '
-                    "(both must hold; detection_class and detection_score_* apply to the same detection; "
-                    "conflicting values for the same key are refused). The result gives "
-                    "the filter a number, [[filter:N]]; write it in your reply and Crucible shows a link "
-                    "that opens those images in the gallery.",
+        description="Count images matching filter, or narrow an existing [[filter:N]] (filter_number) with filter — "
+                    'e.g. {"filter_number": 2, "filter": {"subfolder": "...", "scores": [...]}}. '
+                    "Returns a numbered gallery link [[filter:N]].",
         parameters=_object({
             "filter": _FILTER_SCHEMA,
             "filter_number": {"type": "integer", "minimum": 1, "maximum": IMAGE_NUMBER_MAX,
-                              "description": "Optional [[filter:N]] number from this chat to narrow with filter."},
+                              "description": "Existing [[filter:N]] to narrow with filter."},
         }),
         args=CountImagesArgs, needs=frozenset({"numbers"}), handler=_count_images,
     ),
@@ -3205,14 +3185,10 @@ TOOLS: dict[str, Tool] = {t.name: t for t in (
     # leaves out and counts what the chat does not share.
     Tool(
         name="get_image",
-        description="Everything about one image: size, caption, scores, quality flags, edits, labels, "
-                    "detections, source and licence, and generation prompts. Name it by its number from "
-                    "this chat, as in [[image:N]], or by its exact file name.",
+        description="Full details for one image (size, caption, scores, flags, edits, labels, detections, source, prompts) by [[image:N]] or exact file_name.",
         parameters=_object({
-            "image": {"type": "integer", "minimum": 1, "maximum": IMAGE_NUMBER_MAX,
-                      "description": "The image's number, as in [[image:N]]."},
-            "file_name": {"type": "string", "maxLength": 255,
-                          "description": "Or the image's exact file name."},
+            "image": {"type": "integer", "minimum": 1, "maximum": IMAGE_NUMBER_MAX, "description": "[[image:N]] number."},
+            "file_name": {"type": "string", "maxLength": 255, "description": "Exact file name."},
         }),
         args=GetImageArgs, needs=frozenset({"numbers"}), handler=_get_image,
     ),
@@ -3226,74 +3202,52 @@ TOOLS: dict[str, Tool] = {t.name: t for t in (
     ),
     Tool(
         name="list_images",
-        description="Compact, ordered listing of images (number, filename if shared, size, video time/shot, "
-                    "and sort value) for a filter or set (filter_number), a finding (finding_id), or the "
-                    "whole dataset. Defaults to set/group rank, video_order for video filters, or created_at "
-                    "desc; pass sort_by (e.g. video_order, blur_score, aesthetic_score, filename) and "
-                    "optional sort_order to choose the order. Uses 0-based offset paging adjusted to fit the "
-                    "result size cap: pass the returned Next offset to continue without skipping any image.",
+        description="Compact ordered list of images (number, filename, size, video time/shot, sort value) for filter_number, "
+                    "finding_id, or whole dataset. Pass sort_by (e.g. video_order, blur_score, aesthetic_score, filename) "
+                    "and offset (use returned Next offset to continue).",
         parameters=_object({
-            "filter_number": {"type": "integer", "minimum": 1, "maximum": IMAGE_NUMBER_MAX,
-                              "description": "A filter or set number from this chat, as in [[filter:N]]."},
-            "finding_id": {"type": "string", "maxLength": 64,
-                           "description": "A finding's id, as in [[finding:id]]."},
+            "filter_number": {"type": "integer", "minimum": 1, "maximum": IMAGE_NUMBER_MAX, "description": "[[filter:N]] number."},
+            "finding_id": {"type": "string", "maxLength": 64, "description": "[[finding:id]]."},
             "sort_by": _SORT_BY_SCHEMA,
             "sort_order": _SORT_ORDER_SCHEMA,
             "limit": {**_LIMIT, "maximum": LIST_IMAGES_MAX,
-                      "description": f"Max images to list per call (default {LIST_IMAGES_DEFAULT}, max {LIST_IMAGES_MAX}); "
-                                     "fewer may be returned to fit the tool-result character cap."},
+                      "description": f"Max rows (default {LIST_IMAGES_DEFAULT}, max {LIST_IMAGES_MAX}; may cap to fit)."},
             "offset": {"type": "integer", "minimum": 0, "maximum": LIST_OFFSET_MAX,
-                       "description": "0-based starting offset (default 0). Pass the returned Next offset to continue."},
+                       "description": "0-based offset (default 0; pass returned Next offset)."},
         }),
         args=ListImagesArgs, needs=frozenset({"numbers"}), handler=_list_images,
     ),
     Tool(
         name="tag_stats",
-        description="Tag counts over the tag-style captions: the most used tags, or those containing some text.",
+        description="Tag counts over tag-style captions (most used or containing text).",
         parameters=_object({
-            "contains": {"type": "string", "description": "Only tags containing this text, ignoring case."},
-            "limit": {**_LIMIT, "maximum": TAGS_MAX, "description": "How many tags (default 30)."},
+            "contains": {"type": "string", "description": "Case-insensitive substring."},
+            "limit": {**_LIMIT, "maximum": TAGS_MAX, "description": "Max tags (default 30)."},
         }),
         args=TagStatsArgs, needs=frozenset({"tags"}), handler=_tag_stats,
     ),
     Tool(
         name="compare_snapshot",
-        description="What changed since a snapshot: by default compares the snapshot against the live dataset "
-                    "(findings and image-by-image database state). Pass other_version_id to compare two "
-                    "snapshots instead.",
+        description="Diff snapshot version_id against the live dataset (or against other_version_id).",
         parameters=_object({
-            "version_id": {"type": "string", "description": "A snapshot id from list_snapshots."},
-            "other_version_id": {"type": "string", "description": "Optional second snapshot id to compare against instead of the live dataset."},
+            "version_id": {"type": "string", "description": "Snapshot id from list_snapshots."},
+            "other_version_id": {"type": "string", "description": "Optional second snapshot id (omit for live diff)."},
         }, ("version_id",)),
         args=CompareSnapshotArgs, needs=frozenset({"numbers"}), handler=_compare_snapshot,
     ),
     # Needs numbers only, as get_image: each name goes out under its own category.
     Tool(
         name="breakdown",
-        description="Image counts and summaries by one thing: subfolder, label, detection_class (detected objects), "
-                    "edits (cropped, resized, upscaled...), captioned_by (the captioning model), video_frames "
-                    "(frames per source video, including unextracted videos, with [[filter:N]] links per extracted "
-                    "video when file names are shared), generated (images showing signs of "
-                    "being AI-generated), content (CLIP-estimated content groups plus any saved/paused custom "
-                    "group definitions, approximate, not ground truth, with [[filter:N]] links), look_for "
-                    "(recent look-for runs with [[filter:N]] links), scores (min/p10/median/p90/max spread per "
-                    "score), or duplicates (duplicate groups with [[image:N]] links). Pass optional filter_number "
-                    "([[filter:N]] from this chat) to count how many images match that filter alongside each "
-                    "group's total in one call (e.g. how many images pass per video or subfolder). Names found "
-                    "here can be used in a filter (including active content groups via content_group or "
-                    "content_group_filter), except videos and look-for runs (use their [[filter:N]] number with "
-                    "filter_number) and duplicates (use [[image:N]] with view_images or get_image).",
+        description="Counts/summaries by: subfolder, label, detection_class, edits, captioned_by, video_frames "
+                    "(with [[filter:N]] per video), generated (AI-generated signs), content (approximate CLIP groups + "
+                    "saved/paused custom configs, with [[filter:N]]), look_for (runs with [[filter:N]]), scores "
+                    "(min/p10/median/p90/max), or duplicates (with [[image:N]]). Pass filter_number to count matches "
+                    "alongside each group's total.",
         parameters=_object({
-            "by": {"type": "string", "enum": list(_VIEWS), "description": "What to count or summarize by."},
-            "limit": {**_LIMIT, "maximum": BREAKDOWN_MAX,
-                      "description": "How many groups or entries to list (default 20; duplicates default 10, max 20)."},
-            "filter_number": {
-                "type": "integer",
-                "minimum": 1,
-                "maximum": IMAGE_NUMBER_MAX,
-                "description": "Optional [[filter:N]] number from this chat to count matching images alongside "
-                               "each group's total in one call.",
-            },
+            "by": {"type": "string", "enum": list(_VIEWS), "description": "Breakdown view."},
+            "limit": {**_LIMIT, "maximum": BREAKDOWN_MAX, "description": "Max groups (default 20; duplicates default 10)."},
+            "filter_number": {"type": "integer", "minimum": 1, "maximum": IMAGE_NUMBER_MAX,
+                              "description": "Optional [[filter:N]] to count matches per group."},
         }, ("by",)),
         args=BreakdownArgs, needs=frozenset({"numbers"}), handler=_breakdown,
     ),
@@ -3302,170 +3256,131 @@ TOOLS: dict[str, Tool] = {t.name: t for t in (
     # toggle is off. Source URLs and attributions are never read.
     Tool(
         name="source_stats",
-        description="Image counts by source and by license, most used first, with dataset defaults applied "
-                    "where an image has none. Images under rejects/ are counted. Source URLs and "
-                    "attributions are not shown.",
-        parameters=_object({"limit": {**_LIMIT, "maximum": SOURCES_MAX,
-                                      "description": "How many sources and licenses to list (default 20)."}}),
+        description="Image counts by source and effective license (includes rejects/; omits URLs/attributions).",
+        parameters=_object({"limit": {**_LIMIT, "maximum": SOURCES_MAX, "description": "Max entries (default 20)."}}),
         args=SourceStatsArgs, needs=frozenset({"numbers"}), handler=_source_stats,
     ),
     Tool(
         name="search_visual",
-        description="Fast, read-only CLIP visual search over stored vectors (approximate, not ground truth; "
-                    "does not modify saved content groups). Supply match phrases, optional exclude_phrases, "
-                    "and/or example_images ([[image:N]] numbers from this chat), optionally narrowed to an "
-                    "existing filter_number. Numbers the full match as a fixed set [[filter:N]] (which can be "
-                    "linked in your reply, narrowed with count_images, inspected with view_images, or acted on) "
-                    "and lists top hits plus up to 4 borderline hits.",
+        description="Fast read-only approximate CLIP search over stored vectors (phrases, exclude_phrases, and/or "
+                    "example_images). Returns fixed set [[filter:N]] plus top and borderline hits.",
         parameters=_object({
             "phrases": {
                 "type": "array",
                 "items": {"type": "string", "minLength": 1, "maxLength": SEARCH_VISUAL_PHRASE_CHARS},
                 "maxItems": SEARCH_VISUAL_PHRASES_MAX,
-                "description": "Short visual descriptions to match (up to 20 phrases, max 120 chars each).",
+                "description": "Visual match phrases (max 20).",
             },
             "exclude_phrases": {
                 "type": "array",
                 "items": {"type": "string", "minLength": 1, "maxLength": SEARCH_VISUAL_PHRASE_CHARS},
                 "maxItems": SEARCH_VISUAL_PHRASES_MAX,
-                "description": "Optional visual traits to push away from (up to 20 phrases).",
+                "description": "Visual traits to exclude (max 20).",
             },
             "example_images": {
                 "type": "array",
                 "items": {"type": "integer", "minimum": 1, "maximum": IMAGE_NUMBER_MAX},
                 "maxItems": SEARCH_VISUAL_EXAMPLES_MAX,
-                "description": "Optional [[image:N]] numbers from this chat as visual examples (up to 20).",
+                "description": "[[image:N]] visual examples (max 20).",
             },
             "strictness": {
                 "type": "string",
                 "enum": ["loose", "balanced", "strict"],
-                "description": "Cutoff strictness: loose, balanced (default), or strict.",
+                "description": "loose, balanced (default), or strict.",
             },
             "filter_number": {
                 "type": "integer",
                 "minimum": 1,
                 "maximum": IMAGE_NUMBER_MAX,
-                "description": "Optional [[filter:N]] number already issued in this chat to restrict candidates "
-                               "(call count_images first if you need to scope to a subfolder or other filter).",
+                "description": "Optional [[filter:N]] scope (call count_images first if needed).",
             },
-            "limit": {
-                **_LIMIT,
-                "maximum": SEARCH_VISUAL_LIMIT_MAX,
-                "description": "How many top matches to list (default 12, max 30).",
-            },
+            "limit": {**_LIMIT, "maximum": SEARCH_VISUAL_LIMIT_MAX, "description": "Top matches shown (default 12, max 30)."},
         }),
         args=SearchVisualArgs, needs=frozenset({"numbers"}), handler=_search_visual,
     ),
     Tool(
         name="find_near_duplicates",
-        description="Read-only CPU near-duplicate search over stored CLIP image vectors (does not write "
-                    "quality flags). Compares frames within each video (and non-video images across the "
-                    "scope), or across all videos when across_videos=true. Groups pairs with cosine >= "
-                    "similarity_min (default 0.96), keeps one image per group by keep_by (default blur_score), "
-                    "and returns two fixed sets [[filter:N]] (extras, and all members) plus sample groups "
-                    "with pHash distances to verify with view_images.",
+        description="Read-only CPU CLIP near-duplicate search (does not write flags; within each video unless "
+                    "across_videos=true). Returns fixed sets [[filter:N]] for extras and all members plus sample groups.",
         parameters=_object({
             "filter_number": {
                 "type": "integer",
                 "minimum": 1,
                 "maximum": IMAGE_NUMBER_MAX,
-                "description": "Optional [[filter:N]] number already issued in this chat to restrict candidates "
-                               "(call count_images first if you need to scope to a subfolder or other filter).",
+                "description": "Optional [[filter:N]] scope (call count_images first if needed).",
             },
             "similarity_min": {
                 "type": "number",
                 "minimum": 0.50,
                 "maximum": 1.0,
-                "description": "Minimum CLIP cosine similarity for a near-duplicate pair (default 0.96; "
-                               "raise to be stricter, lower to catch looser pairs).",
+                "description": "Min CLIP cosine (default 0.96).",
             },
-            "include_flagged": {
-                "type": "boolean",
-                "description": "Include images already flagged as duplicates (default false).",
-            },
-            "across_videos": {
-                "type": "boolean",
-                "description": "Compare frames across different videos as well as within each video (default false).",
-            },
+            "include_flagged": {"type": "boolean", "description": "Include already-flagged duplicates (default false)."},
+            "across_videos": {"type": "boolean", "description": "Compare across different videos (default false)."},
             "keep_by": {
                 "type": "string",
                 "enum": ["blur_score", "aesthetic_score", "resolution", "earliest"],
-                "description": "How to pick the single kept image in each group (default blur_score = sharpest).",
+                "description": "Kept image per group (default blur_score = sharpest).",
             },
         }),
         args=FindNearDuplicatesArgs, needs=frozenset({"numbers"}), handler=_find_near_duplicates,
     ),
     Tool(
         name="make_set",
-        description="Combine existing [[filter:N]] numbers into a new filter or fixed image set (no nesting). "
-                    "Call count_images in parallel in one round for every component filter you need first, "
-                    "then combine, exclude, rank, and cap them in one make_set call. "
-                    "Use all_of (AND), any_of (OR), and none_of (NOT) over filter numbers; optionally rank "
-                    "with rank_by (1-3 score columns, averaged by percentile) or shuffle with random=true; "
-                    "and optionally keep the top take (count) or take_percent (percentage) overall or per "
-                    "folder, video, label, or content_group. To exclude a condition such as watermarked images, "
-                    "count it first with count_images (e.g. quality_flag='has_watermark') and pass its number "
-                    "in none_of. For look-for runs, put 'noes' filters in all_of to keep 'no' answers, OR put "
-                    "'yeses' filters in none_of (excluding a 'yeses' filter keeps only 'no' answers and leaves "
-                    "unanswered images out; do not put a 'noes' filter in none_of unless you want 'yes'). "
-                    "A pure all_of that fits in one gallery filter returns a live filter; otherwise returns a "
-                    "fixed set [[filter:N]].",
+        description="Combine [[filter:N]] numbers (call count_images in parallel first) with all_of (AND), any_of (OR), "
+                    "none_of (NOT), optional rank_by or random, and take/take_percent (overall or per group). "
+                    "To exclude a flag (e.g. watermark), count it first and pass it in none_of. For look-for runs, "
+                    "put 'noes' in all_of OR 'yeses' in none_of (leaves unanswered out; never put 'noes' in none_of "
+                    "to keep 'no'). Returns a live filter or fixed set [[filter:N]].",
         parameters=_object({
             "all_of": {
                 "type": "array",
                 "items": {"type": "integer", "minimum": 1, "maximum": IMAGE_NUMBER_MAX},
                 "minItems": 1,
                 "maxItems": _MAKE_SET_FILTER_MAX,
-                "description": "Filter numbers that must ALL hold (AND / intersection). Put look-for 'noes' filters here to keep images that answered no.",
+                "description": "AND filter numbers (put look-for 'noes' here to keep 'no').",
             },
             "any_of": {
                 "type": "array",
                 "items": {"type": "integer", "minimum": 1, "maximum": IMAGE_NUMBER_MAX},
                 "minItems": 1,
                 "maxItems": _MAKE_SET_FILTER_MAX,
-                "description": "Filter numbers where AT LEAST ONE must hold (OR / union; intersected with all_of if both are given).",
+                "description": "OR filter numbers (intersected with all_of if both set).",
             },
             "none_of": {
                 "type": "array",
                 "items": {"type": "integer", "minimum": 1, "maximum": IMAGE_NUMBER_MAX},
                 "minItems": 1,
                 "maxItems": _MAKE_SET_FILTER_MAX,
-                "description": "Filter numbers to exclude (NOT), e.g. a quality_flag='has_watermark' filter or a look-for 'yeses' filter (leaves unanswered look-for images out; never pass a 'noes' filter here to keep 'no' answers).",
+                "description": "NOT filter numbers to exclude (e.g. watermark or look-for 'yeses', never 'noes' to keep 'no').",
             },
             "rank_by": {
                 "type": "array",
                 "minItems": 1,
                 "maxItems": _MAKE_SET_RANK_MAX,
                 "items": _object({
-                    "field": {"type": "string", "enum": list(SCORE_FIELDS), "description": "Score column to rank by (higher blur_score = sharper; higher aesthetic_score = better; lower noise_score/watermark_score = cleaner)."},
+                    "field": {"type": "string", "enum": list(SCORE_FIELDS),
+                              "description": "Higher blur/aesthetic = better; lower noise/watermark = cleaner."},
                     "direction": {"type": "string", "enum": ["desc", "asc"],
-                                  "description": "Sort direction: desc (highest first, default — e.g. sharpest for blur_score) or asc (lowest first — e.g. cleanest for noise_score)."},
+                                  "description": "desc (default, highest) or asc (lowest)."},
                 }, ("field",)),
-                "description": "Optional 1-3 score columns to rank by (averaged by percentile; images missing a score are left out).",
+                "description": "1-3 score columns averaged by percentile (unscored dropped).",
             },
-            "random": {
-                "type": "boolean",
-                "description": "Shuffle deterministically instead of ranking by score (cannot combine with rank_by).",
-            },
-            "take": {
-                "type": "integer",
-                "minimum": 1,
-                "maximum": _MAKE_SET_TAKE_MAX,
-                "description": "Keep at most this many images (overall, or per group when per is set).",
-            },
-            "take_percent": {
-                "type": "number",
-                "exclusiveMinimum": 0,
-                "maximum": 100,
-                "description": "Keep this percentage of images, rounded to the nearest whole number (at least 1 per non-empty group; cannot combine with take).",
-            },
-            "per": {
-                "type": "string",
-                "enum": ["folder", "video", "label", "content_group"],
-                "description": "Apply take or take_percent separately within each folder, video, label, or content group.",
-            },
+            "random": {"type": "boolean", "description": "Deterministic shuffle (cannot combine with rank_by)."},
+            "take": {"type": "integer", "minimum": 1, "maximum": _MAKE_SET_TAKE_MAX, "description": "Max images to keep."},
+            "take_percent": {"type": "number", "exclusiveMinimum": 0, "maximum": 100,
+                             "description": "Percent to keep (cannot combine with take)."},
+            "per": {"type": "string", "enum": ["folder", "video", "label", "content_group"],
+                    "description": "Apply take/take_percent separately per group."},
         }),
         args=MakeSetArgs, needs=frozenset({"numbers"}), handler=_make_set,
+    ),
+    # Kept last so `list_snapshots` stays tool #0 for e2e `[[fake:tool]]`.
+    Tool(
+        name="get_guide",
+        description="Load exact block syntax and rules for a specialized Crucible action (call before proposing one).",
+        parameters=_get_guide_parameters(),
+        args=GetGuideArgs, needs=frozenset({"numbers"}), handler=_get_guide,
     ),
 )}
 
@@ -3473,14 +3388,25 @@ TOOLS: dict[str, Tool] = {t.name: t for t in (
 def offered(privacy: dict[str, bool], vision: bool = False) -> list[Tool]:
     """The tools this chat's privacy allows, in registry order. `vision` is whether every
     image gate is open (`analyst_images.image_gate`); a `vision` tool needs it."""
-    return [t for t in TOOLS.values() if all(privacy.get(c) for c in t.needs) and (vision or not t.vision)]
+    from backend.services import analyst_guides
+
+    has_guides = bool(analyst_guides.offered_guides(privacy))
+    return [
+        t for t in TOOLS.values()
+        if all(privacy.get(c) for c in t.needs)
+        and (vision or not t.vision)
+        and (t.name != "get_guide" or has_guides)
+    ]
 
 
 def tool_specs(privacy: dict[str, bool], vision: bool = False, *, max_images: int | None = None) -> list[dict]:
     """The `tools` a request offers under this privacy. A tool's description and schema
     are Crucible's own text; nothing about the dataset is in them. `max_images` sizes
     `view_images`'s per-send schema without mutating the registry."""
+    from backend.services import analyst_guides
+
     cap = max_images if max_images is not None else VIEW_PER_REPLY
+    guide_topics = [g.topic for g in analyst_guides.offered_guides(privacy)]
     out: list[dict] = []
     for t in offered(privacy, vision):
         if t.name == "view_images":
@@ -3488,6 +3414,12 @@ def tool_specs(privacy: dict[str, bool], vision: bool = False, *, max_images: in
                 "name": t.name,
                 "description": _view_images_description(cap),
                 "parameters": _view_images_parameters(cap),
+            }})
+        elif t.name == "get_guide":
+            out.append({"type": "function", "function": {
+                "name": t.name,
+                "description": t.description,
+                "parameters": _get_guide_parameters(guide_topics),
             }})
         else:
             out.append(t.spec())
@@ -3556,7 +3488,7 @@ async def run_tool(
         # An action called as a tool (G2d's trials: Gemma 4 12B called `look_for` so in
         # five of eight runs, read "There is no tool" as "it cannot be done", and wrote no
         # block): say what it is and how to write it, as the prompt does.
-        from backend.services import analyst_actions
+        from backend.services import analyst_actions, analyst_guides
 
         if privacy.get("numbers") and name in analyst_actions.offered(privacy):
             block = (
@@ -3564,6 +3496,12 @@ async def run_tool(
                 else "crucible-recaption" if name == "recaption"
                 else "crucible-actions"
             )
+            topic = analyst_guides.action_to_guide_topic(name)
+            if topic is not None and any(g.topic == topic for g in analyst_guides.offered_guides(privacy)):
+                return render_tool_result(title, [], privacy, error=(
+                    f"{name} is an action, not a tool. Call get_guide(topic={topic!r}) for the exact "
+                    f"{block} block format, then write that block at the end of your reply; "
+                    "it runs only once the user confirms it."))
             return render_tool_result(title, [], privacy, error=(
                 f"{name} is an action, not a tool. Write it in a {block} block at the "
                 "end of your reply, as your instructions show; it runs only once the user confirms it."))

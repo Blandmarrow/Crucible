@@ -16,11 +16,14 @@ rationale in [decisions.md](decisions.md).
 
 Fixed sections, in order: **Next session**, **Now**, **Waiting**, **Later**, **Landed**.
 
-## Next session (updated 2026-12-26, v1.8.0 cut)
+## Next session (updated 2026-12-26, M13 Phase 1 done)
 
-1. **Kick off M13 Phase 1 (measurement trials):** run the 30-image smoke gate + 250–300
-   image offline 4-arm sweep (`1×1`, `N×1` multi-image parts, `2×2`/`3×3` sheets +
-   `visual_audit` arm) across Strata, llama.cpp/LM Studio, and remote providers
+1. **Kick off M13 Phase 2 (provider-aware GPU handoff & chat priority):** verify local
+   Strata's `/v1/vram` + `/v1/unload` + `auto_load` contract first, then consolidate local
+   unload control in `backend/services/llm_server.py`, wire the async pre-load hook +
+   `device.run_on_gpu` eviction in `backend/ml/model_manager.py`, fix `device.empty_cache()` /
+   dead `max_vram_mb` / loader bypasses, and upgrade `backend/services/llm_limiter.py` to
+   2-tier priority + KV-cache grace + `server_root` keying
    ([analyst-next-plan/README.md](analyst-next-plan/README.md),
    [design-review-2026-12-26.md](analyst-next-plan/design-review-2026-12-26.md)).
 
@@ -32,7 +35,7 @@ Earlier handoffs: [roadmap-archive/handoff-2026-12-26.md](roadmap-archive/handof
 
 | Milestone | Goal | Design / Plan | Status |
 |---|---|---|---|
-| **M13 — Autonomous Analyst & Dataset Attributes** | Start-to-finish curation across 1,000–10,000+ images across all LLM providers: GPU handoff, first-class Attributes, batch multi-axis tagger, quota solver, Plan-and-Run Auto Mode | [analyst-next-plan/README.md](analyst-next-plan/README.md) | **Next (Phase 1)** |
+| **M13 — Autonomous Analyst & Dataset Attributes** | Start-to-finish curation across 1,000–10,000+ images across all LLM providers: GPU handoff, first-class Attributes, batch multi-axis tagger, quota solver, Plan-and-Run Auto Mode | [analyst-next-plan/README.md](analyst-next-plan/README.md) | **In progress (Phase 1 done; Phase 2 next)** |
 | **M14 — LoRA Training Iteration Loop** | Track external LoRA runs (AI-Toolkit and other trainers — configs, linked Snapshots/Exports, checkpoint samples, notes) so the Analyst can guide `v1 → v2` dataset iteration | [analyst-next-plan/README.md](analyst-next-plan/README.md#phase-5--lora-training-run-tracking--dataset-iteration-loop-m14) | Queued after M13 |
 
 ### M13 — Autonomous Analyst & Dataset Attributes
@@ -42,9 +45,11 @@ Direction agreed on 2026-12-26 and refined by
 [analyst-next-plan/README.md](analyst-next-plan/README.md)). Works across all Crucible
 LLM providers (Strata, LM Studio, llama.cpp, Ollama, and billed remote APIs).
 
-- [ ] **Phase 1 — Measurement & harness trials:** 30-image smoke gate + 250–300 image
-  4-arm offline sweep (`1×1`, `N×1` multi-image parts, `2×2`/`3×3` sheets + `visual_audit`
-  arm) and two-point `vision_probe` defaults across local and remote providers.
+- [x] **Phase 1 — Measurement & harness trials (2026-12-26):** built read-only harness
+  `backend/scripts/attribute_trials.py` (+ 21 unit tests) and swept 5 models across Gemini,
+  Strata 0.2.28, and llama.cpp 2.89 (30 human-labeled smoke + 250 full + stress +
+  `visual_audit`); confirmed 5/5 two-point `vision_probe` regimes and locked Phase 3–5
+  batching/format defaults (`backend/scripts/attribute_trials_report.md`).
 - [ ] **Phase 2 — Provider-aware GPU handoff & chat priority:** unify local unload/VRAM
   control in `backend/services/llm_server.py` (verify Strata `/v1/vram` contract first;
   `409` chat guard during exclusive GPU jobs; Decision 10 opt-in default), wire async

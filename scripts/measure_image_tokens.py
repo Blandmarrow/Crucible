@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Measure real input-token counts (`prompt_tokens`) for images across LLM providers.
 
-Crucible estimates every attached or viewed image at a flat `IMAGE_TOKENS = 1,000`
-(`backend/services/analyst_images.py`, matching `yes_no_call.IMAGE_TOKENS`). This
-read-only measurement harness sends synthetic RGB test images encoded through Crucible's
+Crucible defaults to `IMAGE_TOKENS = 1,000` (`backend/services/analyst_images.py`, matching
+`yes_no_call.IMAGE_TOKENS`) up to 1024 px when no matching Check vision measurement is
+stored; Check vision now measures per-model `image_tokens` at `max_image_px` automatically.
+This read-only measurement harness sends synthetic RGB test images encoded through Crucible's
 exact `openai_compat_captioner.encode_data_url` + `chat_stream.stream_chat` pipeline
 and reports the measured `tokens_in` delta against a text-only baseline across common
 resolutions, aspect ratios, and batch sizes (1, 4, 8, 16 images).

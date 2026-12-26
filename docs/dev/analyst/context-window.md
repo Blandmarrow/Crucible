@@ -10,7 +10,7 @@ typed size can be stale (the user's ruling of 2026-12-08). The send path that us
 [../llm-providers.md](../llm-providers.md), and the family hub is
 [../analyst.md](../analyst.md).
 
-An attached image counts as `IMAGE_TOKENS` in every estimate here, never its base64: [images.md](images.md) § Attachments.
+An attached or viewed image counts at `analyst_images.image_tokens_for(provider, model)` (measured during Check vision, else `IMAGE_TOKENS` / upward-scaled above 1024 px) in every estimate here, never its base64: [images.md](images.md) § The payload and [images-chat.md](images-chat.md) § Attachments.
 
 ## Where things live
 

@@ -72,6 +72,7 @@ from backend.services import (
 from backend.services.analyst_context import (
     CHARS_PER_TOKEN,
     TOOL_RESULT_MIN_CHARS,
+    TOOL_TURN_MIN_CHARS,
     USABLE_WINDOW_SHARE,
     Sizing,
     build_context,
@@ -133,16 +134,21 @@ class _Provider:
     billed: bool = False
     # The long side `view_images` sends an image at (batch F3, ruling 9).
     max_image_px: int = 0
+    # Resolved per-image input token budget for this provider/model (measured in Check vision
+    # when `max_image_px` matches, else fallback).
+    image_tokens: int = analyst_images.IMAGE_TOKENS
 
 
-def provider_snapshot(provider: OpenAIProvider) -> _Provider:
-    """What a call needs from the provider row, read once before it starts. The tool-call
-    probe (`services/tool_probe.py`) takes the same snapshot."""
+def provider_snapshot(provider: OpenAIProvider, model: str | None = None) -> _Provider:
+    """What a call needs from the provider row, read once before it starts. The probes
+    (`tool_probe.py`, `vision_probe.py`, `logprobs_probe.py`) take the same snapshot."""
+    resolved_model = model or getattr(provider, "default_model", None)
     return _Provider(
         id=provider.id, base_url=provider.base_url, api_key=provider.api_key or "",
         timeout_s=float(provider.timeout_s), max_tokens=int(provider.max_tokens),
         max_concurrent=int(provider.max_concurrent), billed=provider_is_billed(provider),
         max_image_px=int(provider.max_image_px or 0),
+        image_tokens=analyst_images.image_tokens_for(provider, resolved_model),
     )
 
 
@@ -494,7 +500,7 @@ async def _begin(
     db.add(reply)
     await db.commit()
 
-    cfg = provider_snapshot(provider)
+    cfg = provider_snapshot(provider, model)
     run = _Run(chat_id=chat.id, dataset_id=chat.dataset_id, message_id=reply.id, user_message_id=user_msg.id,
                hold=hold)
     _runs[reply.id] = run
@@ -530,23 +536,41 @@ async def _flush_loop(run: _Run) -> None:
             logger.warning("Could not save the partial reply of chat message %s", run.message_id, exc_info=True)
 
 
-def _request_chars(messages: list[dict], tools: list[dict]) -> int:
+def _request_chars(
+    messages: list[dict], tools: list[dict], *, image_tokens: int = analyst_images.IMAGE_TOKENS,
+) -> int:
     """A character count of a request, for a token estimate when the server reports none
     and for the budget check between rounds."""
     # `ensure_ascii=False`: a `\uXXXX` escape would count one character as six. An image
-    # counts as `IMAGE_CHARS`, never its base64 (batch F2).
-    return analyst_images.request_chars(messages) + (
+    # counts as `image_tokens * 4`, never its base64 (batch F2).
+    return analyst_images.request_chars(messages, image_tokens=image_tokens) + (
         len(json.dumps(tools, ensure_ascii=False)) if tools else 0)
 
 
-async def _budget_stop(run: _Run, cfg: _Provider, chars: int) -> str | None:
+def _effective_prompt_tokens(
+    prompt_chars: int, last_actual_in: int | None = None, last_prompt_chars: int = 0,
+) -> int:
+    """Input token estimate for the upcoming request, anchored upward to the server's real
+    `tokens_in` from the last completed round when that exceeded our estimate. Never lowers
+    below `estimate_tokens(prompt_chars)` so a server omitting tool or image tokens from
+    `usage.prompt_tokens` cannot cause an under-estimate."""
+    est = estimate_tokens(prompt_chars)
+    if last_actual_in is None:
+        return est
+    anchored = last_actual_in + estimate_tokens(max(0, prompt_chars - last_prompt_chars))
+    return max(est, anchored)
+
+
+async def _budget_stop(
+    run: _Run, cfg: _Provider, chars: int, *, prompt_tokens: int | None = None,
+) -> str | None:
     """Before a round after the first: why it may not run, or None. Only a billed
     provider meets the budgets, as at the send."""
     from backend.database import AsyncSessionLocal
 
     if not cfg.billed:
         return None
-    estimate = estimate_tokens(chars) + cfg.max_tokens
+    estimate = (estimate_tokens(chars) if prompt_tokens is None else prompt_tokens) + cfg.max_tokens
     async with AsyncSessionLocal() as s:
         settings = await get_thresholds(s)
         chat_used = await billed_used(s, chat_id=run.chat_id)
@@ -604,7 +628,9 @@ IMAGE_WINDOW_OUTPUT_RESERVE_MAX = 4_000
 
 
 def images_fitting_window(
-    window: int | None, prompt_chars: int, max_tokens: int, remaining_limit: int,
+    window: int | None, prompt_chars: int, max_tokens: int, remaining_limit: int, *,
+    image_tokens: int = analyst_images.IMAGE_TOKENS,
+    prompt_tokens: int | None = None,
 ) -> int:
     """How many more images `view_images` may add in the upcoming round without pushing
     the grown request past `USABLE_WINDOW_SHARE` of a known context window (reserving at
@@ -614,31 +640,53 @@ def images_fitting_window(
         return max(0, remaining_limit)
     usable_tokens = int(window * USABLE_WINDOW_SHARE)
     output_reserve = min(int(max_tokens), IMAGE_WINDOW_OUTPUT_RESERVE_MAX)
-    used_tokens = estimate_tokens(prompt_chars) + output_reserve
+    used_tokens = (estimate_tokens(prompt_chars) if prompt_tokens is None else prompt_tokens) + output_reserve
     room_tokens = usable_tokens - used_tokens
     if room_tokens <= 0:
         return 0
-    return min(remaining_limit, room_tokens // analyst_images.IMAGE_TOKENS)
+    return min(remaining_limit, room_tokens // max(1, image_tokens))
 
 
 def effective_tool_turn_chars(
     window: int | None, prompt_chars: int, max_tokens: int,
-    sizing: Sizing, tool_chars: int, viewed: int,
+    sizing: Sizing, tool_chars: int, viewed: int, *,
+    prompt_tokens: int | None = None,
+    image_tokens: int = analyst_images.IMAGE_TOKENS,
 ) -> int:
     """Effective turn cap on tool-result characters for the upcoming round or call.
 
-    Once a reply has viewed more than `VIEW_RESERVE_MAX_IMAGES` (8) images on a known
-    context window, those extra images were not reserved up front by `build_context` and
-    share the window with remaining tool text. Hold remaining tool text to what
-    `USABLE_WINDOW_SHARE` leaves (reserving at most `IMAGE_WINDOW_OUTPUT_RESERVE_MAX` of
-    `max_tokens`, matching `images_fitting_window`). For 8 or fewer images, or when
-    `window` is unknown, returns `sizing.tool_turn_chars` unchanged."""
-    if viewed <= analyst_images.VIEW_RESERVE_MAX_IMAGES or not window or window <= 0:
+    Once viewed images exceed the upfront `view_images` reserve on a known context window
+    (`VIEW_RESERVE_MAX_IMAGES * min(image_tokens, IMAGE_TOKENS)` — identical to `viewed > 8`
+    for models at `<= 1,000` tokens/image) — or when real server `tokens_in` (`prompt_tokens`)
+    exceeded our character estimate — hold remaining tool text to what `USABLE_WINDOW_SHARE`
+    leaves (reserving at most `IMAGE_WINDOW_OUTPUT_RESERVE_MAX` of `max_tokens`, matching
+    `images_fitting_window`). When only the server's count triggered the cut (viewed images
+    still inside the upfront reserve), keep the `TOOL_TURN_MIN_CHARS` (6,000) floor as long
+    as the prompt, the remaining floor, and the output reserve fit the whole window. When
+    neither condition fired, or `window` is unknown, returns `sizing.tool_turn_chars`."""
+    if not window or window <= 0:
+        return sizing.tool_turn_chars
+    est_tokens = estimate_tokens(prompt_chars)
+    used_tokens = est_tokens if prompt_tokens is None else prompt_tokens
+    per_img = max(1, int(image_tokens))
+    reserved_img_tokens = (
+        analyst_images.VIEW_RESERVE_MAX_IMAGES
+        * min(per_img, analyst_images.IMAGE_TOKENS)
+    )
+    over_image_reserve = viewed * per_img > reserved_img_tokens
+    server_overshoot = used_tokens > est_tokens
+    if not over_image_reserve and not server_overshoot:
         return sizing.tool_turn_chars
     usable_tokens = int(window * USABLE_WINDOW_SHARE)
     output_reserve = min(int(max_tokens), IMAGE_WINDOW_OUTPUT_RESERVE_MAX)
-    room_tokens = usable_tokens - estimate_tokens(prompt_chars) - output_reserve
-    return min(sizing.tool_turn_chars, tool_chars + max(0, room_tokens) * CHARS_PER_TOKEN)
+    room_tokens = usable_tokens - used_tokens - output_reserve
+    cap = min(sizing.tool_turn_chars, tool_chars + max(0, room_tokens) * CHARS_PER_TOKEN)
+    if not over_image_reserve:
+        floor = min(sizing.tool_turn_chars, TOOL_TURN_MIN_CHARS)
+        floor_rem_tokens = estimate_tokens(max(0, floor - tool_chars))
+        if used_tokens + floor_rem_tokens + output_reserve <= window:
+            cap = max(cap, floor)
+    return cap
 
 
 def _wrapup_notice(hit_rounds: bool, max_rounds: int) -> str:
@@ -684,7 +732,8 @@ async def _run_tools(run: _Run, rnd: int, calls: list, privacy: dict[str, bool],
                      images_window_capped: bool = False, sizing: Sizing | None = None,
                      tool_chars: int = 0, first_round: bool = False,
                      window: int | None = None, prompt_chars: int | None = None,
-                     viewed: int = 0) -> list[tuple]:
+                     viewed: int = 0,
+                     last_actual_in: int | None = None, last_prompt_chars: int = 0) -> list[tuple]:
     """Run one round's calls, store each as a `ChatToolCall` row, and merge the
     categories their results carried into the reply's manifest in the same commit, so
     the history rule withholds this reply once one of them is turned off. Returns
@@ -712,6 +761,8 @@ async def _run_tools(run: _Run, rnd: int, calls: list, privacy: dict[str, bool],
     fallback = default_sizing() if sizing is None else sizing
     max_calls = fallback.max_calls_per_round
     max_images = fallback.max_images_per_reply
+    per_image_tokens = cfg.image_tokens if cfg is not None else analyst_images.IMAGE_TOKENS
+    per_image_chars = per_image_tokens * CHARS_PER_TOKEN
     async with AsyncSessionLocal() as s:
         ds = await s.get(Dataset, run.dataset_id)
         for i, call in enumerate(calls):
@@ -725,8 +776,12 @@ async def _run_tools(run: _Run, rnd: int, calls: list, privacy: dict[str, bool],
                 render = render_tool_result(title, [], privacy, error="The dataset no longer exists.")
             else:
                 cur_prompt_chars = (
-                    prompt_chars + round_chars + round_viewed * analyst_images.IMAGE_CHARS
+                    prompt_chars + round_chars + round_viewed * per_image_chars
                     if prompt_chars is not None else None
+                )
+                cur_prompt_tokens = (
+                    _effective_prompt_tokens(cur_prompt_chars, last_actual_in, last_prompt_chars)
+                    if cur_prompt_chars is not None else None
                 )
                 call_cap = max_chars
                 over_budget = False
@@ -735,6 +790,7 @@ async def _run_tools(run: _Run, rnd: int, calls: list, privacy: dict[str, bool],
                     turn_cap = (
                         effective_tool_turn_chars(
                             window, cur_prompt_chars, cfg.max_tokens, sizing, used, viewed + round_viewed,
+                            prompt_tokens=cur_prompt_tokens, image_tokens=per_image_tokens,
                         )
                         if cur_prompt_chars is not None and cfg is not None
                         else sizing.tool_turn_chars
@@ -754,6 +810,7 @@ async def _run_tools(run: _Run, rnd: int, calls: list, privacy: dict[str, bool],
                     if cur_prompt_chars is not None and cfg is not None:
                         call_images_left = images_fitting_window(
                             window, cur_prompt_chars, cfg.max_tokens, reply_images_left,
+                            image_tokens=per_image_tokens, prompt_tokens=cur_prompt_tokens,
                         )
                         call_images_capped = images_window_capped or (call_images_left < reply_images_left)
                     else:
@@ -845,7 +902,9 @@ async def _execute(
     opened = sent = refused = False
     result = None
     round_start = 0  # len(run.parts) when the current call began
-    prompt_chars = _request_chars(messages, tools)
+    prompt_chars = _request_chars(messages, tools, image_tokens=cfg.image_tokens)
+    last_actual_in: int | None = None
+    last_prompt_chars = 0
     # The tool rounds already recorded: tokens in, tokens out, any estimated, how many.
     totals: list = [0, 0, False, 0]
     rnd = 0
@@ -880,18 +939,21 @@ async def _execute(
         max_rounds = sizing.max_tool_rounds
         max_images = sizing.max_images_per_reply
         while True:
-            prompt_chars = _request_chars(messages, tools)
+            prompt_chars = _request_chars(messages, tools, image_tokens=cfg.image_tokens)
+            prompt_tokens = _effective_prompt_tokens(prompt_chars, last_actual_in, last_prompt_chars)
             turn_cap = effective_tool_turn_chars(
                 window, prompt_chars, cfg.max_tokens, sizing, tool_chars, viewed,
+                prompt_tokens=prompt_tokens, image_tokens=cfg.image_tokens,
             )
             has_result_room = (rnd == 0) or (turn_cap - tool_chars >= TOOL_RESULT_MIN_CHARS)
             offer = bool(tools) and rnd < max_rounds and tool_chars < turn_cap and has_result_room
             if bool(tools) and rnd > 0 and not offer and not wrapup_notified:
                 _append_wrapup_notice(messages, _wrapup_notice(rnd >= max_rounds, max_rounds))
                 wrapup_notified = True
-                prompt_chars = _request_chars(messages, tools)
+                prompt_chars = _request_chars(messages, tools, image_tokens=cfg.image_tokens)
+                prompt_tokens = _effective_prompt_tokens(prompt_chars, last_actual_in, last_prompt_chars)
             if rnd:
-                stop = await _budget_stop(run, cfg, prompt_chars)
+                stop = await _budget_stop(run, cfg, prompt_chars, prompt_tokens=prompt_tokens)
                 if stop is not None:
                     error_kind, detail = "budget", stop
                     if not run.text.strip():
@@ -941,11 +1003,12 @@ async def _execute(
                 break
             # Record this round's usage first (shielded so a Stop cannot cut it short).
             round_raw = max(len(round_text), leak_guard.raw_chars)
+            round_actual_in = result.tokens_in
             tokens = (
-                result.tokens_in if result.tokens_in is not None else estimate_tokens(prompt_chars),
+                round_actual_in if round_actual_in is not None else prompt_tokens,
                 result.tokens_out if result.tokens_out is not None
                 else estimate_tokens(round_raw + sum(len(c.arguments) for c in calls)),
-                result.tokens_in is None or result.tokens_out is None,
+                round_actual_in is None or result.tokens_out is None,
             )
             recording = asyncio.ensure_future(_record_round(run, cfg, tokens, totals, result.tokens_cached))
             try:
@@ -958,6 +1021,9 @@ async def _execute(
                     round_start = len(run.parts)
                     leak_guard = None
                 raise
+            if round_actual_in is not None:
+                last_actual_in = round_actual_in
+                last_prompt_chars = prompt_chars
             opened = sent = refused = False
             result = None
             round_start = len(run.parts)
@@ -979,12 +1045,13 @@ async def _execute(
                 "content": round_text.strip() or None,
                 "tool_calls": [c.as_message_call() for c in calls],
             }
-            round_base_chars = prompt_chars + analyst_images.request_chars([assistant_msg])
+            round_base_chars = prompt_chars + analyst_images.request_chars([assistant_msg], image_tokens=cfg.image_tokens)
             answers = await _run_tools(
                 run, rnd, calls, privacy, cfg=cfg,
                 images_ok=images_ok, images_left=reply_images_left,
                 window=window, prompt_chars=round_base_chars,
-                sizing=sizing, tool_chars=tool_chars, viewed=viewed, first_round=(rnd == 0))
+                sizing=sizing, tool_chars=tool_chars, viewed=viewed, first_round=(rnd == 0),
+                last_actual_in=last_actual_in, last_prompt_chars=last_prompt_chars)
             messages.append(assistant_msg)
             pictures: list[dict] = []
             for call, text, parts in answers:
@@ -995,7 +1062,7 @@ async def _execute(
                 # Pixels go in a user message right after the results (ruling 7): many
                 # servers, Gemini's among them, take only text in a tool message. It stays
                 # in the request for the reply's later rounds (the user's choice of
-                # 2026-12-12), and `_request_chars` counts each image as `IMAGE_CHARS`.
+                # 2026-12-12), and `_request_chars` counts each image as `cfg.image_tokens * 4`.
                 # Only an image whose pixels went counts against the reply's allowance.
                 viewed += sum(1 for p in pictures if p.get("type") == "image_url")
                 messages.append({"role": "user", "content": [
@@ -1021,7 +1088,8 @@ async def _execute(
     except ChatStreamError as exc:
         status, error_kind, detail = "error", exc.kind, scrub(str(exc), cfg.api_key)
         if exc.kind == "context":
-            detail = scrub(overflow_detail(estimate_tokens(prompt_chars), window, str(exc)), cfg.api_key)
+            est_in = _effective_prompt_tokens(prompt_chars, last_actual_in, last_prompt_chars)
+            detail = scrub(overflow_detail(est_in, window, str(exc)), cfg.api_key)
         opened = opened or exc.opened
         refused = exc.refused
         logger.warning("Analyst chat %s: the call failed (%s)", run.chat_id, exc.kind)
@@ -1052,7 +1120,8 @@ async def _execute(
     cached = result.tokens_cached if result is not None else None
     estimated = tokens_in is None or tokens_out is None
     if record:
-        tokens_in = tokens_in if tokens_in is not None else estimate_tokens(prompt_chars)
+        fallback_in = _effective_prompt_tokens(prompt_chars, last_actual_in, last_prompt_chars)
+        tokens_in = tokens_in if tokens_in is not None else fallback_in
         tokens_out = tokens_out if tokens_out is not None else estimate_tokens(max(len(last_text), last_raw))
     try:
         # Shielded: nothing that cancels this task can leave the row `partial` and the

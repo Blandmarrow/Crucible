@@ -290,7 +290,8 @@ class Reply:
     stall_seconds: float = 60.0
     # `choices[0].logprobs.content`: [{"token", "logprob", "top_logprobs": [{"token", "logprob"}]}].
     logprobs: list[dict] | None = None
-    # The usage's `completion_tokens`, when not the text's own estimate.
+    # The usage's `prompt_tokens` and `completion_tokens`, when not the text's own estimate.
+    prompt_tokens: int | None = None
     completion_tokens: int | None = None
     # The usage's `prompt_tokens_details.cached_tokens`: input read from a prompt cache.
     # None leaves the field out, as a server that does not report it does.
@@ -519,8 +520,8 @@ PRESETS: dict[str, Callable[[dict], Reply]] = {
 
 # The vision check's question (services/vision_probe.PROBE_PROMPT starts with it). The
 # fake answers it by looking: it reads the drawn shape's colour from the centre pixel and
-# its shape from the corners of the box it is drawn in (64..192 in a 256x256 image), so
-# e2e sees a real pass without the fake importing the app.
+# its shape from the four corners of the proportional box (middle half of the square), so
+# e2e sees a real pass at any `max_image_px` without the fake importing the app.
 VISION_QUESTION = "What colour is the shape in this image"
 
 
@@ -539,12 +540,16 @@ def _vision_answer(content) -> Reply | None:
     from PIL import Image
 
     with Image.open(io.BytesIO(base64.b64decode(url.split(",", 1)[1]))) as img:
-        if img.size != (256, 256):  # not the check's drawing: nothing to read
+        w, h = img.size
+        if w != h or w < 64:  # not the check's square drawing: nothing to read
             return None
         rgb = img.convert("RGB")
-        r, g, b = rgb.getpixel((128, 128))
+        r, g, b = rgb.getpixel((w // 2, h // 2))
         colour = "red" if r >= max(g, b) else "green" if g >= b else "blue"
-        filled = [sum(rgb.getpixel(xy)) < 600 for xy in ((70, 70), (186, 70), (70, 186), (186, 186))]
+        inset = max(3, round(w * 10 / 256))
+        lo = w // 4 + inset
+        hi = w - lo
+        filled = [sum(rgb.getpixel(xy)) < 600 for xy in ((lo, lo), (hi, lo), (lo, hi), (hi, hi))]
     shape = "square" if all(filled) else "triangle" if filled[2] and filled[3] else "circle"
     return Reply(text=f"{colour.capitalize()} {shape}")
 
@@ -640,6 +645,9 @@ class FakeLLM:
         # `/slots` and `/props`.
         self.n_ctx: dict[str, int] = {}
         self.slots_n_ctx: int | None = None
+        # Optional tokens per `image_url` part added to `usage.prompt_tokens`; off by
+        # default so existing tests see text-only prompt token counts.
+        self.image_tokens: int | None = None
         self._count = 0
 
     # ── The handler ──────────────────────────────────────────────────────────
@@ -845,8 +853,21 @@ class FakeLLM:
         cid = f"chatcmpl-fake-{self._count}"
         model = body.get("model") or self.models[0]
         prompt_text = "".join(_text_of(m.get("content")) for m in body.get("messages") or [] if isinstance(m, dict))
+        if reply.prompt_tokens is not None:
+            prompt_tokens = reply.prompt_tokens
+        else:
+            prompt_tokens = _tokens(prompt_text)
+            if self.image_tokens:
+                n_images = sum(
+                    1
+                    for m in body.get("messages") or []
+                    if isinstance(m, dict) and isinstance(m.get("content"), list)
+                    for p in m["content"]
+                    if isinstance(p, dict) and p.get("type") == "image_url"
+                )
+                prompt_tokens += n_images * self.image_tokens
         usage = {
-            "prompt_tokens": _tokens(prompt_text),
+            "prompt_tokens": prompt_tokens,
             "completion_tokens": reply.completion_tokens if reply.completion_tokens is not None
             else _tokens(reply.text + "".join(t.arguments for t in reply.tool_calls or [])),
         }

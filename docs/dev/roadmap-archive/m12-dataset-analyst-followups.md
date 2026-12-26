@@ -92,10 +92,10 @@ The box as it stood in the roadmap's M12 section when that was archived, word fo
       `feat/analyst`, 2026-12-12. Live-checked on Gemini 2.5 Flash; a local model not yet.
     - [x] F2, attachments: numbers per chat, the send-once rule, the chips, "Ask the
       analyst" in the gallery's selection bar and on the image detail page, and thumbnails
-      in "What gets sent" (record: `docs/dev/analyst/images.md` § Attachments): PR #249 into
+      in "What gets sent" (record: `docs/dev/analyst/images-chat.md` § Attachments): PR #249 into
       `feat/analyst`, 2026-12-12. Live-checked on Gemini 2.5 Flash.
     - [x] F3, `view_images`, its images in a user message after the tool results, and
-      thumbnails in a tool call's details (record: `docs/dev/analyst/images.md`
+      thumbnails in a tool call's details (record: `docs/dev/analyst/images-chat.md`
       § view_images): PR #250 into `feat/analyst`, 2026-12-12.
     - [x] F4, a drop onto the chat, the trials on Qwen 4, Gemma 4 12B and Gemini 2.5 Flash,
       a live check and the doc audit (record: `docs/dev/gallery/drag-drop.md` § Dropping

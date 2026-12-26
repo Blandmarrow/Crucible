@@ -17,7 +17,7 @@ import logging
 from backend.ml import openai_compat_captioner
 from backend.ml.chat_stream import ChatStreamError, StreamResult, stream_chat
 from backend.models import LlmUsage
-from backend.services import chat_runner, llm_limiter
+from backend.services import analyst_images, chat_runner, llm_limiter
 
 logger = logging.getLogger(__name__)
 
@@ -46,9 +46,14 @@ async def _record_usage(cfg, result: StreamResult | None, prompt_chars: int, tex
         await s.commit()
 
 
-def request_chars(messages: list[dict], tools: list[dict] | None = None) -> int:
-    """The request's size in characters, for a usage estimate when the server reports none."""
-    return sum(len(json.dumps(m)) for m in messages) + sum(len(json.dumps(t)) for t in tools or [])
+def request_chars(
+    messages: list[dict], tools: list[dict] | None = None, *, image_tokens: int = analyst_images.IMAGE_TOKENS,
+) -> int:
+    """The request's size in characters, for a usage estimate when the server reports none.
+    Images count as `image_tokens * 4` rather than their base64 bytes."""
+    return analyst_images.request_chars(messages, image_tokens=image_tokens) + (
+        sum(len(json.dumps(t, ensure_ascii=False)) for t in tools) if tools else 0
+    )
 
 
 async def round_trip(cfg, model: str, messages: list[dict], *, tools: list[dict] | None = None,
@@ -88,7 +93,10 @@ async def round_trip(cfg, model: str, messages: list[dict], *, tools: list[dict]
     finally:
         if opened or parts or (cfg.billed and sent and not refused):
             try:
-                await asyncio.shield(_record_usage(cfg, result, request_chars(messages, tools), "".join(parts)))
+                est_chars = request_chars(
+                    messages, tools, image_tokens=getattr(cfg, "image_tokens", analyst_images.IMAGE_TOKENS),
+                )
+                await asyncio.shield(_record_usage(cfg, result, est_chars, "".join(parts)))
             except Exception:  # noqa: BLE001 — never mask the probe's own outcome
                 logger.error("%s: could not record usage for provider %s", label, cfg.id, exc_info=True)
     return "".join(parts), result

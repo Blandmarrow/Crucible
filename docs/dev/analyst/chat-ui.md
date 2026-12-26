@@ -83,7 +83,7 @@ page shares the hook without `beside`, and moves its own pane as any page link d
 Four callers: the button beside the sidebar's Analyst item ("Open the analyst beside this
 page"), from outside any pane, where the active pane is the one beside which it opens;
 "Ask the analyst" on the Health page; and the two that attach images, "Ask the analyst" in
-the gallery's selection bar and on the image detail page ([images.md](images.md)
+the gallery's selection bar and on the image detail page ([images-chat.md](images-chat.md)
 § Attachments). `RouteSyncer` only drives the first pane, so the
 sidebar's links move the page on the left and leave the chat alone. The layout, and with it
 each pane's chat, is saved and restored on reload, the first pane's included
@@ -91,7 +91,7 @@ each pane's chat, is saved and restored on reload, the first pane's included
 
 Attached images (batch F2): the composer's chips, a sent message's image chips (plain
 thumbnails only on the optimistic row, before the chat's numbers are known) and the
-dialog's image parts are in [images.md](images.md) § Attachments.
+dialog's image parts are in [images-chat.md](images-chat.md) § Attachments.
 
 ## Rendering a reply
 
@@ -169,7 +169,7 @@ model's arguments are shown as text, quoted and cut to 60 characters, never trus
 A `view_images` call (batch F3) also shows the images whose pixels went, from its
 `images`, as the image chips a reply's `[[image:N]]` becomes (`ImageRefChip`, through the
 chat's numbers; a plain "image N" badge until those numbers refetch after the call): the
-model's view, one click from each image ([images.md](images.md) § view_images).
+model's view, one click from each image ([images-chat.md](images-chat.md) § view_images).
 
 While a reply runs, the stream holds the calls stored so far (`toolCalls`, from `start`
 and each `tool_result`) and the calls whose results have not arrived (`running`, from each

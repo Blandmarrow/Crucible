@@ -106,7 +106,7 @@ A subfolder row is *both* a droppable and a draggable, so the sidebar tree can b
 
 M12 batch F4 (ruling 5 of decision 21's batch F amendment): an image card dragged onto an
 analyst chat pane beside the gallery attaches to the chat's next message
-(`docs/dev/analyst/images.md` § Attachments). The chat pane is another pane's React tree,
+(`docs/dev/analyst/images-chat.md` § Attachments). The chat pane is another pane's React tree,
 so it cannot be a dnd-kit droppable, and lifting the `DndContext` to the shell was not
 needed: the `DragOverlay` is already portaled to the body, so the card travels over the
 chat. Only the target is new, found by hit-testing the pointer.

@@ -128,20 +128,53 @@ GUI launcher (`Crucible.bat` → `scripts/launcher.ps1`, `scripts/build_portable
   If a standalone `.exe` is ever desired, free signing options to look at are SignPath.io
   (for qualifying open-source projects) or a free Microsoft Store MSIX package.
 
-## Measure image tokens inside Check vision
+## M7 Stage 3 — Dense features for prompt-free subject masks
 
-Follow-up from the 2026-12-25 five-model image token measurement
-(`docs/dev/analyst/trial-runs.md` § Real image token counts), approved for the next
-session. Instead of relying on a single flat `IMAGE_TOKENS = 1,000` (which over-reserves
-~3.3×–3.8× on Qwen 4 on Strata and Gemma 4 12B, and under-reserves ~2.1× on Qwen 3.8 27B
-at `max_image_px = 2048` on llama.cpp), draw Check vision's shape (`vision_probe.py`) at
-the provider's `max_image_px × max_image_px` (still one request, zero extra clicks) and
-store the measured `image_tokens` and `max_image_px` inside the existing
-`openai_providers.vision_probe[model]` JSON entry (no DB migration). Update
-`fake_llm.py`'s shape reader to scale its sample box proportionally to image size, ignore a
-stored `image_tokens` when `provider.max_image_px` no longer matches (falling back to
-`1,000` or upward-scaled above `1024`), and use the resolved per-model estimate in
-`analyst_context.build_context`, `chat_runner.images_fitting_window`, and
-`chat_runner.effective_tool_turn_chars`. Optionally use the server's real `tokens_in` from
-Round 1 as the baseline for Round 2+ in `chat_runner.py` as a runtime safety net. Keep
-`yes_no_call.IMAGE_TOKENS = 1,000` unchanged (caption check and look-for cap at `768` px).
+Deprioritized on 2026-12-26 (likely cut or far backlog). Earlier stages of M7 (layer-7
+DINOv2 style default, QuickGELU CLIP fix, layer-label cleanup) all landed in November 2026
+([decision 6](decisions/06-layer-7-default-and-no-new-style-model.md),
+[decision 17](decisions/17-clip-quickgelu-fix.md),
+[style-embedding-plan/README.md](style-embedding-plan/README.md)). Only Stage 3 — dense
+features for prompt-free subject masks — remained untested and undesigned.
+
+## M4 — Rating feature (`feat/m4-rating-port`) and dependent M8 cleanup
+
+Held and deprioritized on 2026-12-26 (likely cut or far backlog). Token UI (§6) and the
+aesthetic model picker (§2) shipped on 2026-08-02. The rating column (§1) and head phase 0
+(rating event log and metrics page, rebindable keys, old snapshots leaving ratings alone)
+were ported onto `feat/m4-rating-port` (`67ac441`, `9004f18`, `4233da1`, `ce0c788`; PR #106
+closed unmerged). Plan: [rating-plan/README.md](rating-plan/README.md#sequencing).
+
+If `feat/m4-rating-port` is ever revived and merged, follow every safeguard below:
+
+1. **Do not start the unrebased branch on a real datasets folder** before rebasing past
+   M9 stage 2: its startup sweep has no dot-skip and deletes `.orphaned`
+   (`docs/dev/dataset-folders.md` § Two known costs).
+2. Rebase onto `main`, re-run all gates, and re-parent its first migration
+   (`c3b8e1d7a52f`, ending at `e7c4a1b9d2f6`) onto `main`'s migration head.
+3. Resolve overlaps with M7 (six files including `SelectionToolbar.tsx`, `queryKeys.ts`,
+   `ImageDetailPage.tsx`; [decision 5](decisions/05-m7-goes-ahead-without-m4.md)) and M9
+   ([scale-plan/README.md](scale-plan/README.md#interaction-with-the-other-milestones)).
+4. Audit every path added to `main` since the branch was cut (mirrors, rebuild paths, and
+   QuickGELU CLIP — never run the unrebased branch on a DB migrated past `f3a8d1c6b9e2`,
+   [decision 17](decisions/17-clip-quickgelu-fix.md)).
+5. Port its doc updates by hand (decision 4, `rating-plan/README.md`).
+6. Put the rating filter and sort into `backend/services/image_filters.py` (extracted out
+   of `backend/routers/images.py` in Decision 25 Step 4b).
+
+**Learned head (§3, phases 1+)** and **DINOv3 (§5, superseded by M7)** stay deferred.
+
+**M8 structural cleanup items that waited on M4** ([cleanup-plan/README.md](cleanup-plan/README.md),
+[roadmap-archive/m8-structural-cleanup.md](roadmap-archive/m8-structural-cleanup.md)):
+chunk cross-dataset batch move/copy (item 9 remainder); commit row before thumbnail in
+single-image copy crop / `crop_upscale` (follow-up 15); `SelectionToolbar` dialogs into
+forms (stage 5); detail page inline tools onto those forms (stage 6); split `StatsPage`
+into files (stage 7); split `images.py` by section (stage 8).
+
+## Toggle thumbnails (#48)
+
+M11's one remaining issue ([roadmap-archive/m11-open-enhancements.md](roadmap-archive/m11-open-enhancements.md)),
+waiting on the issue reporter and moved to the far backlog on 2026-12-26. Likely fix if
+reopened: expose a thumbnail size setting (currently `thumbnail_size = 256` in
+`backend/config.py`) plus the existing Rebuild thumbnails job; full resolution in the
+gallery as an opt-in at most, since other views depend on thumbnails.

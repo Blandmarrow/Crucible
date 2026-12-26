@@ -81,7 +81,7 @@ handler stream both in-process and over a socket:
 It answers `/models` and `/chat/completions`, with or without a `/v1` prefix, plain and
 streamed (with the usage chunk when `stream_options.include_usage` asks for it). Once a test sets `slots_n_ctx` it also answers `/slots` and `/props`, as llama.cpp
 reports its context window. Other paths are 404s, LM Studio's own `/api/v1/models` included, so a run never takes its unload
-branch against the fake. Usage counts message text, not image bytes. Every request is recorded in `requests`
+branch against the fake. Usage counts message text, not image bytes, plus `fake_llm.image_tokens` per image part when a test sets it (default `0`, so unconfigured tests stay on text-only usage); a scripted `Reply` can also pass `prompt_tokens` to override the reported `usage.prompt_tokens` directly. Every request is recorded in `requests`
 with its headers and parsed body, which is what a privacy test reads; e2e specs read the
 same record from `GET /_fake/requests`.
 

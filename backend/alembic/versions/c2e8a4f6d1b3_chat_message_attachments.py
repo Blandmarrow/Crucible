@@ -5,7 +5,7 @@
   no foreign key, as `chat_refs` itself (decision 21's batch F amendment, ruling 4).
 
 Read by `analyst_context.build_context`, which decides whether their pixels go
-(docs/dev/analyst/images.md § Attachments). A plain ADD COLUMN.
+(docs/dev/analyst/images-chat.md § Attachments). A plain ADD COLUMN.
 
 Revision ID: c2e8a4f6d1b3
 Revises: b7d3f9a1c5e8

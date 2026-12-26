@@ -95,3 +95,110 @@ def test_encode_for_chat_refuses_a_path_outside_the_datasets_folder(tmp_path):
 
 def test_image_part():
     assert analyst_images.image_part("data:x") == {"type": "image_url", "image_url": {"url": "data:x"}}
+
+
+def test_image_tokens_for_and_fallback():
+    # Fallback is flat 1,000 up to 1024 px, linear above 1024 px, capped at 4,000.
+    assert analyst_images.fallback_image_tokens(None) == 1000
+    assert analyst_images.fallback_image_tokens(128) == 1000
+    assert analyst_images.fallback_image_tokens(512) == 1000
+    assert analyst_images.fallback_image_tokens(1024) == 1000
+    assert analyst_images.fallback_image_tokens(1536) == 1500
+    assert analyst_images.fallback_image_tokens(2048) == 2000
+    assert analyst_images.fallback_image_tokens(4096) == 4000
+    assert analyst_images.fallback_image_tokens(99999) == 4000
+
+    assert analyst_images.image_tokens_for(None, "m") == 1000
+    # Matching max_image_px uses the measured value (including uncapped > 4096 matching 4096).
+    assert analyst_images.probe_image_px(None) == 1024
+    assert analyst_images.probe_image_px(64) == 128
+    assert analyst_images.probe_image_px(2048) == 2048
+    assert analyst_images.probe_image_px(99999) == 4096
+    measured = _provider(
+        max_image_px=1024,
+        vision_probe={"m": {"ok": True, "checked_at": "x", "detail": "y", "image_tokens": 298, "max_image_px": 1024}},
+    )
+    assert analyst_images.image_tokens_for(measured, "m") == 298
+    assert analyst_images.image_tokens_for(measured, "other") == 1000
+    measured_4k = _provider(
+        max_image_px=99999,
+        vision_probe={"m": {"ok": True, "checked_at": "x", "detail": "y", "image_tokens": 4119, "max_image_px": 4096}},
+    )
+    assert analyst_images.image_tokens_for(measured_4k, "m") == 4119
+
+    # Stale max_image_px falls back.
+    stale_small = _provider(max_image_px=512, vision_probe=measured.vision_probe)
+    stale_large = _provider(max_image_px=2048, vision_probe=measured.vision_probe)
+    assert analyst_images.image_tokens_for(stale_small, "m") == 1000
+    assert analyst_images.image_tokens_for(stale_large, "m") == 2000
+
+    # Failed, unmeasured, bool, or out-of-bounds entries fall back safely.
+    for bad in (
+        {"ok": False, "image_tokens": 298, "max_image_px": 1024},
+        {"ok": True, "max_image_px": 1024},
+        {"ok": True, "image_tokens": True, "max_image_px": 1024},
+        {"ok": True, "image_tokens": 10, "max_image_px": 1024},
+        {"ok": True, "image_tokens": 999_999, "max_image_px": 1024},
+        {"ok": True, "image_tokens": 298, "max_image_px": True},
+    ):
+        assert analyst_images.image_tokens_for(_provider(max_image_px=1024, vision_probe={"m": bad}), "m") == 1000
+
+    # `request_chars` honours a custom `image_tokens`.
+    msgs = [{"role": "user", "content": [{"type": "text", "text": "hi"}, analyst_images.image_part("data:image/jpeg;base64," + "A" * 50_000)]}]
+    chars_300 = analyst_images.request_chars(msgs, image_tokens=300)
+    chars_1000 = analyst_images.request_chars(msgs)
+    assert chars_1000 - chars_300 == (1000 - 300) * 4
+
+
+def test_image_tokens_for_size():
+    # No provider or missing/non-positive dims fall back to `image_tokens_for`.
+    assert analyst_images.image_tokens_for_size(None, "m", 512, 512) == 1000
+    heavy_2k = _provider(
+        max_image_px=2048,
+        vision_probe={"m": {"ok": True, "checked_at": "x", "detail": "y", "image_tokens": 2119, "max_image_px": 2048}},
+    )
+    assert analyst_images.image_tokens_for_size(heavy_2k, "m", None, None) == 2119
+    assert analyst_images.image_tokens_for_size(heavy_2k, "m", 0, 512) == 2119
+
+    # Compact measured models (<= 1,000) keep their measured value at any size.
+    compact = _provider(
+        max_image_px=1024,
+        vision_probe={"m": {"ok": True, "checked_at": "x", "detail": "y", "image_tokens": 291, "max_image_px": 1024}},
+    )
+    assert analyst_images.image_tokens_for_size(compact, "m", 512, 512) == 291
+    assert analyst_images.image_tokens_for_size(compact, "m", 1024, 1024) == 291
+
+    # Flat-cost Gemini (~1,089 at any size): floored at IMAGE_TOKENS (1,000), never under-counted.
+    gemini = _provider(
+        max_image_px=1024,
+        vision_probe={"m": {"ok": True, "checked_at": "x", "detail": "y", "image_tokens": 1089, "max_image_px": 1024}},
+    )
+    assert analyst_images.image_tokens_for_size(gemini, "m", 1024, 1024) == 1089
+    assert analyst_images.image_tokens_for_size(gemini, "m", 512, 512) == 1000
+
+    # Heavy measured models scale down by sent pixel area, floored at 1,000.
+    assert analyst_images.image_tokens_for_size(heavy_2k, "m", 2048, 2048) == 2119
+    assert analyst_images.image_tokens_for_size(heavy_2k, "m", 4096, 4096) == 2119  # downscaled to 2048
+    assert analyst_images.image_tokens_for_size(heavy_2k, "m", 2048, 1024) == 1060  # area ratio 0.5
+    assert analyst_images.image_tokens_for_size(heavy_2k, "m", 1024, 1024) == 1000
+    assert analyst_images.image_tokens_for_size(heavy_2k, "m", 512, 512) == 1000
+
+    # Extreme 4096 px measurement under uncapped max_image_px: small images drop to 1,000,
+    # huge images stay capped at the measured count.
+    extreme = _provider(
+        max_image_px=99999,
+        vision_probe={"m": {"ok": True, "checked_at": "x", "detail": "y", "image_tokens": 16384, "max_image_px": 4096}},
+    )
+    assert analyst_images.image_tokens_for_size(extreme, "m", 512, 512) == 1000
+    assert analyst_images.image_tokens_for_size(extreme, "m", 1024, 1024) == 1024
+    assert analyst_images.image_tokens_for_size(extreme, "m", 2048, 2048) == 4096
+    assert analyst_images.image_tokens_for_size(extreme, "m", 4096, 4096) == 16384
+    assert analyst_images.image_tokens_for_size(extreme, "m", 8192, 8192) == 16384
+
+    # Unmeasured fallback evaluates `fallback_image_tokens` at the sent long side.
+    unmeasured = _provider(max_image_px=99999, vision_probe=PASSED)
+    assert analyst_images.image_tokens_for_size(unmeasured, "m", 512, 512) == 1000
+    assert analyst_images.image_tokens_for_size(unmeasured, "m", 1024, 1024) == 1000
+    assert analyst_images.image_tokens_for_size(unmeasured, "m", 2048, 2048) == 2000
+    assert analyst_images.image_tokens_for_size(unmeasured, "m", 4096, 4096) == 4000
+    assert analyst_images.image_tokens_for_size(unmeasured, "m", 8192, 8192) == 4000

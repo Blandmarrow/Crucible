@@ -58,7 +58,9 @@ case is recorded. A cancelled reply's estimate counts the visible text only: hid
 reasoning that never arrived cannot be seen. The tokens are the server's `usage` when it sent one
 (`stream_options.include_usage` asks for it). Otherwise they are a character estimate
 (`CHARS_PER_TOKEN`) of the prompt and the text, marked `estimated` on both the usage row
-and the message.
+and the message. In a multi-round tool turn, `_effective_prompt_tokens` anchors later
+rounds' input estimates upward to the server's last reported `tokens_in` plus what was added
+since (never lowering below the character estimate).
 
 **Hidden reasoning counts as output** (`chat_stream.usage_tokens`). Output is the larger of
 `completion_tokens` and `total_tokens - prompt_tokens`. A reasoning model bills its thinking

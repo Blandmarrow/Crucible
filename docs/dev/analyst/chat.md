@@ -88,7 +88,7 @@ the rest, with defaults that follow `billed`, and an unknown category is still a
 draft_images=(), assign_numbers=True)` returns the
 messages, a `ContextManifest` and the effective privacy. `draft_images` are the ids attached
 to a draft, and the preview passes `assign_numbers=False` so that looking never hands out a
-number ([images.md](images.md) § Attachments). **It is the only code that assembles
+number ([images-chat.md](images-chat.md) § Attachments). **It is the only code that assembles
 what an LLM sees about a dataset**, and the privacy filter is applied there and nowhere else.
 The send path (2b) and `POST /chats/{id}/preview-context` both call it, so the preview cannot
 drift from what is sent. A new category goes through it too. A phase 3 tool's result goes
@@ -186,7 +186,7 @@ your last reply", and window sizing (`size_budgets`) are in
   ([chat-history.md](chat-history.md) § Sizing to the window) ÷ 4 when tools are offered, is what later tool rounds may add; it is shown, not counted, since
   on an 8k model it would make every chat `tight` from the first message. See
   [context-window.md](context-window.md). It also takes the draft's `image_ids` and
-  answers with `images` and `dropped_images` ([images.md](images.md) § Attachments).
+  answers with `images` and `dropped_images` ([images-chat.md](images-chat.md) § Attachments).
 - Sending, resuming and cancelling a reply: [sending.md](sending.md) § Events and § Cancel,
   delete and shutdown.
 

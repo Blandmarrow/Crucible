@@ -67,7 +67,7 @@ Where numbers come from:
   by its number only if it already has one (`number_of`), so reading one image never
   numbers another.
 - An attachment is numbered when its message is sent (`chat_runner._start`), and
-  `view_images` numbers what it shows ([images.md](images.md) § Attachments,
+  `view_images` numbers what it shows ([images-chat.md](images-chat.md) § Attachments,
   § view_images).
 - `list_images` peeks ref numbers via `peek_numbers` to measure exact rendered widths
   against the tool-result character cap, then calls `number_images` only for the shown
